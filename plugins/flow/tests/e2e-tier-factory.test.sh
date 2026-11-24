@@ -1128,7 +1128,8 @@ tf_factory tf15-upload-pack
 e2e_describe "FLOW_FACTORY_JOB set: git calls naming git-upload-pack allowed; each spelling naming /tmp/x denied; the same calls with no worker variable untouched; one denied call without jq; the hook's program list against the engine's"
 for C in 'git fetch --upload-pack=git-upload-pack origin' 'git fetch --upload-pack git-upload-pack origin' \
          'git ls-remote --exec=git-upload-pack origin' 'git clone -u git-upload-pack u d' \
-         'git fetch origin' 'git status' 'git add -u' 'git log --exec x' "git rebase --exec 'make test' main"; do
+         'git fetch origin' 'git status' 'git add -u' 'git log --exec x' "git rebase --exec 'make test' main" \
+         'git clone -bupstream u d' 'git fetch origin -- --upload-pack=/tmp/x'; do
   tf_run FLOW_FACTORY_JOB=issue-7-j1 default "$C"
   tf_expect none "allowed in a worker: $C"
 done
@@ -1139,7 +1140,8 @@ TF15_DENY=('git fetch --upload-pack=/tmp/x' 'git fetch --upload-pack /tmp/x' 'gi
   'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.uploadpack GIT_CONFIG_VALUE_0=/tmp/x git fetch'
   'git fetch --upload-pack=git-upload-pack --upload-pack=/tmp/x' 'timeout 5 git fetch --upload-pack=/tmp/x'
   "bash -c 'git fetch --upload-pack=/tmp/x'" 'git -C sub fetch --upload-pack=/tmp/x' 'git fetch --upload-pack="$P"'
-  'git fetch "--upload-pack=git-upload-pack /tmp/x"' 'git clone -qu/tmp/x u d' 'git -c remote.origin.UploadPack=/tmp/x fetch')
+  'git fetch "--upload-pack=git-upload-pack /tmp/x"' 'git clone -qu/tmp/x u d' 'git -c remote.origin.UploadPack=/tmp/x fetch'
+  'env -u git git fetch --upload-pack=/tmp/x' 'g""it fetch --upload=/tmp/x')
 for C in "${TF15_DENY[@]}"; do
   tf_run FLOW_FACTORY_JOB=issue-7-j1 default "$C"
   tf_expect deny "denied in a worker: $C"
@@ -1153,6 +1155,12 @@ tf_expect deny "without jq, in a worker"
 for C in "${TF15_DENY[@]}"; do
   tf_run default "$C"
   tf_expect none "untouched outside a worker: $C"
+done
+# A wrapper's value that is git leaves rule 4's reading of a person call
+# where it was (the ask of design person_channels L23 for a wrapped call).
+for C in 'sudo -u git flow-factory.sh cancel 7' 'env -u git flow-factory.sh cancel 7'; do
+  tf_run default "$C"
+  tf_expect ask "outside a worker, a person call behind a wrapper whose value is git: $C"
 done
 # The list test: the hook's own list, printed by sourcing the library, and
 # the engine's GIT_FETCH_PROGRAM_OPTS, each as sorted <program>:<options>.

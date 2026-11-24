@@ -55,12 +55,16 @@
 #      clone's -u, also inside a bundle of short options; every occurrence
 #      is read, its value attached or the next word, and a value that is not
 #      the plain word git-upload-pack (missing, an expansion, another
-#      program) is denied. git is found by program words, as rule 4 finds a
-#      person call, behind wrappers and inside bash -c. A remote.<name>.
+#      program) is denied. git is every word whose last part is git, in any
+#      case, in every command of a chain and in quoted words that run as
+#      commands (bash -c, env -S, eval), so a git behind a wrapper counts. A remote.<name>.
 #      uploadpack key in the command's text, in any case and any spelling,
 #      is denied whatever its value. A command the parser cannot read is
-#      denied when it names fetch, pull, ls-remote or clone. Claude Code's
-#      own fetches do not go through this hook and are not guarded.
+#      denied when it names fetch, pull, ls-remote or clone. Not read: a git
+#      alias that runs a fetch, a program word that is a variable, words
+#      xargs or parallel add, a script file, and a shell reading its script
+#      from its input. Claude Code's own fetches do not go through this hook
+#      and are not guarded.
 #   2. Any session: a command naming the absolute factory directory, as
 #      written or with quotes and backslashes removed, is denied.
 #      The directory is <FLOW_FACTORY_MAIN>/<runtime dir>/factory when that
@@ -560,7 +564,7 @@ _tf_target() {
   local b="${1##*/}"
   _tf_is_script "$1" && return 0
   _tf_glob_name "$1" && return 0
-  case "$b" in gh|eval|find|[Gg][Ii][Tt]) return 0 ;; esac
+  case "$b" in gh|eval|find) return 0 ;; esac
   case "$1" in *'$'*) return 0 ;; esac
   _bd_is_language "$b" && return 0
   _bd_is_shell "$b" && return 0
@@ -915,9 +919,6 @@ _tf_dispatch() {
   # read, whatever its subcommand.
   if [ "${TOKQ[i]:-0}" != 1 ] && _tf_glob_name "$w"; then TF_CALLS+=("unread	"); return 0; fi
   if [ "$b" = gh ]; then _tf_gh_post "$i" && TF_POST=1; return 0; fi
-  if [ "${TF_GITCHK:-0}" = 1 ]; then
-    case "$b" in [Gg][Ii][Tt]) _tf_git_program "$i" || TF_GITBAD=1; return 0 ;; esac
-  fi
   if [ "${TOKE[i]:-0}" = 1 ] || [[ "$w" == *'$'* ]]; then
     # A program named by a variable, in a command that names the script. A
     # word that names the script and expands outside quotes
@@ -1093,6 +1094,14 @@ _tf_scan_text() {
     TF_NSEG=$((TF_NSEG + 1))
     _bd_words "$seg" || { TF_SCAN_FAIL=1; continue; }
     n=${#TOK[@]}
+    # The worker's git check (_tf_worker_git): every word of the segment
+    # whose last part is git, in any case, is read as a git call, so a git
+    # behind a wrapper, or a wrapper's value that is git, is never skipped.
+    if [ "${TF_GITCHK:-0}" = 1 ]; then
+      for ((k = 0; k < n; k++)); do
+        case "${TOK[k]##*/}" in [Gg][Ii][Tt]) _tf_git_program "$k" || TF_GITBAD=1 ;; esac
+      done
+    fi
     _tf_cmdword 0
     i=$BD_CMDI
     TF_SEGPRE=0; TF_ARGIN=0; wrap=""; nested=()
@@ -1272,8 +1281,9 @@ _tf_git_program() {
 # --config, --config-env, GIT_CONFIG_KEY_<n>, GIT_CONFIG_PARAMETERS, git
 # config) is denied whatever its value: it is found in the text, in any case
 # (git reads a key's section and name in any case). The options are found by
-# program words, in every command of a chain, behind a wrapper and in a
-# bash -c, as rule 4 finds a person call. A command the parser cannot read
+# words, in every command of a chain, behind a wrapper and in a bash -c
+# (_tf_scan_text reads each word that is git). A command with no git in it,
+# in any case, is not read. A command the parser cannot read
 # is denied when it names fetch, pull, ls-remote or clone.
 _tf_worker_git() {
   local nc=0 r=0 save="$TF_CMD"
@@ -1284,6 +1294,10 @@ _tf_worker_git() {
   case "$TF_STRIPPED" in *uploadpack*) r=1 ;; esac
   [ "$nc" = 1 ] || shopt -u nocasematch
   [ "$r" = 0 ] || return 1
+  shopt -s nocasematch
+  case "$TF_STRIPPED" in *git*) ;; *) r=2 ;; esac
+  [ "$nc" = 1 ] || shopt -u nocasematch
+  [ "$r" = 0 ] || return 0
   _tf_load_parser || return 1
   TF_CMD="$1"; TF_GITCHK=1; TF_GITBAD=0
   _tf_scan
