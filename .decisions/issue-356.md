@@ -254,6 +254,39 @@ artifacts:
   captured_at: '2026-11-24T19:32:53Z'
   goal_id: issue-356
   source: start
+- type: escalation-asked
+  captured_at: '2026-11-24T19:34:06Z'
+  question_id: q-20261124T193405Z-ae22c0
+  blocking: 'no'
+  class: permission
+  command: /flow:start 356 (B23)
+  situation:
+  - 'B23 edits the #356 body: adds the scope note after Depends on'
+  - and rewords the P2 item to 'state directory and the job's own clone'. The issue
+    is visible to others.
+- type: escalation-resolved
+  captured_at: '2026-11-24T19:34:40Z'
+  escalation_field: options
+  outcome: Post both edits after B1 is committed
+  question_id: q-20261124T193405Z-ae22c0
+- type: escalation-asked
+  captured_at: '2026-11-24T20:05:08Z'
+  question_id: q-20261124T200507Z-96bcea
+  blocking: 'yes'
+  class: decision
+  command: /flow:start 356 (B5 step 2)
+  situation:
+  - Bootstrap must run under the worker sandbox without a claude worker. srt (the
+    sandbox library Claude Code uses
+  - npm @anthropic-ai/sandbox-runtime
+  - fixed version 0.0.81
+  - needs Node 22.12+) works but do
+- type: escalation-resolved
+  captured_at: '2026-11-24T21:03:04Z'
+  escalation_field: options
+  outcome: srt 0.0.81 with an engine-derived settings file; free per job; srt becomes
+    a required tool recorded by P1
+  question_id: q-20261124T200507Z-96bcea
 ---
 
 ## Specification
@@ -318,3 +351,167 @@ _2026-11-24. Plan: ~/.claude/plans/factory-1c/plan.md (tasks B1-B25 with B10a an
 - Round 8: the outside reader passed with 8 notes; the critique found no P1 and one P2 (the bootstrap claude turn's setting sources), all fixed.
 - A mechanical check of the wave order (check-waves.py) passes after moving B5 steps 3-4 to wave 4.
 - Result: PASS (no open blocking or P1 finding).
+
+## Plan decisions
+
+
+_Copied from ~/.claude/plans/factory-1c/decisions.md on 2026-11-24; binding on the 1c plan._
+
+### The user's answers (stored questions, all answered with option 1)
+
+- **Q1 scope** (q-20261124T082742Z-3602c7). After 1c every launch row still reads cost_cap_reached (1g; row 43c covers every launching state, and `choose` computes every fact a pair reads), so the shipped `next` launches no worker. AC5, AC7 and AC8 are shown through the test entry point, and #356 gets a scope note as #355 did. 1c builds the headless answer path: the answer is written to the clone's question store and a q- id is checked against the job's blocked question ids; the 1g facts it reads (open_questions_remaining, resolve_repeat_blocked) come from the seam.
+- **Q2 probe cap** (q-20261124T082742Z-ae0331). The probe cap goes from 30 to 40 USD. Each paid probe run still asks the user just before it starts.
+- **Q3 worker token** (q-20261124T082743Z-ce13e1). The read-only token is read from a macOS Keychain item named in a user-only setting and written into the job's own gh config folder (GH_CONFIG_DIR); nothing goes in a plist, and GH_TOKEN stays denied by the sandbox. Design edit: worker_github_access option 2 and settings_keys L27 (`worker.ghTokenEnv` is replaced).
+- **Q4 engine fetch** (q-20261124T082743Z-127b57). The engine's own git gets a per-call credential helper that uses the person's gh login, so a private https origin fetches. Workers do not get it.
+- **Q5 bootstrap** (q-20261124T082744Z-1536ce). Bootstrap, including the rerunOn install commands, runs under the worker sandbox settings with network to the allowed hosts only; an install that needs another host fails and says so. Design edit: worktrees_ports_bootstrap_auth L39.
+- **Q6 hold record** (q-20261124T082744Z-1bc0eb). `await` writes its poll into the job's io folder; the engine checks it and owns the hold record. Design edit: execution_model L36.
+
+### Settled by the sources
+
+- **executor_can_confirm** is false for the headless runner, in auto mode and when the mode is unknown (T:facts.executor_can_confirm). **interactive_presence** comes from the heartbeat record whatever executor runs `next` (T:facts.interactive_presence), so a headless pass beside a present session holds questions.
+- **Launch-context check:** only `run --scheduled` re-runs P13 and refuses on a mismatch; terminal runners and the interactive executor do not read P13 (design phasing L31).
+- **AC6** names only the `flow-factory.sh runner print-launchd` and `print-cron` CLI.
+- **Assignment and label** are written after the prepare directive succeeds (T:11).
+- **P2 session_end_writes** is measured first; the hook change in design changed_files L31 is made only if it measures no-go (as 1b's Q5).
+- **The rerunOn re-bootstrap** is built in 1c, because the registry files it under 1c (as 1b's Q4).
+- **worktreeRoot** default is `${XDG_STATE_HOME:-~/.local/state}/flow-factory` (settings_keys L38); no second `flow-factory` level is added. A root inside the repository is refused, as one under the Claude config folder is (failure_modes L66).
+- **Worker file tools:** AC3 requires that a worker cannot write outside its clone or read the person's credentials, so the worker settings deny those paths to Read, Edit and Write as well as to Bash (P16 checked Bash only).
+- **Questions copied into the job folder at a terminal state** (interactive_executor L6) are built in 1c.
+
+### Taken on the maps' recommendation
+
+Marked "design edit" where the choice changes design text.
+
+- Worker-area hash: the main checkout's real path. The resolved worker area is recorded in probes.json, and a later change is refused.
+- COMPOSE_PROJECT_NAME: `<repo>-issue-<N>`. PORT, FLOW_FACTORY_SLOT and COMPOSE_PROJECT_NAME are set after extraEnv, as FLOW_STATE_DIR is. A slot number is the lowest free number, not a count of holders.
+- Hosts: the design's fixed list plus a user-only `worker.allowedHosts` (design edit: settings_keys).
+- `--upload-pack`: the worker's git guard allows only `git-upload-pack`; Claude Code's own fetches are not guarded.
+- P16 no-go or `unavailable_refused` not go: every worker launch is refused.
+- `question_stored` is raised by `next` and `wait`, which scan each job's question store; `worker_parked` is mapped by the launcher when the worker exits after `await` printed PARK.
+- The permission mode reaches the engine through a PreToolUse hook that records it on each `next` or `wait` call of the session.
+- `answer` stores the event only; the manual runs `next` right after it.
+- AC8's result set: the fields that exist in 1c, plus one run to ready using seam stand-ins for later-phase facts.
+- Row 41p is shown with a real executor_can_confirm and only its 1g fact from the seam.
+- P9's auto-mode check that merge and push asks reach the person gets a deferred part naming the later phase; AC9 covers confirm items only.
+- One runner plist serves P13 and the runner (design edit: runner L32).
+- `runner start` from a Claude session needs default mode and tier-gate's ask.
+- `run` without `--no-merge` is refused in phase 1 (design edit: runner).
+- Headless and interactive `next` may run together; locks keep them apart.
+- P16 `unavailable_refused`: a launcher self-test that starts a sandbox, plus one experiment the user runs, with a control run that does start.
+- The environment group leaves claude's version out of its compared keys (design phasing L29).
+- CI: the plan checks the Linux test-part times after the new test files are added (part 4 took 40m52s of 45 on 2026-11-24).
+
+### Plan questions (plan section 6), answered 2026-11-24
+
+The user's answers (all option 1):
+- **O2 P13 check** (q-20261124T105124Z-22c48e). `run` is always checked; `next` and `probe` are refused only when they claim a launch context (`--scheduled`, or FLOW_FACTORY_LAUNCH_CONTEXT set) that does not match the record. A caller that claims no context is never refused. This narrows "Launch-context check" above; the issue's P13 text and design probes L77 stay.
+- **O4 P2 writes** (q-20261124T105125Z-53766d). SessionEnd writes inside the job's own clone count as allowed. Design edit: probes L11 becomes "SessionEnd writes only to the per-job state dir and the job's own clone"; the #356 P2 item is reworded to match (shown to the user before posting). B22 is not needed unless P2 finds writes elsewhere.
+- **O6 automatic P13 re-run** (q-20261124T105125Z-121ae3). The scheduled runner's automatic P13 re-run may spend up to P13_BUDGET_USD (0.50 USD) without asking, only while the probe cap has room, and records the spend. Every other paid probe run still asks first.
+- **O7 P14** (q-20261124T105126Z-93c5bc). P14 with a probe prompt counts as the real await; probe-results.md says the prompt is the probe's.
+
+Taken on the plan's recommendation (not asked; each changes only choices made on recommendation, or follows design text):
+- **O1:** `srt` (@anthropic-ai/sandbox-runtime, fixed version) if B5 step 1 confirms from its docs that it takes the same settings; otherwise one-turn claude for bootstrap and sandbox-exec for the self-test.
+- **O3:** `await` call 18 prints PARK, as design interactive_executor L25 says.
+- **O5:** `next` and `wait` refuse with one status line when they run inside a sandboxed Bash.
+- **O8:** prepare records the path and sha256 of config-loading files bootstrap creates in ignored folders; the pre-launch check skips a listed unchanged file and refuses a new or changed one.
+- **O9:** explicit deny rules for named paths; the rest of "outside the clone" rests on the working-directory scope, checked live by P16 `file_tools_denied`. Changes the wording of "Worker file tools" above.
+- **O10:** the PreToolUse hook also records the mode on each person subcommand call.
+- **O11 unasked P13 spend** (q-20261124T143826Z-bef787, the user's answer, option 1). The automatic P13 re-run spends without asking only when the record already holds P13 go for the same label and plist or cron hash. A new context needs a one-time approval written by a terminal-only step run just before the plist is loaded; without it the re-run skips the paid part and `run --scheduled` stops naming the approval step. Design runner L3 gets a sentence saying the check does not stop a session that hides the command and detaches it. This narrows O6.
+
+### CI split (added 2026-11-24, after a side note on run 45280564231)
+
+- The Linux test parts split files by position (index mod N, `tests/run.sh:158-193`), and part 4 holds both long factory files (e2e-factory-probe ~1,299 s, e2e-factory-engine ~363 s, run alone). Part 4 took 40m52s of its 45-minute limit on 5c8215f4. 1c adds factory test files, which also shift positions.
+- 1c changes the split so that no Linux part is planned above 30 minutes, without raising the 45-minute limit: the long factory files each get a part of their own (for example a file marker run.sh reads, or a separate CI job for them), with a test of run.sh's selection, and B25 checks every part's measured time on the PR's CI run against 30 minutes.
+
+### Choices made by the review fixes (rounds 3-8)
+
+Collected 2026-11-24 from fixes-3.md to fixes-8.md and the plan text they point to, at a3fed669. Each bullet gives the choice, the task, the source, and two checks: whether it changes a user answer above ("answer"), and whether it changes behaviour for an ordinary flow session with no FLOW_FACTORY_JOB set ("outside"). Two items the task named come from round 1 or from the plan itself; their source says so. Test-only plumbing (fixture keys, stand-in knobs, harness helpers) is left out, except where it splits a test file.
+
+Clones, prepare and bootstrap
+- The clone is made with `--no-hardlinks`, and CL1 checks a link count of 1; design edit stages L49. B1 step 23a, B7. fixes-4 P1-1. Answer: no. Outside: no.
+- The launch-time fetch runs before the job lock; a failed fetch is a new not_started reason, `fetch_failed`. B2, B4, B8 step 3. fixes-3 P3-4. Answer: no. Outside: no.
+- `fetch_origin(main, branches)` fetches one `+refs/heads/<b>:refs/remotes/origin/<b>` per branch with `fetch_base`'s flags, and `_branch_ok` moves into `_flow_factory_git.py`. B4. fixes-5 NOTE 5. Answer: no. Outside: no.
+- The worker-area name reuses `git_address`: `<owner>_<repo>`, or `local_<basename>` for a local or unknown origin. B3. fixes-4 NOTE 1. Answer: no. Outside: no.
+- Under O1's claude branch, bootstrap is a script the engine writes, with the outcome read from a file, never from the model; the script and outcome files are removed and rewritten under the no-link rule before each bootstrap. B5 step 2, B7. fixes-3 P2-6, fixes-4 P3-2. Answer: no. Outside: no.
+- The bootstrap claude turn has a budget, `BOOTSTRAP_BUDGET_USD`, charged to the job's cost under stage `prepare`; it does not ask first (it is a job cost, not a probe run). B5 step 2, B7. fixes-6 P3-5. Answer: no (Q2 covers probe runs). Outside: no.
+- The bootstrap turn loads no user, project or local setting source and no plugin, allows exactly `Bash(bash <script>)` and runs with `--permission-prompts none`; if an empty `--setting-sources` is refused it uses a scratch `CLAUDE_CONFIG_DIR` under J; if neither works B5 stops and asks the user. The residual that the model can write `bootstrap.jsonl` itself is appended to design residual_risks. B5 step 2. fixes-8 P2-1. Answer: no. Outside: no.
+- Bootstrap's settings deny reads of every job's `gh/` folder. B8. fixes-3 P3-5. Answer: no. Outside: no.
+- Bootstrap sets `XDG_CACHE_HOME`, `npm_config_cache` and `PIP_CACHE_DIR` to `<state>/cache`, and a refused write path is recorded as `refused_write`. B5 step 2, B7. fixes-6 P3-7. Answer: no (fits Q5). Outside: no.
+- A prepare needs no `claude` unless its bootstrap turn runs under O1's claude branch; there a missing `claude` fails prepare `bootstrap_failed`/`claude_missing`. B7 step 2. fixes-8 NOTE 1. Answer: no. Outside: no.
+- The config-loading part of 1e's protected check is built in 1c (`prelaunch_config_loading`, reason `worker_config_loading`); 1e keeps `prelaunch_protected_failed`. The list covers `.claude/`, `.mcp.json`, `**/CLAUDE.md`, `**/CLAUDE.local.md`, `.flow/workflows/**` and `.flow/triggers/**`, and the check also runs before bootstrap on a reused clone. B8, B7. fixes-1 P1-1 (round 1), fixes-3 P2-6, fixes-5 NOTE 6. Answer: no. Outside: no.
+
+Worker sandbox and settings
+- If a temporary folder is writable by default, `TMPDIR` moves under the job's state folder and the shared temporary folders are denied; P16 gains `tmp_writes`; B8 stops and asks if neither is possible. B8 step 0, B20. fixes-3 P2-7. Answer: no. Outside: no.
+- The sandbox runner is found by name through the launching process's PATH, not an absolute path. B5. fixes-4 BLOCK 2. Answer: no. Outside: no.
+- P16 records a worker-settings fingerprint; when the builder's settings differ, every worker launch is refused `sandbox_unchecked` naming `worker_settings_changed`; design edit worker_github_access L102. B8 step 7, B20. fixes-4 P2-3. Answer: no. Outside: no.
+- A clone whose project settings, base content included, hold `permissions.additionalDirectories` or an Edit or Write allow rule outside the clone gets no worker launch. B8 (SB-L7b). fixes-5 P3-4. Answer: no (O9 rests on the scope; this keeps the scope from widening). Outside: no.
+- While P16 does not show hooks run inside the sandbox, a clone whose settings hold `hooks` or another key that runs a command is refused; if project `enabledPlugins` loads a plugin's hooks into the worker, B8 stops and asks the user (this repository's base settings enable one plugin). B8, B20 (`hooks_sandboxed`). fixes-6 P2-4. Answer: no. Outside: no.
+- P16 run A loads a scratch plugin copy with one added SessionStart hook and records `plugin_hooks_sandboxed`; a not-true value after B21's live run stops and asks the user. B8 step 9, B20. fixes-7 P1-1. Answer: no. Outside: no.
+- Flow's Stop hook (`flow-goal-stop.sh`) and goal evaluator (`flow-goal-evaluator.sh`), when FLOW_FACTORY_JOB is set and not empty, run the deterministic checks with a variable (`FLOW_CHECKS_NO_EXEC=1`, name Inferred) under which no verification command runs, whatever the trust ledger or `executeVerificationCommands` says. The worker's own sandboxed run of the checks is unchanged; `.flow/goals/**` is not denied. B8 step 8. fixes-7 P1-1. Answer: no. Outside: no, with one scope note. Checked at a3fed669: the Stop hook runs the checks at `hooks/scripts/flow-goal-stop.sh:265`; the evaluator is reached only from the Stop hook's evaluator-loop branch (`flow-goal-stop.sh:473-485`) and runs the checks at `flow-goal-evaluator.sh:792`. Outside tests, only the launcher sets FLOW_FACTORY_JOB (`bin/_flow_factory_launch.py:304`), plus P2's own probe session (`bin/_flow_factory.py:4989`), so an ordinary session takes the unchanged branch. The new variable is read by `flow-run-deterministic-checks.sh`, which ordinary sessions also run (the Stop hook, `commands/start.md:1214`, `bin/flow-goal-judge-run.sh:83`); a session whose own environment already held that variable would skip its commands, and nothing in flow sets it on that path.
+- A `worker.allowedHosts` entry that does not match a host-name pattern (dot-separated labels, last label starting with a letter) refuses worker launches `sandbox_unchecked` naming `allowed_host` and fails prepare's bootstrap; the entry is never dropped. B2, B7, B8. fixes-8 P3-2. Answer: no (narrows the recommendation "Hosts"). Outside: no.
+- The engine reads worker-writable files only through `read_worker_file` (no link, regular file, size cap: 64 KiB for store files and `bootstrap.jsonl`, askHoldPolls x 512 bytes and at least 64 KiB for the poll record, 1 MiB for hashed config-loading files), and checks each folder level with `real_dir_or_refuse`; a refused poll record parks naming `question_store_refused`. B3, B5, B7, B8, B13. fixes-5 P2-1, fixes-6 NOTE 4. Answer: no. Outside: no.
+- `probe --environment --reset-worker-area` is a terminal-only way back from `worker_area_changed`, refused while a non-terminal job's clone is under the recorded area. B3. fixes-6 P3-4. Answer: no. Outside: no.
+
+Worker token
+- The gh-config writer is split out as `write_gh_config`; P7 writes no token, and P16 run A writes the read-only token into its own probe gh folder and removes `hosts.yml` when it ends. B9 step 2, B20. fixes-3 P2-2, fixes-4 P3-1. Answer: no, read as the test of Q3's worker setup; Q3 names only the job's gh folder, so the probe folder is a second, short-lived place. Outside: no.
+- `hosts.yml` is removed in `revoke_and_kill` and in `liveness`'s no-lease branch, so a killed launcher does not leave the token while the job is parked. B9. fixes-6 P3-3. Answer: no. Outside: no.
+- If gh needs a writable folder, only GH_CONFIG_DIR (with `hosts.yml`) moves to `state/gh/`; `gitconfig`, GIT_CONFIG_GLOBAL and XDG_CONFIG_HOME stay in the launcher-written `gh/`, which is denied to Edit, Write and sandboxed writes. B9, B8, B20. fixes-7 P2-1. Answer: no (still the job's own gh folder). Outside: no.
+- `readonly_token_gh` is go only when `gh issue list` also succeeds inside the sandbox with the per-job gh folder; design worker_github_access L105 names P16 only. B1 step 10, B20. fixes-6 P2-1. Answer: no. Outside: no.
+- Worker text the engine copies or posts has the token replaced (`redact_token`: the literal value and GitHub's token forms): the `J/questions-final/` copy, the hold record's `text`, the relaunch prompt's question line and the `question` notice. The worker's raw stream file in `J/results/` and an encoded token are stated residuals, appended to design residual_risks. B13, B14, B1 step 27. fixes-3 P3-7, fixes-8 NOTE 7 and P3-1. Answer: no (option (b), which would leave the token in J, was rejected to keep Q3). Outside: no.
+- P13 gains `keychain_read` and `engine_fetch`, and the runner's PATH gains `security`'s directory (design edit runner L28, B1 step 16a). B1, B17, B20. fixes-3 P3-6, fixes-4 P3-8. Answer: no. Outside: no.
+- P13's control children use a scratch record copy with `facts.worker_token` removed, so they send no write-check request. B20 step 3. fixes-4 P3-3. Answer: no. Outside: no.
+
+Questions, hold and await
+- The launcher validates a worker's park hint with the scan's own reader and writes the hold record when none exists; the scan raises `question_stored` only for a qid with no hold record. B13. fixes-3 P1-1. Answer: no (fits Q6: the engine owns the hold record). Outside: no.
+- The post-stage check fails a stage for every blocking question stored during the run with no engine answer (store ids at start recorded in the directive as `questions_at_start`), and for any question whose hold record is `held` with `answer_event` null. B2, B13. fixes-3 P2-1, fixes-6 NOTE 2. Answer: no. Outside: no.
+- The hold reserve is taken from the run's share: `--max-budget-usd` is `limit + reserve`, the same reserve enters `worker_budget_paused`, and B21 step 8 asks the user if any stage has no room. The PAUSED line gains `reserve=` only when the reserve is above 0. B1 step 17c, B13, B21. fixes-3 P2-3, fixes-8 NOTE 6. Answer: no (keeps phase 1a's A.10). Outside: no.
+- `await` takes the job from the caller's lease, checks the qid pattern first, and prints PARK with no lease or a foreign qid. B13. fixes-4 P3-6. Answer: no. Outside: no.
+- `await` prints PARK, exit 0, when the wrapper finds no factory, and in place of any refusal from the dispatch's checks; `await` and `question` are outside the enabled gate. B13 steps 6a and 7. fixes-5 P2-2, fixes-7 NOTE 1. Answer: no. Outside: no (only callers of `flow-factory.sh await`).
+- B13 step 0 checks, before later tasks build on it, that `ps` from a sandboxed Bash reaches the session's claude; if it stops short, the implementer stops and asks the user. P16 gains `ancestry_readable`. B13, B20. fixes-5 P2-2. Answer: no. Outside: no.
+- The resolve-stage park goes through T:43qr or T:44b, which read a 1g fact. B13. fixes-5 P3-5. Answer: no. Outside: no.
+- The scan covers each job in a `question_stored` state whose job.json names a `worktree`, with or without a live lease. B13. fixes-5 NOTE 7. Answer: no. Outside: no.
+- The engine parses the question store itself with `yaml.safe_load`; `flow-question.sh answer` runs with `F/python-bin/python3` (a two-line script that execs the recorded interpreter) first on PATH; new reasons `question_store_unreadable` and `question_store_unwritable`. B13, B14. fixes-6 P2-3. Answer: no. Outside: no.
+
+Mode records and session calls
+- Mode records live in one folder per user, `<state root>/flow-factory/sessions/modes/`, outside every F; the hook writes before every one of its decisions. B11. fixes-3 NOTE 10 and P3-3. Answer: no (refines the recommendation on the PreToolUse hook). Outside: see the next two bullets.
+- A mode record is accepted when its `at` is at most 10 s before the caller's start, or later. For calls tier-gate asks about (`runner start`, in-session `confirm`, the always-ask subcommands, `answer --text`) the hook also records the parsed `command`; the engine accepts those calls only on a record whose `command` equals the call, for up to 900 s, and clears `command` after one use. Stated remaining limit: a declined ask leaves a record that a call hidden from tier-gate could use within 900 s. B11, B15, B17. fixes-4 P2-1, fixes-6 P1-1. Answer: no. Outside: no by itself.
+- The mode-record writer, the sessions-folder rule, the person-call rule and the `runner start` and `run` rules run in `tier-gate.sh` before its in-a-factory check, for every non-worker payload that passes its pre-filter (`flow-factory`, `_flow_factory` or `/factory` in the command). So from any repository, with or without a factory, a bare person call asks in default mode and is denied in auto mode, a chained person call is denied in every mode, and calls the hook writes for leave a mode record under the user's state root. B11 step 2, B17 step 5. fixes-4 P2-1, fixes-6 P1-1. Answer: no. Outside: yes, for sessions that run or name `flow-factory.sh` in a repository with no factory.
+- `factory-state-guard.sh` denies Write and Edit of a path holding `flow-factory/sessions` or `sessions/modes`, under any root, before its early exit for a repository with no factory; tier-factory's rule 2 denies session commands naming that folder. B11 step 2a. fixes-4 P2-1, fixes-7 P2-2. Answer: no. Outside: yes, an ordinary session's Write or Edit of any such path is denied in every repository.
+- The engine reads the mode-record root from probes.json `sessions_root`, recorded once with `worker_area` and removed only by the reset step; no `sessions_root` means no record is read (executor_can_confirm false). B2 step 6, B3, B11. fixes-7 P2-2. Answer: no. Outside: no.
+- `answer --choice` from a session is accepted in every mode; with no record in the window the channel is `session:pid-<claude pid>-<k>`; it is refused while the interactive group is stale. B15. fixes-4 P2-2. Answer: no. Outside: no.
+
+Runner, launch context and gates
+- The plist's argument tail is fixed at `run --watch --scheduled --no-merge`; `--sandbox`, `--github-api` and `--model` no longer enter it. B17. fixes-3 NOTE 2. Answer: no. Outside: no.
+- P13's matched controls start real processes against a scratch factory with no room in the cap, and `next`'s launch-context check is placed before the enabled gate. B17, B20. fixes-3 P2-5. Answer: no (fits O2). Outside: no.
+- `next` and `probe` gain a `--scheduled` flag that claims the context FLOW_FACTORY_LAUNCH_CONTEXT names and is refused, exit 5, when that variable is unset. B17 step 3a. fixes-6 P2-2. Answer: no (fits O2). Outside: no.
+- The O11 approval is single use (removed before the paid turn starts, whatever P13 then records), a new approval replaces an unused one, and an approval older than 3600 seconds is ignored and removed (window Inferred from "just before the plist is loaded"). B17 step 3b. Source: plan B17 interface, written when O11 was applied, not a fixes file. Answer: narrows O11, which named no time limit. Outside: no.
+- `wait` is behind the enabled gate, as `next` is; `run` and `runner` are dispatched outside it (`runner print-launchd|print-cron` never reads `flow.factory.enabled`). B16, B17 step 6. fixes-7 NOTE 1. Answer: no. Outside: no.
+- `wait` runs the sync's reads read only and wakes on a changed `sync_fingerprint` (with the issue digest computed in memory), a PR change or a labelled issue with no job; it writes nothing. B16. fixes-5 NOTE 4, fixes-6 NOTE 7. Answer: no. Outside: no.
+- Once it holds the lock, the runner writes `F/runner.pid`; a `--watch` runner whose pass `factory_path_check` refuses exits 5; a `--watch` runner does not stop when F is removed, only on a signal; the `--no-merge` refusal is part of `run`'s argument check. B17 steps 1 and 7. fixes-8 NOTE 4. Answer: no. Outside: no.
+- A probe run with a worker or judge directive reserves the cap in the live record's spend under the lock before it prints the launch step; the directive field `max_budget_cap_usd` is applied as `min(limit + reserve, cap)`. B2, B13, B20, B21. fixes-4 P1-2. Answer: no (keeps Q2's 40 USD cap and the ask before each paid run). Outside: no.
+- B21 runs the environment group before P16, and P16 gives not_run naming P3 when no token fingerprint is recorded. B21 steps 4-6. fixes-3 P2-2. Answer: no. Outside: no.
+
+Design text and tests
+- Design edits made on a reviewer's recommendation, not on a user answer: stages L49 (`--no-hardlinks`), worker_github_access L102 (settings fingerprint) and L105 (P16 only), runner L28 (`security`'s directory), person_channels L46 and residual_risks[2] (a path built at run time and the session mode record), and appended residual_risks entries for the raw stream file, an encoded token and, under O1's claude branch, a model-written `bootstrap.jsonl`. B1 steps 9, 10, 16a, 23a, 26, 27; B5 step 2. fixes-3 P3-6, fixes-4, fixes-5, fixes-6 P2-1, fixes-8 NOTE 7, P2-1, P3-1. Answer: no. Outside: no.
+- The write-check scenarios move to a new Linux-only file, `tests/e2e-factory-engine-token-check.test.sh`, with its own `e2e_stub_start recheck` line; `_fe_record` starts no stub. B9. fixes-7 BLOCK 1. Answer: no. Outside: no.
+- `tests/e2e-factory-probe.test.sh` is split in two after B9, B17 and B20, into the new `tests/e2e-factory-probe-2.test.sh` with shared helpers in `tests/lib/factory-probe-e2e.sh`, each file planned at 25 minutes or less; both stay Linux only. B23a step 7. Source: plan B23a step 7 (listed in fixes-8 NOTE 8). Answer: no (carries out the CI split above). Outside: no.
+- A task that edits an existing script under `hooks/` runs every `*.test.sh` that names it. Plan section 3. fixes-8 NOTE 2. Answer: no. Outside: no.
+
+### Review-fix choices confirmed by the user (2026-11-24, all option 1)
+
+- q-20261124T182001Z-5db5c0: tier-gate checks every session `flow-factory.sh` call in any repository (ask in default mode, deny in auto mode and for chained calls), and writes the mode record.
+- q-20261124T182001Z-65e7b8: factory-state-guard denies Write and Edit of paths holding `flow-factory/sessions` or `sessions/modes` in every repository.
+- q-20261124T182002Z-a9af38: the O11 approval is used once and expires after 3600 seconds.
+
+### Bootstrap runner cost (2026-11-24)
+
+- O1's fallback (bootstrap as a one-turn `claude -p`) would charge a model call to every prepare and re-bootstrap without asking, and pass the commands through a model. If B5 step 1 rules out `srt`, the choice goes to the user before B5 step 2 is built; it is not taken on recommendation.
+
+### Free checks (2026-11-24; findings in impl-notes.md "Free checks")
+
+- **Runner (user's answer, q-20261124T200507Z-96bcea, option 1):** bootstrap and the launcher self-test use srt (@anthropic-ai/sandbox-runtime 0.0.81, Node 22.12 or later), with an srt settings file the engine derives from `worker_sandbox_settings`. srt is a required tool that P1 records; no claude -p bootstrap branch is built.
+- **Startup text (B5 step 1a), taken without asking:** no paid run (no documented way to make the sandbox fail at start on macOS). SB-L11 maps an exit before any event, and also maps the documented runtime text "Sandbox is required but failed to initialize" in the worker's stream to `sandbox_unavailable`.
+- **Temp folder (B8 step 0), taken without asking:** the launcher sets `CLAUDE_CODE_TMPDIR` to a short per-job path under the state folder (TMPDIR is reset by Claude Code); P16 `tmp_writes` checks it live, and a path the docs' length rule would ignore refuses the launch.
+- **Deny rules (B8, replaces O9's form), taken without asking:** only `Read(...)` and `Edit(...)` deny rules are written (Write, Grep and Glob rules do not match; Read covers Grep and Glob, Edit covers Write), with absolute paths as `//path`. The worker settings also set `permissions.blockWritesOutsideWorkingDirectories` (Claude Code 2.1.314 or later), so writes outside the clone and the added io folder are refused without a catch-all deny. `network.strictAllowlist` is set. SB-L16 keeps explicit Edit denies for `.git/info/**` and `.git/config.worktree`.
+- **`await`'s job (B13 step 0), taken without asking:** `ps` cannot run inside the macOS sandbox and Linux hides ancestors, so `await` finds its job by writing a probe file into each live lease's io folder; the one folder it can write is its own job (the sandbox allows writes only to the job's own io and state). Fail closed: no writable folder or more than one gives PARK.
+- **Sandboxed-Bash sign (B18 step 0), taken without asking:** the documented proxy variables (localhost with an `srt` user name), plus `SANDBOX_RUNTIME=1`; no ancestor sign, so step 0a is not built. The live confirmation is part of the user's P9 sessions in B21.
