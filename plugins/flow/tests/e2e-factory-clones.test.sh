@@ -405,19 +405,22 @@ fe_new cl12l-sessions-root
 # Source: plan B3 step 2 (sessions_root, the default worker root's state
 # root: an absolute XDG_STATE_HOME, else <home>/.local/state, whatever
 # worktreeRoot says); spec "Record shapes" (written once with worker_area).
-e2e_describe "XDG_STATE_HOME=rel/x: area; XDG_STATE_HOME=\$E2E_DIR/other: area again; a second checkout with XDG_STATE_HOME=\$E2E_DIR/xdg and worktreeRoot set"
+e2e_describe "worktreeRoot \$E2E_DIR/root, so the area does not follow XDG_STATE_HOME. XDG_STATE_HOME=rel/x: area; XDG_STATE_HOME=\$E2E_DIR/other: area again; a second checkout with XDG_STATE_HOME=\$E2E_DIR/xdg"
 cl_seed https://github.com/o/r.git
+e2e_user_settings "{\"flow\":{\"factory\":{\"worktreeRoot\":\"$E2E_DIR/root\"}}}"
+CL_AREA="$(cl_phys "$E2E_DIR")/root/o_r-$CL_HASH"
 fe_py "$CL_PRE
 os.environ['XDG_STATE_HOME'] = 'rel/x'
 show('area', jobs.area, paths)"
+e2e_expect_equal "area OK $CL_AREA" "$(cl_line 'area ')" "the first area"
 e2e_expect_equal "$E2E_HOME/.local/state" "$(cl_rec '.sessions_root')" "sessions_root with a relative XDG_STATE_HOME"
 fe_py "$CL_PRE
 os.environ['XDG_STATE_HOME'] = '$E2E_DIR/other'
 show('area', jobs.area, paths)"
+e2e_expect_equal "area OK $CL_AREA" "$(cl_line 'area ')" "the area with another XDG_STATE_HOME"
 e2e_expect_equal "$E2E_HOME/.local/state" "$(cl_rec '.sessions_root')" "sessions_root after a call with another XDG_STATE_HOME"
 _fe_in_scratch git clone -q "$E2E_DIR/origin.git" "$E2E_DIR/second"
 mkdir -p "$E2E_DIR/xdg"
-e2e_user_settings "{\"flow\":{\"factory\":{\"worktreeRoot\":\"$E2E_DIR/root\"}}}"
 fe_py "$CL_PRE
 os.environ['XDG_STATE_HOME'] = '$E2E_DIR/xdg'
 p2 = jobs.resolve(cwd='$E2E_DIR/second')
