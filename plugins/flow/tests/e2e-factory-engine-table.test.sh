@@ -44,6 +44,10 @@
 #   TB19 a 1b text is left deferred or given the wrong handler
 #   TB20 a handler that reads the issue sync sits in a pair that reads no
 #        issue fact, so it could run in a pass with no sync (R88)
+#   TB21 a settings number outside its schema bound is used as written:
+#        concurrency 5 lets a fifth job take a slot although the design caps
+#        it at 4, or 0 lets none; or a port or hold key below its minimum or
+#        above 65535 is used instead of its default
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -1046,3 +1050,69 @@ PY
 tb_py "$TB_CODE"
 e2e_expect_line "SEAM_REFUSED=bodies:judge:intake provider=built"
 e2e_expect_line "accepted judge:approve"
+
+# Source of the expected values: design settings_keys L15 ("1 (maximum 4)")
+# and the 1c design step "Invariants": concurrency above 4 reads as 4
+# (clamped, Inferred from "maximum 4"), below 1 as the default 1; a port or
+# hold key outside its bound reads as its default (ports.base 1024-65535,
+# Inferred in plan B2; ports.step at least 3; hold and presence keys at
+# least 1).
+read -r -d '' TB_CODE <<'PY' || true
+import time
+import _flow_factory_next as N
+import _flow_factory_jobs as jobs
+p = N.Pass(jobs.resolve(), 'headless', time.time())
+p.pass_id, p.open_jobs = 'p1', 0
+for holds in (0, 1, 3, 4):
+    p.holds = holds
+    jp = N.JobPass(p, 7, job('intake', base='main', vouch_at='2026-11-16T00:00:00Z'))
+    b = jp.built({'pending_keys': None})
+    print('holds=%d slot_free=%s slot_available=%s' % (holds, b['slot_free'](), b['slot_available']()))
+for label, args, kw in (('concurrency 5', (5, 1, 1), {'maximum': 4, 'clamp': True}),
+                        ('concurrency 4', (4, 1, 1), {'maximum': 4, 'clamp': True}),
+                        ('concurrency 0', (0, 1, 1), {'maximum': 4, 'clamp': True}),
+                        ('concurrency true', (True, 1, 1), {'maximum': 4, 'clamp': True}),
+                        ('ports.base 70000', (70000, 5100, 1024), {'maximum': 65535}),
+                        ('ports.base 65535', (65535, 5100, 1024), {'maximum': 65535}),
+                        ('ports.base 1023', (1023, 5100, 1024), {'maximum': 65535}),
+                        ('ports.step 2', (2, 10, 3), {}),
+                        ('ports.step 3', (3, 10, 3), {}),
+                        ('askHoldPolls 0', (0, 18, 1), {}),
+                        ('presenceTimeoutSeconds 1', (1, 300, 1), {})):
+    print('%s -> %r' % (label, N._number(*args, **kw)))
+PY
+
+_flow_test_begin "factory table: concurrency above its maximum reads as 4 where next reads it, and out-of-range numbers read as their default (TB21)"
+fe_new tb23-concurrency-clamp
+e2e_repo main
+fe_record
+fe_settings '{"flow":{"factory":{"concurrency":5}}}'
+e2e_describe "user settings set flow.factory.concurrency 5; a JobPass of a job that holds no slot sees slot_free and slot_available true with 0, 1 or 3 slots held and false with 4, so the value is read as 4; _number gives 4 for 5 with the clamp, the default 1 for 0 and for true, the default 5100 for a port base of 70000 or 1023, the default 10 for a port step of 2, the default 18 for askHoldPolls 0"
+tb_py "$TB_CODE"
+e2e_expect_line "holds=0 slot_free=True slot_available=True"
+e2e_expect_line "holds=1 slot_free=True slot_available=True"
+e2e_expect_line "holds=3 slot_free=True slot_available=True"
+e2e_expect_line "holds=4 slot_free=False slot_available=False"
+e2e_expect_line "concurrency 5 -> 4"
+e2e_expect_line "concurrency 4 -> 4"
+e2e_expect_line "concurrency 0 -> 1"
+e2e_expect_line "concurrency true -> 1"
+e2e_expect_line "ports.base 70000 -> 5100"
+e2e_expect_line "ports.base 65535 -> 65535"
+e2e_expect_line "ports.base 1023 -> 5100"
+e2e_expect_line "ports.step 2 -> 10"
+e2e_expect_line "ports.step 3 -> 3"
+e2e_expect_line "askHoldPolls 0 -> 18"
+e2e_expect_line "presenceTimeoutSeconds 1 -> 1"
+e2e_expect_err_lacks "Traceback"
+
+_flow_test_begin "factory table: concurrency 0 reads as the default 1 where next reads it (TB21)"
+fe_new tb24-concurrency-zero
+e2e_repo main
+fe_record
+fe_settings '{"flow":{"factory":{"concurrency":0}}}'
+e2e_describe "user settings set flow.factory.concurrency 0; a JobPass sees slot_free true with no slot held and false with one, so the value is read as the default 1"
+tb_py "$TB_CODE"
+e2e_expect_line "holds=0 slot_free=True slot_available=True"
+e2e_expect_line "holds=1 slot_free=False slot_available=False"
+e2e_expect_err_lacks "Traceback"

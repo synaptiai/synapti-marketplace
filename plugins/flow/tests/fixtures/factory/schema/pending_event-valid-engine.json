@@ -1,0 +1,17 @@
+{
+  "event": "question_stored",
+  "args": {
+    "qid": "q-20261124T082742Z-3602c7"
+  },
+  "channel": "engine",
+  "caller": {
+    "pid": 51200,
+    "start": "Mon Nov 16 11:40:05 2026",
+    "ancestry": [
+      51200,
+      1
+    ]
+  },
+  "facts": {},
+  "raised_at": "2026-11-16T11:52:41Z"
+}

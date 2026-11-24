@@ -42,7 +42,15 @@ settings cannot turn it on.
   with `model_unknown`), and under `worker` the `model`, `extraEnv`,
   `mcpConfig` and each stage's `maxBudgetUsd`, `timeoutSeconds` and
   `allowedTools` (the intake stage has `timeoutSeconds` only, which the
-  launcher passes to the intake judge).
+  launcher passes to the intake judge). A `concurrency` above 4 reads as 4.
+- The `flow.factory.*` settings for job clones and workers, none read yet:
+  `worktreeRoot`, `ports.base`, `ports.step`, `presenceTimeoutSeconds`,
+  `askHoldSeconds`, `askHoldPolls`, and under `worker` the
+  `ghTokenKeychainService` and `allowedHosts`, all from your user settings
+  only; and `bootstrap.commands`, `bootstrap.copy` and `bootstrap.rerunOn`,
+  the one factory section a repository's own settings can set, read from
+  the repository's settings at the job's base ref and from your user
+  settings.
 - `next` adds the `flow:needs-info` or `flow:needs-human` label (the names
   `labels.needsInfo` and `labels.needsHuman` set) to the issue when its job
   enters needs_info or needs_human, and removes it when the job leaves. Both

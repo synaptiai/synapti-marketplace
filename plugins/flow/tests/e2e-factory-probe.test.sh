@@ -5139,6 +5139,9 @@ $([ -e "$FP_DIR/answer.json.tmp" ] && echo yes || echo no)" "the answer written 
 #   X7 an export into a directory that holds an unrelated evidence/ or
 #      probes.json deletes or overwrites it; or an export over an earlier
 #      export is refused
+#   X27 the copy keeps sessions_root, a folder in the person's home that the
+#      exported record does not need, or drops worker_area, which it keeps
+#      with the home written as ~
 
 FP_TOKEN_TAIL="AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
 
@@ -5161,8 +5164,10 @@ d['probes']['P4']['reason'] = 'a log line held ghp_$FP_TOKEN_TAIL'
   printf '#!/bin/bash\nexec %s/.pyenv/bin/python3 "$@"\n' "$E2E_HOME" > "$ev/shim/gh"
 }
 
-_flow_test_begin "export: the copy holds no home path or token and validates (X1, X2, X5, X6)"
-_fp_export_scenario fp-export "probe --export docs/flow-factory: the record and the evidence are copied, HOME becomes ~, the record's token is removed, and evidence paths point into the copy"
+_flow_test_begin "export: the copy holds no home path or token and validates (X1, X2, X5, X6, X27)"
+_fp_export_scenario fp-export "probe --export docs/flow-factory: the record and the evidence are copied, HOME becomes ~, the record's token is removed, and evidence paths point into the copy; the record's worker_area is kept with HOME as ~ and its sessions_root is left out"
+jq --arg h "$E2E_HOME" '. + {worker_area: ($h + "/.local/state/flow-factory/octo_repo-0123456789ab"), sessions_root: ($h + "/.local/state")}' \
+  "$E2E_REPO/$FP_REC" > "$E2E_DIR/probes-1c.json" && mv "$E2E_DIR/probes-1c.json" "$E2E_REPO/$FP_REC"
 FP_SUM=$(cksum < "$E2E_REPO/$FP_REC")
 e2e_run_bin bin/flow-factory.sh probe --export docs/flow-factory
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
@@ -5174,6 +5179,10 @@ e2e_expect_equal "" "$(grep -rlF "$E2E_HOME" "$FP_OUTDIR")" "files in the copy h
 e2e_expect_equal "" "$(grep -rlF "$(cd "$E2E_HOME" && pwd -P)" "$FP_OUTDIR")" "files in the copy holding HOME's realpath"
 e2e_expect_equal "" "$(grep -rlE 'ghp_|gho_|ghs_|github_pat_' "$FP_OUTDIR")" "files in the copy holding a token prefix"
 e2e_expect_equal "~/.pyenv/versions/3.14.7/bin/python3.14" "$(_fp_get "$FP_OUTDIR/probes.json" 'd["interpreter"]')" "the interpreter in the copy"
+# Source: 1c spec "Record shapes" and plan B2 step 6 (export leaves sessions_root out).
+e2e_expect_equal "~/.local/state/flow-factory/octo_repo-0123456789ab" "$(_fp_get "$FP_OUTDIR/probes.json" 'd.get("worker_area")')" "the worker area in the copy"
+e2e_expect_equal "false" "$(_fp_get "$FP_OUTDIR/probes.json" '"sessions_root" in d')" "sessions_root in the copy"
+e2e_expect_equal "$E2E_HOME/.local/state" "$(_fp_get "$E2E_REPO/$FP_REC" 'd.get("sessions_root")')" "sessions_root in the runtime record"
 e2e_expect_equal '{"cwd": "~/work", "real": "~/work"}' "$(cat "$FP_OUTDIR/evidence/P5-1/stream.jsonl")" "the evidence text in the copy"
 e2e_expect_equal "yes" "$(_fp_get "$FP_OUTDIR/probes.json" '"yes" if "[token removed]" in d["probes"]["P4"]["reason"] else d["probes"]["P4"]["reason"]')" "the record's token is replaced"
 fe_mask_text "$FP_SUM" '<checksum> <size>'

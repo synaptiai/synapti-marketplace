@@ -19,6 +19,16 @@
       "type": "string",
       "pattern": "^(/|~/|\\$TMPDIR/)"
     },
+    "worker_area": {
+      "description": "This repository's worker area, <worktreeRoot>/<owner>_<repo>-<hash of the main checkout's path>, written once by the first prepare or probe that needs it; the engine refuses to prepare a job when the area it resolves is another. Removed only by probe --environment --reset-worker-area. A copy made by probe --export writes the user's home as ~ and a temporary folder as $TMPDIR.",
+      "type": "string",
+      "pattern": "^(/|~/|\\$TMPDIR/)"
+    },
+    "sessions_root": {
+      "description": "The state root that holds the sessions' permission-mode records (<root>/flow-factory/sessions/modes), written with worker_area and removed with it; the engine reads mode records only under it. probe --export leaves it out.",
+      "type": "string",
+      "pattern": "^/"
+    },
     "groups": {
       "description": "Each probe group, with the values its results were keyed on and when it ran. A group whose keyed values change is out of date.",
       "type": "object",
@@ -60,7 +70,7 @@
       "additionalProperties": false,
       "properties": {
         "keyed_on": {
-          "description": "Tool versions and other values the results depend on, for example claude_version, gh_version, git_version, interpreter, permission_mode, sandbox.",
+          "description": "Tool versions and other values the results depend on, for example claude_version, gh_version, git_version, interpreter, permission_mode, sandbox; the environment group's worker_token_sha256 (a prefix of the read-only token's sha256, never the token) and the platform group's worker_settings_sha256 (the fingerprint of the worker sandbox settings).",
           "type": "object",
           "minProperties": 1,
           "additionalProperties": { "type": "string", "minLength": 1 }

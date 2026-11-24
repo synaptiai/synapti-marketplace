@@ -8185,6 +8185,9 @@ def export_probes(args):
     tmp = os.path.realpath(tempfile.mkdtemp(prefix="flow-factory-export-"))
     try:
         out = json.loads(json.dumps(record))
+        # The mode records' root names a folder in the person's home, and
+        # nothing reads it from the exported copy.
+        out.pop("sessions_root", None)
         skipped, copied = [], []
 
         def copied_path(pid, ev):

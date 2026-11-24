@@ -49,6 +49,17 @@
       }
     },
     "holds_slot": { "type": "boolean" },
+    "slot": {
+      "description": "The worker slot the job holds, 0 to 3; null exactly when holds_slot is false. The slot gives the worker its ports.",
+      "type": ["integer", "null"],
+      "minimum": 0,
+      "maximum": 3
+    },
+    "blocked_questions": {
+      "description": "The ids of the worker questions the job is parked on, from its clone's question store; null when it is parked on none. A headless answer to a q- id is accepted only for an id listed here or held by this job.",
+      "type": ["array", "null"],
+      "items": { "$ref": "#/$defs/worker_question_id" }
+    },
     "directive": {
       "description": "The current directive id, or null.",
       "type": ["string", "null"],
@@ -245,7 +256,7 @@
         },
         "channel": {
           "type": "string",
-          "pattern": "^(terminal|launcher|session:.+|comment:[0-9]+)$"
+          "pattern": "^(terminal|launcher|engine|session:.+|comment:[0-9]+)$"
         },
         "caller": {
           "type": "object",
@@ -288,6 +299,11 @@
     "sha256": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$"
+    },
+    "worker_question_id": {
+      "description": "The id of a question in a job clone's question store, as bin/flow-question.sh mints it.",
+      "type": "string",
+      "pattern": "^q-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$"
     },
     "question_id": {
       "type": "string",

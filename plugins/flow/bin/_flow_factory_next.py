@@ -167,9 +167,16 @@ def _utc_at(epoch):
     return datetime.fromtimestamp(epoch, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _number(value, default, minimum=0):
+def _number(value, default, minimum=0, maximum=None, clamp=False):
+    """A settings number checked against its schema bounds, since
+    jobs.setting returns values unchecked: not a number (true included) or
+    below minimum gives default; above maximum gives maximum when clamp is
+    set (concurrency, design settings_keys "maximum 4"), else default (a port
+    or hold key)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)) or value < minimum:
         return default
+    if maximum is not None and value > maximum:
+        return maximum if clamp else default
     return value
 
 
@@ -352,8 +359,8 @@ class Pass:
     def setting(self, key, default=None):
         return jobs.setting(key, default)
 
-    def num(self, key, default, minimum=0):
-        return _number(self.setting(f"flow.factory.{key}", default), default, minimum)
+    def num(self, key, default, minimum=0, maximum=None, clamp=False):
+        return _number(self.setting(f"flow.factory.{key}", default), default, minimum, maximum, clamp)
 
     def status(self, group, line):
         if line not in self.lines[group]:
@@ -1230,7 +1237,7 @@ class JobPass:
 
     def built(self, sync=None):
         job = self.job
-        concurrency = self.p.num("concurrency", 1, 1)
+        concurrency = self.p.num("concurrency", 1, 1, maximum=4, clamp=True)
         max_open = self.p.num("maxOpenJobs", 5, 1)
         changes = job.get("pending_changes") or []
         return dict(self.built_1b(sync if sync is not None else {"pending_keys": None}), **{
