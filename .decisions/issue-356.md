@@ -515,3 +515,20 @@ Design text and tests
 - **Deny rules (B8, replaces O9's form), taken without asking:** only `Read(...)` and `Edit(...)` deny rules are written (Write, Grep and Glob rules do not match; Read covers Grep and Glob, Edit covers Write), with absolute paths as `//path`. The worker settings also set `permissions.blockWritesOutsideWorkingDirectories` (Claude Code 2.1.314 or later), so writes outside the clone and the added io folder are refused without a catch-all deny. `network.strictAllowlist` is set. SB-L16 keeps explicit Edit denies for `.git/info/**` and `.git/config.worktree`.
 - **`await`'s job (B13 step 0), taken without asking:** `ps` cannot run inside the macOS sandbox and Linux hides ancestors, so `await` finds its job by writing a probe file into each live lease's io folder; the one folder it can write is its own job (the sandbox allows writes only to the job's own io and state). Fail closed: no writable folder or more than one gives PARK.
 - **Sandboxed-Bash sign (B18 step 0), taken without asking:** the documented proxy variables (localhost with an `srt` user name), plus `SANDBOX_RUNTIME=1`; no ancestor sign, so step 0a is not built. The live confirmation is part of the user's P9 sessions in B21.
+
+## CI part plan
+
+## CI part plan
+
+- Planned Linux parts (step 6), computed 2026-11-24 from the "=== durations" blocks of every Linux part of run 45352943133 (a3fed669) and run 45347434358 (5c8215f4), each file's slower time of the two, and for e2e-factory-engine and e2e-factory-probe also part 4 of run 45280564231 (cc2018a0). Every log said "up to 4 at a time". File list: the branch head before B23a (162 files; the same test files as a3fed669, which differs only in fixtures). Own part = file seconds + 60 s. Shared part = max(longest non-alone file, sum of non-alone files / 4) + sum of its alone files + 180 s.
+
+| Part | Contents | Planned |
+|---|---|---|
+| 1 of 6 | e2e-factory-engine.test.sh, 551 s (run 45347434358) | 10.2 min |
+| 2 of 6 | e2e-factory-probe.test.sh, 1709 s (run 45347434358) | 29.5 min |
+| 3 of 6 | 40 shared files, longest 453 s, sum 2150 s | 12.0 min |
+| 4 of 6 | 40 shared files, longest 249 s, sum 1018 s; alone: e2e-factory-engine-next 662 s, e2e-eval-s1-replay 144 s, e2e-review-dedup 93 s | 22.2 min |
+| 5 of 6 | 40 shared files, longest 382 s, sum 2467 s | 13.3 min |
+| 6 of 6 | 40 shared files, longest 177 s, sum 1302 s; alone: block-unchecked-merge 38 s | 9.1 min |
+
+No shared part is above 30 minutes, so WF_REST_PARTS stays 4. These equal the plan's figures. The same numbers are in the comment above the matrix in flow-tests.yml.
