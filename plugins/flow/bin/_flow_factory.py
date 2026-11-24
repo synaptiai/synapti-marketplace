@@ -8,8 +8,9 @@ issues a deferred check names (ISSUE_1B to ISSUE_1F) are issues of
 synaptiai/synapti-marketplace, and the sandbox the GitHub write group may
 write to is approved in that epic's decision journal, <journal
 dir>/issue-353.md (APPROVAL_JOURNAL). Every probe mode but --verify-record,
---export and --interactive --step await (the stand-in worker's call, which
-runs in the worker's own scratch repository) refuses with exit 5 and
+--export, --environment --reset-worker-area (which only removes the worker
+area from the record) and --interactive --step await (the stand-in worker's
+call, which runs in the worker's own scratch repository) refuses with exit 5 and
 FACTORY_REFUSED=not_this_epic in a repository whose main checkout does not
 hold that journal, and with journal_dir_unreadable when journal-dir.sh, which
 finds the journal's folder, got no answer. --step await writes three files, all in the folder its
@@ -233,6 +234,18 @@ not_run, then deferred, else go):
   or the launch-context lines. Exits 0 when the record was written or the
   lines printed, 2 on a usage error and 5 with one FACTORY_REFUSED=<reason>
   line when it refuses.
+
+`probe --environment --reset-worker-area` removes the recorded worker area
+(worker_area) and sessions_root from the record, so the next prepare
+records the area the settings give then: the way back from
+worker_area_changed after a renamed or moved repository or a changed
+flow.factory.worktreeRoot. It runs no probe, makes no model call and removes
+no folder. It is accepted only from a controlling terminal with no Claude
+session above it (FACTORY_REFUSED=worker_area_reset_needs_terminal), and is
+refused while a job that is not merged, rejected or cancelled has its
+worktree under the recorded area (worker_area_in_use, naming the jobs).
+Prints PROBE_RESET_WORKER_AREA=removed area=<area> (or =none when nothing
+was recorded) and exits 0; 5 when it refuses.
 
 `probe --platform [--only P1,P2,P4,P5,P10,P16] [--cap-usd <usd>] [--model M]
        [--call-timeout-seconds S]` runs the platform group, keyed on claude --version, each run on
@@ -8326,10 +8339,10 @@ The probes record results for the factory epic of {EPIC_REPOSITORY}: a
 deferred check names one of that repository's phase issues
 ({ISSUE_1B} to {ISSUE_1F}), and the GitHub write group's sandbox is
 the one approved in that epic's decision journal, <journal dir>/{APPROVAL_JOURNAL}.
-Every mode but --verify-record, --export and --interactive --step await
-refuses with exit 5 and FACTORY_REFUSED=not_this_epic in a repository
-without that journal, and with journal_dir_unreadable when journal-dir.sh
-got no answer.
+Every mode but --verify-record, --export, --environment --reset-worker-area
+and --interactive --step await refuses with exit 5 and
+FACTORY_REFUSED=not_this_epic in a repository without that journal, and
+with journal_dir_unreadable when journal-dir.sh got no answer.
 
 --verify-record <file> checks a record and prints PROBES_RECORD=ok, or a
 line per failure: PROBES_CHECK_FAIL=, PROBES_STALE= for a probe or part
@@ -8477,6 +8490,7 @@ def main(argv):
     mode.add_argument("--interactive", action="store_true")
     mode.add_argument("--export", metavar="DIR")
     mode.add_argument("--skip", choices=sorted(SKIPPABLE), metavar="PROBE")
+    probe.add_argument("--reset-worker-area", action="store_true")
     probe.add_argument("--reason")
     probe.add_argument("--fallback")
     probe.add_argument("--ci-wait-seconds", type=whole_number, default=15)
@@ -8521,6 +8535,18 @@ def main(argv):
     if args.skip and not (args.reason and args.fallback):
         print("flow-factory.sh: probe --skip needs --reason and --fallback", file=sys.stderr)
         return 2
+    if args.reset_worker_area and not args.environment:
+        print("flow-factory.sh: --reset-worker-area goes with probe --environment", file=sys.stderr)
+        return 2
+    if args.environment and args.reset_worker_area:
+        # Before the epic, tools and interpreter checks: the reset only
+        # removes the worker area from the record, in any repository.
+        try:
+            import _flow_factory_jobs
+            return _flow_factory_jobs.reset_worker_area()
+        except Refused as r:
+            print(f"FACTORY_REFUSED={r}")
+            return 5
     # --step await is the stand-in worker's call, made from the worker's own
     # scratch repository; it writes only its --state file and, beside it,
     # <state>.tmp and polls.jsonl, and reads answer.json there.

@@ -104,7 +104,7 @@ OUTBOX_SCHEMA = os.path.join(ff.PLUGIN_ROOT, "schemas", "v1", "factory-outbox.sc
 KINDS = ("comment", "label_add", "label_remove", "assign_label", "pr_close")
 TIER_KEYS = ("push", "prCreate", "issueAssign", "issueCreate", "issueUpdate", "merge", "release")
 # The terminal states of references/factory-transitions.json.
-TERMINAL = ("merged", "rejected", "cancelled")
+TERMINAL = jobs.TERMINAL_STATES
 # The probe intent's marker names the probes' job key (_flow_factory.py
 # PROBE_JOB_MARKER).
 PROBE_JOB = "issue-0-j1"

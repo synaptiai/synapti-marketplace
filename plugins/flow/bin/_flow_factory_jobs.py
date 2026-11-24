@@ -18,6 +18,17 @@ Every engine module reads and writes job state through this module:
   read_state(paths), write_state(paths, state)          write only while this process holds the global lock
   jobs(paths) -> [(n, dict or Unreadable)], by issue number
   setting(key, default=None)                  one cascade-resolve.sh call per key and default, cached
+  area_name(paths) -> str                     <owner>_<repo>-<12 hex>, or local_<main dir>-<12 hex>
+  current_area(paths) -> str                  the area the settings give now; Refused(worker_area_refused)
+  record_area(record, current) -> bool        put worker_area and sessions_root in a probe record held by
+                                              the caller (under the probe lock); Refused(worker_area_changed)
+  area(paths) -> str                          current_area, recorded under the probe lock
+  job_folders(paths, n) -> dict               the job's folders in the area, made 0700, never through a link
+  job_state_dir(io_dir) -> str                <io_dir>/../state, made when missing, never through a link
+  read_worker_file(path, cap, offset=0) -> bytes, real_dir_or_refuse(path, root)
+                                              the only reads of a file a worker can write;
+                                              Refused(worker_file_refused path=<p> reason=<why>)
+  reset_worker_area() -> int                  probe --environment --reset-worker-area
   charge_run, launch_limit, turn_allowance, dearest_turn, usd_arg, stage_budget_line
 
 Every amount this module returns is a Decimal. Values written to job.json and
@@ -46,8 +57,11 @@ sys.path[:] = [p for p in sys.path if p and os.path.isabs(p) and os.path.realpat
 
 import collections
 import contextlib
+import errno
+import hashlib
 import json
 import re
+import stat
 import subprocess
 import time
 from datetime import UTC, datetime
@@ -75,6 +89,12 @@ COMMENT_CHANNEL = re.compile(r"^comment:([0-9]+)$")
 PENDING_NAME = re.compile(r"^[0-9]{20}-[a-z][a-z0-9_]*\.json$")
 CENT = Decimal("0.01")
 MIN_ALLOWANCE = Decimal("0.50")
+# The kind "terminal" states of references/factory-transitions.json.
+TERMINAL_STATES = ("merged", "rejected", "cancelled")
+# The area name's hash prefix: hex digits of sha256 of the main checkout's
+# real path.
+AREA_HASH_HEX = 12
+AREA_RESET = "flow-factory.sh probe --environment --reset-worker-area"
 # The runs a stage may make: each failed run adds 1 to attempt, rows 39,
 # 39d, 39l and 39ld relaunch while attempt < 2, and rows 43a and 43l park a
 # failure at attempt 2 (amendments.md A.10).
@@ -134,6 +154,244 @@ def factory_path_check(paths):
     if recorded and os.path.realpath(recorded) == os.path.realpath(paths.fdir):
         return None
     return f"FACTORY_REFUSED=factory_path_changed recorded={recorded or 'unreadable'} current={paths.fdir}"
+
+
+def _inside(path, folder):
+    """Whether path's real path is folder's real path or below it."""
+    if not folder:
+        return False
+    p, f = os.path.realpath(path), os.path.realpath(folder)
+    return p == f or p.startswith(f.rstrip(os.sep) + os.sep)
+
+
+def _state_root():
+    """$XDG_STATE_HOME when it is absolute, else <home>/.local/state."""
+    state = os.environ.get("XDG_STATE_HOME", "")
+    return state if os.path.isabs(state) else os.path.join(ff.user_home(), ".local", "state")
+
+
+def _worker_root():
+    """flow.factory.worktreeRoot, else <state root>/flow-factory, as its
+    real path. A root that is not an absolute path, or whose real path is
+    under ~/.claude, $CLAUDE_CONFIG_DIR or the main checkout, is refused."""
+    root = setting("flow.factory.worktreeRoot")
+    if root is None:
+        root = os.path.join(_state_root(), "flow-factory")
+    elif not isinstance(root, str) or not os.path.isabs(root):
+        raise Refused("worker_area_refused reason=relative")
+    return os.path.realpath(root)
+
+
+def area_name(paths):
+    """<owner>_<repo>-<hash> for a GitHub origin, else local_<basename of
+    the main checkout's real path>-<hash>: a local path, another host and no
+    origin alike. The hash is the first AREA_HASH_HEX hex digits of sha256 of
+    the main checkout's real path; each name keeps only [A-Za-z0-9._-]."""
+    import _flow_factory_git as fgit
+    main = os.path.realpath(paths.main)
+    try:
+        rc, out, _ = fgit.git(paths.fdir, ["config", "--get", "remote.origin.url"], paths.main, timeout=30)
+    except fgit.GitFailed:
+        rc, out = 1, ""
+    kind, repo = ff.git_address(out.strip()) if rc == 0 and out.strip() else ("unknown", None)
+    if kind == "github":
+        owner, _, name = repo.partition("/")
+        base = f"{owner}_{name}"
+    else:
+        base = "local_" + os.path.basename(main)
+    base = re.sub(r"[^A-Za-z0-9._-]", "_", base)
+    return f"{base}-{hashlib.sha256(main.encode()).hexdigest()[:AREA_HASH_HEX]}"
+
+
+def current_area(paths):
+    """The worker area the settings and the main checkout give now; nothing
+    is read from the probe record or made on disk."""
+    root = _worker_root()
+    refuse = (("claude_dir", os.path.join(ff.user_home(), ".claude")),
+              ("config_dir", os.environ.get("CLAUDE_CONFIG_DIR", "")),
+              ("main_checkout", paths.main))
+    for reason, folder in refuse:
+        if folder and os.path.isabs(folder) and _inside(root, folder):
+            raise Refused(f"worker_area_refused reason={reason}")
+    return os.path.join(root, area_name(paths))
+
+
+def record_area(record, current):
+    """Record current as the probe record's worker_area, with sessions_root,
+    when no worker_area is recorded (True: the caller writes the record);
+    False when the recorded one is current; Refused(worker_area_changed)
+    when it is another. The caller holds the probe lock."""
+    recorded = record.get("worker_area")
+    if not recorded:
+        record["worker_area"] = current
+        record["sessions_root"] = _state_root()
+        return True
+    if isinstance(recorded, str) and os.path.realpath(ff.expand_home(recorded)) == os.path.realpath(current):
+        return False
+    raise Refused(f"worker_area_changed recorded={recorded} current={current} next: {AREA_RESET}")
+
+
+def area(paths):
+    """This repository's worker area: current_area, recorded in probes.json
+    under the probe lock the first time (record_area). Called only by
+    prepare and the probes; a launch takes its paths from job.json."""
+    current = current_area(paths)
+    record_path = os.path.join(paths.fdir, "probes.json")
+    with ff.factory_lock(paths.fdir):
+        record = ff.read_record(record_path)
+        if record_area(record, current):
+            ff.write_record(record_path, record)
+    return current
+
+
+def _real_folder(path):
+    """Make path a folder of mode 0700 when nothing is there; refuse a link
+    or anything that is not a folder, leaving it as it is."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        try:
+            os.mkdir(path, 0o700)
+        except OSError as e:
+            raise Refused(f"worker_folder_refused path={path} reason=unwritable ({e.strerror})")
+        st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode):
+        raise Refused(f"worker_folder_refused path={path} reason=link")
+    if not stat.S_ISDIR(st.st_mode):
+        raise Refused(f"worker_folder_refused path={path} reason=not_folder")
+
+
+def job_folders(paths, n):
+    """{"worktree", "io_dir", "state"} of job n in the worker area: every
+    folder from the area down (worktrees, jobs/issue-N, io, io/in, io/out
+    and state) made with mode 0700 and never through a link. The clone's own
+    folder, worktrees/issue-N, is left to git clone."""
+    n = _issue(n)
+    a = area(paths)
+    root = os.path.dirname(a)
+    try:
+        os.makedirs(root, 0o700, exist_ok=True)
+    except OSError as e:
+        raise Refused(f"worker_folder_refused path={root} reason=unwritable ({e.strerror})")
+    job = os.path.join(a, "jobs", f"issue-{n}")
+    for path in (a, os.path.join(a, "worktrees"), os.path.join(a, "jobs"), job, os.path.join(job, "io"),
+                 os.path.join(job, "io", "in"), os.path.join(job, "io", "out"), os.path.join(job, "state")):
+        _real_folder(path)
+    return {"worktree": os.path.join(a, "worktrees", f"issue-{n}"), "io_dir": os.path.join(job, "io"),
+            "state": os.path.join(job, "state")}
+
+
+def job_state_dir(io_dir):
+    """<the job's area folder>/state, from the job's recorded io_dir: made
+    with mode 0700 when missing, refused when it is a link or not a folder."""
+    path = os.path.join(os.path.dirname(io_dir), "state")
+    _real_folder(path)
+    return path
+
+
+def _worker_refused(path, why):
+    return Refused(f"worker_file_refused path={path} reason={why}")
+
+
+def real_dir_or_refuse(path, root):
+    """Refuse unless path and every level from root down to it is a real
+    folder (lstat: no link, nothing else). Removes and makes nothing."""
+    rel = os.path.relpath(os.path.abspath(path), os.path.abspath(root))
+    if rel == os.pardir or rel.startswith(os.pardir + os.sep) or os.path.isabs(rel):
+        raise _worker_refused(path, "outside")
+    level = os.path.abspath(root)
+    levels = [level]
+    for part in ([] if rel == os.curdir else rel.split(os.sep)):
+        level = os.path.join(level, part)
+        levels.append(level)
+    for p in levels:
+        try:
+            st = os.lstat(p)
+        except FileNotFoundError:
+            raise _worker_refused(p, "missing")
+        except OSError as e:
+            raise _worker_refused(p, f"unreadable ({e.strerror})")
+        if stat.S_ISLNK(st.st_mode):
+            raise _worker_refused(p, "link")
+        if not stat.S_ISDIR(st.st_mode):
+            raise _worker_refused(p, "not_folder")
+
+
+def read_worker_file(path, cap, offset=0):
+    """The bytes of path from offset, for a file a worker can write: opened
+    with O_NOFOLLOW and O_NONBLOCK (a link is refused, a FIFO opens at once),
+    refused unless fstat shows a regular file of at most cap bytes, and
+    refused when more than cap bytes come back (it grew after the fstat)."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        raise _worker_refused(path, "missing")
+    except OSError as e:
+        if e.errno in (errno.ELOOP, errno.EMLINK):
+            raise _worker_refused(path, "link")
+        raise _worker_refused(path, f"unreadable ({e.strerror})")
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise _worker_refused(path, "not_regular")
+        if st.st_size > cap:
+            raise _worker_refused(path, "too_large")
+        chunks, got, at = [], 0, offset
+        while got <= cap:
+            chunk = os.pread(fd, cap + 1 - got, at)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            got += len(chunk)
+            at += len(chunk)
+        if got > cap:
+            raise _worker_refused(path, "too_large")
+        return b"".join(chunks)
+    except OSError as e:
+        raise _worker_refused(path, f"unreadable ({e.strerror})")
+    finally:
+        os.close(fd)
+
+
+def reset_worker_area():
+    """probe --environment --reset-worker-area: only from a controlling
+    terminal with no Claude session above it, and only while no job that is
+    not in a terminal state has its worktree under the recorded area. Removes
+    worker_area and sessions_root from the probe record; no folder is
+    removed. Prints one PROBE_RESET_WORKER_AREA= line and returns 0."""
+    import _flow_factory_caller as fcaller
+    try:
+        session = fcaller.in_session()
+    except fcaller.AncestryUnreadable:
+        session = True
+    if session or not ff.has_terminal():
+        raise Refused("worker_area_reset_needs_terminal")
+    paths = resolve()
+    record_path = os.path.join(paths.fdir, "probes.json")
+    with ff.factory_lock(paths.fdir):
+        record = ff.read_record(record_path)
+        ff.check_schema(record)
+        recorded = record.get("worker_area")
+        if not recorded and "sessions_root" not in record:
+            print("PROBE_RESET_WORKER_AREA=none")
+            return 0
+        live = []
+        for n, job in jobs(paths):
+            if isinstance(job, Unreadable):
+                raise Refused(f"worker_area_job_unreadable job=issue-{n} ({job.reason})")
+            if job.get("state") in TERMINAL_STATES:
+                continue
+            wt = job.get("worktree")
+            if recorded and isinstance(wt, str) and _inside(wt, ff.expand_home(recorded)):
+                live.append(f"issue-{n}")
+        if live:
+            raise Refused(f"worker_area_in_use area={recorded} jobs={','.join(live)}")
+        record.pop("worker_area", None)
+        record.pop("sessions_root", None)
+        ff.write_record(record_path, record)
+    print(f"PROBE_RESET_WORKER_AREA=removed area={recorded or 'none'}")
+    return 0
 
 
 def _rel(paths, path):

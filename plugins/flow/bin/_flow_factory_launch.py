@@ -232,11 +232,7 @@ def _model(directive, record):
     return m if isinstance(m, str) and m else None
 
 
-def _inside(path, folder):
-    if not folder:
-        return False
-    p, f = os.path.realpath(path), os.path.realpath(folder)
-    return p == f or p.startswith(f.rstrip(os.sep) + os.sep)
+_inside = jobs._inside
 
 
 def job_env_text(job):
@@ -760,6 +756,8 @@ class Launcher:
         claude = shutil.which("claude")
         if not claude:
             raise Refused(f"claude_missing directive={self.did}")
+        # FLOW_STATE_DIR names this folder; fe_job's jobs have none yet.
+        jobs.job_state_dir(job["io_dir"])
         env = worker_env(dict(os.environ), record_interpreter=self.interpreter, install=plugin, job=job,
                          directive=directive, paths=self.paths, extra_names=extra, gh_repo=gh_repo)
         cmd = worker_command(claude, install=plugin, job=job, directive=directive, model=directive["model"])
