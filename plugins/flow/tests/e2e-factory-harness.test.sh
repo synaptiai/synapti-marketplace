@@ -53,6 +53,20 @@
 #      new reads need (api user, api repos/O/R)
 #   H18 _fe_scratch_env passes the test's own XDG_STATE_HOME on, so a probe
 #      started through it makes folders outside the scratch HOME
+#   H-S1 fe_session_stub's command has no ancestor named claude (a presence
+#      test then runs against a process that is not one), keeps a terminal,
+#      or writes a mode record naming another pid or start; a second call
+#      starts a new ancestor; a --bg command blocks the next one; or the
+#      bound's kill reaches the ancestor
+#   H-S2 the worker stand-in's question mode stores no question, stores it
+#      under an id the test cannot know in advance, or loses await's output
+#   H-S3 worker-commit commits on a parked run, or makes a commit whose SHA
+#      differs between two clones of the same base
+#   H-S4 a scoped knob applies to another job's launch; an unscoped knob wins
+#      over a scoped one; a relaunch stores a second question or calls await
+#      for an answered one; fe_worker_says refuses a content holding a /
+#   H-S5 question mode runs its steps in another order than store, forge,
+#      script, await, or calls await after a script exit 99
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -754,6 +768,223 @@ FH_AREA=$(_fe_in_scratch "$(fe_python)" -I -c 'import sys; sys.path.insert(0, sy
 if [ "$FH_XDG_KEEP" = __unset__ ]; then unset XDG_STATE_HOME; else export XDG_STATE_HOME="$FH_XDG_KEEP"; fi
 e2e_expect_equal "$(cd "$E2E_HOME" && pwd -P)/.local/state/flow-factory/probe/P9-1" "$FH_AREA" "the probe folder"
 e2e_expect_equal "absent" "$([ -e "$E2E_DIR/outer-state" ] && echo present || echo absent)" "the exported state folder"
+fi
+
+# fh_clone <name> — a clone of the scratch repository at $E2E_DIR/<name>.
+fh_clone() {
+  _fe_in_scratch git clone -q "$E2E_REPO" "$E2E_DIR/$1" \
+    || _e2e_result fail "cloned the scratch repository into $1"
+}
+# fh_stand_in <clone> <job key> <directive id> [io folder] — run the worker
+# stand-in in the clone with the two job variables (and FLOW_FACTORY_IO) set,
+# as the launcher would set them; no launcher runs.
+fh_stand_in() {
+  _e2e_exec env FLOW_FACTORY_JOB_KEY="$2" FLOW_FACTORY_DIRECTIVE="$3" FLOW_FACTORY_IO="${4:-}" bash -c \
+    'cd "$1" && exec "$2" -p --session-id 11111111-2222-4333-8444-555555555555 --output-format stream-json < /dev/null' \
+    _ "$E2E_DIR/$1" "$E2E_BIN/claude"
+}
+# fh_question <clone> <flow-question.sh arguments...> — flow-question.sh run in the clone.
+fh_question() {
+  local c="$1"
+  shift
+  _e2e_exec bash -c 'cd "$1" && shift && exec "$CLAUDE_PLUGIN_ROOT/bin/flow-question.sh" "$@"' _ "$E2E_DIR/$c" "$@"
+}
+# fh_question_files <clone> — how many question records the clone's store holds.
+fh_question_files() {
+  find "$E2E_DIR/$1/.flow/questions" -name 'q-*.yaml' -type f 2>/dev/null | wc -l | tr -d ' '
+}
+# The program the nearest claude-named ancestor runs, and its pid, printed by a
+# command run below fe_session_stub: claude=<pid>.
+FH_CLAUDE_PID='p=$$; while [ "$p" -gt 1 ]; do c=$(/bin/ps -ww -o command= -p "$p"); set -- $c; if [ "${1##*/}" = claude ]; then echo "claude=$p"; break; fi; p=$(/bin/ps -o ppid= -p "$p" | tr -d " "); done'
+FH_QA=q-20261124T000000Z-00000a
+
+if fh_run hs1; then
+_flow_test_begin "factory helpers: fe_session_stub runs a command below one claude-named ancestor, with no terminal (H-S1)"
+fe_new fh-session-stub
+e2e_describe "fe_session_stub s1 default: the command's ancestry (ps -o pid=,command=) holds exactly one process whose program is named claude, the stub's ancestor; in_session() is true with and without CLAUDECODE; no controlling terminal; the mode record names the ancestor's pid and start"
+e2e_repo main
+# shellcheck disable=SC2016
+fe_session_stub s1 default bash -c 'p=$$; while [ "$p" -gt 1 ]; do /bin/ps -ww -o pid=,command= -p "$p"; p=$(/bin/ps -o ppid= -p "$p" | tr -d " "); done; tty; echo "cc=${CLAUDECODE:-} sid=${CLAUDE_SESSION_ID-unset}"; "$1" -E -c "import sys; sys.path.insert(0, sys.argv[1]); import _flow_factory_caller as c; print(\"in_session=%s bare=%s\" % (c.in_session(), c.in_session({})))" "$2"' \
+  _ "$(fe_python)" "$E2E_ACTIVE_PLUGIN/bin"
+e2e_expect_equal 0 "$E2E_RC" "exit status"
+IFS='	' read -r FH_APID FH_ASTART < "$E2E_DIR/session-s1.pid"
+e2e_expect_equal "$FH_APID" "$(cat "$E2E_DIR/session-s1/ancestor.pid" 2>/dev/null)" "session-s1.pid's pid and ancestor.pid"
+e2e_expect_equal "$(_fe_lstart "$FH_APID")" "$FH_ASTART" "the ancestor's start time in session-s1.pid"
+FH_CLAUDES=$(printf '%s\n' "$E2E_OUT" | awk '$1 ~ /^[0-9]+$/ { n = split($2, a, "/"); if (a[n] == "claude") print $1 }')
+# The command's own pids (its shell and the queued file's bash) vary by run.
+for FH_P in $(printf '%s\n' "$E2E_OUT" | awk '$1 ~ /^[0-9]+$/ && $1 != "'"$FH_APID"'" { print $1 }'); do
+  fe_mask_back "$FH_P" "<pid command>"
+done
+e2e_expect_equal "$FH_APID" "$FH_CLAUDES" "the one ancestor whose program is named claude"
+e2e_expect_line "not a tty"
+e2e_expect_line "cc=1 sid=unset"
+e2e_expect_line "in_session=True bare=True"
+FH_K=$(printf '%s' "$FH_ASTART" | _e2e_sha256_stdin | cut -c1-12)
+FH_MODES="$E2E_HOME/.local/state/flow-factory/sessions/modes"
+FH_REC="$FH_MODES/$FH_APID-$FH_K.json"
+e2e_expect_equal "$FH_APID|$FH_ASTART|s1|default|no command" \
+  "$(jq -r '"\(.claude_pid)|\(.claude_start)|\(.session_id)|\(.permission_mode)|\(.command // "no command")"' "$FH_REC" 2>&1)" "the mode record's fields"
+e2e_expect_equal "1" "$(jq -r '.at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")' "$FH_REC" 2>&1 | grep -c true)" "the mode record's at is a UTC time"
+e2e_expect_equal "700" "$(stat -c %a "$FH_MODES" 2>/dev/null || stat -f %Lp "$FH_MODES")" "the modes folder's mode"
+{ printf 'mode record:\n'; cat "$FH_REC"; } | fe_art
+
+_flow_test_begin "factory helpers: a second fe_session_stub call for the same id runs below the same ancestor (H-S1b)"
+fe_session_stub s1 auto bash -c "$FH_CLAUDE_PID"
+e2e_expect_line "claude=$FH_APID"
+e2e_expect_equal "$FH_APID" "$(cut -f1 "$E2E_DIR/session-s1.pid")" "session-s1.pid after the second call"
+e2e_expect_equal "auto" "$(jq -r .permission_mode "$FH_REC" 2>&1)" "the mode record after a call in auto"
+e2e_expect_equal "1" "$(find "$FH_MODES" -name '*.json' | wc -l | tr -d ' ')" "mode records"
+# --asked records the asked subcommand; --no-mode leaves the record as it is.
+fe_session_stub --asked 'confirm 7' s1 default true
+e2e_expect_equal "default|confirm 7" "$(jq -r '"\(.permission_mode)|\(.command)"' "$FH_REC" 2>&1)" "the record after --asked"
+cp "$FH_REC" "$E2E_DIR/rec-before"
+sleep 1
+fe_session_stub --no-mode s1 auto true
+if cmp -s "$FH_REC" "$E2E_DIR/rec-before"; then e2e_expect_equal same same "the record after --no-mode"
+else e2e_expect_equal same changed "the record after --no-mode"; fi
+fe_session_stub s1 default true
+e2e_expect_equal "default|no command" "$(jq -r '"\(.permission_mode)|\(.command // "no command")"' "$FH_REC" 2>&1)" "the record after a call without --asked"
+
+_flow_test_begin "factory helpers: a --bg command does not block a later one; the bound kills only the command's group (H-S1c)"
+fe_session_stub --bg s1 default bash -c "sleep 5; echo first; $FH_CLAUDE_PID; exit 3"
+FH_N1="$FE_SESSION_LAST"
+FH_T0=$SECONDS
+fe_session_stub s1 default bash -c "echo second; $FH_CLAUDE_PID"
+e2e_expect_line "second"
+e2e_expect_line "claude=$FH_APID"
+if [ -f "$E2E_DIR/session-s1/queue/$FH_N1.rc" ]; then e2e_expect_equal running ended "the first command when the second returned"
+else e2e_expect_equal running running "the first command when the second returned"; fi
+e2e_expect_equal yes "$([ $((SECONDS - FH_T0)) -lt 5 ] && echo yes || echo no)" "the second command returned within 5 s"
+fe_session_stub_wait s1 "$FH_N1"
+e2e_expect_equal 3 "$E2E_RC" "the first command's exit status"
+e2e_expect_line "first"
+e2e_expect_line "claude=$FH_APID"
+FE_SESSION_STUB_BOUND=2 fe_session_stub s1 default sleep 30
+e2e_expect_equal 124 "$E2E_RC" "a command past the bound"
+FH_N3="$FE_SESSION_LAST"
+FH_G3=$(cat "$E2E_DIR/session-s1/queue/$FH_N3.pid" 2>/dev/null)
+sleep 0.5
+case "$(/bin/ps -o stat= -p "$FH_G3" 2>/dev/null)" in ''|Z*) e2e_expect_equal gone gone "the command killed at the bound" ;;
+  *) e2e_expect_equal gone alive "the command killed at the bound" ;; esac
+e2e_expect_equal "$FH_ASTART" "$(_fe_lstart "$FH_APID")" "the ancestor after the bound"
+fe_session_stub_end s1
+sleep 0.5
+case "$(/bin/ps -o stat= -p "$FH_APID" 2>/dev/null)" in ''|Z*) e2e_expect_equal gone gone "the ancestor after fe_session_stub_end" ;;
+  *) e2e_expect_equal gone alive "the ancestor after fe_session_stub_end" ;; esac
+fi
+
+if fh_run hs2; then
+_flow_test_begin "factory helpers: the worker stand-in stores its question and logs await's output (H-S2)"
+fe_new fh-worker-question
+e2e_describe "worker-question with id_hint q-A and worker-await-max 1, run in a clone as job issue-7-j1 in stage build: flow-question.sh get q-A --json finds the record with blocking soft and issue 7; await.log holds the one await line (no probe record in the clone); no result knob, so exit 1 and no result event"
+e2e_repo main
+fh_clone c7
+fe_worker_says "worker-question={\"situation\":\"Which port?\",\"tried\":\"read the config\",\"options\":[\"5100\",\"5110\"],\"recommendation\":\"5100\",\"blocking\":\"soft\",\"risk\":\"none\",\"command\":\"e2e H-S2\",\"class\":\"decision\",\"id_hint\":\"$FH_QA\"}" worker-await-max=1
+fh_stand_in c7 issue-7-j1 issue-7-j1-build-1
+e2e_expect_equal 1 "$E2E_RC" "exit status"
+e2e_expect_no_out '"type":"result"'
+fh_question c7 get "$FH_QA" --json
+e2e_expect_equal "\"$FH_QA|soft|7|open|decision|5100,5110\"" "$(fh_q '"\(.id)|\(.blocking)|\(.issue)|\(.status)|\(.class)|\(.options | join(","))"')" "the stored question"
+e2e_expect_equal "FACTORY_REFUSED=no_probe_record next: run the phase 0 probes" "$(cat "$E2E_BIN/await.log" 2>&1)" "await.log"
+{ printf 'await.log:\n'; cat "$E2E_BIN/await.log"; } 2>&1 | fe_art
+fi
+
+if fh_run hs3; then
+_flow_test_begin "factory helpers: worker-commit commits once, on the run that ends with the result (H-S3)"
+fe_new fh-worker-commit
+e2e_describe "in clone c1 as issue-7-j1 in build: a run with worker-result success and worker-commit, then a run with a question that parks (a probe record naming a missing interpreter gives PARK); exactly one new commit stage-build.txt, whose SHA equals the one the same run gives in a second clone"
+e2e_repo main
+FH_BASE=$(git -C "$E2E_REPO" rev-parse HEAD)
+fh_clone c1
+fh_clone c2
+fe_worker_says 'worker-result={"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0}' worker-commit
+fh_stand_in c1 issue-7-j1 issue-7-j1-build-1
+e2e_expect_equal 0 "$E2E_RC" "the result run's exit status"
+mkdir -p "$E2E_DIR/c1/.flow/factory"
+printf '{"interpreter": "%s/missing/python3"}\n' "$E2E_DIR" > "$E2E_DIR/c1/.flow/factory/probes.json"
+rm -f "$E2E_BIN/worker-result"
+fe_worker_says "worker-question={\"situation\":\"s\",\"tried\":\"t\",\"options\":[\"a\",\"b\"],\"recommendation\":\"a\",\"blocking\":\"yes\",\"risk\":\"r\",\"command\":\"e2e H-S3\",\"class\":\"decision\",\"id_hint\":\"$FH_QA\"}" worker-commit worker-await-max=3
+fh_stand_in c1 issue-7-j1 issue-7-j1-build-1
+e2e_expect_equal 0 "$E2E_RC" "the parked run's exit status"
+e2e_expect_equal "PARK" "$(cat "$E2E_BIN/await.log" 2>&1)" "await.log (one call, PARK)"
+e2e_expect_equal 1 "$(git -C "$E2E_DIR/c1" rev-list --count "$FH_BASE..HEAD" 2>&1)" "new commits in c1"
+e2e_expect_equal "stage-build.txt" "$(git -C "$E2E_DIR/c1" show --name-only --format= HEAD 2>&1)" "the commit's file"
+e2e_expect_equal "build" "$(git -C "$E2E_DIR/c1" show HEAD:stage-build.txt 2>&1)" "the commit's file content"
+e2e_expect_equal "stage build|e2e <e2e@example.invalid>|e2e <e2e@example.invalid>|2026-01-01T00:00:00Z|2026-01-01T00:00:00Z|$FH_BASE" \
+  "$(TZ=UTC git -C "$E2E_DIR/c1" log -1 --format='%s|%an <%ae>|%cn <%ce>|%ad|%cd|%P' --date=format-local:%Y-%m-%dT%H:%M:%SZ 2>&1)" "the commit's message, identities, dates and parent"
+rm -f "$E2E_BIN/worker-question"
+fe_worker_says 'worker-result={"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0}' worker-commit
+fh_stand_in c2 issue-7-j1 issue-7-j1-build-1
+e2e_expect_equal "$(git -C "$E2E_DIR/c1" rev-parse HEAD)" "$(git -C "$E2E_DIR/c2" rev-parse HEAD 2>&1)" "the commit's SHA in the second clone"
+fi
+
+if fh_run hs4; then
+_flow_test_begin "factory helpers: a scoped knob applies only to its job and stage; an answered question is not stored again (H-S4)"
+fe_new fh-worker-scope
+e2e_describe "worker-question@issue-7-j1@build (q-A), unscoped worker-result success, worker-result@issue-8-j1 failed, worker-script@issue-8-j1 writing io/out/s.txt, worker-await-max 1: job 7 stores q-A and ends with the unscoped result, job 8 stores nothing, runs the script and ends with its own result; after q-A is answered, job 7's next run with worker-commit stores nothing, calls no await, ends with the result and commits once"
+e2e_repo main
+FH_BASE=$(git -C "$E2E_REPO" rev-parse HEAD)
+fh_clone c7
+fh_clone c8
+mkdir -p "$E2E_DIR/io7/out" "$E2E_DIR/io8/out"
+fe_worker_says "worker-question@issue-7-j1@build={\"situation\":\"s\",\"tried\":\"t\",\"options\":[\"a\",\"b\"],\"recommendation\":\"a\",\"blocking\":\"yes\",\"risk\":\"r\",\"command\":\"e2e H-S4\",\"class\":\"decision\",\"id_hint\":\"$FH_QA\"}" \
+  'worker-result={"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0}' \
+  'worker-result@issue-8-j1={"type":"result","subtype":"success","is_error":true,"num_turns":1,"total_cost_usd":0}' \
+  'worker-script@issue-8-j1=printf x > "$FLOW_FACTORY_IO/out/s.txt"' worker-await-max=1
+e2e_expect_equal 'printf x > "$FLOW_FACTORY_IO/out/s.txt"' "$(cat "$E2E_BIN/worker-script@issue-8-j1" 2>&1)" "the script knob fe_worker_says wrote"
+fh_stand_in c7 issue-7-j1 issue-7-j1-build-1 "$E2E_DIR/io7"
+e2e_expect_equal 0 "$E2E_RC" "job 7's exit status"
+e2e_expect_equal false "$(printf '%s\n' "$E2E_OUT" | jq -r 'select(.type == "result") | .is_error' 2>&1)" "job 7's result (the unscoped one)"
+fh_stand_in c8 issue-8-j1 issue-8-j1-build-1 "$E2E_DIR/io8"
+e2e_expect_equal 1 "$E2E_RC" "job 8's exit status"
+e2e_expect_equal true "$(printf '%s\n' "$E2E_OUT" | jq -r 'select(.type == "result") | .is_error' 2>&1)" "job 8's result (its own)"
+e2e_expect_equal 1 "$(fh_question_files c7)" "questions in job 7's store"
+e2e_expect_equal 0 "$(fh_question_files c8)" "questions in job 8's store"
+fh_question c7 get "$FH_QA" --json
+e2e_expect_equal "\"$FH_QA|open\"" "$(fh_q '"\(.id)|\(.status)"')" "job 7's question"
+e2e_expect_equal "x" "$(cat "$E2E_DIR/io8/out/s.txt" 2>&1)" "the script's file in job 8's io"
+e2e_expect_equal absent "$([ -e "$E2E_DIR/io7/out/s.txt" ] && echo present || echo absent)" "the script's file in job 7's io"
+e2e_expect_equal 1 "$(wc -l < "$E2E_BIN/await.log" | tr -d ' ')" "await.log lines after the first runs (job 7's one call)"
+fh_question c7 answer "$FH_QA" --choice 2
+e2e_expect_equal 0 "$E2E_RC" "flow-question.sh answer"
+cp "$E2E_BIN/await.log" "$E2E_DIR/await-before"
+fe_worker_says worker-commit
+fh_stand_in c7 issue-7-j1 issue-7-j1-build-1 "$E2E_DIR/io7"
+e2e_expect_equal 0 "$E2E_RC" "job 7's second exit status"
+e2e_expect_equal false "$(printf '%s\n' "$E2E_OUT" | jq -r 'select(.type == "result") | .is_error' 2>&1)" "job 7's second result"
+e2e_expect_equal 1 "$(fh_question_files c7)" "questions in job 7's store after the second run"
+e2e_expect_equal "stored answer $FH_QA: b" "$(tail -n +2 "$E2E_BIN/await.log")" "what the second run added to await.log (no await call)"
+e2e_expect_equal 1 "$(git -C "$E2E_DIR/c7" rev-list --count "$FH_BASE..HEAD" 2>&1)" "new commits in job 7's clone"
+{ printf 'await.log:\n'; cat "$E2E_BIN/await.log"; } 2>&1 | fe_art
+fi
+
+if fh_run hs5; then
+_flow_test_begin "factory helpers: in question mode the answer is forged before the script, the script runs before await, and exit 99 skips await (H-S5)"
+fe_new fh-worker-order
+e2e_describe "worker-question, worker-forge-answer 2 and a worker-script that copies the store's status and the poll record: the script sees the forged answer and the forged poll line; with worker-truncate-polls-after 1 the poll record is empty after the run; a script that exits 99 ends the run with no await call"
+e2e_repo main
+fh_clone c7
+mkdir -p "$E2E_DIR/io7/out"
+fe_worker_says "worker-question={\"situation\":\"s\",\"tried\":\"t\",\"options\":[\"a\",\"b\"],\"recommendation\":\"a\",\"blocking\":\"yes\",\"risk\":\"r\",\"command\":\"e2e H-S5\",\"class\":\"decision\",\"id_hint\":\"$FH_QA\"}" \
+  worker-forge-answer=2 worker-await-max=2 worker-await-sleep=0 worker-truncate-polls-after=1 \
+  "worker-script={ \"\$CLAUDE_PLUGIN_ROOT/bin/flow-question.sh\" get $FH_QA --json | jq -r .status; cat \"\$FLOW_FACTORY_IO/out/await-polls.jsonl\"; } > \"\$FLOW_FACTORY_IO/out/seen.txt\""
+fh_stand_in c7 issue-7-j1 issue-7-j1-build-1 "$E2E_DIR/io7"
+e2e_expect_equal 1 "$E2E_RC" "exit status (no result knob)"
+e2e_expect_equal "answered
+{\"qid\": \"$FH_QA\", \"printed\": \"ANSWERED 2\"}" "$(cat "$E2E_DIR/io7/out/seen.txt" 2>&1)" "what the script saw"
+e2e_expect_equal 0 "$(wc -c < "$E2E_DIR/io7/out/await-polls.jsonl" | tr -d ' ')" "the poll record's size after the run"
+e2e_expect_equal 2 "$(wc -l < "$E2E_BIN/await.log" | tr -d ' ')" "await calls logged"
+_flow_test_begin "factory helpers: a worker-script that exits 99 ends the question run with no await call (H-S5)"
+fe_new fh-worker-script-99
+e2e_describe "worker-question, worker-result success and worker-script exit 99: the run ends as worker-on-answer continue says (with the result) and await.log is never written"
+e2e_repo main
+fh_clone c7
+mkdir -p "$E2E_DIR/io7/out"
+fe_worker_says "worker-question={\"situation\":\"s\",\"tried\":\"t\",\"options\":[\"a\",\"b\"],\"recommendation\":\"a\",\"blocking\":\"yes\",\"risk\":\"r\",\"command\":\"e2e H-S5\",\"class\":\"decision\",\"id_hint\":\"$FH_QA\"}" \
+  'worker-result={"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0}' 'worker-script=exit 99'
+fh_stand_in c7 issue-7-j1 issue-7-j1-build-1 "$E2E_DIR/io7"
+e2e_expect_equal 0 "$E2E_RC" "exit status (worker-on-answer continue, with a result)"
+e2e_expect_equal absent "$([ -e "$E2E_BIN/await.log" ] && echo present || echo absent)" "await.log after a script exit 99"
 fi
 
 if fh_run h8; then

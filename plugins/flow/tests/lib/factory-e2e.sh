@@ -750,19 +750,24 @@ PY
 # claude stand-in (worker/claude and claude_platform.py) into $E2E_BIN with
 # these knob files beside it: a bare name is an empty file, name=content a
 # file holding the content and a newline. The knobs are claude_platform.py's
-# (its docstring) plus the stand-in's own: worker-result, worker-sleep and
-# claude-version. Without --hooks it also writes claude-hooks-only holding
-# __fe_no_hook__, which no hook command contains, so the plugin's hooks never
-# run inside the stand-in.
+# (its docstring) plus the stand-in's own (worker/claude's header): the
+# worker-* knobs, which may be scoped to a job (<knob>@<job key>) or to a job
+# and stage (<knob>@<job key>@<stage>), and claude-version. Only the name may
+# not hold a /; the content may (a script, a path, a question naming a path).
+# A knob file left from an earlier call stays. Without --hooks it also writes
+# claude-hooks-only holding __fe_no_hook__, which no hook command contains,
+# so the plugin's hooks never run inside the stand-in.
 fe_worker_says() {
   local hooks="" k
   cp "$FE_FIXTURES/worker/claude" "$E2E_BIN/claude"
   cp "$FE_FIXTURES/platform/claude_platform.py" "$E2E_BIN/claude_platform.py"
   chmod +x "$E2E_BIN/claude"
   for k in "$@"; do
+    [ "$k" = --hooks ] && { hooks=1; continue; }
+    case "${k%%=*}" in
+      */*|'') _e2e_result fail "fe_worker_says: a knob name without a /: '${k%%=*}'"; return 1 ;;
+    esac
     case "$k" in
-      --hooks) hooks=1 ;;
-      */*|'') _e2e_result fail "fe_worker_says: a knob name without a /: '$k'"; return 1 ;;
       *=*) printf '%s\n' "${k#*=}" > "$E2E_BIN/${k%%=*}" ;;
       *) : > "$E2E_BIN/$k" ;;
     esac
@@ -923,6 +928,157 @@ fe_detached() {
   E2E_OUT=$(cat "$d/out" 2>/dev/null)
   E2E_ERR=$(cat "$d/err" 2>/dev/null)
   _fe_record_outcome "fe_detached $*"
+}
+
+# fe_session_stub [--bg] [--no-mode] [--asked <text>] <session id> <mode>
+# <command...> — run the command below a long-lived ancestor whose program
+# name is exactly claude, as a Claude Code session's Bash tool runs it: no
+# controlling terminal, CLAUDECODE=1, CLAUDE_SESSION_ID unset, in the scratch
+# environment and repository. The first call for an id starts the ancestor,
+# $E2E_DIR/session-<id>/claude (a link to /bin/bash), running a loop that
+# starts each command file queued in session-<id>/queue/ as a background job
+# of its own (its own process group), so several commands of one session can
+# run at once; every later call for that id runs below the same live ancestor.
+# The ancestor's pid and start time are in $E2E_DIR/session-<id>.pid.
+# Before the command, unless --no-mode, it writes the session's mode record
+# <scratch HOME>/.local/state/flow-factory/sessions/modes/<pid>-<k>.json (<k>
+# the first 12 hex digits of the sha256 of the ancestor's start text) with
+# claude_pid, claude_start, session_id, permission_mode (<mode>) and at, plus
+# command when --asked gives the subcommand and arguments tier-gate asked
+# about. It waits for the command up to 60 s (FE_SESSION_STUB_BOUND seconds
+# when set), then kills the command's group and records 124; the outcome is in
+# E2E_OUT, E2E_ERR and E2E_RC. With --bg it queues the command and returns at
+# once, its number in FE_SESSION_LAST, for fe_session_stub_wait.
+# fe_session_stub_end <id> stops the loop and kills what it runs; the
+# scenario's cleanup does the same.
+fe_session_stub() {
+  local bg="" nomode="" asked="" has_asked="" id mode d q n pid start
+  while :; do
+    case "${1:-}" in
+      --bg) bg=1; shift ;;
+      --no-mode) nomode=1; shift ;;
+      --asked) asked="${2:-}"; has_asked=1; shift 2 ;;
+      *) break ;;
+    esac
+  done
+  id="${1:-}"; mode="${2:-}"
+  shift 2 2>/dev/null || true
+  case "$id" in ''|*[!A-Za-z0-9_.-]*) _e2e_result fail "fe_session_stub: a session id of letters, digits, . _ and -: '$id'"; return 1 ;; esac
+  if [ -z "$mode" ] || [ "$#" -eq 0 ]; then
+    _e2e_result fail "fe_session_stub: a mode and a command"; return 1
+  fi
+  _fe_need_repo || return 97
+  _fe_session_start "$id" || return 1
+  IFS='	' read -r pid start < "$E2E_DIR/session-$id.pid"
+  if [ -z "$nomode" ]; then
+    _fe_session_mode "$id" "$mode" "$pid" "$start" "$has_asked" "$asked" || return 1
+  fi
+  d="$E2E_DIR/session-$id"; q="$d/queue"
+  n=$(_fe_next "session-$id-cmd")
+  {
+    printf 'exec > %q 2> %q < /dev/null\n' "$q/$n.out" "$q/$n.err"
+    printf 'cd %q || exit 97\n' "$E2E_REPO"
+    printf '%q ' "$@"
+    printf '\nrc=$?\n'
+    printf 'printf "%%s\\n" "$rc" > %q && mv -f %q %q\n' "$q/$n.rc.t" "$q/$n.rc.t" "$q/$n.rc"
+  } > "$q/.$n.sh.t"
+  mv -f "$q/.$n.sh.t" "$q/$n.sh"
+  FE_SESSION_LAST="$n"
+  printf 'session %s: command %s queued%s%s%s: %s\n' "$id" "$n" "${bg:+ in the background}" \
+    "${nomode:+, no mode record}" "${has_asked:+, asked: $asked}" "$*" | fe_art
+  [ -n "$bg" ] && return 0
+  fe_session_stub_wait "$id" "$n"
+}
+
+# fe_session_stub_wait <id> <n> — wait for the session's command n as
+# fe_session_stub does, and set E2E_OUT, E2E_ERR and E2E_RC.
+fe_session_stub_wait() {
+  local id="$1" n="$2" q="$E2E_DIR/session-$1/queue" bound="${FE_SESSION_STUB_BOUND:-60}" end g
+  end=$((SECONDS + bound))
+  while [ ! -f "$q/$n.rc" ] && [ "$SECONDS" -le "$end" ]; do sleep 0.1; done
+  if [ -f "$q/$n.rc" ]; then
+    E2E_RC=$(cat "$q/$n.rc")
+  else
+    g=$(cat "$q/$n.pid" 2>/dev/null) || g=""
+    _fe_kill_group "$g" "$(_fe_lstart "$g")"
+    printf '124\n' > "$q/$n.rc"
+    E2E_RC=124
+  fi
+  E2E_OUT=$(cat "$q/$n.out" 2>/dev/null)
+  E2E_ERR=$(cat "$q/$n.err" 2>/dev/null)
+  _fe_record_outcome "fe_session_stub $id command $n"
+}
+
+# fe_session_stub_end <id> — stop the session's loop and kill the commands it
+# still runs and the ancestor.
+fe_session_stub_end() {
+  local id="$1" d="$E2E_DIR/session-$1" f g pid start
+  [ -f "$E2E_DIR/session-$id.pid" ] || return 0
+  : > "$d/stop"
+  for f in "$d"/queue/*.pid; do
+    [ -f "$f" ] || continue
+    [ -f "${f%.pid}.rc" ] && continue
+    g=$(cat "$f" 2>/dev/null) || continue
+    _fe_kill_group "$g" "$(_fe_lstart "$g")"
+  done
+  IFS='	' read -r pid start < "$E2E_DIR/session-$id.pid"
+  _fe_kill_tree "$pid" "$start"
+  printf 'session %s: ended\n' "$id" | fe_art
+}
+
+# _fe_session_start <id> — start the session's ancestor unless one is running
+# with the start time session-<id>.pid records.
+_fe_session_start() {
+  local id="$1" d="$E2E_DIR/session-$1" pid="" start="" k loop
+  if [ -f "$E2E_DIR/session-$id.pid" ]; then
+    IFS='	' read -r pid start < "$E2E_DIR/session-$id.pid"
+    [ -n "$start" ] && [ "$(_fe_lstart "$pid")" = "$start" ] && return 0
+  fi
+  mkdir -p "$d/queue"
+  rm -f "$d/stop" "$d/ancestor.pid"
+  ln -sfn /bin/bash "$d/claude"
+  # One line, so ps shows the ancestor's command on one line. Each command
+  # file is started as one simple background command, never a subshell: a
+  # forked subshell would keep the program name claude and be a nearer
+  # claude ancestor with a pid of its own.
+  # shellcheck disable=SC2016
+  loop='set -m; d=$1; while [ ! -e "$d/stop" ]; do for f in "$d"/queue/*.sh; do [ -f "$f" ] || continue; n=${f##*/}; n=${n%.sh}; mkdir "$d/queue/$n.started" 2>/dev/null || continue; bash "$f" & printf "%s\n" "$!" > "$d/queue/$n.pid.t"; mv -f "$d/queue/$n.pid.t" "$d/queue/$n.pid"; done; sleep 0.1; done'
+  ( _fe_scratch_env || exit 97
+    exec "$(fe_python)" -I "$FE_FIXTURES/worker/fe_spawn.py" session "$d" "$FE_PROCS" -- "$d/claude" -c "$loop" fe-session "$d"
+  ) < /dev/null > "$d/spawn.log" 2>&1
+  pid=$(cat "$d/ancestor.pid" 2>/dev/null) || pid=""
+  start=$(_fe_lstart "$pid")
+  if [ -z "$start" ]; then
+    _e2e_result fail "fe_session_stub started the ancestor of session $id ($(cat "$d/spawn.log" "$d/ancestor.err" 2>/dev/null | tr '\n' ' '))"
+    return 1
+  fi
+  printf '%s\t%s\n' "$pid" "$start" > "$E2E_DIR/session-$id.pid"
+  k=$(printf '%s' "$start" | _e2e_sha256_stdin | cut -c1-12)
+  fe_mask_pid "$pid" "session-$id"
+  fe_mask_text "$k" "<k session-$id>"
+  fe_mask_text "$start" "<lstart>"
+  printf 'session %s: ancestor started, %s/claude (a link to /bin/bash)\n' "$id" "$d" | fe_art
+}
+
+# _fe_session_mode <id> <mode> <pid> <start> <has asked> <asked> — write the
+# session's mode record (fe_session_stub) with an atomic rename, its folders
+# mode 0700.
+_fe_session_mode() {
+  local id="$1" mode="$2" pid="$3" start="$4" has="$5" asked="$6" root k at f
+  root="$E2E_HOME/.local/state/flow-factory/sessions/modes"
+  mkdir -p "$root" && chmod 700 "$E2E_HOME/.local/state/flow-factory" "$E2E_HOME/.local/state/flow-factory/sessions" "$root" \
+    || { _e2e_result fail "fe_session_stub made $root"; return 1; }
+  k=$(printf '%s' "$start" | _e2e_sha256_stdin | cut -c1-12)
+  at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  f="$root/$pid-$k.json"
+  if ! jq -n --argjson pid "$pid" --arg start "$start" --arg sid "$id" --arg mode "$mode" --arg at "$at" \
+      --arg has "$has" --arg cmd "$asked" \
+      '{claude_pid: $pid, claude_start: $start, session_id: $sid, permission_mode: $mode, at: $at}
+       + (if $has == "1" then {command: $cmd} else {} end)' > "$f.t" || ! mv -f "$f.t" "$f"; then
+    _e2e_result fail "fe_session_stub wrote the mode record $f"
+    return 1
+  fi
+  printf 'session %s: mode record %s: %s\n' "$id" "${f#"$E2E_HOME"/}" "$(jq -c . "$f")" | fe_art
 }
 
 # fe_person_terminal [--delay <s>] <word> <command...> — run the command
