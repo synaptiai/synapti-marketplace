@@ -236,6 +236,21 @@ fe_py "$CL_PRE
 show('area', jobs.area, paths)"
 e2e_expect_equal "area OK $CL_A" "$(cl_line 'area ')" "the first area"
 e2e_expect_equal "$CL_A" "$(cl_rec '.worker_area')" "worker_area recorded"
+# A probe holds the probe lock for its whole run; an area already recorded
+# is read without it, so a prepare during a probe is not held up.
+fe_bg holder fe_py "$CL_PRE
+with ff.factory_lock(paths.fdir):
+    open(os.path.join(paths.fdir, 'holding'), 'w').close()
+    import time; time.sleep(20)"
+fe_wait_for 15 "[ -f '$(fe_factory_dir)/holding' ]"
+fe_py "$CL_PRE
+import time
+t = time.monotonic()
+show('locked', jobs.area, paths)
+print('seconds under 5', time.monotonic() - t < 5)"
+e2e_expect_equal "locked OK $CL_A" "$(cl_line 'locked ')" "the area while a probe holds the lock"
+e2e_expect_equal "seconds under 5 True" "$(cl_line 'seconds under')" "how long the area call took"
+fe_bg_wait holder 30
 e2e_user_settings "{\"flow\":{\"factory\":{\"worktreeRoot\":\"$E2E_DIR/rootB\"}}}"
 CL_B="$(cl_phys "$E2E_DIR")/rootB/o_r-$CL_HASH"
 fe_py "$CL_PRE
@@ -385,6 +400,10 @@ fe_detached "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" probe --environment --reset
 e2e_expect_equal 5 "$E2E_RC" "exit status with no terminal"
 e2e_expect_equal "FACTORY_REFUSED=worker_area_reset_needs_terminal" "$(printf '%s\n' "$E2E_OUT" | grep FACTORY_REFUSED | sed -n 1p)" "the refusal with no terminal"
 e2e_expect_equal "$CL_BEFORE" "$(shasum -a 256 < "$CL_REC")" "the record after the refused reset"
+fe_person_terminal probe env CLAUDECODE=1 "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" probe --environment --reset-worker-area
+e2e_expect_equal 5 "$E2E_RC" "exit status from a terminal inside a Claude session"
+e2e_expect_equal "FACTORY_REFUSED=worker_area_reset_needs_terminal" "$(printf '%s\n' "$E2E_OUT" | grep FACTORY_REFUSED | sed -n 1p)" "the refusal inside a Claude session"
+e2e_expect_equal "$CL_BEFORE" "$(shasum -a 256 < "$CL_REC")" "the record after the reset refused inside a session"
 fe_person_terminal probe "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" probe --environment --reset-worker-area
 e2e_expect_equal 0 "$E2E_RC" "exit status of the reset"
 e2e_expect_equal "PROBE_RESET_WORKER_AREA=removed area=$CL_A" "$(printf '%s\n' "$E2E_OUT" | grep PROBE_RESET | sed -n 1p)" "the reset's line"
@@ -427,4 +446,46 @@ p2 = jobs.resolve(cwd='$E2E_DIR/second')
 show('area', jobs.area, p2)
 print('sessions_root', ff.read_record(os.path.join(p2.fdir, 'probes.json')).get('sessions_root'))"
 e2e_expect_equal "sessions_root $E2E_DIR/xdg" "$(cl_line 'sessions_root ')" "sessions_root with an absolute XDG_STATE_HOME and worktreeRoot set"
+fi
+
+# ---------------------------------------------------------------- CL12m
+if cl_run CL12m; then
+_flow_test_begin "clones: the launcher makes the job's state folder with mode 0700, and refuses a link in its place (CL12m, P7)"
+fe_new cl12m-launcher-state
+# Source: plan B3 contract ("The launcher creates gh/, and state/ when it is
+# missing, with this task's mode and no-link rule"); P7 (FLOW_STATE_DIR is
+# <io_dir>/../state, as worker_env sets it).
+e2e_describe "job 7 in build from fe_job (no state folder), launched; then job 8 whose state folder is a link, launched"
+e2e_repo main
+fe_record
+fe_enable
+CL_ID=issue-7-j1-build-1
+fe_job 7 build "d['directive'] = '$CL_ID'"
+fe_job_clone 7
+fe_directive "$CL_ID"
+e2e_plugin_copy templates/factory/build.prompt.md 'RUN: true'
+fe_worker_says 'worker-result={"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0.05}'
+CL_J="$(fe_factory_dir)/jobs/issue-7"
+CL_STATE="$(dirname "$(jq -r .io_dir "$CL_J/job.json")")/state"
+e2e_expect_equal "no" "$([ -e "$CL_STATE" ] && echo yes || echo no)" "a state folder before the launch"
+e2e_run_bin bin/flow-factory.sh launch "$CL_ID"
+e2e_expect_line "LAUNCHED directive=$CL_ID"
+fe_wait_for 60 "[ -f '$CL_J/results/$CL_ID.json' ]"
+e2e_expect_equal "700 directory" "$(stat -f '%Lp' "$CL_STATE" 2>/dev/null || stat -c '%a' "$CL_STATE") $([ -d "$CL_STATE" ] && ! [ -L "$CL_STATE" ] && echo directory)" "the state folder after the launch"
+e2e_expect_equal "$CL_STATE" "$(sed -n 's/^FLOW_STATE_DIR=//p' "$E2E_BIN/claude-env-1.txt" 2>/dev/null | head -n 1)" "FLOW_STATE_DIR"
+CL_ID8=issue-8-j1-build-1
+fe_job 8 build "d['directive'] = '$CL_ID8'"
+fe_job_clone 8
+fe_directive "$CL_ID8"
+CL_J8="$(fe_factory_dir)/jobs/issue-8"
+CL_STATE8="$(dirname "$(jq -r .io_dir "$CL_J8/job.json")")/state"
+mkdir -p "$E2E_DIR/elsewhere"
+ln -s "$E2E_DIR/elsewhere" "$CL_STATE8"
+e2e_run_bin bin/flow-factory.sh launch "$CL_ID8"
+e2e_expect_equal 5 "$E2E_RC" "launch exit status with a link in the state folder's place"
+e2e_expect_line "FACTORY_REFUSED=worker_folder_refused path=$CL_STATE8 reason=link"
+e2e_expect_equal "yes" "$([ -L "$CL_STATE8" ] && echo yes || echo no)" "the link is still there"
+e2e_expect_equal "" "$(ls -A "$E2E_DIR/elsewhere")" "what the link's target holds"
+e2e_expect_equal 1 "$(jq -c 'select(.type == "launch_not_started" and .reason == "worker_folder_refused")' "$CL_J8/events.jsonl" 2>/dev/null | wc -l | tr -d ' ')" "launch_not_started worker_folder_refused events"
+e2e_expect_equal 1 "$(wc -l < "$E2E_BIN/claude-launches.log" | tr -d ' ')" "claude launches"
 fi

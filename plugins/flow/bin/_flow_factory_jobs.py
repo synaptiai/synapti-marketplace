@@ -237,6 +237,10 @@ def area(paths):
     prepare and the probes; a launch takes its paths from job.json."""
     current = current_area(paths)
     record_path = os.path.join(paths.fdir, "probes.json")
+    # A probe holds the probe lock for its whole run, so a recorded area is
+    # checked without it; the lock is taken only to record one.
+    if not record_area(ff.read_record(record_path), current):
+        return current
     with ff.factory_lock(paths.fdir):
         record = ff.read_record(record_path)
         if record_area(record, current):
@@ -367,8 +371,11 @@ def reset_worker_area():
         session = True
     if session or not ff.has_terminal():
         raise Refused("worker_area_reset_needs_terminal")
-    paths = resolve()
+    paths = resolve(create=False)
     record_path = os.path.join(paths.fdir, "probes.json")
+    if not os.path.isdir(paths.fdir):
+        print("PROBE_RESET_WORKER_AREA=none")
+        return 0
     with ff.factory_lock(paths.fdir):
         record = ff.read_record(record_path)
         ff.check_schema(record)

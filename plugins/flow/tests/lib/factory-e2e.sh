@@ -379,7 +379,11 @@ fe_factory_dir() {
 # Every probe group, entry and part is stamped with claude 2.1.325 (Claude
 # Code), model claude-opus-5-5 (platform and interactive groups), the gh
 # stub's version, the real git's version and fe_python's realpath and
-# version; every result is go except P8, which never ran. The probes and
+# version; every result is go except P8, which never ran. sessions_root is
+# the scratch $HOME/.local/state, where a session's hook, run with the
+# scratch HOME and no XDG_STATE_HOME, writes its mode records; no worker_area
+# is written, so the first area call records the area (and sessions_root
+# again). The probes and
 # their parts are those of docs/flow-factory/probes.json. The statements edit
 # the dict d before it is written. Also gives the scratch repository its local
 # origin (fe_origin_local) when it has no origin or already has that one; an
@@ -407,9 +411,9 @@ _fe_record() {
   common=$(_fe_in_scratch git rev-parse --path-format=absolute --git-common-dir) || return 1
   printf '%s\n' "$fdir" > "$common/flow-factory-path"
   if ! _fe_in_scratch "$(fe_python)" -I - "$REPO_ROOT/docs/flow-factory/probes.json" "$fdir/probes.json" \
-      "$named" "$gitv" "$edits" <<'PY'
+      "$named" "$gitv" "$edits" "$E2E_HOME/.local/state" <<'PY'
 import json, os, platform, sys
-base, dst, named, gitv, edits = sys.argv[1:6]
+base, dst, named, gitv, edits, sessions = sys.argv[1:7]
 real = os.path.realpath(sys.executable)
 common = {"claude_version": "2.1.325 (Claude Code)", "gh_version": "gh version 2.101.0 (2026-09-15)",
           "git_version": gitv, "interpreter": real, "interpreter_version": platform.python_version()}
@@ -419,7 +423,7 @@ for g in ("platform", "interactive"):
 at = "2026-11-16T00:00:00Z"
 with open(base, encoding="utf-8") as f:
     src = json.load(f)
-d = {"apiVersion": "flow.synapti.ai/v1", "kind": "FlowFactoryProbes", "interpreter": named,
+d = {"apiVersion": "flow.synapti.ai/v1", "kind": "FlowFactoryProbes", "interpreter": named, "sessions_root": sessions,
      "groups": {g: {"keyed_on": dict(k), "ran_at": at} for g, k in keyed.items()},
      "probes": {}, "spend": {"cap_usd": 25, "spent_usd": 0}}
 for pid, p in sorted(src["probes"].items()):

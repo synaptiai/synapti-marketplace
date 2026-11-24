@@ -491,6 +491,10 @@ def _claim_worker(paths, n, job_key, did, stage, directive, job, record):
     if not isinstance(io_dir, str) or not os.path.isabs(io_dir) or os.path.islink(io_dir) \
             or not os.path.isdir(io_dir):
         raise Refused(f"io_dir_missing directive={did}")
+    # The worker's FLOW_STATE_DIR, <io_dir>/../state: made 0700 when missing
+    # (a job prepare made before phase 1c has none), refused when a link or
+    # a file is in its place.
+    jobs.job_state_dir(io_dir)
     worktree = job.get("worktree")
     if not isinstance(worktree, str) or not os.path.isabs(worktree) or os.path.islink(worktree) \
             or not os.path.isdir(worktree):
@@ -756,8 +760,6 @@ class Launcher:
         claude = shutil.which("claude")
         if not claude:
             raise Refused(f"claude_missing directive={self.did}")
-        # FLOW_STATE_DIR names this folder; fe_job's jobs have none yet.
-        jobs.job_state_dir(job["io_dir"])
         env = worker_env(dict(os.environ), record_interpreter=self.interpreter, install=plugin, job=job,
                          directive=directive, paths=self.paths, extra_names=extra, gh_repo=gh_repo)
         cmd = worker_command(claude, install=plugin, job=job, directive=directive, model=directive["model"])
