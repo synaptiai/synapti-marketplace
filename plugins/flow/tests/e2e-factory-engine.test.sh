@@ -1,5 +1,6 @@
 # shellcheck shell=bash
 # flow-test: alone
+# flow-test: own-part
 # Every row of the factory's state table driven through `next` (plan 1a T13,
 # AC3): for each row id, a witness from the docs checker (a state and a fact
 # assignment under which that row wins), seeded into a scratch factory

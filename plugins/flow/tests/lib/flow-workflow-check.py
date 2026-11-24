@@ -43,10 +43,13 @@ INSTALL = {"name": "Install Python prerequisites",
                    "python3 -m pip install --quiet --break-system-packages -r plugins/flow/requirements.txt"]}
 # Each step with its command lines ("run"): stripped, without blank lines and
 # comments. On Linux the flow step runs the whole list, of which run.sh takes
-# the part FLOW_TEST_SHARD names; macOS leaves out the suites that start the
-# System One stub, chosen by content, and run.sh takes the part of the files
-# left. Both OSes run in parts (three on macOS since the factory engine's
-# suites), and the matrix check below holds either to parts 1 to N.
+# the part FLOW_TEST_SHARD names, with FLOW_TEST_OWN_PARTS=1 on that command
+# only: each file marked `# flow-test: own-part` gets a Linux part of its own.
+# macOS leaves out the suites that start the System One stub, chosen by
+# content, and run.sh takes the part of the files left by position alone.
+# Both OSes run in parts, and the matrix check below holds either to parts 1
+# to N; flow-ci-workflow.test.sh checks the Linux count against the marked
+# files.
 STEPS = {
     "test": [
         CHECKOUT,
@@ -82,7 +85,7 @@ STEPS = {
                  "fi",
                  'plugins/flow/tests/run.sh "${files[@]}"',
                  "else",
-                 "plugins/flow/tests/run.sh",
+                 "FLOW_TEST_OWN_PARTS=1 plugins/flow/tests/run.sh",
                  "fi"]},
         {"name": "Upload end-to-end artifacts",
          "if": "${{ !cancelled() && steps.flow-tests.outcome != 'skipped' }}",

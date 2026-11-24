@@ -46,22 +46,35 @@ jobs:
     # both shipped. macOS also pins bash 3.2, which is the floor the plugins
     # claim to support.
     #
-    # Linux runs the suite in four parts, one job each: run.sh takes every
-    # fourth file (FLOW_TEST_SHARD=K/N). In one piece it took 31 to 41 minutes
-    # in the passing runs of 2026-10-15 to 2026-10-29 against a 45-minute
-    # limit, and slower runners were cancelled while still passing. Per-file
-    # times from run 41145324569 (2026-10-30) put the parts at about 9, 4, 12
-    # and 21 minutes of tests, plus a minute or two of setup per job; a part
-    # is every fourth file, so adding a file can move time between parts.
-    # Each Linux part has a 45-minute limit. Part 4 holds
-    # e2e-factory-probe.test.sh and e2e-factory-engine.test.sh, which runs
-    # alone after the rest of its part: in run 45280564231 (2026-11-23) that
-    # part took 1773 s of tests against the 30-minute limit it then had, and a
-    # slower runner in the next run was cancelled with every finished file
-    # passing.
+    # Linux runs the suite in parts, one job each, with run.sh given
+    # FLOW_TEST_OWN_PARTS=1 and FLOW_TEST_SHARD=K/N. Each test file with a line
+    # `# flow-test: own-part` runs in a part of its own (parts 1 to M, in file
+    # order); the other files share the last four parts, every fourth file of
+    # what is left. e2e-factory-engine.test.sh and e2e-factory-probe.test.sh
+    # carry the marker: when they shared part 4 of 4 it took 40m52s of its
+    # 45-minute limit (run 45347434358, 2026-11-24), and adding a file moves
+    # every later file to another part, so two long files could fall together
+    # again. A file that adds a marker adds a ubuntu row with it;
+    # flow-ci-workflow.test.sh fails when the Linux part count is not the
+    # marked files plus four.
     #
-    # macOS skips the System One suites and runs in three parts, the same
-    # way, over the files it keeps. In one job it took 28 to 34 minutes in
+    # Planned time of each Linux part, from the slower of each file's times in
+    # runs 45352943133 (a3fed669) and 45347434358 (5c8215f4), and part 4 of
+    # 45280564231 (cc2018a0) for the two marked files; 60 s of setup per job,
+    # and for a shared part 2 minutes more: four files run at a time, and the
+    # longest file, or the sum divided by four, plus the files marked
+    # `# flow-test: alone`, which run one at a time after the rest.
+    #   part 1  e2e-factory-engine.test.sh (551 s)        10.2 minutes
+    #   part 2  e2e-factory-probe.test.sh (1709 s)         29.5 minutes
+    #   part 3  40 shared files                            12.0 minutes
+    #   part 4  40 shared files, e2e-factory-engine-next.test.sh
+    #           (alone, 662 s) among them                  22.2 minutes
+    #   part 5  40 shared files                            13.3 minutes
+    #   part 6  40 shared files                             9.1 minutes
+    # Each part keeps the 45-minute limit.
+    #
+    # macOS skips the System One suites and runs in three parts over the
+    # files it keeps, every third file, with no part of its own for any file. In one job it took 28 to 34 minutes in
     # the passing runs of 2026-11-16 (run 43880304255: 123 files, 5487 s of
     # tests on three CPUs) against a 45-minute limit, before the factory
     # engine's fifteen suites. Estimated from local runs, those add about 19
@@ -75,10 +88,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, shard: 1, shards: 4, timeout: 45 }
-          - { os: ubuntu-latest, shard: 2, shards: 4, timeout: 45 }
-          - { os: ubuntu-latest, shard: 3, shards: 4, timeout: 45 }
-          - { os: ubuntu-latest, shard: 4, shards: 4, timeout: 45 }
+          - { os: ubuntu-latest, shard: 1, shards: 6, timeout: 45 }
+          - { os: ubuntu-latest, shard: 2, shards: 6, timeout: 45 }
+          - { os: ubuntu-latest, shard: 3, shards: 6, timeout: 45 }
+          - { os: ubuntu-latest, shard: 4, shards: 6, timeout: 45 }
+          - { os: ubuntu-latest, shard: 5, shards: 6, timeout: 45 }
+          - { os: ubuntu-latest, shard: 6, shards: 6, timeout: 45 }
           - { os: macos-latest, shard: 1, shards: 3, timeout: 45 }
           - { os: macos-latest, shard: 2, shards: 3, timeout: 45 }
           - { os: macos-latest, shard: 3, shards: 3, timeout: 45 }
@@ -169,6 +184,8 @@ jobs:
         # more (under 2 s on Ubuntu and on a local Mac), e2e-system-one.test.sh
         # did not finish in 50 minutes there, and stubs failed to start in time.
         # The rule is by content, so a new stub-based suite needs no edit here.
+        # FLOW_TEST_OWN_PARTS is set on the Linux command only: macOS runs in
+        # three parts and gives no file a part of its own.
         env:
           FLOW_E2E_ARTIFACT_DIR: ${{ runner.temp }}/flow-e2e
           FLOW_TEST_SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
@@ -188,7 +205,7 @@ jobs:
             fi
             plugins/flow/tests/run.sh "${files[@]}"
           else
-            plugins/flow/tests/run.sh
+            FLOW_TEST_OWN_PARTS=1 plugins/flow/tests/run.sh
           fi
 
       - name: Upload end-to-end artifacts

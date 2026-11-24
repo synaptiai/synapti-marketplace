@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+# flow-test: own-part
 # The factory wrapper and its probe command, run in a scratch repository the
 # way a flow command block runs them.
 #
