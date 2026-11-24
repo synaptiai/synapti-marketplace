@@ -1,7 +1,8 @@
 # shellcheck shell=bash
 # FLOW_TEST_SHARD=K/N makes run.sh run one of N parts of its file list: the
-# files whose 0-based position i has i mod N = K-1. CI runs the Linux suite
-# as four such parts so that each finishes well inside its time limit.
+# files whose 0-based position i has i mod N = K-1. CI runs the macOS suite
+# in such parts, and the Linux suite in parts with FLOW_TEST_OWN_PARTS=1
+# (below), so that each finishes well inside its time limit.
 #
 # run.sh is started on fixture test files in a scratch directory, never on
 # the real suite. The checks: every file runs in exactly one part, the parts

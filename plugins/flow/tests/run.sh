@@ -158,8 +158,9 @@ if [ "${#TEST_FILES[@]}" -eq 0 ]; then
 fi
 
 # FLOW_TEST_SHARD=K/N runs part K of N: the files at 0-based positions i in
-# the list above with i mod N = K-1. CI splits the Linux suite this way so
-# each part finishes well inside its time limit. A malformed value runs
+# the list above with i mod N = K-1. CI splits the suite into parts so each
+# part finishes well inside its time limit: macOS this way, Linux with
+# FLOW_TEST_OWN_PARTS=1 (below). A malformed value runs
 # nothing: a typo must not pass by running a part of the suite, or none of it.
 # The suites never see the variable.
 #
