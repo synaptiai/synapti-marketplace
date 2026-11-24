@@ -7,7 +7,8 @@
 # <main checkout>/<runtime dir>/factory for the command's repository), and
 # only for a payload that names flow-factory, _flow_factory or /factory, in
 # any case, also once quotes and backslashes are removed, or that holds a
-# pattern that could match only names like the engine's. It does so before
+# pattern that could match only names like the engine's; in a worker session
+# also for a payload that has git in it in any case (rule 1a). It does so before
 # it needs jq, before it reads the command, and before any ask, breadcrumb
 # or approval record is written.
 #
@@ -46,6 +47,20 @@
 #      redirection, a line end or a quote fails the match. A command whose
 #      program or script word is a pattern that could match either file is
 #      denied as well.
+#  1a. A worker session: a git call that names a program for the remote side
+#      other than git-upload-pack is denied (decisions "--upload-pack"). The
+#      programs and options are _TF_GIT_PROGRAM_OPTS, which mirrors the
+#      engine's GIT_FETCH_PROGRAM_OPTS: fetch, pull and clone --upload-pack,
+#      ls-remote --upload-pack and --exec, each by any prefix git takes, and
+#      clone's -u, also inside a bundle of short options; every occurrence
+#      is read, its value attached or the next word, and a value that is not
+#      the plain word git-upload-pack (missing, an expansion, another
+#      program) is denied. git is found by program words, as rule 4 finds a
+#      person call, behind wrappers and inside bash -c. A remote.<name>.
+#      uploadpack key in the command's text, in any case and any spelling,
+#      is denied whatever its value. A command the parser cannot read is
+#      denied when it names fetch, pull, ls-remote or clone. Claude Code's
+#      own fetches do not go through this hook and are not guarded.
 #   2. Any session: a command naming the absolute factory directory, as
 #      written or with quotes and backslashes removed, is denied.
 #      The directory is <FLOW_FACTORY_MAIN>/<runtime dir>/factory when that
@@ -545,7 +560,7 @@ _tf_target() {
   local b="${1##*/}"
   _tf_is_script "$1" && return 0
   _tf_glob_name "$1" && return 0
-  case "$b" in gh|eval|find) return 0 ;; esac
+  case "$b" in gh|eval|find|[Gg][Ii][Tt]) return 0 ;; esac
   case "$1" in *'$'*) return 0 ;; esac
   _bd_is_language "$b" && return 0
   _bd_is_shell "$b" && return 0
@@ -900,6 +915,9 @@ _tf_dispatch() {
   # read, whatever its subcommand.
   if [ "${TOKQ[i]:-0}" != 1 ] && _tf_glob_name "$w"; then TF_CALLS+=("unread	"); return 0; fi
   if [ "$b" = gh ]; then _tf_gh_post "$i" && TF_POST=1; return 0; fi
+  if [ "${TF_GITCHK:-0}" = 1 ]; then
+    case "$b" in [Gg][Ii][Tt]) _tf_git_program "$i" || TF_GITBAD=1; return 0 ;; esac
+  fi
   if [ "${TOKE[i]:-0}" = 1 ] || [[ "$w" == *'$'* ]]; then
     # A program named by a variable, in a command that names the script. A
     # word that names the script and expands outside quotes
@@ -1172,6 +1190,112 @@ _tf_scan_value() {
   return 0
 }
 
+# The programs git runs a program for on the remote side, each with the
+# long options that name it, as <program>:<option>,<option>. It mirrors
+# GIT_FETCH_PROGRAM_OPTS in bin/_flow_factory.py, which a test compares it
+# with. git clone also takes the program as -u.
+_TF_GIT_PROGRAM_OPTS="fetch:upload-pack pull:upload-pack ls-remote:upload-pack,exec clone:upload-pack"
+# git clone's one-letter options that take a value (GIT_CLONE_SHORT_VALUES).
+_TF_GIT_CLONE_SHORT_VALUES=objc
+# The one program a worker's git may name for the remote side.
+_TF_GIT_UPLOAD_PACK=git-upload-pack
+
+# _tf_git_value <index> <value> <word index> — the value an option names is
+# git-upload-pack, written as a plain word (TOKE, the expansion mark, is
+# read for the word it came from); 1 otherwise, also when it is missing.
+_tf_git_value() {
+  [ "$3" -lt "${#TOK[@]}" ] || return 1
+  [ "${TOKE[$3]:-0}" != 1 ] && [ "$2" = "$_TF_GIT_UPLOAD_PACK" ]
+}
+
+# _tf_git_program <index> — TOK[index] is git: 0 when the call names no
+# program for the remote side other than git-upload-pack, 1 when it does.
+# git's own options are stepped over as lib/tier-runtime.sh steps over them;
+# then a fetch, pull, ls-remote or clone is read as git_fetch_names_program
+# (bin/_flow_factory.py) reads it, up to --: a long option of the program's
+# list by any prefix git takes (--upl=), its value attached after = or the
+# next word; and for clone, -u in a bundle of short options up to one that
+# takes a value, its value the rest of the word or the next word. Every
+# occurrence is read, so a second option after an allowed one counts.
+_tf_git_program() {
+  local i=$(($1 + 1)) n=${#TOK[@]} w sub e names="" opt text k c v
+  while [ "$i" -lt "$n" ]; do
+    case "${TOK[i]}" in
+      -C|-c|--git-dir|--work-tree|--namespace|--config-env|--attr-source|--shallow-file) i=$((i + 2)) ;;
+      -*) i=$((i + 1)) ;;
+      *) break ;;
+    esac
+  done
+  [ "$i" -lt "$n" ] || return 0
+  sub="${TOK[i]}"
+  for e in $_TF_GIT_PROGRAM_OPTS; do
+    [ "${e%%:*}" = "$sub" ] && names="${e#*:}"
+  done
+  [ -n "$names" ] || return 0
+  for ((k = i + 1; k < n; k++)); do
+    w="${TOK[k]}"
+    [ "$w" = -- ] && break
+    case "$w" in
+      --*)
+        text="${w#--}"; text="${text%%=*}"
+        [ -n "$text" ] || continue
+        for opt in ${names//,/ }; do
+          case "$opt" in "$text"*) ;; *) continue ;; esac
+          case "$w" in
+            *=*) _tf_git_value "$k" "${w#*=}" "$k" || return 1 ;;
+            *) _tf_git_value "$k" "${TOK[k+1]:-}" "$((k + 1))" || return 1 ;;
+          esac
+          break
+        done ;;
+      -?*)
+        [ "$sub" = clone ] || continue
+        for ((c = 1; c < ${#w}; c++)); do
+          case "${w:c:1}" in
+            u)
+              v="${w:c+1}"
+              if [ -n "$v" ]; then _tf_git_value "$k" "$v" "$k" || return 1
+              else _tf_git_value "$k" "${TOK[k+1]:-}" "$((k + 1))" || return 1
+              fi
+              break ;;
+            ["$_TF_GIT_CLONE_SHORT_VALUES"]) break ;;
+          esac
+        done ;;
+    esac
+  done
+  return 0
+}
+
+# _tf_worker_git <text> — in a worker, the command (TF_CMD with jq, else the
+# command read from the payload) names no program for git's remote side but
+# git-upload-pack (decisions "--upload-pack"); 1 when it names another or
+# cannot be read. A remote.<name>.uploadpack key in any spelling (-c,
+# --config, --config-env, GIT_CONFIG_KEY_<n>, GIT_CONFIG_PARAMETERS, git
+# config) is denied whatever its value: it is found in the text, in any case
+# (git reads a key's section and name in any case). The options are found by
+# program words, in every command of a chain, behind a wrapper and in a
+# bash -c, as rule 4 finds a person call. A command the parser cannot read
+# is denied when it names fetch, pull, ls-remote or clone.
+_tf_worker_git() {
+  local nc=0 r=0 save="$TF_CMD"
+  local -a calls=(${TF_CALLS[@]+"${TF_CALLS[@]}"})
+  _tf_strip "$1"
+  shopt -q nocasematch && nc=1
+  shopt -s nocasematch
+  case "$TF_STRIPPED" in *uploadpack*) r=1 ;; esac
+  [ "$nc" = 1 ] || shopt -u nocasematch
+  [ "$r" = 0 ] || return 1
+  _tf_load_parser || return 1
+  TF_CMD="$1"; TF_GITCHK=1; TF_GITBAD=0
+  _tf_scan
+  TF_GITCHK=0; TF_CMD="$save"
+  [ "$TF_GITBAD" = 0 ] || r=1
+  if [ "$TF_SCAN_FAIL" = 1 ]; then
+    case " $TF_STRIPPED " in *[!A-Za-z0-9_-]fetch[!A-Za-z0-9_-]*|*[!A-Za-z0-9_-]pull[!A-Za-z0-9_-]*|*[!A-Za-z0-9_-]ls-remote[!A-Za-z0-9_-]*|*[!A-Za-z0-9_-]clone[!A-Za-z0-9_-]*) r=1 ;; esac
+  fi
+  TF_CALLS=(${calls[@]+"${calls[@]}"})
+  return "$r"
+}
+
 _tg_factory_rules() {
   local text worker=""
   local wdeny="Flow factory: a worker session may run only \`flow-factory.sh context --mode\` and \`flow-factory.sh await <qid> [--max-seconds <n>]\`, each as the whole command; this command names the factory's engine (flow-factory.sh or _flow_factory.py) otherwise and was not run."
@@ -1203,6 +1327,14 @@ _tg_factory_rules() {
         _tf_scan_value "$TF_VAL" || _tg_deny "$wdeny"
       fi
       [ "${#TF_CALLS[@]}" -eq 0 ] && [ "$TF_SCAN_FAIL" = 0 ] || _tg_deny "$wdeny"
+    fi
+    # The program git runs for the remote side (decisions "--upload-pack").
+    local gdeny="Flow factory: in a worker session, git may name only git-upload-pack as the program for the remote side (--upload-pack, ls-remote's --exec, clone's -u, or a remote.<name>.uploadpack key); this command names another program, or could not be read, and was not run."
+    if [ "$TF_JQ" = 1 ]; then
+      _tf_worker_git "$TF_CMD" || _tg_deny "$gdeny"
+    else
+      _tf_raw_value || _tg_deny "$gdeny"
+      _tf_worker_git "$TF_VAL" || _tg_deny "$gdeny"
     fi
   fi
 

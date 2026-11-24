@@ -283,8 +283,9 @@
 #   a command naming flow-factory, _flow_factory or   -> the factory rules (lib/tier-factory.sh)
 #     /factory, with FLOW_FACTORY_JOB, _DIRECTIVE,       decide first, before jq is needed; a deny
 #     _IO or _MAIN set or <main checkout>/<runtime       there is the answer, whatever else the
-#     dir>/factory present                               command does. A rules file that does not
-#                                                        load denies the command
+#     dir>/factory present; in a worker session          command does. A rules file that does not
+#     (FLOW_FACTORY_JOB or _DIRECTIVE set), a command    load denies the command
+#     with git in it
 #   text this hook cannot read: a program, gh         -> no action is named for it: exit 0, no
 #     subcommand, gh api endpoint, method or GraphQL     output. The gh and git wrappers see the
 #     query that is a variable or a substitution         program and its words when it runs, and
@@ -579,8 +580,12 @@ INPUT=$(cat 2>/dev/null) || INPUT=""
 # linked worktree finds it). First the payload must have factory text
 # (_tg_factory_text below): flow-factory, _flow_factory or /factory in any
 # case, also once quotes and backslashes are removed, or a pattern that
-# could match only names like the engine's. So an ordinary command costs a
-# text match or two and nothing is resolved for it. A link to the factory
+# could match only names like the engine's. In a worker session
+# (FLOW_FACTORY_JOB or _DIRECTIVE set) a payload with git in it, in any case
+# and with quotes and backslashes removed, goes to the rules as well: they
+# read which program a git call names for the remote side (decisions
+# "--upload-pack"), and such a call has no factory text. So an ordinary
+# command costs a text match or two and nothing is resolved for it. A link to the factory
 # directory under another name has no such text and is not seen here.
 #
 # The rules file is sourced and _tg_factory_rules is called with INPUT (the
@@ -713,7 +718,19 @@ _tg_factory_text() {
   return "$r"
 }
 
-if _tg_factory_text && _tg_in_factory; then
+# _tg_worker_git_text — a worker session (FLOW_FACTORY_JOB or
+# FLOW_FACTORY_DIRECTIVE set) and a payload that, with quotes and backslashes
+# removed, has git in it in any case: the factory rules read what program
+# the call names for git's remote side (decisions "--upload-pack"), which a
+# command can do with no factory text in it.
+_tg_worker_git_text() {
+  [ -n "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}" ] || return 1
+  case "$INPUT" in *[Gg][Ii][Tt]*) return 0 ;; esac
+  case "$(printf '%s' "$INPUT" | LC_ALL=C tr -d "'\"\\\\")" in *[Gg][Ii][Tt]*) return 0 ;; esac
+  return 1
+}
+
+if { _tg_factory_text || _tg_worker_git_text; } && _tg_in_factory; then
   # shellcheck source=lib/tier-factory.sh
   if ! . "$SCRIPT_DIR/lib/tier-factory.sh" 2>/dev/null || ! declare -F _tg_factory_rules >/dev/null; then
     _tg_deny "Flow is in a factory here, and its factory rules (hooks/scripts/lib/tier-factory.sh) could not be loaded, so this command, which names the factory, was not run. Reinstall the flow plugin."

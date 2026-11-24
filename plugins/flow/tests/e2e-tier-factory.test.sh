@@ -55,6 +55,17 @@
 #        the five completions are the block case; the later check with the
 #        project setting block repeats it through the project's settings
 #        file and is no guard of its own
+#   TF15 (plan B10, decisions "--upload-pack") in a worker, a git fetch,
+#        pull, ls-remote or clone that names a program for the remote side
+#        other than git-upload-pack runs: the option written as a prefix
+#        (--upload=), clone's -u inside a bundle of short flags (-qu), a
+#        second option after an allowed one, the call behind a wrapper or a
+#        bash -c, a remote.<name>.uploadpack key set with -c, --config or
+#        GIT_CONFIG_KEY_<n>; or the hook is never reached, since the
+#        command names no factory file; or --upload-pack=git-upload-pack
+#        is denied; or the same commands are touched outside a worker; or
+#        the hook's list of programs and options drifts from the engine's
+#        GIT_FETCH_PROGRAM_OPTS
 #
 # Every expected value is written out by hand from the plan or design line
 # named in each scenario; none is taken from the code under test.
@@ -1100,4 +1111,57 @@ printf '{"testing": {"taskCompletionGate": "off"}}\n' > "$E2E_REPO/.claude/setti
 tf_task "FLOW_FACTORY_DIRECTIVE=$TF_DIRECTIVE"
 e2e_expect_equal "0 ''" "$E2E_RC '$E2E_ERR'" "project off, FLOW_FACTORY_DIRECTIVE set: exit status and stderr"
 e2e_expect_equal yes "$(grep -q FLOW_FACTORY_DIRECTIVE "$E2E_ACTIVE_PLUGIN/hooks/scripts/verify-task-completion.sh" && echo yes || echo no)" "the hook script's own text names FLOW_FACTORY_DIRECTIVE (the mark the platform probe reads, journal B15)"
+fi
+
+# ---------------------------------------------------------------- TF15
+if tf_want TF15; then
+_flow_test_begin "tier-factory: a worker's git may name only git-upload-pack as the remote side's program (TF15, plan B10)"
+tf_factory tf15-upload-pack
+# Source: decisions "--upload-pack" (the worker's git guard allows only
+# git-upload-pack; Claude Code's own fetches are not guarded) and plan B10's
+# test plan, one payload per program and option of the engine's
+# GIT_FETCH_PROGRAM_OPTS (fetch, pull and clone --upload-pack, ls-remote
+# --upload-pack and --exec, clone -u), each long option by any prefix git
+# takes and clone's -u inside a bundle, as git_fetch_names_program reads
+# them; plus a remote.<name>.uploadpack key from -c, --config or
+# GIT_CONFIG_KEY_<n>. None of these names a factory file.
+e2e_describe "FLOW_FACTORY_JOB set: git calls naming git-upload-pack allowed; each spelling naming /tmp/x denied; the same calls with no worker variable untouched; one denied call without jq; the hook's program list against the engine's"
+for C in 'git fetch --upload-pack=git-upload-pack origin' 'git fetch --upload-pack git-upload-pack origin' \
+         'git ls-remote --exec=git-upload-pack origin' 'git clone -u git-upload-pack u d' \
+         'git fetch origin' 'git status' 'git add -u' 'git log --exec x' "git rebase --exec 'make test' main"; do
+  tf_run FLOW_FACTORY_JOB=issue-7-j1 default "$C"
+  tf_expect none "allowed in a worker: $C"
+done
+TF15_DENY=('git fetch --upload-pack=/tmp/x' 'git fetch --upload-pack /tmp/x' 'git pull --upload-pack=/tmp/x'
+  'git ls-remote --upload-pack=/tmp/x' 'git ls-remote --exec=/tmp/x' 'git clone --upload-pack=/tmp/x u d'
+  'git clone -u /tmp/x u d' 'git -c remote.origin.uploadpack=/tmp/x fetch' 'git fetch --upload=/tmp/x'
+  'git clone -qu /tmp/x u d' 'git clone --config remote.origin.uploadpack=/tmp/x u d'
+  'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.uploadpack GIT_CONFIG_VALUE_0=/tmp/x git fetch'
+  'git fetch --upload-pack=git-upload-pack --upload-pack=/tmp/x' 'timeout 5 git fetch --upload-pack=/tmp/x'
+  "bash -c 'git fetch --upload-pack=/tmp/x'" 'git -C sub fetch --upload-pack=/tmp/x' 'git fetch --upload-pack="$P"'
+  'git fetch "--upload-pack=git-upload-pack /tmp/x"' 'git clone -qu/tmp/x u d' 'git -c remote.origin.UploadPack=/tmp/x fetch')
+for C in "${TF15_DENY[@]}"; do
+  tf_run FLOW_FACTORY_JOB=issue-7-j1 default "$C"
+  tf_expect deny "denied in a worker: $C"
+done
+TF15_REASON=$(tf_reason)
+e2e_expect_equal yes "$([[ $TF15_REASON == *git-upload-pack* ]] && echo yes || echo no)" "the deny reason names git-upload-pack, the one program allowed"
+tf_run FLOW_FACTORY_DIRECTIVE=issue-7-j1-intake-1 default 'git fetch --upload=/tmp/x'
+tf_expect deny "FLOW_FACTORY_DIRECTIVE alone makes a worker"
+tf_run "PATH=$(e2e_path_without jq)" FLOW_FACTORY_JOB=issue-7-j1 default 'git clone -qu /tmp/x u d'
+tf_expect deny "without jq, in a worker"
+for C in "${TF15_DENY[@]}"; do
+  tf_run default "$C"
+  tf_expect none "untouched outside a worker: $C"
+done
+# The list test: the hook's own list, printed by sourcing the library, and
+# the engine's GIT_FETCH_PROGRAM_OPTS, each as sorted <program>:<options>.
+_e2e_exec /bin/bash -c '. "$1" && for e in $_TF_GIT_PROGRAM_OPTS; do printf "%s\n" "$e"; done | LC_ALL=C sort' tf15-list \
+  "$E2E_ACTIVE_PLUGIN/hooks/scripts/lib/tier-factory.sh"
+TF15_SHELL=$E2E_OUT
+fe_py "import _flow_factory as F
+for k in sorted(F.GIT_FETCH_PROGRAM_OPTS): print(k + ':' + ','.join(F.GIT_FETCH_PROGRAM_OPTS[k]))"
+e2e_expect_equal "$E2E_OUT" "$TF15_SHELL" "the hook's list of programs and options equals the engine's GIT_FETCH_PROGRAM_OPTS"
+e2e_expect_equal no "$([ -z "$TF15_SHELL" ] && echo yes || echo no)" "the hook's list is empty"
+e2e_expect_clean_edges
 fi
