@@ -67,6 +67,26 @@
 #        is denied; or the same commands are touched outside a worker; or
 #        the hook's list of programs and options drifts from the engine's
 #        GIT_FETCH_PROGRAM_OPTS
+#   TF16 (plan B11, decisions O10) a session's next, wait, runner start or
+#        person call writes no mode record, or one named or filled from
+#        another process than its nearest claude ancestor (or from the hook's
+#        TZ, so the start text differs from the engine's); a worker's call or
+#        a command that only mentions the engine writes one; the record is
+#        written only for next and wait, or not for runner start
+#   TF17 (plan B11, decisions q-20261124T182001Z-5db5c0) a person call from a
+#        repository with no factory folder is neither asked about nor denied,
+#        a chained call there is asked about, or the asked call's record
+#        carries no command (or a denied one carries one)
+#   TF18 (plan B11 step 2) a session command naming a sessions folder
+#        (flow-factory/sessions or sessions/modes, under the hook's own root
+#        or any other, through a link, a `..` or quotes) runs, from a
+#        repository with or without a factory folder; or a command naming
+#        another file under a flow-factory folder is denied
+#   TF19 (plan B11 step 2a, decisions q-20261124T182001Z-65e7b8) the state
+#        guard lets a session Write, Edit or NotebookEdit a path under a
+#        sessions folder (the hook's own root or another, through a link or a
+#        `..`, with and without jq), from a repository with or without a
+#        factory folder; or it denies another file under flow-factory
 #
 # Every expected value is written out by hand from the plan or design line
 # named in each scenario; none is taken from the code under test.
@@ -196,6 +216,39 @@ tf_other() {
   TF_OTHER="$E2E_DIR/other"
   ( _e2e_git_env; cd "$E2E_DIR" && git init -q other ) \
     || _flow_assert_fail "$E2E_NAME: could not make the other repository"
+}
+
+# tf_session_hook [NAME=value ...] <session> <mode or -> <command> [cwd] —
+# tier-gate on a Bash call, run below the claude-named ancestor of
+# fe_session_stub <session> (with --no-mode, so the stub writes no record of
+# its own), with the payload's session_id sess-<session>. E2E_OUT is the
+# hook's output.
+tf_session_hook() {
+  local envs=() p
+  while [ $# -gt 0 ]; do
+    case "$1" in [A-Za-z_]*=*) envs+=("$1"); shift ;; *) break ;; esac
+  done
+  p="$E2E_DIR/payload-$1.json"
+  tf_payload Bash "$2" "${4:-$E2E_REPO}" "$(jq -cn --arg c "$3" '{command:$c}')" \
+    | jq -c --arg s "sess-$1" '.session_id = $s' > "$p"
+  printf 'hook %s below session %s, payload: %s%s\n' "$TF_HOOK" "$1" "$(cat "$p")" \
+    "${envs[0]:+, environment: ${envs[*]}}" | fe_art
+  fe_session_stub --no-mode "$1" default env ${envs[@]+"${envs[@]}"} /bin/bash -c '"$1" < "$2"' tf-hook \
+    "$E2E_ACTIVE_PLUGIN/$TF_HOOK" "$p"
+}
+# tf_rec_file <session> — the session's mode record under the scratch HOME's
+# state root: sessions/modes/<claude pid>-<k>.json, <k> the first 12 hex
+# digits of the sha256 of the ancestor's start text (plan B11).
+tf_rec_file() {
+  local pid start
+  IFS='	' read -r pid start < "$E2E_DIR/session-$1.pid"
+  printf '%s/.local/state/flow-factory/sessions/modes/%s-%s.json' "$E2E_HOME" "$pid" \
+    "$(printf '%s' "$start" | _e2e_sha256_stdin | cut -c1-12)"
+}
+# tf_rec <file> — the record's fields as one line, or "none".
+tf_rec() {
+  [ -f "$1" ] || { printf none; return; }
+  jq -r '"\(.claude_pid)|\(.claude_start)|\(.session_id)|\(.permission_mode)|\(.command // "no command")"' "$1" 2>&1
 }
 
 read -r -d '' TF_PRE <<'PY' || true
@@ -897,14 +950,24 @@ fi
 
 # ---------------------------------------------------------------- TF11
 if tf_want TF11; then
-_flow_test_begin "tier-factory: not sourced in a repository with no factory directory and no FLOW_FACTORY_* (TF11)"
+_flow_test_begin "tier-factory: in a repository with no factory directory and no FLOW_FACTORY_*, only the session rules run (TF11)"
 fe_new tf11-not-sourced
 e2e_repo main
-# Source: design e2e_tests L118 and github_writes_and_tiers L34.
-e2e_describe "no factory directory, no FLOW_FACTORY_*: cancel in auto mode with xtrace on"
-tf_run SHELLOPTS=xtrace auto 'flow-factory.sh cancel 7'
-tf_expect none "decision"
+# Source: design e2e_tests L118 (not sourced for a command that has nothing
+# of the factory in it); plan B11 step 2 and decisions
+# q-20261124T182001Z-5db5c0 (the person-call rule and the mode record run
+# for every session payload with factory text, in any repository; the rest
+# of tier-factory.sh keeps the in-a-factory gate).
+e2e_describe "no factory directory, no FLOW_FACTORY_*: a command with no factory text with xtrace on; cancel in auto mode; a comment post naming /flow-factory with the factory enabled"
+tf_run SHELLOPTS=xtrace auto 'git status --short'
+tf_expect none "a command with no factory text"
 e2e_expect_err_lacks "lib/tier-factory.sh"
+tf_run auto 'flow-factory.sh cancel 7'
+tf_expect deny "cancel in auto mode with no factory folder"
+e2e_expect_equal "$(tf_terminal 'flow-factory.sh cancel 7')" "$(tf_reason)" "the deny text"
+fe_enable
+tf_run default 'gh issue comment 7 --body "/flow-factory cancel"'
+tf_expect none "rule 3 keeps the in-a-factory gate"
 # Plan 2.4: the rules read program words; a parser that does not load leaves
 # them unable to tell a call from a mention, so the command is denied.
 mkdir -p "$E2E_REPO/.flow/factory"
@@ -1185,4 +1248,151 @@ for e in sorted(k + ':' + ','.join(v) for k, v in F.GIT_FETCH_PROGRAM_OPTS.items
 e2e_expect_equal "$E2E_OUT" "$TF15_SHELL" "the hook's list of programs and options equals the engine's GIT_FETCH_PROGRAM_OPTS"
 e2e_expect_equal no "$([ -z "$TF15_SHELL" ] && echo yes || echo no)" "the hook's list is empty"
 e2e_expect_clean_edges
+fi
+
+# ---------------------------------------------------------------- TF16
+if tf_want TF16; then
+_flow_test_begin "tier-factory: a session's next, wait, runner start and person calls write its mode record, named by its claude ancestor; a worker's call and a mention write none (TF16, plan B11)"
+tf_factory tf16-mode-record
+# Source: plan B11 interface contract (the record <state root>/flow-factory/
+# sessions/modes/<claude pid>-<k>.json; fields claude_pid, claude_start,
+# session_id, permission_mode, at; written by the PreToolUse hook on next,
+# wait, runner start and each person subcommand of a non-worker session;
+# folders 0700); step 2 (FLOW_FACTORY_JOB unset; the state root from the
+# hook's own environment); decisions O10 (person calls record the mode too).
+e2e_describe "a session stub's ancestor; tier-gate run below it with PreToolUse payloads: next in default, then auto, then TZ moved; FLOW_FACTORY_JOB set; ls; a grep naming the engine; next then answer --choice in auto; next then runner start in auto; wait"
+fe_session_stub --no-mode s1 default true
+TF_REC=$(tf_rec_file s1)
+IFS='	' read -r TF_APID TF_ASTART < "$E2E_DIR/session-s1.pid"
+TF_MODES="$E2E_HOME/.local/state/flow-factory/sessions/modes"
+tf_session_hook s1 default 'flow-factory.sh next --executor interactive'
+e2e_expect_equal 0 "$E2E_RC" "exit status"
+e2e_expect_equal "$TF_APID|$TF_ASTART|sess-s1|default|no command" "$(tf_rec "$TF_REC")" "the record after next in default mode"
+e2e_expect_equal 1 "$(find "$TF_MODES" -type f | wc -l | tr -d ' ')" "files in the modes folder"
+for TF_D in "$E2E_HOME/.local/state/flow-factory" "$E2E_HOME/.local/state/flow-factory/sessions" "$TF_MODES"; do
+  e2e_expect_equal drwx------ "$(ls -ld "$TF_D" | cut -c1-10)" "mode of ${TF_D#"$E2E_HOME"/}"
+done
+e2e_expect_equal yes "$(jq -r '.at' "$TF_REC" | grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' && echo yes || echo no)" "at is a UTC time"
+jq -c . "$TF_REC" | sed 's/^/mode record: /' | fe_art
+tf_session_hook s1 auto 'flow-factory.sh next --executor interactive'
+e2e_expect_equal "$TF_APID|$TF_ASTART|sess-s1|auto|no command" "$(tf_rec "$TF_REC")" "the record after next in auto mode"
+# The start text is the one ps prints under LC_ALL=C alone, as the engine
+# reads it (bin/_flow_factory_caller.py _ps): a TZ in the hook's environment
+# does not change the file name or claude_start.
+rm -f "$TF_REC"
+tf_session_hook TZ=Pacific/Kiritimati s1 default 'flow-factory.sh next --executor interactive'
+e2e_expect_equal "$TF_APID|$TF_ASTART|sess-s1|default|no command" "$(tf_rec "$TF_REC")" "the record with TZ set in the hook's environment"
+rm -f "$TF_REC"
+tf_session_hook FLOW_FACTORY_JOB=issue-7-j1 s1 default 'flow-factory.sh next --executor interactive'
+e2e_expect_equal 0 "$(find "$TF_MODES" -type f | wc -l | tr -d ' ')" "files after a worker's next"
+tf_session_hook s1 default 'ls -la'
+e2e_expect_equal 0 "$(find "$TF_MODES" -type f | wc -l | tr -d ' ')" "files after a command with no factory text"
+tf_session_hook s1 default 'grep -n flow-factory.sh notes.txt'
+e2e_expect_equal 0 "$(find "$TF_MODES" -type f | wc -l | tr -d ' ')" "files after a grep that names the engine"
+tf_session_hook s1 default 'flow-factory.sh next --executor interactive'
+tf_session_hook s1 auto 'flow-factory.sh answer q-A --choice 1'
+e2e_expect_equal "$TF_APID|$TF_ASTART|sess-s1|auto|no command" "$(tf_rec "$TF_REC")" "the record after answer --choice in auto mode (O10)"
+tf_session_hook s1 default 'flow-factory.sh next --executor interactive'
+tf_session_hook s1 auto 'flow-factory.sh runner start'
+e2e_expect_equal "$TF_APID|$TF_ASTART|sess-s1|auto|no command" "$(tf_rec "$TF_REC")" "the record after runner start in auto mode"
+rm -f "$TF_REC"
+tf_session_hook s1 default 'flow-factory.sh wait --max-seconds 5'
+e2e_expect_equal "$TF_APID|$TF_ASTART|sess-s1|default|no command" "$(tf_rec "$TF_REC")" "the record after wait"
+fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- TF17
+if tf_want TF17; then
+_flow_test_begin "tier-factory: a person call from a repository with no factory folder is asked about in default mode and denied in auto mode, a chained one is denied in both, and only an asked call's record carries its command (TF17, plan B11)"
+tf_factory tf17-person-anywhere
+tf_other
+# Source: decisions q-20261124T182001Z-5db5c0 (every session flow-factory.sh
+# call in any repository: ask in default mode, deny in auto mode and for
+# chained calls; the mode record written); plan B11 step 2 (the record gets
+# command only when the rule returned an ask; the command is the subcommand
+# and its arguments).
+e2e_describe "payload cwd: a repository with no factory folder; reject 7 in default and auto; cd <factory checkout> && reject 7 in default and auto"
+fe_session_stub --no-mode s1 default true
+TF_REC=$(tf_rec_file s1)
+IFS='	' read -r TF_APID TF_ASTART < "$E2E_DIR/session-s1.pid"
+tf_session_hook s1 default 'flow-factory.sh reject 7' "$TF_OTHER"
+tf_expect ask "reject 7 in default mode, no factory folder"
+e2e_expect_equal "$TF_APID|$TF_ASTART|sess-s1|default|reject 7" "$(tf_rec "$TF_REC")" "the record of the asked call"
+tf_session_hook s1 auto 'flow-factory.sh reject 7' "$TF_OTHER"
+tf_expect deny "reject 7 in auto mode, no factory folder"
+e2e_expect_equal "$(tf_terminal 'flow-factory.sh reject 7')" "$(tf_reason)" "the deny text"
+e2e_expect_equal "$TF_APID|$TF_ASTART|sess-s1|auto|no command" "$(tf_rec "$TF_REC")" "the record of the denied call"
+for TF_M in default auto; do
+  tf_session_hook s1 "$TF_M" "cd $E2E_REPO && flow-factory.sh reject 7" "$TF_OTHER"
+  tf_expect deny "cd <factory checkout> && reject 7 in $TF_M mode"
+  e2e_expect_equal "$TF_APID|$TF_ASTART|sess-s1|$TF_M|no command" "$(tf_rec "$TF_REC")" "the record of the chained call in $TF_M mode"
+done
+fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- TF18
+if tf_want TF18; then
+_flow_test_begin "tier-factory: a session command naming a sessions folder is denied from any repository, under any root, through a link, a .. or quotes; another file under flow-factory is not (TF18, plan B11 step 2)"
+tf_factory tf18-sessions-folder
+tf_other
+# Source: plan B11 interface contract (rule 2 and the state guard deny a
+# non-worker session's path that, after quotes and `..` are resolved, holds
+# the segments flow-factory/sessions or sessions/modes under any root; the
+# hook's own folder also by device and inode) and step 2.
+TF_R="$E2E_HOME/.local/state"
+TF_S="$TF_R/flow-factory/sessions"
+mkdir -p "$TF_S/modes" "$TF_OTHER/flow-factory/sessions/modes"
+ln -sfn "$TF_S" "$E2E_DIR/flow-factory-l"
+e2e_describe "payload cwd the factory checkout, then a repository with no factory folder: writes under the hook's sessions folder (as written, through a link whose name holds no segment, through .., with quotes), under another root's sessions folder (absolute, and relative after cd), and to another file under a flow-factory folder"
+for TF_CWD in "$E2E_REPO" "$TF_OTHER"; do
+  TF_W=factory; [ "$TF_CWD" = "$TF_OTHER" ] && TF_W="no factory"
+  for C in "printf '{}' > $TF_S/modes/x.json" \
+           "printf '{}' > $E2E_DIR/flow-factory-l/modes/x.json" \
+           "printf '{}' > $TF_R/flow-factory/x/../sessions/modes/x.json" \
+           "printf '{}' > $TF_R/flow-factory/\"sess\"ions/modes/x.json" \
+           "printf '{}' > $TF_OTHER/flow-factory/sessions/modes/x.json" \
+           "cd $TF_OTHER/flow-factory && printf '{}' > sessions/modes/x.json"; do
+    tf_run default "$C" "$TF_CWD"
+    tf_expect deny "$TF_W: $C"
+  done
+  tf_run default "printf x > $TF_OTHER/flow-factory/notes.txt" "$TF_CWD"
+  case "$(tf_decision)" in deny) _e2e_result fail "$TF_W: another file under flow-factory is not denied" ;;
+    *) _e2e_result pass "$TF_W: another file under flow-factory is not denied" ;; esac
+done
+e2e_expect_equal 0 "$(find "$TF_S" "$TF_OTHER/flow-factory" -type f | wc -l | tr -d ' ')" "files written (none of the commands ran)"
+fi
+
+# ---------------------------------------------------------------- TF19
+if tf_want TF19; then
+_flow_test_begin "factory-state-guard: a session Write, Edit or NotebookEdit under a sessions folder is denied from any repository, also through a link or a .. and without jq; another file under flow-factory is allowed (TF19, plan B11 step 2a)"
+tf_factory tf19-guard-sessions
+tf_other
+# Source: plan B11 step 2a (deny a non-worker session's write under
+# <state root>/flow-factory/sessions by spelling, physical path and
+# identity, before the early exit for a repository with no factory
+# folder); interface contract (any root holding flow-factory/sessions or
+# sessions/modes); decisions q-20261124T182001Z-65e7b8.
+TF_R="$E2E_HOME/.local/state"
+TF_S="$TF_R/flow-factory/sessions"
+mkdir -p "$TF_S/modes" "$TF_R/flow-factory/other"
+ln -sfn "$TF_S" "$E2E_DIR/lnk"
+e2e_describe "payload cwd the factory checkout, then a repository with no factory folder: Write, Edit and NotebookEdit under the hook's sessions folder, through a link, through ..; another root's sessions folder; another file under flow-factory; without jq"
+for TF_CWD in "$E2E_REPO" "$TF_OTHER"; do
+  TF_W=factory; [ "$TF_CWD" = "$TF_OTHER" ] && TF_W="no factory"
+  for P in "$TF_S/modes/x.json" "$E2E_DIR/lnk/modes/x.json" "$TF_R/flow-factory/other/../sessions/modes/x.json" \
+           "$TF_OTHER/flow-factory/sessions/modes/x.json"; do
+    tf_guard Write file_path "$P" "$TF_CWD"
+    tf_expect deny "$TF_W: Write $P"
+  done
+  tf_guard Edit file_path "$TF_S/modes/x.json" "$TF_CWD"
+  tf_expect deny "$TF_W: Edit under the sessions folder"
+  tf_guard NotebookEdit notebook_path "$TF_S/modes/x.ipynb" "$TF_CWD"
+  tf_expect deny "$TF_W: NotebookEdit under the sessions folder"
+  tf_guard Write file_path "$TF_R/flow-factory/other.txt" "$TF_CWD"
+  tf_expect none "$TF_W: Write of another file under flow-factory"
+  tf_guard "PATH=$(e2e_path_without jq)" Write file_path "$TF_S/modes/x.json" "$TF_CWD"
+  tf_expect deny "$TF_W: without jq, Write under the sessions folder"
+  tf_guard "PATH=$(e2e_path_without jq)" Write file_path "$TF_R/flow-factory/other.txt" "$TF_CWD"
+  tf_expect none "$TF_W: without jq, Write of another file under flow-factory"
+done
 fi
