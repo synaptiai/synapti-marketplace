@@ -1,0 +1,8 @@
+#!/bin/bash
+# A stand-in for srt (@anthropic-ai/sandbox-runtime 0.0.81), the runner the
+# factory engine runs bootstrap commands and the launcher's sandbox self-test
+# under (decisions "Free checks"). tests/lib/factory-e2e.sh fe_sandbox_runner
+# copies it, srt_standin.py and srt_gate.sh into the scenario's stub bin; see
+# srt_standin.py for what it does and the files beside it.
+here=$(cd "$(dirname "$0")" && pwd)
+exec python3 -I "$here/srt_standin.py" "$@"

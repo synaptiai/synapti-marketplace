@@ -45,11 +45,23 @@
 #   LA24 a launch refused after its directive was read (claude missing, the
 #        io directory or clone gone) leaves no event naming why, so the job
 #        later parks as attempts_exhausted with no reason anywhere
+#   LA-S4 a command the sandbox runner refuses for an off-list host does not
+#        name the host, or the runner is given the worker's Claude Code
+#        settings as they are (srt refuses them) instead of srt's form of
+#        them, or srt's own debug lines are left in the command's output
+#   LA-S5 the self-test passes when the runner cannot start, when it lets a
+#        denied read or a write outside the allowed folders through (it
+#        checks that the command ran, not that it was refused), or when no
+#        runner is on the PATH it was given (find_runner falls back to the
+#        process's own PATH, or self_test runs without a runner)
+#   LA-S6 a Read or Edit deny rule, or a sandbox key, that srt's form cannot
+#        hold is dropped instead of refused
 #
 # Amounts are compared in whole cents (or tenths of a cent) through jq, so
 # 1.2 and 1.20 compare equal and a float's last digit does not matter.
 #
-# LA_ONLY=<id> (LA1 ... LA25, or e.g. LA9vi) runs only that scenario.
+# LA_ONLY=<id> (LA1 ... LA25, LA-S4 ... LA-S6, or e.g. LA9vi) runs only that
+# scenario.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -936,6 +948,161 @@ e2e_expect_equal 1 "$(find "$LA_J/pending" -name '*-stage_succeeded.json' 2>/dev
 e2e_expect_equal 1 "$(la_jq "$LA_J/job.json" '.cost.runs | length')" "runs charged in job.json"
 e2e_expect_equal 5 "$(la_cents "$LA_J/job.json" .cost.usd_total)" "job cost in cents"
 e2e_expect_equal 1 "$(grep -c '"type": *"charge"' "$LA_J/events.jsonl" 2>/dev/null)" "charge events"
+fi
+
+# ---------------------------------------------------------------- LA-S4
+if la_run LA-S4; then
+fe_new la-s4-sandbox-run-refused-host
+# Source: decisions Q5 (bootstrap's network is the allowed hosts only, and a
+# command needing another host fails naming it); decisions "Free checks" (srt
+# runs the command, with an srt settings file the engine derives from
+# worker_sandbox_settings); impl-notes "Free checks" B5 step 1 (srt names a
+# blocked host in its debug line `Connection blocked to <host>:<port>`, and
+# takes network and filesystem at the top level with deniedDomains). The
+# projected lists are the builder's: hosts api.github.com and github.com
+# (design worker_github_access L94-L98), the Keychains read denied, the
+# credential files and variables denied, and writes to the working directory.
+e2e_describe "fsandbox.run under the srt stand-in found on the scenario PATH: an off-list host is refused and named, an allowed host is not, srt's debug lines are not in the output, and srt gets srt's form of the worker settings"
+e2e_repo main
+fe_sandbox_runner
+fe_py "import json, os
+import _flow_factory as p0
+import _flow_factory_sandbox as fsandbox
+runner = fsandbox.find_runner(os.environ['PATH'])
+print('runner=%s' % runner)
+s = p0.worker_sandbox_settings()
+env = dict(os.environ)
+r = fsandbox.run(['curl', '-s', 'https://registry.example/left-pad'], s, os.getcwd(), env, 30, runner)
+print('blocked refused_host=%s exit=%s problem=%s' % (r.refused_host, r.exit, r.problem))
+r = fsandbox.run(['curl', '-s', '-m', '5', 'https://api.github.com/zen'], s, os.getcwd(), env, 30, runner)
+print('allowed refused_host=%s problem=%s' % (r.refused_host, r.problem))
+r = fsandbox.run(['printf', '%s\n', 'hello world'], s, os.getcwd(), env, 30, runner)
+print('plain exit=%s output=%s' % (r.exit, json.dumps(r.output)))
+print('cwd=%s' % os.path.realpath(os.getcwd()))"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status ($E2E_ERR)"
+e2e_expect_line "runner=$E2E_BIN/srt"
+e2e_expect_line "blocked refused_host=registry.example exit=56 problem=None"
+e2e_expect_line "allowed refused_host=None problem=None"
+e2e_expect_line 'plain exit=0 output="hello world\n"'
+LAS_CWD=$(sed -n 's/^cwd=//p' <<<"$E2E_OUT")
+LAS_SET="$E2E_BIN/sandbox-settings-1.json"
+{ printf -- '--- settings the runner got (call 1)\n'; cat "$LAS_SET" 2>/dev/null; printf '\n--- runner calls\n'; cat "$E2E_BIN/sandbox-runner.log" 2>/dev/null; } | fe_art
+e2e_expect_equal 3 "$(wc -l < "$E2E_BIN/sandbox-runner.log" | tr -d ' ')" "runner calls"
+e2e_expect_equal '["api.github.com","github.com"]' "$(la_jq "$LAS_SET" '.network.allowedDomains | tojson')" "allowedDomains"
+e2e_expect_equal '[]' "$(la_jq "$LAS_SET" '.network.deniedDomains | tojson')" "deniedDomains"
+e2e_expect_equal "[\"$LAS_CWD\"]" "$(la_jq "$LAS_SET" '.filesystem.allowWrite | tojson')" "allowWrite (the working directory)"
+e2e_expect_equal '["~/Library/Keychains"]' "$(la_jq "$LAS_SET" '.filesystem.denyRead | tojson')" "denyRead"
+e2e_expect_equal '[]' "$(la_jq "$LAS_SET" '.filesystem.denyWrite | tojson')" "denyWrite"
+e2e_expect_equal '["~/.config/gh","~/Library/Keychains","~/.git-credentials","~/.ssh","~/.netrc"]' \
+  "$(la_jq "$LAS_SET" '[.credentials.files[] | select(.mode == "deny") | .path] | tojson')" "credential files denied"
+e2e_expect_equal '["GH_TOKEN","GITHUB_TOKEN","GH_ENTERPRISE_TOKEN","GITHUB_ENTERPRISE_TOKEN"]' \
+  "$(la_jq "$LAS_SET" '[.credentials.envVars[] | select(.mode == "deny") | .name] | tojson')" "credential variables denied"
+e2e_expect_equal null "$(la_jq "$LAS_SET" '.sandbox')" "no Claude Code sandbox block"
+e2e_expect_equal '"curl -s https://registry.example/left-pad"' \
+  "$(head -n 1 "$E2E_BIN/sandbox-runner.log" | jq -c '.argv | .[index("-c") + 1]')" "the command string after -c"
+e2e_expect_equal yes "$(head -n 1 "$E2E_BIN/sandbox-runner.log" | jq -r 'if (.argv | index("-d")) != null and (.argv | index("--settings")) != null then "yes" else "no" end')" "-d and --settings in the runner's argv"
+fi
+
+# ---------------------------------------------------------------- LA-S5
+if la_run LA-S5; then
+# Source: plan B5 test plan LA-S5 and step 3 (ok only when the denied read
+# and the outside write are both refused and the control runs); step 4 and
+# spec Failure modes (no runner: unavailable, fail closed); decisions "P16"
+# (the sandbox cannot start: the launch is refused).
+fe_new la-s5-self-test
+e2e_describe "fsandbox.self_test under the srt stand-in: ok when the control runs and both checks are refused; unavailable when the runner cannot start; a failure when the denied read or the outside write gets through; find_runner with an empty folder finds nothing, and self_test without a runner is unavailable"
+e2e_repo main
+fe_sandbox_runner
+LAS_EMPTY="$E2E_DIR/empty-bin"
+mkdir -p "$LAS_EMPTY"
+LAS_PY="import json, os
+import _flow_factory as p0
+import _flow_factory_sandbox as fsandbox
+runner = fsandbox.find_runner(os.environ['PATH'])
+print('self_test=%s' % fsandbox.self_test(p0.worker_sandbox_settings(), runner))"
+fe_py "$LAS_PY"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status, normal mode ($E2E_ERR)"
+e2e_expect_line "self_test=ok"
+e2e_expect_equal 1 "$(wc -l < "$E2E_BIN/sandbox-runner.log" | tr -d ' ')" "runner calls for one self-test"
+LAS_SET="$E2E_BIN/sandbox-settings-1.json"
+{ printf -- '--- settings the runner got\n'; cat "$LAS_SET" 2>/dev/null; printf '\n'; } | fe_art
+e2e_expect_equal 2 "$(la_jq "$LAS_SET" '.filesystem.denyRead | length')" "denyRead: the builder's entry and the canary folder"
+e2e_expect_equal '~/Library/Keychains' "$(la_jq "$LAS_SET" '.filesystem.denyRead[0]')" "denyRead keeps the builder's entry"
+e2e_expect_equal '[]' "$(la_jq "$LAS_SET" '.filesystem.allowWrite | tojson')" "allowWrite (no folder is writable in the self-test)"
+e2e_expect_equal '["api.github.com","github.com"]' "$(la_jq "$LAS_SET" '.network.allowedDomains | tojson')" "allowedDomains"
+fe_sandbox_runner unavailable
+fe_py "$LAS_PY"
+e2e_expect_line "self_test=unavailable"
+fe_sandbox_runner leak
+fe_py "$LAS_PY"
+e2e_expect_line "self_test=read_not_refused"
+fe_sandbox_runner leak-write
+fe_py "$LAS_PY"
+e2e_expect_line "self_test=write_not_refused"
+fe_sandbox_runner
+fe_py "import os
+import _flow_factory as p0
+import _flow_factory_sandbox as fsandbox
+print('on PATH=%s' % fsandbox.find_runner(os.environ['PATH']))
+none = fsandbox.find_runner('$LAS_EMPTY')
+print('empty folder=%s' % none)
+print('empty PATH=%s' % fsandbox.find_runner(''))
+print('self_test without a runner=%s' % fsandbox.self_test(p0.worker_sandbox_settings(), none))
+r = fsandbox.run(['true'], p0.worker_sandbox_settings(), os.getcwd(), dict(os.environ), 30, none)
+print('run without a runner: exit=%s problem=%s' % (r.exit, r.problem))"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status, no runner ($E2E_ERR)"
+e2e_expect_line "on PATH=$E2E_BIN/srt"
+e2e_expect_line "empty folder=None"
+e2e_expect_line "empty PATH=None"
+e2e_expect_line "self_test without a runner=unavailable"
+e2e_expect_line "run without a runner: exit=None problem=unavailable"
+e2e_expect_equal 4 "$(wc -l < "$E2E_BIN/sandbox-runner.log" | tr -d ' ')" "runner calls (none without a runner)"
+fi
+
+# ---------------------------------------------------------------- LA-S6
+if la_run LA-S6; then
+# Source: decisions "Free checks" (deny rules are Read(//path) and
+# Edit(//path); Read covers reading, Edit covers writing; strictAllowlist and
+# blockWritesOutsideWorkingDirectories are set) and impl-notes B5 step 1 (Read
+# deny rules become denyRead, Edit deny rules denyWrite). A rule or key the
+# projection cannot carry is refused, never dropped (fail closed).
+fe_new la-s6-projection
+e2e_describe "fsandbox.srt_settings: Read(//p) and Edit(//p) deny rules become denyRead and denyWrite, other tools' rules and strictAllowlist are left out; a relative rule or an unknown sandbox key is refused, and run and self_test then call no runner"
+e2e_repo main
+fe_sandbox_runner
+fe_py "import copy, json, os
+import _flow_factory as p0
+import _flow_factory_sandbox as fsandbox
+runner = fsandbox.find_runner(os.environ['PATH'])
+s = p0.worker_sandbox_settings()
+s['sandbox']['network']['strictAllowlist'] = True
+s['sandbox']['filesystem']['allowWrite'] = ['/w/io', '/w/state']
+s['permissions'] = {'deny': ['Read(//home/u/.ssh/**)', 'Edit(//clone/.git/config)', 'WebFetch', 'WebSearch',
+                             'Bash(curl:*)'], 'blockWritesOutsideWorkingDirectories': True}
+p = fsandbox.srt_settings(s, ['/clone'])
+print('network=%s' % json.dumps(p['network'], sort_keys=True))
+print('filesystem=%s' % json.dumps(p['filesystem'], sort_keys=True))
+for name, edit in (('relative Read', lambda d: d['permissions']['deny'].append('Read(./secret)')),
+                   ('bare Edit', lambda d: d['permissions']['deny'].append('Edit')),
+                   ('unknown network key', lambda d: d['sandbox']['network'].__setitem__('httpProxyPort', 8080)),
+                   ('unknown sandbox key', lambda d: d['sandbox'].__setitem__('ignoreViolations', {}))):
+    bad = copy.deepcopy(s)
+    edit(bad)
+    try:
+        fsandbox.srt_settings(bad, ['/clone'])
+        print('%s: projected' % name)
+    except fsandbox.SettingsRefused as e:
+        print('%s: refused' % name)
+    r = fsandbox.run(['true'], bad, os.getcwd(), dict(os.environ), 30, runner)
+    print('%s: run problem=%s; self_test=%s' % (name, r.problem, fsandbox.self_test(bad, runner)))"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status ($E2E_ERR)"
+e2e_expect_line 'network={"allowedDomains": ["api.github.com", "github.com"], "deniedDomains": []}'
+e2e_expect_line 'filesystem={"allowRead": [], "allowWrite": ["/clone", "/w/io", "/w/state"], "denyRead": ["~/Library/Keychains", "/home/u/.ssh/**"], "denyWrite": ["/clone/.git/config"]}'
+for LAS_N in "relative Read" "bare Edit" "unknown network key" "unknown sandbox key"; do
+  e2e_expect_line "$LAS_N: refused"
+  e2e_expect_line "$LAS_N: run problem=settings_refused; self_test=settings_refused"
+done
+e2e_expect_equal no "$([ -s "$E2E_BIN/sandbox-runner.log" ] && echo yes || echo no)" "the runner was called"
 fi
 
 # ---------------------------------------------------------------- reaping

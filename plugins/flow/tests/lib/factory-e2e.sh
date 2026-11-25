@@ -777,6 +777,21 @@ fe_worker_says() {
   printf 'worker stand-in: %s\n' "${*:-no knobs}" | _e2e_art
 }
 
+# fe_sandbox_runner [<mode>] — the srt stand-in (fixtures/factory/sandbox:
+# srt, srt_standin.py, srt_gate.sh) into $E2E_BIN, which comes first on the
+# scenario's PATH, so `shutil.which("srt", path=<that PATH>)` finds it on
+# macOS and on Linux. <mode> (unavailable, leak or leak-write) is written to
+# srt-mode beside it; none removes the file. Each call it gets is a line of
+# $E2E_BIN/sandbox-runner.log, and the settings file of call n is copied to
+# $E2E_BIN/sandbox-settings-<n>.json.
+fe_sandbox_runner() {
+  local f
+  for f in srt srt_standin.py srt_gate.sh; do cp "$FE_FIXTURES/sandbox/$f" "$E2E_BIN/$f"; done
+  chmod +x "$E2E_BIN/srt"
+  if [ -n "${1:-}" ]; then printf '%s\n' "$1" > "$E2E_BIN/srt-mode"; else rm -f "$E2E_BIN/srt-mode"; fi
+  printf 'sandbox runner stand-in: srt, mode %s\n' "${1:-normal}" | _e2e_art
+}
+
 # fe_judge_says [--cost <usd>] <reply>... — the intake judge's replies, one
 # per launch: write judge-result beside the worker claude stand-in, line n
 # for launch n. Each <reply> is the judge's schema object, and the line
