@@ -287,7 +287,8 @@
 #     (FLOW_FACTORY_JOB or _DIRECTIVE set), a command    load denies the command
 #     with git in it; in any repository, a session
 #     command naming flow-factory, _flow_factory or   -> the session rules (mode record, sessions
-#     /factory                                           folder) and, with no factory, rule 4
+#     sessions/modes, or holding a pattern that          folder) and, with no factory, rule 4
+#     could match the engine's name
 #   text this hook cannot read: a program, gh         -> no action is named for it: exit 0, no
 #     subcommand, gh api endpoint, method or GraphQL     output. The gh and git wrappers see the
 #     query that is a variable or a substitution         program and its words when it runs, and
@@ -663,17 +664,22 @@ _tg_in_factory() {
 # So `bin/flow-fac*.sh` counts, and `*`, `*.sh` and `build/*`, which match
 # any name, do not: resolving the factory for them would slow every such
 # command, and a program word that is such a pattern is left to the
-# engine's own refusal (lib/tier-factory.sh's header). A payload with none
+# engine's own refusal (lib/tier-factory.sh's header). A pattern that
+# counts sets TG_FGLOB=1. This is a text match that fails closed (a quoted
+# regex counts too); lib/tier-factory.sh then reads the command by bash's
+# grammar. A payload with none
 # of those characters costs one more text match. Bash builtins only, except
 # one sed for a payload over 2 KB: bash 3.2's pattern substitution takes
 # time that grows with the square of the text, so a long text is cleaned
 # once and each short word is cleaned on its own.
 _tg_factory_text() {
-  local t w p words nc=0 r=1 f=0 b='\' re='^(.*)\{([^{}]*)\}(.*)$'
+  local t w p words nc=0 r=1 f=0 dir=1 b='\' re='^(.*)\{([^{}]*)\}(.*)$'
+  TG_FGLOB=0
   case "$INPUT" in
-    *[Ff][Ll][Oo][Ww]-[Ff][Aa][Cc][Tt][Oo][Rr][Yy]*|*_[Ff][Ll][Oo][Ww]_[Ff][Aa][Cc][Tt][Oo][Rr][Yy]*|*/[Ff][Aa][Cc][Tt][Oo][Rr][Yy]*) return 0 ;;
+    *[Ff][Ll][Oo][Ww]-[Ff][Aa][Cc][Tt][Oo][Rr][Yy]*|*_[Ff][Ll][Oo][Ww]_[Ff][Aa][Cc][Tt][Oo][Rr][Yy]*) return 0 ;;
+    */[Ff][Aa][Cc][Tt][Oo][Rr][Yy]*) dir=0 ;;
   esac
-  case "$INPUT" in *"'"*|*'\'*|*[\*\?\[]*|*[!:]\{*) ;; *) return 1 ;; esac
+  case "$INPUT" in *"'"*|*'\'*|*[\*\?\[]*|*[!:]\{*) ;; *) return "$dir" ;; esac
   t="$INPUT"
   # The payload is JSON: a quote that is not escaped ends a string, so it
   # ends a word; an escaped backslash or quote is the command's own, which
@@ -681,7 +687,8 @@ _tg_factory_text() {
   if [ "${#t}" -gt 2048 ]; then
     t=$(printf '%s' "$t" | LC_ALL=C sed -e 's/\\\\//g' -e 's/\\"//g' -e 's/\\[ntr]/ /g' -e 's/"/ /g' -e "s/['\\\\]//g") || return 0
     case "$t" in
-      *[Ff][Ll][Oo][Ww]-[Ff][Aa][Cc][Tt][Oo][Rr][Yy]*|*_[Ff][Ll][Oo][Ww]_[Ff][Aa][Cc][Tt][Oo][Rr][Yy]*|*/[Ff][Aa][Cc][Tt][Oo][Rr][Yy]*) return 0 ;;
+      *[Ff][Ll][Oo][Ww]-[Ff][Aa][Cc][Tt][Oo][Rr][Yy]*|*_[Ff][Ll][Oo][Ww]_[Ff][Aa][Cc][Tt][Oo][Rr][Yy]*) return 0 ;;
+      */[Ff][Aa][Cc][Tt][Oo][Rr][Yy]*) dir=0 ;;
     esac
   fi
   case "$-" in *f*) f=1 ;; esac
@@ -710,8 +717,9 @@ _tg_factory_text() {
         w=${w//\"/ }; w=${w//\'/}; w=${w//"$b"/} ;;
     esac
     for w in $w; do
+      case "$w" in */factory*) dir=0 ;; esac
       case "$w" in
-        *flow-factory*|*_flow_factory*|*/factory*) r=0; break 2 ;;
+        *flow-factory*|*_flow_factory*) r=0; break 2 ;;
         *[\*\?\[\{]*) ;;
         *) continue ;;
       esac
@@ -720,11 +728,12 @@ _tg_factory_text() {
       case "$p" in *\{*) while [[ $p =~ $re ]]; do p="${BASH_REMATCH[1]}*${BASH_REMATCH[3]}"; done ;; esac
       [[ flow-factory.sh == $p || _flow_factory.py == $p || _flow_factory == $p ]] || continue
       [[ x == $p || x.sh == $p || x.py == $p ]] && continue
-      r=0; break 2
+      TG_FGLOB=1; r=0; break 2
     done
   done
   [ "$nc" = 1 ] || shopt -u nocasematch
   [ "$f" = 1 ] || set +f
+  [ "$r" = 0 ] || r="$dir"
   return "$r"
 }
 
@@ -741,10 +750,11 @@ _tg_worker_git_text() {
 }
 
 # _tg_session_text — the payload, with quotes and backslashes removed and in
-# any case, has flow-factory, _flow_factory or sessions/modes in it: outside
-# a factory only such a payload loads the factory rules (the session rules),
-# so `ls docs/factory` or a pattern that could match the engine's name costs
-# nothing more in a repository with no factory.
+# any case, has flow-factory, _flow_factory or sessions/modes in it. Outside
+# a factory such a payload, or one with a pattern that could match the
+# engine's name (TG_FGLOB, set by _tg_factory_text), loads the factory rules
+# for the session rules and rule 4; `ls docs/factory`, which can run nothing
+# of the engine, costs nothing more in a repository with no factory.
 _tg_session_text() {
   local t
   t=$(printf '%s' "$INPUT" | LC_ALL=C tr -d "'\"\\\\" | LC_ALL=C tr 'A-Z' 'a-z') || return 0
@@ -767,7 +777,7 @@ if [ "$TG_FTEXT" = 1 ] || _tg_worker_git_text; then
   _tg_in_factory && TG_INF=1
   TG_SESSION=0
   if [ "$TG_FTEXT" = 1 ] && [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}" ]; then
-    if [ "$TG_INF" = 1 ] || _tg_session_text; then TG_SESSION=1; fi
+    if [ "$TG_INF" = 1 ] || [ "$TG_FGLOB" = 1 ] || _tg_session_text; then TG_SESSION=1; fi
   fi
   if [ "$TG_INF" = 1 ] || [ "$TG_SESSION" = 1 ]; then
     TG_NEED=""

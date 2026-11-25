@@ -3096,14 +3096,14 @@ if _want tg-fac-sourcing; then
   _expect_ask "(tiers.issueUpdate)"
   e2e_expect_equal no "$(_tg_trace_has_lib)" "sourced for a command without factory text"
   # Factory text, no variable, no factory directory: not sourced, unless
-  # the text names the engine or a sessions folder, for the session rules
-  # that run in every repository (plan B11 step 2: the mode record, the
-  # sessions folder, and the person-call rule outside a factory).
-  for C in 'ls docs/factory' 'ls bin/flow-fac*.sh'; do
-    _tg_fac_traced "$(TG_FAC_PAYLOAD "$C")"
-    e2e_expect_equal no "$(_tg_trace_has_lib)" "sourced outside a factory for: $C"
-  done
-  for C in 'flow-factory.sh status' 'python3 bin/_flow_factory.py next' 'gh issue comment 5 --body "/flow-factory retry"'; do
+  # the text names the engine or a sessions folder, or holds a pattern that
+  # could match the engine's name, for the session rules and the
+  # person-call rule that run in every repository (plan B11 step 2,
+  # decisions q-20261124T182001Z-5db5c0: every session call that could run
+  # flow-factory.sh). A folder named factory runs nothing of the engine.
+  _tg_fac_traced "$(TG_FAC_PAYLOAD 'ls docs/factory')"
+  e2e_expect_equal no "$(_tg_trace_has_lib)" "sourced outside a factory for: ls docs/factory"
+  for C in 'ls bin/flow-fac*.sh' 'flow-factory.sh status' 'python3 bin/_flow_factory.py next' 'gh issue comment 5 --body "/flow-factory retry"'; do
     _tg_fac_traced "$(TG_FAC_PAYLOAD "$C")"
     e2e_expect_equal yes "$(_tg_trace_has_lib)" "sourced outside a factory, for the session rules: $C"
   done

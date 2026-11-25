@@ -1258,6 +1258,17 @@ _bd_strip_noncode() {
 # run. With BD_SEG_MARK=1 that second reading starts with `__BD_ALT__`, for
 # a caller that must tell it from a command written that way.
 #
+# With BD_SEG_CASE=1 a case statement is read by bash's grammar: the head
+# (`case <word> in`) and each pattern list (up to the `)` that ends it,
+# alternatives joined by `|` and an optional opening `(` included) are no
+# commands, and each is printed as one line starting with `__BD_CASE__`.
+# The commands of each clause, up to `;;`, `;&` or `;;&`, are segments as
+# usual, and `esac` ends the statement; case statements nest. `case` counts
+# only as the first word of a command (after then, do, else, elif, if,
+# while, until, `{`, `!` or time). A substitution in the head or a pattern
+# is still a segment of its own. Without it a pattern such as `*)` is read
+# as the command `*`.
+#
 # Two marker lines can appear among the segments: `__BD_UNBALANCED__` when the
 # text ends inside a quote or an unclosed substitution, and `__BD_SEG_FAIL__`
 # when the parse itself failed. BD_UNBALANCED is also set, for a caller that
@@ -1293,12 +1304,12 @@ _bd_segments() {
   # A failed awk prints `__BD_SEG_FAIL__`. The caller reads this through
   # `$(...)`, and an empty result would read as "no commands", so the marker is
   # how a failure reaches it.
-  joined=$(printf '%s\n' "$1" | awk -v join=1 -v alt="${BD_SEG_ALT:-0}" -v mark="${BD_SEG_MARK:-0}" "$_BD_SEG_AWK") || { printf '%s\n' "__BD_SEG_FAIL__"; return 0; }
+  joined=$(printf '%s\n' "$1" | awk -v join=1 -v alt="${BD_SEG_ALT:-0}" -v mark="${BD_SEG_MARK:-0}" -v casemode="${BD_SEG_CASE:-0}" "$_BD_SEG_AWK") || { printf '%s\n' "__BD_SEG_FAIL__"; return 0; }
   case "$joined" in
     *__BD_UNBALANCED__*) BD_UNBALANCED=1 ;;
   esac
   if [ "$BD_UNBALANCED" = "1" ] || [ "${BD_KEPT_BODY:-0}" = "1" ]; then
-    perline=$(printf '%s\n' "$1" | awk -v join=0 -v alt="${BD_SEG_ALT:-0}" -v mark="${BD_SEG_MARK:-0}" "$_BD_SEG_AWK") || { printf '%s\n' "__BD_SEG_FAIL__"; return 0; }
+    perline=$(printf '%s\n' "$1" | awk -v join=0 -v alt="${BD_SEG_ALT:-0}" -v mark="${BD_SEG_MARK:-0}" -v casemode="${BD_SEG_CASE:-0}" "$_BD_SEG_AWK") || { printf '%s\n' "__BD_SEG_FAIL__"; return 0; }
     { printf '%s\n' "$joined"; printf '%s\n' "$perline"; } | grep -v '^__BD_UNBALANCED__$' | awk '!seen[$0]++' \
       || { printf '%s\n' "__BD_SEG_FAIL__"; return 0; }
     [ "$BD_UNBALANCED" = "1" ] && printf '%s\n' "__BD_UNBALANCED__"
@@ -1354,6 +1365,32 @@ _BD_SEG_AWK='
     function flush(   i) {
       if (buf[depth] != "") { emit(buf[depth]); buf[depth] = "" }
     }
+    # The case grammar (casemode=1). cs[depth] is a stack, one letter per
+    # open case statement: H in its head, P in a pattern list, B in a
+    # commands of a clause.
+    function trimmed(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    function ctop() { return substr(cs[depth], length(cs[depth]), 1) }
+    function cset(x) { cs[depth] = substr(cs[depth], 1, length(cs[depth]) - 1) x }
+    function cemit() {
+      if (buf[depth] ~ /[^ \t]/) print "__BD_CASE__" buf[depth]
+      buf[depth] = ""; pipe[depth] = 0
+    }
+    # At an unquoted blank, operator or line end, before it is handled: the
+    # word just ended may be case, the in of a head, or esac.
+    function casekw(   t, top, nw, w) {
+      if (!casemode) return
+      top = ctop(); t = trimmed(buf[depth])
+      if (top == "H") {
+        nw = split(t, w, /[ \t]+/)
+        if (nw >= 3 && w[nw] == "in") { cemit(); cset("P") }
+        return
+      }
+      if ((top == "P" || top == "B") && t == "esac") {
+        buf[depth] = ""; cs[depth] = substr(cs[depth], 1, length(cs[depth]) - 1)
+        return
+      }
+      if (top != "P" && t ~ /^((then|do|else|elif|if|while|until|[{]|!|time)[ \t]+)*case$/) cs[depth] = cs[depth] "H"
+    }
     {
       line = $0
       n = length(line)
@@ -1379,12 +1416,12 @@ _BD_SEG_AWK='
           # `$(` re-opens code inside a double-quoted string, and so does a
           # backquote: `x="`gh pr merge 1`"` runs the merge.
           if (q[depth] == "\"" && c == "$" && substr(line, i + 1, 1) == "(") {
-            depth++; buf[depth] = ""; q[depth] = ""; tick[depth] = 0; pipe[depth] = 0
+            depth++; buf[depth] = ""; q[depth] = ""; tick[depth] = 0; pipe[depth] = 0; cs[depth] = ""
             i++
             continue
           }
           if (q[depth] == "\"" && c == "`") {
-            depth++; buf[depth] = ""; q[depth] = ""; tick[depth] = 1; pipe[depth] = 0
+            depth++; buf[depth] = ""; q[depth] = ""; tick[depth] = 1; pipe[depth] = 0; cs[depth] = ""
             continue
           }
           buf[depth] = buf[depth] c
@@ -1399,14 +1436,33 @@ _BD_SEG_AWK='
         if (c == "\"" || c == SQ) { q[depth] = c; buf[depth] = buf[depth] c; continue }
 
         if (c == "$" && substr(line, i + 1, 1) == "(") {
-          depth++; buf[depth] = ""; q[depth] = ""; tick[depth] = 0; pipe[depth] = 0
+          depth++; buf[depth] = ""; q[depth] = ""; tick[depth] = 0; pipe[depth] = 0; cs[depth] = ""
           i++
           continue
         }
         if (c == "`") {
           if (depth > 0 && tick[depth]) { flush(); depth--; buf[depth] = buf[depth] "__BD_SUBST__"; continue }
-          depth++; buf[depth] = ""; q[depth] = ""; tick[depth] = 1; pipe[depth] = 0
+          depth++; buf[depth] = ""; q[depth] = ""; tick[depth] = 1; pipe[depth] = 0; cs[depth] = ""
           continue
+        }
+        if (casemode) {
+          if (c == " " || c == "\t") casekw()
+          else if (c == ")" || c == "|" || c == ";" || c == "&" || c == "(") casekw()
+          if (ctop() == "P") {
+            # A pattern list: | joins alternatives, an opening ( is
+            # optional, and ) ends it.
+            if (c == ")") { cemit(); cset("B"); continue }
+            if (c == "(" && trimmed(buf[depth]) == "") continue
+            if (c != ";" && c != "&") { buf[depth] = buf[depth] c; continue }
+          }
+          if (ctop() == "B" && c == ";" && (substr(line, i + 1, 1) == ";" || substr(line, i + 1, 1) == "&")) {
+            # ;; ;& ;;& end a clause; the next pattern list follows.
+            flush(); pipe[depth] = 0
+            i++
+            if (substr(line, i, 1) == ";" && substr(line, i + 1, 1) == "&") i++
+            cset("P")
+            continue
+          }
         }
         if (c == ")") {
           if (depth > 0) {
@@ -1448,7 +1504,9 @@ _BD_SEG_AWK='
         buf[depth] = buf[depth] c
         ra = (c == "<" || c == ">")
       }
+      if (casemode && q[depth] == "") casekw()
       if (join && q[depth] != "") buf[depth] = buf[depth] " "
+      else if (casemode && (ctop() == "H" || ctop() == "P")) buf[depth] = buf[depth] " "
       else flush()
     }
     END {

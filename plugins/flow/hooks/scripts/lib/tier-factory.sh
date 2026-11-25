@@ -6,7 +6,9 @@
 # _DIRECTIVE, _IO or _MAIN variable in its environment, or the directory
 # <main checkout>/<runtime dir>/factory for the command's repository), and in
 # any repository for a session payload (neither FLOW_FACTORY_JOB nor
-# _DIRECTIVE set) with factory text, for the session rules below (plan B11);
+# _DIRECTIVE set) that names flow-factory, _flow_factory or sessions/modes,
+# or holds a pattern that could match the engine's name, for the session
+# rules below and rule 4 (plan B11, decisions q-20261124T182001Z-5db5c0);
 # in both cases only for a payload that names flow-factory, _flow_factory or /factory, in
 # any case, also once quotes and backslashes are removed, or that holds a
 # pattern that could match only names like the engine's; in a worker session
@@ -60,6 +62,11 @@
 # program or script word that is a pattern (*, ?, [..] or {..}) that could
 # match either file is a call that cannot be read. A pattern character
 # inside quotes in such a word is read as a pattern too, which fails closed.
+# The command is read by bash's grammar (command-parse.sh with
+# BD_SEG_CASE=1): a case statement's head and pattern lists are no
+# commands, so `*)` is not the program `*`; and a program word that is one
+# quoted string whose part after its last / holds no expansion
+# ("$ROOT/bin/flow-s1.sh") has that part as its name.
 #
 # The rules, in the order they are checked (every deny comes before any ask):
 #
@@ -213,7 +220,8 @@ _tf_names_file() {
 }
 
 # _tf_names_py <text> — the text, with its quotes and backslashes removed,
-# names _flow_factory.py in any case, or holds a pattern that could match it.
+# names _flow_factory.py in any case, or holds a pattern that could match it
+# and not any name (_tf_glob_any).
 _tf_names_py() {
   local nc=0 r=1 w words IFS=$' \t\n\r;&|<>()`=:' TF_SETF=0
   _tf_strip "$1"
@@ -227,7 +235,7 @@ _tf_names_py() {
   words=($TF_STRIPPED)
   [ "$TF_SETF" = 1 ] || set +f
   for w in ${words[@]+"${words[@]}"}; do
-    _tf_glob_name "$w" py && return 0
+    _tf_glob_name "$w" py && ! _tf_glob_any "$w" && return 0
   done
   return 1
 }
@@ -257,7 +265,7 @@ _tf_glob_name() {
 
 # _tf_names_glob <text> — a word of the text (quotes and backslashes removed,
 # split at blanks, the shell's operators, `=` and `:`) is a pattern that
-# could match either file (_tf_glob_name). It only says the text needs
+# could match either file (_tf_glob_name) and not any name (_tf_glob_any). It only says the text needs
 # reading by program words: `ls *.sh` names no call.
 _tf_names_glob() {
   local w words IFS=$' \t\n\r;&|<>()`=:' TF_SETF=0
@@ -278,9 +286,24 @@ _tf_names_glob() {
   words=($t)
   [ "$TF_SETF" = 1 ] || set +f
   for w in ${words[@]+"${words[@]}"}; do
-    _tf_glob_name "$w" && return 0
+    _tf_glob_name "$w" && ! _tf_glob_any "$w" && return 0
   done
   return 1
+}
+
+# _tf_glob_any <word> — the word's last part, read as _tf_glob_name reads
+# it, also matches x, x.sh or x.py: a pattern that matches any name (*,
+# *.sh, **). As in tier-gate.sh's pre-filter, such a word in the text does
+# not by itself make the text one that may run the engine; a program word
+# that is a pattern is still read by _tf_dispatch.
+_tf_glob_any() {
+  local b="${1##*/}" nc=0 r=1 re='^(.*)\{([^{}]*)\}(.*)$'
+  while [[ $b =~ $re ]]; do b="${BASH_REMATCH[1]}*${BASH_REMATCH[3]}"; done
+  shopt -q nocasematch && nc=1
+  shopt -s nocasematch
+  [[ x == $b || x.sh == $b || x.py == $b ]] && r=0
+  [ "$nc" = 1 ] || shopt -u nocasematch
+  return "$r"
 }
 
 # _tf_names_any <text> — _tf_names_file or _tf_names_glob: the text may run
@@ -298,6 +321,15 @@ _tf_is_script() {
   case "${1##*/}" in flow-factory.sh|_flow_factory.py) r=0 ;; esac
   [ "$nc" = 1 ] || shopt -u nocasematch
   return "$r"
+}
+
+# _tf_fixed_name <word> — the word has a / and the part after its last /
+# holds no expansion ($, a backquote, a substitution) and no brace, so an
+# expansion before it cannot change that part when the word is quoted.
+_tf_fixed_name() {
+  case "$1" in */*) ;; *) return 1 ;; esac
+  case "${1##*/}" in ''|*'$'*|*'`'*|*__BD_SUBST__*|*[{}]*) return 1 ;; esac
+  return 0
 }
 
 # _tf_unread_word <index> — bash would change TOK[index] before the program
@@ -954,7 +986,11 @@ _tf_dispatch() {
   # read, whatever its subcommand.
   if [ "${TOKQ[i]:-0}" != 1 ] && _tf_glob_name "$w"; then TF_CALLS+=("unread	"); return 0; fi
   if [ "$b" = gh ]; then _tf_gh_post "$i" && TF_POST=1; return 0; fi
-  if [ "${TOKE[i]:-0}" = 1 ] || [[ "$w" == *'$'* ]]; then
+  # A word that is one quoted string is neither split nor expanded as a
+  # pattern, so when the part after its last / holds no expansion, that part
+  # is the program's name as bash runs it ("$ROOT/bin/flow-s1.sh"), whatever
+  # the folder: the script only when that name is (_tf_is_script above).
+  if { [ "${TOKE[i]:-0}" = 1 ] || [[ "$w" == *'$'* ]]; } && ! { [ "${TOKQ[i]:-0}" = 1 ] && _tf_fixed_name "$w"; }; then
     # A program named by a variable, in a command that names the script. A
     # word that names the script and expands outside quotes
     # (flow-factory.sh${IFS}cancel) may split into the script and its
@@ -1109,7 +1145,7 @@ _tf_scan() {
 # words that run as commands (expanded again until none is left, up to four
 # levels, so `bash -c "bash -c '...'"` is read), each read by _tf_dispatch.
 _tf_scan_text() {
-  local BD_LANG_DATA=0 BD_BLANK_BODIES=0 BD_SEG_ALT=0 BD_SEG_MARK=0 BD_SPLIT_EXP=0
+  local BD_LANG_DATA=0 BD_BLANK_BODIES=0 BD_SEG_ALT=0 BD_SEG_MARK=0 BD_SPLIT_EXP=0 BD_SEG_CASE=1
   local -a TOK=() TOKE=() TOKQ=() BD_HSTR=() BD_RDIR=() BD_WRAPI=()
   local BD_RIN=0 BD_CMDI=0 BD_CODE="" BD_KEPT_BODY=0 BD_UNBALANCED=0
   local seg segs n i k code more lvl wrap lim
@@ -1132,6 +1168,10 @@ _tf_scan_text() {
     case "$seg" in __BD_ALT__*) seg="${seg:10}" ;; esac
     case "$seg" in __BD_PIPE__*) seg="${seg:11}" ;; esac
     TF_NSEG=$((TF_NSEG + 1))
+    # A case statement's head and pattern lists (BD_SEG_CASE) run no
+    # program: a pattern such as `*)` is not the program `*`. They still
+    # count as commands, so a call in a clause is never the whole command.
+    case "$seg" in __BD_CASE__*) continue ;; esac
     _bd_words "$seg" || { TF_SCAN_FAIL=1; continue; }
     n=${#TOK[@]}
     # The worker's git check (_tf_worker_git): every word of the segment
@@ -1566,22 +1606,19 @@ _tf_person_rule() {
 }
 
 # _tg_person_rules — rule 4 outside a factory (tier-gate.sh calls it after
-# _tg_session_rules for a non-worker payload with factory text), for a text
-# that names flow-factory.sh or _flow_factory.py itself (_tf_names_file).
-# A text where only a pattern could match the engine's name is left alone
-# here: flow's own long command blocks hold such patterns (a regex's
-# [A-Za-z][A-Za-z0-9_-]{0,63}), and the parser reads their `*)` and "$@" as
-# unread calls, so every repository would deny them. A person call run
-# through such a pattern from a repository with no factory is left to the
-# engine's own refusal in a session (design person_channels L38).
+# _tg_session_rules for a non-worker payload with factory text), for every
+# text that could run the engine: one that names flow-factory.sh or
+# _flow_factory.py (_tf_names_file), or holds a pattern that could match
+# either (_tf_names_glob), as in a factory (decisions
+# q-20261124T182001Z-5db5c0).
 _tg_person_rules() {
   [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}" ] || return 0
   local text gtext parsed=0
   [ "${TF_JQ:-}" != "" ] || _tf_read
   if [ "$TF_JQ" = 1 ]; then text="$TF_CMD"; else text="$TF_RAW"; fi
-  _tf_names_file "$text" || return 0
   gtext="$text"
   if [ "$TF_JQ" = 0 ] && _tf_raw_value; then gtext="$TF_VAL"; fi
+  _tf_names_file "$text" || _tf_names_glob "$gtext" || return 0
   if [ "$TF_JQ" = 1 ]; then
     if [ "${TF_SCANNED:-0}" = 1 ]; then parsed=1
     elif _tf_names_any "$text" || case "$text" in */flow-factory*) true ;; *) false ;; esac; then

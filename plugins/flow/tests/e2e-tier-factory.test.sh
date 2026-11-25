@@ -87,6 +87,19 @@
 #        sessions folder (the hook's own root or another, through a link or a
 #        `..`, with and without jq), from a repository with or without a
 #        factory folder; or it denies another file under flow-factory
+#   TF20 (lead decision on B11, decisions q-20261124T182001Z-5db5c0) flow's
+#        own command blocks that hold a case statement or a quoted regex
+#        (address.md#3, pr.md#10, release.md!4, review.md#4, #9, #12) are
+#        denied, in a repository with a factory folder or without one: the
+#        reader takes a case pattern (`*)`, `*[!0-9]*)`) for a program, or a
+#        quoted program whose name is fixed ("$ROOT/bin/flow-s1.sh") for one
+#        that could be the engine; or, the other way, a call that could run
+#        the engine is let through: a pattern program (bin/flow-fac*.sh)
+#        from a repository with no factory, alone or after `cd <factory
+#        checkout> &&`, a call inside a case statement's body, after `case`
+#        written as an argument, in a quoted string or in a comment, in a
+#        case word or pattern's substitution, or through an unquoted
+#        variable
 #
 # Every expected value is written out by hand from the plan or design line
 # named in each scenario; none is taken from the code under test.
@@ -1413,4 +1426,92 @@ for TF_CWD in "$E2E_REPO" "$TF_OTHER"; do
   tf_guard "PATH=$(e2e_path_without jq)" Write file_path "$TF_R/flow-factory/other.txt" "$TF_CWD"
   tf_expect none "$TF_W: without jq, Write of another file under flow-factory"
 done
+fi
+
+# ---------------------------------------------------------------- TF20
+if tf_want TF20; then
+_flow_test_begin "tier-factory: flow's case and quoted-regex blocks pass in any repository; engine calls are still caught (TF20)"
+tf_factory tf20-reader
+tf_other
+# Source: the lead decision on B11 (the six blocks are a defect to fix at
+# its cause; then the person-call rule runs from any repository) and
+# decisions q-20261124T182001Z-5db5c0 (every session flow-factory.sh call in
+# any repository: ask in default mode, deny in auto mode and for chained
+# calls). The blocks are taken from the shipped command files the way
+# e2e-tier-gate-fences reads them; bash's grammar (a case clause's pattern
+# list ends at its `)` and is no command; a quoted word is neither split nor
+# expanded as a pattern) gives the rest.
+TF20_DIR="$E2E_DIR/blocks"
+mkdir -p "$TF20_DIR"
+python3 -I - "$E2E_ACTIVE_PLUGIN" "$TF20_DIR" <<'PY' || _flow_assert_fail "TF20: could not read the blocks"
+import os, re, sys
+root, out = sys.argv[1], sys.argv[2]
+for name, kind, n in (("address", "bash", 3), ("pr", "bash", 10), ("release", "!", 4),
+                      ("review", "bash", 4), ("review", "bash", 9), ("review", "bash", 12)):
+    text = open(os.path.join(root, "commands", name + ".md")).read()
+    body = list(re.finditer(r"```" + re.escape(kind) + r"\n(.*?)```", text, re.S))[n - 1].group(1)
+    if kind == "!":
+        body = body.replace("$ARGUMENTS", "12")
+    with open(os.path.join(out, "%s.md%s%d" % (name, "#" if kind == "bash" else "!", n)), "w") as w:
+        w.write(body)
+PY
+e2e_describe "payload cwd the factory checkout, then a repository with no factory folder, mode default: the six blocks; case statements and quoted programs that run nothing of the engine; calls of the engine through a pattern, a case body, a case word or pattern, after case as an argument, in quotes or a comment, and through an unquoted variable; the same calls from no factory in auto mode"
+e2e_expect_equal 6 "$(find "$TF20_DIR" -type f | wc -l | tr -d ' ')" "blocks read"
+# Each block holds what makes it a case for this scenario (a case pattern
+# that could match the engine's name, or the quoted program).
+e2e_expect_equal yes "$(grep -qF '"$FLOW_ROOT/bin/flow-s1.sh" "$@"' "$TF20_DIR/address.md#3" && grep -qF '{0,63}' "$TF20_DIR/address.md#3" && echo yes || echo no)" "address.md#3 holds the quoted program and the regex"
+for TF20_B in "pr.md#10" "review.md#4" "review.md#9" "review.md#12"; do
+  e2e_expect_equal yes "$(grep -qF '*[!0-9]*)' "$TF20_DIR/$TF20_B" && echo yes || echo no)" "$TF20_B holds the case pattern *[!0-9]*)"
+done
+e2e_expect_equal yes "$(grep -qF '*[!0-9A-Za-z.+-]*)' "$TF20_DIR/release.md!4" && echo yes || echo no)" "release.md!4 holds the case pattern *[!0-9A-Za-z.+-]*)"
+for TF_CWD in "$E2E_REPO" "$TF_OTHER"; do
+  TF_W=factory; [ "$TF_CWD" = "$TF_OTHER" ] && TF_W="no factory"
+  for TF20_P in "$TF20_DIR"/*; do
+    e2e_run_hook "$TF_HOOK" "$(tf_payload Bash default "$TF_CWD" "$(jq -cn --rawfile c "$TF20_P" '{command:$c}')")"
+    tf_expect none "$TF_W: $(basename "$TF20_P")"
+  done
+  # No call: patterns and a fixed program name.
+  for C in 'case "$1" in *[!0-9A-Za-z.+-]*) echo bad ;; *) echo ok ;; esac' \
+           'case "$1" in [Ff]low-fac*|_flow_fac*) echo named ;; esac' \
+           'grep -E '"'"'^[A-Za-z][A-Za-z0-9_-]{0,63}$'"'"' f; "$ROOT/bin/flow-s1.sh" "$@"' \
+           'ls bin/flow-fac*.sh' \
+           "$(printf "python3 - <<'PY'\na = '**Documented**'\nPY\ngrep -oE '[0-9a-f]{7}' f")"; do
+    tf_run default "$C" "$TF_CWD"
+    tf_expect none "$TF_W: $C"
+  done
+  # A quoted program whose name is the engine's is a call: asked about.
+  tf_run default '"$ROOT/bin/flow-factory.sh" reject 7' "$TF_CWD"
+  tf_expect ask "$TF_W: the quoted program \$ROOT/bin/flow-factory.sh"
+  # Calls the reader must not lose.
+  for C in 'bin/flow-fac*.sh reject 7' \
+           '( bin/flow-fac*.sh reject 7 )' \
+           "$(printf '( true\nbin/flow-fac*.sh confirm 1\n)')" \
+           'case x in *) flow-factory.sh reject 7 ;; esac' \
+           'case x in (*) flow-factory.sh reject 7 ;; esac' \
+           'case x in a|b) true ;; *) bin/flow-fac*.sh reject 7 ;; esac' \
+           "$(printf 'case x in\n  a) true ;;\n  *)\n    bin/flow-fac*.sh reject 7\n    ;;\nesac')" \
+           'case x in a) case y in *) bin/flow-fac*.sh reject 7 ;; esac ;; esac' \
+           'case x in a) true ;& b) bin/flow-fac*.sh reject 7 ;; esac' \
+           'case $(bin/flow-fac*.sh reject 7) in *) true ;; esac' \
+           'case x in $(bin/flow-fac*.sh reject 7)) true ;; esac' \
+           'x=$(case y in *) bin/flow-fac*.sh reject 7 ;; esac)' \
+           'case x in *) true ;; esac; bin/flow-fac*.sh reject 7' \
+           'echo case x in; bin/flow-fac*.sh confirm 1' \
+           'echo "case x in"; bin/flow-fac*.sh confirm 1' \
+           "$(printf '# case x in\nbin/flow-fac*.sh confirm 1')" \
+           "X='bin/flow-fac*.sh'; \$X reject 7" \
+           'python3 - < bin/_flow_fac*.py' \
+           "grep 'flow-fac*.sh' f; \$ROOT/bin/flow-s1.sh reject 7" \
+           "cd $E2E_REPO && bin/flow-fac*.sh confirm issue-7-j1-4-1"; do
+    tf_run default "$C" "$TF_CWD"
+    tf_expect deny "$TF_W: $C"
+  done
+done
+for C in 'bin/flow-fac*.sh reject 7' "cd $E2E_REPO && bin/flow-fac*.sh confirm issue-7-j1-4-1" 'flow-factory.sh reject 7'; do
+  tf_run auto "$C" "$TF_OTHER"
+  tf_expect deny "no factory, auto mode: $C"
+  e2e_expect_equal "$(tf_terminal "$C")" "$(tf_reason)" "the deny text, auto mode: $C"
+done
+tf_run default "cd $E2E_REPO && bin/flow-fac*.sh confirm issue-7-j1-4-1" "$TF_OTHER"
+e2e_expect_equal "$(tf_terminal "cd $E2E_REPO && bin/flow-fac*.sh confirm issue-7-j1-4-1")" "$(tf_reason)" "the deny text, default mode, cd <factory checkout> && a pattern call"
 fi
