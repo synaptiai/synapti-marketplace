@@ -10,8 +10,10 @@
 #   - Otherwise the main checkout of the payload's cwd (the parent of the
 #     common git directory, so a linked worktree finds it), and its
 #     <runtime dir>/factory.
-# With FLOW_FACTORY_MAIN unset and no factory directory there, the hook exits
-# at once and allows the write. It also allows the write when the directory
+# Before the factory directory is resolved, in every repository, a session's
+# write under a sessions folder of the factory is denied (the block "The
+# session folder" below, plan B11 step 2a). Then, with FLOW_FACTORY_MAIN unset
+# and no factory directory there, the hook exits and allows the write. It also allows the write when the directory
 # cannot be resolved (FLOW_FACTORY_MAIN naming no folder, an unreadable
 # runtime directory): tier-gate.sh and the engine's own checks remain.
 #
@@ -64,21 +66,6 @@ if [ "$HAVE_JQ" = 1 ]; then
 fi
 [ -n "$CWD" ] && [ -d "$CWD" ] || CWD="$PWD"
 
-# The main checkout.
-if [ -n "${FLOW_FACTORY_MAIN:-}" ]; then
-  MAIN="$FLOW_FACTORY_MAIN"
-else
-  COMMON=$(git -C "$CWD" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || exit 0
-  MAIN=$(dirname -- "$COMMON") || exit 0
-fi
-case "$MAIN" in /*) ;; *) exit 0 ;; esac
-[ -d "$MAIN" ] || exit 0
-RT=$(cd "$MAIN" 2>/dev/null && env -u PYTHONPATH "$PLUGIN_ROOT/bin/flow-runtime-dir.sh" 2>/dev/null) || exit 0
-[ -n "$RT" ] || exit 0
-FDIR="$MAIN/$RT/factory"
-[ -d "$FDIR" ] || exit 0
-FDIR_P=$(cd -P "$FDIR" 2>/dev/null && pwd -P) || exit 0
-
 deny() {
   local r="$1" b='\' q='"'
   r=${r//"$b"/"$b$b"}
@@ -87,41 +74,6 @@ deny() {
   printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$r"
   exit 0
 }
-
-REASON_TAIL="is under the flow factory's directory $FDIR, which only the factory's engine (bin/flow-factory.sh) writes. Change factory state through flow-factory.sh in a terminal."
-
-# macOS reaches /var, /tmp and /etc both as themselves and under /private.
-FDIR_ALT=""
-case "$FDIR_P" in /private/*) FDIR_ALT="${FDIR_P#/private}" ;; /var/*|/tmp/*|/etc/*) FDIR_ALT="/private$FDIR_P" ;; esac
-
-if [ "$HAVE_JQ" = 0 ]; then
-  # The text and the names in one case, with JSON's \/ read as /, and //
-  # and /./ collapsed until none is left.
-  lower() { printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z'; }
-  TEXT=$(lower "$INPUT") || TEXT="$INPUT"
-  TEXT=${TEXT//'\/'/\/}
-  while :; do
-    case "$TEXT" in
-      *//*) TEXT=${TEXT//\/\//\/} ;;
-      */./*) TEXT=${TEXT//\/.\//\/} ;;
-      *) break ;;
-    esac
-  done
-  for S in "$FDIR" "$FDIR_P" ${FDIR_ALT:+"$FDIR_ALT"}; do
-    SL=$(lower "$S") || SL="$S"
-    case "$TEXT" in *"$SL/"*|*"$SL\""*) deny "This write names a path that $REASON_TAIL" ;; esac
-  done
-  RTL=$(lower "$RT") || RTL="$RT"
-  case "$TEXT" in
-    *"$RTL/factory/"*|*"$RTL/factory\""*) deny "This write names a path that $REASON_TAIL" ;;
-  esac
-  exit 0
-fi
-
-TARGET=$(printf '%s' "$INPUT" | jq -r '.tool_input.file_path // .tool_input.notebook_path // empty | strings' 2>/dev/null) || TARGET=""
-[ -n "$TARGET" ] || exit 0
-SHOWN="$TARGET"
-case "$TARGET" in /*) ;; *) TARGET="$CWD/$TARGET" ;; esac
 
 # Apply . and .. to the text.
 norm() {
@@ -170,6 +122,115 @@ physical() {
   done
   printf '%s' "${cur:-/}"
 }
+
+# The session folder of the flow factory (plan B11 step 2a, decisions
+# q-20261124T182001Z-65e7b8): flow's tier-gate hook writes each session's
+# permission mode under <state root>/flow-factory/sessions/modes, and the
+# factory's engine reads it. A session's write to a path that holds the
+# segments flow-factory/sessions or sessions/modes, under any root and in
+# any case, is denied, and so is one into this hook's own
+# <state root>/flow-factory/sessions by identity (a link to it, another
+# case). <state root> is $XDG_STATE_HOME when it is absolute, else
+# <home>/.local/state, from this hook's environment. The check runs before
+# the factory directory is resolved, so it holds in every repository. A
+# worker (FLOW_FACTORY_JOB or FLOW_FACTORY_DIRECTIVE set) is kept out of the
+# folder by its sandbox settings, not here. Without jq the payload text is
+# matched in one case for flow-factory/sessions or sessions/modes followed
+# by /, a quote or a backslash.
+SESS_OWN=""
+case "${XDG_STATE_HOME:-}" in
+  /*) SESS_OWN="$XDG_STATE_HOME/flow-factory/sessions" ;;
+  *) case "${HOME:-}" in /*) SESS_OWN="${HOME%/}/.local/state/flow-factory/sessions" ;; esac ;;
+esac
+SESS_TAIL="is in a session folder of the flow factory (a path holding flow-factory/sessions or sessions/modes), where only flow's hook and the factory's engine write each session's permission mode."
+if [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}" ]; then
+  if [ "$HAVE_JQ" = 0 ]; then
+    STEXT=$(printf '%s' "$INPUT" | LC_ALL=C tr 'A-Z' 'a-z') || STEXT=""
+    STEXT=${STEXT//'\/'/\/}
+    while :; do
+      case "$STEXT" in
+        *//*) STEXT=${STEXT//\/\//\/} ;;
+        */./*) STEXT=${STEXT//\/.\//\/} ;;
+        *) break ;;
+      esac
+    done
+    case "$STEXT" in
+      *flow-factory/sessions/*|*flow-factory/sessions\"*|*flow-factory/sessions\\*|*sessions/modes/*|*sessions/modes\"*|*sessions/modes\\*)
+        deny "This write names a path that $SESS_TAIL" ;;
+    esac
+  else
+    STARGET=$(printf '%s' "$INPUT" | jq -r '.tool_input.file_path // .tool_input.notebook_path // empty | strings' 2>/dev/null) || STARGET=""
+    if [ -n "$STARGET" ]; then
+      SSHOWN="$STARGET"
+      case "$STARGET" in /*) ;; *) STARGET="$CWD/$STARGET" ;; esac
+      S_NORM=$(norm "$STARGET")
+      S_OWN_ID=""
+      [ -n "$SESS_OWN" ] && [ -d "$SESS_OWN" ] && S_OWN_ID="$SESS_OWN"
+      for T in "$S_NORM" "$(physical "$S_NORM")" "$(physical "$STARGET")"; do
+        case "$(printf '%s/' "$T" | LC_ALL=C tr 'A-Z' 'a-z')" in
+          */flow-factory/sessions/*|*/sessions/modes/*) deny "$SSHOWN $SESS_TAIL" ;;
+        esac
+        if [ -n "$S_OWN_ID" ]; then
+          P="$T"
+          while [ -n "$P" ] && [ "$P" != / ]; do
+            if [ -e "$P" ] && [ "$P" -ef "$S_OWN_ID" ]; then deny "$SSHOWN $SESS_TAIL"; fi
+            P="${P%/*}"
+          done
+        fi
+      done
+    fi
+  fi
+fi
+
+# The main checkout.
+if [ -n "${FLOW_FACTORY_MAIN:-}" ]; then
+  MAIN="$FLOW_FACTORY_MAIN"
+else
+  COMMON=$(git -C "$CWD" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || exit 0
+  MAIN=$(dirname -- "$COMMON") || exit 0
+fi
+case "$MAIN" in /*) ;; *) exit 0 ;; esac
+[ -d "$MAIN" ] || exit 0
+RT=$(cd "$MAIN" 2>/dev/null && env -u PYTHONPATH "$PLUGIN_ROOT/bin/flow-runtime-dir.sh" 2>/dev/null) || exit 0
+[ -n "$RT" ] || exit 0
+FDIR="$MAIN/$RT/factory"
+[ -d "$FDIR" ] || exit 0
+FDIR_P=$(cd -P "$FDIR" 2>/dev/null && pwd -P) || exit 0
+
+REASON_TAIL="is under the flow factory's directory $FDIR, which only the factory's engine (bin/flow-factory.sh) writes. Change factory state through flow-factory.sh in a terminal."
+
+# macOS reaches /var, /tmp and /etc both as themselves and under /private.
+FDIR_ALT=""
+case "$FDIR_P" in /private/*) FDIR_ALT="${FDIR_P#/private}" ;; /var/*|/tmp/*|/etc/*) FDIR_ALT="/private$FDIR_P" ;; esac
+
+if [ "$HAVE_JQ" = 0 ]; then
+  # The text and the names in one case, with JSON's \/ read as /, and //
+  # and /./ collapsed until none is left.
+  lower() { printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z'; }
+  TEXT=$(lower "$INPUT") || TEXT="$INPUT"
+  TEXT=${TEXT//'\/'/\/}
+  while :; do
+    case "$TEXT" in
+      *//*) TEXT=${TEXT//\/\//\/} ;;
+      */./*) TEXT=${TEXT//\/.\//\/} ;;
+      *) break ;;
+    esac
+  done
+  for S in "$FDIR" "$FDIR_P" ${FDIR_ALT:+"$FDIR_ALT"}; do
+    SL=$(lower "$S") || SL="$S"
+    case "$TEXT" in *"$SL/"*|*"$SL\""*) deny "This write names a path that $REASON_TAIL" ;; esac
+  done
+  RTL=$(lower "$RT") || RTL="$RT"
+  case "$TEXT" in
+    *"$RTL/factory/"*|*"$RTL/factory\""*) deny "This write names a path that $REASON_TAIL" ;;
+  esac
+  exit 0
+fi
+
+TARGET=$(printf '%s' "$INPUT" | jq -r '.tool_input.file_path // .tool_input.notebook_path // empty | strings' 2>/dev/null) || TARGET=""
+[ -n "$TARGET" ] || exit 0
+SHOWN="$TARGET"
+case "$TARGET" in /*) ;; *) TARGET="$CWD/$TARGET" ;; esac
 
 # in_fdir <path> — the path, or a folder above it, is the factory directory
 # itself: the same device and inode (bash's -ef).

@@ -93,6 +93,7 @@ import _flow_factory_jobs as jobs
 import _flow_factory_schema as schema
 import _flow_factory_git as fgit
 import _flow_factory_caller as fcaller
+import _flow_factory_executor as fexec
 import _flow_factory_staleness as staleness
 import _flow_factory_issue as fissue
 import _flow_factory_text as ftext
@@ -2460,6 +2461,10 @@ def cmd_next(argv):
         return _usage(f"--executor must be interactive or headless, not {executor}")
     started = time.time()
     paths = jobs.resolve()
+    if executor == "interactive":
+        # The session's presence (design interactive_executor L20): one
+        # heartbeat per pass, never from a worker's claude (plan B11 step 3).
+        fexec.write_heartbeat(paths)
     p = Pass(paths, executor, started)
     # The read-only git commands that compute this pass's facts end by the
     # pass's deadline; commands that change a clone are not cut off.

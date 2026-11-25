@@ -54,23 +54,27 @@ jobs:
     # carry the marker: when they shared part 4 of 4 it took 40m52s of its
     # 45-minute limit (run 45347434358, 2026-11-24), and adding a file moves
     # every later file to another part, so two long files could fall together
-    # again. A file that adds a marker adds a ubuntu row with it;
+    # again. e2e-factory-executors.test.sh carries it too: it is marked alone
+    # and waits past a time window, so it would run by itself at the end of a
+    # shared part. A file that adds a marker adds a ubuntu row with it;
     # flow-ci-workflow.test.sh fails when the Linux part count is not the
     # marked files plus four.
     #
     # Planned time of each Linux part, from the slower of each file's times in
     # runs 45352943133 (a3fed669) and 45347434358 (5c8215f4), and part 4 of
-    # 45280564231 (cc2018a0) for the two marked files; 60 s of setup per job,
+    # 45280564231 (cc2018a0) for the engine and probe files (the executors
+    # file from one local run, 55 s, on 2026-11-25); 60 s of setup per job,
     # and for a shared part 2 minutes more: four files run at a time, and the
     # longest file, or the sum divided by four, plus the files marked
     # `# flow-test: alone`, which run one at a time after the rest.
     #   part 1  e2e-factory-engine.test.sh (551 s)        10.2 minutes
-    #   part 2  e2e-factory-probe.test.sh (1709 s)         29.5 minutes
-    #   part 3  40 shared files                            12.0 minutes
-    #   part 4  40 shared files, e2e-factory-engine-next.test.sh
+    #   part 2  e2e-factory-executors.test.sh (55 s)        2.0 minutes
+    #   part 3  e2e-factory-probe.test.sh (1709 s)         29.5 minutes
+    #   part 4  40 shared files                            12.0 minutes
+    #   part 5  40 shared files, e2e-factory-engine-next.test.sh
     #           (alone, 662 s) among them                  22.2 minutes
-    #   part 5  40 shared files                            13.3 minutes
-    #   part 6  40 shared files                             9.1 minutes
+    #   part 6  40 shared files                            13.3 minutes
+    #   part 7  40 shared files                             9.1 minutes
     # Each part keeps the 45-minute limit.
     #
     # macOS skips the System One suites and runs in three parts over the
@@ -88,12 +92,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, shard: 1, shards: 6, timeout: 45 }
-          - { os: ubuntu-latest, shard: 2, shards: 6, timeout: 45 }
-          - { os: ubuntu-latest, shard: 3, shards: 6, timeout: 45 }
-          - { os: ubuntu-latest, shard: 4, shards: 6, timeout: 45 }
-          - { os: ubuntu-latest, shard: 5, shards: 6, timeout: 45 }
-          - { os: ubuntu-latest, shard: 6, shards: 6, timeout: 45 }
+          - { os: ubuntu-latest, shard: 1, shards: 7, timeout: 45 }
+          - { os: ubuntu-latest, shard: 2, shards: 7, timeout: 45 }
+          - { os: ubuntu-latest, shard: 3, shards: 7, timeout: 45 }
+          - { os: ubuntu-latest, shard: 4, shards: 7, timeout: 45 }
+          - { os: ubuntu-latest, shard: 5, shards: 7, timeout: 45 }
+          - { os: ubuntu-latest, shard: 6, shards: 7, timeout: 45 }
+          - { os: ubuntu-latest, shard: 7, shards: 7, timeout: 45 }
           - { os: macos-latest, shard: 1, shards: 3, timeout: 45 }
           - { os: macos-latest, shard: 2, shards: 3, timeout: 45 }
           - { os: macos-latest, shard: 3, shards: 3, timeout: 45 }

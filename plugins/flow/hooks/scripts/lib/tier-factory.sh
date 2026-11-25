@@ -2,10 +2,12 @@
 # [flow] lib/tier-factory.sh — the flow factory's own rules for Bash commands,
 # sourced by hooks/scripts/tier-gate.sh.
 #
-# tier-gate.sh sources this file only in a factory (a FLOW_FACTORY_JOB,
+# tier-gate.sh sources this file in a factory (a FLOW_FACTORY_JOB,
 # _DIRECTIVE, _IO or _MAIN variable in its environment, or the directory
-# <main checkout>/<runtime dir>/factory for the command's repository), and
-# only for a payload that names flow-factory, _flow_factory or /factory, in
+# <main checkout>/<runtime dir>/factory for the command's repository), and in
+# any repository for a session payload (neither FLOW_FACTORY_JOB nor
+# _DIRECTIVE set) with factory text, for the session rules below (plan B11);
+# in both cases only for a payload that names flow-factory, _flow_factory or /factory, in
 # any case, also once quotes and backslashes are removed, or that holds a
 # pattern that could match only names like the engine's; in a worker session
 # also for a payload that has git in it in any case (rule 1a). It does so before
@@ -20,8 +22,31 @@
 # that matches any name (`*`, `*.sh`) as the program, which tier-gate.sh's
 # text pre-filter does not send here.
 #
+# The session rules (_tg_session_rules, every repository, a session
+# payload only, before any other rule):
+#   S1. The session's mode record (plan B11, decisions O10): for a payload jq
+#       reads whose command calls next, wait, runner start or a person
+#       subcommand (wherever it sits, after `cd <dir> &&` too),
+#       <state root>/flow-factory/sessions/modes/<claude pid>-<k>.json is
+#       written before any decision, from the payload's permission_mode and
+#       session_id; the claude pid and start are this hook's nearest
+#       ancestor named claude, <k> the first 12 hex digits of the sha256 of
+#       the start text, <state root> $XDG_STATE_HOME when absolute or
+#       <home>/.local/state, from this hook's environment. The folders are
+#       made 0700 and never written through a link. When rule 4 asks, the
+#       record is written again with command, the asked subcommand and its
+#       arguments, which the engine clears once the call has used it.
+#   S2. A command naming a sessions folder is denied: a word that, with
+#       quotes, backslashes and `..` resolved, holds flow-factory/sessions or
+#       sessions/modes under any root, in any case, or an absolute path in
+#       this hook's own <state root>/flow-factory/sessions by identity. Not
+#       covered: a path built at run time, which has no such word.
+#   Outside a factory, rule 4 then runs on its own (_tg_person_rules); rules
+#   1 to 3 keep the in-a-factory gate.
+#
 # The contract with tier-gate.sh:
-#   _tg_factory_rules is called with no arguments. INPUT holds the raw hook
+#   _tg_session_rules, then _tg_factory_rules (in a factory) or
+#   _tg_person_rules (elsewhere), are called with no arguments. INPUT holds the raw hook
 #   payload (it may not be valid JSON, and jq may be missing); SCRIPT_DIR is
 #   hooks/scripts and PLUGIN_ROOT the plugin's root.
 #   To leave the decision to the rest of tier-gate.sh it returns.
@@ -772,13 +797,21 @@ _tf_call_add() {
   if _tf_unread_word "$j" || [[ "$s" == *'$'* ]]; then
     TF_CALLS+=("unread	"); return 0
   fi
+  case "$s" in
+    next|wait) TF_MODE_CALL=1 ;;
+    runner) [ "${TOK[j+1]:-}" = start ] && TF_MODE_CALL=1 ;;
+  esac
   case " $_TF_PERSON " in *" $s "*) ;; *) return 0 ;; esac
+  TF_MODE_CALL=1
   for ((k = j + 1; k < ${#TOK[@]}; k++)); do
     if _tf_unread_word "$k" || [[ "${TOK[k]}" == *'$'* ]]; then
       TF_CALLS+=("unread	"); return 0
     fi
   done
   first="${TOK[j+1]:-}"
+  if [ -z "$TF_ASKED" ]; then
+    for ((k = j; k < ${#TOK[@]}; k++)); do TF_ASKED="$TF_ASKED${TF_ASKED:+ }${TOK[k]}"; done
+  fi
   case "$s" in
     answer)
       _tf_opt "$((j + 1))" text || return 0
@@ -1056,7 +1089,10 @@ _tf_shell_opt() {
   return 1
 }
 
-# _tf_scan — read TF_CMD by program words: TF_CALLS (person calls), TF_POST=1
+# _tf_scan — read TF_CMD by program words: TF_CALLS (person calls),
+# TF_MODE_CALL=1 for a call the session's mode record is written for (next,
+# wait, runner start or a person subcommand, plan B11), TF_ASKED the first
+# person call's subcommand and arguments as plain words, TF_POST=1
 # for a comment post, TF_SCAN_FAIL=1 when a part could not be read, TF_NSEG
 # the number of commands (a shell's -c that only carries a person call is
 # not counted; its script's commands are), and TF_SHIFTED=1 when a person
@@ -1064,7 +1100,9 @@ _tf_shell_opt() {
 # runs from find.
 _tf_scan() {
   TF_CALLS=(); TF_POST=0; TF_SCAN_FAIL=0; TF_NSEG=0; TF_SHIFTED=0; TF_SEGPRE=0; TF_ARGIN=0
+  TF_MODE_CALL=0; TF_ASKED=""
   _tf_scan_text "$TF_CMD" 0
+  TF_SCANNED=1
 }
 
 # _tf_scan_text <text> <depth> — the segments of the text and of the quoted
@@ -1314,6 +1352,247 @@ _tf_worker_git() {
   return "$r"
 }
 
+# _tf_state_root — TF_STATE_ROOT: $XDG_STATE_HOME when it is absolute, else
+# <home>/.local/state, from this hook's own environment (the claude
+# process's, never the Bash command's); 1 when HOME is not absolute either.
+_tf_state_root() {
+  TF_STATE_ROOT=""
+  case "${XDG_STATE_HOME:-}" in /*) TF_STATE_ROOT="$XDG_STATE_HOME"; return 0 ;; esac
+  case "${HOME:-}" in /*) TF_STATE_ROOT="${HOME%/}/.local/state"; return 0 ;; esac
+  return 1
+}
+
+# _tf_claude_ancestor — TF_CLAUDE_PID and TF_CLAUDE_START: the nearest
+# ancestor of this hook whose program's name is exactly claude, and its
+# start time as `ps -o lstart=` prints it with only LC_ALL=C in its
+# environment (no TZ, as bin/_flow_factory_caller.py reads it), outer blanks
+# removed. 1 when there is none or ps cannot read a step.
+_tf_claude_ancestor() {
+  local p="$PPID" line ppid rest start cmd prog n=0
+  TF_CLAUDE_PID=""; TF_CLAUDE_START=""
+  while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null && [ "$n" -lt 4096 ]; do
+    n=$((n + 1))
+    line=$(env -i LC_ALL=C /bin/ps -ww -o ppid=,lstart=,command= -p "$p" 2>/dev/null) || return 1
+    line="${line%%$'\n'*}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    ppid="${line%%[!0-9]*}"
+    [ -n "$ppid" ] || return 1
+    rest="${line#"$ppid"}"
+    rest="${rest#"${rest%%[![:space:]]*}"}"
+    start="${rest:0:24}"
+    start="${start%"${start##*[![:space:]]}"}"
+    cmd="${rest:24}"
+    cmd="${cmd#"${cmd%%[![:space:]]*}"}"
+    prog="${cmd%% *}"
+    if [ "${prog##*/}" = claude ]; then
+      TF_CLAUDE_PID="$p"; TF_CLAUDE_START="$start"
+      return 0
+    fi
+    [ "$ppid" != "$p" ] || return 1
+    p="$ppid"
+  done
+  return 1
+}
+
+# _tf_sha12 <text> — the first 12 hex digits of the text's sha256; 1 when
+# no sha256 tool is found.
+_tf_sha12() {
+  local h
+  if command -v sha256sum >/dev/null 2>&1; then h=$(printf '%s' "$1" | sha256sum)
+  elif command -v shasum >/dev/null 2>&1; then h=$(printf '%s' "$1" | shasum -a 256)
+  else return 1
+  fi
+  h="${h%% *}"
+  [ "${#h}" -eq 64 ] || return 1
+  printf '%s' "${h:0:12}"
+}
+
+# _tf_mode_write [command] — the session's mode record (plan B11):
+# <state root>/flow-factory/sessions/modes/<claude pid>-<k>.json with
+# claude_pid, claude_start, session_id and permission_mode from the payload,
+# at, and command when the call was asked about. Written for a non-worker
+# payload jq read whose scan found next, wait, runner start or a person
+# subcommand, with an atomic rename; the three folders are made 0700 when
+# missing and never written through a link. Any failure writes nothing and
+# leaves the decision to the rules. This hook and the engine (which clears
+# command after an asked call) are the folder's only writers.
+_tf_mode_write() {
+  local d sid k at f t lvl
+  [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}" ] || return 0
+  [ "$TF_JQ" = 1 ] && [ "${TF_MODE_CALL:-0}" = 1 ] || return 0
+  _tf_state_root || return 0
+  _tf_claude_ancestor || return 0
+  k=$(_tf_sha12 "$TF_CLAUDE_START") || return 0
+  [ -d "$TF_STATE_ROOT" ] || mkdir -p "$TF_STATE_ROOT" 2>/dev/null || return 0
+  d="$TF_STATE_ROOT"
+  for lvl in flow-factory sessions modes; do
+    d="$d/$lvl"
+    [ -L "$d" ] && return 0
+    if [ ! -e "$d" ]; then mkdir -m 700 "$d" 2>/dev/null || return 0; fi
+    [ -d "$d" ] && [ ! -L "$d" ] || return 0
+  done
+  sid=$(printf '%s' "$INPUT" | jq -r '.session_id // "" | strings' 2>/dev/null) || sid=""
+  at=$(date -u +%Y-%m-%dT%H:%M:%SZ) || return 0
+  f="$d/$TF_CLAUDE_PID-$k.json"
+  t="$d/.$TF_CLAUDE_PID-$k.json.$$"
+  # A link or a folder at the record's name is not written through.
+  if [ -L "$f" ]; then rm -f "$f" 2>/dev/null || return 0; fi
+  [ ! -e "$f" ] || [ -f "$f" ] || return 0
+  if jq -n --argjson pid "$TF_CLAUDE_PID" --arg start "$TF_CLAUDE_START" --arg sid "$sid" --arg mode "$TF_MODE" \
+       --arg at "$at" --arg cmd "${1:-}" --arg has "${1:+1}" \
+       '{claude_pid: $pid, claude_start: $start, session_id: (if $sid == "" then null else $sid end),
+         permission_mode: (if $mode == "" then null else $mode end), at: $at}
+        + (if $has == "1" then {command: $cmd} else {} end)' > "$t" 2>/dev/null \
+     && mv -f "$t" "$f" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$t" 2>/dev/null
+  return 0
+}
+
+# _tf_sessions_seg <path> — the path, with `.` and `..` applied, holds the
+# segments flow-factory/sessions or sessions/modes, in any case.
+_tf_sessions_seg() {
+  local p="$1" nc=0 r=1
+  case "$p" in /*) ;; *) p="/$p" ;; esac
+  _tf_norm "$p"
+  shopt -q nocasematch && nc=1
+  shopt -s nocasematch
+  case "$TF_NORMED/" in */flow-factory/sessions/*|*/sessions/modes/*) r=0 ;; esac
+  [ "$nc" = 1 ] || shopt -u nocasematch
+  return "$r"
+}
+
+# _tf_names_sessions <text> — a word of the text (split as _tf_names_dir
+# splits it) names a sessions folder: it holds the segments
+# flow-factory/sessions or sessions/modes once `.` and `..` are applied, under
+# any root; or it is an absolute path in this hook's own
+# <state root>/flow-factory/sessions by identity (a link to it, another
+# case). The caller also passes the text with quotes and backslashes removed.
+_tf_names_sessions() {
+  local w words own="" TF_SETF=0
+  local IFS=$' \t\n\r;&|<>()`\'"=:{},'
+  case "$-" in *f*) TF_SETF=1 ;; esac
+  if _tf_state_root && [ -d "$TF_STATE_ROOT/flow-factory/sessions" ]; then own="$TF_STATE_ROOT/flow-factory/sessions"; fi
+  set -f
+  words=($1)
+  case "$TF_SETF" in 1) ;; *) set +f ;; esac
+  for w in ${words[@]+"${words[@]}"}; do
+    case "$w" in */*) ;; *) continue ;; esac
+    [ "${#w}" -le 4096 ] || continue
+    if _tf_sessions_seg "$w"; then TF_SESS_HIT="$w"; return 0; fi
+    [ -n "$own" ] || continue
+    case "$w" in /*) ;; *) continue ;; esac
+    _tf_norm "$w"
+    local p
+    for p in "$w" "$TF_NORMED"; do
+      while [ -n "$p" ] && [ "$p" != / ]; do
+        if [ -e "$p" ] && [ "$p" -ef "$own" ]; then TF_SESS_HIT="$w"; return 0; fi
+        p="${p%/*}"
+      done
+    done
+  done
+  return 1
+}
+
+# _tg_session_rules — the rules for a session payload with factory text, run
+# by tier-gate.sh in every repository, before its in-a-factory check (plan
+# B11 step 2): the command is read and scanned once (TF_SCANNED), the mode
+# record is written before any decision, and a command naming a sessions
+# folder is denied. A worker's payload is left to the factory rules.
+_tg_session_rules() {
+  [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}" ] || return 0
+  local text
+  _tf_read
+  TF_SCANNED=0; TF_MODE_CALL=0; TF_ASKED=""
+  if [ "$TF_JQ" = 1 ]; then
+    text="$TF_CMD"
+    # Only a text naming the engine can hold a call the record is written
+    # for (a pattern program word is an unread call); in a factory,
+    # _tg_factory_rules scans any other text itself.
+    if _tf_names_file "$text"; then
+      if _tf_load_parser; then _tf_scan; fi
+    fi
+  else
+    text="$TF_RAW"
+    _tf_raw_value && text="$TF_VAL"
+  fi
+  _tf_mode_write
+  _tf_strip "$text"
+  if _tf_names_sessions "$text" || { [ "$TF_STRIPPED" != "$text" ] && _tf_names_sessions "$TF_STRIPPED"; }; then
+    _tg_deny "Flow factory: this command names a session folder of the flow factory ($TF_SESS_HIT: a path holding flow-factory/sessions or sessions/modes), where only flow's hook and the factory's engine write each session's permission mode. It was not run."
+  fi
+  return 0
+}
+
+# _tf_person_rule <text> <glob text> <parsed> — rule 4 for a payload outside
+# a worker, read and scanned already: in a factory it is the last of
+# _tg_factory_rules; elsewhere tier-gate.sh calls it through
+# _tg_person_rules. An ask rewrites the session's mode record with the asked
+# command (TF_ASKED).
+_tf_person_rule() {
+  local text="$1" gtext="$2" parsed="$3"
+  _tf_names_file "$text" || _tf_names_glob "$gtext" || return 0
+  if [ "$parsed" = 0 ]; then
+    # Without jq a command that cannot be read is denied, showing no part of
+    # the payload. One that names either file runs only as an untiered
+    # subcommand, the whole command, in plain words. One where only a
+    # pattern could match a file is read by program words, and denied when
+    # a program or script word is such a pattern (no mode can be read, so
+    # no call is asked about).
+    _tf_raw_value || _tg_deny "$(_tf_terminal "$_TF_UNKNOWN")"
+    if _tf_names_file "$TF_VAL"; then
+      _tf_untiered_form "$TF_VAL" && return 0
+      _tg_deny "$(_tf_terminal "$TF_VAL")"
+    fi
+    _tf_names_glob "$TF_VAL" || return 0
+    _tf_scan_value "$TF_VAL" || _tg_deny "$(_tf_terminal "$TF_VAL")"
+    [ "${#TF_CALLS[@]}" -eq 0 ] && [ "$TF_SCAN_FAIL" = 0 ] && return 0
+    _tg_deny "$(_tf_terminal "$TF_VAL")"
+  fi
+  if [ "$TF_SCAN_FAIL" = 1 ] && _tf_text_person "$TF_CMD"; then
+    _tg_deny "$(_tf_terminal "$TF_CMD")"
+  fi
+  [ "${#TF_CALLS[@]}" -gt 0 ] || return 0
+  # Asked about only as the whole command: in a chain, beside another
+  # command, or after a change of directory or environment, what the ask
+  # shows could differ from what runs.
+  if [ "$TF_NSEG" -ne 1 ] || [ "$TF_SHIFTED" = 1 ]; then _tg_deny "$(_tf_terminal "$TF_CMD")"; fi
+  [ "$TF_MODE" = default ] || _tg_deny "$(_tf_terminal "$TF_CMD")"
+  _tf_ask_reason || _tg_deny "$(_tf_terminal "$TF_CMD")"
+  [ -n "$TF_ASKED" ] && _tf_mode_write "$TF_ASKED"
+  jq -cn --arg r "$TF_REASON" '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"ask",permissionDecisionReason:$r}}'
+  exit 0
+}
+
+# _tg_person_rules — rule 4 outside a factory (tier-gate.sh calls it after
+# _tg_session_rules for a non-worker payload with factory text), for a text
+# that names flow-factory.sh or _flow_factory.py itself (_tf_names_file).
+# A text where only a pattern could match the engine's name is left alone
+# here: flow's own long command blocks hold such patterns (a regex's
+# [A-Za-z][A-Za-z0-9_-]{0,63}), and the parser reads their `*)` and "$@" as
+# unread calls, so every repository would deny them. A person call run
+# through such a pattern from a repository with no factory is left to the
+# engine's own refusal in a session (design person_channels L38).
+_tg_person_rules() {
+  [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}" ] || return 0
+  local text gtext parsed=0
+  [ "${TF_JQ:-}" != "" ] || _tf_read
+  if [ "$TF_JQ" = 1 ]; then text="$TF_CMD"; else text="$TF_RAW"; fi
+  _tf_names_file "$text" || return 0
+  gtext="$text"
+  if [ "$TF_JQ" = 0 ] && _tf_raw_value; then gtext="$TF_VAL"; fi
+  if [ "$TF_JQ" = 1 ]; then
+    if [ "${TF_SCANNED:-0}" = 1 ]; then parsed=1
+    elif _tf_names_any "$text" || case "$text" in */flow-factory*) true ;; *) false ;; esac; then
+      _tf_load_parser || _tg_deny "Flow factory: the command parser (hooks/scripts/lib/command-parse.sh) could not be loaded, so this command, which names the factory, was not run. Reinstall the flow plugin."
+      _tf_scan
+      parsed=1
+    fi
+  fi
+  _tf_person_rule "$text" "$gtext" "$parsed"
+}
+
 _tg_factory_rules() {
   local text worker=""
   local wdeny="Flow factory: a worker session may run only \`flow-factory.sh context --mode\` and \`flow-factory.sh await <qid> [--max-seconds <n>]\`, each as the whole command; this command names the factory's engine (flow-factory.sh or _flow_factory.py) otherwise and was not run."
@@ -1367,8 +1646,11 @@ _tg_factory_rules() {
 
   # Program words, when jq read the command and it may name the factory.
   local parsed=0
-  TF_CALLS=(); TF_POST=0; TF_SCAN_FAIL=0
-  if [ "$TF_JQ" = 1 ]; then
+  if [ "$TF_JQ" = 1 ] && [ "${TF_SCANNED:-0}" = 1 ] && [ -z "$worker" ]; then
+    # _tg_session_rules scanned this command already.
+    parsed=1
+  elif [ "$TF_JQ" = 1 ]; then
+    TF_CALLS=(); TF_POST=0; TF_SCAN_FAIL=0
     if _tf_names_any "$text" || case "$text" in */flow-factory*) true ;; *) false ;; esac; then
       _tf_load_parser || _tg_deny "Flow factory: the command parser (hooks/scripts/lib/command-parse.sh) could not be loaded, so this command, which names the factory, was not run. Reinstall the flow plugin."
       _tf_scan
@@ -1390,34 +1672,5 @@ _tg_factory_rules() {
 
   # 4. Person subcommands, outside a worker.
   [ -z "$worker" ] || return 0
-  _tf_names_file "$text" || _tf_names_glob "$gtext" || return 0
-  if [ "$parsed" = 0 ]; then
-    # Without jq a command that cannot be read is denied, showing no part of
-    # the payload. One that names either file runs only as an untiered
-    # subcommand, the whole command, in plain words. One where only a
-    # pattern could match a file is read by program words, and denied when
-    # a program or script word is such a pattern (no mode can be read, so
-    # no call is asked about).
-    _tf_raw_value || _tg_deny "$(_tf_terminal "$_TF_UNKNOWN")"
-    if _tf_names_file "$TF_VAL"; then
-      _tf_untiered_form "$TF_VAL" && return 0
-      _tg_deny "$(_tf_terminal "$TF_VAL")"
-    fi
-    _tf_names_glob "$TF_VAL" || return 0
-    _tf_scan_value "$TF_VAL" || _tg_deny "$(_tf_terminal "$TF_VAL")"
-    [ "${#TF_CALLS[@]}" -eq 0 ] && [ "$TF_SCAN_FAIL" = 0 ] && return 0
-    _tg_deny "$(_tf_terminal "$TF_VAL")"
-  fi
-  if [ "$TF_SCAN_FAIL" = 1 ] && _tf_text_person "$TF_CMD"; then
-    _tg_deny "$(_tf_terminal "$TF_CMD")"
-  fi
-  [ "${#TF_CALLS[@]}" -gt 0 ] || return 0
-  # Asked about only as the whole command: in a chain, beside another
-  # command, or after a change of directory or environment, what the ask
-  # shows could differ from what runs.
-  if [ "$TF_NSEG" -ne 1 ] || [ "$TF_SHIFTED" = 1 ]; then _tg_deny "$(_tf_terminal "$TF_CMD")"; fi
-  [ "$TF_MODE" = default ] || _tg_deny "$(_tf_terminal "$TF_CMD")"
-  _tf_ask_reason || _tg_deny "$(_tf_terminal "$TF_CMD")"
-  jq -cn --arg r "$TF_REASON" '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"ask",permissionDecisionReason:$r}}'
-  exit 0
+  _tf_person_rule "$text" "$gtext" "$parsed"
 }

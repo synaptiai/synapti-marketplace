@@ -101,8 +101,9 @@ ex_own() {
   local id="$1" cmd="${2:-}"
   shift; [ $# -gt 0 ] && shift
   if [ -n "$cmd" ]; then
-    ex_py "$id" "r = fexec.own_session(paths, command=sys.argv[2])
-print('None' if r is None else '%s|%s|%s|%s' % (r.get('claude_pid'), r.get('session_id'), r.get('permission_mode'), r.get('command', 'no command')))" "$@"
+    ex_py "$id" "import os
+r = fexec.own_session(paths, command=os.environ['EX_OWN_COMMAND'])
+print('None' if r is None else '%s|%s|%s|%s' % (r.get('claude_pid'), r.get('session_id'), r.get('permission_mode'), r.get('command', 'no command')))" "EX_OWN_COMMAND=$cmd" "$@"
   else
     ex_py "$id" "r = fexec.own_session(paths)
 print('None' if r is None else '%s|%s|%s|%s' % (r.get('claude_pid'), r.get('session_id'), r.get('permission_mode'), r.get('command', 'no command')))" "$@"
