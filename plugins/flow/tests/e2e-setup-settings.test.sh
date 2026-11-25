@@ -150,6 +150,11 @@ e2e_repo feature/issue-1-setup
 e2e_run_fence "$SETUP_MD" "$IGNORE_FENCE"
 e2e_expect_file_has .gitignore ".claude/settings.flow.local.json"
 e2e_expect_file_has .gitignore ".claude/*.lock"
+# Source: design stages L55-L58 (the journal and goal lock files, which
+# journal-append.sh and flow-goal-record.sh leave beside the files they
+# write; changed_files L21).
+e2e_expect_file_has .gitignore ".decisions/*.lock"
+e2e_expect_file_has .gitignore ".flow/goals/*.lock"
 
 _flow_test_begin "/flow:setup settings upgrade in a subdirectory upgrades the file the cascade reads (P6)"
 e2e_new setup-migrate-subdir

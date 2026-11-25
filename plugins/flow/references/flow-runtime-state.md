@@ -32,7 +32,11 @@ The flow plugin's runtime layer stores project-local execution state in the runt
 .claude/*.lock
 .flow/watch/
 <journal dir>/auto-log/
+<journal dir>/*.lock
+.flow/goals/*.lock
 ```
+
+The two lock lines cover the `<journal dir>/issue-N.md.lock` that `bin/journal-append.sh` leaves beside a journal and the `<id>.goal.yaml.lock` that `bin/flow-goal-record.sh` leaves beside a goal file.
 
 It does not ignore `.flow/runs/`. Add that line yourself to keep run records out of commits:
 
@@ -54,6 +58,20 @@ Rationale:
 - **`triggers/`** holds `<id>.trigger.yaml` files, the shared trigger configs. Flow reads only files with that suffix; it has no per-developer trigger file.
 
 Teams wanting fully-private goals add `.flow/goals/` to their personal `.gitignore`. The helper writes don't depend on git state.
+
+## The factory's job clones
+
+The factory (`bin/flow-factory.sh`) runs each job in a clone of its own, outside the repository, in the worker area: `<root>/<owner>_<repo>-<12 hex digits>/`, where the root is `flow.factory.worktreeRoot`, else `$XDG_STATE_HOME/flow-factory`, else `~/.local/state/flow-factory`, and the hex digits are the start of the sha256 of the main checkout's real path. Below it, `worktrees/issue-N/` is job N's clone and `jobs/issue-N/` holds its `io/in`, `io/out` and `state` folders (mode 0700). The prepare step writes two ignore rules into each clone, so the files flow leaves there never make its tree dirty: `<runtime dir>/runs/.gitignore` holding `*`, and these lines in the clone's `.git/info/exclude`, each added once:
+
+```
+<runtime dir>/goals/*.lock
+<runtime dir>/watch/
+.claude/*.lock
+<journal dir>/*.lock
+<journal dir>/auto-log/
+```
+
+Neither is a tracked file, so neither reaches a commit.
 
 ## Atomic writes
 
