@@ -1371,6 +1371,7 @@ _BD_SEG_AWK='
     function trimmed(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
     function ctop() { return substr(cs[depth], length(cs[depth]), 1) }
     function cset(x) { cs[depth] = substr(cs[depth], 1, length(cs[depth]) - 1) x }
+    function cpop() { cs[depth] = substr(cs[depth], 1, length(cs[depth]) - 1) }
     function cemit() {
       if (buf[depth] ~ /[^ \t]/) print "__BD_CASE__" buf[depth]
       buf[depth] = ""; pipe[depth] = 0
@@ -1385,10 +1386,7 @@ _BD_SEG_AWK='
         if (nw >= 3 && w[nw] == "in") { cemit(); cset("P") }
         return
       }
-      if ((top == "P" || top == "B") && t == "esac") {
-        buf[depth] = ""; cs[depth] = substr(cs[depth], 1, length(cs[depth]) - 1)
-        return
-      }
+      if ((top == "P" || top == "B") && t == "esac") { buf[depth] = ""; cpop(); return }
       if (top != "P" && t ~ /^((then|do|else|elif|if|while|until|[{]|!|time)[ \t]+)*case$/) cs[depth] = cs[depth] "H"
     }
     {
@@ -1446,14 +1444,20 @@ _BD_SEG_AWK='
           continue
         }
         if (casemode) {
-          if (c == " " || c == "\t") casekw()
-          else if (c == ")" || c == "|" || c == ";" || c == "&" || c == "(") casekw()
-          if (ctop() == "P") {
+          # A blank, an operator or a redirection ends a word (esac>x).
+          if (c == " " || c == "\t" || c == ")" || c == "|" || c == ";" || c == "&" || c == "(" || c == "<" || c == ">") casekw()
+          # Text that cannot be a head or a pattern list (an operator, a
+          # redirection, a process substitution, a ( after text) ends the
+          # case reading of that statement, and the text is read as
+          # commands, as without casemode.
+          if (ctop() == "H" && (c == ")" || c == "|" || c == ";" || c == "&" || c == "(" || c == "<" || c == ">")) cpop()
+          else if (ctop() == "P") {
             # A pattern list: | joins alternatives, an opening ( is
             # optional, and ) ends it.
             if (c == ")") { cemit(); cset("B"); continue }
             if (c == "(" && trimmed(buf[depth]) == "") continue
-            if (c != ";" && c != "&") { buf[depth] = buf[depth] c; continue }
+            if (c == ";" || c == "&" || c == "<" || c == ">" || c == "(") cpop()
+            else { buf[depth] = buf[depth] c; continue }
           }
           if (ctop() == "B" && c == ";" && (substr(line, i + 1, 1) == ";" || substr(line, i + 1, 1) == "&")) {
             # ;; ;& ;;& end a clause; the next pattern list follows.

@@ -99,7 +99,9 @@
 #        checkout> &&`, a call inside a case statement's body, after `case`
 #        written as an argument, in a quoted string or in a comment, in a
 #        case word or pattern's substitution, or through an unquoted
-#        variable
+#        variable; or text that only looks like part of a case statement
+#        (`esac>file; (call)`, a process substitution as a pattern or as
+#        the case word) hides the call that follows
 #
 # Every expected value is written out by hand from the plan or design line
 # named in each scenario; none is taken from the code under test.
@@ -1479,9 +1481,13 @@ for TF_CWD in "$E2E_REPO" "$TF_OTHER"; do
     tf_run default "$C" "$TF_CWD"
     tf_expect none "$TF_W: $C"
   done
-  # A quoted program whose name is the engine's is a call: asked about.
-  tf_run default '"$ROOT/bin/flow-factory.sh" reject 7' "$TF_CWD"
-  tf_expect ask "$TF_W: the quoted program \$ROOT/bin/flow-factory.sh"
+  # A quoted program whose name is the engine's is a call: asked about; so
+  # is the engine after a quoted wrapper whose name is fixed.
+  for C in '"$ROOT/bin/flow-factory.sh" reject 7' '"$D/env" flow-factory.sh reject 7' \
+           '"$D/nohup" flow-factory.sh reject 7' "\"\$D/bash\" -c 'flow-factory.sh reject 7'"; do
+    tf_run default "$C" "$TF_CWD"
+    tf_expect ask "$TF_W: $C"
+  done
   # Calls the reader must not lose.
   for C in 'bin/flow-fac*.sh reject 7' \
            'docs/factory/../../bin/flow-fac*.sh reject 7' \
@@ -1497,6 +1503,10 @@ for TF_CWD in "$E2E_REPO" "$TF_OTHER"; do
            'case x in $(bin/flow-fac*.sh reject 7)) true ;; esac' \
            'x=$(case y in *) bin/flow-fac*.sh reject 7 ;; esac)' \
            'case x in *) true ;; esac; bin/flow-fac*.sh reject 7' \
+           'case x in a) true ;; esac>/dev/null; (flow-factory.sh reject 7)' \
+           'case x in a) true ;; esac>/dev/null; (bin/flow-fac*.sh reject 7)' \
+           'case x in <(flow-factory.sh reject 7)) true ;; esac' \
+           'case <(true) in *) true ;; esac; flow-factory.sh answer NI-1 --text in' \
            'echo case x in; bin/flow-fac*.sh confirm 1' \
            'echo "case x in"; bin/flow-fac*.sh confirm 1' \
            "$(printf '# case x in\nbin/flow-fac*.sh confirm 1')" \
