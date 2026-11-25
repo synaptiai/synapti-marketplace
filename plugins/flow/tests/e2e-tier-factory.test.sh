@@ -1475,7 +1475,7 @@ for TF_CWD in "$E2E_REPO" "$TF_OTHER"; do
            'case "$1" in [Ff]low-fac*|_flow_fac*) echo named ;; esac' \
            'grep -E '"'"'^[A-Za-z][A-Za-z0-9_-]{0,63}$'"'"' f; "$ROOT/bin/flow-s1.sh" "$@"' \
            'ls bin/flow-fac*.sh' \
-           "$(printf "python3 - <<'PY'\na = '**Documented**'\nPY\ngrep -oE '[0-9a-f]{7}' f")"; do
+           "$(printf "python3 - <<'PY'\na = '**Documented in x:**'\nPY\ngrep -oE '[0-9a-f]{7}' f")"; do
     tf_run default "$C" "$TF_CWD"
     tf_expect none "$TF_W: $C"
   done
