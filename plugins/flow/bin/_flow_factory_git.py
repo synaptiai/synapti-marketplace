@@ -35,6 +35,9 @@ API:
   snapshot(fdir, clone, copy_dir, n, reason) -> ref
   reset_and_clean(fdir, clone, copy_dir)
   copy_refs_to_main(fdir, clone, main, n) -> [main ref written, ...]
+  fetch_origin(main, branches, fdir=None) -> (ok, reason)
+  fetch_into_clone(clone, main, copy_dir, first=False, fdir=None)
+  branch_ok(name) -> bool
 """
 
 # The guard below must stay verbatim (tests/syspath-guard.test.sh matches it)
@@ -70,6 +73,21 @@ SNAPSHOT_IDENTITY = {"GIT_AUTHOR_NAME": "flow-factory", "GIT_AUTHOR_EMAIL": "eng
 DROPPED_VARS = (("FLOW_TIER_DIR", "FLOW_TIER_CALL", "GIT_ATTR_SOURCE", "GIT_CONFIG", "GIT_CONFIG_SYSTEM",
                  "GIT_CONFIG_GLOBAL") + tuple(p0.GIT_LOCATION_VARS))
 NO_COPY = "<no prepare copy>"
+# A branch name the engine fetches and reads: letters, digits, '.', '_',
+# '-' and '/', not starting with '-' or '/', with no '..', '//' or '@{', not
+# ending in '/' or '.', no part starting with '.', and no part ending in
+# '.lock'. A name git would allow beyond this is refused, which reads as
+# confirm.
+_BRANCH = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._/-]*$")
+# git's refusal when another process holds a ref's lock file.
+_LOCK_HELD = re.compile(r"cannot lock ref|\.lock'?: File exists|Unable to create '[^']*\.lock'")
+# The flags of every engine fetch: no FETCH_HEAD (a person's own /flow:review
+# reads it), no tags, no submodules, no gc (design worker_github_access L10).
+FETCH_FLAGS = ("-q", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules", "--no-auto-gc")
+# The engine's own fetch from origin gets the person's gh login as its one
+# credential helper; the empty value first clears every helper a config file
+# names (decisions Q4). Workers never get it.
+ORIGIN_CREDENTIAL = ("-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential")
 # The bounds of nested_repositories' walk of one untracked folder: levels
 # (the folder itself is level 1) and directory entries read in all.
 NESTED_SCAN_MAX_DEPTH = 20
@@ -542,3 +560,80 @@ def copy_refs_to_main(fdir, clone, main, n):
                  "--", src] + specs, clone, copy_dir, cwd=main)
     out = _must(fdir, ["for-each-ref", "--format=%(refname)", f"{ns}/"], None, None, cwd=main)
     return sorted(line for line in out.splitlines() if line)
+
+
+def branch_ok(base):
+    """Whether base is a branch name the engine fetches and reads (_BRANCH).
+    git refuses a ref with any slash-separated part ending in .lock, not
+    only the last one."""
+    return (isinstance(base, str) and bool(_BRANCH.match(base)) and ".." not in base and "//" not in base
+            and not base.endswith(("/", ".")) and "/." not in base and len(base) <= 200
+            and not any(part.endswith(".lock") for part in base.split("/")))
+
+
+def _factory_dir(main, fdir):
+    return fdir if fdir is not None else os.path.join(main, p0.factory_rel(main))
+
+
+def fetch_origin(main, branches, fdir=None):
+    """Fetch origin's branches into refs/remotes/origin/<b> of the main
+    checkout, one +refs/heads/<b>:refs/remotes/origin/<b> refspec each, so
+    the main checkout's own remote.origin.fetch never decides where they go
+    (design worker_github_access L10). The person's gh login is the one
+    credential helper (decisions Q4). A held ref lock is tried once more
+    after a second. (True, "") or (False, reason); a name that is not a
+    branch name is refused with no git run."""
+    branches = list(branches)
+    for b in branches:
+        if not branch_ok(b):
+            return False, f"branch_invalid {b!r}"
+    args = list(ORIGIN_CREDENTIAL) + ["fetch"] + list(FETCH_FLAGS) + ["origin"] + [
+        f"+refs/heads/{b}:refs/remotes/origin/{b}" for b in branches]
+    try:
+        F = _factory_dir(main, fdir)
+        rc, _, err = git(F, args, main)
+        if rc != 0 and _LOCK_HELD.search(err or ""):
+            # Another fetch holds the ref's lock: try once more after a
+            # second (design worker_github_access L10).
+            time.sleep(1)
+            rc, _, err = git(F, args, main)
+    except (GitFailed, p0.Refused) as e:
+        return False, f"fetch_failed {e}"
+    if rc != 0:
+        why = p0.first_text(err)
+        return False, f"fetch_failed git fetch {p0.exit_text(rc)}" + (f": {why}" if why else "")
+    return True, ""
+
+
+def fetch_into_clone(clone, main, copy_dir, first=False, fdir=None):
+    """Copy the main checkout's refs/remotes/origin/* into the clone's
+    refs/remotes/origin/*, from the main checkout's path: no network and no
+    credential helper (design worker_github_access L10, "then into the job
+    clone"). The clone's config is compared with copy_dir first, and a
+    difference raises CloneConfigChanged with nothing run (design
+    worktrees_ports_bootstrap_auth L49). first=True is prepare's first fetch
+    into a new clone, before any worker ran in it and before the copy is
+    taken: the one call without the compare. It raises GitFailed when
+    copy_dir names a copy that exists; any other call without copy_dir
+    raises GitFailed. Raises GitFailed when the fetch fails."""
+    if first:
+        if copy_dir is not None and os.path.lexists(copy_dir):
+            raise GitFailed(f"first_fetch_has_copy: {copy_dir}")
+        compare_clone, compare_copy = None, None
+    else:
+        if copy_dir is None:
+            raise GitFailed(f"fetch_into_clone_without_copy: {clone}")
+        compare_clone, compare_copy = clone, copy_dir
+    F = _factory_dir(main, fdir)
+    args = ["-c", "credential.helper=", "fetch"] + list(FETCH_FLAGS) + [
+        "--", os.path.abspath(main), "+refs/remotes/origin/*:refs/remotes/origin/*", "^refs/remotes/origin/HEAD"]
+    env = None
+    if compare_clone is None:
+        # No compare, so pin the repository to the clone's own .git as git()
+        # does when it compares.
+        gitdir = os.path.join(os.path.abspath(clone), ".git")
+        env = {"GIT_DIR": gitdir, "GIT_COMMON_DIR": gitdir, "GIT_WORK_TREE": os.path.abspath(clone)}
+    rc, _, err = git(F, args, clone, clone=compare_clone, copy_dir=compare_copy, extra_env=env)
+    if rc != 0:
+        cls = GitTimedOut if rc is None and str(err).startswith(p0.TIMED_OUT) else GitFailed
+        raise cls(f"git fetch {p0.exit_text(rc, p0.first_text(err))}")
