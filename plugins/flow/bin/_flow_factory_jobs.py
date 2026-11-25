@@ -742,17 +742,147 @@ def jobs(paths):
 WORKER_REFUSAL_NEXT = {("sandbox_unchecked", ""): "flow-factory.sh probe --platform",
                        ("sandbox_unchecked", "worker_settings_changed"): "flow-factory.sh probe --platform",
                        ("sandbox_unchecked", "allowed_host"): "fix flow.factory.worker.allowedHosts in the user settings",
-                       ("worker_mcp_unchecked", ""): "remove flow.factory.worker.mcpConfig from the user settings"}
+                       ("worker_mcp_unchecked", ""): "remove flow.factory.worker.mcpConfig from the user settings",
+                       ("worker_token_missing", ""): "set flow.factory.worker.ghTokenKeychainService in the user "
+                                                     "settings",
+                       ("worker_token_unchecked", ""): "flow-factory.sh probe --environment",
+                       ("worker_signing_unavailable", ""): "make commit signing work with no terminal and no SSH "
+                                                           "agent, or turn commit.gpgsign off, then flow-factory.sh "
+                                                           "probe --platform"}
+# The person's global git config keys a worker's own git config copies (plan
+# 1c B9): the identity, then the signing keys.
+PERSON_GIT_KEYS = ("user.name", "user.email", "user.signingKey", "commit.gpgSign", "tag.gpgSign", "gpg.format",
+                   "gpg.program", "gpg.ssh.program", "gpg.ssh.allowedSignersFile")
+
+
+def person_git_config():
+    """{key: value} of the PERSON_GIT_KEYS the person's global git config
+    sets (with the files it includes), the last value of each, keys spelt as
+    in PERSON_GIT_KEYS; a key written with no value reads "true". None when
+    git is missing or cannot read the config (an exit other than 0, or 1 for
+    nothing set)."""
+    git = ff.which_real("git")
+    if not git:
+        return None
+    pattern = "^(" + "|".join(re.escape(k.lower()) for k in PERSON_GIT_KEYS) + ")$"
+    try:
+        p = subprocess.run([git, "config", "--global", "--includes", "-z", "--get-regexp", pattern],
+                           capture_output=True, timeout=10, cwd="/", stdin=subprocess.DEVNULL,
+                           env=ff.without_git_location(dict(os.environ)))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if p.returncode == 1:
+        return {}
+    if p.returncode != 0:
+        return None
+    canon = {k.lower(): k for k in PERSON_GIT_KEYS}
+    out = {}
+    for item in p.stdout.split(b"\0"):
+        key, sep, value = item.partition(b"\n")
+        k = canon.get(key.decode("utf-8", "replace").lower())
+        if k:
+            out[k] = value.decode("utf-8", "replace") if sep else "true"
+    return out
+
+
+def git_true(value):
+    """Whether a git config value reads as boolean true."""
+    return isinstance(value, str) and value.strip().lower() in ("true", "yes", "on", "1")
+
+
+def _part_result(probes, pid, name):
+    p = probes.get(pid) if isinstance(probes, dict) else None
+    parts = p.get("parts") if isinstance(p, dict) and isinstance(p.get("parts"), dict) else {}
+    v = parts.get(name)
+    return v.get("result") if isinstance(v, dict) and isinstance(v.get("result"), str) else "none"
+
+
+def signing_refusal(record):
+    """The words of a worker_signing_unavailable refusal, or None (plan 1c B9;
+    design probes P3 fallback): the person's global config signs commits
+    (commit.gpgsign true) while P3's signing part or P16's worker_signing
+    part is not go, or the config cannot be read."""
+    conf = person_git_config()
+    if conf is None:
+        return "git_config_unreadable"
+    if not git_true(conf.get("commit.gpgSign")):
+        return None
+    probes = record.get("probes") if isinstance(record, dict) else None
+    p3, p16 = _part_result(probes, "P3", "signing"), _part_result(probes, "P16", "worker_signing")
+    if p3 == "go" and p16 == "go":
+        return None
+    return f"commit.gpgsign=true p3_signing={p3} p16_worker_signing={p16}"
+
+
+def worker_token_unchecked(record):
+    """Whether the record shows no token check workers may rely on (plan 1c
+    B9): the environment group holds no worker_token_sha256, or P3's
+    worker_token part is not go."""
+    groups = record.get("groups") if isinstance(record, dict) and isinstance(record.get("groups"), dict) else {}
+    env = groups.get("environment") if isinstance(groups.get("environment"), dict) else {}
+    keyed = env.get("keyed_on") if isinstance(env.get("keyed_on"), dict) else {}
+    probes = record.get("probes") if isinstance(record, dict) else None
+    return not keyed.get(ff.WORKER_TOKEN_KEY) or _part_result(probes, "P3", "worker_token") != "go"
+
+
+# How long the launcher waits for the Keychain read of the worker token.
+TOKEN_READ_SECONDS = 10
+
+
+def read_worker_token(record):
+    """(token, None), or (None, (reason, words, next)) for a launch the
+    token stops (plan 1c B9 step 3): the Keychain item the setting names is
+    empty or unreadable (worker_token_missing), or the token's sha256 prefix
+    is not the one P3 checked (worker_token_unchecked). The token is never
+    printed, logged or written here."""
+    service = ff.token_service(setting)
+    if service is None:
+        return None, ("worker_token_missing", "", WORKER_REFUSAL_NEXT[("worker_token_missing", "")])
+    token, why = ff.read_keychain_token(service, timeout=TOKEN_READ_SECONDS)
+    if token is None:
+        return None, ("worker_token_missing", f"service={service} {why}",
+                      f"put the read-only token in the Keychain item {service}")
+    groups = record.get("groups") if isinstance(record, dict) and isinstance(record.get("groups"), dict) else {}
+    env = groups.get("environment") if isinstance(groups.get("environment"), dict) else {}
+    keyed = env.get("keyed_on") if isinstance(env.get("keyed_on"), dict) else {}
+    if ff.token_fingerprint(token) != keyed.get(ff.WORKER_TOKEN_KEY):
+        return None, ("worker_token_unchecked", "token_changed", WORKER_REFUSAL_NEXT[("worker_token_unchecked", "")])
+    return token, None
+
+
+def gh_dir(io_dir):
+    """The job's gh config folder, <io_dir>/../gh (B3's rule)."""
+    return os.path.join(os.path.dirname(io_dir), "gh")
+
+
+def remove_worker_token(job):
+    """Remove the read-only token's hosts.yml from the job's gh folder, if
+    there is one (unlink: a link is removed, never followed), so the token
+    does not outlive the run (plan 1c B9 step 2). Errors are ignored: a
+    folder that cannot be read holds no file this could remove."""
+    io_dir = job.get("io_dir") if isinstance(job, dict) else None
+    if not isinstance(io_dir, str) or not os.path.isabs(io_dir):
+        return
+    path = os.path.join(gh_dir(io_dir), "hosts.yml")
+    try:
+        if os.path.lexists(path):
+            os.unlink(path)
+    except OSError:
+        pass
 
 
 def worker_launch_refusal(record):
     """The record-level reason no worker may launch now, as (reason, words,
-    next), or None (plan B8 steps 3, 3a and 7): P16 or its
+    next), or None (plan B8 steps 3, 3a and 7, B9 step 3): P16 or its
     unavailable_refused part not go (sandbox_unchecked); the platform
     group's worker_settings_sha256 missing or not the builder's current
     fingerprint (sandbox_unchecked worker_settings_changed); a
     worker.allowedHosts entry the builder refuses (sandbox_unchecked
-    allowed_host=<entry>); worker.mcpConfig set (worker_mcp_unchecked).
+    allowed_host=<entry>); worker.mcpConfig set (worker_mcp_unchecked); the
+    token setting unset (worker_token_missing); no token fingerprint, or P3's
+    worker_token part not go (worker_token_unchecked); the person's config
+    signing while signing is not shown to work for workers
+    (worker_signing_unavailable).
     words is what goes between the job or directive and "next:". Both
     worker_precheck and the launcher's claim call it."""
     probes = record.get("probes") if isinstance(record, dict) else None
@@ -776,6 +906,13 @@ def worker_launch_refusal(record):
     mcp = setting("flow.factory.worker.mcpConfig")
     if mcp is not None and not (isinstance(mcp, str) and not mcp.strip()):
         return "worker_mcp_unchecked", "", WORKER_REFUSAL_NEXT[("worker_mcp_unchecked", "")]
+    if ff.token_service(setting) is None:
+        return "worker_token_missing", "", WORKER_REFUSAL_NEXT[("worker_token_missing", "")]
+    if worker_token_unchecked(record):
+        return "worker_token_unchecked", "", WORKER_REFUSAL_NEXT[("worker_token_unchecked", "")]
+    words = signing_refusal(record)
+    if words:
+        return "worker_signing_unavailable", words, WORKER_REFUSAL_NEXT[("worker_signing_unavailable", "")]
     return None
 
 

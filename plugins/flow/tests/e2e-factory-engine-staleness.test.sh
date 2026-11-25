@@ -401,3 +401,19 @@ e2e_expect_line "never=True"
 e2e_expect_line "30s=False"
 e2e_expect_line "61s=True"
 e2e_expect_line "zero=True"
+
+_flow_test_begin "staleness: with the harness defaults one next pass runs the environment re-run, which passes and starts no stub (ST-T0, plan 1c B9 step 6)"
+fe_new st-t0-harness-defaults
+# Source of the expected values: plan 1c B9 step 4 (a record whose P3 facts
+# name no repository or API base sends no write check) and step 6 (the harness
+# record holds no such facts and starts no stub).
+e2e_describe "fe_new, fe_record and fe_enable (the token setting merged in), then one next pass under E: state.json has env_recheck_at and no env_failed_check, and no stub folder exists"
+e2e_repo main
+fe_record
+fe_enable
+fe_e ordinary.json next --executor headless
+e2e_expect_equal "0" "$E2E_RC" "next exit status ($E2E_ERR)"
+e2e_expect_equal "set null" "$(jq -r '(if .env_recheck_at then "set" else "unset" end) + " " + (.env_failed_check | tostring)' "$(fe_factory_dir)/state.json" 2>/dev/null)" \
+  "state.json env_recheck_at and env_failed_check"
+e2e_expect_equal "" "$(find "$E2E_DIR" -maxdepth 1 -name 'stub-*' 2>/dev/null)" "stub folders"
+e2e_expect_no_out "probes_failed=environment"

@@ -27,6 +27,12 @@ if ! declare -F e2e_new >/dev/null 2>&1; then
 fi
 
 FE_FIXTURES="$REPO_ROOT/plugins/flow/tests/fixtures/factory"
+# The workers' read-only token the harness gives every scenario (plan 1c B9
+# step 6): the security stand-in fe_new installs answers it, fe_settings and
+# fe_enable name its Keychain service, and fe_record records its sha256
+# prefix as the one P3 checked.
+FE_TOKEN="fe-readonly-token-r1-3c9d71"
+FE_TOKEN_SERVICE="flow-e2e-readonly-token"
 # Processes the helpers started in the background: one `<pid>\t<start>` line
 # each. A file, because helpers called as $(...) run in a subshell.
 FE_PROCS="$E2E_ROOT/fe-procs"
@@ -220,8 +226,9 @@ fe_user_site() {
 # e2e_new, unset the worker variables and the last scenario's world
 # (FE_WORLD), link the user site, and install the factory gh stub (with
 # gh_world.py and the interpreter it runs under, fe-gh-python), the worker
-# claude stand-in (no knobs) over e2e.sh's, and the sandbox runner stand-in
-# (srt, normal mode).
+# claude stand-in (no knobs) over e2e.sh's, the sandbox runner stand-in
+# (srt, normal mode), and the Keychain stand-in (security) answering
+# FE_TOKEN, so the real macOS security is never reached and Linux has one.
 fe_new() {
   _fe_cleanup
   e2e_new "$1"
@@ -237,7 +244,10 @@ fe_new() {
   # (plan 1c B8 step 5), in its normal mode; fe_sandbox_runner changes it.
   local f
   for f in srt srt_standin.py srt_gate.sh; do cp "$FE_FIXTURES/sandbox/$f" "$E2E_BIN/$f"; done
-  chmod +x "$E2E_BIN/gh" "$E2E_BIN/claude" "$E2E_BIN/srt"
+  cp "$FE_FIXTURES/bin/security" "$E2E_BIN/security"
+  printf '%s\n' "$FE_TOKEN" > "$E2E_BIN/security-token"
+  chmod +x "$E2E_BIN/gh" "$E2E_BIN/claude" "$E2E_BIN/srt" "$E2E_BIN/security"
+  fe_mask_text "$FE_TOKEN" '<r1>'
 }
 
 # fe_wait_for <seconds> <shell test> — poll every 0.1 s until the test
@@ -386,7 +396,10 @@ fe_factory_dir() {
 # stub's version, the real git's version and fe_python's realpath and
 # version; every result is go except P8, which never ran. The platform group,
 # P16 and its parts carry keyed_on.worker_settings_sha256, the plugin under
-# test's worker_settings_fingerprint(). sessions_root is
+# test's worker_settings_fingerprint(). The environment group, P3 and its
+# parts carry keyed_on.worker_token_sha256, FE_TOKEN's prefix (plan 1c B9
+# step 6); P3 has no facts.worker_token, so the automatic environment re-run
+# sends no write check (fe_record_token_check adds one). sessions_root is
 # the scratch $HOME/.local/state, where a session's hook, run with the
 # scratch HOME and no XDG_STATE_HOME, writes its mode records; no worker_area
 # is written, so the first area call records the area (and sessions_root
@@ -405,6 +418,36 @@ fe_record_link() {
   _fe_record "$E2E_DIR/py/python3.14" "${1:-}"
 }
 
+# fe_record_edit <python statements on d> — edit the scratch record
+# $(fe_factory_dir)/probes.json in place with fe_python.
+fe_record_edit() {
+  local rec
+  rec="$(fe_factory_dir)/probes.json" || return 1
+  if ! _fe_in_scratch "$(fe_python)" -I - "$rec" "$1" <<'PY'
+import json, os, sys
+path, edits = sys.argv[1:3]
+with open(path, encoding="utf-8") as f:
+    d = json.load(f)
+exec(edits)
+with open(path + ".t", "w", encoding="utf-8") as f:
+    json.dump(d, f, indent=1)
+    f.write("\n")
+os.replace(path + ".t", path)
+PY
+  then
+    _e2e_result fail "fe_record_edit edited $rec"
+    return 1
+  fi
+  printf 'probe record edited: %s\n' "$1" | fe_art
+}
+
+# fe_record_token_check <url> [<repo>] — give P3 the facts the automatic
+# environment re-run's write check reads: facts.worker_token.repo (default
+# flow-e2e/scratch) and .api, the URL (plan 1c B9 step 6).
+fe_record_token_check() {
+  fe_record_edit "d['probes']['P3']['facts'] = {'worker_token': {'repo': '${2:-flow-e2e/scratch}', 'api': '$1'}}"
+}
+
 _fe_record() {
   local named="$1" edits="$2" fdir gitv common
   _fe_need_repo || return 97
@@ -418,9 +461,9 @@ _fe_record() {
   common=$(_fe_in_scratch git rev-parse --path-format=absolute --git-common-dir) || return 1
   printf '%s\n' "$fdir" > "$common/flow-factory-path"
   if ! _fe_in_scratch "$(fe_python)" -I - "$REPO_ROOT/docs/flow-factory/probes.json" "$fdir/probes.json" \
-      "$named" "$gitv" "$edits" "$E2E_HOME/.local/state" "$E2E_ACTIVE_PLUGIN" <<'PY'
-import json, os, platform, sys
-base, dst, named, gitv, edits, sessions, plugin = sys.argv[1:8]
+      "$named" "$gitv" "$edits" "$E2E_HOME/.local/state" "$E2E_ACTIVE_PLUGIN" "$FE_TOKEN" <<'PY'
+import hashlib, json, os, platform, sys
+base, dst, named, gitv, edits, sessions, plugin, token = sys.argv[1:9]
 real = os.path.realpath(sys.executable)
 common = {"claude_version": "2.1.325 (Claude Code)", "gh_version": "gh version 2.101.0 (2026-09-15)",
           "git_version": gitv, "interpreter": real, "interpreter_version": platform.python_version()}
@@ -462,6 +505,19 @@ if fp:
     for part in (p16.get("parts") or {}).values():
         if isinstance(part.get("keyed_on"), dict):
             part["keyed_on"]["worker_settings_sha256"] = fp
+# The read-only token P3 checked (plan 1c B9), for a plugin whose probe_keys
+# keeps the key for P3.
+try:
+    token_key = p0.WORKER_TOKEN_KEY
+except (NameError, AttributeError):
+    token_key = None
+if token_key:
+    tfp = hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
+    d["groups"]["environment"]["keyed_on"][token_key] = tfp
+    p3 = d["probes"].get("P3") or {}
+    for e in [p3] + list((p3.get("parts") or {}).values()):
+        if isinstance(e.get("keyed_on"), dict):
+            e["keyed_on"][token_key] = tfp
 exec(edits)
 with open(dst + ".t", "w", encoding="utf-8") as f:
     json.dump(d, f, indent=1)
@@ -663,15 +719,25 @@ fe_world_posts() {
   jq -c '.posts[]' "$FE_WORLD"
 }
 
-# fe_settings <json> — the scratch user settings (e2e_user_settings).
-fe_settings() { e2e_user_settings "$1"; }
+# _fe_token_setting <json> — the JSON with
+# flow.factory.worker.ghTokenKeychainService set to FE_TOKEN_SERVICE, unless
+# it names the key already (null included, which leaves it unset).
+_fe_token_setting() {
+  printf '%s' "$1" | jq -c --arg s "$FE_TOKEN_SERVICE" \
+    'if ((.flow.factory.worker // {}) | has("ghTokenKeychainService")) then . else .flow.factory.worker.ghTokenKeychainService = $s end'
+}
+
+# fe_settings <json> — the scratch user settings (e2e_user_settings), with
+# the harness's Keychain service merged in unless the JSON names the key.
+fe_settings() { e2e_user_settings "$(_fe_token_setting "$1")"; }
 
 # fe_enable — set flow.factory.enabled true in the scratch user settings,
-# keeping what is there.
+# keeping what is there, with the harness's Keychain service merged in unless
+# the file names the key.
 fe_enable() {
   local f="$E2E_HOME/.claude/settings.flow.json" cur='{}'
   [ -f "$f" ] && cur=$(cat "$f")
-  e2e_user_settings "$(printf '%s' "$cur" | jq -c '.flow.factory.enabled = true')"
+  e2e_user_settings "$(_fe_token_setting "$(printf '%s' "$cur" | jq -c '.flow.factory.enabled = true')")"
 }
 
 # fe_job <n> <state> [python statements] — write J/job.json, valid per plan

@@ -85,11 +85,27 @@
 #        early exit is read as one
 #   SB-L24 in a factory worker, the Stop hook or the evaluator runs a goal's
 #        verification command that the worker could have written and trusted
+#   SB-L3  the person's GH_TOKEN or gh folder reaches the worker, or the
+#        read-only token does not reach the gh folder the worker's
+#        GH_CONFIG_DIR names, or the worker's git config does not reset the
+#        credential helpers before gh's
+#   SB-L4  a worker launches with the token setting unset or an empty Keychain
+#        item, or the refusal claims the directive
+#   SB-L5  a worker launches with a token P3 did not check, or while P3's
+#        token part is not go
+#   SB-L6  the launcher reads a fixed Keychain service, not the setting's
+#   SB-L9  extraEnv overrides the per-job gh and git config names
+#   SB-L15 a harness default hides a token refusal
+#   SB-L19 the token stays on disk after the worker exits, after a killed
+#        launcher's job reaches a terminal state, or while an expired job
+#        waits; or worker_env alone writes it
+#   SB-L20 a worker launches while the person's config signs and signing is
+#        not shown to work for workers, or the signing keys are not copied
 #
 # Amounts are compared in whole cents (or tenths of a cent) through jq, so
 # 1.2 and 1.20 compare equal and a float's last digit does not matter.
 #
-# LA_ONLY=<id> (LA1 ... LA25, LA-S1 ... LA-S6, SB-L1 ... SB-L23, or e.g. LA9vi) runs only that
+# LA_ONLY=<id> (LA1 ... LA25, LA-S1 ... LA-S6, SB-L1 ... SB-L24, or e.g. LA9vi) runs only that
 # scenario.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
@@ -1466,12 +1482,14 @@ e2e_expect_line "LAUNCHED directive=$LA_ID"
 la_wait
 e2e_expect_equal yes "$([ -s "$E2E_BIN/sandbox-runner.log" ] && echo yes || echo no)" "the stand-in's log has the self-test call"
 SB_I=0
-for SB_CASE in p16 runner origin; do
+for SB_CASE in p16 runner origin setting fingerprint token; do
   SB_I=$((SB_I + 1))
   fe_new "sb-l14-remove-$SB_CASE"
   e2e_describe "the harness defaults with one input removed: $SB_CASE"
   if [ "$SB_CASE" = p16 ]; then
     LA_RECORD_EDITS='d["probes"]["P16"]["parts"]["unavailable_refused"]["result"] = "deferred"' la_seed
+  elif [ "$SB_CASE" = fingerprint ]; then
+    LA_RECORD_EDITS='del d["groups"]["environment"]["keyed_on"]["worker_token_sha256"]' la_seed
   else
     la_seed
   fi
@@ -1479,11 +1497,15 @@ for SB_CASE in p16 runner origin; do
   fe_worker_says "worker-result=$LA_SUCCESS"
   [ "$SB_CASE" = runner ] && fe_sandbox_runner unavailable
   [ "$SB_CASE" = origin ] && ( cd "$E2E_REPO" && git remote remove origin )
+  [ "$SB_CASE" = setting ] && la_settings '.flow.factory.worker.ghTokenKeychainService = null'
+  [ "$SB_CASE" = token ] && : > "$E2E_BIN/security-token"
   la_launch
   case "$SB_CASE" in
     p16) SB_WANT=sandbox_unchecked ;;
     runner) SB_WANT=sandbox_unavailable ;;
     origin) SB_WANT=fetch_failed ;;
+    setting|token) SB_WANT=worker_token_missing ;;
+    fingerprint) SB_WANT=worker_token_unchecked ;;
   esac
   sb_refused "$SB_WANT"
   e2e_expect_equal 1 "$(grep -c '"type": *"launch_not_started"' "$LA_J/events.jsonl" 2>/dev/null)" "launch_not_started events"
@@ -1853,6 +1875,257 @@ for SB_JOB in issue-7-j1 ""; do
     e2e_expect_equal yes "$([ -e "$E2E_DIR/marker" ] && echo yes || echo no)" "the verification command ran"
   fi
 done
+fi
+
+# ---------------------------------------------------------------- SB-L3 ... SB-L20 (plan 1c B9)
+# Source: plan B9 (decisions Q3: the read-only token from the Keychain item
+# the user setting names, written into the job's own gh config folder; design
+# worker_github_access option 2; spec Failure modes). The worker stand-in's
+# worker-script copies the folder GH_CONFIG_DIR names and the file
+# GIT_CONFIG_GLOBAL names while it runs, so the checks read what the worker
+# saw, not the job's gh/ folder.
+#
+# sb_gh <n> — the job's gh config folder, <io_dir>/../gh (B3's rule).
+sb_gh() { printf '%s/gh' "$(dirname "$(la_jq "$LA_J/job.json" .io_dir)")"; }
+# sb_person_git <key> <value> — set a key in the scratch HOME's global git
+# config, the person's.
+sb_person_git() { HOME="$E2E_HOME" GIT_CONFIG_GLOBAL="$E2E_HOME/.gitconfig" command git config --global "$1" "$2"; }
+# sb_seen_script <folder> — a worker-script that copies the gh config folder
+# and the global git config file the worker's environment names into <folder>.
+sb_seen_script() {
+  printf '%s' "mkdir -p '$1' && { [ -z \"\${GH_CONFIG_DIR:-}\" ] || cp -R \"\$GH_CONFIG_DIR\" '$1/gh-dir'; } && { [ -z \"\${GIT_CONFIG_GLOBAL:-}\" ] || cp \"\$GIT_CONFIG_GLOBAL\" '$1/gitconfig'; }"
+}
+SB_T1="fe-person-gh-token-t1-a17c"
+SB_T2="fe-person-github-token-t2-b93e"
+SB_P1="fe-person-hosts-token-p1-c04d"
+
+if la_run SB-L3; then
+fe_new sb-l3-token-in-gh-folder
+e2e_describe "the person's environment holds GH_TOKEN, GITHUB_TOKEN and a GH_CONFIG_DIR whose hosts.yml holds the person's own token; the Keychain stand-in answers the read-only token"
+la_seed
+la_plugin 'RUN: true'
+sb_person_git user.name "Person Name"
+sb_person_git user.email person@example.invalid
+mkdir -p "$E2E_DIR/person-gh"
+printf 'github.com:\n    oauth_token: %s\n    user: person\n' "$SB_P1" > "$E2E_DIR/person-gh/hosts.yml"
+SB_SEEN="$E2E_DIR/seen"
+fe_worker_says "worker-result=$LA_SUCCESS" "worker-script=$(sb_seen_script "$SB_SEEN")"
+e2e_run_bin GH_TOKEN="$SB_T1" GITHUB_TOKEN="$SB_T2" GH_CONFIG_DIR="$E2E_DIR/person-gh" XDG_CONFIG_HOME="$E2E_DIR/person-xdg" \
+  bin/flow-factory.sh launch "$LA_ID"
+e2e_expect_line "LAUNCHED directive=$LA_ID"
+la_wait
+SB_GH=$(sb_gh)
+for SB_V in "$SB_T1" "$SB_T2" "$SB_P1"; do
+  e2e_expect_equal "" "$(grep -rlF -- "$SB_V" "$E2E_BIN/claude-env-1.txt" "$SB_SEEN" 2>/dev/null)" "files holding a person token (${SB_V%%-[0-9a-f]*})"
+done
+e2e_expect_equal "$SB_GH" "$(la_env_value 1 GH_CONFIG_DIR)" "GH_CONFIG_DIR"
+e2e_expect_equal "$SB_GH" "$(la_env_value 1 XDG_CONFIG_HOME)" "XDG_CONFIG_HOME"
+e2e_expect_equal "$SB_GH/gitconfig" "$(la_env_value 1 GIT_CONFIG_GLOBAL)" "GIT_CONFIG_GLOBAL"
+e2e_expect_equal yes "$(grep -qF "oauth_token: \"$FE_TOKEN\"" "$SB_SEEN/gh-dir/hosts.yml" 2>/dev/null && echo yes || echo no)" \
+  "the hosts.yml in the folder GH_CONFIG_DIR named holds the read-only token"
+e2e_expect_equal "credential.helper=
+credential.helper=!gh auth git-credential
+user.name=Person Name
+user.email=person@example.invalid" "$(HOME="$E2E_HOME" command git config --file "$SB_SEEN/gitconfig" --list 2>&1)" \
+  "the worker's git config, in order"
+e2e_expect_equal "600 600" "$(_fe_in_scratch "$(fe_python)" -I -c 'import os, sys; print(" ".join(oct(os.stat(p).st_mode & 0o777)[2:] for p in sys.argv[1:]))' "$SB_SEEN/gh-dir/hosts.yml" "$SB_SEEN/gitconfig")" \
+  "the copies' modes (cp keeps the written files' 0600)"
+e2e_expect_equal completed "$(la_jq "$LA_J/results/$LA_ID.json" .outcome)" "outcome"
+fi
+
+if la_run SB-L4; then
+fe_new sb-l4-setting-unset
+e2e_describe "flow.factory.worker.ghTokenKeychainService unset (null in the user file)"
+la_seed
+la_plugin 'RUN: true'
+la_settings '.flow.factory.worker.ghTokenKeychainService = null'
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch
+e2e_expect_line "FACTORY_REFUSED=worker_token_missing directive=$LA_ID next: set flow.factory.worker.ghTokenKeychainService in the user settings"
+sb_refused worker_token_missing
+e2e_expect_equal null "$(la_jq "$LA_J/directives/$LA_ID.json" .started_at)" "directive started_at"
+e2e_expect_equal "" "$(cat "$E2E_BIN/security-calls.log" 2>/dev/null)" "Keychain lookups"
+fe_new sb-l4-token-empty
+e2e_describe "the setting names the harness service, but the Keychain stand-in prints nothing"
+la_seed
+la_plugin 'RUN: true'
+: > "$E2E_BIN/security-token"
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch
+e2e_expect_line "FACTORY_REFUSED=worker_token_missing directive=$LA_ID service=$FE_TOKEN_SERVICE token-missing next: put the read-only token in the Keychain item $FE_TOKEN_SERVICE"
+sb_refused worker_token_missing
+e2e_expect_equal null "$(la_jq "$LA_J/directives/$LA_ID.json" .started_at)" "directive started_at"
+fi
+
+if la_run SB-L5; then
+fe_new sb-l5-token-unchecked
+e2e_describe "the record's environment group holds another token's prefix (r0) than the Keychain's (r1)"
+LA_RECORD_EDITS='d["groups"]["environment"]["keyed_on"]["worker_token_sha256"] = "0123456789abcdef"' la_seed
+la_plugin 'RUN: true'
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch
+e2e_expect_line "FACTORY_REFUSED=worker_token_unchecked directive=$LA_ID token_changed next: flow-factory.sh probe --environment"
+sb_refused worker_token_unchecked
+fe_new sb-l5-part-not-go
+e2e_describe "the record's P3 worker_token part is no-go"
+LA_RECORD_EDITS='d["probes"]["P3"]["parts"]["worker_token"]["result"] = "no-go"' la_seed
+la_plugin 'RUN: true'
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch
+e2e_expect_line "FACTORY_REFUSED=worker_token_unchecked directive=$LA_ID next: flow-factory.sh probe --environment"
+sb_refused worker_token_unchecked
+fi
+
+if la_run SB-L6; then
+fe_new sb-l6-named-service
+e2e_describe "the setting names svc-b, and the Keychain stand-in answers only for svc-b"
+la_seed
+la_plugin 'RUN: true'
+la_settings '.flow.factory.worker.ghTokenKeychainService = "svc-b"'
+printf 'svc-b\n' > "$E2E_BIN/security-service"
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch
+e2e_expect_line "LAUNCHED directive=$LA_ID"
+la_wait
+e2e_expect_equal "find-generic-password -s svc-b -w" "$(sort -u "$E2E_BIN/security-calls.log")" "the Keychain lookups"
+e2e_expect_equal completed "$(la_jq "$LA_J/results/$LA_ID.json" .outcome)" "outcome"
+fi
+
+if la_run SB-L9; then
+fe_new sb-l9-extra-env-loses
+e2e_describe "worker.extraEnv names GH_CONFIG_DIR, GIT_CONFIG_GLOBAL and XDG_CONFIG_HOME, and the person's environment sets all three"
+la_seed
+la_plugin 'RUN: true'
+la_settings '.flow.factory.worker.extraEnv = ["GH_CONFIG_DIR", "GIT_CONFIG_GLOBAL", "XDG_CONFIG_HOME"]'
+fe_worker_says "worker-result=$LA_SUCCESS"
+e2e_run_bin GH_CONFIG_DIR=/person/gh GIT_CONFIG_GLOBAL=/person/gitconfig XDG_CONFIG_HOME=/person/xdg bin/flow-factory.sh launch "$LA_ID"
+e2e_expect_line "LAUNCHED directive=$LA_ID"
+la_wait
+SB_GH=$(sb_gh)
+e2e_expect_equal "$SB_GH $SB_GH/gitconfig $SB_GH" \
+  "$(la_env_value 1 GH_CONFIG_DIR) $(la_env_value 1 GIT_CONFIG_GLOBAL) $(la_env_value 1 XDG_CONFIG_HOME)" \
+  "GH_CONFIG_DIR, GIT_CONFIG_GLOBAL and XDG_CONFIG_HOME"
+fi
+
+if la_run SB-L19; then
+fe_new sb-l19b-worker-env-writes-nothing
+e2e_describe "worker_env for job issue-7 (module level): the three names point into the job's gh/ folder, and no file is written there"
+la_seed
+SB_GH=$(sb_gh)
+fe_py "import json, os, sys
+import _flow_factory_launch as L, _flow_factory_jobs as jobs
+paths = jobs.resolve(create=False)
+job = jobs.read_job(paths, 7)
+env = L.worker_env({'PATH': '/usr/bin:/bin', 'HOME': os.environ['HOME']}, record_interpreter=sys.executable,
+                   install='/p', job=job, directive={'id': '$LA_ID'}, paths=paths, extra_names=[], gh_repo=None)
+print(json.dumps({k: env.get(k) for k in ('GH_CONFIG_DIR', 'GIT_CONFIG_GLOBAL', 'XDG_CONFIG_HOME')}, sort_keys=True))"
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_equal "{\"GH_CONFIG_DIR\": \"$SB_GH\", \"GIT_CONFIG_GLOBAL\": \"$SB_GH/gitconfig\", \"XDG_CONFIG_HOME\": \"$SB_GH\"}" "$E2E_OUT" "the three names"
+e2e_expect_equal no "$([ -e "$SB_GH/hosts.yml" ] && echo yes || echo no)" "hosts.yml after worker_env"
+
+fe_new sb-l19-token-removed-after-exit
+e2e_describe "a worker that runs to its end: the gh folder its GH_CONFIG_DIR named holds no hosts.yml afterwards, and no file there holds the token"
+la_seed
+la_plugin 'RUN: true'
+fe_worker_says "worker-result=$LA_SUCCESS" "worker-script=$(sb_seen_script "$E2E_DIR/seen")"
+la_launch
+la_wait
+SB_GH=$(la_env_value 1 GH_CONFIG_DIR)
+e2e_expect_equal yes "$(grep -qF "$FE_TOKEN" "$E2E_DIR/seen/gh-dir/hosts.yml" 2>/dev/null && echo yes || echo no)" "the token was there while the worker ran"
+e2e_expect_equal "no " "$([ -e "$SB_GH/hosts.yml" ] && echo yes || echo no) $(grep -rlF "$FE_TOKEN" "$SB_GH" 2>/dev/null)" \
+  "hosts.yml after the run, and files holding the token"
+
+for SB_CASE in terminal expiry; do
+  fe_new "sb-l19-killed-launcher-$SB_CASE"
+  if [ "$SB_CASE" = terminal ]; then
+    e2e_describe "the launcher is killed with SIGKILL while the worker sleeps; a person cancels the job and next applies it (a terminal state): no hosts.yml and no file holding the token"
+  else
+    e2e_describe "leaseSeconds 3: the launcher is killed with SIGKILL while the worker sleeps; next 4 s later expires the lease (the stage's prompt template is then removed, so nothing launches again): no hosts.yml and no file holding the token"
+  fi
+  la_seed
+  la_plugin 'RUN: true'
+  la_settings '.flow.factory.leaseSeconds = 3 | .flow.factory.heartbeatSeconds = 1'
+  fe_worker_says "worker-result=$LA_SUCCESS" worker-sleep=60
+  la_launch
+  e2e_expect_line "LAUNCHED directive=$LA_ID"
+  fe_wait_for 15 "[ -n \"\$(jq -r '.child_pgid // empty' '$LA_J/directives/$LA_ID.lease.json' 2>/dev/null)\" ]"
+  SB_GH=$(sb_gh)
+  e2e_expect_equal yes "$([ -f "$SB_GH/hosts.yml" ] && echo yes || echo no)" "hosts.yml while the worker runs"
+  kill -9 "$(la_jq "$LA_J/directives/$LA_ID.lease.json" .launcher_pid)"
+  if [ "$SB_CASE" = terminal ]; then
+    fe_person_terminal issue-7-j1 "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" cancel 7
+    e2e_expect_equal 0 "$E2E_RC" "cancel exit status ($E2E_OUT)"
+    fe_e ordinary.json next --executor headless
+    e2e_expect_equal cancelled "$(la_jq "$LA_J/job.json" .state)" "job state"
+  else
+    sleep 4
+    rm -f "$E2E_ACTIVE_PLUGIN/templates/factory/build.prompt.md" "$E2E_ACTIVE_PLUGIN/templates/factory/resume.prompt.md"
+    fe_e ordinary.json next --executor headless
+    e2e_expect_equal yes "$([ -n "$(la_jq "$LA_J/directives/$LA_ID.lease.json" '.revoked_at // empty')" ] && echo yes || echo no)" "lease revoked"
+  fi
+  e2e_expect_equal "no " "$([ -e "$SB_GH/hosts.yml" ] && echo yes || echo no) $(grep -rlF "$FE_TOKEN" "$SB_GH" 2>/dev/null)" \
+    "hosts.yml, and files holding the token"
+  e2e_expect_equal 1 "$(la_launches)" "claude launches"
+done
+fi
+
+if la_run SB-L20; then
+SB_SIGN_KEYS="user.signingkey=key::ssh-ed25519 AAAAfe
+commit.gpgsign=true
+tag.gpgsign=true
+gpg.format=ssh
+gpg.program=/opt/fe/gpg
+gpg.ssh.program=/opt/fe/ssh-keygen
+gpg.ssh.allowedsignersfile=/opt/fe/allowed_signers"
+# sb_sign_seed — the person's global config sets the seven signing keys.
+sb_sign_seed() {
+  local line
+  while IFS= read -r line; do sb_person_git "${line%%=*}" "${line#*=}"; done <<< "$SB_SIGN_KEYS"
+}
+fe_new sb-l20-signing-go
+e2e_describe "the person's global config signs (commit.gpgsign true, gpg.format ssh, and five more keys); P3's signing part and P16's worker_signing part are go: the launch goes ahead and the worker's git config holds the seven keys as set"
+LA_RECORD_EDITS='d["probes"]["P16"]["parts"]["worker_signing"] = {"result": "go", "reason": "fixture", "keyed_on": dict(d["probes"]["P16"]["keyed_on"]), "ran_at": "2026-11-16T00:00:00Z"}' la_seed
+la_plugin 'RUN: true'
+sb_sign_seed
+fe_worker_says "worker-result=$LA_SUCCESS" "worker-script=$(sb_seen_script "$E2E_DIR/seen")"
+la_launch
+e2e_expect_line "LAUNCHED directive=$LA_ID"
+la_wait
+e2e_expect_equal "$SB_SIGN_KEYS" "$(HOME="$E2E_HOME" command git config --file "$E2E_DIR/seen/gitconfig" --list 2>&1 | grep -E '^(user\.signingkey|commit\.|tag\.|gpg\.)')" \
+  "the signing keys in the worker's git config"
+fe_new sb-l20-signing-no-go
+e2e_describe "the same person config; P16's worker_signing part is no-go: the launch is refused, and next under E makes no directive and prints the status line"
+LA_RECORD_EDITS='d["probes"]["P16"]["parts"]["worker_signing"] = {"result": "no-go", "reason": "fixture", "keyed_on": dict(d["probes"]["P16"]["keyed_on"]), "ran_at": "2026-11-16T00:00:00Z"}' la_seed
+la_plugin 'RUN: true'
+sb_sign_seed
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch
+e2e_expect_line "FACTORY_REFUSED=worker_signing_unavailable directive=$LA_ID commit.gpgsign=true p3_signing=go p16_worker_signing=no-go next: make commit signing work with no terminal and no SSH agent, or turn commit.gpgsign off, then flow-factory.sh probe --platform"
+sb_refused worker_signing_unavailable
+jq '.directive = null' "$LA_J/job.json" > "$LA_J/job.json.t" && mv "$LA_J/job.json.t" "$LA_J/job.json"
+# The environment re-run's own signing check (phase 1a) would pause the pass
+# first; it is recorded as passed just now, so the pass reaches the worker
+# precheck this scenario is about.
+fe_py "import _flow_factory as ff, _flow_factory_jobs as j
+p = j.resolve()
+with j.global_lock(p, 5):
+    st = j.read_state(p)
+    st['env_recheck_at'] = ff.utc_now()
+    st['env_failed_check'] = None
+    j.write_state(p, st)"
+e2e_expect_equal 0 "$E2E_RC" "state.json written ($E2E_ERR)"
+SB_N0=$(sb_directives)
+fe_e ordinary.json next --executor headless
+e2e_expect_out "PAUSED worker_signing_unavailable job=issue-7-j1 stage=build commit.gpgsign=true p3_signing=go p16_worker_signing=no-go next: make commit signing work with no terminal and no SSH agent, or turn commit.gpgsign off, then flow-factory.sh probe --platform"
+e2e_expect_equal "$SB_N0" "$(sb_directives)" "directives after the pass"
+fe_new sb-l20-signing-off
+e2e_describe "the person's global config does not sign; P16's worker_signing part is no-go: the launch goes ahead"
+LA_RECORD_EDITS='d["probes"]["P16"]["parts"]["worker_signing"] = {"result": "no-go", "reason": "fixture", "keyed_on": dict(d["probes"]["P16"]["keyed_on"]), "ran_at": "2026-11-16T00:00:00Z"}' la_seed
+la_plugin 'RUN: true'
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch
+e2e_expect_line "LAUNCHED directive=$LA_ID"
+la_wait
 fi
 
 # ---------------------------------------------------------------- reaping

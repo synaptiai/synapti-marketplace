@@ -343,7 +343,47 @@ def worker_env(base, *, record_interpreter, install, job, directive, paths, extr
         env["GH_REPO"] = gh_repo
     else:
         env.pop("GH_REPO", None)
+    # The job's own gh config folder (decisions Q3; plan 1c B9), after
+    # extraEnv, so the engine's values win: gh reads the read-only token from
+    # its hosts.yml, and git reads gitconfig there as its global config. No
+    # file is written here: write_gh_config does that for a launch.
+    gh = jobs.gh_dir(io_dir)
+    env.update({"GH_CONFIG_DIR": gh, "XDG_CONFIG_HOME": gh, "GIT_CONFIG_GLOBAL": os.path.join(gh, "gitconfig")})
     return env
+
+
+GH_HOST_NAME = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?$")
+
+
+def _git_value(value):
+    """A git config value written as a quoted string."""
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t") + '"'
+
+
+def write_gh_config(gh, token, person, host="github.com"):
+    """Write the worker's gh and git config into the folder gh (made 0700 if
+    missing; a link or a file there is replaced): hosts.yml holding token for
+    host (github.com, or a valid GH_HOST), and gitconfig, which resets the
+    credential helpers, adds gh's, and copies the person's identity and
+    signing keys (person: jobs.person_git_config's answer). Both 0600,
+    written anew on every launch (plan 1c B9 step 2)."""
+    _real_dir(gh)
+    os.chmod(gh, 0o700)
+    host = host if isinstance(host, str) and GH_HOST_NAME.match(host) else "github.com"
+    _atomic_write(os.path.join(gh, "hosts.yml"),
+                  f"{host}:\n    oauth_token: {json.dumps(token)}\n    user: flow-factory-worker\n"
+                  "    git_protocol: https\n")
+    person = person if isinstance(person, dict) else {}
+    lines = ["[credential]", '\thelper = ""', '\thelper = "!gh auth git-credential"']
+    sections = (("user", ("name", "email", "signingKey")), ("commit", ("gpgSign",)), ("tag", ("gpgSign",)),
+                ("gpg", ("format", "program")), ('gpg "ssh"', ("program", "allowedSignersFile")))
+    for section, names in sections:
+        prefix = section.replace(' "', ".").rstrip('"')
+        found = [(n, person[f"{prefix}.{n}"]) for n in names if isinstance(person.get(f"{prefix}.{n}"), str)]
+        if found:
+            lines.append(f"[{section}]")
+            lines += [f"\t{n} = {_git_value(v)}" for n, v in found]
+    _atomic_write(os.path.join(gh, "gitconfig"), "\n".join(lines) + "\n")
 
 
 def judge_env(base, *, record_interpreter):
@@ -742,6 +782,8 @@ def _sandbox_checks(paths, n, job_key, did, directive, job, record, fetch):
     and resume launches alike: the exit status of a refused launch, else
     None. No attempt is counted."""
     refusal = jobs.worker_launch_refusal(record)
+    if not refusal:
+        refusal = jobs.read_worker_token(record)[1]
     if refusal:
         reason, words, nxt = refusal
         return _not_started(paths, n, job_key, directive, reason,
@@ -1086,6 +1128,23 @@ class Launcher:
             raise Refused(f"claude_missing directive={self.did}")
         env = worker_env(dict(os.environ), record_interpreter=self.interpreter, install=plugin, job=job,
                          directive=directive, paths=self.paths, extra_names=extra, gh_repo=gh_repo)
+        # The read-only token is read again here, in this process, and
+        # compared with the one P3 checked (plan 1c B9 step 3).
+        token, refusal = jobs.read_worker_token(record)
+        if refusal:
+            self.token_not_started(*refusal)
+            return
+        try:
+            write_gh_config(env["GH_CONFIG_DIR"], token, jobs.person_git_config(), env.get("GH_HOST"))
+            del token
+            self.run_worker(directive, job, record, plugin, env, stage, heartbeat, timeout, claude)
+        finally:
+            # Whatever the outcome, the token does not outlive the run.
+            jobs.remove_worker_token(job)
+
+    def run_worker(self, directive, job, record, plugin, env, stage, heartbeat, timeout, claude):
+        """Write the sandbox settings and the prompt, start claude, watch it
+        and finish the run (plan 2.10, B8)."""
         # The sandbox settings are written anew before every run (plan B8
         # step 2), so a worker's edit of the file never reaches the next one.
         sandbox_file = settings_path(self.paths, self.n)
@@ -1391,6 +1450,28 @@ class Launcher:
         self.applied = True
         if outcome == "usage_limit":
             self.pause()
+
+    def token_not_started(self, reason, words, nxt):
+        """A launch the worker token stopped in this process, before claude
+        started: the directive's not_started_reason, a launch_not_started
+        event and a not_started result (no event, no charge), under the job
+        lock (plan 1c B9 step 3)."""
+        line = f"FACTORY_REFUSED={reason} directive={self.did}{' ' + words if words else ''} next: {nxt}"
+        with jobs.job_lock(self.paths, self.n):
+            path = _directive_path(self.paths, self.n, self.did)
+            directive = _read_json_or_raise(path)
+            directive["not_started_reason"] = reason
+            _write_checked(path, directive, None)
+            jobs.append_event(self.paths, self.n, {"type": "launch_not_started", "job": self.job_key,
+                                                   "directive": self.did, "reason": reason, "detail": line})
+            _real_dir(self.rdir)
+            _write_checked(os.path.join(self.rdir, self.did + ".json"), {
+                "directive": self.did, "outcome": "not_started", "written_at": _utc(), "event": None,
+                "session_id": None, "num_turns": None, "api_error_status": None, "is_error": None,
+                "permission_denials": None, "terminal_reason": None, "charged_usd": None, "charge_basis": None,
+                "total_cost_usd": None, "since_last_usd": None}, "result")
+        self.applied = True
+        self.log(line)
 
     def sandbox_not_started(self, events):
         """A run the sandbox stopped: the directive's not_started_reason and a

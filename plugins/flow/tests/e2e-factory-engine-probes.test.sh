@@ -173,8 +173,9 @@ e2e_expect_equal 0 "$(pb_launches)" "claude launches"
 
 fe_new pb4-signer-signs
 # Source: as pb4-signer-hangs; the signer answers at once, so the re-run passes.
-e2e_describe "the same, but the signer answers at once"
+e2e_describe "the same, but the signer answers at once (and the record's P16 worker_signing part is go, so the worker precheck lets the person's signing config through, plan 1c B9)"
 pb_seed
+fe_record_edit 'd["probes"]["P16"]["parts"]["worker_signing"] = {"result": "go", "reason": "fixture", "keyed_on": dict(d["probes"]["P16"]["keyed_on"]), "ran_at": "2026-11-16T00:00:00Z"}'
 fe_worker_says "worker-result=$PB_SUCCESS"
 cp "$FE_FIXTURES/bin/signer" "$E2E_BIN/"
 printf '[commit]\n\tgpgsign = true\n[user]\n\tsigningkey = 0123456789ABCDEF\n[gpg]\n\tprogram = %s\n' "$E2E_BIN/signer" > "$E2E_HOME/.gitconfig"

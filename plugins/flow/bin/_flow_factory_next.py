@@ -970,7 +970,8 @@ def _live_lease_found(paths):
 # The job-level launch refusals that may clear without a person's action in
 # the engine (plan B8 step 3a): a job whose current directive was refused for
 # one of them gets a new directive only syncIntervalSeconds after it.
-BOUNDED_REFUSALS = ("worker_config_loading", "worker_token_missing", "sandbox_unavailable", "fetch_failed")
+BOUNDED_REFUSALS = ("worker_config_loading", "worker_token_missing", "worker_token_unchecked", "sandbox_unavailable",
+                    "fetch_failed")
 
 
 def last_refusal(paths, n, did):
@@ -1831,6 +1832,8 @@ class JobPass:
         self._clone = None
 
     def terminal(self, new):
+        # The read-only token leaves the job's gh folder (plan 1c B9 step 2).
+        jobs.remove_worker_token(self.job)
         try:
             fgit.copy_refs_to_main(self.paths.fdir, self.job.get("worktree"), self.paths.main, self.n)
         except (fgit.GitFailed, fgit.CloneConfigChanged) as e:
@@ -1875,6 +1878,9 @@ class JobPass:
             jobs.append_event(self.paths, self.n, dict({"type": "orphan_group", "job": self.key,
                                                         "pass": self.p.pass_id, "directive": did},
                                                        **entry, orphan_groups=new["orphan_groups"]))
+        # A killed launcher could not remove the read-only token; the job
+        # waits without it (plan 1c B9 step 2).
+        jobs.remove_worker_token(self.job)
         return gone
 
     def charged(self, job, did):
@@ -2297,6 +2303,7 @@ class JobPass:
             if since is None or now - since < lease_seconds:
                 return
             self.group_gone = True
+            jobs.remove_worker_token(self.job)
         else:
             beat = _epoch(lease.get("heartbeat_at"))
             if beat is not None and now - beat < lease_seconds:
