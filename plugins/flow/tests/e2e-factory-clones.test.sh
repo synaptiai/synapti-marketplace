@@ -683,8 +683,8 @@ fe_new cl8-two-slots
 # Source: decisions ("A slot number is the lowest free number"; COMPOSE_PROJECT_NAME
 # <repo>-issue-<N>); design worktrees_ports_bootstrap_auth L27-L31 (base 5100,
 # step 10: slot s gets 5100 + 10*s); execution_model L120-L121; spec record
-# shapes (the slot event carries index). <repo> is the scratch checkout's
-# folder name, "repo", since its origin is a local path (Inferred). Job 7
+# shapes (the slot event carries index). <repo> is the name part of the
+# repository gh uses, scratch (fe_record's origin is flow-e2e/scratch). Job 7
 # comes first in the pass (issue order), so it takes slot 0.
 e2e_describe "concurrency 2; jobs 7 and 8 in build, both launch-ready; one pass launches both"
 cl_jobs build 7 8
@@ -694,8 +694,8 @@ cl_next
 e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
 cl_finish 7 issue-7-j1-build-1
 cl_finish 8 issue-8-j1-build-1
-e2e_expect_equal "FLOW_FACTORY_SLOT=0 PORT=5100 FLOW_FACTORY_PORT_BASE=5100 COMPOSE_PROJECT_NAME=repo-issue-7" "$(cl_slot_env issue-7-j1)" "job 7's worker env"
-e2e_expect_equal "FLOW_FACTORY_SLOT=1 PORT=5110 FLOW_FACTORY_PORT_BASE=5110 COMPOSE_PROJECT_NAME=repo-issue-8" "$(cl_slot_env issue-8-j1)" "job 8's worker env"
+e2e_expect_equal "FLOW_FACTORY_SLOT=0 PORT=5100 FLOW_FACTORY_PORT_BASE=5100 COMPOSE_PROJECT_NAME=scratch-issue-7" "$(cl_slot_env issue-7-j1)" "job 7's worker env"
+e2e_expect_equal "FLOW_FACTORY_SLOT=1 PORT=5110 FLOW_FACTORY_PORT_BASE=5110 COMPOSE_PROJECT_NAME=scratch-issue-8" "$(cl_slot_env issue-8-j1)" "job 8's worker env"
 e2e_expect_equal "true 0" "$(cl_jq 7 '"\(.holds_slot) \(.slot)"')" "job 7 holds_slot, slot"
 e2e_expect_equal "true 1" "$(cl_jq 8 '"\(.holds_slot) \(.slot)"')" "job 8 holds_slot, slot"
 e2e_expect_equal '{"index":0,"job":"issue-7-j1","pass":"p1","taken":true,"type":"slot"}' "$(cl_slot_lines 7)" "job 7's slot event"
@@ -715,7 +715,7 @@ fe_new cl9-lowest-free
 # T:44r (person_retry, vouched: back to build; a job that moved in phase B
 # launches in a later pass); T:66w. A is seeded at attempt 2, so its one
 # failed run is its last allowed attempt (attempts_exhausted: attempt >= 2).
-# <repo> is the world's repository name, scratch (GH_REPO's name part).
+# <repo> is the world's repository name, scratch.
 e2e_describe "concurrency 2; A (job 7, attempt 2), B (8) and C (9) in build; A's runs fail, B and C sleep 60 s; pass 1 launches A and B; pass 2 parks A and launches C; B is cancelled and A retried; passes 3 and 4"
 CL_JOB_EDITS="d['attempt'] = 2 if n == 7 else 0" cl_jobs build 7 8 9
 cl_world 7 8 9
@@ -826,7 +826,7 @@ e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
 cl_finish 7 issue-7-j1-build-1
 e2e_expect_equal "true 1" "$(cl_jq 7 '"\(.holds_slot) \(.slot)"')" "job 7 holds_slot, slot"
 e2e_expect_equal '{"index":1,"job":"issue-7-j1","pass":"p1","taken":true,"type":"slot"}' "$(cl_slot_lines 7)" "job 7's slot event"
-e2e_expect_equal "FLOW_FACTORY_SLOT=1 PORT=5110 FLOW_FACTORY_PORT_BASE=5110 COMPOSE_PROJECT_NAME=repo-issue-7" "$(cl_slot_env issue-7-j1)" "job 7's worker env"
+e2e_expect_equal "FLOW_FACTORY_SLOT=1 PORT=5110 FLOW_FACTORY_PORT_BASE=5110 COMPOSE_PROJECT_NAME=scratch-issue-7" "$(cl_slot_env issue-7-j1)" "job 7's worker env"
 cl_art 7
 fi
 
@@ -846,7 +846,7 @@ cl_next
 unset PORT FLOW_FACTORY_SLOT FLOW_FACTORY_PORT_BASE COMPOSE_PROJECT_NAME
 e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
 cl_finish 7 issue-7-j1-build-1
-e2e_expect_equal "FLOW_FACTORY_SLOT=0 PORT=5100 FLOW_FACTORY_PORT_BASE=5100 COMPOSE_PROJECT_NAME=repo-issue-7" "$(cl_slot_env issue-7-j1)" "job 7's worker env"
+e2e_expect_equal "FLOW_FACTORY_SLOT=0 PORT=5100 FLOW_FACTORY_PORT_BASE=5100 COMPOSE_PROJECT_NAME=scratch-issue-7" "$(cl_slot_env issue-7-j1)" "job 7's worker env"
 cl_art 7
 
 fe_new cl14b-no-slot
@@ -876,14 +876,15 @@ fe_new cl14c-port-bounds
 # 65535, reads as the default"); spec ("every schema bound is enforced where
 # the value is read"). Inferred: the highest port checked is slot 3's third
 # (base + 3*step + 2), the highest a slot can reach under the clamp to 4; a
-# step that passes it reads as 10, and a base that still does as 5100.
+# step that passes it reads as 10, and a base that still does as 5100
+# (65503 + 30 + 2 = 65535 stays; 65510 + 32 passes).
 # Compose project names are lower case letters, digits, _ and -, starting
 # with a letter or digit (Docker's compose specification, "name"); other
 # characters become _ (Inferred, as the worker area name does).
 e2e_describe "jobs.slot_env for slot 2 of job 7 under several ports settings, and the compose name from an owner/name with capitals and a dot"
 e2e_repo main
 fe_record
-for CL_P in '{"base": 6000, "step": 20}' '{"base": 6000, "step": 2}' '{"base": 80, "step": 10}' '{"base": 65500, "step": 10}' '{"base": 65000, "step": 200}' '{"base": true, "step": 10.5}'; do
+for CL_P in '{"base": 6000, "step": 20}' '{"base": 6000, "step": 2}' '{"base": 80, "step": 10}' '{"base": 65510, "step": 10}' '{"base": 65503, "step": 10}' '{"base": 65000, "step": 200}' '{"base": true, "step": 10.5}'; do
   e2e_user_settings "{\"flow\": {\"factory\": {\"ports\": $CL_P}}}"
   fe_py "import _flow_factory_jobs as jobs
 env = jobs.slot_env({'issue': 7, 'slot': 2, 'holds_slot': True}, 'Flow-E2E/My.Repo', '/x/main')
@@ -892,7 +893,8 @@ print(' '.join('%s=%s' % (k, env[k]) for k in ('FLOW_FACTORY_SLOT', 'PORT', 'FLO
     '{"base": 6000, "step": 20}') CL_X=6040 ;;
     '{"base": 6000, "step": 2}') CL_X=6020 ;;
     '{"base": 80, "step": 10}') CL_X=5120 ;;
-    '{"base": 65500, "step": 10}') CL_X=5120 ;;
+    '{"base": 65510, "step": 10}') CL_X=5120 ;;
+    '{"base": 65503, "step": 10}') CL_X=65523 ;;
     '{"base": 65000, "step": 200}') CL_X=65020 ;;
     *) CL_X=5120 ;;
   esac
@@ -920,7 +922,7 @@ e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
 for CL_N in 7 8 9 10; do cl_finish "$CL_N" "issue-$CL_N-j1-build-1"; done
 CL_S=0
 for CL_N in 7 8 9 10; do
-  e2e_expect_equal "FLOW_FACTORY_SLOT=$CL_S PORT=$((5100 + 10 * CL_S)) FLOW_FACTORY_PORT_BASE=$((5100 + 10 * CL_S)) COMPOSE_PROJECT_NAME=repo-issue-$CL_N" "$(cl_slot_env "issue-$CL_N-j1")" "job $CL_N's worker env"
+  e2e_expect_equal "FLOW_FACTORY_SLOT=$CL_S PORT=$((5100 + 10 * CL_S)) FLOW_FACTORY_PORT_BASE=$((5100 + 10 * CL_S)) COMPOSE_PROJECT_NAME=scratch-issue-$CL_N" "$(cl_slot_env "issue-$CL_N-j1")" "job $CL_N's worker env"
   e2e_expect_equal "true $CL_S" "$(cl_jq "$CL_N" '"\(.holds_slot) \(.slot)"')" "job $CL_N holds_slot, slot"
   CL_S=$((CL_S + 1))
 done
