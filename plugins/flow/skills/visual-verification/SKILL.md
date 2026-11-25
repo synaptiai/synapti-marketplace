@@ -55,9 +55,7 @@ runs and nothing reports it.
 ## Screenshot-Analyze-Verify Loop
 
 Needs the dev server URL from `runtime-verification`; if it failed to start, return `SKIP` ("dev
-server unavailable") — that failure is primary. In a factory worker (`FLOW_FACTORY_SLOT` set) the
-URL uses the slot's ports only (`$PORT` to `$PORT + 2`), and only processes this run started are
-stopped. Bounded by `maxIterations` (default 3). Per page
+server unavailable") — that failure is primary (factory slot: its `$PORT` range). Bounded by `maxIterations` (default 3). Per page
 and viewport in `visualVerification.viewports`: screenshot, analyze, write the block, read
 `browser_console_messages`. Findings per `references/finding-schema.md`, prefix `VIS-` or `INT-`,
 located at URL path and viewport.
