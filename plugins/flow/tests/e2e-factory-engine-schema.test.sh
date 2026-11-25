@@ -40,6 +40,10 @@
 #      jobs.setting (a direct read of a settings file, or of the cascade), so
 #      the user-only rule does not hold for it; or the check that looks for
 #      such a read finds nothing because it looks at nothing
+#   S13b a bootstrap.* key is read some other way than through the view-B
+#      reader, ftiers.bootstrap_settings (through jobs.setting, which skips
+#      the project file, or by a direct read of a settings file); or the
+#      check finds nothing because it looks at nothing
 #   S14 a worker question id field takes intake's NI-<n> ids, or its pattern
 #      drifts from the one flow-question.sh mints
 #
@@ -741,4 +745,88 @@ FS_READS=$(_fs_user_only_reads "$FS_COPY" 2>&1); FS_READS_RC=$?
 printf 'planted copy reads outside jobs.setting:\n%s\n' "${FS_READS:-none}" >> "$E2E_ARTIFACT"
 e2e_expect_equal 0 "$FS_READS_RC" "check exit status on the planted copy"
 e2e_expect_equal "bin/_flow_factory_planted.py:7 worktreeRoot" "$FS_READS" "reads outside jobs.setting in the planted copy"
+cd "$REPO_ROOT" || exit 1
+
+# _fs_bootstrap_reads <plugin dir> — every place in bin/ and hooks/ that
+# names a bootstrap settings key outside the view-B reader: a Python string
+# constant that is a dotted key path with a "bootstrap" part, outside the
+# body of bootstrap_settings in bin/_flow_factory_tiers.py; a shell line
+# naming factory.bootstrap. One "<file>:<line> <text>" per place.
+_fs_bootstrap_reads() {
+  python3 -I - "$1" <<'PY'
+import ast, os, re, sys
+root = sys.argv[1]
+DOTTED = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
+READER = (os.path.join("bin", "_flow_factory_tiers.py"), "bootstrap_settings")
+for top in ("bin", "hooks"):
+    for d, _, files in os.walk(os.path.join(root, top)):
+        for name in sorted(files):
+            path = os.path.join(d, name)
+            rel = os.path.relpath(path, root)
+            if name.endswith(".py"):
+                tree = ast.parse(open(path, encoding="utf-8").read(), path)
+                inside = set()
+                if rel == READER[0]:
+                    for node in ast.walk(tree):
+                        if isinstance(node, ast.FunctionDef) and node.name == READER[1]:
+                            inside.update(id(n) for n in ast.walk(node))
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Constant) and isinstance(node.value, str) and DOTTED.match(node.value) \
+                            and "bootstrap" in node.value.split(".") and id(node) not in inside:
+                        print("%s:%d %s" % (rel, node.lineno, node.value))
+            elif name.endswith(".sh") or "." not in name:
+                try:
+                    text = open(path, encoding="utf-8").read()
+                except (UnicodeDecodeError, OSError):
+                    continue
+                for n, line in enumerate(text.splitlines(), 1):
+                    if "factory.bootstrap" in line:
+                        print("%s:%d %s" % (rel, n, line.strip()))
+PY
+}
+
+_flow_test_begin "factory schema: bootstrap.* is read only through the view-B reader (S13b)"
+e2e_new fs-bootstrap-reads
+# Source: design-step "Invariants" ("bootstrap.* is read only through the
+# base-ref reader. A test greps the callers"); the risk row "Bootstrap
+# settings (view B)" (a read through jobs.setting skips the project file).
+e2e_describe "the shipped bin/ and hooks/ name no bootstrap key outside bootstrap_settings; with the reader renamed in a plugin copy, the check names the reader's own bootstrap constant (so it looks inside the function); in a plugin copy with a planted jobs.setting read of flow.factory.bootstrap.commands, a planted direct read of a settings file's bootstrap object and a planted call of bootstrap_settings, the check names the two reads and not the call"
+cd "$E2E_DIR" || exit 1
+FS_READS=$(_fs_bootstrap_reads "$E2E_PLUGIN_DIR" 2>&1); FS_READS_RC=$?
+printf 'shipped bootstrap reads outside bootstrap_settings:\n%s\n' "${FS_READS:-none}" >> "$E2E_ARTIFACT"
+e2e_expect_equal 0 "$FS_READS_RC" "check exit status on the shipped plugin"
+e2e_expect_equal "" "$FS_READS" "bootstrap reads outside bootstrap_settings in the shipped plugin"
+FS_COPY="$E2E_DIR/plugin"
+e2e_copy_plugin "$E2E_PLUGIN_DIR" "$FS_COPY" || _flow_assert_fail "fs-bootstrap-reads: cannot copy the plugin"
+sed 's/^def bootstrap_settings(/def bootstrap_settings_renamed(/' "$E2E_PLUGIN_DIR/bin/_flow_factory_tiers.py" \
+  > "$FS_COPY/bin/_flow_factory_tiers.py"
+FS_READS=$(_fs_bootstrap_reads "$FS_COPY" 2>&1)
+printf 'renamed reader:\n%s\n' "${FS_READS:-none}" >> "$E2E_ARTIFACT"
+FS_NAMED=no
+case "$FS_READS" in *"bin/_flow_factory_tiers.py:"*" bootstrap"*) FS_NAMED=yes ;; esac
+e2e_expect_equal yes "$FS_NAMED" "the renamed reader's bootstrap constant is named"
+cp "$E2E_PLUGIN_DIR/bin/_flow_factory_tiers.py" "$FS_COPY/bin/_flow_factory_tiers.py"
+cat > "$FS_COPY/bin/_flow_factory_planted.py" <<'PY'
+"""A planted reader: bootstrap.commands named in a docstring is not a read."""
+import json
+import _flow_factory_jobs as jobs
+import _flow_factory_tiers as ftiers
+
+
+def through_setting():
+    return jobs.setting("flow.factory.bootstrap.commands")
+
+
+def direct(path):
+    return json.load(open(path))["flow"]["factory"]["bootstrap"]
+
+
+def through_reader(paths):
+    return ftiers.bootstrap_settings(paths, "main")["commands"]
+PY
+FS_READS=$(_fs_bootstrap_reads "$FS_COPY" 2>&1); FS_READS_RC=$?
+printf 'planted copy bootstrap reads outside bootstrap_settings:\n%s\n' "${FS_READS:-none}" >> "$E2E_ARTIFACT"
+e2e_expect_equal 0 "$FS_READS_RC" "check exit status on the planted copy"
+e2e_expect_equal "bin/_flow_factory_planted.py:8 flow.factory.bootstrap.commands
+bin/_flow_factory_planted.py:12 bootstrap" "$FS_READS" "bootstrap reads outside bootstrap_settings in the planted copy"
 cd "$REPO_ROOT" || exit 1

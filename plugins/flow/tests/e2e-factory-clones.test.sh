@@ -36,8 +36,16 @@
 #         under the recorded area, or leaves sessions_root behind
 #   CL12l sessions_root is not recorded with worker_area, is rewritten by a
 #         later call, or is read from the caller's environment
+#   CL11a the view-B bootstrap reader takes the settings from the wrong
+#         place: through jobs.setting (the project file skipped), from the
+#         main checkout's own branch or the job branch instead of
+#         refs/remotes/origin/<base>, or from the local settings file; joins
+#         the arrays in another order or keeps duplicates; reads a project
+#         file that is a symbolic link at the ref; or reads an unresolved
+#         ref, a base that is not a branch name or a malformed value as
+#         "no commands"
 #
-# CL_ONLY=<id> (CL12a ... CL12l) runs only that scenario.
+# CL_ONLY=<id> (CL11a, CL12a ... CL12m) runs only that scenario.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -488,4 +496,67 @@ e2e_expect_equal "yes" "$([ -L "$CL_STATE8" ] && echo yes || echo no)" "the link
 e2e_expect_equal "" "$(ls -A "$E2E_DIR/elsewhere")" "what the link's target holds"
 e2e_expect_equal 1 "$(jq -c 'select(.type == "launch_not_started" and .reason == "worker_folder_refused")' "$CL_J8/events.jsonl" 2>/dev/null | wc -l | tr -d ' ')" "launch_not_started worker_folder_refused events"
 e2e_expect_equal 1 "$(wc -l < "$E2E_BIN/claude-launches.log" | tr -d ' ')" "claude launches"
+fi
+
+# ---------------------------------------------------------------- CL11a
+if cl_run CL11a; then
+_flow_test_begin "clones: bootstrap_settings reads the project file at refs/remotes/origin/<base> and the user file, project first, without duplicates, and refuses what it cannot read (CL11a)"
+fe_new cl11a-bootstrap-settings
+# Source: design settings_keys L43 (bootstrap.* is view B, union) and
+# design-step "Invariants" (view B reads .claude/settings.flow.json at
+# refs/remotes/origin/<base> in the main checkout plus the user file, never
+# the clone, the job branch or the local file; project first, then user,
+# duplicates dropped); the risk row "Bootstrap settings (view B)" (spec);
+# _project_at's rule for a link at the ref (bin/_flow_factory_tiers.py).
+e2e_describe "origin/main's .claude/settings.flow.json: commands [A], copy [.env]; a later unpushed commit on main: commands [B]; the local file: commands [L]; the user file: commands [C, A], copy [.env, x.local]. Then the project file committed as a link and pushed; base nope; base a..b; a user commands value that is a string"
+e2e_repo main
+CL_P='{"flow": {"factory": {"bootstrap": {"commands": ["A"], "copy": [".env"]}}}}'
+_fe_in_scratch sh -c 'mkdir -p .claude && printf "%s\n" "$1" > .claude/settings.flow.json && git add .claude/settings.flow.json \
+    && git commit -q -m "bootstrap A"' _ "$CL_P" || _e2e_result fail "committed the project file with commands [A]"
+fe_origin_local
+_fe_in_scratch sh -c 'printf "%s\n" "{\"flow\": {\"factory\": {\"bootstrap\": {\"commands\": [\"B\"]}}}}" > .claude/settings.flow.json \
+    && git commit -q -am "bootstrap B" \
+    && printf "%s\n" "{\"flow\": {\"factory\": {\"bootstrap\": {\"commands\": [\"L\"]}}}}" > .claude/settings.flow.local.json' \
+  || _e2e_result fail "a local commit with commands [B], and the local file with [L]"
+mkdir -p "$E2E_HOME/.claude"
+printf '%s\n' '{"flow": {"factory": {"bootstrap": {"commands": ["C", "A"], "copy": [".env", "x.local"]}}}}' > "$E2E_HOME/.claude/settings.flow.json"
+CL_BS='import _flow_factory_tiers as ft
+def bs(base):
+    try:
+        print("bootstrap", base, json.dumps(ft.bootstrap_settings(paths, base), sort_keys=True))
+    except ft.BootstrapUnreadable as e:
+        print("bootstrap", base, "refused", e)
+'
+fe_py "$CL_PRE
+$CL_BS
+bs('main')"
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_line 'bootstrap main {"commands": ["A", "C"], "copy": [".env", "x.local"], "rerunOn": []}'
+_fe_in_scratch sh -c 'git rm -q .claude/settings.flow.json && ln -s ../README.md .claude/settings.flow.json \
+    && git add .claude/settings.flow.json && git commit -q -m "settings as a link"' \
+  || _e2e_result fail "committed .claude/settings.flow.json as a link"
+fe_origin_local
+fe_py "$CL_PRE
+$CL_BS
+bs('main')
+bs('nope')
+bs('a..b')"
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_line "bootstrap main refused project: .claude/settings.flow.json at refs/remotes/origin/main is not a regular file"
+e2e_expect_line "bootstrap nope refused ref_unresolved refs/remotes/origin/nope"
+e2e_expect_line "bootstrap a..b refused base_invalid 'a..b'"
+_fe_in_scratch sh -c 'git rm -q .claude/settings.flow.json && git commit -q -m "no project file"' \
+  || _e2e_result fail "removed the project file"
+fe_origin_local
+printf '%s\n' '{"flow": {"factory": {"bootstrap": {"commands": "C"}}}}' > "$E2E_HOME/.claude/settings.flow.json"
+fe_py "$CL_PRE
+$CL_BS
+bs('main')"
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_line "bootstrap main refused user: bootstrap.commands is not a list of non-empty strings"
+printf '%s\n' '{"flow": {"factory": {"bootstrap": {"commands": ["C"]}}}}' > "$E2E_HOME/.claude/settings.flow.json"
+fe_py "$CL_PRE
+$CL_BS
+bs('main')"
+e2e_expect_line 'bootstrap main {"commands": ["C"], "copy": [], "rerunOn": []}'
 fi
