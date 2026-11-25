@@ -1484,6 +1484,7 @@ for TF_CWD in "$E2E_REPO" "$TF_OTHER"; do
   tf_expect ask "$TF_W: the quoted program \$ROOT/bin/flow-factory.sh"
   # Calls the reader must not lose.
   for C in 'bin/flow-fac*.sh reject 7' \
+           'docs/factory/../../bin/flow-fac*.sh reject 7' \
            '( bin/flow-fac*.sh reject 7 )' \
            "$(printf '( true\nbin/flow-fac*.sh confirm 1\n)')" \
            'case x in *) flow-factory.sh reject 7 ;; esac' \
