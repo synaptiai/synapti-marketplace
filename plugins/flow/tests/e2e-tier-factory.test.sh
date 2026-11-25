@@ -1298,6 +1298,19 @@ e2e_expect_equal "$TF_APID|$TF_ASTART|sess-s1|auto|no command" "$(tf_rec "$TF_RE
 rm -f "$TF_REC"
 tf_session_hook s1 default 'flow-factory.sh wait --max-seconds 5'
 e2e_expect_equal "$TF_APID|$TF_ASTART|sess-s1|default|no command" "$(tf_rec "$TF_REC")" "the record after wait"
+# Plan B11 step 2: the hook never writes through a link (lstat per level):
+# sessions, then modes, made a link to another folder, gets nothing in it.
+TF_SF="$E2E_HOME/.local/state/flow-factory"
+mkdir -p "$E2E_DIR/elsewhere"
+for TF_L in sessions sessions/modes; do
+  mv "$TF_SF/$TF_L" "$E2E_DIR/real-level"
+  ln -s "$E2E_DIR/elsewhere" "$TF_SF/$TF_L"
+  tf_session_hook s1 auto 'flow-factory.sh next --executor interactive'
+  e2e_expect_equal 0 "$(find "$E2E_DIR/elsewhere" -mindepth 1 | wc -l | tr -d ' ')" "entries written through a link at $TF_L"
+  rm "$TF_SF/$TF_L"
+  mv "$E2E_DIR/real-level" "$TF_SF/$TF_L"
+done
+e2e_expect_equal "$TF_APID|$TF_ASTART|sess-s1|default|no command" "$(tf_rec "$TF_REC")" "the record, untouched by the calls through a link"
 fe_session_stub_end s1
 fi
 
@@ -1318,6 +1331,11 @@ IFS='	' read -r TF_APID TF_ASTART < "$E2E_DIR/session-s1.pid"
 tf_session_hook s1 default 'flow-factory.sh reject 7' "$TF_OTHER"
 tf_expect ask "reject 7 in default mode, no factory folder"
 e2e_expect_equal "$TF_APID|$TF_ASTART|sess-s1|default|reject 7" "$(tf_rec "$TF_REC")" "the record of the asked call"
+# The asked command is the subcommand and its arguments as bash passes them,
+# joined by single spaces (the form own_session compares, plan B11).
+tf_session_hook s1 default 'flow-factory.sh feedback 7 --text "two  words"' "$TF_OTHER"
+tf_expect ask "feedback with --text in default mode, no factory folder"
+e2e_expect_equal "$TF_APID|$TF_ASTART|sess-s1|default|feedback 7 --text two  words" "$(tf_rec "$TF_REC")" "the record of the asked feedback call"
 tf_session_hook s1 auto 'flow-factory.sh reject 7' "$TF_OTHER"
 tf_expect deny "reject 7 in auto mode, no factory folder"
 e2e_expect_equal "$(tf_terminal 'flow-factory.sh reject 7')" "$(tf_reason)" "the deny text"
