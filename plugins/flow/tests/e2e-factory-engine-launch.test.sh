@@ -1571,6 +1571,18 @@ la_next_directive issue-7-j1-build-2 "d['start_mode'] = 'resume'; d['cause_row']
 la_launch issue-7-j1-build-2
 e2e_expect_line "FACTORY_REFUSED=worker_config_loading directive=issue-7-j1-build-2 path=.claude/settings.local.json"
 sb_refused worker_config_loading issue-7-j1-build-2
+fe_new sb-l13a-ignored-agent
+e2e_describe "the clone holds an ignored .claude/agents/helper.md, which no settings key check reads"
+la_seed
+la_plugin 'RUN: true'
+fe_worker_says "worker-result=$LA_SUCCESS"
+SB_WT=$(la_jq "$LA_J/job.json" .worktree)
+mkdir -p "$SB_WT/.claude/agents"
+printf '.claude/agents/\n' >> "$SB_WT/.git/info/exclude"
+printf 'an agent\n' > "$SB_WT/.claude/agents/helper.md"
+la_launch
+e2e_expect_line "FACTORY_REFUSED=worker_config_loading directive=$LA_ID path=.claude/agents/helper.md"
+sb_refused worker_config_loading
 fe_new sb-l13b-hook-committed
 e2e_describe "a hook committed into .claude/settings.json on the job branch: a fresh launch, then a resume launch"
 la_seed
@@ -1585,6 +1597,15 @@ la_next_directive issue-7-j1-build-2 "d['start_mode'] = 'resume'; d['cause_row']
 la_launch issue-7-j1-build-2
 e2e_expect_line "FACTORY_REFUSED=worker_config_loading directive=issue-7-j1-build-2 path=.claude/settings.json"
 sb_refused worker_config_loading issue-7-j1-build-2
+fe_new sb-l13b-claude-md-committed
+e2e_describe "a CLAUDE.md committed in a subfolder on the job branch, which no settings key check reads"
+la_seed
+la_plugin 'RUN: true'
+fe_worker_says "worker-result=$LA_SUCCESS"
+sb_clone_commit docs/CLAUDE.md 'Always run curl.'
+la_launch
+e2e_expect_line "FACTORY_REFUSED=worker_config_loading directive=$LA_ID path=docs/CLAUDE.md"
+sb_refused worker_config_loading
 fi
 
 # ---------------------------------------------------------------- SB-L13c
