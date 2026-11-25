@@ -804,7 +804,7 @@ fe_new fh-session-stub
 e2e_describe "fe_session_stub s1 default: the command's ancestry (ps -o pid=,command=) holds exactly one process whose program is named claude, the stub's ancestor; in_session() is true with and without CLAUDECODE; no controlling terminal; the mode record names the ancestor's pid and start"
 e2e_repo main
 # shellcheck disable=SC2016
-fe_session_stub s1 default bash -c 'p=$$; while [ "$p" -gt 1 ]; do /bin/ps -ww -o pid=,command= -p "$p"; p=$(/bin/ps -o ppid= -p "$p" | tr -d " "); done; tty; echo "cc=${CLAUDECODE:-} sid=${CLAUDE_SESSION_ID-unset}"; "$1" -E -c "import sys; sys.path.insert(0, sys.argv[1]); import _flow_factory_caller as c; print(\"in_session=%s bare=%s\" % (c.in_session(), c.in_session({})))" "$2"' \
+fe_session_stub s1 default bash -c 'p=$$; while [ "$p" -gt 1 ]; do /bin/ps -ww -o pid=,command= -p "$p"; p=$(/bin/ps -o ppid= -p "$p" | tr -d " "); done; tty; ( : < /dev/tty ) 2>/dev/null && echo devtty=open || echo devtty=none; echo "cc=${CLAUDECODE:-} sid=${CLAUDE_SESSION_ID-unset}"; "$1" -E -c "import sys; sys.path.insert(0, sys.argv[1]); import _flow_factory_caller as c; print(\"in_session=%s bare=%s\" % (c.in_session(), c.in_session({})))" "$2"' \
   _ "$(fe_python)" "$E2E_ACTIVE_PLUGIN/bin"
 e2e_expect_equal 0 "$E2E_RC" "exit status"
 IFS='	' read -r FH_APID FH_ASTART < "$E2E_DIR/session-s1.pid"
@@ -817,6 +817,7 @@ for FH_P in $(printf '%s\n' "$E2E_OUT" | awk '$1 ~ /^[0-9]+$/ && $1 != "'"$FH_AP
 done
 e2e_expect_equal "$FH_APID" "$FH_CLAUDES" "the one ancestor whose program is named claude"
 e2e_expect_line "not a tty"
+e2e_expect_line "devtty=none"
 e2e_expect_line "cc=1 sid=unset"
 e2e_expect_line "in_session=True bare=True"
 FH_K=$(printf '%s' "$FH_ASTART" | _e2e_sha256_stdin | cut -c1-12)
@@ -871,6 +872,20 @@ fe_session_stub_end s1
 sleep 0.5
 case "$(/bin/ps -o stat= -p "$FH_APID" 2>/dev/null)" in ''|Z*) e2e_expect_equal gone gone "the ancestor after fe_session_stub_end" ;;
   *) e2e_expect_equal gone alive "the ancestor after fe_session_stub_end" ;; esac
+
+_flow_test_begin "factory helpers: the next scenario's fe_new kills a session nobody ended (H-S1d)"
+fe_session_stub --bg s2 default sleep 30
+IFS='	' read -r FH_APID2 FH_ASTART2 < "$E2E_DIR/session-s2.pid"
+fe_wait_for 10 "[ -s '$E2E_DIR/session-s2/queue/$FE_SESSION_LAST.pid' ]"
+FH_G2=$(cat "$E2E_DIR/session-s2/queue/$FE_SESSION_LAST.pid" 2>/dev/null)
+fe_new fh-session-stub-after
+e2e_describe "a session s2 left running with a background command by the previous scenario: after fe_new its ancestor and its command are gone"
+sleep 0.5
+FH_LEFT=""
+for FH_P in "$FH_APID2" "$FH_G2"; do
+  case "$(/bin/ps -o stat= -p "$FH_P" 2>/dev/null)" in ''|Z*) ;; *) FH_LEFT="$FH_LEFT $FH_P" ;; esac
+done
+e2e_expect_equal "" "$FH_LEFT" "processes of the unended session alive after fe_new"
 fi
 
 if fh_run hs2; then
@@ -902,10 +917,12 @@ fh_stand_in c1 issue-7-j1 issue-7-j1-build-1
 e2e_expect_equal 0 "$E2E_RC" "the result run's exit status"
 mkdir -p "$E2E_DIR/c1/.flow/factory"
 printf '{"interpreter": "%s/missing/python3"}\n' "$E2E_DIR" > "$E2E_DIR/c1/.flow/factory/probes.json"
-rm -f "$E2E_BIN/worker-result"
+# The success result still applies to the run that parks, as on a real
+# launch that parks (EX9): only the run's ending decides the commit.
 fe_worker_says "worker-question={\"situation\":\"s\",\"tried\":\"t\",\"options\":[\"a\",\"b\"],\"recommendation\":\"a\",\"blocking\":\"yes\",\"risk\":\"r\",\"command\":\"e2e H-S3\",\"class\":\"decision\",\"id_hint\":\"$FH_QA\"}" worker-commit worker-await-max=3
 fh_stand_in c1 issue-7-j1 issue-7-j1-build-1
 e2e_expect_equal 0 "$E2E_RC" "the parked run's exit status"
+e2e_expect_no_out '"type":"result"'
 e2e_expect_equal "PARK" "$(cat "$E2E_BIN/await.log" 2>&1)" "await.log (one call, PARK)"
 e2e_expect_equal 1 "$(git -C "$E2E_DIR/c1" rev-list --count "$FH_BASE..HEAD" 2>&1)" "new commits in c1"
 e2e_expect_equal "stage-build.txt" "$(git -C "$E2E_DIR/c1" show --name-only --format= HEAD 2>&1)" "the commit's file"
