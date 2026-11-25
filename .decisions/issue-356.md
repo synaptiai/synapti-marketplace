@@ -287,6 +287,23 @@ artifacts:
   outcome: srt 0.0.81 with an engine-derived settings file; free per job; srt becomes
     a required tool recorded by P1
   question_id: q-20261124T200507Z-96bcea
+- type: escalation-asked
+  captured_at: '2026-11-25T11:31:24Z'
+  question_id: q-20261125T113124Z-253fd1
+  blocking: 'no'
+  class: decision
+  command: /flow:start 356 (B11)
+  situation: Applying the any-repository session rule makes tier-gate scan six flow
+    command blocks with the factory rules in every repository. CPU per hook run rises
+    by about 40-75 percent; the release.md block go
+- type: escalation-resolved
+  captured_at: '2026-11-25T13:36:39Z'
+  escalation_field: options
+  outcome:
+  - Find a cheaper check first (scan only when an engine-name pattern can match outside
+    quotes)
+  - keeping the rule's reach; ask again only if that fails
+  question_id: q-20261125T113124Z-253fd1
 ---
 
 ## Specification
