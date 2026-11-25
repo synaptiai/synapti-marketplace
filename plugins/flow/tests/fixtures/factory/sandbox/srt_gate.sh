@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # srt_gate.sh <command> — the srt stand-in's sandbox (see srt_standin.py):
 # run <command> under a DEBUG trap that reads each top-level simple command's
 # text and skips it, printing srt's refusal forms, when it reaches a host off
@@ -129,13 +130,18 @@ _fx_gate() {
   return 0
 }
 
+# _fx_end <status> <refusal status> — exit with the refusal's status when the
+# last simple command was refused, else with the command's. Both come in as
+# arguments, expanded before _fx_end runs: from bash 4 extdebug also turns on
+# function tracing, so the trap would run again inside the function and
+# clear _fx_last.
 _fx_end() {
   trap - DEBUG
-  [ -n "$_fx_last" ] && exit "$_fx_last"
+  [ -n "$2" ] && exit "$2"
   exit "$1"
 }
 
 shopt -s extdebug
 trap '_fx_gate' DEBUG
 eval "$1"
-_fx_end $?
+_fx_end "$?" "$_fx_last"

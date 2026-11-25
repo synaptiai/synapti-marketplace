@@ -950,6 +950,12 @@ e2e_expect_equal 5 "$(la_cents "$LA_J/job.json" .cost.usd_total)" "job cost in c
 e2e_expect_equal 1 "$(grep -c '"type": *"charge"' "$LA_J/events.jsonl" 2>/dev/null)" "charge events"
 fi
 
+# las_mask — stdin with the sandbox module's temporary folders (the settings
+# file's folder, flow-srt-<random>, and the self-test's, flow-sbt-<random>,
+# both under the system temporary folder) named by a fixed token, so the
+# artifact is the same on every run.
+las_mask() { sed -E 's#[^" ]*/flow-srt-[A-Za-z0-9_]+#<run folder>#g; s#[^" ]*/flow-sbt-[A-Za-z0-9_]+#<self-test folder>#g'; }
+
 # ---------------------------------------------------------------- LA-S4
 if la_run LA-S4; then
 fe_new la-s4-sandbox-run-refused-host
@@ -986,7 +992,7 @@ e2e_expect_line "allowed refused_host=None problem=None"
 e2e_expect_line 'plain exit=0 output="hello world\n"'
 LAS_CWD=$(sed -n 's/^cwd=//p' <<<"$E2E_OUT")
 LAS_SET="$E2E_BIN/sandbox-settings-1.json"
-{ printf -- '--- settings the runner got (call 1)\n'; cat "$LAS_SET" 2>/dev/null; printf '\n--- runner calls\n'; cat "$E2E_BIN/sandbox-runner.log" 2>/dev/null; } | fe_art
+{ printf -- '--- settings the runner got (call 1)\n'; cat "$LAS_SET" 2>/dev/null; printf '\n--- runner calls\n'; cat "$E2E_BIN/sandbox-runner.log" 2>/dev/null; } | las_mask | fe_art
 e2e_expect_equal 3 "$(wc -l < "$E2E_BIN/sandbox-runner.log" | tr -d ' ')" "runner calls"
 e2e_expect_equal '["api.github.com","github.com"]' "$(la_jq "$LAS_SET" '.network.allowedDomains | tojson')" "allowedDomains"
 e2e_expect_equal '[]' "$(la_jq "$LAS_SET" '.network.deniedDomains | tojson')" "deniedDomains"
@@ -1025,7 +1031,7 @@ e2e_expect_equal 0 "$E2E_RC" "the driver's exit status, normal mode ($E2E_ERR)"
 e2e_expect_line "self_test=ok"
 e2e_expect_equal 1 "$(wc -l < "$E2E_BIN/sandbox-runner.log" | tr -d ' ')" "runner calls for one self-test"
 LAS_SET="$E2E_BIN/sandbox-settings-1.json"
-{ printf -- '--- settings the runner got\n'; cat "$LAS_SET" 2>/dev/null; printf '\n'; } | fe_art
+{ printf -- '--- settings the runner got\n'; cat "$LAS_SET" 2>/dev/null; printf '\n'; } | las_mask | fe_art
 e2e_expect_equal 2 "$(la_jq "$LAS_SET" '.filesystem.denyRead | length')" "denyRead: the builder's entry and the canary folder"
 e2e_expect_equal '~/Library/Keychains' "$(la_jq "$LAS_SET" '.filesystem.denyRead[0]')" "denyRead keeps the builder's entry"
 e2e_expect_equal '[]' "$(la_jq "$LAS_SET" '.filesystem.allowWrite | tojson')" "allowWrite (no folder is writable in the self-test)"
