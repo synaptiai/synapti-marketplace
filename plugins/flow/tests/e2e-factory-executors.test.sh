@@ -328,12 +328,23 @@ with jobs.job_lock(P, 7):
 print(i)"
 EX_ID="$E2E_OUT"
 e2e_expect_equal "0 issue-7-j1-4-1" "$E2E_RC $EX_ID" "the intent id"
+# The intent's sha256 covers the body file's scratch path, so it differs per
+# run: it is computed here, outside the artifact (plan 2.2: sha256 over the
+# argv elements joined by NUL, a NUL, then the body), and masked.
+EX_SHA=$("$(fe_python)" -I -c 'import hashlib, json, os, sys
+out = sys.argv[1]
+argv = json.load(open(os.path.join(out, sys.argv[2] + ".json")))["argv"]
+body = open(os.path.join(out, sys.argv[2] + ".body.md"), "rb").read()
+print(hashlib.sha256(b"\0".join(a.encode("utf-8") for a in argv) + b"\0" + body).hexdigest())' \
+  "$EX_F/jobs/issue-7/outbox" "$EX_ID")
+[ -n "$EX_SHA" ] && fe_mask_text "$EX_SHA" "<intent sha256>"
 e2e_describe "the hook for confirm $EX_ID in default mode (asked); 15 s later own_session for that command twice; the hook again, then own_session for another id; the hook for next, then own_session for confirm"
 fe_session_stub --no-mode s1 default true
 ex_anc s1
 EX_REC=$(ex_rec_file s1)
 ex_hook s1 default "flow-factory.sh confirm $EX_ID"
 e2e_expect_equal ask "$(ex_decision)" "confirm in default mode"
+e2e_expect_equal yes "$(printf '%s' "$E2E_OUT" | grep -qF "INTENT id=$EX_ID job=issue-7-j1 key=issueUpdate sha256=$EX_SHA" && echo yes || echo no)" "the ask shows the intent with the sha256 computed here"
 e2e_expect_equal "default|confirm $EX_ID" "$(jq -r '"\(.permission_mode)|\(.command // "no command")"' "$EX_REC" 2>&1)" "the record of the asked call"
 sleep 15
 e2e_expect_equal "$EX_PID|s1|default|confirm $EX_ID" "$(ex_own s1 "confirm $EX_ID")" "own_session for the asked command, 15 s later"
