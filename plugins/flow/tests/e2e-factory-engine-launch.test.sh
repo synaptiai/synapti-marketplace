@@ -1901,9 +1901,12 @@ SB_P1="fe-person-hosts-token-p1-c04d"
 
 if la_run SB-L3; then
 fe_new sb-l3-token-in-gh-folder
-e2e_describe "the person's environment holds GH_TOKEN, GITHUB_TOKEN and a GH_CONFIG_DIR whose hosts.yml holds the person's own token; the Keychain stand-in answers the read-only token"
+e2e_describe "the person's environment holds GH_TOKEN, GITHUB_TOKEN and a GH_CONFIG_DIR whose hosts.yml holds the person's own token, and worker.extraEnv names GH_TOKEN and GITHUB_TOKEN; the Keychain stand-in answers the read-only token"
 la_seed
 la_plugin 'RUN: true'
+# extraEnv naming the two is the one way they could reach the worker: neither
+# is on the keep list or matches its patterns.
+la_settings '.flow.factory.worker.extraEnv = ["GH_TOKEN", "GITHUB_TOKEN"]'
 sb_person_git user.name "Person Name"
 sb_person_git user.email person@example.invalid
 mkdir -p "$E2E_DIR/person-gh"
