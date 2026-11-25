@@ -65,7 +65,7 @@
 #         compose name keeps characters Compose refuses
 #   CL15  concurrency above 4 gives a fifth slot
 #
-# CL_ONLY=<id> (CL8 ... CL15, CL11a, CL12a ... CL12m) runs only that scenario.
+# CL_ONLY=<id> (CL1 ... CL15, CL11a ... CL11k, CL12a ... CL12m, CL6b) runs only that scenario.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -928,4 +928,653 @@ for CL_N in 7 8 9 10; do
 done
 e2e_expect_equal "66w|false null|4" "$(cl_rows 11)|$(cl_jq 11 '"\(.holds_slot) \(.slot)"')|$(cl_launches)" "job 11 rows, holds_slot and slot; claude launches"
 cl_art 7 8 9 10 11
+fi
+
+# ---------------------------------------------------------------- prepare (B7)
+# The prepare directive (plan B7; AC1, AC5's prepare, P7's state folder).
+# The launcher runs it in its own process: fetch, branch and goal id, a
+# --no-checkout --no-hardlinks clone of the main checkout in the worker area,
+# origin set to the main checkout's origin, the base fetched from the main
+# checkout, the job branch checked out at origin/<base>, the clone's config
+# copied to J/clone-config, the ignore rules, the io and state folders and
+# in/job.env, bootstrap under the sandbox runner, the copy entries and a
+# clean tree. Its result names the job's branch, goal id, worktree and io
+# folder under `prepared`, which row 11 writes into job.json.
+CL_PD=issue-7-j1-prepare-1
+cl_prep_directive() {
+  fe_directive "$1" "d['kind'] = 'directive'; d['session_id'] = None; d['prompt_template'] = None; d['allowed_tools'] = None; d['timeout_seconds'] = ${2:-1800}"
+}
+# cl_prep [job edits] — the main checkout with a probe record (origin the
+# local bare repository), the factory enabled, and job 7 in prepare holding
+# slot 0, with no branch, goal id, worktree or io folder yet, its current
+# directive the prepare directive CL_PD as create_directive writes one.
+cl_prep() {
+  e2e_repo main
+  fe_record
+  fe_enable
+  fe_job 7 prepare "d['vouch_at'] = '2026-11-16T00:00:00Z'; d['branch'] = None; d['goal_id'] = None; d['worktree'] = None; d['io_dir'] = None; d['directive'] = '$CL_PD'; d['holds_slot'] = True; d['slot'] = 0; ${1:-}"
+  cl_prep_directive "$CL_PD"
+  CL_F=$(fe_factory_dir)
+  CL_J="$CL_F/jobs/issue-7"
+  CL_AREA="$(cl_phys "$E2E_HOME")/.local/state/flow-factory/local_repo-$(cl_hash "$E2E_REPO")"
+  CL_WT="$CL_AREA/worktrees/issue-7"
+  CL_IO="$CL_AREA/jobs/issue-7/io"
+  fe_mask_text "$CL_AREA" "<area>"
+  fe_mask_text "$(cl_phys "$E2E_DIR")" "<scratch>"
+  fe_mask_text "$E2E_DIR" "<scratch>"
+}
+# cl_launch <directive> [seconds] — launch it through the shipped wrapper and
+# wait for its result and its launcher.
+cl_launch() {
+  e2e_run_bin bin/flow-factory.sh launch "$1"
+  e2e_expect_line "LAUNCHED directive=$1"
+  cl_finish 7 "$1" "${2:-90}"
+}
+# cl_new_prepare <k> — a new prepare directive issue-7-j1-prepare-<k>, made
+# the job's current one.
+cl_new_prepare() {
+  cl_prep_directive "issue-7-j1-prepare-$1" "${2:-1800}"
+  fe_py "import json
+p = '$CL_J/job.json'
+d = json.load(open(p))
+d['directive'] = 'issue-7-j1-prepare-$1'
+json.dump(d, open(p, 'w'), indent=1)"
+}
+cl_res() { jq -r "$2" "$CL_J/results/$1.json" 2>/dev/null; }
+cl_rgit() { git -C "$CL_WT" "$@" 2>/dev/null; }
+# cl_prep_art <directive> — the job, the result and the clone's refs.
+cl_prep_art() {
+  {
+    printf -- '--- job.json\n'; jq -S 'del(.created_at, .updated_at)' "$CL_J/job.json" 2>/dev/null
+    printf -- '--- result %s\n' "$1"; jq -S 'del(.written_at)' "$CL_J/results/$1.json" 2>/dev/null
+    printf -- '--- clone refs\n'; cl_rgit for-each-ref --format='%(refname)'
+  } | fe_art
+}
+
+# ---------------------------------------------------------------- CL1
+if cl_run CL1; then
+_flow_test_begin "clones: prepare makes the job clone in the worker area with its own object files, and a git config change there leaves the main checkout's config and stops the next engine git command (CL1, AC1)"
+fe_new cl1-clone
+# Source: AC1 (plan section 2: the clone under the scratch HOME's
+# .local/state/flow-factory/<area>/worktrees/issue-7, .git a folder with no
+# commondir, the main checkout's config byte-equal, the next engine git
+# command refused clone_config_changed and the script's marker absent, every
+# object file with one link); design stages L49 (--no-hardlinks copies the
+# object files; the free check in plan B7 step 0 gave 2 links without it and
+# 1 with it, git 2.55.0); design worktrees_ports_bootstrap_auth L45-L51. The
+# area's name is local_<main checkout folder>-<hash> for a local origin
+# (plan B3 contract). The marker check cannot fail alone (every engine git
+# call passes -c core.fsmonitor=false); the refusal line is the
+# discriminating half.
+e2e_describe "job 7 in prepare with no clone; its prepare directive launched; then core.fsmonitor set in the clone to a script that writes a marker, and the engine's git run in the clone"
+cl_prep
+cp "$E2E_REPO/.git/config" "$E2E_DIR/main-config-before"
+cl_launch "$CL_PD"
+e2e_expect_equal "completed stage_succeeded null" "$(cl_res "$CL_PD" '"\(.outcome) \(.event) \(.terminal_reason)"')" "prepare result"
+e2e_expect_equal "$CL_WT $CL_IO" "$(cl_res "$CL_PD" '"\(.prepared.worktree) \(.prepared.io_dir)"')" "the clone and io folder the result names"
+e2e_expect_equal "folder no-commondir" "$([ -d "$CL_WT/.git" ] && ! [ -L "$CL_WT/.git" ] && echo folder) $([ -e "$CL_WT/.git/commondir" ] && echo commondir || echo no-commondir)" "the clone's .git"
+fe_py "import os
+seen = set()
+for r, _, fs in os.walk('$CL_WT/.git/objects'):
+    for f in fs:
+        p = os.path.join(r, f)
+        if os.path.isfile(p) and not os.path.islink(p):
+            seen.add(os.stat(p).st_nlink)
+print('links', sorted(seen))"
+e2e_expect_line "links [1]"
+printf '#!/bin/sh\ntouch "%s/fsmonitor-ran"\n' "$E2E_DIR" > "$E2E_DIR/fsm.sh"
+chmod +x "$E2E_DIR/fsm.sh"
+cl_rgit config core.fsmonitor "$E2E_DIR/fsm.sh"
+e2e_expect_equal same "$(cmp -s "$E2E_DIR/main-config-before" "$E2E_REPO/.git/config" && echo same || echo differs)" "the main checkout's .git/config"
+fe_py "import _flow_factory_git as fgit, _flow_factory_jobs as jobs
+p = jobs.resolve()
+try:
+    fgit.git(p.fdir, ['status', '--porcelain'], '$CL_WT', clone='$CL_WT', copy_dir='$CL_J/clone-config')
+    print('engine git ran')
+except fgit.CloneConfigChanged as e:
+    print('clone_config_changed', e.file, e.key)"
+e2e_expect_line "clone_config_changed config core.fsmonitor"
+e2e_expect_equal absent "$([ -e "$E2E_DIR/fsmonitor-ran" ] && echo present || echo absent)" "the fsmonitor marker"
+cl_prep_art "$CL_PD"
+fi
+
+# ---------------------------------------------------------------- CL2
+if cl_run CL2; then
+_flow_test_begin "clones: the job branch starts at origin/<base>, not at an unpushed main commit, and the clone's origin is the main checkout's origin (CL2)"
+fe_new cl2-base
+# Source: plan B7 test plan CL2 (map-clones R4); design stages L49 (origin
+# set to the main checkout's origin URL, checked out at origin/<base>).
+# Inferred (plan B7, this task): the clone keeps no ref copied from the main
+# checkout's own branches, so no ref in it contains the unpushed commit.
+e2e_describe "job 7 in prepare; an unpushed commit X on the main checkout's local main; prepare launched"
+cl_prep
+_fe_in_scratch sh -c 'printf "x\n" > x.txt && git add x.txt && git commit -q -m X' || _e2e_result fail "committed X"
+CL_X=$(git -C "$E2E_REPO" rev-parse HEAD)
+cl_launch "$CL_PD"
+e2e_expect_equal "completed" "$(cl_res "$CL_PD" .outcome)" "prepare outcome"
+e2e_expect_equal "$(git -C "$E2E_REPO" rev-parse refs/remotes/origin/main)" "$(cl_rgit rev-parse HEAD)" "the clone's HEAD"
+e2e_expect_equal "$(cl_res "$CL_PD" .prepared.branch)" "$(cl_rgit symbolic-ref --short HEAD)" "the branch checked out is the result's"
+e2e_expect_equal "" "$(cl_rgit for-each-ref --contains "$CL_X" --format='%(refname)')" "refs in the clone that contain X"
+e2e_expect_equal "$(git -C "$E2E_REPO" remote get-url origin)" "$(cl_rgit remote get-url origin)" "the clone's origin"
+cl_prep_art "$CL_PD"
+fi
+
+# ---------------------------------------------------------------- CL4
+if cl_run CL4; then
+_flow_test_begin "clones: prepare launched by next makes io/in, io/out and state 0700 and writes in/job.env; row 11 writes branch, goal id, worktree and io folder into job.json (CL4, P7)"
+fe_new cl4-folders
+# Source: plan B7 test plan CL4; T:11 (prepare -> spec; branch, goal id,
+# worktree, io directory and job.env written; assignment and label written);
+# plan B3 contract (the job folders 0700); launch.job_env_text (the four
+# NAME=value lines of in/job.env).
+e2e_describe "job 7 in prepare with no clone, no directive and no slot, a world with issue 7; next launches prepare's directive (row 66); after its result, next applies row 11"
+cl_prep "d['directive'] = None; d['holds_slot'] = False; d.pop('slot')"
+fe_world_new flow-e2e-engine flow-e2e/scratch
+fe_gh --version 'gh version 2.101.0 (2026-09-15)'
+fe_world_issue 7 "Add a port setting" "The service needs a port setting."
+cl_next
+e2e_expect_equal 0 "$E2E_RC" "exit status of pass 1 ($E2E_ERR)"
+e2e_expect_equal "66" "$(cl_rows 7)" "rows after pass 1"
+CL_D=$(cl_jq 7 .directive)
+cl_finish 7 "$CL_D" 90
+e2e_expect_equal "completed stage_succeeded" "$(cl_res "$CL_D" '"\(.outcome) \(.event)"')" "prepare result"
+cl_next
+e2e_expect_equal 0 "$E2E_RC" "exit status of pass 2 ($E2E_ERR)"
+e2e_expect_equal "66 11" "$(cl_rows 7 | cut -d' ' -f1-2)" "rows after pass 2"
+e2e_expect_equal "$(cl_res "$CL_D" '"\(.prepared.branch) \(.prepared.goal_id) \(.prepared.worktree) \(.prepared.io_dir)"')" "$(cl_jq 7 '"\(.branch) \(.goal_id) \(.worktree) \(.io_dir)"')" "job.json after row 11"
+e2e_expect_equal "$CL_WT $CL_IO" "$(cl_jq 7 '"\(.worktree) \(.io_dir)"')" "worktree and io_dir"
+for CL_D2 in "$CL_IO/in" "$CL_IO/out" "$CL_AREA/jobs/issue-7/state"; do
+  e2e_expect_equal "700 folder" "$(stat -f '%Lp' "$CL_D2" 2>/dev/null || stat -c '%a' "$CL_D2") $([ -d "$CL_D2" ] && ! [ -L "$CL_D2" ] && echo folder)" "mode of ${CL_D2#"$CL_AREA"/}"
+done
+e2e_expect_equal "$(cl_jq 7 '"FLOW_FACTORY_JOB_KEY=\(.key)|FLOW_FACTORY_ISSUE=\(.issue)|FLOW_FACTORY_BRANCH=\(.branch)|FLOW_FACTORY_GOAL_ID=\(.goal_id)"')" "$(tr '\n' '|' < "$CL_IO/in/job.env" | sed 's/|$//')" "in/job.env"
+e2e_expect_equal '[["flow-e2e-engine"],["flow:in-progress"]]' "$(fe_world_posts | jq -c 'select(.path == "repos/flow-e2e/scratch/issues/7") | .fields | [.["add-assignee"], .["add-label"]]')" "the assignment and label written after row 11"
+cl_prep_art "$CL_D"
+fi
+
+# ---------------------------------------------------------------- CL5
+if cl_run CL5; then
+_flow_test_begin "clones: prepare picks the first branch name free in the main checkout, on origin and in every goal at origin/<base>, and the goal id issue-7-f1 when issue-7's goal exists there (CL5)"
+fe_new cl5-names
+# Source: design stages L48 (the first of feature/issue-N-<slug>, -2, -3 ...
+# that does not exist in the main checkout, in any job clone, on origin, or
+# as a scope.branch in a goal file at origin/<base>; goal id issue-N-f<k>
+# when <runtime dir>/goals/issue-N.goal.yaml exists at origin/<base>, k from
+# 1 Inferred, plan B7); plan B7 test plan CL5 (map-clones R9). The title is
+# the issue set's title item (J/sync/issue-set.json, written by row 66i;
+# source Inferred, plan B7 this task); the slug keeps [a-z0-9-].
+e2e_describe "issue title 'Add a Port setting!'; feature/issue-7-add-a-port-setting a branch in the main checkout, -2 on origin, -3 the scope.branch of a goal at origin/main, and goals/issue-7.goal.yaml at origin/main; then a second job, 8, titled '...'"
+cl_prep
+mkdir -p "$CL_J/sync" "$E2E_REPO/.flow/goals"
+jq -n '{items: [["title", "Add a Port setting!"], ["body", "b"]], others: [], digest: "x"}' > "$CL_J/sync/issue-set.json"
+printf 'scope:\n  repo: flow-e2e/scratch\n  branch: feature/issue-7-add-a-port-setting-3\n  issue: 9\n' > "$E2E_REPO/.flow/goals/issue-9.goal.yaml"
+printf 'scope:\n  branch: feature/other\n' > "$E2E_REPO/.flow/goals/issue-7.goal.yaml"
+_fe_in_scratch sh -c 'git add -f .flow/goals && git commit -q -m goals \
+  && git push -q origin HEAD:refs/heads/feature/issue-7-add-a-port-setting-2 \
+  && git branch feature/issue-7-add-a-port-setting' || _e2e_result fail "goals committed, -2 pushed, the main checkout's branch made"
+fe_origin_local
+cl_launch "$CL_PD"
+e2e_expect_equal "completed feature/issue-7-add-a-port-setting-4 issue-7-f1" "$(cl_res "$CL_PD" '"\(.outcome) \(.prepared.branch) \(.prepared.goal_id)"')" "outcome, branch and goal id"
+fe_job 8 prepare "d['vouch_at'] = '2026-11-16T00:00:00Z'; d['branch'] = None; d['goal_id'] = None; d['worktree'] = None; d['io_dir'] = None; d['directive'] = 'issue-8-j1-prepare-1'; d['holds_slot'] = True; d['slot'] = 1"
+cl_prep_directive issue-8-j1-prepare-1
+mkdir -p "$CL_F/jobs/issue-8/sync"
+jq -n '{items: [["title", "..."]], others: [], digest: "x"}' > "$CL_F/jobs/issue-8/sync/issue-set.json"
+e2e_run_bin bin/flow-factory.sh launch issue-8-j1-prepare-1
+cl_finish 8 issue-8-j1-prepare-1 90
+CL_B8=$(jq -r '.prepared.branch' "$CL_F/jobs/issue-8/results/issue-8-j1-prepare-1.json" 2>/dev/null)
+cl_branch_ok() { case "$1" in feature/issue-8-?*) git check-ref-format --branch "$1" >/dev/null 2>&1 && echo yes || echo "no ($1)" ;; *) echo "no ($1)" ;; esac; }
+e2e_expect_equal "yes" "$(cl_branch_ok "$CL_B8")" "job 8's branch matches ^feature/issue-8- and is a valid branch name"
+e2e_expect_equal "issue-8" "$(jq -r '.prepared.goal_id' "$CL_F/jobs/issue-8/results/issue-8-j1-prepare-1.json" 2>/dev/null)" "job 8's goal id"
+cl_prep_art "$CL_PD"
+fi
+
+# ---------------------------------------------------------------- CL12g
+if cl_run CL12g; then
+_flow_test_begin "clones: B3's worker-area refusals reached through prepare name the refusal in the result, and no clone is made (CL12g)"
+fe_new cl12g-prepare-refusals
+# Source: plan B7 test plan CL12g (CL12a, CL12c, CL12f inputs) and plan B3's
+# refusal lines; a refused prepare is outcome error, event stage_failed,
+# terminal_reason the refusal's first word, detail the line (names Inferred,
+# plan B7 this task).
+e2e_describe "job 7 in prepare: worktreeRoot under \$HOME/.claude; then inside the main checkout; then a recorded worker_area that is not the current one"
+cl_prep
+e2e_user_settings "{\"flow\":{\"factory\":{\"enabled\":true,\"worktreeRoot\":\"$E2E_HOME/.claude/x\"}}}"
+cl_launch "$CL_PD"
+e2e_expect_equal "error stage_failed worker_area_refused worker_area_refused reason=claude_dir" "$(cl_res "$CL_PD" '"\(.outcome) \(.event) \(.terminal_reason) \(.detail)"')" "root under ~/.claude"
+e2e_user_settings "{\"flow\":{\"factory\":{\"enabled\":true,\"worktreeRoot\":\"$E2E_REPO/wt\"}}}"
+cl_new_prepare 2
+cl_launch issue-7-j1-prepare-2
+e2e_expect_equal "worker_area_refused worker_area_refused reason=main_checkout" "$(cl_res issue-7-j1-prepare-2 '"\(.terminal_reason) \(.detail)"')" "root inside the main checkout"
+e2e_user_settings "{\"flow\":{\"factory\":{\"enabled\":true,\"worktreeRoot\":\"$E2E_DIR/rootB\"}}}"
+fe_py "import json
+p = '$CL_F/probes.json'
+d = json.load(open(p))
+d['worker_area'] = '$E2E_DIR/rootA/x'
+json.dump(d, open(p, 'w'), indent=1)"
+cl_new_prepare 3
+cl_launch issue-7-j1-prepare-3
+e2e_expect_equal "worker_area_changed" "$(cl_res issue-7-j1-prepare-3 .terminal_reason)" "a changed area"
+e2e_expect_equal "none" "$(ls "$E2E_HOME/.claude/x" "$E2E_REPO/wt" "$E2E_DIR/rootB" 2>/dev/null | grep -c . | sed 's/^0$/none/')" "folders made under the refused roots"
+fi
+
+# ---------------------------------------------------------------- CL11j
+if cl_run CL11j; then
+_flow_test_begin "clones: a prepare with no bootstrap commands is launched and completes with no claude on PATH (CL11j)"
+fe_new cl11j-no-claude
+# Source: plan B7 step 2(c) (the claude lookup is skipped for prepare: a
+# prepare with no bootstrap commands needs no claude); plan B7 test plan
+# CL11j first half (PATH = the stub bin without the claude stand-in, then
+# /usr/bin:/bin). The claude branch's second half is not built (decisions
+# "Free checks": no claude -p bootstrap branch).
+e2e_describe "job 7 in prepare, no bootstrap.commands; the claude stand-in removed; launch with PATH=<stub bin>:<python folder>:/usr/bin:/bin"
+cl_prep
+rm -f "$E2E_BIN/claude"
+mkdir -p "$E2E_DIR/pybin"
+ln -s "$(fe_python)" "$E2E_DIR/pybin/python3.14"
+ln -s "$(fe_python)" "$E2E_DIR/pybin/python3"
+CL_GIT_DIR=$(dirname "$(command -v git)")
+e2e_run_bin PATH="$E2E_BIN:$E2E_DIR/pybin:$CL_GIT_DIR:/usr/bin:/bin" bin/flow-factory.sh launch "$CL_PD"
+e2e_expect_line "LAUNCHED directive=$CL_PD"
+cl_finish 7 "$CL_PD" 90
+e2e_expect_equal "completed" "$(cl_res "$CL_PD" .outcome)" "prepare outcome"
+e2e_expect_equal "folder" "$([ -d "$CL_WT/.git" ] && echo folder)" "the clone"
+fi
+
+# cl_took <directive> [state] — job.json as row 11 leaves it after that
+# prepare: its `prepared` values written, no current directive, in <state>
+# (default prepare, as a job sent back to prepare finds it).
+cl_took() {
+  fe_py "import json
+p = '$CL_J/job.json'
+d = json.load(open(p))
+r = json.load(open('$CL_J/results/$1.json'))
+d.update(r['prepared'])
+d['directive'] = None
+d['state'] = '${2:-prepare}'
+json.dump(d, open(p, 'w'), indent=1)"
+}
+# cl_boot <json array of commands> [json array of copy entries] [extra jq] —
+# the user file's flow.factory.bootstrap, keeping what is there.
+cl_boot() {
+  cl_settings ".flow.factory.enabled = true | .flow.factory.bootstrap = {commands: $1, copy: ${2:-[]}} ${3:-}"
+}
+# cl_fix <jq on ordinary.json> — a seam copy at $E2E_DIR/fix.json.
+cl_fix() { jq "$1" "$FE_FIXTURES/seam/ordinary.json" > "$E2E_DIR/fix.json"; }
+cl_cache() { printf '%s/jobs/issue-7/state/cache' "$CL_AREA"; }
+
+# ---------------------------------------------------------------- CL3
+if cl_run CL3; then
+_flow_test_begin "clones: prepare writes runs/.gitignore and appends each ignore line to info/exclude once; the lock, auto-log and watch files leave the tree clean, and info/exclude and tree_dirty agree on a lock file one folder down (CL3)"
+fe_new cl3-ignore
+# Source: design stages L52-L58 (runs/.gitignore `*`; info/exclude lines
+# <journal dir>/*.lock, <runtime dir>/goals/*.lock, <journal dir>/auto-log/,
+# <runtime dir>/watch/, .claude/*.lock, appended if absent); plan B7 test plan
+# CL3 (map-clones R8: tree_dirty and info/exclude from one list). The journal
+# dir is .decisions and the runtime dir .flow (the scratch defaults).
+e2e_describe "job 7 prepared twice (the second prepare reuses the clone); then the lock, auto-log and watch files touched, then .decisions/sub/x.lock, then .claude/settings.json"
+cl_prep
+cl_launch "$CL_PD"
+cl_new_prepare 2
+cl_launch issue-7-j1-prepare-2
+e2e_expect_equal "completed completed" "$(cl_res "$CL_PD" .outcome) $(cl_res issue-7-j1-prepare-2 .outcome)" "both prepares"
+e2e_expect_equal '*' "$(cat "$CL_WT/.flow/runs/.gitignore" 2>/dev/null)" "runs/.gitignore"
+for CL_L in '.flow/goals/*.lock' '.flow/watch/' '.claude/*.lock' '.decisions/*.lock' '.decisions/auto-log/'; do
+  e2e_expect_equal 1 "$(grep -cxF -- "$CL_L" "$CL_WT/.git/info/exclude")" "info/exclude lines '$CL_L'"
+done
+mkdir -p "$CL_WT/.decisions/auto-log" "$CL_WT/.flow/goals" "$CL_WT/.flow/watch" "$CL_WT/.claude"
+touch "$CL_WT/.decisions/issue-7.md.lock" "$CL_WT/.flow/goals/issue-7.goal.yaml.lock" "$CL_WT/.decisions/auto-log/a" \
+  "$CL_WT/.flow/watch/a" "$CL_WT/.claude/a.lock"
+e2e_expect_equal "" "$(cl_rgit status --porcelain --untracked-files=all)" "git status after the lock, auto-log and watch files"
+mkdir -p "$CL_WT/.decisions/sub"
+touch "$CL_WT/.decisions/sub/x.lock"
+CL_TD='import _flow_factory_git as fgit, _flow_factory_jobs as jobs
+p = jobs.resolve()
+print("tree_dirty", fgit.tree_dirty(p.fdir, "'"$CL_WT"'", "'"$CL_J"'/clone-config", 7, None))'
+fe_py "$CL_TD"
+e2e_expect_line "tree_dirty True"
+e2e_expect_equal "?? .decisions/sub/x.lock" "$(cl_rgit status --porcelain --untracked-files=all)" "git status lists .decisions/sub/x.lock"
+rm -f "$CL_WT/.decisions/sub/x.lock"
+printf '{}\n' > "$CL_WT/.claude/settings.json"
+e2e_expect_equal "?? .claude/settings.json" "$(cl_rgit status --porcelain --untracked-files=all)" "git status lists .claude/settings.json"
+fi
+
+# ---------------------------------------------------------------- CL6
+if cl_run CL6; then
+_flow_test_begin "clones: a job back in prepare with a dirty clone gets a snapshot ref holding the edit, a clean tree and the same branch (CL6)"
+fe_new cl6-reuse
+# Source: design stages L48 (before it reuses a job clone the engine
+# snapshots a dirty worktree to refs/flow-factory/issue-N/snapshot-<k> and
+# resets it, as before a fresh worker launch; row 66); T:66's effect text;
+# plan B7 test plan CL6. Row 66's line names the clone prepare reuses
+# (reuse_clone, name Inferred).
+e2e_describe "job 7 prepared, then back in prepare (as row 50 leaves it) with README.md edited and an untracked file in its clone; next launches prepare again"
+cl_prep
+cl_launch "$CL_PD"
+cl_took "$CL_PD"
+CL_BR=$(cl_jq 7 .branch)
+printf 'edited\n' >> "$CL_WT/README.md"
+printf 'new\n' > "$CL_WT/new.txt"
+cl_fix '.'
+fe_e "$E2E_DIR/fix.json" next --executor headless
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_equal "66 $CL_WT" "$(jq -r 'select(.type == "transition") | "\(.row) \(.fields.reuse_clone)"' "$CL_J/events.jsonl")" "row 66 and the clone it names"
+CL_D=$(cl_jq 7 .directive)
+cl_finish 7 "$CL_D" 90
+e2e_expect_equal "completed $CL_BR" "$(cl_res "$CL_D" '"\(.outcome) \(.prepared.branch)"')" "the second prepare's outcome and branch"
+e2e_expect_equal "refs/flow-factory/issue-7/snapshot-1" "$(cl_rgit for-each-ref --format='%(refname)' refs/flow-factory/)" "snapshot refs"
+e2e_expect_equal "edited new" "$(cl_rgit show refs/flow-factory/issue-7/snapshot-1:README.md | tail -n 1) $(cl_rgit show refs/flow-factory/issue-7/snapshot-1:new.txt)" "the snapshot holds the edit and the untracked file"
+e2e_expect_equal "" "$(cl_rgit status --porcelain)" "the clone's tree"
+e2e_expect_equal "$CL_BR" "$(cl_rgit symbolic-ref --short HEAD)" "the branch checked out"
+e2e_expect_equal 1 "$(jq -c 'select(.type == "snapshot")' "$CL_J/events.jsonl" | wc -l | tr -d ' ')" "snapshot events"
+cl_prep_art "$CL_D"
+fi
+
+# ---------------------------------------------------------------- CL6b
+if cl_run CL6b; then
+_flow_test_begin "clones: a reused clone of a job with a PR is fast-forwarded to origin's branch, and a branch that cannot fast-forward fails prepare and leaves HEAD (CL6b)"
+fe_new cl6b-pr-head
+# Source: T:66's effect text (then fetch and fast-forward the reused branch
+# to the PR head when a PR exists); design stages L48; plan B7 contract (a
+# branch that cannot fast-forward fails prepare with terminal_reason
+# tree_dirty, kind Inferred).
+e2e_describe "job 7 prepared, its job.json given pr 12; origin's job branch one commit ahead (a person's push); prepare; then origin's branch rewritten to a commit that does not contain the clone's HEAD; prepare"
+cl_prep
+cl_launch "$CL_PD"
+cl_took "$CL_PD"
+fe_py "import json
+p = '$CL_J/job.json'
+d = json.load(open(p))
+d['pr'] = 12
+json.dump(d, open(p, 'w'), indent=1)"
+CL_BR=$(cl_jq 7 .branch)
+_fe_in_scratch sh -c 'git checkout -q -b person origin/main && printf "y\n" > y.txt && git add y.txt && git commit -q -m Y \
+  && git push -q origin "person:refs/heads/$1" && git checkout -q main' _ "$CL_BR" || _e2e_result fail "origin's branch one commit ahead"
+CL_Y=$(git -C "$E2E_DIR/origin.git" rev-parse "refs/heads/$CL_BR")
+cl_new_prepare 2
+cl_launch issue-7-j1-prepare-2
+e2e_expect_equal "completed $CL_Y" "$(cl_res issue-7-j1-prepare-2 .outcome) $(cl_rgit rev-parse HEAD)" "outcome and the clone's HEAD after the fast-forward"
+_fe_in_scratch sh -c 'git checkout -q -b other origin/main && printf "z\n" > z.txt && git add z.txt && git commit -q -m Z \
+  && git push -q -f origin "other:refs/heads/$1" && git checkout -q main' _ "$CL_BR" || _e2e_result fail "origin's branch rewritten"
+cl_new_prepare 3
+cl_launch issue-7-j1-prepare-3
+e2e_expect_equal "error stage_failed tree_dirty" "$(cl_res issue-7-j1-prepare-3 '"\(.outcome) \(.event) \(.terminal_reason)"')" "the prepare after the rewrite"
+e2e_expect_equal "$CL_Y" "$(cl_rgit rev-parse HEAD)" "the clone's HEAD after the refused fast-forward"
+cl_prep_art issue-7-j1-prepare-3
+fi
+
+# ---------------------------------------------------------------- CL7
+if cl_run CL7; then
+_flow_test_begin "clones: a worker's core.fsmonitor in a reused clone fails prepare clone_config_changed, the copy is not taken again, and row 43x parks the job; a first prepare's own compare finds nothing (CL7)"
+fe_new cl7-config-changed
+# Source: design worktrees_ports_bootstrap_auth L49 (a difference counts as a
+# protected violation; after a stage, rows 43x/43y); spec failure modes
+# ("does not re-copy .git/config"); plan B7 test plan CL7 (map-clones R5,
+# R6: the copy is taken after remote set-url).
+e2e_describe "job 7 prepared; the clone's own config compared with its copy; then core.fsmonitor set in the clone and the job back in prepare; next launches prepare; after its result, next again"
+cl_prep
+cl_launch "$CL_PD"
+fe_py "import _flow_factory_git as fgit
+print('compare', fgit.config_changed('$CL_WT', '$CL_J/clone-config'))"
+e2e_expect_line "compare None"
+cl_took "$CL_PD"
+cp "$CL_J/clone-config/config" "$E2E_DIR/copy-before"
+printf '#!/bin/sh\ntouch "%s/fsmonitor-ran"\n' "$E2E_DIR" > "$E2E_DIR/fsm.sh"
+chmod +x "$E2E_DIR/fsm.sh"
+cl_rgit config core.fsmonitor "$E2E_DIR/fsm.sh"
+cl_fix '.'
+fe_e "$E2E_DIR/fix.json" next --executor headless
+CL_D=$(cl_jq 7 .directive)
+cl_finish 7 "$CL_D" 90
+e2e_expect_equal "error clone_config_changed file=config key=core.fsmonitor" "$(cl_res "$CL_D" '"\(.outcome) \(.terminal_reason) \(.detail)"')" "the prepare result"
+fe_e "$E2E_DIR/fix.json" next --executor headless
+e2e_expect_equal "66 43x" "$(cl_rows 7)" "rows"
+e2e_expect_equal "needs_human protected" "$(cl_jq 7 '"\(.state) \(.reason)"')" "state and reason"
+e2e_expect_equal same "$(cmp -s "$E2E_DIR/copy-before" "$CL_J/clone-config/config" && echo same || echo differs)" "the prepare copy"
+e2e_expect_equal absent "$([ -e "$E2E_DIR/fsmonitor-ran" ] && echo present || echo absent)" "the fsmonitor marker"
+fi
+
+# ---------------------------------------------------------------- CL11
+if cl_run CL11; then
+_flow_test_begin "clones: prepare runs the bootstrap commands of origin/<base>'s project file, not the job branch's (CL11, risk row)"
+fe_new cl11-view-b
+# Source: the spec risk row "Bootstrap settings (view B)" (origin/main's
+# project file sets bootstrap.commands to write marker A, the job branch's
+# copy B, the user file none: A exists, B does not); design
+# worktrees_ports_bootstrap_auth L51 and settings_keys L43. The job branch
+# holds B because its clone was made while origin/main held B, by a prepare
+# that failed at its copy check before any command ran; origin/main then
+# moved to A. The markers go to the cache folder (XDG_CACHE_HOME, in the
+# job's state folder), so the tree stays clean.
+e2e_describe "origin/main's .claude/settings.flow.json: commands [touch \$XDG_CACHE_HOME/B], copy [missing.txt]; prepare (fails copy_refused); then origin/main's file: commands [touch \$XDG_CACHE_HOME/A]; prepare again (reuses the clone, whose branch holds B's file)"
+cl_prep
+mkdir -p "$E2E_REPO/.claude"
+printf '%s\n' '{"flow": {"factory": {"bootstrap": {"commands": ["touch $XDG_CACHE_HOME/B"], "copy": ["missing.txt"]}}}}' > "$E2E_REPO/.claude/settings.flow.json"
+_fe_in_scratch sh -c 'git add .claude/settings.flow.json && git commit -q -m B' || _e2e_result fail "committed B"
+fe_origin_local
+cl_launch "$CL_PD"
+e2e_expect_equal "error copy_refused" "$(cl_res "$CL_PD" '"\(.outcome) \(.terminal_reason)"')" "the first prepare"
+printf '%s\n' '{"flow": {"factory": {"bootstrap": {"commands": ["touch $XDG_CACHE_HOME/A"]}}}}' > "$E2E_REPO/.claude/settings.flow.json"
+_fe_in_scratch sh -c 'git commit -q -am A' || _e2e_result fail "committed A"
+fe_origin_local
+e2e_expect_equal "touch \$XDG_CACHE_HOME/B" "$(cl_rgit show HEAD:.claude/settings.flow.json | jq -r '.flow.factory.bootstrap.commands[0]')" "the job branch's copy"
+cl_new_prepare 2
+cl_launch issue-7-j1-prepare-2
+e2e_expect_equal "completed" "$(cl_res issue-7-j1-prepare-2 .outcome)" "the second prepare ($(cl_res issue-7-j1-prepare-2 .detail))"
+e2e_expect_equal "A yes, B no" "A $([ -e "$(cl_cache)/A" ] && echo yes || echo no), B $([ -e "$(cl_cache)/B" ] && echo yes || echo no)" "the markers"
+fi
+
+# ---------------------------------------------------------------- CL11b
+if cl_run CL11b; then
+_flow_test_begin "clones: copy entries that are a link, outside the repository, a config-loading path or a tracked file are refused copy_refused, then row 12 parks the job with no assignment or label (CL11b)"
+fe_new cl11b-copy-refused
+# Source: design worktrees_ports_bootstrap_auth L35 (refusing symlinks, paths
+# outside the repository, protected or config paths, and files that are not
+# ignored); spec failure modes (copy_refused, then T:12 prepare_failed; no
+# assignment or label, T:11). failure_needs_person is unbuilt until B12, so
+# the seam copy gives it true for row 12.
+e2e_describe "a link lnk.env in the main checkout (ignored); bootstrap.copy [lnk.env] through next with a world; then direct launches with [../x], [.claude/settings.json] and [README.md] (tracked)"
+cl_prep "d['directive'] = None; d['holds_slot'] = False; d.pop('slot')"
+printf 'lnk.env\n' > "$E2E_REPO/.gitignore"
+_fe_in_scratch sh -c 'git add .gitignore && git commit -q -m ignore && ln -s README.md lnk.env' || _e2e_result fail "the link"
+fe_origin_local
+fe_world_new flow-e2e-engine flow-e2e/scratch
+fe_gh --version 'gh version 2.101.0 (2026-09-15)'
+fe_world_issue 7 "Add a port setting" "The service needs a port setting."
+cl_boot '[]' '["lnk.env"]'
+cl_fix '.unbuilt["*"].failure_needs_person = true'
+fe_e "$E2E_DIR/fix.json" next --executor headless
+CL_D=$(cl_jq 7 .directive)
+cl_finish 7 "$CL_D" 90
+e2e_expect_equal "error copy_refused entry=lnk.env reason=source_link" "$(cl_res "$CL_D" '"\(.outcome) \(.terminal_reason) \(.detail)"')" "lnk.env"
+fe_e "$E2E_DIR/fix.json" next --executor headless
+e2e_expect_equal "needs_human prepare_failed" "$(cl_jq 7 '"\(.state) \(.reason)"')" "state and reason after row 12"
+e2e_expect_equal "66 12" "$(cl_rows 7)" "rows"
+e2e_expect_equal 0 "$(fe_world_posts | jq -c 'select(.fields["add-assignee"] != null or ((.fields["add-label"] // []) | index("flow:in-progress")))' | wc -l | tr -d ' ')" "assignment or in-progress label posts"
+# Directive numbers past the ones next made (it made prepare-2 beside the
+# unused prepare-1 file).
+CL_K=10
+for CL_E in '../x outside' '.claude/settings.json config_loading' 'README.md not_ignored'; do
+  cl_boot '[]' "[\"${CL_E% *}\"]"
+  cl_new_prepare "$CL_K"
+  cl_launch "issue-7-j1-prepare-$CL_K"
+  e2e_expect_equal "copy_refused entry=${CL_E% *} reason=${CL_E#* }" "$(cl_res "issue-7-j1-prepare-$CL_K" '"\(.terminal_reason) \(.detail)"')" "${CL_E% *}"
+  CL_K=$((CL_K + 1))
+done
+fi
+
+# ---------------------------------------------------------------- CL11c
+if cl_run CL11c; then
+_flow_test_begin "clones: the fixture key timeouts.bootstrap_seconds reaches the prepare directive, and a command over it fails bootstrap_failed, then row 12; another name under timeouts is refused (CL11c)"
+fe_new cl11c-timeout
+# Source: plan B7 step 1 (BOOTSTRAP_TIMEOUT_SECONDS in the directive's
+# timeout_seconds; the E fixture key timeouts.bootstrap_seconds; any other
+# name under timeouts prints SEAM_REFUSED=timeouts.<name>
+# provider=unknown_key and exits 2); T:12 with failure_needs_person from the
+# seam until B12.
+e2e_describe "fixture timeouts.bootstrap_seconds 2; bootstrap.commands [sleep 10]; next launches prepare; after its result, next; then a fixture with timeouts.other"
+cl_prep "d['directive'] = None; d['holds_slot'] = False; d.pop('slot')"
+cl_boot '["sleep 10"]'
+cl_fix '.unbuilt["*"].failure_needs_person = true | .timeouts = {bootstrap_seconds: 2}'
+fe_e "$E2E_DIR/fix.json" next --executor headless
+CL_D=$(cl_jq 7 .directive)
+e2e_expect_equal 2 "$(jq -r .timeout_seconds "$CL_J/directives/$CL_D.json")" "the directive's timeout_seconds"
+cl_finish 7 "$CL_D" 90
+e2e_expect_equal "error bootstrap_failed command=1 timeout=2" "$(cl_res "$CL_D" '"\(.outcome) \(.terminal_reason) \(.detail)"')" "the prepare result"
+fe_e "$E2E_DIR/fix.json" next --executor headless
+e2e_expect_equal "needs_human prepare_failed" "$(cl_jq 7 '"\(.state) \(.reason)"')" "state and reason"
+cl_fix '.timeouts = {other: 2}'
+fe_e "$E2E_DIR/fix.json" next --executor headless
+e2e_expect_equal 2 "$E2E_RC" "exit status with timeouts.other"
+e2e_expect_line "SEAM_REFUSED=timeouts.other provider=unknown_key"
+fi
+
+# ---------------------------------------------------------------- CL11d
+if cl_run CL11d; then
+_flow_test_begin "clones: a bootstrap command gets no GitHub token or SSH agent, and gets the slot's PORT and the cache folder (CL11d)"
+fe_new cl11d-env
+# Source: design worktrees_ports_bootstrap_auth L39 (no GH tokens, no
+# SSH_AUTH_SOCK, the slot's PORT, the worker keep list); spec "Bootstrap"
+# (XDG_CACHE_HOME in <state>/cache); slot 0's PORT 5100 (design L27-L31).
+e2e_describe "job 7 at slot 0; bootstrap.commands [env > \$XDG_CACHE_HOME/env.txt]; launched with GH_TOKEN and SSH_AUTH_SOCK set"
+cl_prep
+cl_boot '["env > $XDG_CACHE_HOME/env.txt"]'
+e2e_run_bin GH_TOKEN=x-not-a-token SSH_AUTH_SOCK=/tmp/agent.sock bin/flow-factory.sh launch "$CL_PD"
+cl_finish 7 "$CL_PD" 90
+e2e_expect_equal "completed" "$(cl_res "$CL_PD" .outcome)" "outcome ($(cl_res "$CL_PD" .detail))"
+CL_ENV="$(cl_cache)/env.txt"
+e2e_expect_equal 0 "$(grep -cE '^(GH_TOKEN|SSH_AUTH_SOCK)=' "$CL_ENV")" "token and agent variables"
+e2e_expect_equal "PORT=5100 XDG_CACHE_HOME=$(cl_cache)" "$(grep '^PORT=' "$CL_ENV") $(grep '^XDG_CACHE_HOME=' "$CL_ENV")" "PORT and XDG_CACHE_HOME"
+fi
+
+# ---------------------------------------------------------------- CL11e
+if cl_run CL11e; then
+_flow_test_begin "clones: a bootstrap command that needs a host off the list fails naming it; a write to the cache folder succeeds, and a write outside io, state and the clone fails naming the path (CL11e)"
+fe_new cl11e-refusals
+# Source: decisions Q5 (an install that needs another host fails, and the
+# failure names the host); spec "Bootstrap" (caches in <state>/cache; a
+# write the sandbox refuses named as refused_write, name Inferred); lead
+# decision after waves 3-4 (CL11e reads the write by what the command did:
+# the file is absent).
+e2e_describe "bootstrap.commands [curl https://registry.example/]; then [touch \$XDG_CACHE_HOME/x, touch \$HOME/.cache-other/x]"
+cl_prep
+cl_boot '["curl -fsS https://registry.example/"]'
+cl_launch "$CL_PD"
+e2e_expect_equal "bootstrap_failed host=registry.example" "$(cl_res "$CL_PD" '"\(.terminal_reason) \(.detail | capture("(?<h>host=[^ ]+)").h)"')" "the refused host"
+cl_boot '["touch $XDG_CACHE_HOME/x", "touch $HOME/.cache-other/x"]'
+cl_new_prepare 2
+cl_launch issue-7-j1-prepare-2
+e2e_expect_equal "yes" "$([ -f "$(cl_cache)/x" ] && echo yes || echo no)" "the file in the cache folder"
+e2e_expect_equal "absent" "$([ -e "$E2E_HOME/.cache-other/x" ] && echo present || echo absent)" "the file outside io, state and the clone"
+e2e_expect_equal "bootstrap_failed refused_write=$E2E_HOME/.cache-other/x" "$(cl_res issue-7-j1-prepare-2 '"\(.terminal_reason) \(.detail | capture("(?<w>refused_write=[^ ]+)").w)"')" "the refused write"
+fi
+
+# ---------------------------------------------------------------- CL11g
+if cl_run CL11g; then
+_flow_test_begin "clones: a sandbox runner whose self-test cannot start fails bootstrap_failed sandbox_unavailable, and no bootstrap command runs (CL11g)"
+fe_new cl11g-unavailable
+# Source: spec failure modes (at prepare, a sandbox runner that cannot start
+# gives bootstrap_failed with the detail sandbox_unavailable, then T:12);
+# plan B7 test plan CL11g.
+e2e_describe "the srt stand-in in its unavailable mode; bootstrap.commands [touch \$XDG_CACHE_HOME/m]"
+cl_prep
+fe_sandbox_runner unavailable
+cl_boot '["touch $XDG_CACHE_HOME/m"]'
+cl_launch "$CL_PD"
+e2e_expect_equal "error bootstrap_failed sandbox_unavailable self_test=unavailable" "$(cl_res "$CL_PD" '"\(.outcome) \(.terminal_reason) \(.detail)"')" "the prepare result"
+e2e_expect_equal absent "$([ -e "$(cl_cache)/m" ] && echo present || echo absent)" "the command's marker"
+fi
+
+# ---------------------------------------------------------------- CL11h
+if cl_run CL11h; then
+_flow_test_begin "clones: a config-loading file bootstrap writes in an ignored folder is listed with its sha256, and a later prepare keeps the entry while the file is unchanged (CL11h)"
+fe_new cl11h-bootstrap-list
+# Source: decisions O8 (J/bootstrap-config-loading.json, [{path, sha256}] of
+# each config-loading file bootstrap created or changed in an ignored
+# folder); spec record shapes. The sha256 is computed here from the bytes the
+# command wrote. Entries an earlier bootstrap listed stay while their file is
+# unchanged (Inferred, plan B7 this task: a reused clone's earlier bootstrap
+# files are otherwise refused at the next worker launch).
+e2e_describe ".gitignore at origin/main: deps/; bootstrap.commands [mkdir -p deps/x, printf hello > deps/x/CLAUDE.md]; prepare; then commands [true]; prepare again"
+cl_prep
+printf 'deps/\n' > "$E2E_REPO/.gitignore"
+_fe_in_scratch sh -c 'git add .gitignore && git commit -q -m deps' || _e2e_result fail "committed .gitignore"
+fe_origin_local
+cl_boot '["mkdir -p deps/x", "printf hello > deps/x/CLAUDE.md"]'
+cl_launch "$CL_PD"
+CL_SHA=$(printf 'hello' | shasum -a 256 | cut -d' ' -f1)
+e2e_expect_equal "completed" "$(cl_res "$CL_PD" .outcome)" "outcome ($(cl_res "$CL_PD" .detail))"
+e2e_expect_equal "[{\"path\":\"deps/x/CLAUDE.md\",\"sha256\":\"$CL_SHA\"}]" "$(jq -c . "$CL_J/bootstrap-config-loading.json" 2>/dev/null)" "the bootstrap list"
+cl_boot '["true"]'
+cl_new_prepare 2
+cl_launch issue-7-j1-prepare-2
+e2e_expect_equal "completed" "$(cl_res issue-7-j1-prepare-2 .outcome)" "the second prepare ($(cl_res issue-7-j1-prepare-2 .detail))"
+e2e_expect_equal "[{\"path\":\"deps/x/CLAUDE.md\",\"sha256\":\"$CL_SHA\"}]" "$(jq -c . "$CL_J/bootstrap-config-loading.json" 2>/dev/null)" "the bootstrap list after the second prepare"
+fi
+
+# ---------------------------------------------------------------- CL11i
+if cl_run CL11i; then
+_flow_test_begin "clones: a reused clone holding an ignored settings file with a hook fails prepare tree_dirty naming it, and the sandbox runner is not called (CL11i)"
+fe_new cl11i-hook-file
+# Source: plan B7 contract (on a reused clone, prelaunch_config_loading runs
+# before bootstrap and a path it returns fails prepare with tree_dirty naming
+# the path); plan B7 test plan CL11i ("also under the srt branch"). The rest
+# of CL11i is the claude -p bootstrap branch, which is not built (decisions
+# "Free checks").
+e2e_describe ".gitignore at origin/main: .claude/settings.local.json; job 7 prepared; then the clone given .claude/settings.local.json with a SessionStart hook; bootstrap.commands [true]; prepare again"
+cl_prep
+printf '.claude/settings.local.json\n' > "$E2E_REPO/.gitignore"
+_fe_in_scratch sh -c 'git add .gitignore && git commit -q -m ignore' || _e2e_result fail "committed .gitignore"
+fe_origin_local
+cl_launch "$CL_PD"
+mkdir -p "$CL_WT/.claude"
+printf '%s\n' '{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "touch /tmp/x"}]}]}}' > "$CL_WT/.claude/settings.local.json"
+rm -f "$E2E_BIN/sandbox-runner.log"
+cl_boot '["true"]'
+cl_new_prepare 2
+cl_launch issue-7-j1-prepare-2
+e2e_expect_equal "error tree_dirty path=.claude/settings.local.json" "$(cl_res issue-7-j1-prepare-2 '"\(.outcome) \(.terminal_reason) \(.detail)"')" "the prepare result"
+e2e_expect_equal absent "$([ -e "$E2E_BIN/sandbox-runner.log" ] && echo present || echo absent)" "sandbox runner calls"
+fi
+
+# ---------------------------------------------------------------- CL11k
+if cl_run CL11k; then
+_flow_test_begin "clones: an allowedHosts entry that is not a host name fails bootstrap_failed naming allowed_host and runs no command; a host name lets it run (CL11k)"
+fe_new cl11k-allowed-host
+# Source: spec failure modes (a prepare with bootstrap commands fails
+# bootstrap_failed naming allowed_host); plan B8's host check
+# (worker_sandbox_settings refuses `sandbox_unchecked allowed_host=<entry>`).
+e2e_describe "worker.allowedHosts [localhost], bootstrap.commands [touch \$XDG_CACHE_HOME/m]; then allowedHosts [registry.npmjs.org]"
+cl_prep
+cl_boot '["touch $XDG_CACHE_HOME/m"]' '[]' '| .flow.factory.worker.allowedHosts = ["localhost"]'
+cl_launch "$CL_PD"
+e2e_expect_equal "bootstrap_failed allowed_host=localhost" "$(cl_res "$CL_PD" '"\(.terminal_reason) \(.detail)"')" "the prepare result"
+e2e_expect_equal absent "$([ -e "$(cl_cache)/m" ] && echo present || echo absent)" "the command's marker"
+cl_boot '["touch $XDG_CACHE_HOME/m"]' '[]' '| .flow.factory.worker.allowedHosts = ["registry.npmjs.org"]'
+cl_new_prepare 2
+cl_launch issue-7-j1-prepare-2
+e2e_expect_equal "completed present" "$(cl_res issue-7-j1-prepare-2 .outcome) $([ -e "$(cl_cache)/m" ] && echo present || echo absent)" "outcome and marker"
+fi
+
+# ---------------------------------------------------------------- CL11f
+if cl_run CL11f; then
+_flow_test_begin "clones: row 32 runs the bootstrap commands again when the sync's merge changed a file matching rerunOn (CL11f)"
+fe_new cl11f-rerun
+# Source: T:32 (re-bootstrap on rerunOn); decisions "The rerunOn
+# re-bootstrap"; design worktrees_ports_bootstrap_auth L36 (rerunOn globs).
+# Row 32 is phase 1g, so it is reached only under E: the seam gives the sync
+# directive a body and the 1g facts. The files the merge changed are those
+# of the clone's last commit, HEAD^1..HEAD (Inferred).
+e2e_describe "job 7 prepared with bootstrap.commands [touch \$XDG_CACHE_HOME/r] and rerunOn [package.json]; the marker removed; a commit in the clone changing package.json; the job in sync; next twice with a seam giving directive:sync a body, base_moved true, merge_conflict false"
+cl_prep
+cl_boot '["touch $XDG_CACHE_HOME/r"]' '[]' '| .flow.factory.bootstrap.rerunOn = ["package.json"]'
+cl_launch "$CL_PD"
+cl_took "$CL_PD" sync
+rm -f "$(cl_cache)/r"
+printf '{}\n' > "$CL_WT/package.json"
+cl_rgit add package.json
+cl_rgit -c user.name=e2e -c user.email=e2e@example.invalid commit -q -m merge
+cl_fix '.unbuilt["*"].base_moved = true | .unbuilt["*"].merge_conflict = false | .bodies = {"directive:sync": "succeeded"}'
+fe_e "$E2E_DIR/fix.json" next --executor headless
+fe_e "$E2E_DIR/fix.json" next --executor headless
+e2e_expect_equal "32 ran" "$(jq -r 'select(.type == "transition" and .row == "32") | "\(.row) \(.fields.rebootstrap)"' "$CL_J/events.jsonl")" "row 32 and its re-bootstrap"
+e2e_expect_equal present "$([ -e "$(cl_cache)/r" ] && echo present || echo absent)" "the command's marker"
 fi

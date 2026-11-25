@@ -816,12 +816,15 @@ e2e_expect_equal 1 "$(jq -c 'select(.type == "launch_not_started" and .reason ==
 e2e_expect_equal 0 "$(la_launches)" "claude launches"
 
 fe_new la22b-directive-kind-not-built
-e2e_describe "the job's current directive is an engine directive (kind directive), which phase 1b does not launch"
-la_seed "" "d['kind'] = 'directive'; d['session_id'] = None; d['prompt_template'] = None; d['timeout_seconds'] = None; d['allowed_tools'] = None"
+# Source: plan 1c B7 step 6 (prepare is launched from 1c; the gate's engine
+# directive stays unbuilt until 1e).
+e2e_describe "the job's current directive is the gate's engine directive (kind directive, stage gate), which is not launched before phase 1e"
+la_seed "d['state'] = 'gate'"
+la_next_directive issue-7-j1-gate-1 "d['kind'] = 'directive'; d['session_id'] = None; d['prompt_template'] = None; d['timeout_seconds'] = None; d['allowed_tools'] = None"
 la_plugin 'RUN: true'
 fe_worker_says "worker-result=$LA_SUCCESS"
-la_launch
-e2e_expect_line "FACTORY_REFUSED=kind_not_built directive=$LA_ID kind=directive"
+la_launch issue-7-j1-gate-1
+e2e_expect_line "FACTORY_REFUSED=kind_not_built directive=issue-7-j1-gate-1 kind=directive"
 e2e_expect_equal 5 "$E2E_RC" "launch exit status"
 e2e_expect_equal 0 "$(la_launches)" "claude launches"
 

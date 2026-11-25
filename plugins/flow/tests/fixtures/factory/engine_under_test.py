@@ -15,7 +15,11 @@ The fixture is a JSON object with at most these keys (plan 2.11):
   derived_inputs   {"prepush_fails": bool}
   built_inputs     {"group_gone": bool, "unvouched_session_action": bool}
   bodies           {"<kind>:<stage>": outcome}
-Any other key, or a fact under unbuilt or built_inputs that the seam may not
+  timeouts         {"bootstrap_seconds": <whole number of at least 1>}: the
+                   prepare directive's per-command bootstrap timeout, which
+                   E sets in the engine's own process before main runs, so
+                   next writes it into the directive it creates (plan 1c B7)
+Any other key, a name under timeouts other than bootstrap_seconds, or a fact under unbuilt or built_inputs that the seam may not
 give, prints SEAM_REFUSED=<name> provider=<built|derived|unknown_key> and
 exits 2 before main runs. A fixture that cannot be read, is not JSON or has
 a value of the wrong shape prints one line on stderr and exits 2.
@@ -42,7 +46,9 @@ import argparse
 import json
 
 PROG = "engine_under_test.py"
-SEAM_KEYS = ("unbuilt", "default_unbuilt", "derived_inputs", "built_inputs", "bodies")
+SEAM_KEYS = ("unbuilt", "default_unbuilt", "derived_inputs", "built_inputs", "bodies", "timeouts")
+# The timeouts E may shorten (plan 1c B7; B17 adds pass_seconds).
+TIMEOUT_NAMES = ("bootstrap_seconds",)
 
 
 def _usage_error(message):
@@ -113,6 +119,17 @@ def run(argv):
         print("SEAM_REFUSED=%s provider=unknown_key" % unknown[0])
         return 2
 
+    timeouts = fixture.pop("timeouts", {})
+    if not isinstance(timeouts, dict):
+        return _usage_error("the fixture %s: timeouts is not an object" % a.fixtures)
+    for name in sorted(timeouts):
+        if name not in TIMEOUT_NAMES:
+            print("SEAM_REFUSED=timeouts.%s provider=unknown_key" % name)
+            return 2
+        v = timeouts[name]
+        if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+            return _usage_error("the fixture %s: timeouts.%s is not a whole number of at least 1" % (a.fixtures, name))
+
     import _flow_factory
     import _flow_factory_table
     for m in (_flow_factory, _flow_factory_table):
@@ -130,6 +147,9 @@ def run(argv):
     except ValueError as e:
         return _usage_error("the fixture %s: %s" % (a.fixtures, e))
     _report_missing(_flow_factory_table)
+    if "bootstrap_seconds" in timeouts:
+        import _flow_factory_next
+        _flow_factory_next.BOOTSTRAP_TIMEOUT_SECONDS = timeouts["bootstrap_seconds"]
 
     return _flow_factory.main(list(a.rest))
 

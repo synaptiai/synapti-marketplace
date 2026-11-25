@@ -128,8 +128,16 @@ BODY_OUTCOMES = {
     "judge_escalate": ("completed", None, "judge_escalate"),
 }
 DEFAULT_TIMEOUT_SECONDS = 1800
+# The prepare directive's timeout for each bootstrap command (plan 1c B7
+# step 1; value Inferred: no settings key, design-step "Does not add"). The
+# launcher runs prepare in another interpreter, so the value travels in the
+# directive's timeout_seconds; the test entry point E sets this constant
+# (fixture key timeouts.bootstrap_seconds).
+BOOTSTRAP_TIMEOUT_SECONDS = 1800
 # The 1b caller handlers next runs in JobPass.apply (plan B13 table, B14 step 7).
 CALLER_1B = ("pr_close", "answer", "notice", "refuse_note", "issue_md", "intake_record", "hold_intent", "write")
+# The 1c caller handlers (plan 1c B7 step 4; B13, B14 and B15 add theirs).
+CALLER_1C = ("prepare_reuse", "prepared", "rebootstrap")
 # Rows whose handlers change a spec-input source outside the sync, so
 # J/sync/issue-set.json is deleted with them (plan 2.2, B14 step 7).
 ANSWER_FILE_ROWS = ("8a", "9a", "44v", "44u", "44w", "44x", "44q", "44")
@@ -1495,7 +1503,7 @@ class JobPass:
             if not _linked_dir(sdir) and os.path.lexists(path):
                 os.unlink(path)
         for h, effect in to_run:
-            if h not in CALLER_1B:
+            if h not in CALLER_1B + CALLER_1C:
                 continue
             if h == "pr_close":
                 pr = new.get("pr")
@@ -1517,6 +1525,12 @@ class JobPass:
                 self.effect_hold(d, ctx, new, fields)
             elif h == "write":
                 self.effect_write(d, new, fields)
+            elif h == "prepare_reuse":
+                self.effect_prepare_reuse(d, fields)
+            elif h == "prepared":
+                self.effect_prepared(ctx, new, fields)
+            elif h == "rebootstrap":
+                self.effect_rebootstrap(new, fields)
         if row44:
             fintake.effect_answer(self.paths, new, args["qid"], args["text"])
         old_pi = self.job.get("pending_intent")
@@ -1524,6 +1538,43 @@ class JobPass:
             self.drop_intent(new, old_pi.get("id"))
         if labels_line is not None:
             jobs.append_event(self.paths, self.n, labels_line)
+
+    # 1c caller handlers (plan 1c B7 step 4) -------------------------------------
+    def effect_prepare_reuse(self, d, fields):
+        """Row 66 from prepare: the prepare directive it launches does the
+        snapshot, the reset and the fast-forward of a reused clone (it runs
+        git in the clone under its own lease, and finds a clone a failed first
+        prepare left, which job.json does not name). This handler records
+        which clone that is on the transition line: reuse_clone, the job's
+        worktree when it is a folder, else null (name Inferred)."""
+        if d.state != "prepare":
+            return
+        wt = self.job.get("worktree")
+        fields["reuse_clone"] = wt if isinstance(wt, str) and os.path.isdir(wt) and not os.path.islink(wt) \
+            else None
+
+    def effect_prepared(self, ctx, new, fields):
+        """Row 11: branch, goal_id, worktree and io_dir from the prepare
+        result's `prepared` (the prepare directive wrote the ignore rules, the
+        io folder and in/job.env). A result with no `prepared` (a seam body
+        under E) changes nothing."""
+        prepared = ctx.result.get("prepared") if isinstance(ctx.result, dict) else None
+        if not isinstance(prepared, dict):
+            return
+        for k in ("branch", "goal_id", "worktree", "io_dir"):
+            v = prepared.get(k)
+            if not isinstance(v, str) or not v:
+                raise Refused(f"prepare_result_invalid {k}")
+            new[k] = v
+            fields[k] = v
+
+    def effect_rebootstrap(self, new, fields):
+        """Row 32: the rerunOn re-bootstrap (decisions "The rerunOn
+        re-bootstrap"), the bootstrap commands run again when a file the
+        sync's merge changed matches a rerunOn glob. fields rebootstrap: ran
+        or skipped."""
+        import _flow_factory_prepare as fprepare
+        fields["rebootstrap"] = fprepare.rebootstrap(self.paths, new, self.p.record())
 
     def judge(self, ctx):
         judge = (ctx.result or {}).get("judge") if isinstance(ctx.result, dict) else None
@@ -2309,10 +2360,11 @@ class JobPass:
             line = self.worker_precheck(state)
             if line:
                 return None
-        elif body is None and not (kind == "judge" and state == "intake"):
-            # The intake judge is launched for real (B14 step 11); other
-            # judges and engine directives keep the seam body until their
-            # phase.
+        elif body is None and not (kind == "judge" and state == "intake") \
+                and not (kind == "directive" and state == "prepare"):
+            # The intake judge (B14 step 11) and the prepare directive (1c
+            # B7) are launched for real; other judges and engine directives
+            # keep the seam body until their phase.
             sys.stderr.write(f"SEAM_MISSING=bodies:{kind}:{state} state={state} event=launch_due\n")
             return None
         made = {}
@@ -2442,7 +2494,8 @@ class JobPass:
             "prompt_template": (f"templates/factory/{'resume' if mode == 'resume' else stage}.prompt.md"
                                 if worker else None),
             "model": None,
-            "timeout_seconds": int(_number(timeout, DEFAULT_TIMEOUT_SECONDS, 1)) if worker else None,
+            "timeout_seconds": int(_number(timeout, DEFAULT_TIMEOUT_SECONDS, 1)) if worker
+            else (int(BOOTSTRAP_TIMEOUT_SECONDS) if kind == "directive" and stage == "prepare" else None),
             "allowed_tools": ([t for t in tools if isinstance(t, str)] if isinstance(tools, list) else [])
             if worker else None,
             "max_budget_usd": None, "snapshot_ref": snapshot_ref, "started_at": None, "not_started_reason": None}

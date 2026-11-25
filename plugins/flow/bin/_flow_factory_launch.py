@@ -41,6 +41,13 @@ judge_env builds anew, gives it intake_stdin(issue.md, fact sheet), and
 maps its reply with _flow_factory_intake.map_result into a judge_* or
 stage_failed pending event, charging the reply's total_cost_usd.
 
+A prepare directive (plan 1c B7) is launched the same way, with no claude
+lookup, template or stage budget: the claim writes only started_at, and the
+launcher runs _flow_factory_prepare.run_prepare in its own process while a
+thread renews the lease's heartbeat, then writes the result (prepared, or
+terminal_reason and detail) and a pending stage_succeeded or stage_failed,
+charging nothing.
+
 Before a worker claim (plan 1c B8): the base branch is fetched into the
 main checkout before the job lock is taken; then, under it and for fresh and
 resume launches alike, the launch is refused, with no attempt counted, while
@@ -90,6 +97,7 @@ import signal
 import socket
 import stat
 import subprocess
+import threading
 import time
 import traceback
 from datetime import UTC, datetime, timedelta
@@ -108,6 +116,7 @@ import _flow_factory_git as fgit
 import _flow_factory_intake as intake
 import _flow_factory_schema as schema
 import _flow_factory_sandbox as fsandbox
+import _flow_factory_prepare as fprepare
 # The one start-time form every reader and writer of a lease compares.
 from _flow_factory_caller import lstart
 import _flow_stream  # noqa: F401  (ff.result_event and ff.stream_events import it lazily)
@@ -663,15 +672,17 @@ def cmd_launch(argv):
         # record: next starts launch with its output on /dev/null.
         try:
             kind = directive["kind"]
-            # Phase 1b launches the intake judge; other judges and engine
-            # directives come later.
+            # Phase 1b launches the intake judge and 1c the prepare
+            # directive; other judges and engine directives come later.
             judge = kind == "judge" and stage == "intake"
-            if kind != "worker" and not judge:
+            prepare = kind == "directive" and stage == "prepare"
+            if kind != "worker" and not judge and not prepare:
                 return _not_started(paths, n, job_key, directive, "kind_not_built",
                                     f"FACTORY_REFUSED=kind_not_built directive={did} kind={kind}")
-            # Every judge directive has a null session_id (create_directive):
-            # flow-judge.sh starts a session of its own.
-            if not judge and not directive.get("session_id"):
+            # Every judge and engine directive has a null session_id
+            # (create_directive): flow-judge.sh starts a session of its own,
+            # and prepare runs no session.
+            if not judge and not prepare and not directive.get("session_id"):
                 raise Refused(f"directive_unknown directive={did}")
             # The probe gate (T10, plan 2.12). A missing module refuses: an
             # unchecked record never launches.
@@ -682,15 +693,18 @@ def cmd_launch(argv):
                     raise
                 raise Refused("probes_unchecked (the staleness module is missing)")
             # claude is looked up before the gate, which runs `claude --version`
-            # and would report a missing claude as a stale platform.
-            claude = shutil.which("claude")
-            if not claude:
+            # and would report a missing claude as a stale platform. Prepare
+            # runs no claude, and an engine directive waits only for the
+            # environment group (launch_gate).
+            if not prepare and not shutil.which("claude"):
                 raise Refused(f"claude_missing directive={did}")
             line = staleness.launch_gate(paths.fdir, kind, jobs.setting)
             if line:
                 return _not_started(paths, n, job_key, directive, "probes_stale", line)
             if judge:
                 _claim_judge(paths, n, did, directive, record)
+            elif prepare:
+                _claim_prepare(paths, n, did, directive)
             else:
                 status = _claim_worker(paths, n, job_key, did, stage, directive, job, record, fetch)
                 if status is not None:
@@ -866,6 +880,15 @@ def _claim_judge(paths, n, did, directive, record):
     _write_checked(_directive_path(paths, n, did), directive, None)
 
 
+def _claim_prepare(paths, n, did, directive):
+    """Claim a prepare directive (plan 1c B7 step 2e): started_at only. Its
+    timeout_seconds, each bootstrap command's limit, is the one next wrote
+    (create_directive), not one fixed here; no worker attempt or budget is
+    charged to an engine directive (map-clones R12). Under the job lock."""
+    directive["started_at"] = _utc()
+    _write_checked(_directive_path(paths, n, did), directive, None)
+
+
 def _fresh_tree(paths, n, job, did):
     """Before a fresh launch: refuse a clone whose config changed or that
     holds an untracked nested repository (amendments A.11: no snapshot, no
@@ -969,6 +992,10 @@ class Launcher:
         # The steps of _apply_locked done so far in this process, so a retry
         # after a failure part way does the rest and repeats none.
         self.apply_done = set()
+        # Taken around every job-lock hold of a prepare run, by the run and
+        # by its heartbeat thread alike: the job-lock bookkeeping is per
+        # process, so two threads must not hold it at once.
+        self.mutex = threading.Lock()
         self.paths = jobs.resolve(create=False)
         if os.path.realpath(self.paths.fdir) != os.path.realpath(fdir):
             raise Refused(f"factory_dir_mismatch marker={fdir} current={self.paths.fdir}")
@@ -1040,6 +1067,9 @@ class Launcher:
         self.interpreter = record.get("interpreter") or ""
         if directive.get("kind") == "judge":
             self.run_judge()
+            return
+        if directive.get("kind") == "directive" and directive.get("stage") == "prepare":
+            self.run_prepare(record)
             return
         plugin = ff.PLUGIN_ROOT
         stage = directive["stage"]
@@ -1131,6 +1161,52 @@ class Launcher:
                              heartbeat_at=_utc())
         timed_out = self.watch(timeout + JUDGE_MARGIN_SECONDS, heartbeat, "intake")
         self.finish(timed_out)
+
+    def run_prepare(self, record):
+        """The prepare directive (plan 1c B7), run in this process by
+        _flow_factory_prepare.run_prepare while a thread renews the lease's
+        heartbeat every heartbeatSeconds; then its result, written as a
+        judge's is: outcome completed with event stage_succeeded and
+        `prepared`, or outcome error with event stage_failed, the kind in
+        terminal_reason and its words in `detail`; nothing charged."""
+        heartbeat = jobs.setting("flow.factory.heartbeatSeconds")
+        heartbeat = heartbeat if isinstance(heartbeat, int) and not isinstance(heartbeat, bool) and heartbeat > 0 \
+            else 60
+        stop = threading.Event()
+
+        def beats():
+            while not stop.wait(heartbeat):
+                with self.mutex:
+                    self.beat()
+
+        import contextlib
+
+        @contextlib.contextmanager
+        def lock():
+            with self.mutex, jobs.job_lock(self.paths, self.n):
+                yield
+
+        beater = threading.Thread(target=beats, daemon=True)
+        beater.start()
+        try:
+            out = fprepare.run_prepare(self.paths, self.job, self.directive, record, lock=lock)
+        finally:
+            stop.set()
+            beater.join(timeout=HEARTBEAT_LOCK_SECONDS + 5)
+        failed = out["outcome"] != "completed"
+        event = "stage_failed" if failed else "stage_succeeded"
+        result = {"directive": self.did, "outcome": out["outcome"], "written_at": _utc(), "event": event,
+                  "session_id": None, "num_turns": None, "api_error_status": None, "is_error": None,
+                  "permission_denials": None, "terminal_reason": out["terminal_reason"], "charged_usd": None,
+                  "charge_basis": None, "total_cost_usd": None, "since_last_usd": None}
+        if failed:
+            result["detail"] = out["detail"] or out["terminal_reason"]
+        else:
+            result["prepared"] = out["prepared"]
+        self.log(f"prepare {out['outcome']} {out['terminal_reason'] or ''} {out['detail'] or ''}".rstrip())
+        none = {"charged_usd": None, "basis": None, "total_cost_usd": None, "since_last_usd": None}
+        self.apply(result, none, None, None, event, out["outcome"])
+        self.applied = True
 
     def finish_judge(self, timed_out):
         """The judge's result (plan 5.3 "Judge reply"): map_result over its

@@ -46,7 +46,7 @@ API:
   self_test(settings, runner, env=None, timeout=SELF_TEST_TIMEOUT)
       -> "ok" | "unavailable" | "read_not_refused" | "write_not_refused"
          | "settings_refused"
-  run(argv, settings, cwd, env, timeout, runner) -> RunResult(exit, output,
+  run(argv or command string, settings, cwd, env, timeout, runner) -> RunResult(exit, output,
       refused_host, problem); problem is None, "unavailable" (no runner, or
       it could not be started), "settings_refused" or "timeout"
 """
@@ -248,16 +248,18 @@ def _srt(runner, config, command, cwd, env, timeout):
 
 
 def run(argv, settings, cwd, env, timeout, runner):
-    """Run argv (shell-quoted into one command string) under srt with the
-    worker settings, in cwd, which is the one folder it may write besides
-    the settings' own allowWrite."""
+    """Run argv (shell-quoted into one command string), or argv itself when
+    it is a string (a command string, such as a bootstrap command, which srt
+    runs with the shell), under srt with the worker settings, in cwd, which
+    is the one folder it may write besides the settings' own allowWrite."""
     if runner is None:
         return RunResult(None, "", None, "unavailable")
     try:
         config = srt_settings(settings, [cwd])
     except SettingsRefused:
         return RunResult(None, "", None, "settings_refused")
-    rc, lines, host, problem = _srt(runner, config, shlex.join(argv), cwd, env, timeout)
+    command = argv if isinstance(argv, str) else shlex.join(argv)
+    rc, lines, host, problem = _srt(runner, config, command, cwd, env, timeout)
     return RunResult(rc, "".join(ln + "\n" for ln in lines), host, problem)
 
 

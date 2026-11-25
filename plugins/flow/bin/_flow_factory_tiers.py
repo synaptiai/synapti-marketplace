@@ -348,6 +348,11 @@ def bootstrap_settings(paths, base):
     base is not a branch name, the ref does not resolve, either file cannot
     be read or is not a JSON object, or a value is not a list of non-empty
     strings; a file or section that is absent gives no entries."""
+    # The settings read here, by their full names (the one place in bin/
+    # that names them; references/gate-configuration.md lists them).
+    names = ("flow.factory.bootstrap.commands", "flow.factory.bootstrap.copy", "flow.factory.bootstrap.rerunOn")
+    if tuple(x.rsplit(".", 1)[1] for x in names) != BOOTSTRAP_KEYS:
+        raise BootstrapUnreadable("bootstrap keys out of step")
     if not _branch_ok(base):
         raise BootstrapUnreadable(f"base_invalid {base!r}")
     ref = f"refs/remotes/origin/{base}"

@@ -171,6 +171,22 @@
         "judge": {
           "description": "An intake judge's validated reply, written only when it maps to judge_accept, judge_needs_info or judge_reject; event stays null, since the pending event carries the judge_* name.",
           "$ref": "#/$defs/judge"
+        },
+        "detail": {
+          "description": "A prepare directive's failure, in words: the refusal line, the refused host, the refused write or the path that made the tree dirty (plan 1c B7; name Inferred).",
+          "type": "string"
+        },
+        "prepared": {
+          "description": "What a completed prepare directive made, which row 11 writes into job.json (plan 1c B7; name Inferred).",
+          "type": "object",
+          "required": ["branch", "goal_id", "worktree", "io_dir"],
+          "additionalProperties": false,
+          "properties": {
+            "branch": { "type": "string", "pattern": "^feature/issue-[1-9][0-9]*-" },
+            "goal_id": { "type": "string", "pattern": "^issue-[1-9][0-9]*(-f[1-9][0-9]*)?$" },
+            "worktree": { "type": "string", "pattern": "^/" },
+            "io_dir": { "type": "string", "pattern": "^/" }
+          }
         }
       }
     },

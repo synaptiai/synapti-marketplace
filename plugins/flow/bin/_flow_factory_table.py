@@ -325,7 +325,7 @@ JOB_HANDLERS = ("reason", "build_started", "counter", "round_limit", "attempt_ad
 CALLER_HANDLERS = ("kill", "terminal", "snapshot", "reset", "launch", "no_launch", "write_in", "status_line",
                    "rebuild", "refuse", "create",
                    "pr_close", "answer", "notice", "refuse_note", "issue_md", "intake_record", "hold_intent",
-                   "write", "replay")
+                   "write", "replay", "prepare_reuse", "prepared", "rebootstrap")
 
 _EFFECT_GROUPS = {
     ('handled', 'kill'): [
@@ -533,14 +533,20 @@ _EFFECT_GROUPS = {
     ('handled', 'replay'): [
         'replay the held stage result or event',
     ],
+    ('handled', 'prepare_reuse'): [
+        'prepare: before it reuses a job clone (row 50, and the paths into prepare after rows 44c, 44d, 51 and 51b), snapshot a dirty worktree to refs/flow-factory/issue-N/snapshot-<k> and reset it, as before a fresh worker launch; then fetch and fast-forward the reused branch to the PR head when a PR exists',
+    ],
+    ('handled', 'prepared'): [
+        'branch, goal id, worktree, ignore rules, io directory and job.env written',
+    ],
+    ('handled', 'rebootstrap'): [
+        're-bootstrap on rerunOn',
+    ],
     ('deferred', '1c'): [
         "emit 'confirm <intent>' only to an executor that can confirm (executor_can_confirm)",
         "emit 'confirm <intent>' only to an interactive executor that can confirm (executor_can_confirm); otherwise list it for a terminal confirm",
         "an interactive executor that can confirm (default permission mode) asks for each confirm-tier write in the session, through tier-gate's always-ask on 'flow-factory.sh confirm <intent>'",
         "the interactive executor that can confirm (default permission mode) asks for each write through tier-gate's always-ask on 'flow-factory.sh confirm <intent>'",
-        'prepare: before it reuses a job clone (row 50, and the paths into prepare after rows 44c, 44d, 51 and 51b), snapshot a dirty worktree to refs/flow-factory/issue-N/snapshot-<k> and reset it, as before a fresh worker launch; then fetch and fast-forward the reused branch to the PR head when a PR exists',
-        'branch, goal id, worktree, ignore rules, io directory and job.env written',
-        're-bootstrap on rerunOn',
         'set the blocked question ids',
         'mark the question held',
         "emit 'ask <qid>' to the interactive executor",

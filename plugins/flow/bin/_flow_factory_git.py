@@ -30,6 +30,7 @@ API:
   git(fdir, args, cwd, clone=None, copy_dir=None, timeout=60, extra_env=None)
       -> (rc, out, err)
   config_changed(clone, copy_dir) -> (file, key) or None
+  ignore_lines(fdir) -> [info/exclude line, ...]
   tree_dirty(fdir, clone, copy_dir, n, goal_id) -> bool
   nested_repositories(fdir, clone) -> [clone-relative path, ...]
   snapshot(fdir, clone, copy_dir, n, reason) -> ref
@@ -348,22 +349,38 @@ def _glob_escape(path):
     return re.sub(r"([*?\[\\])", r"\\\1", path)
 
 
-def _excludes(fdir, n, goal_id):
-    """The pathspecs tree_dirty leaves out: the prepare ignore list (design
-    stages L52-L58: journal and goal lock files, auto-log/, watch/,
-    .claude/*.lock, and runs/) and the finalize paths (stages L96: the
-    issue's journal and the job's goal file, when the job has a goal id).
-    glob magic, so `*` does not
-    match `/`, as in an info/exclude line."""
+def ignore_lines(fdir):
+    """The prepare ignore list (design stages L52-L58) as info/exclude
+    lines: the goal lock files, watch/, .claude/*.lock, and, when the
+    journal dir is inside the main checkout, its lock files and auto-log/.
+    Prepare writes these lines and tree_dirty leaves out the same paths
+    (_excludes), so the two cannot drift (map-clones R8). runs/ is ignored by
+    the runs/.gitignore prepare writes."""
     journal, runtime = _flow_dirs(fdir)
     j = _glob_escape(journal) if journal else None
     r = _glob_escape(runtime)
-    pats = [f"{r}/goals/*.lock", f"{r}/watch/**", ".claude/*.lock", f"{r}/runs/**"]
-    if goal_id:
-        pats.append(f"{r}/goals/{_glob_escape(goal_id)}.goal.yaml")
+    lines = [f"{r}/goals/*.lock", f"{r}/watch/", ".claude/*.lock"]
     if j:
-        pats += [f"{j}/*.lock", f"{j}/auto-log/**", f"{j}/issue-{int(n)}.md"]
-    return [f":(exclude,glob){p}" for p in pats]
+        lines += [f"{j}/*.lock", f"{j}/auto-log/"]
+    return lines
+
+
+def _excludes(fdir, n, goal_id):
+    """The pathspecs tree_dirty leaves out: the prepare ignore list
+    (ignore_lines, a folder line as <folder>/**), runs/, and the finalize
+    paths (stages L96: the issue's journal and the job's goal file, when the
+    job has a goal id). glob magic, so `*` does not match `/`, as in an
+    info/exclude line."""
+    journal, runtime = _flow_dirs(fdir)
+    r = _glob_escape(runtime)
+    pats = [x + "**" if x.endswith("/") else x for x in ignore_lines(fdir)]
+    out = pats[:3] + [f"{r}/runs/**"]
+    if goal_id:
+        out.append(f"{r}/goals/{_glob_escape(goal_id)}.goal.yaml")
+    out += pats[3:]
+    if journal:
+        out.append(f"{_glob_escape(journal)}/issue-{int(n)}.md")
+    return [f":(exclude,glob){p}" for p in out]
 
 
 def tree_dirty(fdir, clone, copy_dir, n, goal_id):
