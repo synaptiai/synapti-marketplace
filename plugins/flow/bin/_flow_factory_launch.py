@@ -1186,10 +1186,21 @@ class Launcher:
             with self.mutex, jobs.job_lock(self.paths, self.n):
                 yield
 
+        def child(pid):
+            # Each bootstrap command's runner group, named in the lease as a
+            # worker's claude is, so a kill of the lease (a cancel, a row
+            # that leaves prepare, an expiry) reaches the command too.
+            start = lstart(pid) if pid else None
+            try:
+                with lock():
+                    self.write_lease(child_pid=pid, child_pgid=pid, child_start=start, heartbeat_at=_utc())
+            except Refused as r:
+                self.log(f"lease child not written: {r}")
+
         beater = threading.Thread(target=beats, daemon=True)
         beater.start()
         try:
-            out = fprepare.run_prepare(self.paths, self.job, self.directive, record, lock=lock)
+            out = fprepare.run_prepare(self.paths, self.job, self.directive, record, lock=lock, on_child=child)
         finally:
             stop.set()
             beater.join(timeout=HEARTBEAT_LOCK_SECONDS + 5)

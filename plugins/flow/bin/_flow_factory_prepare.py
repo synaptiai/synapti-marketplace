@@ -60,7 +60,7 @@ API:
   BOOTSTRAP_CACHE_VARS
   branch_name(title, n, taken, check=None) -> str
   check_copy(paths, n, clone, copy_dir, entry) -> None (PrepareFailed)
-  run_prepare(paths, job, directive, record, lock=None) -> result dict
+  run_prepare(paths, job, directive, record, lock=None, on_child=None) -> result dict
   rebootstrap(paths, job, record) -> "ran" | "skipped"   (Refused)
 """
 
@@ -509,9 +509,10 @@ def bootstrap_env(paths, job, record, state):
     return env
 
 
-def _run_commands(paths, n, job, record, commands, timeout):
+def _run_commands(paths, n, job, record, commands, timeout, on_child=None):
     """Each command under the sandbox runner, in order, after the runner's
-    self-test; the first failure raises bootstrap_failed."""
+    self-test; the first failure raises bootstrap_failed. on_child(pid or
+    None) is told of each runner process group as it starts and ends."""
     clone = job["worktree"]
     try:
         settings = flaunch.launch_settings(paths, job, record)
@@ -524,7 +525,7 @@ def _run_commands(paths, n, job, record, commands, timeout):
         raise PrepareFailed("bootstrap_failed", f"sandbox_unavailable self_test={result}")
     env = bootstrap_env(paths, job, record, os.path.join(os.path.dirname(job["io_dir"]), "state"))
     for i, command in enumerate(commands, 1):
-        res = fsandbox.run(command, settings, clone, env, timeout, runner)
+        res = fsandbox.run(command, settings, clone, env, timeout, runner, on_child)
         if res.problem == "timeout":
             raise PrepareFailed("bootstrap_failed", f"command={i} timeout={timeout}")
         if res.problem is not None:
@@ -555,7 +556,7 @@ def _write_bootstrap_list(paths, n, before, after):
                   json.dumps([{"path": p, "sha256": s} for p, s in sorted(out.items())], indent=1) + "\n")
 
 
-def _bootstrap(paths, n, job, record, settings, timeout, reused, copy_dir):
+def _bootstrap(paths, n, job, record, settings, timeout, reused, copy_dir, on_child):
     clone = job["worktree"]
     for entry in settings["copy"]:
         check_copy(paths, n, clone, copy_dir, entry)
@@ -566,7 +567,7 @@ def _bootstrap(paths, n, job, record, settings, timeout, reused, copy_dir):
                 rel, key = found[0]
                 raise PrepareFailed("tree_dirty", f"path={rel}" + (f" key={key}" if key else ""))
         before = _ignored_config_loading(paths, clone, copy_dir)
-        _run_commands(paths, n, job, record, settings["commands"], timeout)
+        _run_commands(paths, n, job, record, settings["commands"], timeout, on_child)
         _write_bootstrap_list(paths, n, before, _ignored_config_loading(paths, clone, copy_dir))
     for entry in settings["copy"]:
         _copy(paths, clone, entry)
@@ -574,16 +575,18 @@ def _bootstrap(paths, n, job, record, settings, timeout, reused, copy_dir):
 
 # ---------------------------------------------------------------- prepare
 
-def run_prepare(paths, job, directive, record, lock=None):
+def run_prepare(paths, job, directive, record, lock=None, on_child=None):
     """The prepare directive (module doc). lock() is the context manager that
     holds the job's lock (default jobs.job_lock), for the snapshot record and
-    the clone_config_changed event."""
+    the clone_config_changed event. on_child(pid or None) is told of each
+    bootstrap command's runner process group as it starts and ends, so the
+    launcher can name it in the lease (a lease's kill then reaches it)."""
     n = int(job["issue"])
     if lock is None:
         def lock():
             return jobs.job_lock(paths, n)
     try:
-        prepared = _prepare(paths, n, job, directive, record if isinstance(record, dict) else {}, lock)
+        prepared = _prepare(paths, n, job, directive, record if isinstance(record, dict) else {}, lock, on_child)
         return {"outcome": "completed", "terminal_reason": None, "detail": None, "prepared": prepared}
     except PrepareFailed as e:
         kind, detail = e.kind, e.detail
@@ -608,7 +611,7 @@ def run_prepare(paths, job, directive, record, lock=None):
     return {"outcome": "error", "terminal_reason": kind, "detail": " ".join(detail.split()), "prepared": None}
 
 
-def _prepare(paths, n, job, directive, record, lock):
+def _prepare(paths, n, job, directive, record, lock, on_child=None):
     F = paths.fdir
     base = job.get("base")
     if not fgit.branch_ok(base):
@@ -652,7 +655,7 @@ def _prepare(paths, n, job, directive, record, lock):
     timeout = directive.get("timeout_seconds")
     timeout = timeout if isinstance(timeout, int) and not isinstance(timeout, bool) and timeout > 0 else 1800
     settings = ftiers.bootstrap_settings(paths, base)
-    _bootstrap(paths, n, view, record, settings, timeout, reused, copy_dir)
+    _bootstrap(paths, n, view, record, settings, timeout, reused, copy_dir, on_child)
     out = fgit._must(F, ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--",
                          "."] + fgit._excludes(F, n, goal_id), wt, copy_dir)
     first = out.split("\0", 1)[0]

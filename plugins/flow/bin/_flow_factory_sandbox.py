@@ -46,7 +46,7 @@ API:
   self_test(settings, runner, env=None, timeout=SELF_TEST_TIMEOUT)
       -> "ok" | "unavailable" | "read_not_refused" | "write_not_refused"
          | "settings_refused"
-  run(argv or command string, settings, cwd, env, timeout, runner) -> RunResult(exit, output,
+  run(argv or command string, settings, cwd, env, timeout, runner, on_start=None) -> RunResult(exit, output,
       refused_host, problem); problem is None, "unavailable" (no runner, or
       it could not be started), "settings_refused" or "timeout"
 """
@@ -191,10 +191,13 @@ def _kill(proc):
         pass
 
 
-def _srt(runner, config, command, cwd, env, timeout):
+def _srt(runner, config, command, cwd, env, timeout, on_start=None):
     """(exit or None, output lines without srt's debug lines, the first
     refused host, problem). The settings file and the output go to a private
-    folder of this process's own, outside any folder the command may write."""
+    folder of this process's own, outside any folder the command may write.
+    on_start(pid) is called once srt has started, in a session and process
+    group of its own whose id is pid, and on_start(None) once it has ended,
+    so a caller can record the group for whoever may have to kill it."""
     tmp = tempfile.mkdtemp(prefix="flow-srt-")
     try:
         sfile = os.path.join(tmp, "srt-settings.json")
@@ -211,6 +214,8 @@ def _srt(runner, config, command, cwd, env, timeout):
                 return None, [], None, "unavailable"
             problem = None
             try:
+                if on_start is not None:
+                    on_start(proc.pid)
                 rc = proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
                 _kill(proc)
@@ -218,6 +223,9 @@ def _srt(runner, config, command, cwd, env, timeout):
             except BaseException:
                 _kill(proc)
                 raise
+            finally:
+                if on_start is not None:
+                    on_start(None)
         lines, host, block, skip, kept = [], None, False, 0, 0
         with open(ofile, "rb") as f:
             for raw in f:
@@ -247,11 +255,12 @@ def _srt(runner, config, command, cwd, env, timeout):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def run(argv, settings, cwd, env, timeout, runner):
+def run(argv, settings, cwd, env, timeout, runner, on_start=None):
     """Run argv (shell-quoted into one command string), or argv itself when
     it is a string (a command string, such as a bootstrap command, which srt
     runs with the shell), under srt with the worker settings, in cwd, which
-    is the one folder it may write besides the settings' own allowWrite."""
+    is the one folder it may write besides the settings' own allowWrite.
+    on_start as for _srt."""
     if runner is None:
         return RunResult(None, "", None, "unavailable")
     try:
@@ -259,7 +268,7 @@ def run(argv, settings, cwd, env, timeout, runner):
     except SettingsRefused:
         return RunResult(None, "", None, "settings_refused")
     command = argv if isinstance(argv, str) else shlex.join(argv)
-    rc, lines, host, problem = _srt(runner, config, command, cwd, env, timeout)
+    rc, lines, host, problem = _srt(runner, config, command, cwd, env, timeout, on_start)
     return RunResult(rc, "".join(ln + "\n" for ln in lines), host, problem)
 
 
