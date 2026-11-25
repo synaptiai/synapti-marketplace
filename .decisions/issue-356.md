@@ -304,6 +304,26 @@ artifacts:
     quotes)
   - keeping the rule's reach; ask again only if that fails
   question_id: q-20261125T113124Z-253fd1
+- type: escalation-asked
+  captured_at: '2026-11-25T13:46:43Z'
+  question_id: q-20261125T134642Z-39294d
+  blocking: 'no'
+  class: decision
+  command: /flow:start 356 (B11)
+  situation:
+  - A note from the user argues text-reading command guards cannot be complete and
+    should be advice
+  - with enforcement below the shell. In 1c the engine itself refuses an in-session
+    person command unless t
+- type: escalation-resolved
+  captured_at: '2026-11-25T13:52:45Z'
+  escalation_field: options
+  outcome:
+  - 'Treat the hook as advice: outside a factory refuse only literal engine names'
+  - stop growing the parser for this
+  - and add a test that a wildcard or cd call from a session in a repository with
+    no factory is refused by the engine itself (exit 4)
+  question_id: q-20261125T134642Z-39294d
 ---
 
 ## Specification
