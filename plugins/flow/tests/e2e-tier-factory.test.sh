@@ -56,12 +56,13 @@
 #        project setting block repeats it through the project's settings
 #        file and is no guard of its own
 #   TF15 (plan B10, decisions "--upload-pack") in a worker, a git fetch,
-#        pull, ls-remote or clone that names a program for the remote side
-#        other than git-upload-pack runs: the option written as a prefix
+#        pull, ls-remote, clone, fetch-pack or archive that names a program
+#        for the remote side other than git-upload-pack runs: the option written as a prefix
 #        (--upload=), clone's -u inside a bundle of short flags (-qu), a
 #        second option after an allowed one, the call behind a wrapper or a
 #        bash -c, a remote.<name>.uploadpack key set with -c, --config or
-#        GIT_CONFIG_KEY_<n>; or the hook is never reached, since the
+#        GIT_CONFIG_KEY_<n>, a command the parser cannot read that names
+#        fetch-pack or archive; or the hook is never reached, since the
 #        command names no factory file; or --upload-pack=git-upload-pack
 #        is denied; or the same commands are touched outside a worker; or
 #        the hook's list of programs and options drifts from the engine's
@@ -1121,15 +1122,21 @@ tf_factory tf15-upload-pack
 # git-upload-pack; Claude Code's own fetches are not guarded) and plan B10's
 # test plan, one payload per program and option of the engine's
 # GIT_FETCH_PROGRAM_OPTS (fetch, pull and clone --upload-pack, ls-remote
-# --upload-pack and --exec, clone -u), each long option by any prefix git
-# takes and clone's -u inside a bundle, as git_fetch_names_program reads
-# them; plus a remote.<name>.uploadpack key from -c, --config or
+# --upload-pack and --exec, clone -u, fetch-pack --upload-pack and --exec,
+# archive --exec), each long option by any prefix git takes and clone's -u
+# inside a bundle, as git_fetch_names_program reads them. fetch-pack's two
+# options and archive's --exec are those of `git help fetch-pack` and
+# `git archive -h` in git 2.55.0; archive's usual program is
+# git-upload-archive, which the one allowed word denies like any other; plus a remote.<name>.uploadpack key from -c, --config or
 # GIT_CONFIG_KEY_<n>. None of these names a factory file.
 e2e_describe "FLOW_FACTORY_JOB set: git calls naming git-upload-pack allowed; each spelling naming /tmp/x denied; the same calls with no worker variable untouched; one denied call without jq; the hook's program list against the engine's"
 for C in 'git fetch --upload-pack=git-upload-pack origin' 'git fetch --upload-pack git-upload-pack origin' \
          'git ls-remote --exec=git-upload-pack origin' 'git clone -u git-upload-pack u d' \
          'git fetch origin' 'git status' 'git add -u' 'git log --exec x' "git rebase --exec 'make test' main" \
-         'git clone -bupstream u d' 'git fetch origin -- --upload-pack=/tmp/x'; do
+         'git clone -bupstream u d' 'git fetch origin -- --upload-pack=/tmp/x' \
+         'git fetch-pack --upload-pack=git-upload-pack r' 'git fetch-pack --exec=git-upload-pack r' \
+         'git archive HEAD' 'git archive --remote=r HEAD' 'git archive --remote r --format=zip HEAD' \
+         'git archive --remote=r --exec=git-upload-pack HEAD' 'git archive --remote r --exec git-upload-pack HEAD'; do
   tf_run FLOW_FACTORY_JOB=issue-7-j1 default "$C"
   tf_expect none "allowed in a worker: $C"
 done
@@ -1141,7 +1148,12 @@ TF15_DENY=('git fetch --upload-pack=/tmp/x' 'git fetch --upload-pack /tmp/x' 'gi
   'git fetch --upload-pack=git-upload-pack --upload-pack=/tmp/x' 'timeout 5 git fetch --upload-pack=/tmp/x'
   "bash -c 'git fetch --upload-pack=/tmp/x'" 'git -C sub fetch --upload-pack=/tmp/x' 'git fetch --upload-pack="$P"'
   'git fetch "--upload-pack=git-upload-pack /tmp/x"' 'git clone -qu/tmp/x u d' 'git -c remote.origin.UploadPack=/tmp/x fetch'
-  'env -u git git fetch --upload-pack=/tmp/x' 'g""it fetch --upload=/tmp/x')
+  'env -u git git fetch --upload-pack=/tmp/x' 'g""it fetch --upload=/tmp/x'
+  'git fetch-pack --upload-pack=/tmp/x r' 'git fetch-pack --exec=/tmp/x r'
+  'git fetch-pack --upload-pack=git-upload-pack --exec=/tmp/x r' 'git fetch-pack --upl=/tmp/x r'
+  'git archive --remote=r --exec=/tmp/x HEAD' 'git archive --remote r --exec /tmp/x HEAD'
+  'git archive --remote=r --ex=/tmp/x HEAD' 'git archive --remote=r --exec=git-upload-archive HEAD'
+  "git fetch-pack r 'x" "git archive --remote=r 'x")
 for C in "${TF15_DENY[@]}"; do
   tf_run FLOW_FACTORY_JOB=issue-7-j1 default "$C"
   tf_expect deny "denied in a worker: $C"
@@ -1163,12 +1175,13 @@ for C in 'sudo -u git flow-factory.sh cancel 7' 'env -u git flow-factory.sh canc
   tf_expect ask "outside a worker, a person call behind a wrapper whose value is git: $C"
 done
 # The list test: the hook's own list, printed by sourcing the library, and
-# the engine's GIT_FETCH_PROGRAM_OPTS, each as sorted <program>:<options>.
+# the engine's GIT_FETCH_PROGRAM_OPTS, each as <program>:<options>, the lines
+# sorted as whole lines on both sides (fetch-pack: sorts before fetch:).
 _e2e_exec /bin/bash -c '. "$1" && for e in $_TF_GIT_PROGRAM_OPTS; do printf "%s\n" "$e"; done | LC_ALL=C sort' tf15-list \
   "$E2E_ACTIVE_PLUGIN/hooks/scripts/lib/tier-factory.sh"
 TF15_SHELL=$E2E_OUT
 fe_py "import _flow_factory as F
-for k in sorted(F.GIT_FETCH_PROGRAM_OPTS): print(k + ':' + ','.join(F.GIT_FETCH_PROGRAM_OPTS[k]))"
+for e in sorted(k + ':' + ','.join(v) for k, v in F.GIT_FETCH_PROGRAM_OPTS.items()): print(e)"
 e2e_expect_equal "$E2E_OUT" "$TF15_SHELL" "the hook's list of programs and options equals the engine's GIT_FETCH_PROGRAM_OPTS"
 e2e_expect_equal no "$([ -z "$TF15_SHELL" ] && echo yes || echo no)" "the hook's list is empty"
 e2e_expect_clean_edges

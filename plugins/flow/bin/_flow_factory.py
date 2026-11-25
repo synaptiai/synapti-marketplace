@@ -1838,12 +1838,16 @@ GIT_STASH_SUBCOMMANDS = {"list", "show", "push", "save", "pop", "apply", "drop",
 # The git remote subcommands that reach the remote, and so run the program
 # the config names for it.
 GIT_REMOTE_CONTACTS = {"add", "prune", "set-head", "show", "update"}
-# The read commands that reach a remote, each with the long options (by
-# whole name; git takes any unambiguous prefix) that name a program to run
-# for it on the remote side, which for a local path or an ssh address runs
-# on this machine. git clone also takes the program as -u.
+# The commands that reach a remote, each with the long options (by whole
+# name; git takes any unambiguous prefix) that name a program to run for it
+# on the remote side, which for a local path or an ssh address runs on this
+# machine. git clone also takes the program as -u. fetch-pack and archive
+# are not in GIT_READS, so a call to either is already a write to
+# UNRESOLVED_REPO; they are listed so that the worker's git guard in
+# hooks/scripts/lib/tier-factory.sh, whose list a test pins to this one,
+# reads them too.
 GIT_FETCH_PROGRAM_OPTS = {"fetch": ("upload-pack",), "pull": ("upload-pack",), "ls-remote": ("upload-pack", "exec"),
-                          "clone": ("upload-pack",)}
+                          "clone": ("upload-pack",), "fetch-pack": ("upload-pack", "exec"), "archive": ("exec",)}
 # git clone's one-letter options: those that take a value.
 GIT_CLONE_SHORT_VALUES = set("objc")
 # Config keys that make a fetch or push run another program: the program
@@ -2235,10 +2239,11 @@ def git_names_template(rest):
 
 
 def git_fetch_names_program(name, rest):
-    """Whether a fetch, pull, ls-remote or clone call names a program for the
-    remote side to run: --upload-pack or ls-remote's --exec, by any prefix
-    git takes; clone's -u, or a remote program key set with clone's -c or
-    --config."""
+    """Whether a call to one of GIT_FETCH_PROGRAM_OPTS names a program for
+    the remote side to run: --upload-pack or the --exec of ls-remote,
+    fetch-pack or archive, by any prefix git takes; clone's -u, or a remote
+    program key set with clone's -c or --config. git_read calls it only for
+    the commands in GIT_READS (fetch, pull, ls-remote and clone)."""
     names = GIT_FETCH_PROGRAM_OPTS[name]
     for w in rest:
         if w == "--":
