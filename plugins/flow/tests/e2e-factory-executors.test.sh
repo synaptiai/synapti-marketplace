@@ -32,6 +32,18 @@
 #   EX-H10 own_session takes its folder from the caller's XDG_STATE_HOME or
 #         HOME instead of the probe record's sessions_root
 #   EX-P1 presence holds for an ended session, an old heartbeat or a worker
+#   S4    executor_can_confirm comes from the heartbeat alone, so a headless
+#         pass beside a default-mode session launches a confirm item (T:66bp)
+#   S5    the mode does not decide it: auto mode launches, or default parks
+#   S5b   another session's heartbeat vouches for the caller's pass
+#   S5w   a mode record older than the call window still gives the mode
+#   S6    executor_can_confirm waits on P14, or interactive_presence ignores it
+#   S7    presence holds for an old heartbeat, an ended or non-claude pid, a
+#         lease's child or a stale interactive group, or fails a fresh one
+#   S8    failure_needs_person reads the live tree, another directive's
+#         result, or a kind a retry can change
+#   S12   an approve job with a default-mode session has no row (refused)
+#   S13   row 41p cannot be reached with a real executor_can_confirm
 #
 # Every expected value is written by hand from plan B11 or the design line
 # named in each scenario; none is taken from the code under test.
@@ -425,4 +437,422 @@ import _flow_factory_jobs as jobs
 import _flow_factory_executor as fexec
 print('ended', fexec.presence(jobs.resolve(create=False), time.time()))"
 e2e_expect_line "ended None"
+fi
+
+# ---------------------------------------------------------------- B12 helpers
+# The four 1c facts through next (plan 1c B12): executor_can_confirm read
+# through launch_due in build (T:40b when false, T:66bp when true, with
+# tiers.push confirm), interactive_presence through question_stored (T:67
+# when true, T:67b when false), failure_needs_person through prepare's
+# stage_failed (T:12 when true). Every run of next is the test entry point E
+# with a seam for the 1d-1g facts only.
+#
+# ex_jobs_base — ex_base, plus issue 7 (and 8) in the world.
+ex_jobs_base() {
+  ex_base
+  fe_world_issue 7 "Add a port setting" "The service needs a port setting."
+  fe_world_issue 8 "Add a host setting" "The service needs a host setting."
+  printf '{}\n' > "$E2E_DIR/empty.json"
+}
+# ex_build7 — job 7 in build, launch due (no directive, no slot held), with
+# its clone, a worker stand-in that succeeds and build's first-launch prompt.
+ex_build7() {
+  fe_job 7 build "d['vouch_at'] = '2026-11-16T00:00:00Z'; d['build_started'] = True"
+  fe_job_clone 7
+  e2e_plugin_copy templates/factory/build.prompt.md 'RUN: true'
+  fe_worker_says 'worker-result={"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0.05}'
+}
+# ex_tier <jq filter> — edit the user settings file.
+ex_tier() { fe_settings "$(jq -c "$1" "$E2E_HOME/.claude/settings.flow.json")"; }
+# ex_e [--no-mode] <session> <mode> <executor> [fixture] — E's next below the
+# session's ancestor (fixture default ordinary.json).
+ex_e() {
+  local opts=()
+  if [ "${1:-}" = --no-mode ]; then opts+=(--no-mode); shift; fi
+  _fe_py_cmd fe_e "${4:-ordinary.json}" next --executor "$3" || return 1
+  fe_session_stub ${opts[@]+"${opts[@]}"} "$1" "$2" "${FE_CMD[@]}"
+}
+# ex_rows <n> — the job's transition rows, in order.
+ex_rows() { jq -r 'select(.type == "transition") | .row' "$EX_F/jobs/issue-$1/events.jsonl" 2>/dev/null | tr '\n' ' ' | sed 's/ $//'; }
+# ex_last <n> <event> — the row of the job's last transition line for event.
+ex_last() { jq -r --arg e "$2" 'select(.type == "transition" and .event == $e) | .row' "$EX_F/jobs/issue-$1/events.jsonl" 2>/dev/null | tail -n 1; }
+ex_job() { jq -r "$2" "$EX_F/jobs/issue-$1/job.json" 2>/dev/null; }
+# ex_wait_worker <directive> — wait for job 7's worker result and launcher.
+ex_wait_worker() {
+  local lp
+  fe_wait_for 45 "[ -f '$EX_F/jobs/issue-7/results/$1.json' ]"
+  lp=$(jq -r '.launcher_pid // empty' "$EX_F/jobs/issue-7/directives/$1.lease.json" 2>/dev/null)
+  [ -z "$lp" ] || fe_wait_for 15 "! kill -0 $lp 2>/dev/null"
+}
+# ex_heartbeat <session> — the session's heartbeat, written by
+# write_heartbeat below its ancestor, from a mode record written just before.
+ex_heartbeat() {
+  fe_session_stub "$1" "$2" true
+  ex_py "$1" "print('heartbeat', fexec.write_heartbeat(paths) is not None)"
+  e2e_expect_line "heartbeat True"
+}
+EX_QSEQ=0
+# ex_question <n> — a stored question_stored event of job n, as the launcher
+# stores one.
+ex_question() {
+  EX_QSEQ=$((EX_QSEQ + 1))
+  mkdir -p "$EX_F/jobs/issue-$1/pending"
+  jq -n '{event: "question_stored", args: {}, channel: "launcher",
+    caller: {pid: 4242, start: "Mon Nov 16 00:00:00 2026", ancestry: [4242, 1]}, facts: {},
+    raised_at: "2026-11-16T00:00:00Z"}' > "$EX_F/jobs/issue-$1/pending/$(printf '%020d' "$EX_QSEQ")-question_stored.json"
+}
+# ex_build8 — job 8 in build with a running worker: its current directive
+# and a live lease (launcher and child a sleep of the scenario's).
+ex_build8() {
+  local s
+  fe_job 8 build "d['vouch_at'] = '2026-11-16T00:00:00Z'; d['build_started'] = True; d['holds_slot'] = True; d['directive'] = 'issue-8-j1-build-1'"
+  fe_directive issue-8-j1-build-1 "d['started_at'] = '2026-11-16T00:00:00Z'"
+  ( exec sleep 300 ) < /dev/null > /dev/null 2>&1 &
+  EX_W8=$!
+  _fe_register "$EX_W8"
+  s=$(_fe_lstart "$EX_W8")
+  ex_lease8 "$EX_W8" "$s"
+}
+# ex_lease8 <child pid> <child start> — job 8's lease, launcher and heartbeat
+# live, naming that child.
+ex_lease8() {
+  jq -n --argjson lp "$EX_W8" --arg ls "$(_fe_lstart "$EX_W8")" --argjson cp "$1" --arg cs "$2" --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '{directive: "issue-8-j1-build-1", kind: "worker", host: "fe-host", launcher_pid: $lp, launcher_start: $ls,
+      started_at: $now, heartbeat_at: $now, child_pid: $cp, child_pgid: $cp, child_start: $cs, revoked_at: null}' \
+    > "$EX_F/jobs/issue-8/directives/issue-8-j1-build-1.lease.json"
+}
+# ex_presence <what> <want row> — job 8's question_stored through a headless
+# pass of E whose seam gives no unbuilt fact (so no launch is decided): the
+# row that applied, 67 when interactive_presence is true, 67b when false.
+ex_presence() {
+  ex_question 8
+  fe_e "$E2E_DIR/empty.json" next --executor headless
+  e2e_expect_equal 0 "$E2E_RC" "$1: next exit status ($E2E_ERR)"
+  e2e_expect_equal "$2" "$(ex_last 8 question_stored)" "$1: the question_stored row"
+}
+
+# ---------------------------------------------------------------- S4
+if ex_run S4; then
+_flow_test_begin "executor: a headless next beside a live default-mode session parks a confirm item (T:40b), and leaves the park when the key changes (T:41b) (S4, AC9)"
+fe_new ex-s4-headless-confirm
+# Source: plan B12 risk row and S4; T:facts.executor_can_confirm ("False for
+# the headless runner"); T:40b's guard (tier_confirm_blocking true,
+# executor_can_confirm false) and its effects (waiting_operator, reason
+# tier_confirm); design e2e_tests L98 ("leaves when the key changes (row
+# 41b)"); T:41b's guard (park_tier_confirm true, tier_confirm_blocking
+# false). The headless next runs below the default-mode session itself, so
+# only the executor flag can make the fact false.
+ex_jobs_base
+ex_build7
+ex_tier '.tiers.push = "confirm"'
+e2e_describe "session s1 in default mode with a fresh heartbeat; job 7 in build, launch due, tiers.push confirm; next --executor headless below s1's ancestor; then tiers.push journal and one more headless pass"
+ex_heartbeat s1 default
+ex_e s1 default headless
+e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
+e2e_expect_equal 40b "$(ex_rows 7)" "rows after the headless pass"
+e2e_expect_equal "waiting_operator tier_confirm null" "$(ex_job 7 '"\(.state) \(.reason) \(.directive)"')" "state, reason, directive"
+ex_tier '.tiers.push = "journal"'
+ex_e s1 default headless
+e2e_expect_equal 0 "$E2E_RC" "next exit status after the key changed ($E2E_ERR)"
+e2e_expect_equal "40b 41b" "$(ex_rows 7 | cut -d' ' -f1-2)" "rows after the key changed"
+e2e_expect_equal no "$([ "$(ex_job 7 .state)" = waiting_operator ] && echo yes || echo no)" "the job left waiting_operator"
+D=$(ex_job 7 .directive); [ "$D" != null ] && ex_wait_worker "$D"
+fe_art_state 7
+fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- S5
+if ex_run S5; then
+_flow_test_begin "executor: an interactive next parks a confirm item in auto mode (T:40b) and launches in default mode (T:66bp) (S5, AC9)"
+fe_new ex-s5-auto
+# Source: plan B12 S5; design e2e_tests L98; T:facts.executor_can_confirm
+# ("false in auto mode"); T:40b and T:66bp's guards.
+ex_jobs_base
+ex_build7
+ex_tier '.tiers.push = "confirm"'
+e2e_describe "session s1 in auto mode; job 7 in build, launch due, tiers.push confirm; next --executor interactive below s1"
+ex_e s1 auto interactive
+e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
+e2e_expect_equal "auto" "$(ex_hb .permission_mode)" "the heartbeat's mode"
+e2e_expect_equal 40b "$(ex_rows 7)" "rows in auto mode"
+e2e_expect_equal "waiting_operator tier_confirm" "$(ex_job 7 '"\(.state) \(.reason)"')" "state, reason"
+fe_art_state 7
+fe_session_stub_end s1
+fe_new ex-s5-default
+e2e_describe "the same in default mode"
+ex_jobs_base
+ex_build7
+ex_tier '.tiers.push = "confirm"'
+ex_e s1 default interactive
+e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
+e2e_expect_equal 66bp "$(ex_rows 7)" "rows in default mode"
+e2e_expect_equal "build issue-7-j1-build-1" "$(ex_job 7 '"\(.state) \(.directive)"')" "state, directive"
+ex_wait_worker issue-7-j1-build-1
+fe_art_state 7
+fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- S5b
+if ex_run S5b; then
+_flow_test_begin "executor: another session's heartbeat written during an auto session's pass never vouches for it (S5b, AC9)"
+fe_new ex-s5b-other-session
+# Source: plan B12 interface contract (the heartbeat's claude_pid and
+# claude_start must be the caller's own claude ancestor; a heartbeat that
+# another session rewrote between this pass's write and its read gives
+# false); spec ("a heartbeat written by another session never vouches for
+# the caller"); T:40b. The order is made with the global lock: s2's next
+# writes its heartbeat, then waits for the lock in its first phase while s1
+# writes its own default-mode heartbeat; the lock is then let go.
+ex_jobs_base
+ex_build7
+ex_tier '.tiers.push = "confirm"'
+e2e_describe "sessions s1 (default) and s2 (auto); the global lock held; s2's next --executor interactive in the background; once the heartbeat names s2, s1 writes its heartbeat; the lock let go"
+fe_session_stub s1 default true
+fe_session_stub s2 auto true
+ex_anc s1; EX_P1="$EX_PID"
+ex_anc s2; EX_P2="$EX_PID"
+fe_bg lock fe_py "import os, time
+import _flow_factory_jobs as jobs
+p = jobs.resolve(create=False)
+with jobs.global_lock(p, timeout=5):
+    print('held', flush=True)
+    t = time.time()
+    while not os.path.exists('$E2E_DIR/release') and time.time() - t < 30:
+        time.sleep(0.05)"
+fe_wait_for 15 "grep -q held '$E2E_DIR/bg-lock.out'"
+_fe_py_cmd fe_e ordinary.json next --executor interactive
+fe_session_stub --bg s2 auto "${FE_CMD[@]}"
+EX_N2="$FE_SESSION_LAST"
+fe_wait_for 15 "[ \"\$(jq -r .claude_pid '$EX_HB' 2>/dev/null)\" = '$EX_P2' ]"
+e2e_expect_equal "$EX_P2|auto" "$(ex_hb '"\(.claude_pid)|\(.permission_mode)"')" "the heartbeat s2's next wrote"
+ex_heartbeat s1 default
+e2e_expect_equal "$EX_P1|default" "$(ex_hb '"\(.claude_pid)|\(.permission_mode)"')" "the heartbeat s1 wrote while s2 waits"
+: > "$E2E_DIR/release"
+fe_bg_wait lock 15
+fe_session_stub_wait s2 "$EX_N2"
+e2e_expect_equal 0 "$E2E_RC" "s2's next exit status ($E2E_ERR)"
+e2e_expect_equal 40b "$(ex_rows 7)" "rows of s2's pass"
+e2e_expect_equal "waiting_operator tier_confirm null" "$(ex_job 7 '"\(.state) \(.reason) \(.directive)"')" "state, reason, directive"
+fe_art_state 7
+fe_session_stub_end s1
+fe_session_stub_end s2
+fi
+
+# ---------------------------------------------------------------- S5w
+if ex_run S5w; then
+_flow_test_begin "executor: a mode record older than the call window leaves the mode unknown, so a confirm item parks (S5w, AC9)"
+fe_new ex-s5w-old-record
+# Source: plan B12 S5w (B11's EX-H8 inputs); B11 interface contract (with no
+# command the record's at must be at most 10 s before the caller started);
+# T:facts.executor_can_confirm ("false when the mode is unknown"); T:40b,
+# T:66bp.
+ex_jobs_base
+ex_build7
+ex_tier '.tiers.push = "confirm"'
+e2e_describe "session s1; its default-mode record seeded with at 30 s before the next that reads it (the stub writes none); next --executor interactive below s1"
+fe_session_stub --no-mode s1 default true
+ex_seed s1 default -30
+ex_e --no-mode s1 default interactive
+e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
+e2e_expect_equal unknown "$(ex_hb .permission_mode)" "the heartbeat's mode"
+e2e_expect_equal 40b "$(ex_rows 7)" "rows with the old record"
+fe_art_state 7
+fe_session_stub_end s1
+fe_new ex-s5w-fresh-record
+e2e_describe "the same with the record's at now"
+ex_jobs_base
+ex_build7
+ex_tier '.tiers.push = "confirm"'
+fe_session_stub --no-mode s1 default true
+ex_seed s1 default 0
+ex_e --no-mode s1 default interactive
+e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
+e2e_expect_equal default "$(ex_hb .permission_mode)" "the heartbeat's mode"
+e2e_expect_equal 66bp "$(ex_rows 7)" "rows with the fresh record"
+ex_wait_worker issue-7-j1-build-1
+fe_art_state 7
+fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- S6
+if ex_run S6; then
+_flow_test_begin "executor: with P14 not go, a default-mode session can still confirm (T:66bp) but holds no question (T:67b) (S6)"
+fe_new ex-s6-p14
+# Source: plan B12 S6; design e2e_tests L89; T:facts.executor_can_confirm
+# ("without the P14 condition, because confirming holds no question") and
+# T:facts.interactive_presence ("The record must also say P14 passed");
+# T:66bp, T:67b. Job 8 is a second job whose worker stored a question.
+ex_jobs_base
+fe_record "d['probes']['P14']['result'] = 'no-go'"
+ex_build7
+ex_build8
+ex_tier '.tiers.push = "confirm" | .flow.factory.concurrency = 2'
+e2e_describe "concurrency 2; P14 no-go in the probe record; session s1 in default mode; job 7 in build, launch due, tiers.push confirm; job 8 in build with a running worker; next --executor interactive below s1; then job 8's stored question in a headless pass"
+ex_e s1 default interactive
+e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
+e2e_expect_equal "default|no-go" "$(ex_hb '"\(.permission_mode)|\(.p14)"')" "the heartbeat's mode and P14"
+e2e_expect_equal 66bp "$(ex_rows 7)" "job 7's rows: executor_can_confirm true"
+ex_wait_worker issue-7-j1-build-1
+ex_presence "P14 no-go" 67b
+fe_art_state 7
+fe_art_state 8
+fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- S7
+if ex_run S7; then
+_flow_test_begin "executor: no presence for an old heartbeat, an ended session, a process not named claude, a worker, or a stale interactive group; presence for a fresh one (S7)"
+fe_new ex-s7-presence-edges
+# Source: plan B12 S7 (map-seams S7); T:facts.interactive_presence (the
+# claude pid alive, no lease's child, heartbeat_at younger than
+# presenceTimeoutSeconds, 300; the record says P14 passed); plan B12
+# interface contract (the interactive group not stale; staleness's
+# interactive check: the group's claude version is the installed one);
+# T:67, T:67b. Each false case is next to the true control it changes one
+# input of.
+ex_jobs_base
+ex_build8
+e2e_describe "job 8 in build with a running worker; session s1's fresh default heartbeat; then job 8's stored question in a headless pass with that heartbeat, with heartbeat_at 301 s old, 299 s old, naming a pid that has ended, naming a sleep, naming s1 while s1 is job 8's lease child, and with the interactive group stale"
+ex_heartbeat s1 default
+cp "$EX_HB" "$E2E_DIR/hb-fresh.json"
+ex_presence "fresh heartbeat" 67
+ex_ago() { "$(fe_python)" -I -c 'import sys, time; print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - int(sys.argv[1]))))' "$1"; }
+jq --arg t "$(ex_ago 301)" '.heartbeat_at = $t' "$E2E_DIR/hb-fresh.json" > "$EX_HB"
+ex_presence "heartbeat 301 s old" 67b
+jq --arg t "$(ex_ago 290)" '.heartbeat_at = $t' "$E2E_DIR/hb-fresh.json" > "$EX_HB"
+ex_presence "heartbeat 290 s old" 67
+EX_DEAD=$(_fe_in_scratch sh -c 'echo $$')
+jq --argjson p "$EX_DEAD" '.claude_pid = $p' "$E2E_DIR/hb-fresh.json" > "$EX_HB"
+ex_presence "a pid that has ended" 67b
+( exec sleep 120 ) < /dev/null > /dev/null 2>&1 &
+EX_SL=$!
+_fe_register "$EX_SL"
+jq --argjson p "$EX_SL" --arg s "$(_fe_lstart "$EX_SL")" '.claude_pid = $p | .claude_start = $s' "$E2E_DIR/hb-fresh.json" > "$EX_HB"
+ex_presence "a pid whose program is not claude" 67b
+cp "$E2E_DIR/hb-fresh.json" "$EX_HB"
+ex_anc s1
+ex_lease8 "$EX_PID" "$EX_START"
+ex_presence "s1 as job 8's lease child" 67b
+ex_lease8 "$EX_W8" "$(_fe_lstart "$EX_W8")"
+ex_presence "the lease child back to the worker" 67
+fe_record "d['groups']['interactive']['keyed_on']['claude_version'] = '2.1.300 (Claude Code)'"
+ex_presence "the interactive group stale" 67b
+fe_art_state 8
+fe_session_stub_end s1
+fe_new ex-s7-stale-confirm
+# Source: plan B12 interface contract (executor_can_confirm needs the
+# interactive group not stale); T:40b.
+e2e_describe "the interactive group stale; session s1 in default mode; job 7 in build, launch due, tiers.push confirm; next --executor interactive below s1"
+ex_jobs_base
+fe_record "d['groups']['interactive']['keyed_on']['claude_version'] = '2.1.300 (Claude Code)'"
+ex_build7
+ex_tier '.tiers.push = "confirm"'
+ex_e s1 default interactive
+e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
+e2e_expect_equal 40b "$(ex_rows 7)" "rows with the interactive group stale"
+fe_art_state 7
+fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- S8
+if ex_run S8; then
+_flow_test_begin "executor: prepare's failure needs a person only for bootstrap_failed, copy_refused and tree_dirty in a prepare directive's result (S8)"
+# Source: plan B12 S8 and failure modes (map-seams R5: the fact reads the
+# result's kind, not the live tree); T:facts.failure_needs_person; design
+# step invariant 10 (it reads terminal_reason only from a result whose
+# directive is kind directive, stage prepare); T:12 (needs_human, reason
+# prepare_failed), T:39 (attempt + 1, relaunch), T:43x (clone config
+# changed).
+# ex_prep_failed <terminal reason> [directive edits] — job 7 in prepare, its
+# current directive issue-7-j1-prepare-1 (an engine directive), its error
+# result with that terminal_reason and the launcher's stage_failed event.
+ex_prep_failed() {
+  local j="$EX_F/jobs/issue-7" did=issue-7-j1-prepare-1
+  fe_job 7 prepare "d['vouch_at'] = '2026-11-16T00:00:00Z'; d['directive'] = '$did'; d['holds_slot'] = True; ${3:-}"
+  fe_directive "$did" "d['kind'] = 'directive'; d['session_id'] = None; d['prompt_template'] = None; d['allowed_tools'] = None; d['timeout_seconds'] = 1800; ${2:-}"
+  mkdir -p "$j/results" "$j/pending"
+  jq -n --arg d "$did" --arg r "$1" '{directive: $d, outcome: "error", written_at: "2026-11-16T00:00:00Z",
+    event: "stage_failed", session_id: null, num_turns: null, api_error_status: null, is_error: null,
+    permission_denials: null, terminal_reason: $r, charged_usd: null, charge_basis: null, total_cost_usd: null,
+    since_last_usd: null}' > "$j/results/$did.json"
+  jq -n --arg d "$did" '{event: "stage_failed", args: {directive: $d}, channel: "launcher",
+    caller: {pid: 4242, start: "Mon Nov 16 00:00:00 2026", ancestry: [4242, 1]}, facts: {},
+    raised_at: "2026-11-16T00:00:00Z"}' > "$j/pending/$(printf '%020d' 1)-stage_failed.json"
+}
+for EX_CASE in bootstrap_failed:12:needs_human copy_refused:12:needs_human tree_dirty:12:needs_human fetch_failed:39:prepare clone_refused:39:prepare spec_stage:39:prepare config_changed:43x:needs_human; do
+  EX_K=${EX_CASE%%:*}; EX_WANT=${EX_CASE#*:}
+  fe_new "ex-s8-$EX_K"
+  ex_jobs_base
+  case "$EX_K" in
+    spec_stage)
+      e2e_describe "job 7 in prepare; its current directive's record names stage spec; the result's terminal_reason bootstrap_failed"
+      ex_prep_failed bootstrap_failed "d['stage'] = 'spec'" ;;
+    config_changed)
+      e2e_describe "job 7 in prepare with its clone, whose config changed; the result's terminal_reason fetch_failed"
+      ex_prep_failed fetch_failed
+      fe_job_clone 7
+      _fe_in_scratch git -C "$(ex_job 7 .worktree)" config filter.fe.clean true ;;
+    tree_dirty)
+      e2e_describe "job 7 in prepare with its clone clean (the reset ran); the result's terminal_reason tree_dirty"
+      ex_prep_failed tree_dirty
+      fe_job_clone 7 ;;
+    *)
+      e2e_describe "job 7 in prepare; the result's terminal_reason $EX_K"
+      ex_prep_failed "$EX_K" ;;
+  esac
+  fe_e ordinary.json next --executor headless
+  e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
+  e2e_expect_equal "${EX_WANT%%:*}" "$(ex_last 7 stage_failed)" "the stage_failed row"
+  e2e_expect_equal "${EX_WANT#*:}" "$(ex_job 7 .state)" "state"
+  [ "${EX_WANT%%:*}" = 12 ] && e2e_expect_equal prepare_failed "$(ex_job 7 .reason)" "reason"
+  fe_art_state 7
+done
+fi
+
+# ---------------------------------------------------------------- S12
+if ex_run S12; then
+_flow_test_begin "executor: in approve a default-mode session cannot confirm, so the confirm item parks and the pair is not refused (S12)"
+fe_new ex-s12-approve
+# Source: plan B12 S12 (map-seams R3); plan B12 interface contract (the job's
+# state not approve); T:40b and T:40l (approve is in their from lists; 66bp
+# and 66p, the rows with executor_can_confirm true, are not, so with it true
+# no row wins and the pair is refused). In approve the one path key is
+# issueUpdate, which is also the key of 40b's undo of ready, so the
+# blocking-write rule moves the park to row 40l (T:40b's effect text: "a key
+# that is confirm and unconfirmed for that undo parks through row 40l
+# instead"); the plan's T:40b is not reachable with tiers.issueUpdate
+# confirm.
+ex_jobs_base
+fe_job 7 approve "d['vouch_at'] = '2026-11-16T00:00:00Z'; d['build_started'] = True"
+ex_tier '.tiers.issueUpdate = "confirm"'
+printf '%s\n' '{"default_unbuilt": false, "unbuilt": {"*": {"automerge_enabled": true}}}' > "$E2E_DIR/approve.json"
+e2e_describe "job 7 in approve, launch due, tiers.issueUpdate confirm; the seam gives automerge_enabled true and the other unbuilt facts false; session s1 in default mode; next --executor interactive below s1"
+ex_e s1 default interactive "$E2E_DIR/approve.json"
+e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR $E2E_OUT)"
+e2e_expect_no_line TRANSITION_REFUSED
+e2e_expect_equal 40l "$(ex_rows 7)" "rows"
+e2e_expect_equal waiting_operator "$(ex_job 7 .state)" "state"
+fe_art_state 7
+fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- S13
+if ex_run S13; then
+_flow_test_begin "executor: a tier-confirm park whose session can confirm resumes through row 41p, with only its 1g fact from the seam (S13)"
+fe_new ex-s13-41p
+# Source: plan B12 S13; decisions "Row 41p" (shown with a real
+# executor_can_confirm and only its 1g fact from the seam); T:41p (park
+# tier_confirm, tier_confirm_blocking true, executor_can_confirm true ->
+# resume_state).
+ex_jobs_base
+fe_job 7 waiting_operator "d['vouch_at'] = '2026-11-16T00:00:00Z'; d['reason'] = 'tier_confirm'; d['resume_state'] = 'intake'"
+ex_tier '.tiers.prCreate = "confirm"'
+printf '%s\n' '{"unbuilt": {"*": {"pending_undo_ready": false}}}' > "$E2E_DIR/undo.json"
+e2e_describe "job 7 in waiting_operator, reason tier_confirm, resume_state intake, tiers.prCreate confirm; the seam gives pending_undo_ready false and nothing else; session s1 in default mode; next --executor interactive below s1"
+ex_e s1 default interactive "$E2E_DIR/undo.json"
+e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
+e2e_expect_equal 41p "$(ex_last 7 sync_tick)" "the sync_tick row"
+e2e_expect_equal intake "$(ex_job 7 .state)" "state"
+fe_art_state 7
+fe_session_stub_end s1
 fi

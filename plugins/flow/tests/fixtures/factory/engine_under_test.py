@@ -14,15 +14,20 @@ The fixture is a JSON object with at most these keys (plan 2.11):
   default_unbuilt  bool, the value of every unbuilt fact the fixture does not name
   derived_inputs   {"prepush_fails": bool}
   built_inputs     {"group_gone": bool, "unvouched_session_action": bool}
-  bodies           {"<kind>:<stage>": outcome}
+  bodies           {"<kind>:<stage>": outcome}, never judge:intake (1b) or
+                   directive:prepare (1c), which run for real
   timeouts         {"bootstrap_seconds": <whole number of at least 1>}: the
                    prepare directive's per-command bootstrap timeout, which
                    E sets in the engine's own process before main runs, so
                    next writes it into the directive it creates (plan 1c B7)
-Any other key, a name under timeouts other than bootstrap_seconds, or a fact under unbuilt or built_inputs that the seam may not
-give, prints SEAM_REFUSED=<name> provider=<built|derived|unknown_key> and
-exits 2 before main runs. A fixture that cannot be read, is not JSON or has
-a value of the wrong shape prints one line on stderr and exits 2.
+Any other key, a name under timeouts other than bootstrap_seconds, a fact
+under unbuilt or built_inputs that the seam may not give (the 1c facts
+interactive_presence, held_question, executor_can_confirm and
+failure_needs_person are built, plan 1c B12), or one of those two bodies
+(SEAM_REFUSED=bodies:<kind>:<stage> provider=built), prints
+SEAM_REFUSED=<name> provider=<built|derived|unknown_key> and exits 2 before
+main runs. A fixture that cannot be read, is not JSON or has a value of the
+wrong shape prints one line on stderr and exits 2.
 
 While main runs, a decision Blocked because the seam gives no value for an
 unbuilt fact the pair reads writes SEAM_MISSING=<fact> state=<s> event=<e>

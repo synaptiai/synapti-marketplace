@@ -19,6 +19,10 @@ engine its answers (plan 2.12, design phasing L27-L32):
       write check is its only GitHub call (plan 1c B9)
   launch_gate(fdir, kind, settings) -> "PROBES_STALE=platform",
       "PROBES_STALE=environment" or None
+  interactive_stale(fdir) -> bool
+      the interactive group was never recorded or names another claude
+      version than the installed one (the facts interactive_presence and
+      executor_can_confirm need it not stale, plan 1c B12)
   status_lines(fdir, settings) -> [the platform, interactive, environment
       and GitHub-write status lines of plan 2.6 that hold now]
 
@@ -418,6 +422,21 @@ def _gh_major(line):
     return m.group(1) if m else None
 
 
+def _interactive_stale(record):
+    interactive = _keyed(record, "interactive")
+    return interactive is None or interactive.get("claude_version") != (installed_claude() or UNREADABLE)
+
+
+def interactive_stale(fdir):
+    """Whether the interactive group is stale: never recorded, or recorded
+    for another claude version than the installed one (status_lines'
+    DEGRADED line). An unreadable record is stale."""
+    try:
+        return _interactive_stale(_record(fdir))
+    except Refused:
+        return True
+
+
 def status_lines(fdir, settings):
     """The probe status lines that hold now, in plan 2.6's order: the
     platform PAUSED line, the interactive DEGRADED line (the interactive
@@ -430,8 +449,7 @@ def status_lines(fdir, settings):
     if platform["line"]:
         lines.append(platform["line"])
     record = _record(fdir)
-    interactive = _keyed(record, "interactive")
-    if interactive is None or interactive.get("claude_version") != (installed_claude() or UNREADABLE):
+    if _interactive_stale(record):
         lines.append("DEGRADED probes_stale=interactive next: /flow:factory probe")
     failed = _state(fdir).get("env_failed_check")
     if failed:

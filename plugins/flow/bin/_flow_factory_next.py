@@ -94,6 +94,7 @@ import _flow_factory_schema as schema
 import _flow_factory_git as fgit
 import _flow_factory_caller as fcaller
 import _flow_factory_executor as fexec
+import _flow_factory_questions as fquestions
 import _flow_factory_staleness as staleness
 import _flow_factory_issue as fissue
 import _flow_factory_text as ftext
@@ -106,6 +107,10 @@ import _flow_factory_table as ftable
 from _journal_atomic import JournalAtomicError, _atomic_write, _read_with_no_follow
 
 PROG = "flow-factory.sh next"
+# The prepare failure kinds a retry cannot change (T:facts.failure_needs_person:
+# bootstrap failed, a copy entry was refused, the tree is dirty), as
+# bin/_flow_factory_prepare.py writes them in terminal_reason.
+PREPARE_PERSON_KINDS = ("bootstrap_failed", "copy_refused", "tree_dirty")
 MIN_LEFT = 2.0
 # The rows after which a worker stage may resume its session (row 66b's
 # launch effect; T11 Phase C step 3).
@@ -354,6 +359,61 @@ class Pass:
         self._repo = False
         # The tier resolver of each job, after its base fetch (B14 step 3).
         self.tier_memo = {}
+        # The interactive executor's reads for the 1c facts (plan 1c B12),
+        # each read once per pass: the heartbeat while present, the
+        # caller's own mode record and whether the interactive group is
+        # stale.
+        self._exec_reads = {}
+
+    # the interactive executor (plan 1c B12) ----------------------------------
+    def _exec_read(self, name, fn):
+        if name not in self._exec_reads:
+            try:
+                self._exec_reads[name] = fn()
+            except (OSError, ValueError, Refused):
+                self._exec_reads[name] = None
+        return self._exec_reads[name]
+
+    def presence(self):
+        """The heartbeat record while an interactive executor is present
+        (fexec.presence), or None."""
+        return self._exec_read("presence", lambda: fexec.presence(self.paths, time.time()))
+
+    def interactive_stale(self):
+        return self._exec_read("stale", lambda: staleness.interactive_stale(self.paths.fdir)) is not False
+
+    def own_session(self):
+        """The caller's own session mode record (fexec.own_session), or None."""
+        return self._exec_read("own", lambda: fexec.own_session(self.paths))
+
+    def interactive_presence(self):
+        """T:facts.interactive_presence: a present executor whose heartbeat
+        says P14 passed, while the interactive group is not stale, whatever
+        executor runs this pass (decisions "Settled"). The P14 result is the
+        heartbeat's own (the record T:facts names), which the writer copied
+        from the probe record."""
+        hb = self.presence()
+        return isinstance(hb, dict) and hb.get("p14") == "go" and not self.interactive_stale()
+
+    def executor_can_confirm(self, state):
+        """T:facts.executor_can_confirm: this pass runs the interactive
+        executor; the present heartbeat (P14 not needed) is the caller's own
+        session's (its claude pid and start are those of the caller's own
+        mode record, so another session's heartbeat never vouches for this
+        pass); both say default mode; the interactive group is not stale;
+        and the job is not in approve, where no row launches with a confirm
+        ask (map-seams R3). Anything that cannot be read gives false."""
+        if self.executor != "interactive" or state == "approve":
+            return False
+        hb = self.presence()
+        own = self.own_session()
+        if not isinstance(hb, dict) or not isinstance(own, dict):
+            return False
+        if hb.get("claude_pid") != own.get("claude_pid") or hb.get("claude_start") != own.get("claude_start"):
+            return False
+        if hb.get("permission_mode") != "default" or own.get("permission_mode") != "default":
+            return False
+        return not self.interactive_stale()
 
     # time and settings ---------------------------------------------------
     def left(self):
@@ -1275,7 +1335,31 @@ class JobPass:
         del job
         return out
 
-    def built(self, sync=None):
+    def held_question(self, args):
+        """T:facts.held_question: the hold record of this job for the
+        pending answer's qid is held, and its directive is the job's current
+        one (plan 1c B12)."""
+        rec = fquestions.hold_of(self.paths, self.key, (args or {}).get("qid"))
+        did = self.job.get("directive")
+        return isinstance(rec, dict) and rec.get("hold") == "held" and isinstance(did, str) \
+            and rec.get("directive") == did
+
+    def failure_needs_person(self, result):
+        """T:facts.failure_needs_person: the result is a prepare directive's
+        (the directive it names has kind directive and stage prepare) and its
+        terminal_reason is a kind a retry cannot change (design step
+        invariant 10). The result's kind is read, never the live tree
+        (map-seams R5)."""
+        if not isinstance(result, dict) or result.get("terminal_reason") not in PREPARE_PERSON_KINDS:
+            return False
+        did = result.get("directive")
+        if not isinstance(did, str) or did != self.job.get("directive"):
+            return False
+        directive = _read_json(_directive_path(self.paths, self.n, did))
+        return isinstance(directive, dict) and directive.get("kind") == "directive" \
+            and directive.get("stage") == "prepare"
+
+    def built(self, sync=None, args=None, result=None):
         job = self.job
         concurrency = self.p.num("concurrency", 1, 1, maximum=4, clamp=True)
         max_open = self.p.num("maxOpenJobs", 5, 1)
@@ -1293,13 +1377,17 @@ class JobPass:
             "pr_merged_by_person": lambda: "pr_merged_by_person" in changes,
             "pr_closed_by_person": lambda: "pr_closed_by_person" in changes,
             "foreign_head_change": lambda: "foreign_head_change" in changes,
+            "interactive_presence": self.p.interactive_presence,
+            "executor_can_confirm": lambda: self.p.executor_can_confirm(job.get("state")),
+            "held_question": lambda: self.held_question(args),
+            "failure_needs_person": lambda: self.failure_needs_person(result),
         })
 
     def ctx(self, channel, caller, args=None, facts=None, result=None):
         """The one place next builds a job's Context: every 1b callable,
         confirm_writes and ctx.sync in every decision (plan 5.3)."""
         sync = self.sync_values()
-        return ftable.Context(built=self.built(sync), setting=jobs.setting, pass_id=self.p.pass_id,
+        return ftable.Context(built=self.built(sync, args, result), setting=jobs.setting, pass_id=self.p.pass_id,
                               channel=channel, caller=caller, now=ff.utc_now(), confirm_writes=self.confirm_writes,
                               sync=sync, args=dict(args or {}), facts=dict(facts or {}), result=result)
 

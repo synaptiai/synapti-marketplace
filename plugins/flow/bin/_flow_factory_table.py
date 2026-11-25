@@ -9,10 +9,12 @@ design's checker reads them, reimplemented here because an installed plugin
 does not ship the checker.
 
 Facts. Every fact of the table has a provider:
-  built    computed in phase 1a or 1b, through the callables the caller passes
-           in Context.built; the job.json facts (and the four 1b facts
-           computed from the job and the settings) fall back to the job
-           itself
+  built    computed in phase 1a, 1b or 1c, through the callables the caller
+           passes in Context.built; the job.json facts (and the four 1b
+           facts computed from the job and the settings) fall back to the
+           job itself; the four 1c facts (interactive_presence,
+           held_question, executor_can_confirm, failure_needs_person) come
+           only from next's callables
   derived  blocking_write_confirm and prepush_protected_failed, which choose()
            sets from their inputs (Context.confirm_writes and, under a seam,
            the pre-push input); no provider computes them
@@ -32,7 +34,9 @@ the others for the caller to run.
 
 The seam registers inputs for unbuilt facts, for the pre-push derived input
 and for two built facts, plus outcomes of directive and judge bodies a later
-phase builds. It never supplies a built fact or the confirm input. Only
+phase builds. It never supplies a built fact or the confirm input, nor a body
+for the intake judge (1b) or the prepare directive (1c), which run for real.
+Only
 the test entry point registers one; nothing in the shipped
 engine does, and no file, variable or setting turns it on.
 """
@@ -225,9 +229,14 @@ _BUILT_BY_CALLER_1B = ("untrusted_edit", "needs_info_answer", "untrusted_needs_i
                        "untrusted_close", "dependency_open", "via_comment", "retry_by_triage_only",
                        "tier_confirm_blocking", "intent_key_not_confirm", "intent_effect_observed", CREATION_FACT)
 
-# The phase that builds each fact 1a and 1b do not compute.
+# The 1c facts, read only from next's callables (plan 1c B12): the heartbeat
+# and the session's mode (interactive_presence, executor_can_confirm), the
+# hold record (held_question) and the prepare result (failure_needs_person).
+# Without a callable they raise FactUnavailable.
+_BUILT_BY_CALLER_1C = ("interactive_presence", "held_question", "executor_can_confirm", "failure_needs_person")
+
+# The phase that builds each fact 1a, 1b and 1c do not compute.
 _UNBUILT = {
-    "1c": ("interactive_presence", "held_question", "executor_can_confirm", "failure_needs_person"),
     "1d": ("spec_approval_required", "spec_change_needs_approval", "approval_matches_current",
            "spec_rounds_exhausted"),
     "1e": ("protected_change", "gate_commands_missing", "gate_pass", "diff_risk_needs_approval", "gate_at_head",
@@ -265,6 +274,8 @@ def _providers():
         out[fact] = Provider("built", "1a", _built_compute(fact))
     for fact in tuple(_FROM_JOB_1B) + _BUILT_BY_CALLER_1B:
         out[fact] = Provider("built", "1b", _built_compute(fact))
+    for fact in _BUILT_BY_CALLER_1C:
+        out[fact] = Provider("built", "1c", _built_compute(fact))
     out[BWC] = Provider("derived", "1b", None)
     out[PPF] = Provider("derived", "1e", None)
     for phase, facts in _UNBUILT.items():
@@ -899,10 +910,12 @@ def set_seam(seam):
     bodies = seam.get("bodies", {})
     if not isinstance(bodies, dict) or not all(isinstance(v, str) for v in bodies.values()):
         raise ValueError("seam bodies is not {kind:stage: outcome}")
-    if "judge:intake" in bodies:
-        # The intake judge is launched for real in 1b (plan B14 step 11); a
-        # seam body would skip the launch and the judge's reply.
-        raise SeamRefused("bodies:judge:intake", "built")
+    for body in ("judge:intake", "directive:prepare"):
+        if body in bodies:
+            # The intake judge is launched for real in 1b (plan B14 step 11)
+            # and the prepare directive in 1c (plan 1c B7, B12); a seam body
+            # would skip the launch and its result.
+            raise SeamRefused("bodies:" + body, "built")
     _seam = copy.deepcopy(seam)
 
 
