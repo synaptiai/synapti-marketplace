@@ -45,7 +45,27 @@
 #         ref, a base that is not a branch name or a malformed value as
 #         "no commands"
 #
-# CL_ONLY=<id> (CL11a, CL12a ... CL12m) runs only that scenario.
+# Slots and ports (plan B6; AC4). A job takes a slot when a stage of it
+# launches and it holds none; the slot is the lowest index no other holder
+# has; slot s gives PORT and FLOW_FACTORY_PORT_BASE base + step*s,
+# FLOW_FACTORY_SLOT s and COMPOSE_PROJECT_NAME <repo>-issue-<N>, set after
+# worker.extraEnv. Ways it can be wrong:
+#   CL8   two jobs launched in one pass get one slot (the index read from the
+#         pass's start-of-pass scan, not the rescan under the global lock), or
+#         the event, job.json and the worker's env disagree
+#   CL9   the slot is the count of holders, not the lowest free index
+#         (map-clones R1): C gets slot 1, B's; or PORT is fixed when the slot
+#         is first taken, not at each launch (R2)
+#   CL10  a job leaving a park launches while another holds the only slot
+#   CL13  rebuild loses the index (the slot event carries only taken: R3), or
+#         a holder recorded with no index keeps none at its next launch
+#   CL14  the person's PORT, FLOW_FACTORY_SLOT or COMPOSE_PROJECT_NAME named
+#         in extraEnv wins over the engine's, or reaches a worker that has no
+#         slot; out-of-bounds ports settings are used as written; the
+#         compose name keeps characters Compose refuses
+#   CL15  concurrency above 4 gives a fifth slot
+#
+# CL_ONLY=<id> (CL8 ... CL15, CL11a, CL12a ... CL12m) runs only that scenario.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -559,4 +579,351 @@ fe_py "$CL_PRE
 $CL_BS
 bs('main')"
 e2e_expect_line 'bootstrap main {"commands": ["C"], "copy": [], "rerunOn": []}'
+fi
+
+# ---------------------------------------------------------------- slots (B6)
+CL_OK='{"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0.05}'
+CL_FAIL='{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":1,"total_cost_usd":0.05}'
+cl_settings() {
+  local f="$E2E_HOME/.claude/settings.flow.json" cur='{}'
+  [ -f "$f" ] && cur=$(cat "$f")
+  e2e_user_settings "$(printf '%s' "$cur" | jq -c "$1")"
+}
+cl_jd() { printf '%s/jobs/issue-%s' "$(fe_factory_dir)" "$1"; }
+cl_jq() { jq -r "$2" "$(cl_jd "$1")/job.json" 2>/dev/null; }
+cl_rows() { jq -r 'select(.type == "transition") | .row' "$(cl_jd "$1")/events.jsonl" 2>/dev/null | tr '\n' ' ' | sed 's/ $//'; }
+cl_slot_lines() { jq -cS 'select(.type == "slot") | del(.time)' "$(cl_jd "$1")/events.jsonl" 2>/dev/null | tr '\n' ';' | sed 's/;$//'; }
+cl_next() { fe_e ordinary.json next --executor headless; }
+cl_launches() { if [ -f "$E2E_BIN/claude-launches.log" ]; then wc -l < "$E2E_BIN/claude-launches.log" | tr -d ' '; else echo 0; fi; }
+# cl_envf <job key> [<k>] — the stand-in's env file of that job's k-th launch
+# (default 1), found by its FLOW_FACTORY_JOB_KEY line, since jobs launched in
+# one pass number their files in the order they start.
+cl_envf() {
+  local f k=0 want="${2:-1}"
+  for f in $(ls "$E2E_BIN" 2>/dev/null | sed -n 's/^claude-env-\([0-9]*\)\.txt$/\1/p' | sort -n); do
+    if grep -qxF "FLOW_FACTORY_JOB_KEY=$1" "$E2E_BIN/claude-env-$f.txt"; then
+      k=$((k + 1))
+      [ "$k" = "$want" ] && { printf '%s' "$E2E_BIN/claude-env-$f.txt"; return 0; }
+    fi
+  done
+  return 1
+}
+# cl_slot_env <job key> [<k>] — the four slot names in that launch's env, "-"
+# for one that is not set.
+cl_slot_env() {
+  local f n out=""
+  f=$(cl_envf "$1" "${2:-1}") || { printf 'no launch'; return 0; }
+  for n in FLOW_FACTORY_SLOT PORT FLOW_FACTORY_PORT_BASE COMPOSE_PROJECT_NAME; do
+    out="$out${out:+ }$n=$(sed -n "s/^$n=//p" "$f" | head -n 1)"
+  done
+  printf '%s' "$out" | sed -E 's/=( |$)/=-\1/g'
+}
+cl_wait_env() { fe_wait_for "${3:-30}" "cl_envf '$1' '${2:-1}' >/dev/null"; }
+# cl_finish <n> <directive> — wait for the run's result file and its launcher.
+cl_finish() {
+  local lp
+  fe_wait_for "${3:-45}" "[ -f '$(cl_jd "$1")/results/$2.json' ]" || return 1
+  lp=$(jq -r '.launcher_pid // empty' "$(cl_jd "$1")/directives/$2.lease.json" 2>/dev/null)
+  [ -z "$lp" ] || fe_wait_for 15 "! kill -0 $lp 2>/dev/null"
+}
+# cl_pend <n> <event> — a stored terminal person event for job n, the session
+# action vouched (unvouched_session_action false).
+cl_pend() {
+  fe_py "import _flow_factory_jobs as j
+p = j.resolve(create=False)
+j.store_pending(p, $1, '$2', {}, 'terminal', {'pid': 1, 'start': 'x', 'ancestry': [1]}, {'unvouched_session_action': False})"
+}
+# cl_jobs <state> <n>... — the main checkout with a probe record and jobs n...
+# seeded in <state> with their clones and a created line (so rebuild starts
+# from the seeded record), build.prompt.md RUN: true.
+cl_jobs() {
+  local state="$1" n
+  shift
+  e2e_repo main
+  fe_record
+  fe_enable
+  for n in "$@"; do
+    fe_job "$n" "$state" "d['vouch_at'] = '2026-11-16T00:00:00Z'; ${CL_JOB_EDITS:-}"
+    fe_job_clone "$n"
+    jq -nc --argjson r "$(jq -c . "$(cl_jd "$n")/job.json")" '{type: "created", job: $r.key,
+      time: "2026-11-16T00:00:00Z", pass: "p0", row: "1", event: "issue_labelled", from: null, to: $r.state,
+      stay: false, effects_applied: [], effects_deferred: [], attempt: 0, channel: "engine",
+      caller: {pid: 1, start: "x", ancestry: [1]}, record: $r}' >> "$(cl_jd "$n")/events.jsonl"
+  done
+  e2e_plugin_copy templates/factory/build.prompt.md 'RUN: true'
+}
+# cl_world <n>... — a GitHub world with an open issue for each job and a sync
+# in every pass (the retry out of needs_human reads issue facts).
+cl_world() {
+  local n
+  fe_world_new flow-e2e-engine flow-e2e/scratch
+  fe_gh --version 'gh version 2.101.0 (2026-09-15)'
+  for n in "$@"; do fe_world_issue "$n" "Issue $n" "The body of issue $n."; done
+  cl_settings '.flow.factory.syncIntervalSeconds = 0'
+}
+# cl_art <n>... — each job's state, slot, slot events and rows, and each
+# launch's slot names by job, in an order that does not depend on timing.
+cl_art() {
+  local n k
+  for n in "$@"; do
+    printf -- '--- job issue-%s: %s\n' "$n" "$(cl_jq "$n" '"state=\(.state) holds_slot=\(.holds_slot) slot=\(.slot)"')"
+    printf 'rows: %s\nslot events: %s\n' "$(cl_rows "$n")" "$(cl_slot_lines "$n")"
+    k=1
+    while cl_envf "issue-$n-j1" "$k" >/dev/null; do
+      printf 'launch %s: %s\n' "$k" "$(cl_slot_env "issue-$n-j1" "$k")"
+      k=$((k + 1))
+    done
+  done | fe_art
+}
+
+# ---------------------------------------------------------------- CL8
+if cl_run CL8; then
+_flow_test_begin "clones: two jobs launched in one pass at concurrency 2 get slots 0 and 1 and their ports (CL8, AC4)"
+fe_new cl8-two-slots
+# Source: decisions ("A slot number is the lowest free number"; COMPOSE_PROJECT_NAME
+# <repo>-issue-<N>); design worktrees_ports_bootstrap_auth L27-L31 (base 5100,
+# step 10: slot s gets 5100 + 10*s); execution_model L120-L121; spec record
+# shapes (the slot event carries index). <repo> is the scratch checkout's
+# folder name, "repo", since its origin is a local path (Inferred). Job 7
+# comes first in the pass (issue order), so it takes slot 0.
+e2e_describe "concurrency 2; jobs 7 and 8 in build, both launch-ready; one pass launches both"
+cl_jobs build 7 8
+cl_settings '.flow.factory.concurrency = 2'
+fe_worker_says "worker-result=$CL_OK"
+cl_next
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+cl_finish 7 issue-7-j1-build-1
+cl_finish 8 issue-8-j1-build-1
+e2e_expect_equal "FLOW_FACTORY_SLOT=0 PORT=5100 FLOW_FACTORY_PORT_BASE=5100 COMPOSE_PROJECT_NAME=repo-issue-7" "$(cl_slot_env issue-7-j1)" "job 7's worker env"
+e2e_expect_equal "FLOW_FACTORY_SLOT=1 PORT=5110 FLOW_FACTORY_PORT_BASE=5110 COMPOSE_PROJECT_NAME=repo-issue-8" "$(cl_slot_env issue-8-j1)" "job 8's worker env"
+e2e_expect_equal "true 0" "$(cl_jq 7 '"\(.holds_slot) \(.slot)"')" "job 7 holds_slot, slot"
+e2e_expect_equal "true 1" "$(cl_jq 8 '"\(.holds_slot) \(.slot)"')" "job 8 holds_slot, slot"
+e2e_expect_equal '{"index":0,"job":"issue-7-j1","pass":"p1","taken":true,"type":"slot"}' "$(cl_slot_lines 7)" "job 7's slot event"
+e2e_expect_equal '{"index":1,"job":"issue-8-j1","pass":"p1","taken":true,"type":"slot"}' "$(cl_slot_lines 8)" "job 8's slot event"
+cl_art 7 8
+fi
+
+# ---------------------------------------------------------------- CL9
+if cl_run CL9; then
+_flow_test_begin "clones: a job that launches after a park takes the lowest free slot, and a retried job its port at its new launch (CL9, map-clones R1, R2)"
+fe_new cl9-lowest-free
+# Source: spec risk map "Slot index and ports" (right: C's stand-in logs
+# FLOW_FACTORY_SLOT 0 and PORT 5100; wrong: slot 1, PORT 5110, B's);
+# map-clones R2 (A relaunched into slot 1 gets PORT 5110); T:43a
+# (stage_failed with attempts_exhausted: needs_human, which frees the slot,
+# states_and_transitions L87); T:53 (person_cancel: cancelled, terminal);
+# T:44r (person_retry, vouched: back to build; a job that moved in phase B
+# launches in a later pass); T:66w. A is seeded at attempt 2, so its one
+# failed run is its last allowed attempt (attempts_exhausted: attempt >= 2).
+# <repo> is the world's repository name, scratch (GH_REPO's name part).
+e2e_describe "concurrency 2; A (job 7, attempt 2), B (8) and C (9) in build; A's runs fail, B and C sleep 60 s; pass 1 launches A and B; pass 2 parks A and launches C; B is cancelled and A retried; passes 3 and 4"
+CL_JOB_EDITS="d['attempt'] = 2 if n == 7 else 0" cl_jobs build 7 8 9
+cl_world 7 8 9
+cl_settings '.flow.factory.concurrency = 2'
+fe_worker_says "worker-result=$CL_OK" "worker-result@issue-7-j1=$CL_FAIL" "worker-sleep@issue-8-j1=60" "worker-sleep@issue-9-j1=60"
+cl_next
+e2e_expect_equal 0 "$E2E_RC" "pass 1 exit status ($E2E_ERR)"
+e2e_expect_equal "66b|66b|66w" "$(cl_rows 7)|$(cl_rows 8)|$(cl_rows 9)" "pass 1 rows of A, B, C"
+cl_finish 7 issue-7-j1-build-1
+cl_wait_env issue-8-j1
+e2e_expect_equal "FLOW_FACTORY_SLOT=0 PORT=5100 FLOW_FACTORY_PORT_BASE=5100 COMPOSE_PROJECT_NAME=scratch-issue-7" "$(cl_slot_env issue-7-j1)" "A's first worker env"
+e2e_expect_equal "FLOW_FACTORY_SLOT=1 PORT=5110 FLOW_FACTORY_PORT_BASE=5110 COMPOSE_PROJECT_NAME=scratch-issue-8" "$(cl_slot_env issue-8-j1)" "B's worker env"
+cl_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+e2e_expect_equal "needs_human attempts_exhausted false null" "$(cl_jq 7 '"\(.state) \(.reason) \(.holds_slot) \(.slot)"')" "A after pass 2"
+cl_wait_env issue-9-j1
+e2e_expect_equal "FLOW_FACTORY_SLOT=0 PORT=5100 FLOW_FACTORY_PORT_BASE=5100 COMPOSE_PROJECT_NAME=scratch-issue-9" "$(cl_slot_env issue-9-j1)" "C's worker env (the lowest free slot, not the count of holders)"
+e2e_expect_equal "true 0" "$(cl_jq 9 '"\(.holds_slot) \(.slot)"')" "C holds_slot, slot"
+cl_pend 8 person_cancel
+cl_pend 7 person_retry
+rm -f "$E2E_BIN/worker-result@issue-7-j1"
+cl_next
+e2e_expect_equal 0 "$E2E_RC" "pass 3 exit status ($E2E_ERR)"
+e2e_expect_equal "cancelled false null" "$(cl_jq 8 '"\(.state) \(.holds_slot) \(.slot)"')" "B after pass 3"
+e2e_expect_equal "build false null" "$(cl_jq 7 '"\(.state) \(.holds_slot) \(.slot)"')" "A after pass 3 (retried, not launched in the pass it moved)"
+cl_next
+e2e_expect_equal 0 "$E2E_RC" "pass 4 exit status ($E2E_ERR)"
+cl_wait_env issue-7-j1 2
+e2e_expect_equal "FLOW_FACTORY_SLOT=1 PORT=5110 FLOW_FACTORY_PORT_BASE=5110 COMPOSE_PROJECT_NAME=scratch-issue-7" "$(cl_slot_env issue-7-j1 2)" "A's worker env after the retry (slot 1, PORT computed at this launch)"
+e2e_expect_equal "true 1" "$(cl_jq 7 '"\(.holds_slot) \(.slot)"')" "A holds_slot, slot after pass 4"
+cl_finish 7 issue-7-j1-build-2
+cl_art 7 8 9
+fi
+
+# ---------------------------------------------------------------- CL10
+if cl_run CL10; then
+_flow_test_begin "clones: at concurrency 1 a job retried out of needs_human waits while another holds the slot (CL10, T:66w, AC4)"
+fe_new cl10-park-waits
+# Source: design e2e_tests L25 (with concurrency 1, a job leaving a parked
+# state does not launch while another job holds the slot: row 66w); T:44r;
+# T:66w (stays; no directive); job.slot null while holds_slot is false (spec
+# interface contracts).
+e2e_describe "concurrency 1; job 8 in build launched and sleeping 60 s; job 7 in needs_human (attempts_exhausted, blocked at build) with a stored retry; passes 1 and 2"
+cl_jobs build 8
+fe_job 7 needs_human "d['vouch_at'] = '2026-11-16T00:00:00Z'; d['reason'] = 'attempts_exhausted'; d['blocked_stage'] = 'build'; d['attempt'] = 2"
+fe_job_clone 7
+cl_world 7 8
+cl_settings '.flow.factory.concurrency = 1'
+fe_worker_says "worker-result=$CL_OK" worker-sleep=60
+cl_pend 7 person_retry
+cl_next
+e2e_expect_equal 0 "$E2E_RC" "pass 1 exit status ($E2E_ERR)"
+cl_wait_env issue-8-j1
+CL_L=$(cl_launches)
+e2e_expect_equal "true 0" "$(cl_jq 8 '"\(.holds_slot) \(.slot)"')" "job 8 holds slot 0"
+e2e_expect_equal "44r" "$(cl_rows 7)" "job 7 rows after pass 1"
+cl_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+e2e_expect_equal "44r 66w" "$(cl_rows 7)" "job 7 rows after pass 2"
+e2e_expect_equal "build false null null" "$(cl_jq 7 '"\(.state) \(.holds_slot) \(.slot) \(.directive)"')" "job 7 state, holds_slot, slot, directive"
+e2e_expect_equal 0 "$(find "$(cl_jd 7)/directives" -name '*.json' 2>/dev/null | wc -l | tr -d ' ')" "job 7 directive files"
+e2e_expect_equal "$CL_L" "$(cl_launches)" "claude launches after pass 2"
+e2e_expect_equal "" "$(cl_slot_lines 7)" "job 7 slot events"
+cl_art 7 8
+fi
+
+# ---------------------------------------------------------------- CL13
+if cl_run CL13; then
+_flow_test_begin "clones: rebuild restores each job's slot from its slot event, and a holder with no index gets one at its next launch (CL13, map-clones R3)"
+fe_new cl13a-rebuild-slots
+# Source: map-clones R3 (rebuild after two jobs took slots: each job's slot
+# equals its value before); plan T12 rebuild table ("The slot is the last
+# slot line"); spec (job.slot null exactly when holds_slot is false).
+e2e_describe "as CL8: jobs 7 and 8 take slots 0 and 1; after both runs end, each job.json is replaced by '{' and rebuilt in a terminal"
+cl_jobs build 7 8
+cl_settings '.flow.factory.concurrency = 2'
+fe_worker_says "worker-result=$CL_OK"
+cl_next
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+cl_finish 7 issue-7-j1-build-1
+cl_finish 8 issue-8-j1-build-1
+for CL_N in 7 8; do
+  CL_BEFORE=$(cl_jq "$CL_N" '"\(.holds_slot) \(.slot)"')
+  printf '{' > "$(cl_jd "$CL_N")/job.json"
+  fe_person_terminal "issue-$CL_N-j1" "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" rebuild "$CL_N"
+  e2e_expect_equal 0 "$E2E_RC" "rebuild $CL_N exit status"
+  e2e_expect_equal "$CL_BEFORE" "$(cl_jq "$CL_N" '"\(.holds_slot) \(.slot)"')" "job $CL_N holds_slot, slot after rebuild (before: $CL_BEFORE)"
+done
+e2e_expect_equal "true 0|true 1" "$(cl_jq 7 '"\(.holds_slot) \(.slot)"')|$(cl_jq 8 '"\(.holds_slot) \(.slot)"')" "the rebuilt slots"
+cl_art 7 8
+
+fe_new cl13b-holder-without-index
+# Source: spec (the slot is the lowest index no other holder has; job.slot is
+# null exactly when holds_slot is false). Inferred: a job that holds a slot
+# with no index recorded (a job.json from before 1c) is given the lowest free
+# index, with a slot event, at its next launch.
+e2e_describe "concurrency 2; job 8 holds slot 0 (recorded); job 7 holds a slot with no index and is launch-ready; one pass"
+cl_jobs build 7
+fe_job 8 needs_human "d['holds_slot'] = True; d['slot'] = 0; d['reason'] = 'attempts_exhausted'; d['blocked_stage'] = 'build'"
+fe_py "import json
+p = '$(cl_jd 7)/job.json'
+d = json.load(open(p)); d['holds_slot'] = True
+json.dump(d, open(p, 'w'))"
+cl_settings '.flow.factory.concurrency = 2'
+fe_worker_says "worker-result=$CL_OK"
+cl_next
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+cl_finish 7 issue-7-j1-build-1
+e2e_expect_equal "true 1" "$(cl_jq 7 '"\(.holds_slot) \(.slot)"')" "job 7 holds_slot, slot"
+e2e_expect_equal '{"index":1,"job":"issue-7-j1","pass":"p1","taken":true,"type":"slot"}' "$(cl_slot_lines 7)" "job 7's slot event"
+e2e_expect_equal "FLOW_FACTORY_SLOT=1 PORT=5110 FLOW_FACTORY_PORT_BASE=5110 COMPOSE_PROJECT_NAME=repo-issue-7" "$(cl_slot_env issue-7-j1)" "job 7's worker env"
+cl_art 7
+fi
+
+# ---------------------------------------------------------------- CL14
+if cl_run CL14; then
+_flow_test_begin "clones: the engine's slot names win over extraEnv, a worker with no slot gets none of them, and the ports settings are read within their bounds (CL14, coverage U7)"
+fe_new cl14a-extra-env
+# Source: spec failure modes (worker.extraEnv naming PORT, FLOW_FACTORY_SLOT or
+# COMPOSE_PROJECT_NAME: the engine's values win, because they are set after
+# extraEnv); decisions ("set after extraEnv, as FLOW_STATE_DIR is").
+e2e_describe "extraEnv names the four slot names; the person's environment has PORT=1, FLOW_FACTORY_SLOT=9, FLOW_FACTORY_PORT_BASE=2, COMPOSE_PROJECT_NAME=mine; job 7 launches through next"
+cl_jobs build 7
+cl_settings '.flow.factory.worker.extraEnv = ["PORT", "FLOW_FACTORY_SLOT", "FLOW_FACTORY_PORT_BASE", "COMPOSE_PROJECT_NAME"]'
+fe_worker_says "worker-result=$CL_OK"
+export PORT=1 FLOW_FACTORY_SLOT=9 FLOW_FACTORY_PORT_BASE=2 COMPOSE_PROJECT_NAME=mine
+cl_next
+unset PORT FLOW_FACTORY_SLOT FLOW_FACTORY_PORT_BASE COMPOSE_PROJECT_NAME
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+cl_finish 7 issue-7-j1-build-1
+e2e_expect_equal "FLOW_FACTORY_SLOT=0 PORT=5100 FLOW_FACTORY_PORT_BASE=5100 COMPOSE_PROJECT_NAME=repo-issue-7" "$(cl_slot_env issue-7-j1)" "job 7's worker env"
+cl_art 7
+
+fe_new cl14b-no-slot
+# Source: as cl14a. Inferred: a directive launched for a job that holds no
+# slot (launch run by hand, as CL12m does) gets none of the four names, and
+# the person's values named in extraEnv do not reach it either.
+e2e_describe "as cl14a's settings and environment; job 7 in build with no slot, its directive launched directly"
+e2e_repo main
+fe_record
+fe_enable
+cl_settings '.flow.factory.worker.extraEnv = ["PORT", "FLOW_FACTORY_SLOT", "FLOW_FACTORY_PORT_BASE", "COMPOSE_PROJECT_NAME"]'
+fe_job 7 build "d['directive'] = 'issue-7-j1-build-1'"
+fe_job_clone 7
+fe_directive issue-7-j1-build-1
+e2e_plugin_copy templates/factory/build.prompt.md 'RUN: true'
+fe_worker_says "worker-result=$CL_OK"
+export PORT=1 FLOW_FACTORY_SLOT=9 FLOW_FACTORY_PORT_BASE=2 COMPOSE_PROJECT_NAME=mine
+e2e_run_bin bin/flow-factory.sh launch issue-7-j1-build-1
+unset PORT FLOW_FACTORY_SLOT FLOW_FACTORY_PORT_BASE COMPOSE_PROJECT_NAME
+e2e_expect_line "LAUNCHED directive=issue-7-j1-build-1"
+cl_finish 7 issue-7-j1-build-1
+e2e_expect_equal "FLOW_FACTORY_SLOT=- PORT=- FLOW_FACTORY_PORT_BASE=- COMPOSE_PROJECT_NAME=-" "$(cl_slot_env issue-7-j1)" "the worker env of a job with no slot"
+
+fe_new cl14c-port-bounds
+# Source: schema.json flow.factory.ports (base 1024-65535, default 5100; step
+# at least 3, default 10; "a smaller value, or one that puts a port above
+# 65535, reads as the default"); spec ("every schema bound is enforced where
+# the value is read"). Inferred: the highest port checked is slot 3's third
+# (base + 3*step + 2), the highest a slot can reach under the clamp to 4; a
+# step that passes it reads as 10, and a base that still does as 5100.
+# Compose project names are lower case letters, digits, _ and -, starting
+# with a letter or digit (Docker's compose specification, "name"); other
+# characters become _ (Inferred, as the worker area name does).
+e2e_describe "jobs.slot_env for slot 2 of job 7 under several ports settings, and the compose name from an owner/name with capitals and a dot"
+e2e_repo main
+fe_record
+for CL_P in '{"base": 6000, "step": 20}' '{"base": 6000, "step": 2}' '{"base": 80, "step": 10}' '{"base": 65500, "step": 10}' '{"base": 65000, "step": 200}' '{"base": true, "step": 10.5}'; do
+  e2e_user_settings "{\"flow\": {\"factory\": {\"ports\": $CL_P}}}"
+  fe_py "import _flow_factory_jobs as jobs
+env = jobs.slot_env({'issue': 7, 'slot': 2, 'holds_slot': True}, 'Flow-E2E/My.Repo', '/x/main')
+print(' '.join('%s=%s' % (k, env[k]) for k in ('FLOW_FACTORY_SLOT', 'PORT', 'FLOW_FACTORY_PORT_BASE', 'COMPOSE_PROJECT_NAME')))"
+  case "$CL_P" in
+    '{"base": 6000, "step": 20}') CL_X=6040 ;;
+    '{"base": 6000, "step": 2}') CL_X=6020 ;;
+    '{"base": 80, "step": 10}') CL_X=5120 ;;
+    '{"base": 65500, "step": 10}') CL_X=5120 ;;
+    '{"base": 65000, "step": 200}') CL_X=65020 ;;
+    *) CL_X=5120 ;;
+  esac
+  e2e_expect_equal "FLOW_FACTORY_SLOT=2 PORT=$CL_X FLOW_FACTORY_PORT_BASE=$CL_X COMPOSE_PROJECT_NAME=my_repo-issue-7" "$E2E_OUT" "slot_env under ports $CL_P"
+done
+fe_py "import _flow_factory_jobs as jobs
+print(jobs.slot_env({'issue': 7, 'slot': 0, 'holds_slot': True}, None, '/x/Main Dir'))
+print(jobs.slot_env({'issue': 7, 'slot': None, 'holds_slot': False}, None, '/x/main'))"
+e2e_expect_line "{'PORT': '5100', 'FLOW_FACTORY_PORT_BASE': '5100', 'FLOW_FACTORY_SLOT': '0', 'COMPOSE_PROJECT_NAME': 'main_dir-issue-7'}"
+e2e_expect_line "{}"
+fi
+
+# ---------------------------------------------------------------- CL15
+if cl_run CL15; then
+_flow_test_begin "clones: concurrency 5 reads as 4: four jobs take slots 0-3 and the fifth waits (CL15)"
+fe_new cl15-clamp
+# Source: design settings_keys (concurrency maximum 4); spec ("concurrency
+# above 4 reads as 4"); T:66w; the slots and ports as CL8.
+e2e_describe "concurrency 5 in the user file; jobs 7 to 11 in build, all launch-ready; one pass"
+cl_jobs build 7 8 9 10 11
+cl_settings '.flow.factory.concurrency = 5'
+fe_worker_says "worker-result=$CL_OK"
+cl_next
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+for CL_N in 7 8 9 10; do cl_finish "$CL_N" "issue-$CL_N-j1-build-1"; done
+CL_S=0
+for CL_N in 7 8 9 10; do
+  e2e_expect_equal "FLOW_FACTORY_SLOT=$CL_S PORT=$((5100 + 10 * CL_S)) FLOW_FACTORY_PORT_BASE=$((5100 + 10 * CL_S)) COMPOSE_PROJECT_NAME=repo-issue-$CL_N" "$(cl_slot_env "issue-$CL_N-j1")" "job $CL_N's worker env"
+  e2e_expect_equal "true $CL_S" "$(cl_jq "$CL_N" '"\(.holds_slot) \(.slot)"')" "job $CL_N holds_slot, slot"
+  CL_S=$((CL_S + 1))
+done
+e2e_expect_equal "66w|false null|4" "$(cl_rows 11)|$(cl_jq 11 '"\(.holds_slot) \(.slot)"')|$(cl_launches)" "job 11 rows, holds_slot and slot; claude launches"
+cl_art 7 8 9 10 11
 fi

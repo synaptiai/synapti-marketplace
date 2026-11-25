@@ -103,6 +103,9 @@ export PYTHONSAFEPATH=1
 
 n=1
 [ -f "$here/claude-launches.log" ] && n=$(( $(wc -l < "$here/claude-launches.log") + 1 ))
+# Two launches started together read the same count, so n is taken by
+# creating claude-argv-<n>.txt with noclobber: the second takes n + 1.
+while ! ( set -C; : > "$here/claude-argv-$n.txt" ) 2>/dev/null; do n=$((n + 1)); done
 printf '%s\n' "$@" > "$here/claude-argv-$n.txt"
 env -0 | tr '\0' '\n' > "$here/claude-env-$n.txt"
 printf '%s\n' "$$" > "$here/claude-pid-$n"
