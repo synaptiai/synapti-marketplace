@@ -15,7 +15,8 @@ engine its answers (plan 2.12, design phasing L27-L32):
   environment_due(state, settings, now) -> bool
       state.json's env_recheck_at is older than syncIntervalSeconds
   environment_recheck(fdir, deadline) -> {"ok", "check", "recorded"}
-      the automatic environment re-run: no model call, no GitHub call
+      the automatic environment re-run: no model call; the worker token's
+      write check is its only GitHub call (plan 1c B9)
   launch_gate(fdir, kind, settings) -> "PROBES_STALE=platform",
       "PROBES_STALE=environment" or None
   status_lines(fdir, settings) -> [the platform, interactive, environment
@@ -298,15 +299,60 @@ def _write_state(fdir, check, deadline):
     return True
 
 
+def _token_check(fdir, record, deadline):
+    """None, or "worker_token" (plan 1c B9 step 4; design phasing L29, option
+    2): with flow.factory.worker.ghTokenKeychainService set and P3's facts
+    naming the repository and API base its token check went to, read the
+    read-only token and send that repository the three writes built to be
+    refused (labels, pulls, contents); anything but 403 on each, a Keychain
+    read or a request that does not answer within min(10, left - 1)
+    seconds, or an API base the decision journal does not approve, fails.
+    With the setting unset, or no such facts, nothing is read or sent."""
+    service = ff.token_service(jobs.setting)
+    if service is None:
+        return None
+    p3 = _probes(record).get("P3")
+    facts = p3.get("facts") if isinstance(p3, dict) and isinstance(p3.get("facts"), dict) else {}
+    wt = facts.get("worker_token") if isinstance(facts.get("worker_token"), dict) else {}
+    repo, api = wt.get("repo"), wt.get("api")
+    if not (isinstance(repo, str) and repo and isinstance(api, str) and api):
+        return None
+    if api != ff.DEFAULT_GITHUB_API:
+        try:
+            ff.require_approved_api(ff.main_checkout(cwd=fdir), api)
+        except Refused:
+            return "worker_token"
+
+    def bound():
+        left = _left(deadline) - 1
+        return min(10, left) if left >= 0.5 else None
+
+    t = bound()
+    if t is None:
+        return "worker_token"
+    token, _ = ff.read_keychain_token(service, timeout=t)
+    if token is None:
+        return "worker_token"
+    for _, method, path, body in ff.token_write_checks(repo):
+        t = bound()
+        if t is None or ff.api_status(api, method, path, token, body, timeout=t) != 403:
+            return "worker_token"
+    return None
+
+
 def environment_recheck(fdir, deadline):
     """The automatic environment re-run (design phasing L29), within deadline
-    (seconds since the epoch). It makes no model call and no GitHub call.
+    (seconds since the epoch). It makes no model call. Its only GitHub calls
+    are the worker token's write check (plan 1c B9 step 4): three requests,
+    a POST to labels, a POST to pulls and a PUT to contents, each built to
+    be refused, sent with the read-only token to the repository P3 checked.
 
     In order, it compares the recorded interpreter's realpath and version
-    with the environment group's record, runs phase 0's signing check, and
-    reads the first line of `gh --version` and `git --version`. The first
-    check that fails is the result's check (an unreadable gh or git is
-    gh_version or git_version). When every check passes and gh or git moved,
+    with the environment group's record, runs phase 0's signing check, reads
+    the first line of `gh --version` and `git --version`, and runs the token
+    write check (_token_check). The first check that fails is the result's
+    check (an unreadable gh or git is gh_version or git_version; the token
+    check is worker_token). When every check passes and gh or git moved,
     the new versions are recorded into groups.environment.keyed_on under
     F/probes.lock; with no change neither the lock nor the record is touched.
 
@@ -331,6 +377,8 @@ def environment_recheck(fdir, deadline):
             if not found[key]:
                 check = key
                 break
+        if check is None:
+            check = _token_check(fdir, record, deadline)
         changed = {k: v for k, v in found.items() if keyed.get(k) != v}
         if check is None and changed:
             why = _record_versions(fdir, changed, deadline)
