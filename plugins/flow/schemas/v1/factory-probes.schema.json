@@ -104,6 +104,21 @@
           "type": "boolean"
         },
         "evidence": { "type": "string" },
+        "facts": {
+          "description": "What a run saw that the engine reads back, never a token: P3's worker_token (the repository and API base a go token check sent its writes to, for the automatic environment re-run's write check) and P16's hooks_sandboxed.",
+          "type": "object",
+          "properties": {
+            "worker_token": {
+              "type": "object",
+              "required": ["repo", "api"],
+              "additionalProperties": false,
+              "properties": {
+                "repo": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$" },
+                "api": { "type": "string", "pattern": "^https?://" }
+              }
+            }
+          }
+        },
         "evidence_history": {
           "description": "The earlier evidence folders this entry still draws on: a later run that keeps parts or writes an earlier run recorded points evidence at its own folder and lists the earlier ones here. The export copies them all.",
           "type": "array",

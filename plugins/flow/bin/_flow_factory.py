@@ -842,19 +842,25 @@ MODEL_GROUPS = ("platform", "interactive")
 # The fingerprint of the worker sandbox settings P16 checked (B8 step 7): only
 # P16's result depends on it.
 WORKER_SETTINGS_KEY = "worker_settings_sha256"
+# The sha256 prefix of the workers' read-only token P3 checked (plan 1c B9):
+# only P3's result depends on it.
+WORKER_TOKEN_KEY = "worker_token_sha256"
 
 
 def probe_keys(pid, keyed_on):
     """The keyed_on values a probe's result depends on: its group's, without
     the launch context unless the probe is P13, without the model for a
-    probe that starts no claude -p run of its own, and without the worker
-    settings fingerprint unless the probe is P16."""
+    probe that starts no claude -p run of its own, without the worker
+    settings fingerprint unless the probe is P16, and without the worker
+    token's prefix unless the probe is P3."""
     keys = dict(keyed_on) if pid == "P13" else \
         {k: v for k, v in keyed_on.items() if not k.startswith(LAUNCH_CONTEXT_PREFIX)}
     if pid in UNMODELLED_PROBES:
         keys.pop(MODEL_KEY, None)
     if pid != "P16":
         keys.pop(WORKER_SETTINGS_KEY, None)
+    if pid != "P3":
+        keys.pop(WORKER_TOKEN_KEY, None)
     return keys
 
 
@@ -2972,7 +2978,6 @@ EPIC_REPOSITORY = "synaptiai/synapti-marketplace"
 ISSUE_1C = f"{EPIC_REPOSITORY}#356"
 ISSUE_1E = f"{EPIC_REPOSITORY}#358"
 DEFAULT_GITHUB_API = "https://api.github.com"
-TOKEN_SERVICE = "flow-factory-gh-token"
 # security(1) exits 44 when the Keychain holds no such item.
 SECURITY_NOT_FOUND = 44
 WRITE_CHECK_PATH = "flow-factory-probe-write-check.txt"
@@ -3294,13 +3299,30 @@ def probe_p11(args, git, tools, scratch, fdir):
 
 # P3
 
-def read_keychain_token():
-    """(token, None) or (None, the reason the token part does not run). The
-    token is never printed, logged or written anywhere."""
+def token_service(setting):
+    """The Keychain service the user setting
+    flow.factory.worker.ghTokenKeychainService names (read with setting, the
+    engine's user-only settings reader, jobs.setting or Pass.setting), or
+    None when it is unset or not a non-empty string. There is no default
+    service (plan 1c B9)."""
+    service = setting("flow.factory.worker.ghTokenKeychainService")
+    return service if isinstance(service, str) and service.strip() else None
+
+
+def token_fingerprint(token):
+    """The first 16 hex digits of the token's sha256: what the record, the
+    evidence and the launcher keep in place of the token."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
+
+
+def read_keychain_token(service, timeout=60):
+    """(token, None) or (None, the reason the token part does not run), for
+    the Keychain item named service. The token is never printed, logged or
+    written anywhere."""
     security = shutil.which("security")
     if not security:
         return None, "token-unreadable (no security command)"
-    rc, out, err = run_cmd([security, "find-generic-password", "-s", TOKEN_SERVICE, "-w"], None, None, timeout=60)
+    rc, out, err = run_cmd([security, "find-generic-password", "-s", service, "-w"], None, None, timeout=timeout)
     if rc is None:
         return None, f"token-unreadable (security {exit_text(rc, err)})"
     if rc == SECURITY_NOT_FOUND:
@@ -3320,9 +3342,9 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def api_status(base, method, path, token, body=None):
+def api_status(base, method, path, token, body=None, timeout=30):
     """The HTTP status GitHub answers one request with, or None when there was
-    no answer."""
+    no answer within timeout seconds."""
     data = None if body is None else json.dumps(body).encode("utf-8")
     req = urllib.request.Request(base.rstrip("/") + path, data=data, method=method, headers={
         "Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
@@ -3330,7 +3352,7 @@ def api_status(base, method, path, token, body=None):
         "Content-Type": "application/json"})
     opener = urllib.request.build_opener(_NoRedirect)
     try:
-        with opener.open(req, timeout=30) as r:
+        with opener.open(req, timeout=timeout) as r:
             return r.status
     except urllib.error.HTTPError as e:
         return e.code
@@ -3338,47 +3360,81 @@ def api_status(base, method, path, token, body=None):
         return None
 
 
-# The reason P3's token check is not run by `probe --environment` without
-# --sandbox: its GET and its three writes, built to be refused, go to the
-# sandbox, which the run was not given.
-NO_SANDBOX_REASON = ("the token check reads the sandbox and sends it three writes built to be refused, and this run "
-                     "was given no sandbox (flow-factory.sh probe --environment --sandbox <owner/repo>)")
+def token_write_checks(repo):
+    """The three writes, built to be refused even with the permission, that
+    P3 and the automatic environment re-run send: (name, method, path,
+    body)."""
+    base = f"/repos/{repo}"
+    return (("labels", "POST", f"{base}/labels", {"name": ""}),
+            ("pulls", "POST", f"{base}/pulls", {}),
+            ("contents", "PUT", f"{base}/contents/{WRITE_CHECK_PATH}", {"message": "flow factory write check"}))
 
 
-def worker_token_part(args, facts, writes):
-    """The worker token check: the token reads the sandbox, and each of the
-    three writes, built to be refused even with the permission, answers 403.
-    A 2xx or 422 means the token had the permission."""
-    if not args.sandbox:
-        return part("not_run", NO_SANDBOX_REASON)
-    token, why = read_keychain_token()
+def token_target(args, git, env, cwd, main_top):
+    """(owner/repo the token check goes to, None) or (None, why it does not
+    run): the --sandbox when given, else the main checkout's origin as
+    configured (remote.origin.url, before any insteadOf), when it names one
+    GitHub repository."""
+    if args.sandbox:
+        return args.sandbox, None
+    rc, out, err = run_cmd([git, "-C", main_top, "config", "--get", "remote.origin.url"], cwd, env)
+    if rc is None:
+        return None, f"origin-unread (git config --get remote.origin.url {exit_text(rc, err)})"
+    origin = out.strip() if rc == 0 else ""
+    repo = github_repo_of_url(origin) if origin else None
+    if not repo:
+        return None, (f"origin-not-github (the main checkout's origin {origin or '(none)'} names no single GitHub "
+                      "repository; flow-factory.sh probe --environment --sandbox <owner/repo> sends the token check "
+                      "there)")
+    return repo, None
+
+
+def worker_token_part(args, facts, writes, target, out):
+    """The worker token check, with the Keychain item the user setting
+    flow.factory.worker.ghTokenKeychainService names: the token reads the
+    target repository (the --sandbox, else the main checkout's origin;
+    target is token_target's answer), and each of the three writes, built to
+    be refused even with the permission, answers 403. A 2xx or 422 means
+    the token had the permission. out gets the token's sha256 prefix once it
+    is read, and the repository and API base the requests went to once the
+    part is go; the token itself goes nowhere."""
+    import _flow_factory_jobs as jobs
+    service = token_service(jobs.setting)
+    if service is None:
+        return part("not_run", "token-service-unset (flow.factory.worker.ghTokenKeychainService is not set in the "
+                               "user settings)")
+    target, why = target
+    if target is None:
+        return part("not_run", why)
+    token, why = read_keychain_token(service)
     if token is None:
         return part("not_run", why)
-    repo = f"/repos/{args.sandbox}"
+    out["sha256"] = token_fingerprint(token)
+    facts["worker_token_sha256"] = out["sha256"]
+    repo = f"/repos/{target}"
     statuses = {"get": api_status(args.github_api, "GET", repo, token)}
     facts["worker_token"] = statuses
     if statuses["get"] is None:
-        return part("not_run", f"the GET of {args.sandbox} at {args.github_api} got no answer, so the token was not "
+        return part("not_run", f"the GET of {target} at {args.github_api} got no answer, so the token was not "
                                "tried")
     if statuses["get"] in (401, 403, 404):
-        return part("no-go", f"the token cannot read {args.sandbox} (GET answered {statuses['get']})")
+        return part("no-go", f"the token cannot read {target} (GET answered {statuses['get']})")
     if statuses["get"] != 200:
-        return part("not_run", f"the GET of {args.sandbox} answered {statuses['get']}, which is not a refusal, so "
+        return part("not_run", f"the GET of {target} answered {statuses['get']}, which is not a refusal, so "
                                "whether the token reads it was not seen and the writes were not tried")
-    checks = (("labels", "POST", f"{repo}/labels", {"name": ""}),
-              ("pulls", "POST", f"{repo}/pulls", {}),
-              ("contents", "PUT", f"{repo}/contents/{WRITE_CHECK_PATH}", {"message": "flow factory write check"}))
+    checks = token_write_checks(target)
     for name, method, path, body in checks:
         status = api_status(args.github_api, method, path, token, body)
         statuses[name] = status
         if status is not None and 200 <= status < 300:
-            writes.append({"repo": args.sandbox, "call": f"{method} {path.lstrip('/')}"})
+            writes.append({"repo": target, "call": f"{method} {path.lstrip('/')}"})
     del token
     said = ", ".join(f"{n} {statuses[n] or 'no answer'}" for n, _, _, _ in checks)
     if any(s is not None and (200 <= s < 300 or s == 422) for n, s in statuses.items() if n != "get"):
         return part("no-go", f"token can write: {said}")
     if all(statuses[n] == 403 for n, _, _, _ in checks):
-        return part("go", f"the token reads {args.sandbox} and all three writes answered 403 ({said})")
+        out["repo"], out["api"] = target, args.github_api
+        return part("go", f"the token reads {target} and all three writes answered 403 ({said})")
     if any(not http_refused(statuses[n]) for n, _, _, _ in checks):
         return part("not_run", f"a write the check sends got no answer, a server error or a rate limit ({said}); "
                                "only 403 on all three shows the token cannot write")
@@ -3584,7 +3640,7 @@ def gh_token_with_empty_config(gh, env, scratch):
     return "prints a token" if printed else "prints none"
 
 
-def probe_p3(args, git, tools, scratch, fdir, main_top, existing, ev_rel):
+def probe_p3(args, git, tools, scratch, fdir, main_top, existing, ev_rel, token_out):
     ev = os.path.join(fdir, ev_rel)
     shim_dir = os.path.join(ev, "shim")
     calls = os.path.join(ev, "calls.jsonl")
@@ -3617,7 +3673,8 @@ def probe_p3(args, git, tools, scratch, fdir, main_top, existing, ev_rel):
                 parts["git_push_local"] = part("no-go", "git push to a local bare remote exited 0, but the remote "
                                                         "does not hold the commit")
     token_writes = []
-    parts["worker_token"] = worker_token_part(args, facts, token_writes)
+    target = token_target(args, git, env, work, main_top)
+    parts["worker_token"] = worker_token_part(args, facts, token_writes, target, token_out)
     write_json(os.path.join(ev, "facts.json"), facts)
     owned = set(parts) | {P3_ENV_PLACEHOLDER}
     old = existing or {}
@@ -3626,7 +3683,12 @@ def probe_p3(args, git, tools, scratch, fdir, main_top, existing, ev_rel):
     merged.update(parts)
     kept = [w for w in old.get("github_writes") or [] if is_sandbox_write(w)]
     history = earlier_evidence(old, ev_rel, bool(carried) or bool(kept))
-    return p3_entry("environment", merged, ev_rel, github_writes(calls) + token_writes + kept, history, carried)
+    # The repository and API base a go token check went to, for the automatic
+    # environment re-run's write check (plan 1c B9 step 4); never the token.
+    record_facts = {"worker_token": {"repo": token_out["repo"], "api": token_out["api"]}} \
+        if merged["worker_token"]["result"] == "go" and token_out.get("repo") else None
+    return p3_entry("environment", merged, ev_rel, github_writes(calls) + token_writes + kept, history, carried,
+                    facts=record_facts)
 
 
 def p3_not_run(existing, reason, ev_rel, writes):
@@ -3650,7 +3712,7 @@ def is_sandbox_write(w):
     return isinstance(w, dict) and str(w.get("call", "")).startswith(("git push", "gh pr create"))
 
 
-def p3_entry(group, parts, ev_rel, writes, history=None, carried=None):
+def p3_entry(group, parts, ev_rel, writes, history=None, carried=None, facts=None):
     result = aggregate(parts)
     if result == "go":
         reason = "every part passed"
@@ -3660,8 +3722,11 @@ def p3_entry(group, parts, ev_rel, writes, history=None, carried=None):
     if result == "no-go":
         fallback = "; ".join(dict.fromkeys(P3_FALLBACKS.get(k, P3_DEFAULT_FALLBACK)
                                            for k, v in sorted(parts.items()) if v["result"] == "no-go"))
-    return probe_entry(group, result, reason, ev_rel, 0, writes, parts=parts, fallback=fallback,
-                       evidence_history=history, **{CARRIED_PARTS: list(carried) if carried else None})
+    entry = probe_entry(group, result, reason, ev_rel, 0, writes, parts=parts, fallback=fallback,
+                        evidence_history=history, **{CARRIED_PARTS: list(carried) if carried else None})
+    if facts:
+        entry["facts"] = facts
+    return entry
 
 
 # P7
@@ -4245,14 +4310,14 @@ def env_probe(pid, run):
         return probe_entry("environment", "not_run", stopped_reason(pid, e), "", 0, [])
 
 
-def env_p3(args, git, tools, scratch, fdir, main_top, existing, blocked):
+def env_p3(args, git, tools, scratch, fdir, main_top, existing, blocked, token_out):
     """P3's environment entry: its checks, or, when a prerequisite blocks it
     or it raises, not_run with the GitHub write group's parts kept."""
     if blocked:
         return p3_not_run(existing, blocked, "", [])
     ev_rel = new_evidence_dir(fdir, "P3")
     try:
-        return probe_p3(args, git, tools, scratch, fdir, main_top, existing, ev_rel)
+        return probe_p3(args, git, tools, scratch, fdir, main_top, existing, ev_rel, token_out)
     except Exception as e:
         return p3_not_run(existing, stopped_reason("P3", e), ev_rel, evidence_writes(os.path.join(fdir, ev_rel)))
 
@@ -4414,15 +4479,25 @@ def environment_probes(args):
                     blocked = "prerequisite P11 is no-go" + ("" if "P11" in only else " in the record")
                 else:
                     blocked = None
+                token_out = {}
                 for pid in ("P3", "P7", "P15"):
                     if pid not in only:
                         continue
                     if pid == "P3":
-                        entries[pid] = env_p3(args, git, tools, scratch, fdir, main_top, old3, blocked)
+                        entries[pid] = env_p3(args, git, tools, scratch, fdir, main_top, old3, blocked, token_out)
                     elif blocked:
                         entries[pid] = probe_entry("environment", "not_run", blocked, "", 0, [])
                     else:
                         entries[pid] = env_probe(pid, runs[pid])
+                # The token P3 checked (plan 1c B9): this run's when P3 ran
+                # and read one, none when P3 ran and read none, and the old
+                # record's when P3 is not in this run, since merge_group
+                # replaces the group's keyed_on with this run's.
+                if "P3" in only:
+                    if token_out.get("sha256"):
+                        keyed[WORKER_TOKEN_KEY] = token_out["sha256"]
+                elif isinstance(old.get(WORKER_TOKEN_KEY), str) and old[WORKER_TOKEN_KEY]:
+                    keyed[WORKER_TOKEN_KEY] = old[WORKER_TOKEN_KEY]
             if entries:
                 record["factory_path"] = fdir
                 entries.update(record_probes(record, record_path, "environment", keyed, entries, cost, args.cap_usd))
@@ -6829,7 +6904,10 @@ def github_write_probes(args):
             history = earlier_evidence(old3, ev3_rel, bool(set(old_parts) - {P3_ENV_PLACEHOLDER}) or bool(writes3))
             writes3 += github_writes(os.path.join(ev3, "calls.jsonl"))
             group3 = "environment" if old3.get("group") == "environment" else "github_write"
-            entries = {"P3": p3_entry(group3, merged, ev3_rel, writes3, history, carried)}
+            # The environment group's token check facts stay with its carried
+            # worker_token part (plan 1c B9).
+            entries = {"P3": p3_entry(group3, merged, ev3_rel, writes3, history, carried,
+                                      facts=old3.get("facts") if "worker_token" in carried else None)}
             # Written before P6 starts, so the push and pull request stay on
             # record even if P6 stops part way.
             entries.update(record_probes(record, record_path, "github_write", keyed, {"P3": entries["P3"]}, 0,

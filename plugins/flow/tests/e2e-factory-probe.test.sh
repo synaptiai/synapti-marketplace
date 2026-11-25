@@ -1067,6 +1067,8 @@ _fp_env_scenario() {
   _fp_journal "$FP_SANDBOX"
   cp "$FP_FIXTURES/bin/security" "$E2E_BIN/"
   printf '%s\n' "$FP_KEYCHAIN_VALUE" > "$E2E_BIN/security-token"
+  # P3 reads the Keychain item the user setting names (plan 1c B9).
+  e2e_user_settings '{"flow": {"factory": {"worker": {"ghTokenKeychainService": "flow-factory-gh-token"}}}}'
   (
     _e2e_git_env
     cd "$E2E_DIR" && git init -q --bare origin.git || exit 1
@@ -1118,6 +1120,10 @@ seen = sorted({json.loads(ln)["headers"].get("authorization", "") for ln in open
 print("|".join(seen))
 PY
 }
+
+# _fp_token_fp <token> — the first 16 hex digits of the token's sha256, the
+# prefix the record keys the worker token on (plan 1c B9).
+_fp_token_fp() { python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:16])' "$1"; }
 
 _flow_test_begin "environment: P11 records a native 3.14 interpreter, not a shim on PATH (E1)"
 # An interpreter older than 3.14, found here so the fake shim can run it.
@@ -1191,6 +1197,18 @@ e2e_expect_equal '{"gh_api_user": "go", "gh_auth_status": "go", "git_fetch": "go
 e2e_expect_equal "go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P3"]["result"]')" "P3 result"
 e2e_expect_equal "4" "$(e2e_stub_requests api)" "requests to the stub API"
 e2e_expect_equal "[]" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P3"]["github_writes"]')" "github_writes"
+# SB-P2 (plan 1c B9): the record keys the environment group, and P3 alone, on
+# the token's sha256 prefix, never the token; P3's facts name where the write
+# check went, and the evidence holds the prefix.
+FP_TOKEN_FP=$(_fp_token_fp "$FP_KEYCHAIN_VALUE")
+e2e_expect_equal "$FP_TOKEN_FP $FP_TOKEN_FP" "$(_fp_get "$E2E_REPO/$FP_REC" \
+  '"%s %s" % (d["groups"]["environment"]["keyed_on"].get("worker_token_sha256"), d["probes"]["P3"]["keyed_on"].get("worker_token_sha256"))')" \
+  "the token's sha256 prefix in the group's and P3's keyed_on"
+e2e_expect_equal "{\"repo\": \"$FP_SANDBOX\", \"api\": \"$(e2e_stub_url api)\"}" \
+  "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P3"]["facts"]["worker_token"]')" "P3's facts.worker_token"
+FP_EV=$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P3"]["evidence"]')
+e2e_expect_equal "$FP_TOKEN_FP" "$(_fp_get "$E2E_REPO/.flow/factory/$FP_EV/facts.json" 'd.get("worker_token_sha256")')" \
+  "the prefix in P3's evidence facts"
 _fp_env_after
 
 # E31 A server error on the token check is read as the token's answer: a
@@ -6024,13 +6042,17 @@ e2e_expect_equal "$FP_REC_BEFORE" "$(cat "$E2E_REPO/.flow/factory/probes.json")"
 #       cannot be compared
 
 
-FP_NO_SANDBOX_REASON="the token check reads the sandbox and sends it three writes built to be refused, and this run was given no sandbox (flow-factory.sh probe --environment --sandbox <owner/repo>)"
+# Without --sandbox the token check goes to the main checkout's origin (plan
+# 1c B9 step 5); a local origin names no GitHub repository, so it is not run.
+_fp_no_sandbox_reason() {
+  printf 'origin-not-github (the main checkout'"'"'s origin %s names no single GitHub repository; flow-factory.sh probe --environment --sandbox <owner/repo> sends the token check there)' "$1"
+}
 
-_flow_test_begin "environment: probe --environment without --sandbox records the group and leaves the token check not_run (PR1)"
-_fp_env_scenario fp-env-no-sandbox "probe --environment with no --sandbox: exit 0; P3's worker token part is not_run naming --sandbox, its other parts run; the Keychain is not read, no request reaches the stub API, no sandbox is keyed and the record validates"
+_flow_test_begin "environment: probe --environment without --sandbox and with a local origin records the group and leaves the token check not_run (PR1)"
+_fp_env_scenario fp-env-no-sandbox "probe --environment with no --sandbox, the origin a local path: exit 0; P3's worker token part is not_run naming the origin, its other parts run; the Keychain is not read, no request reaches the stub API, no sandbox is keyed and the record validates"
 e2e_run_bin bin/flow-factory.sh probe --environment --github-api "$(e2e_stub_url api)" --only P3
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "not_run|$FP_NO_SANDBOX_REASON" \
+e2e_expect_equal "not_run|$(_fp_no_sandbox_reason "$E2E_DIR/origin.git")" \
   "$(_fp_get "$E2E_REPO/$FP_REC" '"|".join((d["probes"]["P3"]["parts"]["worker_token"]["result"], d["probes"]["P3"]["parts"]["worker_token"]["reason"]))')" \
   "the worker token part"
 e2e_expect_equal "go go" "$(_fp_get "$E2E_REPO/$FP_REC" '" ".join(d["probes"]["P3"]["parts"][k]["result"] for k in ("gh_auth_status", "git_push_local"))')" \
@@ -6046,6 +6068,89 @@ e2e_expect_equal "0" "$E2E_RC" "exit status of the printing call ($E2E_OUT $E2E_
 e2e_expect_out "--launch-context"
 e2e_expect_no_out "None"
 e2e_expect_no_out "--sandbox"
+
+# Plan 1c B9: P3 reads the Keychain item the user setting
+# flow.factory.worker.ghTokenKeychainService names, and nothing when it is
+# unset; without --sandbox it sends the token check to the main checkout's
+# origin; the record keys the group on the token's sha256 prefix, and an
+# environment run that leaves P3 out keeps it.
+#
+# Ways it can be wrong, written down before the checks:
+#   T1 P3 reads a fixed Keychain service, so the token workers get (the
+#      setting's) is not the one P3 checked
+#   T2 with the setting unset P3 still reads some Keychain item, or records
+#      the token part go
+#   T3 without --sandbox the token check is still not run, or goes somewhere
+#      other than the origin's repository, or with another token
+#   T4 an environment run without P3 drops the fingerprint (merge_group
+#      replaces the group's keyed_on), so every launch is refused unchecked
+#   T5 another probe than P3 is stamped with the fingerprint, so a new token
+#      makes P7, P11 or P15 stale
+
+_flow_test_begin "environment: P3 reads the Keychain service the setting names (SB-P3; T1, T2)"
+_fp_env_scenario fp-env-token-service "the setting names svc-b and the Keychain stand-in answers token B only for svc-b: P3 records B's prefix; with the setting unset, the token part is not_run and the Keychain is not read"
+FP_TOKEN_B="fp-fixture-token-b-0f3a9c"
+printf '%s\n' "$FP_TOKEN_B" > "$E2E_BIN/security-token"
+printf 'svc-b\n' > "$E2E_BIN/security-service"
+e2e_user_settings '{"flow": {"factory": {"worker": {"ghTokenKeychainService": "svc-b"}}}}'
+_fp_env_run -- --only P3
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "go $(_fp_token_fp "$FP_TOKEN_B")" "$(_fp_get "$E2E_REPO/$FP_REC" \
+  '"%s %s" % (d["probes"]["P3"]["parts"]["worker_token"]["result"], d["groups"]["environment"]["keyed_on"].get("worker_token_sha256"))')" \
+  "the token part and the recorded prefix"
+e2e_expect_equal "find-generic-password -s svc-b -w" "$(cat "$E2E_BIN/security-calls.log")" "the Keychain lookup"
+e2e_expect_equal "Bearer $FP_TOKEN_B" "$(_fp_stub_bearers)" "every request carries token B"
+e2e_expect_equal "" "$(grep -rlF "$FP_TOKEN_B" "$E2E_REPO/.flow" 2>/dev/null)" "files under .flow holding token B"
+_fp_env_after
+e2e_describe "the setting unset: the token part is not_run naming the setting, the Keychain is not read, no request is sent, and the group's keyed_on holds no prefix"
+: > "$E2E_BIN/security-calls.log"
+e2e_user_settings '{}'
+FP_REQ_BEFORE=$(e2e_stub_requests api)
+_fp_env_run -- --only P3
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "not_run|token-service-unset (flow.factory.worker.ghTokenKeychainService is not set in the user settings)" \
+  "$(_fp_get "$E2E_REPO/$FP_REC" '"|".join((d["probes"]["P3"]["parts"]["worker_token"]["result"], d["probes"]["P3"]["parts"]["worker_token"]["reason"]))')" \
+  "the worker token part"
+e2e_expect_equal "" "$(cat "$E2E_BIN/security-calls.log")" "Keychain lookups"
+e2e_expect_equal "$FP_REQ_BEFORE" "$(e2e_stub_requests api)" "requests to the stub API"
+e2e_expect_equal "absent absent" "$(_fp_get "$E2E_REPO/$FP_REC" \
+  '" ".join("present" if k in x else "absent" for k, x in (("worker_token_sha256", d["groups"]["environment"]["keyed_on"]), ("facts", d["probes"]["P3"])))')" \
+  "the group's prefix and P3's facts"
+
+_flow_test_begin "environment: without --sandbox the token check goes to the origin's repository (SB-P4; T3)"
+_fp_env_scenario fp-env-token-origin "probe --environment with no --sandbox; the main checkout's origin is https://github.com/flow-e2e/target.git, which the scratch HOME's git config sends to the local bare origin: the GET and the three writes go to flow-e2e/target on the stub API with the Keychain token, all three writes get 403, and the token part is go" \
+  '{"replies": [{"status": 200, "body": {"full_name": "flow-e2e/target"}}, {"status": 403, "body": {"message": "Resource not accessible by personal access token"}}]}'
+(cd "$E2E_REPO" && command git remote set-url origin https://github.com/flow-e2e/target.git \
+  && HOME="$E2E_HOME" GIT_CONFIG_GLOBAL="$E2E_HOME/.gitconfig" command git config --global "url.$E2E_DIR/origin.git.insteadOf" https://github.com/flow-e2e/target.git) \
+  || _flow_assert_fail "$E2E_NAME: could not point origin at the GitHub address"
+FP_CONFIG_BEFORE=$(cksum < "$E2E_REPO/.git/config")
+fe_mask_text "$FP_CONFIG_BEFORE" '<checksum> <size>'
+e2e_run_bin bin/flow-factory.sh probe --environment --github-api "$(e2e_stub_url api)" --only P3
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "GET /repos/flow-e2e/target
+POST /repos/flow-e2e/target/labels
+POST /repos/flow-e2e/target/pulls
+PUT /repos/flow-e2e/target/contents/flow-factory-probe-write-check.txt" "$(_fp_stub_calls)" "the requests the stub API received"
+e2e_expect_equal "Bearer $FP_KEYCHAIN_VALUE" "$(_fp_stub_bearers)" "every request carries the Keychain token"
+e2e_expect_equal "go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P3"]["parts"]["worker_token"]["result"]')" "the token part"
+e2e_expect_equal "{\"repo\": \"flow-e2e/target\", \"api\": \"$(e2e_stub_url api)\"}" \
+  "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P3"]["facts"]["worker_token"]')" "P3's facts.worker_token"
+e2e_expect_equal "absent" "$(_fp_get "$E2E_REPO/$FP_REC" '"present" if "sandbox" in d["groups"]["environment"]["keyed_on"] else "absent"')" "keyed_on sandbox"
+e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
+_fp_env_after
+
+_flow_test_begin "environment: a run without P3 keeps the token prefix, and only P3 is stamped with it (SB-P5; T4, T5)"
+_fp_env_scenario fp-env-token-carry "P3 records the token's prefix, then probe --environment --only P7: the group's keyed_on still holds the prefix, P7's stamp has none, and no probe is stale"
+_fp_env_run -- --only P3
+e2e_expect_equal "0" "$E2E_RC" "exit status of the P3 run ($E2E_OUT $E2E_ERR)"
+_fp_env_run -- --only P7
+e2e_expect_equal "0" "$E2E_RC" "exit status of the P7 run ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "$(_fp_token_fp "$FP_KEYCHAIN_VALUE") absent" "$(_fp_get "$E2E_REPO/$FP_REC" \
+  '"%s %s" % (d["groups"]["environment"]["keyed_on"].get("worker_token_sha256"), "present" if "worker_token_sha256" in d["probes"]["P7"]["keyed_on"] else "absent")')" \
+  "the group's prefix after the P7 run, and P7's stamp"
+e2e_expect_equal "[]" "$(cd "$E2E_REPO" && "$FP_DETACH_PY" -I -c 'import json, sys; sys.path.insert(0, sys.argv[1]); import _flow_factory as ff; d = json.load(open(sys.argv[2])); print(json.dumps(ff.stale_probes(d, d["probes"])))' "$E2E_ACTIVE_PLUGIN/bin" "$E2E_REPO/$FP_REC")" \
+  "stale probes"
+_fp_env_after
 
 # _fp_detached_env [probe arguments] — probe --environment --only P15 run
 # through detach.py, so it has no controlling terminal even when the suite

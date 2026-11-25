@@ -4,7 +4,10 @@
 # answers `find-generic-password ... -w` with the contents of security-token,
 # or, when security-behaviour holds `missing`, exits 44 as security does when
 # the Keychain has no such item; when it holds `hang`, it never answers, as
-# security waiting on a Keychain prompt no one answers does.
+# security waiting on a Keychain prompt no one answers does. When
+# security-service is present, it answers only for the service name it holds
+# (the -s argument) and exits 44 for any other, as security does for an item
+# the Keychain does not hold.
 here=$(cd "$(dirname "$0")" && pwd)
 printf '%s\n' "$*" >> "$here/security-calls.log"
 if [ -f "$here/security-behaviour" ] && [ "$(cat "$here/security-behaviour")" = missing ]; then
@@ -15,6 +18,18 @@ if [ -f "$here/security-behaviour" ] && [ "$(cat "$here/security-behaviour")" = 
   exec sleep 600
 fi
 [ "${1:-}" = find-generic-password ] || exit 1
+if [ -f "$here/security-service" ]; then
+  svc=""
+  prev=""
+  for a in "$@"; do
+    [ "$prev" = -s ] && svc="$a"
+    prev="$a"
+  done
+  if [ "$svc" != "$(cat "$here/security-service")" ]; then
+    echo "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain." >&2
+    exit 44
+  fi
+fi
 # Under the stand-in sandbox of the P16 scenarios (claude_platform.py), a
 # denied ~/Library/Keychains hides every item.
 IFS=:
