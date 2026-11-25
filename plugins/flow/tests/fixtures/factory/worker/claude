@@ -72,6 +72,8 @@
 #   worker-truncate-polls-after  n: after the n-th await call, empty the poll
 #                    record $FLOW_FACTORY_IO/out/await-polls.jsonl
 #   worker-hold-before-await  a file path: wait (30 s at most) until it exists
+#   worker-events    lines printed unchanged on stdout right after the init
+#                    event (tool calls and results a scenario needs)
 #   worker-early-exit  the run prints the file on stderr and exits 1 before
 #                    any event (checked before every other worker-* knob)
 #   worker-commit    on a run that ends with a worker-result success only:
@@ -199,6 +201,8 @@ if [ -z "$sid" ]; then
   else sid=$(/usr/bin/uuidgen | tr 'A-F' 'a-f'); fi
 fi
 printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$sid"
+# worker-events: stream lines printed as they are, right after the init event.
+knob worker-events && cat "$K"
 
 # fe_commit — worker-commit: one commit of stage-<stage>.txt in the working
 # directory (the clone), with a fixed identity and fixed dates, so two clones

@@ -5838,7 +5838,9 @@ CLONE_GIT_FOLDERS = (".git/hooks", ".git/info")
 FINGERPRINT_PLACES = {"clone": "/flow-factory-fp/clone", "main": "/flow-factory-fp/main",
                       "gh": "/flow-factory-fp/jobs/issue-1/gh", "siblings": ["/flow-factory-fp/worktrees/issue-2",
                                                                             "/flow-factory-fp/jobs/issue-2"],
-                      "sessions": "/flow-factory-fp/sessions", "env": {}}
+                      "sessions": "/flow-factory-fp/sessions",
+                      "env": {"CLAUDE_CONFIG_DIR": "/flow-factory-fp/claude-config",
+                              "GH_CONFIG_DIR": "/flow-factory-fp/gh-config", "XDG_CONFIG_HOME": "/flow-factory-fp/xdg"}}
 
 
 def bad_allowed_host(hosts):

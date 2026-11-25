@@ -1762,6 +1762,39 @@ la_launch
 la_wait
 e2e_expect_equal no_result "$(la_jq "$LA_J/results/$LA_ID.json" .outcome)" "outcome"
 e2e_expect_equal stage_failed "$(la_jq "$LA_J/results/$LA_ID.json" .event)" "result event"
+fe_new sb-l11-settings-file-error
+e2e_describe "the worker stand-in exits 1 before any event naming the engine's sandbox-settings.json in a settings error"
+la_seed
+la_plugin 'RUN: true'
+fe_worker_says "worker-early-exit=Error: invalid settings in $LA_J/sandbox-settings.json"
+la_launch
+la_wait
+e2e_expect_equal no_result "$(la_jq "$LA_J/results/$LA_ID.json" .outcome)" "outcome"
+e2e_expect_equal stage_failed "$(la_jq "$LA_J/results/$LA_ID.json" .event)" "result event"
+SB_TR='{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","is_error":%s,"content":"%s"}]}}'
+fe_new sb-l11-runtime-text
+e2e_describe "the worker's Bash call gets Claude Code's 'Sandbox is required but failed to initialize' tool error, and the run ends in an error result"
+la_seed
+la_plugin 'RUN: true'
+fe_worker_says "worker-events=$(printf "$SB_TR" true 'Sandbox is required but failed to initialize: bubblewrap not found')" \
+  'worker-result={"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":2,"total_cost_usd":0.02}'
+la_launch
+la_wait
+e2e_expect_equal not_started "$(la_jq "$LA_J/results/$LA_ID.json" .outcome)" "outcome"
+e2e_expect_equal null "$(la_jq "$LA_J/results/$LA_ID.json" .event)" "result event"
+e2e_expect_equal sandbox_unavailable "$(la_jq "$LA_J/directives/$LA_ID.json" .not_started_reason)" "not_started_reason"
+e2e_expect_equal 0 "$(find "$LA_J/pending" -name '*.json' 2>/dev/null | wc -l | tr -d ' ')" "pending events"
+e2e_expect_equal 2 "$(la_cents "$LA_J/job.json" .cost.usd_total)" "the run's cost in cents (charged)"
+fe_new sb-l11-text-quoted-success
+e2e_describe "a successful run whose tool output quotes 'Sandbox is required but failed to initialize' (not an error result)"
+la_seed
+la_plugin 'RUN: true'
+fe_worker_says "worker-events=$(printf "$SB_TR" false 'grep found: Sandbox is required but failed to initialize')" \
+  "worker-result=$LA_SUCCESS"
+la_launch
+la_wait
+e2e_expect_equal completed "$(la_jq "$LA_J/results/$LA_ID.json" .outcome)" "outcome"
+e2e_expect_equal stage_succeeded "$(la_jq "$LA_J/results/$LA_ID.json" .event)" "result event"
 fi
 
 # ---------------------------------------------------------------- SB-L24, SB-L24e

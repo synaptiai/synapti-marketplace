@@ -384,11 +384,12 @@ COMMAND_KEYS = ("hooks", "statusLine", "apiKeyHelper", "awsAuthRefresh", "awsCre
                 "otelHeadersHelper", "fileSuggestion")
 SCOPE_FILES = (".claude/settings.json", ".claude/settings.local.json")
 CONFIG_FILE_CAP = 1024 * 1024
-# A claude that exits before any event with one of these on stderr could not
-# start its sandbox (decisions "Free checks": no startup text is documented,
-# so the word is matched); the second is Claude Code's documented text for a
-# sandbox that passed the startup check and then failed.
-SANDBOX_START_FAILED = re.compile(r"sandbox", re.I)
+# A claude that exits before any event with the word sandbox on stderr (the
+# settings file's own name taken out first) could not start its sandbox
+# (decisions "Free checks": no startup text is documented, so the word is
+# matched). The second is the start of Claude Code's documented tool result
+# for a sandbox that passed the startup check and then failed.
+SANDBOX_START_FAILED = re.compile(r"\bsandbox\b", re.I)
 SANDBOX_FAILED_TEXT = "Sandbox is required but failed to initialize"
 
 
@@ -1210,30 +1211,39 @@ class Launcher:
                 pass
         return term_at is not None
 
-    def sandbox_failed(self, events):
+    def sandbox_failed(self, events, result):
         """Whether the run shows Claude Code's sandbox could not start (plan B8
         step 4): claude exited non-zero before any event with the word on
-        stderr, or the stream holds the documented text of a sandbox that
-        failed to initialize."""
+        stderr, or a run with no successful result got a tool result marked
+        as an error that starts with the documented text of a sandbox that
+        failed to initialize. A worker's own output quoting the text is not
+        such a tool result, and a run that succeeded is never read so."""
         rc = self.proc.returncode if self.proc is not None else None
-        if not events and isinstance(rc, int) and rc > 0:
+        if not events:
+            if not (isinstance(rc, int) and rc > 0):
+                return False
             try:
                 with open(os.path.join(self.rdir, self.did + ".stderr.log"), "rb") as f:
                     err = f.read(64 * 1024).decode("utf-8", "replace")
             except OSError:
                 err = ""
+            err = err.replace(settings_path(self.paths, self.n), "").replace("sandbox-settings", "")
             return bool(SANDBOX_START_FAILED.search(err))
-        try:
-            with open(self.stream, "rb") as f:
-                return SANDBOX_FAILED_TEXT.encode() in f.read(16 * 1024 * 1024)
-        except OSError:
+        if isinstance(result, dict) and result.get("is_error") is False:
             return False
+        for e in events:
+            content = ff.event_message(e).get("content") if e.get("type") == "user" else None
+            for c in content if isinstance(content, list) else []:
+                if isinstance(c, dict) and c.get("type") == "tool_result" and c.get("is_error") is True \
+                        and ff.result_text(c.get("content")).lstrip().startswith(SANDBOX_FAILED_TEXT):
+                    return True
+        return False
 
     def outcome(self, result, timed_out):
         """(outcome, event) of the run (plan T7 step 2.6)."""
         if timed_out:
             return "timeout", "stage_failed"
-        if self.sandbox_failed(ff.stream_events(self.stream)):
+        if self.sandbox_failed(ff.stream_events(self.stream), result):
             return "not_started", None
         if not isinstance(result, dict):
             rc = self.proc.returncode
