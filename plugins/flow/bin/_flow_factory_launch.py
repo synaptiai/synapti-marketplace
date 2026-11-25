@@ -307,6 +307,12 @@ def worker_env(base, *, record_interpreter, install, job, directive, paths, extr
         "FLOW_FACTORY_GOAL_ID": job.get("goal_id") or "",
         "GH_PROMPT_DISABLED": "1",
     })
+    # The slot the launch took gives the ports at each launch (map-clones
+    # R2), after extraEnv, so the engine's values win; a job with no slot
+    # gets none of the names.
+    for k in jobs.SLOT_NAMES:
+        env.pop(k, None)
+    env.update(jobs.slot_env(job, gh_repo, paths.main))
     if gh_repo:
         env["GH_REPO"] = gh_repo
     else:

@@ -813,8 +813,12 @@ def rebuild_job(paths, table, n, lines, now):
         elif kind == "slot":
             if line.get("taken") is True:
                 job["holds_slot"] = True
+                # A taken line from before 1c has no index: the slot is then
+                # unknown, and the job takes one at its next launch.
+                job["slot"] = jobs.slot_index({"slot": line.get("index")})
             elif line.get("freed") is True:
                 job["holds_slot"] = False
+                job["slot"] = None
         elif kind == "charge":
             charged = jobs.usd(line.get("charged_usd")) or Decimal(0)
             stage = line.get("stage")

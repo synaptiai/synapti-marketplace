@@ -1253,6 +1253,7 @@ def apply(table, job, decision, ctx):
     new["state"] = to
     if not decision.stay and (to == table.rules.get("goal_state") or table.kind(to) in ("parked", "terminal")):
         new["holds_slot"] = False
+        new["slot"] = None
 
     line = {"type": "transition", "job": job.get("key"), "time": now, "pass": ctx.pass_id,
             "event": decision.event, "from": frm, "row": decision.row, "to": None if decision.stay else to,

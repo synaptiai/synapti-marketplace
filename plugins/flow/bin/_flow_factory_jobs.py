@@ -765,6 +765,83 @@ def setting(key, default=None):
     return value
 
 
+# Slots and ports (design worktrees_ports_bootstrap_auth L27-L31,
+# execution_model L120-L121; decisions "COMPOSE_PROJECT_NAME"). The highest
+# slot is 3, since concurrency reads as at most 4; each slot has three ports.
+SLOT_NAMES = ("PORT", "FLOW_FACTORY_PORT_BASE", "FLOW_FACTORY_SLOT", "COMPOSE_PROJECT_NAME")
+MAX_SLOT = 3
+PORTS_PER_SLOT = 3
+PORT_BASE_DEFAULT = 5100
+PORT_STEP_DEFAULT = 10
+
+
+def slot_index(job):
+    """The slot index job.json records (0 to MAX_SLOT), else None."""
+    s = job.get("slot") if isinstance(job, dict) else None
+    return s if isinstance(s, int) and not isinstance(s, bool) and 0 <= s <= MAX_SLOT else None
+
+
+def free_slot(job_list, n):
+    """The lowest index no job but n holds, from (number, job) pairs read
+    under the global lock: a holder is a job with holds_slot true and a
+    recorded index (a holder with none takes one at its next launch)."""
+    taken = {slot_index(j) for m, j in job_list
+             if m != n and isinstance(j, dict) and j.get("holds_slot") is True}
+    s = 0
+    while s in taken:
+        s += 1
+    return s
+
+
+def port_settings():
+    """(base, step) from flow.factory.ports, each bound enforced here
+    (schema.json): a base outside 1024-65535 reads as 5100, a step below 3 as
+    10; when slot MAX_SLOT's last port would pass 65535 the step reads as 10,
+    and when it still would, the base reads as 5100."""
+    def whole(v):
+        return isinstance(v, int) and not isinstance(v, bool)
+    base = setting("flow.factory.ports.base")
+    step = setting("flow.factory.ports.step")
+    base = base if whole(base) and 1024 <= base <= 65535 else PORT_BASE_DEFAULT
+    step = step if whole(step) and step >= PORTS_PER_SLOT else PORT_STEP_DEFAULT
+
+    def top(b, s):
+        return b + s * MAX_SLOT + PORTS_PER_SLOT - 1
+    if top(base, step) > 65535:
+        step = PORT_STEP_DEFAULT
+    if top(base, step) > 65535:
+        base = PORT_BASE_DEFAULT
+    return base, step
+
+
+def compose_name(repo, main, n):
+    """<repo>-issue-<n>: the name part of the owner/name gh uses, else the
+    main checkout's folder name; lower case, and each character Compose does
+    not take in a project name ([a-z0-9_-], starting with a letter or digit)
+    made _."""
+    name = repo.rsplit("/", 1)[-1] if repo else os.path.basename(os.path.realpath(main))
+    name = re.sub(r"[^a-z0-9_-]", "_", name.lower())
+    if not re.match(r"^[a-z0-9]", name):
+        name = "r" + name
+    return f"{name}-issue-{n}"
+
+
+def slot_env(job, repo, main):
+    """The four slot names for a job's worker, bootstrap or gate
+    environment, as strings: PORT and FLOW_FACTORY_PORT_BASE the slot's first
+    port (base + step*slot; the next two ports are the slot's too),
+    FLOW_FACTORY_SLOT and COMPOSE_PROJECT_NAME. Empty when the job holds no
+    slot with an index: the caller then removes the four names, so a value
+    the person's environment gives never reaches the job."""
+    s = slot_index(job) if isinstance(job, dict) and job.get("holds_slot") is True else None
+    if s is None:
+        return {}
+    base, step = port_settings()
+    port = str(base + step * s)
+    return {"PORT": port, "FLOW_FACTORY_PORT_BASE": port, "FLOW_FACTORY_SLOT": str(s),
+            "COMPOSE_PROJECT_NAME": compose_name(repo, main, job["issue"])}
+
+
 def usd(value):
     """A dollar amount as a Decimal (through its text, so 4.4 is 4.4, not
     4.4000000000000003552713678800500929355621337890625); None stays None."""

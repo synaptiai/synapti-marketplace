@@ -760,7 +760,7 @@ class Pass:
                             # waits for the next pass's replay (B14 step 10):
                             # the stage it finished is not launched again.
                             continue
-                        jp = JobPass(self, n, current, holds=holds, open_jobs=open_jobs)
+                        jp = JobPass(self, n, current, holds=holds, open_jobs=open_jobs, holders=all_jobs)
                         did = jp.launch_due()
                 if did:
                     self.spawn_launch(did)
@@ -982,7 +982,7 @@ def directive_open(paths, n, did):
 class JobPass:
     """One job's share of the pass, under its job lock."""
 
-    def __init__(self, p, n, job, holds=None, open_jobs=None):
+    def __init__(self, p, n, job, holds=None, open_jobs=None, holders=None):
         self.p = p
         self.paths = p.paths
         self.n = n
@@ -992,6 +992,9 @@ class JobPass:
         self.moved = False
         self.holds = p.holds if holds is None else holds
         self.open_jobs = p.open_jobs if open_jobs is None else open_jobs
+        # Phase C's rescan under the global lock, whose slot indexes a launch
+        # takes the lowest free one from (create_directive).
+        self.holders = holders
         self._clone = None
         self._clone_event = False
         self.group_gone = True
@@ -2402,10 +2405,14 @@ class JobPass:
         new["directive"] = did
         new["relaunch"] = None
         new["lease_grace"] = None
-        if new.get("holds_slot") is not True:
+        if new.get("holds_slot") is not True or jobs.slot_index(new) is None:
+            # The lowest index no other holder has, from the rescan under the
+            # global lock (decisions "A slot number is the lowest free
+            # number"); a holder recorded with no index takes one here too.
             new["holds_slot"] = True
+            new["slot"] = jobs.free_slot(self.holders if self.holders is not None else [], self.n)
             jobs.append_event(self.paths, self.n, {"type": "slot", "job": self.key, "pass": self.p.pass_id,
-                                                   "taken": True})
+                                                   "taken": True, "index": new["slot"]})
         if body is not None:
             self.inline_body(did, body)
         return did

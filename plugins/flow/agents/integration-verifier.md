@@ -35,10 +35,12 @@ ls -d e2e/ tests/e2e/ test/e2e/ cypress/ playwright/ spec/system/ spec/features/
 
 ### Step 3: Start Dev Server (if needed)
 
+In a factory worker (`FLOW_FACTORY_SLOT` is set) the job's slot owns three ports: `$PORT`, `$PORT + 1` and `$PORT + 2` (`FLOW_FACTORY_PORT_BASE` holds the first, and `COMPOSE_PROJECT_NAME` names the job's Compose project). Start the server on `$PORT`, use no other port, and stop only the processes you started; other jobs' servers run on the same machine.
+
 Check if a server is already running:
 
 ```bash
-curl -s -o /dev/null -w "%{http_code}" http://localhost:3000/health 2>/dev/null || printf '%s\n' "NO_SERVER"
+curl -s -o /dev/null -w "%{http_code}" "http://localhost:${PORT:-3000}/health" 2>/dev/null || printf '%s\n' "NO_SERVER"
 ```
 
 If no server, start one with the timeout from `settings.json` → `timeouts.devServerStartup`:
