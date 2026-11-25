@@ -35,9 +35,11 @@ source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh" || {
 TC_PERSON="fe-person-gh-token-tc-5e21"
 TC_403='{"status": 403, "body": {"message": "Resource not accessible by personal access token"}}'
 
-# tc_seed — the scratch repository, the harness record with P3's facts
-# naming the recheck stub, and the token setting.
+# tc_seed — the person's token masked as <t1> in the artifact, the scratch
+# repository, the harness record with P3's facts naming the recheck stub,
+# and the token setting.
 tc_seed() {
+  fe_mask_text "$TC_PERSON" '<t1>'
   e2e_repo main
   fe_record
   fe_enable
