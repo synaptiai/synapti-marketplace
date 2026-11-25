@@ -6024,9 +6024,10 @@ e2e_expect_equal "$FP_REC_BEFORE" "$(cat "$E2E_REPO/.flow/factory/probes.json")"
 # factory_path pointer, and P5's engine_charge part.
 #
 # Ways it can be wrong, written down before the checks:
-#   PR1 `probe --environment` still demands --sandbox, or without it still
-#       reads the Keychain token and sends the token check's writes, or
-#       records a sandbox it was never given (a record the schema refuses)
+#   PR1 `probe --environment` still demands --sandbox, or without it and
+#       with an origin that names no GitHub repository still reads the
+#       Keychain token and sends the token check's writes, or records a
+#       sandbox it was never given (a record the schema refuses)
 #   PR2 the interpreter is re-recorded without a person: a run with no
 #       controlling terminal replaces a recorded interpreter with another, or
 #       a person at a terminal who does not type probe still gets it

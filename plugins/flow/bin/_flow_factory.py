@@ -166,12 +166,17 @@ not_run, then deferred, else go):
     git config turns signing on. The config is read, and the commit tried,
     in a throwaway linked worktree of the main checkout, as git applies it
     where a worker commits: with the files it includes and the includeIf
-    gitdir: and hasconfig: conditions that hold there. The worker token is read from the Keychain (security
-    find-generic-password -s flow-factory-gh-token -w) and never printed or
-    written; with it, a GET of the sandbox must succeed and three requests
-    built to be refused (POST labels, POST pulls, PUT contents) must all
-    answer 403. A 2xx or 422 means the token can write. A missing Keychain
-    item leaves that part not_run with reason token-missing. Parts recorded
+    gitdir: and hasconfig: conditions that hold there. The worker token is
+    read from the Keychain item the user setting
+    flow.factory.worker.ghTokenKeychainService names (security
+    find-generic-password -s <service> -w) and never printed or written;
+    with it, a GET of the --sandbox repository, or without --sandbox of the
+    main checkout's origin, must succeed and three requests built to be
+    refused (POST labels, POST pulls, PUT contents) must all answer 403. A
+    2xx or 422 means the token can write. The setting unset, an origin that
+    names no GitHub repository, or a missing Keychain item leaves that part
+    not_run. The record keeps the token's sha256 prefix in the environment
+    group's keyed_on.worker_token_sha256, never the token. Parts recorded
     by another group are kept. P3, P7 and P15 are not_run when P11 is no-go,
     in this run or, when --only leaves P11 out, in the record. A P3 that is
     not run so, or that raises, has its own parts not_run with the reason
@@ -4397,8 +4402,8 @@ def environment_probes(args):
                           "a controlling terminal)")
         tools = None
     else:
-        # Without --sandbox the token check, whose writes go to the sandbox,
-        # is not run, and no sandbox is approved or keyed.
+        # Without --sandbox the token check goes to the main checkout's
+        # origin (plan 1c B9), and no sandbox is approved or keyed.
         if args.sandbox:
             require_approved_sandbox(main_checkout(), args.sandbox)
         tools = find_tools()

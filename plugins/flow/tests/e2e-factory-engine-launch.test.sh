@@ -95,7 +95,10 @@
 #        token part is not go
 #   SB-L6  the launcher reads a fixed Keychain service, not the setting's
 #   SB-L9  extraEnv overrides the per-job gh and git config names
-#   SB-L15 a harness default hides a token refusal
+#   SB-L5b the launcher's own Keychain read is not compared, or its refusal
+#        counts an attempt, a charge or a later lease expiry
+#   SB-L15 a harness default hides a token refusal (cases in SB-L14's loop)
+#   SB-L18b a token refusal at the claim makes a directive every pass
 #   SB-L19 the token stays on disk after the worker exits, after a killed
 #        launcher's job reaches a terminal state, or while an expired job
 #        waits; or worker_env alone writes it
@@ -105,7 +108,8 @@
 # Amounts are compared in whole cents (or tenths of a cent) through jq, so
 # 1.2 and 1.20 compare equal and a float's last digit does not matter.
 #
-# LA_ONLY=<id> (LA1 ... LA25, LA-S1 ... LA-S6, SB-L1 ... SB-L24, or e.g. LA9vi) runs only that
+# LA_ONLY=<id> (LA1 ... LA25, LA-S1 ... LA-S6, SB-L1 ... SB-L24, SB-L5b, SB-L18b, or e.g. LA9vi; SB-L15's
+# cases run with SB-L14) runs only that
 # scenario.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
@@ -1763,6 +1767,36 @@ e2e_expect_out "PAUSED worker_config_loading job=issue-7-j1 stage=build next: FA
 e2e_expect_equal 0 "$(la_launches)" "claude launches"
 fi
 
+# ---------------------------------------------------------------- SB-L18b
+if la_run SB-L18b; then
+# Source: spec "Record shapes" (a job-level refusal gets at most one new
+# directive per syncIntervalSeconds); plan B9 (an empty Keychain item and a
+# token P3 did not check are job-level, read at the claim).
+for SB_CASE in unchecked empty; do
+  fe_new "sb-l18b-bound-$SB_CASE"
+  if [ "$SB_CASE" = unchecked ]; then
+    e2e_describe "the record holds another token's prefix than the Keychain's; three next passes under E within syncIntervalSeconds (600)"
+    LA_RECORD_EDITS='d["groups"]["environment"]["keyed_on"]["worker_token_sha256"] = "0123456789abcdef"' sb_seed_next
+    SB_WANT=worker_token_unchecked
+  else
+    e2e_describe "the Keychain stand-in prints nothing; three next passes under E within syncIntervalSeconds (600)"
+    LA_RECORD_EDITS="" sb_seed_next
+    : > "$E2E_BIN/security-token"
+    SB_WANT=worker_token_missing
+  fi
+  la_settings '.flow.factory.syncIntervalSeconds = 600'
+  fe_worker_says "worker-result=$LA_SUCCESS"
+  for SB_I in 1 2 3; do
+    fe_e ordinary.json next --executor headless
+    SB_D=$(la_jq "$LA_J/job.json" .directive)
+    [ -n "$SB_D" ] && [ "$SB_D" != null ] && fe_wait_for 30 "[ \"\$(jq -r .not_started_reason '$LA_J/directives/$SB_D.json' 2>/dev/null)\" = $SB_WANT ]"
+  done
+  e2e_expect_equal 1 "$(sb_directives)" "directive files"
+  e2e_expect_out "PAUSED $SB_WANT job=issue-7-j1 stage=build next: FACTORY_REFUSED=$SB_WANT"
+  e2e_expect_equal 0 "$(la_launches)" "claude launches"
+done
+fi
+
 # ---------------------------------------------------------------- SB-L11
 if la_run SB-L11; then
 fe_new sb-l11-sandbox-start-failure
@@ -1898,9 +1932,13 @@ sb_seen_script() {
 SB_T1="fe-person-gh-token-t1-a17c"
 SB_T2="fe-person-github-token-t2-b93e"
 SB_P1="fe-person-hosts-token-p1-c04d"
+# sb_mask_tokens — the person's three fake tokens as <t1>, <t2>, <p1> in the
+# artifact (the harness masks FE_TOKEN as <r1>).
+sb_mask_tokens() { fe_mask_text "$SB_T1" '<t1>'; fe_mask_text "$SB_T2" '<t2>'; fe_mask_text "$SB_P1" '<p1>'; }
 
 if la_run SB-L3; then
 fe_new sb-l3-token-in-gh-folder
+sb_mask_tokens
 e2e_describe "the person's environment holds GH_TOKEN, GITHUB_TOKEN and a GH_CONFIG_DIR whose hosts.yml holds the person's own token, and worker.extraEnv names GH_TOKEN and GITHUB_TOKEN; the Keychain stand-in answers the read-only token"
 la_seed
 la_plugin 'RUN: true'
@@ -1977,6 +2015,42 @@ fe_worker_says "worker-result=$LA_SUCCESS"
 la_launch
 e2e_expect_line "FACTORY_REFUSED=worker_token_unchecked directive=$LA_ID next: flow-factory.sh probe --environment"
 sb_refused worker_token_unchecked
+fi
+
+if la_run SB-L5b; then
+fe_new sb-l5b-launcher-reads-again
+e2e_describe "the Keychain stand-in answers r1 to the claim's read and another token to every later read, so the launcher's own read in its process finds a token P3 did not check; then leaseSeconds 3 pass and next runs"
+la_seed
+la_plugin 'RUN: true'
+la_settings '.flow.factory.leaseSeconds = 3 | .flow.factory.heartbeatSeconds = 1'
+# A scenario-local Keychain stand-in: r1 on its first call, r2 after.
+cat > "$E2E_BIN/security" <<'SH'
+#!/bin/bash
+here=$(cd "$(dirname "$0")" && pwd)
+printf '%s\n' "$*" >> "$here/security-calls.log"
+n=$(cat "$here/security-count" 2>/dev/null || echo 0)
+n=$((n + 1))
+printf '%s\n' "$n" > "$here/security-count"
+if [ "$n" -eq 1 ]; then cat "$here/security-token"; else echo fe-rotated-token-r2-91b0; fi
+SH
+chmod +x "$E2E_BIN/security"
+fe_mask_text fe-rotated-token-r2-91b0 '<r2>'
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch
+e2e_expect_line "LAUNCHED directive=$LA_ID"
+la_wait
+e2e_expect_equal 2 "$(wc -l < "$E2E_BIN/security-calls.log" | tr -d ' ')" "Keychain reads (the claim's and the launcher's)"
+e2e_expect_equal "not_started null" "$(la_jq "$LA_J/results/$LA_ID.json" '.outcome + " " + (.event | tostring)')" "the result's outcome and event"
+e2e_expect_equal worker_token_unchecked "$(la_jq "$LA_J/directives/$LA_ID.json" .not_started_reason)" "not_started_reason"
+e2e_expect_equal 0 "$(la_launches)" "claude launches"
+e2e_expect_equal no "$([ -e "$(sb_gh)/hosts.yml" ] && echo yes || echo no)" "hosts.yml"
+e2e_expect_equal yes "$(jq -r 'select(.type == "launch_not_started" and .reason == "worker_token_unchecked") | "yes"' "$LA_J/events.jsonl" 2>/dev/null | head -n 1)" \
+  "launch_not_started event with reason worker_token_unchecked"
+sleep 4
+fe_e ordinary.json next --executor headless
+e2e_expect_equal "0 0 0" "$(la_jq "$LA_J/job.json" '"\(.attempt) \(.cost.runs | length) \(.cost.usd_total)"')" "attempt, runs charged and total cost after next"
+e2e_expect_equal "" "$(jq -r 'select(.type == "lease_expired" or .event == "lease_expired") | "x"' "$LA_J/events.jsonl" 2>/dev/null | head -n 1)" "a lease_expired event"
+e2e_expect_equal 0 "$(la_launches)" "claude launches after next"
 fi
 
 if la_run SB-L6; then
