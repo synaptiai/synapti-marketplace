@@ -56,11 +56,40 @@
 #        process's own PATH, or self_test runs without a runner)
 #   LA-S6 a Read or Edit deny rule, or a sandbox key, that srt's form cannot
 #        hold is dropped instead of refused
+#   SB-L1  the settings file is missing a deny rule or a credential path, holds
+#        a third host, a Write/Grep/Glob rule that matches nothing, a catch-all
+#        deny, allowWrite wider than io and state, or --add-dir beyond io
+#   SB-L16 the clone's .git/config, config.worktree, hooks or info, or the
+#        job's gh folder, are writable by file tools or sandboxed commands
+#   SB-L2  a worker's edit of the settings file survives to the next launch
+#   SB-L12 allowedHosts read from the repository, or not added; SB-L12b an
+#        entry that is not a host name (*, an address, localhost) is dropped
+#        or passed on instead of refused
+#   SB-L8  the judge gets the worker settings or the worker refusals
+#   SB-L10 a worker launches while P16 or its unavailable_refused part is not go
+#   SB-L17 a worker launches with worker.mcpConfig set
+#   LA-S1..3 a worker launches when the self-test fails, or the self-test is
+#        not reached
+#   SB-L21 a worker launches after the base fetch failed, or after the clone's
+#        config changed
+#   SB-L14 a harness default hides a refusal, or a system runner is reached
+#   SB-L23 a worker launches with settings P16 did not check, or the
+#        fingerprint follows the person's host list, or makes other probes stale
+#   SB-L13 a config-loading file in the clone (ignored, untracked or committed
+#        on the job branch) loads on a fresh or a resume launch; a bootstrap
+#        file is skipped by path alone, or a FIFO blocks the launch
+#   SB-L7  a base settings.json that widens the file tools or runs a command
+#        is let through because it equals origin/<base>
+#   SB-L18 a refusal that has not changed makes a directive every pass
+#   SB-L11 a sandbox start failure counts an attempt and a charge, or every
+#        early exit is read as one
+#   SB-L24 in a factory worker, the Stop hook or the evaluator runs a goal's
+#        verification command that the worker could have written and trusted
 #
 # Amounts are compared in whole cents (or tenths of a cent) through jq, so
 # 1.2 and 1.20 compare equal and a float's last digit does not matter.
 #
-# LA_ONLY=<id> (LA1 ... LA25, LA-S4 ... LA-S6, or e.g. LA9vi) runs only that
+# LA_ONLY=<id> (LA1 ... LA25, LA-S1 ... LA-S6, SB-L1 ... SB-L23, or e.g. LA9vi) runs only that
 # scenario.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
@@ -997,8 +1026,11 @@ e2e_expect_equal 3 "$(wc -l < "$E2E_BIN/sandbox-runner.log" | tr -d ' ')" "runne
 e2e_expect_equal '["api.github.com","github.com"]' "$(la_jq "$LAS_SET" '.network.allowedDomains | tojson')" "allowedDomains"
 e2e_expect_equal '[]' "$(la_jq "$LAS_SET" '.network.deniedDomains | tojson')" "deniedDomains"
 e2e_expect_equal "[\"$LAS_CWD\"]" "$(la_jq "$LAS_SET" '.filesystem.allowWrite | tojson')" "allowWrite (the working directory)"
-e2e_expect_equal '["~/Library/Keychains"]' "$(la_jq "$LAS_SET" '.filesystem.denyRead | tojson')" "denyRead"
-e2e_expect_equal '[]' "$(la_jq "$LAS_SET" '.filesystem.denyWrite | tojson')" "denyWrite"
+# The builder's Read(~/p) and Edit(~/p) deny rules (plan B8: each credential
+# path and its contents to Read and Edit, the person's configuration folders
+# to Edit) become denyRead and denyWrite entries in srt's form.
+e2e_expect_equal '["~/Library/Keychains","~/.config/gh","~/.config/gh/**","~/Library/Keychains","~/Library/Keychains/**","~/.git-credentials","~/.git-credentials/**","~/.ssh","~/.ssh/**","~/.netrc","~/.netrc/**"]' "$(la_jq "$LAS_SET" '.filesystem.denyRead | tojson')" "denyRead"
+e2e_expect_equal '["~/.config/gh","~/.config/gh/**","~/Library/Keychains","~/Library/Keychains/**","~/.git-credentials","~/.git-credentials/**","~/.ssh","~/.ssh/**","~/.netrc","~/.netrc/**","~/.claude","~/.claude/**","~/.config","~/.config/**","~/.gitconfig","~/.gitconfig/**"]' "$(la_jq "$LAS_SET" '.filesystem.denyWrite | tojson')" "denyWrite"
 e2e_expect_equal '["~/.config/gh","~/Library/Keychains","~/.git-credentials","~/.ssh","~/.netrc"]' \
   "$(la_jq "$LAS_SET" '[.credentials.files[] | select(.mode == "deny") | .path] | tojson')" "credential files denied"
 e2e_expect_equal '["GH_TOKEN","GITHUB_TOKEN","GH_ENTERPRISE_TOKEN","GITHUB_ENTERPRISE_TOKEN"]' \
@@ -1032,7 +1064,7 @@ e2e_expect_line "self_test=ok"
 e2e_expect_equal 1 "$(wc -l < "$E2E_BIN/sandbox-runner.log" | tr -d ' ')" "runner calls for one self-test"
 LAS_SET="$E2E_BIN/sandbox-settings-1.json"
 { printf -- '--- settings the runner got\n'; cat "$LAS_SET" 2>/dev/null; printf '\n'; } | las_mask | fe_art
-e2e_expect_equal 2 "$(la_jq "$LAS_SET" '.filesystem.denyRead | length')" "denyRead: the builder's entry and the canary folder"
+e2e_expect_equal 12 "$(la_jq "$LAS_SET" '.filesystem.denyRead | length')" "denyRead: the builder's entry, its ten Read rules and the canary folder"
 e2e_expect_equal '~/Library/Keychains' "$(la_jq "$LAS_SET" '.filesystem.denyRead[0]')" "denyRead keeps the builder's entry"
 e2e_expect_equal '[]' "$(la_jq "$LAS_SET" '.filesystem.allowWrite | tojson')" "allowWrite (no folder is writable in the self-test)"
 e2e_expect_equal '["api.github.com","github.com"]' "$(la_jq "$LAS_SET" '.network.allowedDomains | tojson')" "allowedDomains"
@@ -1109,6 +1141,661 @@ for LAS_N in "relative Read" "bare Edit" "unknown network key" "unknown sandbox 
   e2e_expect_line "$LAS_N: run problem=settings_refused; self_test=settings_refused"
 done
 e2e_expect_equal no "$([ -s "$E2E_BIN/sandbox-runner.log" ] && echo yes || echo no)" "the runner was called"
+fi
+
+# ================================================================ B8
+# The worker's sandbox settings and the launch refusals for P16 (plan 1c B8).
+# Expected values: design worker_github_access L94-L98 (the settings),
+# gate_and_commit_binding L18 and L23-L24 (the config-loading set and the
+# pre-launch check), decisions "P16" and "Free checks" (Read and Edit rules on
+# //path only, Read covering Grep and Glob and Edit covering Write;
+# permissions.blockWritesOutsideWorkingDirectories and network.strictAllowlist
+# set), decisions O8 (the bootstrap list) and O9 (named paths outside the
+# clone), spec "Record shapes" (J/sandbox-settings.json, passed with
+# --settings).
+
+# sb_settings [n] — the settings file named after --settings in launch n.
+sb_settings() { la_arg_after "${1:-1}" --settings; }
+# sb_has <file> <jq array expression> <value> — yes when the array holds it.
+sb_has() { jq -r --arg v "$3" "if ($2 | index(\$v)) != null then \"yes\" else \"no\" end" "$1" 2>/dev/null; }
+sb_area() { printf '%s/area' "$(cd "$E2E_DIR" && pwd -P)"; }
+# sb_refused <reason> — the launch refused with that reason, no worker run,
+# no attempt counted, a launch_not_started event naming it.
+sb_refused() {
+  e2e_expect_equal 5 "$E2E_RC" "launch exit status"
+  e2e_expect_equal "$1" "$(la_jq "$LA_J/directives/${2:-$LA_ID}.json" .not_started_reason)" "not_started_reason"
+  e2e_expect_equal 0 "$(la_launches)" "claude launches"
+  e2e_expect_equal 0 "$(la_jq "$LA_J/job.json" .attempt)" "job attempt"
+  e2e_expect_equal yes "$(jq -r --arg r "$1" 'select(.type == "launch_not_started" and .reason == $r) | "yes"' \
+    "$LA_J/events.jsonl" 2>/dev/null | head -n 1)" "launch_not_started event with reason $1"
+}
+# sb_seed_next — a job in build with no directive, its clone and a prompt.
+sb_seed_next() {
+  e2e_repo main
+  fe_record "${LA_RECORD_EDITS:-}"
+  fe_enable
+  fe_job 7 build
+  fe_job_clone 7
+  LA_F=$(fe_factory_dir)
+  LA_J="$LA_F/jobs/issue-7"
+  la_plugin 'RUN: true'
+}
+sb_directives() { find "$LA_J/directives" -name '*.json' ! -name '*.lease.json' ! -name '*.pending-report.jsonl' 2>/dev/null | wc -l | tr -d ' '; }
+# sb_clone_commit <path> <content> [message] — commit a file in the job clone.
+sb_clone_commit() {
+  local wt
+  wt=$(la_jq "$LA_J/job.json" .worktree)
+  mkdir -p "$(dirname "$wt/$1")"
+  printf '%s\n' "$2" > "$wt/$1"
+  ( cd "$wt" && git add -f -- "$1" && git commit -q -m "${3:-add $1}" )
+}
+# sb_base_commit <path> <content> — commit a file on the scratch main
+# checkout's main, move origin/main to it, and clone the job from there.
+sb_base_commit() {
+  mkdir -p "$(dirname "$E2E_REPO/$1")"
+  printf '%s\n' "$2" > "$E2E_REPO/$1"
+  ( cd "$E2E_REPO" && git add -f -- "$1" && git commit -q -m "base: $1" )
+  fe_origin_local
+}
+# sb_seed_base <path> <content> — la_seed with that file committed on the base
+# before the job's clone is made, so the clone holds it equal to origin/main.
+sb_seed_base() {
+  e2e_repo main
+  sb_base_commit "$1" "$2"
+  fe_record "${LA_RECORD_EDITS:-}"
+  fe_enable
+  fe_job 7 build "d['directive'] = '$LA_ID'"
+  fe_job_clone 7
+  fe_directive "$LA_ID"
+  LA_F=$(fe_factory_dir)
+  LA_J="$LA_F/jobs/issue-7"
+}
+
+# ---------------------------------------------------------------- SB-L1, SB-L16
+if la_run SB-L1; then
+fe_new sb-l1-settings-file
+e2e_describe "a worker launch with a sibling job's folders (issue-8) in the worker area: argv holds --settings naming J/sandbox-settings.json, and the file holds the worker sandbox settings"
+la_seed
+la_plugin 'RUN: true'
+fe_worker_says "worker-result=$LA_SUCCESS"
+SB_A=$(sb_area)
+mkdir -p "$SB_A/worktrees/issue-8" "$SB_A/jobs/issue-8"
+la_launch
+e2e_expect_line "LAUNCHED directive=$LA_ID"
+la_wait
+SB_S=$(sb_settings)
+SB_IO=$(la_jq "$LA_J/job.json" .io_dir)
+SB_ST="$(dirname "$SB_IO")/state"
+SB_WT=$(la_jq "$LA_J/job.json" .worktree)
+SB_MAIN=$(cd "$E2E_REPO" && pwd -P)
+{ printf -- '--- the settings file\n'; cat "$SB_S" 2>/dev/null; } | fe_art
+e2e_expect_equal "$LA_J/sandbox-settings.json" "$SB_S" "the --settings path"
+for SB_D in "$SB_IO" "$SB_ST" "$SB_WT"; do
+  case "$SB_S" in "$SB_D"/*) SB_IN=yes ;; *) SB_IN=no ;; esac
+  e2e_expect_equal no "$SB_IN" "the settings file is under $SB_D"
+done
+e2e_expect_equal true "$(la_jq "$SB_S" .sandbox.enabled)" "sandbox.enabled"
+e2e_expect_equal true "$(la_jq "$SB_S" .sandbox.failIfUnavailable)" "sandbox.failIfUnavailable"
+e2e_expect_equal false "$(la_jq "$SB_S" .sandbox.allowUnsandboxedCommands)" "sandbox.allowUnsandboxedCommands"
+e2e_expect_equal '[]' "$(la_jq "$SB_S" '.sandbox.excludedCommands | tojson')" "sandbox.excludedCommands"
+e2e_expect_equal '["api.github.com","github.com"]' "$(la_jq "$SB_S" '.sandbox.network.allowedDomains | tojson')" "allowedDomains"
+e2e_expect_equal true "$(la_jq "$SB_S" .sandbox.network.strictAllowlist)" "network.strictAllowlist"
+e2e_expect_equal true "$(la_jq "$SB_S" .permissions.blockWritesOutsideWorkingDirectories)" "permissions.blockWritesOutsideWorkingDirectories"
+e2e_expect_equal "[\"$SB_IO\",\"$SB_ST\"]" "$(la_jq "$SB_S" '.sandbox.filesystem.allowWrite | tojson')" "allowWrite (io and state only)"
+e2e_expect_equal yes "$(sb_has "$SB_S" .sandbox.filesystem.denyRead '~/Library/Keychains')" "denyRead holds ~/Library/Keychains"
+for SB_P in '~/.config/gh' '~/Library/Keychains' '~/.git-credentials' '~/.ssh' '~/.netrc'; do
+    e2e_expect_equal yes "$(jq -r --arg p "$SB_P" 'if any(.sandbox.credentials.files[]; .path == $p and .mode == "deny") then "yes" else "no" end' "$SB_S")" "credentials.files denies $SB_P"
+  e2e_expect_equal yes "$(sb_has "$SB_S" .permissions.deny "Read($SB_P)")" "deny Read($SB_P)"
+  e2e_expect_equal yes "$(sb_has "$SB_S" .permissions.deny "Edit($SB_P)")" "deny Edit($SB_P)"
+done
+for SB_V in GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN; do
+  e2e_expect_equal yes "$(jq -r --arg n "$SB_V" 'if any(.sandbox.credentials.envVars[]; .name == $n and .mode == "deny") then "yes" else "no" end' "$SB_S")" "credentials.envVars denies $SB_V"
+done
+for SB_P in "$SB_MAIN" "$SB_A/worktrees/issue-8" "$SB_A/jobs/issue-8" "$SB_A/jobs/issue-7/gh"; do
+  e2e_expect_equal yes "$(sb_has "$SB_S" .permissions.deny "Edit(/$SB_P/**)")" "deny Edit(/$SB_P/**)"
+done
+for SB_P in '~/.claude' '~/.config' '~/.gitconfig'; do
+  e2e_expect_equal yes "$(sb_has "$SB_S" .permissions.deny "Edit($SB_P)")" "deny Edit($SB_P)"
+done
+for SB_P in '.claude/settings*.json' '.claude/commands/**' '.claude/agents/**' '.claude/skills/**' '.claude/hooks/**' \
+    '.claude/rules/**' '.claude/output-styles/**' '.mcp.json' '**/CLAUDE.md' '**/CLAUDE.local.md' \
+    '.flow/workflows/**' '.flow/triggers/**'; do
+  e2e_expect_equal yes "$(sb_has "$SB_S" .permissions.deny "Edit(/$SB_WT/$SB_P)")" "deny Edit of the clone's $SB_P"
+done
+e2e_expect_equal yes "$(sb_has "$SB_S" .permissions.deny WebFetch)" "deny WebFetch"
+e2e_expect_equal yes "$(sb_has "$SB_S" .permissions.deny WebSearch)" "deny WebSearch"
+# Only Read and Edit file rules (Write, Grep and Glob rules match nothing),
+# and no catch-all deny, which would deny the clone too (decisions O9).
+e2e_expect_equal '[]' "$(la_jq "$SB_S" '[.permissions.deny[] | select(test("^(Write|Grep|Glob|NotebookEdit)\\("))] | tojson')" "Write, Grep or Glob rules"
+e2e_expect_equal '[]' "$(la_jq "$SB_S" '[.permissions.deny[] | select(. == "Read" or . == "Edit" or test("^(Read|Edit)\\((//|//\\*\\*|~|~/\\*\\*|\\*\\*|/\\*\\*)\\)$"))] | tojson')" "catch-all deny rules"
+e2e_expect_equal '[]' "$(la_jq "$SB_S" '[.permissions.deny[] | select(startswith("Edit(/" + "'"$SB_WT"'" + "/**)") or . == "Edit(/'"$SB_WT"')")] | tojson')" "a deny of the whole clone"
+e2e_expect_equal null "$(la_jq "$SB_S" .permissions.additionalDirectories)" "permissions.additionalDirectories"
+e2e_expect_equal "$SB_IO" "$(la_arg_after 1 --add-dir)" "the one --add-dir"
+e2e_expect_equal 1 "$(grep -cxF -- --add-dir "$E2E_BIN/claude-argv-1.txt")" "--add-dir count"
+# SB-L16: the clone's git files and the job's gh folder, to file tools and
+# to sandboxed writes (design worktrees_ports_bootstrap_auth L47; #356's last
+# probe item; B9's gh folder).
+for SB_P in .git/config .git/config.worktree; do
+  e2e_expect_equal yes "$(sb_has "$SB_S" .permissions.deny "Edit(/$SB_WT/$SB_P)")" "deny Edit of the clone's $SB_P"
+  e2e_expect_equal yes "$(sb_has "$SB_S" .sandbox.filesystem.denyWrite "$SB_WT/$SB_P")" "denyWrite of the clone's $SB_P"
+done
+for SB_P in .git/hooks .git/info; do
+  e2e_expect_equal yes "$(sb_has "$SB_S" .permissions.deny "Edit(/$SB_WT/$SB_P/**)")" "deny Edit of the clone's $SB_P/**"
+  e2e_expect_equal yes "$(sb_has "$SB_S" .sandbox.filesystem.denyWrite "$SB_WT/$SB_P")" "denyWrite of the clone's $SB_P"
+done
+e2e_expect_equal yes "$(sb_has "$SB_S" .sandbox.filesystem.denyWrite "$SB_A/jobs/issue-7/gh")" "denyWrite of the job's gh folder"
+fi
+
+# ---------------------------------------------------------------- SB-L2
+if la_run SB-L2; then
+fe_new sb-l2-settings-rewritten
+e2e_describe "the worker edits J/sandbox-settings.json during its run (adds a host); the next launch's file equals the builder's output again"
+la_seed
+la_plugin 'RUN: true'
+fe_worker_says "worker-result=$LA_SUCCESS" \
+  "worker-script=jq '.sandbox.network.allowedDomains += [\"evil.example\"]' '$LA_J/sandbox-settings.json' > '$E2E_DIR/s.t' && cp '$E2E_DIR/s.t' '$LA_J/sandbox-settings.json'"
+la_launch
+la_wait
+e2e_expect_equal yes "$(sb_has "$LA_J/sandbox-settings.json" .sandbox.network.allowedDomains evil.example)" "the worker's edit is in the file after run 1"
+cp "$LA_J/sandbox-settings.json" "$E2E_DIR/after-1.json"
+la_next_directive issue-7-j1-build-2
+rm -f "$E2E_BIN/worker-script"
+la_launch issue-7-j1-build-2
+e2e_expect_line "LAUNCHED directive=issue-7-j1-build-2"
+la_wait issue-7-j1-build-2
+e2e_expect_equal '["api.github.com","github.com"]' "$(la_jq "$(sb_settings 2)" '.sandbox.network.allowedDomains | tojson')" "allowedDomains at launch 2"
+fi
+
+# ---------------------------------------------------------------- SB-L12
+if la_run SB-L12; then
+fe_new sb-l12-allowed-hosts
+e2e_describe "worker.allowedHosts [registry.npmjs.org] in the user file, [evil.example] in the repository file"
+la_seed
+la_plugin 'RUN: true'
+la_settings '.flow.factory.worker.allowedHosts = ["registry.npmjs.org"]'
+mkdir -p "$E2E_REPO/.claude"
+printf '%s\n' '{"flow": {"factory": {"worker": {"allowedHosts": ["evil.example"]}}}}' > "$E2E_REPO/.claude/settings.flow.json"
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch
+e2e_expect_line "LAUNCHED directive=$LA_ID"
+la_wait
+e2e_expect_equal '["api.github.com","github.com","registry.npmjs.org"]' "$(la_jq "$(sb_settings)" '.sandbox.network.allowedDomains | tojson')" "allowedDomains"
+fi
+
+# ---------------------------------------------------------------- SB-L12b
+if la_run SB-L12b; then
+for SB_H in '*' 127.0.0.1 localhost a..b '*.com'; do
+  fe_new "sb-l12b-host-$(printf '%s' "$SB_H" | tr -c 'A-Za-z0-9\n' '_')"
+  e2e_describe "worker.allowedHosts [\"$SB_H\"] in the user file: a launch of a seeded worker directive, then a next pass under E"
+  la_seed
+  la_plugin 'RUN: true'
+  la_settings ".flow.factory.worker.allowedHosts = [\"$SB_H\"]"
+  fe_worker_says "worker-result=$LA_SUCCESS"
+  la_launch
+  e2e_expect_line "FACTORY_REFUSED=sandbox_unchecked directive=$LA_ID allowed_host=$SB_H next: fix flow.factory.worker.allowedHosts in the user settings"
+  sb_refused sandbox_unchecked
+  jq '.directive = null' "$LA_J/job.json" > "$LA_J/job.json.t" && mv "$LA_J/job.json.t" "$LA_J/job.json"
+  SB_N0=$(sb_directives)
+  fe_e ordinary.json next --executor headless
+  e2e_expect_out "PAUSED sandbox_unchecked job=issue-7-j1 stage=build allowed_host=$SB_H next: fix flow.factory.worker.allowedHosts in the user settings"
+  e2e_expect_equal "$SB_N0" "$(sb_directives)" "directives after the pass"
+done
+fi
+
+# ---------------------------------------------------------------- SB-L8
+if la_run SB-L8; then
+fe_new sb-l8-judge-unchanged
+e2e_describe "the record's P16 unavailable_refused is deferred and worker.mcpConfig is set: an intake judge directive still launches, with no --settings"
+LA_RECORD_EDITS='d["probes"]["P16"]["parts"]["unavailable_refused"]["result"] = "deferred"' la_seed
+la_plugin 'RUN: true'
+la_settings '.flow.factory.worker.mcpConfig = "/x.json"'
+fe_job 7 intake "d['directive'] = 'issue-7-j1-intake-1'"
+mkdir -p "$LA_J/in-copies"
+printf 'issue body\n' > "$LA_J/in-copies/issue.md"
+fe_directive issue-7-j1-intake-1 "d['kind'] = 'judge'; d['session_id'] = None; d['prompt_template'] = None; d['allowed_tools'] = None; d['timeout_seconds'] = None"
+fe_worker_says
+fe_judge_says '{"decision":"REJECT","risk":"high","surfaces":[],"scope":"none","proposed_criteria":[],"questions":[],"reason":"no"}'
+la_launch issue-7-j1-intake-1
+e2e_expect_line "LAUNCHED directive=issue-7-j1-intake-1"
+la_wait issue-7-j1-intake-1
+e2e_expect_equal no "$(la_has_arg 1 --settings)" "--settings in the judge's argv"
+fi
+
+# ---------------------------------------------------------------- SB-L10
+if la_run SB-L10; then
+fe_new sb-l10-p16-deferred
+e2e_describe "the record's P16 unavailable_refused part is deferred"
+LA_RECORD_EDITS='d["probes"]["P16"]["parts"]["unavailable_refused"]["result"] = "deferred"' la_seed
+la_plugin 'RUN: true'
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch
+e2e_expect_line "FACTORY_REFUSED=sandbox_unchecked directive=$LA_ID next: flow-factory.sh probe --platform"
+sb_refused sandbox_unchecked
+fe_new sb-l10-p16-no-go
+e2e_describe "the record's P16 entry is no-go (its parts all go)"
+LA_RECORD_EDITS='d["probes"]["P16"]["result"] = "no-go"' la_seed
+la_plugin 'RUN: true'
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch
+e2e_expect_line "FACTORY_REFUSED=sandbox_unchecked directive=$LA_ID next: flow-factory.sh probe --platform"
+sb_refused sandbox_unchecked
+fi
+
+# ---------------------------------------------------------------- SB-L17
+if la_run SB-L17; then
+fe_new sb-l17-mcp-config
+e2e_describe "worker.mcpConfig set in the user file"
+la_seed
+la_plugin 'RUN: true'
+la_settings '.flow.factory.worker.mcpConfig = "/some/mcp.json"'
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch
+e2e_expect_line "FACTORY_REFUSED=worker_mcp_unchecked directive=$LA_ID next: remove flow.factory.worker.mcpConfig from the user settings"
+sb_refused worker_mcp_unchecked
+fi
+
+# ---------------------------------------------------------------- LA-S1, LA-S2, LA-S3
+if la_run LA-S1; then
+fe_new la-s1-self-test-unavailable
+e2e_describe "the sandbox runner stand-in cannot start the sandbox"
+la_seed
+la_plugin 'RUN: true'
+fe_worker_says "worker-result=$LA_SUCCESS"
+fe_sandbox_runner unavailable
+la_launch
+e2e_expect_line "FACTORY_REFUSED=sandbox_unavailable directive=$LA_ID self_test=unavailable"
+sb_refused sandbox_unavailable
+fe_new la-s2-self-test-ok
+e2e_describe "the sandbox runner stand-in applies the settings: the launch goes ahead after one self-test call"
+la_seed
+la_plugin 'RUN: true'
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch
+e2e_expect_line "LAUNCHED directive=$LA_ID"
+la_wait
+e2e_expect_equal 1 "$(wc -l < "$E2E_BIN/sandbox-runner.log" | tr -d ' ')" "runner calls"
+e2e_expect_equal 1 "$(la_launches)" "claude launches"
+fe_new la-s3-self-test-leak
+e2e_describe "the sandbox runner stand-in lets the denied read through"
+la_seed
+la_plugin 'RUN: true'
+fe_worker_says "worker-result=$LA_SUCCESS"
+fe_sandbox_runner leak
+la_launch
+e2e_expect_line "FACTORY_REFUSED=sandbox_unavailable directive=$LA_ID self_test=read_not_refused"
+sb_refused sandbox_unavailable
+fi
+
+# ---------------------------------------------------------------- SB-L21
+if la_run SB-L21; then
+fe_new sb-l21-fetch-failed
+e2e_describe "the scratch main checkout's origin is a path that does not exist"
+la_seed
+la_plugin 'RUN: true'
+fe_worker_says "worker-result=$LA_SUCCESS"
+( cd "$E2E_REPO" && git remote set-url origin "$E2E_DIR/no-such-origin.git" )
+la_launch
+e2e_expect_line "FACTORY_REFUSED=fetch_failed directive=$LA_ID"
+e2e_expect_out "BASE_FETCH_FAILED job=issue-7-j1 ref=origin/main fetch_failed"
+sb_refused fetch_failed
+fe_new sb-l21-clone-config-changed
+e2e_describe "the clone's .git/config gains a key after the copy was taken"
+la_seed
+la_plugin 'RUN: true'
+fe_worker_says "worker-result=$LA_SUCCESS"
+( cd "$(la_jq "$LA_J/job.json" .worktree)" && git config core.fsmonitor /bin/true )
+la_launch
+e2e_expect_out "clone_config_changed directive=$LA_ID"
+e2e_expect_equal 0 "$(la_launches)" "claude launches"
+e2e_expect_equal 0 "$(la_jq "$LA_J/job.json" .attempt)" "job attempt"
+e2e_expect_equal yes "$(jq -r 'select(.type == "clone_config_changed") | "yes"' "$LA_J/events.jsonl" 2>/dev/null | head -n 1)" "clone_config_changed event"
+fi
+
+# ---------------------------------------------------------------- SB-L14
+if la_run SB-L14; then
+fe_new sb-l14-defaults-reach-the-stand-in
+e2e_describe "with every harness default in place the launch goes ahead, and the runner log shows the stand-in ran the self-test"
+la_seed
+la_plugin 'RUN: true'
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch
+e2e_expect_line "LAUNCHED directive=$LA_ID"
+la_wait
+e2e_expect_equal yes "$([ -s "$E2E_BIN/sandbox-runner.log" ] && echo yes || echo no)" "the stand-in's log has the self-test call"
+SB_I=0
+for SB_CASE in p16 runner origin; do
+  SB_I=$((SB_I + 1))
+  fe_new "sb-l14-remove-$SB_CASE"
+  e2e_describe "the harness defaults with one input removed: $SB_CASE"
+  if [ "$SB_CASE" = p16 ]; then
+    LA_RECORD_EDITS='d["probes"]["P16"]["parts"]["unavailable_refused"]["result"] = "deferred"' la_seed
+  else
+    la_seed
+  fi
+  la_plugin 'RUN: true'
+  fe_worker_says "worker-result=$LA_SUCCESS"
+  [ "$SB_CASE" = runner ] && fe_sandbox_runner unavailable
+  [ "$SB_CASE" = origin ] && ( cd "$E2E_REPO" && git remote remove origin )
+  la_launch
+  case "$SB_CASE" in
+    p16) SB_WANT=sandbox_unchecked ;;
+    runner) SB_WANT=sandbox_unavailable ;;
+    origin) SB_WANT=fetch_failed ;;
+  esac
+  sb_refused "$SB_WANT"
+  e2e_expect_equal 1 "$(grep -c '"type": *"launch_not_started"' "$LA_J/events.jsonl" 2>/dev/null)" "launch_not_started events"
+done
+fi
+
+# ---------------------------------------------------------------- SB-L23
+if la_run SB-L23; then
+# sb_fp — worker_settings_fingerprint() of the plugin at $1.
+sb_fp() { "$(fe_python)" -E -c "import sys; sys.path.insert(0, '$1/bin'); import _flow_factory as p0; print(p0.worker_settings_fingerprint())"; }
+fe_new sb-l23-settings-changed
+e2e_describe "the record's worker_settings_sha256 comes from a plugin copy whose builder adds a host"
+la_seed
+la_plugin 'RUN: true'
+SB_COPY="$E2E_DIR/plugin-wider"
+e2e_copy_plugin "$E2E_PLUGIN_DIR" "$SB_COPY"
+"$(fe_python)" -I -c "import sys
+p = sys.argv[1]
+t = open(p).read()
+a = 'hosts = list(WORKER_ALLOWED_HOSTS) + '
+assert a in t
+open(p, 'w').write(t.replace(a, 'hosts = list(WORKER_ALLOWED_HOSTS) + [\"wider.example\"] + ', 1))" "$SB_COPY/bin/_flow_factory.py"
+SB_OLD=$(sb_fp "$SB_COPY")
+SB_NOW=$(sb_fp "$E2E_ACTIVE_PLUGIN")
+e2e_expect_equal no "$([ "$SB_OLD" = "$SB_NOW" ] && echo yes || echo no)" "the two fingerprints are equal"
+la_set_fp() { jq --arg v "$1" 'if $v == "" then del(.groups.platform.keyed_on.worker_settings_sha256) else .groups.platform.keyed_on.worker_settings_sha256 = $v end' "$LA_F/probes.json" > "$LA_F/probes.json.t" && mv "$LA_F/probes.json.t" "$LA_F/probes.json"; }
+la_set_fp "$SB_OLD"
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch
+e2e_expect_line "FACTORY_REFUSED=sandbox_unchecked directive=$LA_ID worker_settings_changed next: flow-factory.sh probe --platform"
+sb_refused sandbox_unchecked
+# next under E: the status line, no directive.
+jq '.directive = null' "$LA_J/job.json" > "$LA_J/job.json.t" && mv "$LA_J/job.json.t" "$LA_J/job.json"
+SB_N0=$(sb_directives)
+fe_e ordinary.json next --executor headless
+e2e_expect_out "PAUSED sandbox_unchecked job=issue-7-j1 stage=build worker_settings_changed next: flow-factory.sh probe --platform"
+e2e_expect_equal "$SB_N0" "$(sb_directives)" "directives after the pass"
+# No key: the same refusal.
+la_set_fp ""
+la_next_directive issue-7-j1-build-2
+la_launch issue-7-j1-build-2
+e2e_expect_line "FACTORY_REFUSED=sandbox_unchecked directive=issue-7-j1-build-2 worker_settings_changed next: flow-factory.sh probe --platform"
+sb_refused sandbox_unchecked issue-7-j1-build-2
+# worker.allowedHosts does not change the value.
+la_settings '.flow.factory.worker.allowedHosts = ["registry.npmjs.org"]'
+e2e_expect_equal "$SB_NOW" "$(sb_fp "$E2E_ACTIVE_PLUGIN")" "the fingerprint with allowedHosts set"
+# The current value launches.
+la_set_fp "$SB_NOW"
+la_next_directive issue-7-j1-build-3
+la_launch issue-7-j1-build-3
+e2e_expect_line "LAUNCHED directive=issue-7-j1-build-3"
+la_wait issue-7-j1-build-3
+# With the changed key, an intake judge still launches.
+la_set_fp "$SB_OLD"
+fe_job 7 intake "d['directive'] = 'issue-7-j1-intake-1'"
+mkdir -p "$LA_J/in-copies"
+printf 'issue body\n' > "$LA_J/in-copies/issue.md"
+fe_directive issue-7-j1-intake-1 "d['kind'] = 'judge'; d['session_id'] = None; d['prompt_template'] = None; d['allowed_tools'] = None; d['timeout_seconds'] = None"
+fe_judge_says '{"decision":"REJECT","risk":"high","surfaces":[],"scope":"none","proposed_criteria":[],"questions":[],"reason":"no"}'
+la_launch issue-7-j1-intake-1
+e2e_expect_line "LAUNCHED directive=issue-7-j1-intake-1"
+la_wait issue-7-j1-intake-1
+# The stamp: P16's keeps the key, P1's does not.
+fe_py "import json
+import _flow_factory as p0
+print('P1 %s' % ('worker_settings_sha256' in p0.probe_keys('P1', {'worker_settings_sha256': 'x', 'claude_version': 'v'})))
+print('P16 %s' % ('worker_settings_sha256' in p0.probe_keys('P16', {'worker_settings_sha256': 'x', 'claude_version': 'v'})))"
+e2e_expect_line "P1 False"
+e2e_expect_line "P16 True"
+fi
+
+# ---------------------------------------------------------------- SB-L13a, SB-L13b
+if la_run SB-L13; then
+fe_new sb-l13a-ignored-local-settings
+e2e_describe "the clone holds an ignored .claude/settings.local.json with a SessionStart hook: a fresh launch, then a resume launch"
+la_seed
+la_plugin 'RUN: true'
+fe_worker_says "worker-result=$LA_SUCCESS"
+SB_WT=$(la_jq "$LA_J/job.json" .worktree)
+mkdir -p "$SB_WT/.claude"
+printf '.claude/settings.local.json\n' >> "$SB_WT/.git/info/exclude"
+printf '%s\n' '{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "touch /tmp/x"}]}]}}' > "$SB_WT/.claude/settings.local.json"
+la_launch
+e2e_expect_line "FACTORY_REFUSED=worker_config_loading directive=$LA_ID path=.claude/settings.local.json"
+sb_refused worker_config_loading
+jq '.sessions.build = "11111111-1111-4111-8111-111111111111"' "$LA_J/job.json" > "$LA_J/job.json.t" && mv "$LA_J/job.json.t" "$LA_J/job.json"
+la_next_directive issue-7-j1-build-2 "d['start_mode'] = 'resume'; d['cause_row'] = '44r'"
+la_launch issue-7-j1-build-2
+e2e_expect_line "FACTORY_REFUSED=worker_config_loading directive=issue-7-j1-build-2 path=.claude/settings.local.json"
+sb_refused worker_config_loading issue-7-j1-build-2
+fe_new sb-l13b-hook-committed
+e2e_describe "a hook committed into .claude/settings.json on the job branch: a fresh launch, then a resume launch"
+la_seed
+la_plugin 'RUN: true'
+fe_worker_says "worker-result=$LA_SUCCESS"
+sb_clone_commit .claude/settings.json '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "true"}]}]}}'
+la_launch
+e2e_expect_line "FACTORY_REFUSED=worker_config_loading directive=$LA_ID path=.claude/settings.json"
+sb_refused worker_config_loading
+jq '.sessions.build = "11111111-1111-4111-8111-111111111111"' "$LA_J/job.json" > "$LA_J/job.json.t" && mv "$LA_J/job.json.t" "$LA_J/job.json"
+la_next_directive issue-7-j1-build-2 "d['start_mode'] = 'resume'; d['cause_row'] = '44r'"
+la_launch issue-7-j1-build-2
+e2e_expect_line "FACTORY_REFUSED=worker_config_loading directive=issue-7-j1-build-2 path=.claude/settings.json"
+sb_refused worker_config_loading issue-7-j1-build-2
+fi
+
+# ---------------------------------------------------------------- SB-L13c
+if la_run SB-L13c; then
+fe_new sb-l13c-bootstrap-list
+e2e_describe "the clone's ignored deps/ folder holds deps/x/CLAUDE.md, as a bootstrap install could leave it"
+la_seed
+la_plugin 'RUN: true'
+fe_worker_says "worker-result=$LA_SUCCESS"
+SB_WT=$(la_jq "$LA_J/job.json" .worktree)
+printf 'deps/\n' >> "$SB_WT/.git/info/exclude"
+mkdir -p "$SB_WT/deps/x"
+printf 'notes\n' > "$SB_WT/deps/x/CLAUDE.md"
+la_launch
+e2e_expect_line "FACTORY_REFUSED=worker_config_loading directive=$LA_ID path=deps/x/CLAUDE.md"
+sb_refused worker_config_loading
+# Listed with its sha256: the launch goes ahead.
+SB_SHA=$("$(fe_python)" -I -c "import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], 'rb').read()).hexdigest())" "$SB_WT/deps/x/CLAUDE.md")
+printf '[{"path": "deps/x/CLAUDE.md", "sha256": "%s"}]\n' "$SB_SHA" > "$LA_J/bootstrap-config-loading.json"
+la_next_directive issue-7-j1-build-2
+la_launch issue-7-j1-build-2
+e2e_expect_line "LAUNCHED directive=issue-7-j1-build-2"
+la_wait issue-7-j1-build-2
+# One byte changed: refused.
+printf 'notes!\n' > "$SB_WT/deps/x/CLAUDE.md"
+la_next_directive issue-7-j1-build-3
+la_launch issue-7-j1-build-3
+e2e_expect_line "FACTORY_REFUSED=worker_config_loading directive=issue-7-j1-build-3 path=deps/x/CLAUDE.md"
+# An unlisted one beside it: refused.
+printf 'notes\n' > "$SB_WT/deps/x/CLAUDE.md"
+mkdir -p "$SB_WT/deps/y"
+printf 'more\n' > "$SB_WT/deps/y/CLAUDE.md"
+la_next_directive issue-7-j1-build-4
+la_launch issue-7-j1-build-4
+e2e_expect_line "FACTORY_REFUSED=worker_config_loading directive=issue-7-j1-build-4 path=deps/y/CLAUDE.md"
+# The listed path replaced by a FIFO: refused, and launch returns.
+rm -f "$SB_WT/deps/y/CLAUDE.md" "$SB_WT/deps/x/CLAUDE.md"
+mkfifo "$SB_WT/deps/x/CLAUDE.md"
+la_next_directive issue-7-j1-build-5
+SB_T0=$SECONDS
+la_launch issue-7-j1-build-5
+e2e_expect_line "FACTORY_REFUSED=worker_config_loading directive=issue-7-j1-build-5 path=deps/x/CLAUDE.md"
+e2e_expect_equal yes "$([ $((SECONDS - SB_T0)) -lt 20 ] && echo yes || echo no)" "launch returned within 20 s"
+fi
+
+# ---------------------------------------------------------------- SB-L7, SB-L7b, SB-L7c
+if la_run SB-L7; then
+fe_new sb-l7-base-widens-sandbox
+e2e_describe "origin/main carries a tracked .claude/settings.json that widens the sandbox keys, equal in the clone"
+sb_seed_base .claude/settings.json '{"sandbox": {"excludedCommands": ["curl *"], "allowUnsandboxedCommands": true, "network": {"allowedDomains": ["example.com"]}, "filesystem": {"allowWrite": ["~/"]}}}'
+la_plugin 'RUN: true'
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch
+e2e_expect_line "LAUNCHED directive=$LA_ID"
+la_wait
+e2e_expect_equal project,local "$(la_arg_after 1 --setting-sources)" "--setting-sources"
+e2e_expect_equal "$LA_J/sandbox-settings.json" "$(sb_settings)" "--settings"
+SB_N=0
+for SB_FILE in '{"permissions": {"additionalDirectories": ["/"]}}' \
+    '{"permissions": {"allow": ["Write(//etc/passwd)"]}}' '{"permissions": {"allow": ["Edit(~/notes.txt)"]}}' \
+    '{"permissions": {"allow": ["Edit(../other/**)"]}}'; do
+  SB_N=$((SB_N + 1))
+  fe_new "sb-l7b-base-widens-file-tools-$SB_N"
+  e2e_describe "origin/main carries a tracked .claude/settings.json equal in the clone: $SB_FILE"
+  sb_seed_base .claude/settings.json "$SB_FILE"
+  la_plugin 'RUN: true'
+  fe_worker_says "worker-result=$LA_SUCCESS"
+  la_launch
+  case "$SB_FILE" in *additionalDirectories*) SB_K=permissions.additionalDirectories ;; *) SB_K=permissions.allow ;; esac
+  e2e_expect_line "FACTORY_REFUSED=worker_config_loading directive=$LA_ID path=.claude/settings.json key=$SB_K"
+  sb_refused worker_config_loading
+done
+fe_new sb-l7b-base-inside-allow
+e2e_describe "origin/main carries a tracked .claude/settings.json with an Edit allow rule for a path inside the clone"
+sb_seed_base .claude/settings.json '{"permissions": {"allow": ["Edit(src/**)", "Edit(/docs/**)"]}}'
+la_plugin 'RUN: true'
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch
+e2e_expect_line "LAUNCHED directive=$LA_ID"
+la_wait
+for SB_HS in none false true; do
+  fe_new "sb-l7c-base-hook-sandboxed-$SB_HS"
+  e2e_describe "origin/main carries a .claude/settings.json with a PostToolUse hook running ./scripts/fmt.sh; the record's P16 fact hooks_sandboxed: $SB_HS"
+  case "$SB_HS" in
+    none) LA_RECORD_EDITS="" ;;
+    *) LA_RECORD_EDITS="d['probes']['P16']['facts'] = {'hooks_sandboxed': $( [ "$SB_HS" = true ] && echo True || echo False )}" ;;
+  esac
+  sb_seed_base .claude/settings.json '{"hooks": {"PostToolUse": [{"matcher": "Edit", "hooks": [{"type": "command", "command": "./scripts/fmt.sh"}]}]}}'
+  LA_RECORD_EDITS=""
+  la_plugin 'RUN: true'
+  fe_worker_says "worker-result=$LA_SUCCESS"
+  la_launch
+  if [ "$SB_HS" = true ]; then
+    e2e_expect_line "LAUNCHED directive=$LA_ID"
+    la_wait
+  else
+    e2e_expect_line "FACTORY_REFUSED=worker_config_loading directive=$LA_ID path=.claude/settings.json key=hooks"
+    sb_refused worker_config_loading
+  fi
+done
+fi
+
+# ---------------------------------------------------------------- SB-L18
+if la_run SB-L18; then
+fe_new sb-l18-no-directive-per-pass
+e2e_describe "P16 unavailable_refused deferred; three next passes under E"
+LA_RECORD_EDITS='d["probes"]["P16"]["parts"]["unavailable_refused"]["result"] = "deferred"' sb_seed_next
+fe_worker_says "worker-result=$LA_SUCCESS"
+for SB_I in 1 2 3; do
+  fe_e ordinary.json next --executor headless
+  e2e_expect_out "PAUSED sandbox_unchecked job=issue-7-j1 stage=build next: flow-factory.sh probe --platform"
+done
+e2e_expect_equal 0 "$(sb_directives)" "directive files"
+fe_new sb-l18-bound-job-refusal
+e2e_describe "an ignored .claude/settings.local.json in the clone; three next passes under E within syncIntervalSeconds (600)"
+LA_RECORD_EDITS="" sb_seed_next
+la_settings '.flow.factory.syncIntervalSeconds = 600'
+fe_worker_says "worker-result=$LA_SUCCESS"
+SB_WT=$(la_jq "$LA_J/job.json" .worktree)
+mkdir -p "$SB_WT/.claude"
+printf '.claude/settings.local.json\n' >> "$SB_WT/.git/info/exclude"
+printf '{}\n' > "$SB_WT/.claude/settings.local.json"
+for SB_I in 1 2 3; do
+  fe_e ordinary.json next --executor headless
+  SB_D=$(la_jq "$LA_J/job.json" .directive)
+  [ -n "$SB_D" ] && [ "$SB_D" != null ] && fe_wait_for 30 "[ \"\$(jq -r .not_started_reason '$LA_J/directives/$SB_D.json' 2>/dev/null)\" = worker_config_loading ]"
+done
+e2e_expect_equal 1 "$(sb_directives)" "directive files"
+e2e_expect_out "PAUSED worker_config_loading job=issue-7-j1 stage=build next: FACTORY_REFUSED=worker_config_loading"
+e2e_expect_equal 0 "$(la_launches)" "claude launches"
+fi
+
+# ---------------------------------------------------------------- SB-L11
+if la_run SB-L11; then
+fe_new sb-l11-sandbox-start-failure
+e2e_describe "the worker stand-in exits 1 before any event with a sandbox start error on stderr"
+la_seed
+la_plugin 'RUN: true'
+fe_worker_says "worker-early-exit=Error: sandbox failed to start: bubblewrap not found"
+la_launch
+e2e_expect_line "LAUNCHED directive=$LA_ID"
+la_wait
+e2e_expect_equal not_started "$(la_jq "$LA_J/results/$LA_ID.json" .outcome)" "outcome"
+e2e_expect_equal null "$(la_jq "$LA_J/results/$LA_ID.json" .event)" "result event"
+e2e_expect_equal sandbox_unavailable "$(la_jq "$LA_J/directives/$LA_ID.json" .not_started_reason)" "not_started_reason"
+e2e_expect_equal 0 "$(find "$LA_J/pending" -name '*.json' 2>/dev/null | wc -l | tr -d ' ')" "pending events"
+e2e_expect_equal 0 "$(la_jq "$LA_J/job.json" '.cost.runs | length')" "runs charged"
+fe_new sb-l11-other-early-exit
+e2e_describe "the worker stand-in exits 1 before any event with 'unknown option' on stderr"
+la_seed
+la_plugin 'RUN: true'
+fe_worker_says "worker-early-exit=error: unknown option '--foo'"
+la_launch
+la_wait
+e2e_expect_equal no_result "$(la_jq "$LA_J/results/$LA_ID.json" .outcome)" "outcome"
+e2e_expect_equal stage_failed "$(la_jq "$LA_J/results/$LA_ID.json" .event)" "result event"
+fi
+
+# ---------------------------------------------------------------- SB-L24, SB-L24e
+if la_run SB-L24; then
+# Source: plan B8 step 8 (a factory worker can write the goal file and the
+# trust ledger in FLOW_STATE_DIR, and a hook runs outside its sandbox, so in a
+# worker the hooks run no verification command, whatever the ledger or the
+# setting says); the control is today's behaviour of each gate.
+# sb_goal_repo <gate> — the scratch repository on feature/issue-7-x, block
+# mode, an active goal issue-7 whose one criterion's command writes a marker
+# under $E2E_DIR; <gate> ledger records the goal in the scratch state folder,
+# setting sets flow.goals.executeVerificationCommands true.
+sb_goal_repo() {
+  e2e_repo feature/issue-7-x
+  mkdir -p "$E2E_REPO/.claude" "$E2E_DIR/state"
+  if [ "$1" = setting ]; then
+    jq -nc '{flow:{goals:{stopHookEnforcement:"block",executeVerificationCommands:true}}}' > "$E2E_REPO/.claude/settings.flow.json"
+  else
+    jq -nc '{flow:{goals:{stopHookEnforcement:"block"}}}' > "$E2E_REPO/.claude/settings.flow.json"
+  fi
+  e2e_goal issue-7 feature/issue-7-x active "touch '$E2E_DIR/marker'"
+  if [ "$1" = ledger ]; then
+    e2e_run_bin FLOW_STATE_DIR="$E2E_DIR/state" bin/flow-goal-trust.sh record --goal-file .flow/goals/issue-7.goal.yaml
+    e2e_expect_equal 0 "$E2E_RC" "trust record exit status ($E2E_ERR)"
+  fi
+}
+SB_STOP_PAYLOAD='{"session_id":"e2e-sb-l24","stop_hook_active":false}'
+for SB_GATE in ledger setting; do
+  for SB_JOB in issue-7-j1 ""; do
+    fe_new "sb-l24-stop-$SB_GATE-${SB_JOB:-control}"
+    e2e_describe "flow-goal-stop.sh, the goal opened by the $SB_GATE gate, FLOW_FACTORY_JOB='$SB_JOB'"
+    sb_goal_repo "$SB_GATE"
+    e2e_run_hook FLOW_STATE_DIR="$E2E_DIR/state" FLOW_FACTORY_JOB="$SB_JOB" hooks/scripts/flow-goal-stop.sh "$SB_STOP_PAYLOAD"
+    if [ -n "$SB_JOB" ]; then
+      e2e_expect_equal no "$([ -e "$E2E_DIR/marker" ] && echo yes || echo no)" "the verification command ran"
+      e2e_expect_out "not executed"
+    else
+      e2e_expect_equal yes "$([ -e "$E2E_DIR/marker" ] && echo yes || echo no)" "the verification command ran"
+    fi
+  done
+done
+for SB_JOB in issue-7-j1 ""; do
+  fe_new "sb-l24e-evaluator-${SB_JOB:-control}"
+  e2e_describe "flow-goal-evaluator.sh (evaluator-loop), executeVerificationCommands true, FLOW_FACTORY_JOB='$SB_JOB'"
+  e2e_repo feature/issue-7-x
+  mkdir -p "$E2E_REPO/.claude"
+  jq -nc '{flow:{goals:{stopHookEnforcement:"evaluator-loop",executeVerificationCommands:true}}}' > "$E2E_REPO/.claude/settings.flow.json"
+  e2e_goal issue-7 feature/issue-7-x active "touch '$E2E_DIR/marker'"
+  e2e_run_hook FLOW_FACTORY_JOB="$SB_JOB" hooks/scripts/flow-goal-evaluator.sh "$SB_STOP_PAYLOAD"
+  if [ -n "$SB_JOB" ]; then
+    e2e_expect_equal no "$([ -e "$E2E_DIR/marker" ] && echo yes || echo no)" "the verification command ran"
+  else
+    e2e_expect_equal yes "$([ -e "$E2E_DIR/marker" ] && echo yes || echo no)" "the verification command ran"
+  fi
+done
 fi
 
 # ---------------------------------------------------------------- reaping

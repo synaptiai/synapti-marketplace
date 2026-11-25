@@ -72,6 +72,8 @@
 #   worker-truncate-polls-after  n: after the n-th await call, empty the poll
 #                    record $FLOW_FACTORY_IO/out/await-polls.jsonl
 #   worker-hold-before-await  a file path: wait (30 s at most) until it exists
+#   worker-early-exit  the run prints the file on stderr and exits 1 before
+#                    any event (checked before every other worker-* knob)
 #   worker-commit    on a run that ends with a worker-result success only:
 #                    commit stage-<stage>.txt holding the stage name, message
 #                    "stage <stage>", identity e2e <e2e@example.invalid>, both
@@ -161,6 +163,14 @@ knob_value() {
   [ -n "$v" ] && V="$v"
   return 0
 }
+
+# worker-early-exit: the text is printed on stderr and the run exits 1
+# before any event, as claude does when it cannot start (B8 SB-L11).
+if knob worker-early-exit; then
+  printf '%s\n' "$*" >> "$here/claude-launches.log"
+  cat "$K" >&2
+  exit 1
+fi
 
 result_f=""; question_f=""; script_f=""
 knob worker-result && result_f="$K"

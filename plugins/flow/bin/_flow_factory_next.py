@@ -959,6 +959,33 @@ def _live_lease_found(paths):
     return False
 
 
+# The job-level launch refusals that may clear without a person's action in
+# the engine (plan B8 step 3a): a job whose current directive was refused for
+# one of them gets a new directive only syncIntervalSeconds after it.
+BOUNDED_REFUSALS = ("worker_config_loading", "worker_token_missing", "sandbox_unavailable", "fetch_failed")
+
+
+def last_refusal(paths, n, did):
+    """(time, detail) of the last launch_not_started event of directive did
+    in J/events.jsonl, or None."""
+    path = os.path.join(jobs.job_dir(paths, n), "events.jsonl")
+    found = None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if '"launch_not_started"' not in line or did not in line:
+                    continue
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(e, dict) and e.get("type") == "launch_not_started" and e.get("directive") == did:
+                    found = (e.get("time"), e.get("detail") or e.get("reason") or "")
+    except OSError:
+        return None
+    return found
+
+
 def directive_open(paths, n, did):
     """Whether the job's current directive is still running or about to: it
     exists, has no result, its lease (when there is one) is not revoked, and
@@ -2339,8 +2366,11 @@ class JobPass:
     def worker_precheck(self, stage):
         """A status line when a worker launch would only be refused: the stage
         budget is unset (missing or not positive) or has no room for another
-        run, or the prompt template is missing. None when the launch may go
-        ahead."""
+        run, the prompt template is missing, a record-level sandbox refusal
+        holds (jobs.worker_launch_refusal: P16, the settings fingerprint,
+        allowedHosts, mcpConfig), or the job's current directive was refused
+        for a job-level reason less than syncIntervalSeconds ago (plan B8 step
+        3a). None when the launch may go ahead."""
         budget = self.p.setting(f"flow.factory.worker.stages.{stage}.maxBudgetUsd")
         line = jobs.worker_budget_paused(self.key, stage, budget, self.job)
         if line:
@@ -2352,6 +2382,23 @@ class JobPass:
                     f"{template}.prompt.md to the plugin")
             self.p.status("other", line)
             return line
+        refusal = jobs.worker_launch_refusal(self.p.record())
+        if refusal:
+            reason, words, nxt = refusal
+            line = f"PAUSED {reason} job={self.key} stage={stage}{' ' + words if words else ''} next: {nxt}"
+            self.p.status("other", line)
+            return line
+        did = self.job.get("directive")
+        directive = _read_json(_directive_path(self.paths, self.n, did)) if did else None
+        reason = directive.get("not_started_reason") if isinstance(directive, dict) else None
+        if reason in BOUNDED_REFUSALS:
+            last = last_refusal(self.paths, self.n, did)
+            at = _epoch(last[0]) if last else None
+            if at is not None and time.time() - at < self.p.num("syncIntervalSeconds", 60):
+                first = (last[1] or reason).splitlines()
+                line = f"PAUSED {reason} job={self.key} stage={stage} next: {' '.join(first)}"
+                self.p.status("other", line)
+                return line
         return None
 
     def start_mode(self, stage, job=None):

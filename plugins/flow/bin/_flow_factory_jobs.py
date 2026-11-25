@@ -29,6 +29,9 @@ Every engine module reads and writes job state through this module:
                                               the only reads of a file a worker can write;
                                               Refused(worker_file_refused path=<p> reason=<why>)
   reset_worker_area() -> int                  probe --environment --reset-worker-area
+  worker_launch_refusal(record) -> (reason, words, next) or None
+                                              P16, the settings fingerprint, allowedHosts and
+                                              mcpConfig, read before any worker launch
   charge_run, launch_limit, turn_allowance, dearest_turn, usd_arg, stage_budget_line
 
 Every amount this module returns is a Decimal. Values written to job.json and
@@ -732,6 +735,48 @@ def jobs(paths):
         if rec is not None:
             out.append((n, rec))
     return out
+
+
+# The next step a person takes for each record-level worker refusal (plan B8
+# step 3a): (reason, detail) -> the text after "next:".
+WORKER_REFUSAL_NEXT = {("sandbox_unchecked", ""): "flow-factory.sh probe --platform",
+                       ("sandbox_unchecked", "worker_settings_changed"): "flow-factory.sh probe --platform",
+                       ("sandbox_unchecked", "allowed_host"): "fix flow.factory.worker.allowedHosts in the user settings",
+                       ("worker_mcp_unchecked", ""): "remove flow.factory.worker.mcpConfig from the user settings"}
+
+
+def worker_launch_refusal(record):
+    """The record-level reason no worker may launch now, as (reason, words,
+    next), or None (plan B8 steps 3, 3a and 7): P16 or its
+    unavailable_refused part not go (sandbox_unchecked); the platform
+    group's worker_settings_sha256 missing or not the builder's current
+    fingerprint (sandbox_unchecked worker_settings_changed); a
+    worker.allowedHosts entry the builder refuses (sandbox_unchecked
+    allowed_host=<entry>); worker.mcpConfig set (worker_mcp_unchecked).
+    words is what goes between the job or directive and "next:". Both
+    worker_precheck and the launcher's claim call it."""
+    probes = record.get("probes") if isinstance(record, dict) else None
+    p16 = probes.get("P16") if isinstance(probes, dict) else None
+    parts = p16.get("parts") if isinstance(p16, dict) and isinstance(p16.get("parts"), dict) else {}
+    unavailable = parts.get("unavailable_refused")
+    if not (isinstance(p16, dict) and p16.get("result") == "go" and isinstance(unavailable, dict)
+            and unavailable.get("result") == "go"):
+        return "sandbox_unchecked", "", WORKER_REFUSAL_NEXT[("sandbox_unchecked", "")]
+    groups = record.get("groups") if isinstance(record.get("groups"), dict) else {}
+    platform = groups.get("platform") if isinstance(groups.get("platform"), dict) else {}
+    keyed = platform.get("keyed_on") if isinstance(platform.get("keyed_on"), dict) else {}
+    if keyed.get(ff.WORKER_SETTINGS_KEY) != ff.worker_settings_fingerprint():
+        return ("sandbox_unchecked", "worker_settings_changed",
+                WORKER_REFUSAL_NEXT[("sandbox_unchecked", "worker_settings_changed")])
+    try:
+        ff.worker_sandbox_settings(None, None, setting("flow.factory.worker.allowedHosts"))
+    except Refused as e:
+        return ("sandbox_unchecked", str(e).split(" ", 1)[1],
+                WORKER_REFUSAL_NEXT[("sandbox_unchecked", "allowed_host")])
+    mcp = setting("flow.factory.worker.mcpConfig")
+    if mcp is not None and not (isinstance(mcp, str) and not mcp.strip()):
+        return "worker_mcp_unchecked", "", WORKER_REFUSAL_NEXT[("worker_mcp_unchecked", "")]
+    return None
 
 
 def setting(key, default=None):

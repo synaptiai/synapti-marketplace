@@ -219,8 +219,9 @@ fe_user_site() {
 # fe_new <name> — start a scenario: kill what the previous one left running,
 # e2e_new, unset the worker variables and the last scenario's world
 # (FE_WORLD), link the user site, and install the factory gh stub (with
-# gh_world.py and the interpreter it runs under, fe-gh-python) and the worker
-# claude stand-in (no knobs) over e2e.sh's.
+# gh_world.py and the interpreter it runs under, fe-gh-python), the worker
+# claude stand-in (no knobs) over e2e.sh's, and the sandbox runner stand-in
+# (srt, normal mode).
 fe_new() {
   _fe_cleanup
   e2e_new "$1"
@@ -232,7 +233,11 @@ fe_new() {
   mkdir -p "$E2E_BIN/fe-gh"
   cp "$FE_FIXTURES/worker/claude" "$E2E_BIN/claude"
   cp "$FE_FIXTURES/platform/claude_platform.py" "$E2E_BIN/claude_platform.py"
-  chmod +x "$E2E_BIN/gh" "$E2E_BIN/claude"
+  # The sandbox runner a worker launch's self-test finds by name on the PATH
+  # (plan 1c B8 step 5), in its normal mode; fe_sandbox_runner changes it.
+  local f
+  for f in srt srt_standin.py srt_gate.sh; do cp "$FE_FIXTURES/sandbox/$f" "$E2E_BIN/$f"; done
+  chmod +x "$E2E_BIN/gh" "$E2E_BIN/claude" "$E2E_BIN/srt"
 }
 
 # fe_wait_for <seconds> <shell test> — poll every 0.1 s until the test
@@ -379,7 +384,9 @@ fe_factory_dir() {
 # Every probe group, entry and part is stamped with claude 2.1.325 (Claude
 # Code), model claude-opus-5-5 (platform and interactive groups), the gh
 # stub's version, the real git's version and fe_python's realpath and
-# version; every result is go except P8, which never ran. sessions_root is
+# version; every result is go except P8, which never ran. The platform group,
+# P16 and its parts carry keyed_on.worker_settings_sha256, the plugin under
+# test's worker_settings_fingerprint(). sessions_root is
 # the scratch $HOME/.local/state, where a session's hook, run with the
 # scratch HOME and no XDG_STATE_HOME, writes its mode records; no worker_area
 # is written, so the first area call records the area (and sessions_root
@@ -411,9 +418,9 @@ _fe_record() {
   common=$(_fe_in_scratch git rev-parse --path-format=absolute --git-common-dir) || return 1
   printf '%s\n' "$fdir" > "$common/flow-factory-path"
   if ! _fe_in_scratch "$(fe_python)" -I - "$REPO_ROOT/docs/flow-factory/probes.json" "$fdir/probes.json" \
-      "$named" "$gitv" "$edits" "$E2E_HOME/.local/state" <<'PY'
+      "$named" "$gitv" "$edits" "$E2E_HOME/.local/state" "$E2E_ACTIVE_PLUGIN" <<'PY'
 import json, os, platform, sys
-base, dst, named, gitv, edits, sessions = sys.argv[1:7]
+base, dst, named, gitv, edits, sessions, plugin = sys.argv[1:8]
 real = os.path.realpath(sys.executable)
 common = {"claude_version": "2.1.325 (Claude Code)", "gh_version": "gh version 2.101.0 (2026-09-15)",
           "git_version": gitv, "interpreter": real, "interpreter_version": platform.python_version()}
@@ -438,6 +445,23 @@ for pid, p in sorted(src["probes"].items()):
         entry["parts"] = {n: {"result": "go", "reason": "fe_record fixture", "keyed_on": dict(keyed[p["group"]]),
                               "ran_at": at} for n in p["parts"]}
     d["probes"][pid] = entry
+# The worker settings fingerprint P16 records (plan B8 step 7), from the
+# plugin under test's builder, so a worker launch is not refused
+# worker_settings_changed; none when the plugin has no fingerprint.
+sys.path.insert(0, os.path.join(plugin, "bin"))
+try:
+    import _flow_factory as p0
+    fp = p0.worker_settings_fingerprint()
+except (ImportError, AttributeError):
+    fp = None
+if fp:
+    d["groups"]["platform"]["keyed_on"]["worker_settings_sha256"] = fp
+    p16 = d["probes"].get("P16") or {}
+    if isinstance(p16.get("keyed_on"), dict):
+        p16["keyed_on"]["worker_settings_sha256"] = fp
+    for part in (p16.get("parts") or {}).values():
+        if isinstance(part.get("keyed_on"), dict):
+            part["keyed_on"]["worker_settings_sha256"] = fp
 exec(edits)
 with open(dst + ".t", "w", encoding="utf-8") as f:
     json.dump(d, f, indent=1)

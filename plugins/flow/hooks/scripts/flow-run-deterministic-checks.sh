@@ -101,6 +101,14 @@ if [ -x "${PLUGIN_ROOT}/bin/flow-goal-trust.sh" ] && \
   GOAL_TRUSTED="true"
 fi
 export FLOW_GOAL_TRUSTED="$GOAL_TRUSTED"
+# FLOW_CHECKS_NO_EXEC=1 closes both gates whatever the ledger or the setting
+# says: flow-goal-stop.sh and flow-goal-evaluator.sh set it in a factory
+# worker (FLOW_FACTORY_JOB set), where the worker can write both the goal file
+# and the ledger in its FLOW_STATE_DIR, and a hook runs outside the worker's
+# sandbox (plan 1c B8 step 8). It only closes the gates.
+if [ "${FLOW_CHECKS_NO_EXEC:-}" = 1 ]; then
+  export FLOW_EXEC_VERIFY=false FLOW_GOAL_TRUSTED=false FLOW_CHECKS_NO_EXEC_REASON=1
+fi
 
 python3 - "$GOAL_YAML" <<'PYTHON'
 # Keep the working directory (the repository) off sys.path before any other
@@ -146,6 +154,7 @@ acs = (goal.get("objective") or {}).get("acceptance_criteria", []) or []
 
 exec_verify = os.environ.get("FLOW_EXEC_VERIFY", "false").lower() == "true"
 trusted = os.environ.get("FLOW_GOAL_TRUSTED", "false").lower() == "true"
+no_exec = os.environ.get("FLOW_CHECKS_NO_EXEC_REASON") == "1"
 
 # The verification commands are the user's own, so they run with the
 # PYTHONPATH and PYTHONSAFEPATH the user had (#345), not the cleaned
@@ -217,7 +226,8 @@ for ac in acs:
             "id": ac_id,
             "exit_code": None,
             "must_pass": must_pass,
-            "reason": "not_executed (goal not trusted; flow.goals.executeVerificationCommands is false)",
+            "reason": "not_executed (factory worker: verification commands do not run in hooks)" if no_exec
+            else "not_executed (goal not trusted; flow.goals.executeVerificationCommands is false)",
         })
         continue
 

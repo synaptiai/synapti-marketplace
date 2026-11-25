@@ -936,10 +936,12 @@ ps_art_state 7
 # registered for cleanup. (Observed on darwin: killpg gives EPERM for the
 # zombie's group.)
 ps13c_zombie_group() {
+  # 300 s: the scenario's three launches each fetch the base and run the
+  # sandbox self-test first (plan 1c B8), and the group must outlive them.
   fe_bg zombie fe_py "import subprocess, time
-p = subprocess.Popen(['sleep', '60'], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+p = subprocess.Popen(['sleep', '300'], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 print(p.pid, flush=True)
-time.sleep(60)"
+time.sleep(300)"
   fe_wait_for 10 "[ -s '$E2E_DIR/bg-zombie.out' ]" || return 1
   PS_Z=$(head -n 1 "$E2E_DIR/bg-zombie.out")
   _fe_register "$PS_Z"

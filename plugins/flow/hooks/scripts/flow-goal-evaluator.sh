@@ -789,7 +789,14 @@ _s1_stuck() {
 # run. Reading that as an empty report would find nothing failing and approve
 # the stop as "all checks pass", recording an achieved verdict.
 CHECKS_ERR=$(mktemp -t flow-checks-err.XXXXXX 2>/dev/null) && _TMP_FILES+=("$CHECKS_ERR")
-REPORT=$("${PLUGIN_ROOT}/hooks/scripts/flow-run-deterministic-checks.sh" "${ACTIVE_GOAL}" 2>"${CHECKS_ERR:-/dev/null}"); CHECKS_RC=$?
+# A factory worker (FLOW_FACTORY_JOB set) can write the goal and the trust
+# ledger, and this hook runs outside its sandbox: the checks report each
+# command not_executed there (plan 1c B8 step 8).
+if [ -n "${FLOW_FACTORY_JOB:-}" ]; then
+  REPORT=$(FLOW_CHECKS_NO_EXEC=1 "${PLUGIN_ROOT}/hooks/scripts/flow-run-deterministic-checks.sh" "${ACTIVE_GOAL}" 2>"${CHECKS_ERR:-/dev/null}"); CHECKS_RC=$?
+else
+  REPORT=$(FLOW_CHECKS_NO_EXEC= "${PLUGIN_ROOT}/hooks/scripts/flow-run-deterministic-checks.sh" "${ACTIVE_GOAL}" 2>"${CHECKS_ERR:-/dev/null}"); CHECKS_RC=$?
+fi
 if [ "$CHECKS_RC" -ne 0 ] || ! printf '%s' "$REPORT" | jq -e 'has("checked")' >/dev/null 2>&1; then
   echo "flow-goal-evaluator: deterministic checks did not run (exit $CHECKS_RC): $(head -c 300 "${CHECKS_ERR:-/dev/null}" 2>/dev/null)" >&2
   jq -nc --arg r "evaluator-loop: deterministic checks unavailable (exit $CHECKS_RC); stop allowed, nothing recorded (see stderr, then /flow:goal evaluate)" '{decision:"approve", reason:$r}'

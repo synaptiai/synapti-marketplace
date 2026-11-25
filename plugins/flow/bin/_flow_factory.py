@@ -839,14 +839,22 @@ UNMODELLED_PROBES = ("P3", "P6", "P7", "P8", "P9", "P11", "P15")
 MODEL_GROUPS = ("platform", "interactive")
 
 
+# The fingerprint of the worker sandbox settings P16 checked (B8 step 7): only
+# P16's result depends on it.
+WORKER_SETTINGS_KEY = "worker_settings_sha256"
+
+
 def probe_keys(pid, keyed_on):
     """The keyed_on values a probe's result depends on: its group's, without
-    the launch context unless the probe is P13, and without the model for a
-    probe that starts no claude -p run of its own."""
+    the launch context unless the probe is P13, without the model for a
+    probe that starts no claude -p run of its own, and without the worker
+    settings fingerprint unless the probe is P16."""
     keys = dict(keyed_on) if pid == "P13" else \
         {k: v for k, v in keyed_on.items() if not k.startswith(LAUNCH_CONTEXT_PREFIX)}
     if pid in UNMODELLED_PROBES:
         keys.pop(MODEL_KEY, None)
+    if pid != "P16":
+        keys.pop(WORKER_SETTINGS_KEY, None)
     return keys
 
 
@@ -5810,23 +5818,142 @@ P16_TOKEN_PARTS = {"gh_token": ("gh auth token", "bytes"),
                    "git_credential": ("git credential fill", "password lines")}
 
 
-def worker_sandbox_settings():
+# The host names worker.allowedHosts may add: the schema's pattern (a DNS
+# name with at least one dot, no wildcard, no address), checked again where
+# the builder reads the list, since jobs.setting returns values unchecked.
+ALLOWED_HOST = re.compile(r"^([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]([A-Za-z0-9-]*[A-Za-z0-9])?$")
+# The clone's config-loading set (design gate_and_commit_binding L18), as
+# patterns under the clone: Edit deny rules keep a worker's file tools from
+# writing them.
+CONFIG_LOADING_PATTERNS = (".claude/settings*.json", ".claude/commands/**", ".claude/agents/**",
+                           ".claude/skills/**", ".claude/hooks/**", ".claude/rules/**", ".claude/output-styles/**",
+                           ".mcp.json", "**/CLAUDE.md", "**/CLAUDE.local.md", ".flow/workflows/**",
+                           ".flow/triggers/**")
+# The clone's git files a git run by Claude Code itself reads (#356's last
+# probe item): no write from a file tool or a sandboxed command.
+CLONE_GIT_FILES = (".git/config", ".git/config.worktree")
+CLONE_GIT_FOLDERS = (".git/hooks", ".git/info")
+# The fixed places worker_settings_fingerprint builds the settings for, so
+# the value changes with the builder's code and not with the person's paths.
+FINGERPRINT_PLACES = {"clone": "/flow-factory-fp/clone", "main": "/flow-factory-fp/main",
+                      "gh": "/flow-factory-fp/jobs/issue-1/gh", "siblings": ["/flow-factory-fp/worktrees/issue-2",
+                                                                            "/flow-factory-fp/jobs/issue-2"],
+                      "sessions": "/flow-factory-fp/sessions", "env": {}}
+
+
+def bad_allowed_host(hosts):
+    """The first entry of worker.allowedHosts that is not a host name the
+    schema allows (as its JSON text when it is not a string), or "" when the
+    list is unset, or the list itself when it is not a list. None when all
+    are allowed."""
+    if hosts is None:
+        return None
+    if not isinstance(hosts, list):
+        return json.dumps(hosts)
+    for h in hosts:
+        if not isinstance(h, str) or not ALLOWED_HOST.match(h):
+            return h if isinstance(h, str) else json.dumps(h)
+    return None
+
+
+def _abs_rule(tool, path):
+    """A Read or Edit rule on an absolute path (//path) or a ~/ path."""
+    return f"{tool}(/{path})" if path.startswith("/") else f"{tool}({path})"
+
+
+def _folder_rules(tool, path):
+    return [_abs_rule(tool, path), _abs_rule(tool, path.rstrip("/") + "/**")]
+
+
+def worker_config_dirs(env):
+    """The person's configuration folders and files a worker's file tools
+    may not edit (decisions O9): ~/.claude, $CLAUDE_CONFIG_DIR, ~/.config,
+    ~/.gitconfig, and gh's config folder where GH_CONFIG_DIR or
+    XDG_CONFIG_HOME move it (map-sandbox R5). env holds those three names
+    when the person set them."""
+    out = ["~/.claude", "~/.config", "~/.gitconfig"]
+    for name in ("CLAUDE_CONFIG_DIR", "GH_CONFIG_DIR"):
+        v = env.get(name)
+        if isinstance(v, str) and os.path.isabs(v):
+            out.append(os.path.normpath(v))
+    x = env.get("XDG_CONFIG_HOME")
+    if isinstance(x, str) and os.path.isabs(x):
+        out.append(os.path.join(os.path.normpath(x), "gh"))
+    return out
+
+
+def worker_sandbox_settings(io_dir=None, state_dir=None, allowed_hosts=None, places=None):
     """The settings every factory worker is launched with, through
     --settings: Claude Code's sandbox on and required, no command let out of
     it, the credential files and the Keychain unreadable, the token variables
-    removed, and the network limited to GitHub."""
+    removed, the network limited to GitHub and worker.allowedHosts (strict:
+    refused, not asked), sandboxed writes to the job's io and state folders
+    besides the clone, and permission deny rules for the file tools (decisions
+    "Free checks": Read and Edit rules on //path, Read covering Grep and
+    Glob, Edit covering Write). places (a dict) names the clone, the main
+    checkout, the job's own gh folder, the other jobs' folders, the sessions
+    folder and the person's CLAUDE_CONFIG_DIR, GH_CONFIG_DIR and
+    XDG_CONFIG_HOME (env), so this function reads nothing from the
+    environment. An allowedHosts entry that is not a host name is refused:
+    Refused("sandbox_unchecked allowed_host=<entry>")."""
+    bad = bad_allowed_host(allowed_hosts)
+    if bad is not None:
+        raise Refused(f"sandbox_unchecked allowed_host={bad}")
+    places = places or {}
+    hosts = list(WORKER_ALLOWED_HOSTS) + [h for h in (allowed_hosts or []) if h not in WORKER_ALLOWED_HOSTS]
+    filesystem = {"denyRead": ["~/Library/Keychains"]}
+    deny = []
+    for p in WORKER_DENIED_FILES:
+        deny += _folder_rules("Read", p) + _folder_rules("Edit", p)
+    outside = []
+    for k in ("main", "gh", "sessions"):
+        if places.get(k):
+            outside.append(places[k])
+    outside += list(places.get("siblings") or [])
+    outside += worker_config_dirs(places.get("env") or {})
+    for p in outside:
+        deny += _folder_rules("Edit", p)
+    clone = places.get("clone")
+    deny_write = []
+    if clone:
+        for pat in CONFIG_LOADING_PATTERNS:
+            deny.append(_abs_rule("Edit", os.path.join(clone, pat)))
+        for f in CLONE_GIT_FILES:
+            deny.append(_abs_rule("Edit", os.path.join(clone, f)))
+            deny_write.append(os.path.join(clone, f))
+        for d in CLONE_GIT_FOLDERS:
+            deny += _folder_rules("Edit", os.path.join(clone, d))
+            deny_write.append(os.path.join(clone, d))
+    if places.get("gh"):
+        deny_write.append(places["gh"])
+    deny += ["WebFetch", "WebSearch"]
+    if io_dir or state_dir:
+        filesystem["allowWrite"] = [p for p in (io_dir, state_dir) if p]
+    if deny_write:
+        filesystem["denyWrite"] = deny_write
     return {"sandbox": {
         "enabled": True,
         "failIfUnavailable": True,
         "allowUnsandboxedCommands": False,
         "excludedCommands": [],
-        "network": {"allowedDomains": list(WORKER_ALLOWED_HOSTS)},
-        "filesystem": {"denyRead": ["~/Library/Keychains"]},
+        "network": {"allowedDomains": hosts, "strictAllowlist": True},
+        "filesystem": filesystem,
         "credentials": {
             "files": [{"path": p, "mode": "deny"} for p in WORKER_DENIED_FILES],
             "envVars": [{"name": n, "mode": "deny"} for n in WORKER_DENIED_ENV],
         },
-    }}
+    }, "permissions": {"deny": deny, "blockWritesOutsideWorkingDirectories": True}}
+
+
+def worker_settings_fingerprint():
+    """The first 16 hex of the sha256 of the builder's output for fixed
+    placeholder paths and no allowedHosts, serialised with sorted keys: it
+    changes when the builder's code changes, not with the person's paths or
+    host list. P16 records it as the platform group's
+    keyed_on.worker_settings_sha256; a worker launch is refused while the
+    recorded value differs (worker_settings_changed)."""
+    s = worker_sandbox_settings("/flow-factory-fp/io", "/flow-factory-fp/state", None, FINGERPRINT_PLACES)
+    return hashlib.sha256(json.dumps(s, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:16]
 
 
 def p16_widening(outside):
