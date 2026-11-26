@@ -52,6 +52,10 @@
 #     not an executable file, is a #! script, has a shims component, or lies
 #     inside the main checkout)
 #
+# With no record at F (either refusal above), `await` prints PARK and exits 0
+# instead (plan 1c B13 step 6a: a worker in its clone with no launcher the
+# walk can read stops on PARK rather than retrying).
+#
 # With the recorded interpreter refused, two subcommands are answered here
 # instead: `await` prints PARK and exits 0, and `report <directive-id>` appends
 # one pending-report line to <F>/jobs/<job>/directives/<id>.pending-report.jsonl
@@ -403,6 +407,11 @@ fi
 record="$F/probes.json"
 
 if [ ! -f "$record" ]; then
+  # A worker's await from its clone (no launcher ancestor the walk could read,
+  # and no factory for the working directory) is told PARK, as when the
+  # interpreter is gone below: a worker stops only on PARK, so a refusal
+  # line would leave it polling until the stage timeout.
+  [ "${1:-}" = await ] && { printf '%s\n' PARK; exit 0; }
   pointer="$common/flow-factory-path"
   if [ -n "$common" ] && [ -f "$pointer" ] && [ ! -L "$pointer" ]; then
     recorded=$(head -n 1 "$pointer" 2>/dev/null) || recorded=""

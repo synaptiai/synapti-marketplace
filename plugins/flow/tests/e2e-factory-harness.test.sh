@@ -797,6 +797,15 @@ fh_question_files() {
 # command run below fe_session_stub: claude=<pid>.
 FH_CLAUDE_PID='p=$$; while [ "$p" -gt 1 ]; do c=$(/bin/ps -ww -o command= -p "$p"); set -- $c; if [ "${1##*/}" = claude ]; then echo "claude=$p"; break; fi; p=$(/bin/ps -o ppid= -p "$p" | tr -d " "); done'
 FH_QA=q-20261124T000000Z-00000a
+# fh_await_waiting — run this scenario against a plugin copy whose
+# flow-factory.sh answers await with WAITING: a scenario about the stand-in's
+# steps after a non-PARK answer, which the real wrapper (PARK when no factory
+# is found, B13 step 6a) does not give in a bare clone.
+fh_await_waiting() {
+  e2e_plugin_copy bin/flow-factory.sh '#!/usr/bin/env bash
+[ "${1:-}" = await ] && { printf "%s\n" WAITING; exit 0; }
+exit 5'
+}
 
 if fh_run hs1; then
 _flow_test_begin "factory helpers: fe_session_stub runs a command below one claude-named ancestor, with no terminal (H-S1)"
@@ -891,16 +900,16 @@ fi
 if fh_run hs2; then
 _flow_test_begin "factory helpers: the worker stand-in stores its question and logs await's output (H-S2)"
 fe_new fh-worker-question
-e2e_describe "worker-question with id_hint q-A and worker-await-max 1, run in a clone as job issue-7-j1 in stage build: flow-question.sh get q-A --json finds the record with blocking soft and issue 7; await.log holds the one await line (no probe record in the clone); no result knob, so exit 1 and no result event"
+e2e_describe "worker-question with id_hint q-A and worker-await-max 1, run in a clone as job issue-7-j1 in stage build: flow-question.sh get q-A --json finds the record with blocking soft and issue 7; await.log holds the one await line, PARK (no probe record in the clone); await prints PARK, so the stand-in exits 0 at once with no result event"
 e2e_repo main
 fh_clone c7
 fe_worker_says "worker-question={\"situation\":\"Which port?\",\"tried\":\"read the config\",\"options\":[\"5100\",\"5110\"],\"recommendation\":\"5100\",\"blocking\":\"soft\",\"risk\":\"none\",\"command\":\"e2e H-S2\",\"class\":\"decision\",\"id_hint\":\"$FH_QA\"}" worker-await-max=1
 fh_stand_in c7 issue-7-j1 issue-7-j1-build-1
-e2e_expect_equal 1 "$E2E_RC" "exit status"
+e2e_expect_equal 0 "$E2E_RC" "exit status (on PARK the stand-in exits 0 at once)"
 e2e_expect_no_out '"type":"result"'
 fh_question c7 get "$FH_QA" --json
 e2e_expect_equal "\"$FH_QA|soft|7|open|decision|5100,5110\"" "$(fh_q '"\(.id)|\(.blocking)|\(.issue)|\(.status)|\(.class)|\(.options | join(","))"')" "the stored question"
-e2e_expect_equal "FACTORY_REFUSED=no_probe_record next: run the phase 0 probes" "$(cat "$E2E_BIN/await.log" 2>&1)" "await.log"
+e2e_expect_equal PARK "$(cat "$E2E_BIN/await.log" 2>&1)" "await.log (no record in the clone: the wrapper prints PARK, B13 step 6a)"
 { printf 'await.log:\n'; cat "$E2E_BIN/await.log"; } 2>&1 | fe_art
 fi
 
@@ -938,6 +947,7 @@ fi
 if fh_run hs4; then
 _flow_test_begin "factory helpers: a scoped knob applies only to its job and stage; an answered question is not stored again (H-S4)"
 fe_new fh-worker-scope
+fh_await_waiting
 e2e_describe "worker-question@issue-7-j1@build (q-A), unscoped worker-result success, worker-result@issue-8-j1 failed, worker-script@issue-8-j1 writing io/out/s.txt, worker-await-max 1: job 7 stores q-A and ends with the unscoped result, job 8 stores nothing, runs the script and ends with its own result; after q-A is answered, job 7's next run with worker-commit stores nothing, calls no await, ends with the result and commits once"
 e2e_repo main
 FH_BASE=$(git -C "$E2E_REPO" rev-parse HEAD)
@@ -978,6 +988,7 @@ fi
 if fh_run hs5; then
 _flow_test_begin "factory helpers: in question mode the answer is forged before the script, the script runs before await, and exit 99 skips await (H-S5)"
 fe_new fh-worker-order
+fh_await_waiting
 e2e_describe "worker-question, worker-forge-answer 2 and a worker-script that copies the store's status and the poll record: the script sees the forged answer and the forged poll line; with worker-truncate-polls-after 1 the poll record is empty after the run; a script that exits 99 ends the run with no await call"
 e2e_repo main
 fh_clone c7

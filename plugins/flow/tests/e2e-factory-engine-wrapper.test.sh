@@ -35,6 +35,9 @@
 #        another start time or pid (a pid the system gave to another process)
 #   WR17 `usage` starts Python or needs a record, or its Person group differs
 #        from the engine's PERSON list (plan 2.3, B12 outline 6)
+#   WR18 `await` from a job clone with no factory and no launcher above it
+#        gets the no_probe_record refusal, so a worker told to stop only on
+#        PARK retries until the stage timeout (plan 1c B13 step 6a)
 #
 # WR9 and WR11-WR13 run `wait` under the launcher: the engine answers it with
 # FACTORY_REFUSED=not_built before any other check (plan 2.7 step 1b), and only
@@ -44,7 +47,7 @@
 # records that it did, so a scenario cannot pass because a lease was not there
 # yet.
 #
-# FW_ONLY=<id> (WR1 ... WR17) runs only that scenario.
+# FW_ONLY=<id> (WR1 ... WR18) runs only that scenario.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -155,6 +158,15 @@ fw_clone_no_record() {
   printf '%s' "$E2E_DIR/other"
 }
 
+# fw_run_in <dir> [NAME=value ...] <script> [arguments] — e2e_run_bin with
+# <dir> (under the scenario's folder) as the working directory.
+fw_run_in() {
+  local keep="$E2E_REPO"
+  E2E_REPO="$1"; shift
+  e2e_run_bin "$@"
+  E2E_REPO="$keep"
+}
+
 # The subcommands WR2 and WR3 run, one per line.
 FW_SUBS='next
 status
@@ -204,7 +216,7 @@ fi
 if fw_run WR2; then
 _flow_test_begin "factory wrapper: every subcommand with no record exits 5 naming the next step (WR2)"
 fe_new fw-no-record
-e2e_describe "no probe record: every subcommand but probe exits 5 with exactly the no_probe_record line and its next: step, and no python stand-in runs"
+e2e_describe "no probe record: every subcommand but probe and await exits 5 with exactly the no_probe_record line and its next: step; await prints PARK, exit 0 (plan 1c B13 step 6a); no python stand-in runs"
 e2e_repo main
 FW_FAKE=$(fw_fake_pythons)
 fw_wr2() {
@@ -212,6 +224,11 @@ fw_wr2() {
     e2e_run_bin PATH="$FW_FAKE:$E2E_BIN:$PATH" FLOW_FACTORY_JOB=x bin/flow-factory.sh "$@" < /dev/null
   else
     e2e_run_bin PATH="$FW_FAKE:$E2E_BIN:$PATH" bin/flow-factory.sh "$@" < /dev/null
+  fi
+  if [ "$1" = await ]; then
+    e2e_expect_equal 0 "$E2E_RC" "exit status of $*"
+    e2e_expect_equal PARK "$E2E_OUT" "stdout of $*"
+    return
   fi
   e2e_expect_equal 5 "$E2E_RC" "exit status of $*"
   e2e_expect_equal "$FW_NO_RECORD" "$E2E_OUT" "stdout of $*"
@@ -509,6 +526,28 @@ printf '%s\n' "$E2E_DIR/old/F" > "$FW_COMMON/flow-factory-path"
 e2e_run_bin bin/flow-factory.sh status < /dev/null
 e2e_expect_equal 5 "$E2E_RC" "exit status"
 e2e_expect_equal "FACTORY_REFUSED=factory_path_changed recorded=$E2E_DIR/old/F current=$FW_F" "$E2E_OUT" "stdout"
+# await is answered PARK here too: a worker stops only on PARK (B13 step 6a).
+e2e_run_bin bin/flow-factory.sh await q-20261126T120000Z-abcdef --max-seconds 1 < /dev/null
+e2e_expect_equal 0 "$E2E_RC" "exit status of await"
+e2e_expect_equal PARK "$E2E_OUT" "stdout of await"
+fi
+
+if fw_run WR18; then
+_flow_test_begin "factory wrapper: await from a job clone with no factory and no launcher prints PARK (WR18)"
+fe_new fw-await-clone
+e2e_describe "a valid record in the scratch main checkout; from a clone of it (its own git directory, no factory) with no launcher above: await q-... prints exactly PARK, exit 0, and starts no python; next from the same place still prints the no_probe_record line, exit 5 (plan 1c B13 step 6a)"
+e2e_repo main
+fe_record
+FW_OTHER=$(fw_clone_no_record)
+FW_FAKE=$(fw_fake_pythons)
+FW_Q=q-20261126T120000Z-abcdef
+fw_run_in "$FW_OTHER" PATH="$FW_FAKE:$E2E_BIN:$PATH" bin/flow-factory.sh await "$FW_Q" --max-seconds 1 < /dev/null
+e2e_expect_equal 0 "$E2E_RC" "exit status of await"
+e2e_expect_equal PARK "$E2E_OUT" "stdout of await"
+fw_run_in "$FW_OTHER" PATH="$FW_FAKE:$E2E_BIN:$PATH" bin/flow-factory.sh next < /dev/null
+e2e_expect_equal 5 "$E2E_RC" "exit status of next"
+e2e_expect_equal "$FW_NO_RECORD" "$E2E_OUT" "stdout of next"
+fw_expect_no_python
 fi
 
 if fw_run WR15; then
