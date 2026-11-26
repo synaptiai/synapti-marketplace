@@ -545,6 +545,17 @@ def _scope_problem(data, clone, hooks_sandboxed):
         for k in COMMAND_KEYS:
             if data.get(k) not in (None, {}, [], ""):
                 return k
+        # A plugin the clone's settings enable loads with its hooks in a
+        # project,local worker, and a project env block (PATH, BASH_ENV)
+        # reaches every hook's environment: the same rule as hooks (lead
+        # decisions after waves 5-7). A plugin set to false enables nothing;
+        # any other value, or a map that is not an object, is refused.
+        plugins = data.get("enabledPlugins")
+        if plugins not in (None, {}, [], "") and (
+                not isinstance(plugins, dict) or any(v is not False for v in plugins.values())):
+            return "enabledPlugins"
+        if data.get("env") not in (None, {}, [], ""):
+            return "env"
     return None
 
 
@@ -560,7 +571,8 @@ def prelaunch_config_loading(paths, n, job, record):
     whatever their tracked state: one that does not parse, one that widens the
     file tools (permissions.additionalDirectories, or an Edit or Write allow
     rule outside the clone), and, while the record's P16 facts do not hold
-    hooks_sandboxed true, one holding a key that runs a command. Runs git
+    hooks_sandboxed true, one holding a key that runs a command, enabling a
+    plugin (enabledPlugins) or setting an env block. Runs git
     through fgit with the clone-config compare (CloneConfigChanged)."""
     clone = job["worktree"]
     copy_dir = os.path.join(_job_dir(paths, n), "clone-config")

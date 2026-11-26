@@ -80,6 +80,10 @@
 #        file is skipped by path alone, or a FIFO blocks the launch
 #   SB-L7  a base settings.json that widens the file tools or runs a command
 #        is let through because it equals origin/<base>
+#   SB-L7d a clone's project or local settings that enable a plugin or set an
+#        env block launch a worker while P16 has not shown hooks sandboxed,
+#        or a plugin set to false, an empty env, or a sandboxed-hooks record
+#        is refused
 #   SB-L18 a refusal that has not changed makes a directive every pass
 #   SB-L11 a sandbox start failure counts an attempt and a charge, or every
 #        early exit is read as one
@@ -108,7 +112,7 @@
 # Amounts are compared in whole cents (or tenths of a cent) through jq, so
 # 1.2 and 1.20 compare equal and a float's last digit does not matter.
 #
-# LA_ONLY=<id> (LA1 ... LA25, LA-S1 ... LA-S6, SB-L1 ... SB-L24, SB-L5b, SB-L18b, or e.g. LA9vi; SB-L15's
+# LA_ONLY=<id> (LA1 ... LA25, LA-S1 ... LA-S6, SB-L1 ... SB-L24, SB-L5b, SB-L7d, SB-L18b, or e.g. LA9vi; SB-L15's
 # cases run with SB-L14) runs only that
 # scenario.
 
@@ -1735,6 +1739,49 @@ for SB_HS in none false true; do
     sb_refused worker_config_loading
   fi
 done
+fi
+
+# ---------------------------------------------------------------- SB-L7d
+if la_run SB-L7d; then
+# Source: impl-notes "Lead decisions after waves 5-7" (user,
+# q-20261125T235651Z-73f6de: a clone whose project or local settings enable
+# any plugin is refused while P16's hooks_sandboxed is not true; lead: a
+# non-empty env block likewise, the same rule as hooks); settings-reference
+# (enabledPlugins maps a plugin name to true or false; a project env block
+# is used by claude -p). The files are tracked at origin/main and equal in
+# the clone, so only the settings key check can refuse them.
+SB_N=0
+while IFS='|' read -r SB_FILE SB_HS SB_BODY SB_WANT; do
+  SB_N=$((SB_N + 1))
+  fe_new "sb-l7d-plugins-env-$SB_N"
+  e2e_describe "origin/main carries a tracked $SB_FILE equal in the clone: $SB_BODY; P16 hooks_sandboxed: $SB_HS"
+  case "$SB_HS" in
+    none) LA_RECORD_EDITS="" ;;
+    *) LA_RECORD_EDITS="d['probes']['P16']['facts'] = {'hooks_sandboxed': $( [ "$SB_HS" = true ] && echo True || echo False )}" ;;
+  esac
+  sb_seed_base "$SB_FILE" "$SB_BODY"
+  LA_RECORD_EDITS=""
+  la_plugin 'RUN: true'
+  fe_worker_says "worker-result=$LA_SUCCESS"
+  la_launch
+  if [ "$SB_WANT" = launched ]; then
+    e2e_expect_line "LAUNCHED directive=$LA_ID"
+    la_wait
+  else
+    e2e_expect_line "FACTORY_REFUSED=worker_config_loading directive=$LA_ID path=$SB_FILE key=$SB_WANT"
+    sb_refused worker_config_loading
+  fi
+done <<'SB_CASES'
+.claude/settings.json|none|{"enabledPlugins": {"formatter@acme-tools": true}}|enabledPlugins
+.claude/settings.json|false|{"enabledPlugins": {"off@acme-tools": false, "formatter@acme-tools": true}}|enabledPlugins
+.claude/settings.json|none|{"enabledPlugins": ["formatter@acme-tools"]}|enabledPlugins
+.claude/settings.local.json|none|{"enabledPlugins": {"formatter@acme-tools": true}}|enabledPlugins
+.claude/settings.json|none|{"env": {"BASH_ENV": "./scripts/env.sh"}}|env
+.claude/settings.local.json|false|{"env": {"PATH": "./bin"}}|env
+.claude/settings.json|none|{"enabledPlugins": {"off@acme-tools": false}, "env": {}}|launched
+.claude/settings.json|none|{"enabledPlugins": {}}|launched
+.claude/settings.json|true|{"enabledPlugins": {"formatter@acme-tools": true}, "env": {"PATH": "./bin"}}|launched
+SB_CASES
 fi
 
 # ---------------------------------------------------------------- SB-L18
