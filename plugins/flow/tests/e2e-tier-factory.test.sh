@@ -1501,8 +1501,11 @@ for TF_CWD in "$E2E_REPO" "$TF_OTHER"; do
   # flow-factory.sh or _flow_factory.py (the B11 hook role,
   # q-20261125T134642Z-39294d): that call is denied as in a factory, and a
   # call through a pattern or a variable alone is left to the engine (no
-  # decision; PS17n in e2e-factory-engine-person pins the engine's refusal).
+  # decision; PS17n in e2e-factory-engine-person pins the engine's refusal),
+  # also when other text in the command loads the session rules there
+  # (`ls docs/flow-factory`).
   for C in 'bin/flow-fac*.sh reject 7' \
+           'ls docs/flow-factory; bin/flow-fac*.sh reject 7' \
            'docs/factory/../../bin/flow-fac*.sh reject 7' \
            '( bin/flow-fac*.sh reject 7 )' \
            "$(printf '( true\nbin/flow-fac*.sh confirm 1\n)')" \
