@@ -1092,6 +1092,10 @@ e2e_describe "jobs 7 and 8 in build, each with a live lease and a held question 
 ex_aw 8 bin/flow-factory.sh await "$EX_Q8" --max-seconds 0
 e2e_expect_equal "0 PARK" "$E2E_RC $E2E_OUT" "await with two writable io folders ($E2E_ERR)"
 e2e_expect_equal "absent absent" "$(ex_nlines "$(ex_polls 7)") $(ex_nlines "$(ex_polls 8)")" "poll records of jobs 7 and 8"
+e2e_describe "the same for job 7's QA (job 7's folder is the first writable one): PARK, no poll line"
+ex_aw 8 bin/flow-factory.sh await "$EX_QA" --max-seconds 0
+e2e_expect_equal "0 PARK" "$E2E_RC $E2E_OUT" "await QA with two writable io folders ($E2E_ERR)"
+e2e_expect_equal "absent absent" "$(ex_nlines "$(ex_polls 7)") $(ex_nlines "$(ex_polls 8)")" "poll records of jobs 7 and 8 after QA"
 chmod a-w "$(ex_io 7)"
 e2e_describe "job 7's io folder read-only (as the sandbox makes a sibling's): await Q8 prints WAITING and writes one line in job 8's poll record"
 ex_aw 8 bin/flow-factory.sh await "$EX_Q8" --max-seconds 0
@@ -1401,6 +1405,12 @@ e2e_describe "the half line finished and one more QA line: polls 4 reaches askHo
 ex_count
 e2e_expect_equal "question_parked job=issue-7-j1 qid=$EX_QA reason=polls
 hold=parked polls=4 poll_bytes=$(wc -c < "$EX_P" | tr -d ' ')" "$E2E_OUT" "after the second pass ($E2E_ERR)"
+e2e_describe "EX3t's limit: held with polls 3 already counted and poll_bytes 0, then a poll record of one QA line (the worker removed the lines counted): polls 4, parked (the count adds to polls, never takes the file's line count)"
+ex_hold 7 "$EX_QA" held "r['polls'] = 3"
+printf '%s\n' "{\"qid\": \"$EX_QA\"}" > "$EX_P"
+ex_count
+e2e_expect_equal "question_parked job=issue-7-j1 qid=$EX_QA reason=polls
+hold=parked polls=4 poll_bytes=$(wc -c < "$EX_P" | tr -d ' ')" "$E2E_OUT" "after a rewritten poll record ($E2E_ERR)"
 e2e_describe "EX3t: held, polls 2, poll_bytes 100; the poll record truncated to nothing: parked at once"
 ex_hold 7 "$EX_QA" held "r['polls'] = 2; r['poll_bytes'] = 100"
 : > "$EX_P"
@@ -1505,6 +1515,20 @@ e2e_expect_equal 0 "$(printf '%s\n' "$EX_BODY" | grep -c -e '<<<' -e '>>>')" "bo
 e2e_expect_equal 0 "$(printf '%s' "$EX_BODY" | LC_ALL=C tr -d '\n' | LC_ALL=C grep -c '[[:cntrl:]]')" "control characters in the body"
 e2e_expect_equal yes "$([ "$(printf '%s' "$EX_BODY" | wc -m | tr -d ' ')" -le 4000 ] && echo yes || echo no)" "the body is at most 4,000 characters"
 e2e_expect_equal 1 "$(printf '%s\n' "$EX_BODY" | grep -c '^> 1\. 5100$')" "option 1 is shown"
+e2e_describe "QA's situation rewritten as 2,000 short lines (each quoted line grows by its prefix): the body is still at most 4,000 characters and the fence is closed"
+"$(fe_python)" -I - "$(ex_wt 7)/.flow/questions/$EX_QA.yaml" <<'PY'
+import sys, yaml
+p = sys.argv[1]
+with open(p, encoding="utf-8") as f:
+    r = yaml.safe_load(f)
+r["situation"] = "x\n" * 2000
+with open(p, "w", encoding="utf-8") as f:
+    yaml.safe_dump(r, f, sort_keys=False)
+PY
+e2e_run_bin bin/flow-factory.sh question "$EX_QA" --prompt < /dev/null
+EX_BODY=$(printf '%s\n' "$E2E_OUT" | sed '1d' | sed '/^$/d' | sed '$d')
+e2e_expect_equal yes "$([ "$(printf '%s' "$EX_BODY" | wc -m | tr -d ' ')" -le 4000 ] && echo yes || echo no)" "the body of short lines is at most 4,000 characters"
+e2e_expect_equal "<<<END_UNTRUSTED_WORKER_TEXT>>>" "$(printf '%s\n' "$E2E_OUT" | sed '/^$/d' | tail -n 1)" "the last line of the short-lines prompt"
 e2e_describe "question QA without --prompt: one summary line; question for an unknown id: refused"
 e2e_run_bin bin/flow-factory.sh question "$EX_QA" < /dev/null
 e2e_expect_equal "0 QUESTION=$EX_QA job=issue-7-j1 hold=held status=open" "$E2E_RC $E2E_OUT" "question QA ($E2E_ERR)"
