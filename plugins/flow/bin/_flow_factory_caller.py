@@ -118,19 +118,39 @@ def ancestry(pid=None):
     1, each read with /bin/ps -ww -o ppid=,lstart=,command= under LC_ALL=C.
     Raises AncestryUnreadable when /bin/ps is missing or fails, or prints
     nothing or no readable line for a pid that is not 1, or when the walk
-    does not end."""
+    does not end.
+
+    One case is not a failure: an ancestor that exits while the walk reads
+    it (next ends right after it starts a detached launch). When ps prints
+    nothing for the parent of the last process read, that process is read
+    again; if it is the same process (the same start time) and now has
+    another parent, the one that exited is no longer an ancestor and the walk
+    goes on from the new parent. Each such read counts toward MAX_DEPTH."""
     p = os.getpid() if pid is None else pid
     out = []
+    reads = 0
     while True:
         if not isinstance(p, int) or p <= 0:
             break
-        if len(out) >= MAX_DEPTH:
+        if len(out) >= MAX_DEPTH or reads >= MAX_DEPTH:
             raise AncestryUnreadable("the ancestry is longer than %d" % MAX_DEPTH)
+        reads += 1
         text = _ps(["-ww", "-o", "ppid=,lstart=,command=", "-p", str(p)])
         parsed = _parse_line(text) if text else None
         if parsed is None:
             if p == 1:
                 break
+            if out:
+                child, old_ppid, old_start, _command = out[-1]
+                reads += 1
+                again = _ps(["-ww", "-o", "ppid=,lstart=,command=", "-p", str(child)])
+                now = _parse_line(again) if again else None
+                if now is not None and now[1] == old_start and now[0] != old_ppid:
+                    out[-1] = (child, now[0], now[1], now[2])
+                    if now[0] == child:
+                        break
+                    p = now[0]
+                    continue
             raise AncestryUnreadable("ps printed nothing readable for pid %d" % p)
         ppid, start, command = parsed
         out.append((p, ppid, start, command))
