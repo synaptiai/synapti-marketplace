@@ -1534,6 +1534,26 @@ cl_new_prepare 2
 cl_launch issue-7-j1-prepare-2
 e2e_expect_equal "completed" "$(cl_res issue-7-j1-prepare-2 .outcome)" "the second prepare ($(cl_res issue-7-j1-prepare-2 .detail))"
 e2e_expect_equal "[{\"path\":\"deps/x/CLAUDE.md\",\"sha256\":\"$CL_SHA\"}]" "$(jq -c . "$CL_J/bootstrap-config-loading.json" 2>/dev/null)" "the bootstrap list after the second prepare"
+# The writer's whole rule in one list (lead decisions after waves 5-7, B7
+# CL11h): an earlier entry whose file is unchanged is kept (x), one whose
+# file the commands change is listed with the new sha256 (y), one whose file
+# they delete is dropped (z), and a file they create is added (w). Each
+# sha256 is computed here from the bytes the commands write.
+e2e_describe "then commands [mkdir -p deps/y deps/z, printf old > deps/y/CLAUDE.md, printf gone > deps/z/CLAUDE.md]; prepare 3; then commands [printf new > deps/y/CLAUDE.md, rm deps/z/CLAUDE.md, mkdir -p deps/w, printf w > deps/w/CLAUDE.md]; prepare 4"
+cl_boot '["mkdir -p deps/y deps/z", "printf old > deps/y/CLAUDE.md", "printf gone > deps/z/CLAUDE.md"]'
+cl_new_prepare 3
+cl_launch issue-7-j1-prepare-3
+e2e_expect_equal "completed" "$(cl_res issue-7-j1-prepare-3 .outcome)" "the third prepare ($(cl_res issue-7-j1-prepare-3 .detail))"
+CL_SHA_OLD=$(printf 'old' | shasum -a 256 | cut -d' ' -f1)
+CL_SHA_GONE=$(printf 'gone' | shasum -a 256 | cut -d' ' -f1)
+e2e_expect_equal "[{\"path\":\"deps/x/CLAUDE.md\",\"sha256\":\"$CL_SHA\"},{\"path\":\"deps/y/CLAUDE.md\",\"sha256\":\"$CL_SHA_OLD\"},{\"path\":\"deps/z/CLAUDE.md\",\"sha256\":\"$CL_SHA_GONE\"}]" "$(jq -c . "$CL_J/bootstrap-config-loading.json" 2>/dev/null)" "the bootstrap list after the third prepare"
+cl_boot '["printf new > deps/y/CLAUDE.md", "rm deps/z/CLAUDE.md", "mkdir -p deps/w", "printf w > deps/w/CLAUDE.md"]'
+cl_new_prepare 4
+cl_launch issue-7-j1-prepare-4
+e2e_expect_equal "completed" "$(cl_res issue-7-j1-prepare-4 .outcome)" "the fourth prepare ($(cl_res issue-7-j1-prepare-4 .detail))"
+CL_SHA_NEW=$(printf 'new' | shasum -a 256 | cut -d' ' -f1)
+CL_SHA_W=$(printf 'w' | shasum -a 256 | cut -d' ' -f1)
+e2e_expect_equal "[{\"path\":\"deps/w/CLAUDE.md\",\"sha256\":\"$CL_SHA_W\"},{\"path\":\"deps/x/CLAUDE.md\",\"sha256\":\"$CL_SHA\"},{\"path\":\"deps/y/CLAUDE.md\",\"sha256\":\"$CL_SHA_NEW\"}]" "$(jq -c . "$CL_J/bootstrap-config-loading.json" 2>/dev/null)" "the bootstrap list after the fourth prepare (x kept, y updated, z dropped, w added)"
 fi
 
 # ---------------------------------------------------------------- CL11i
