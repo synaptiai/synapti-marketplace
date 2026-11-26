@@ -884,7 +884,7 @@ def make_worker_tmp(io_dir):
     except OSError as e:
         raise Refused(f"worker_tmp_refused path={path} reason=unwritable ({e.strerror})")
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_DIRECTORY", 0))
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
     except OSError as e:
         try:
             st = os.lstat(path)
@@ -895,8 +895,6 @@ def make_worker_tmp(io_dir):
         raise Refused(f"worker_tmp_refused path={path} reason={why}")
     try:
         st = os.fstat(fd)
-        if not stat.S_ISDIR(st.st_mode):
-            raise Refused(f"worker_tmp_refused path={path} reason=not_folder")
         if st.st_uid != os.geteuid():
             raise Refused(f"worker_tmp_refused path={path} reason=not_owned")
         if stat.S_IMODE(st.st_mode) != 0o700:
