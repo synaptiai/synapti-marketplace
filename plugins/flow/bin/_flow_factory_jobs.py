@@ -855,6 +855,80 @@ def gh_dir(io_dir):
     return os.path.join(os.path.dirname(io_dir), "gh")
 
 
+# The worker's temp folder (lead decisions after waves 5-7, B8): Claude Code
+# appends /claude-<uid>/ to CLAUDE_CODE_TMPDIR and falls back to the system
+# default for a value much over about 30 bytes (the 2.1.330 binary's hint),
+# so the folder is short and outside the worker area. The 12 hex are of the
+# sha256 of the job's io_dir, which names the area and the issue: the job key
+# alone (issue-<n>-j1) is the same in every repository on the machine.
+WORKER_TMP_ROOT = "/tmp"
+WORKER_TMP_HEX = 12
+
+
+def worker_tmp_path(io_dir):
+    """/tmp/ffj-<12 hex of the sha256 of io_dir>."""
+    h = hashlib.sha256(io_dir.encode("utf-8", "surrogateescape")).hexdigest()[:WORKER_TMP_HEX]
+    return os.path.join(WORKER_TMP_ROOT, "ffj-" + h)
+
+
+def make_worker_tmp(io_dir):
+    """The job's temp folder, made with mode 0700 when missing and set to
+    0700 when it is there; refused, and left as it is, when a link (the
+    last name; /tmp itself is a link on macOS), not a folder, or not owned
+    by this user: Refused("worker_tmp_refused path=<p> reason=<why>")."""
+    path = worker_tmp_path(io_dir)
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        pass
+    except OSError as e:
+        raise Refused(f"worker_tmp_refused path={path} reason=unwritable ({e.strerror})")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_DIRECTORY", 0))
+    except OSError as e:
+        try:
+            st = os.lstat(path)
+            why = "link" if stat.S_ISLNK(st.st_mode) else "not_folder" if not stat.S_ISDIR(st.st_mode) \
+                else f"unreadable ({e.strerror})"
+        except OSError:
+            why = f"unreadable ({e.strerror})"
+        raise Refused(f"worker_tmp_refused path={path} reason={why}")
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISDIR(st.st_mode):
+            raise Refused(f"worker_tmp_refused path={path} reason=not_folder")
+        if st.st_uid != os.geteuid():
+            raise Refused(f"worker_tmp_refused path={path} reason=not_owned")
+        if stat.S_IMODE(st.st_mode) != 0o700:
+            os.fchmod(fd, 0o700)
+    finally:
+        os.close(fd)
+    return path
+
+
+def remove_worker_tmp(job):
+    """Remove the job's temp folder when the job ends (lead decisions after
+    waves 5-7, B8): a link in its place is unlinked, never followed; a folder
+    of this user's is deleted with find -delete, which does not follow the
+    links inside it; anything else is left. Errors are ignored."""
+    io_dir = job.get("io_dir") if isinstance(job, dict) else None
+    if not isinstance(io_dir, str) or not os.path.isabs(io_dir):
+        return
+    path = worker_tmp_path(io_dir)
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return
+    try:
+        if stat.S_ISLNK(st.st_mode):
+            os.unlink(path)
+        elif stat.S_ISDIR(st.st_mode) and st.st_uid == os.geteuid():
+            subprocess.run(["find", path, "-delete"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=120, check=False)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def remove_worker_token(job):
     """Remove the read-only token's hosts.yml from the job's gh folder, if
     there is one (unlink: a link is removed, never followed), so the token

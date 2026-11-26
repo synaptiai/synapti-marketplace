@@ -1031,7 +1031,7 @@ def _live_lease_found(paths):
 # the engine (plan B8 step 3a): a job whose current directive was refused for
 # one of them gets a new directive only syncIntervalSeconds after it.
 BOUNDED_REFUSALS = ("worker_config_loading", "worker_token_missing", "worker_token_unchecked", "sandbox_unavailable",
-                    "fetch_failed")
+                    "fetch_failed", "worker_tmp_refused")
 
 
 def last_refusal(paths, n, did):
@@ -1922,6 +1922,8 @@ class JobPass:
     def terminal(self, new):
         # The read-only token leaves the job's gh folder (plan 1c B9 step 2).
         jobs.remove_worker_token(self.job)
+        # The worker's temp folder goes too (lead decisions after waves 5-7).
+        jobs.remove_worker_tmp(self.job)
         try:
             fgit.copy_refs_to_main(self.paths.fdir, self.job.get("worktree"), self.paths.main, self.n)
         except (fgit.GitFailed, fgit.CloneConfigChanged) as e:

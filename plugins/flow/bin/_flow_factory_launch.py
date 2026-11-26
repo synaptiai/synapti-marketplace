@@ -332,6 +332,10 @@ def worker_env(base, *, record_interpreter, install, job, directive, paths, extr
         "FLOW_FACTORY_BRANCH": job.get("branch") or "",
         "FLOW_FACTORY_GOAL_ID": job.get("goal_id") or "",
         "GH_PROMPT_DISABLED": "1",
+        # The job's short temp folder (lead decisions after waves 5-7, B8),
+        # after extraEnv, so neither it nor the person's value wins. Claude
+        # Code resets TMPDIR for sandboxed commands and reads this name.
+        "CLAUDE_CODE_TMPDIR": jobs.worker_tmp_path(io_dir),
     })
     # The slot the launch took gives the ports at each launch (map-clones
     # R2), after extraEnv, so the engine's values win; a job with no slot
@@ -447,9 +451,10 @@ def settings_path(paths, n):
     return os.path.join(_job_dir(paths, n), "sandbox-settings.json")
 
 
-def launch_settings(paths, job, record):
+def launch_settings(paths, job, record, tmp=None):
     """The worker sandbox settings for this job: allowWrite its io and state
-    folders, deny rules for the main checkout, the other jobs' folders in the
+    folders (and tmp, the worker's temp folder, with its real path when that
+    differs: /tmp is a link on macOS), deny rules for the main checkout, the other jobs' folders in the
     worker area that exist now, the job's own gh folder, the sessions folder
     and the person's configuration folders (plan B8). Raises Refused for an
     allowedHosts entry the builder refuses."""
@@ -472,6 +477,9 @@ def launch_settings(paths, job, record):
               if isinstance(sessions, str) and os.path.isabs(sessions) else None,
               "env": {k: os.environ[k] for k in ("CLAUDE_CONFIG_DIR", "GH_CONFIG_DIR", "XDG_CONFIG_HOME")
                       if os.environ.get(k)}}
+    if tmp:
+        real = os.path.realpath(tmp)
+        places["tmp"] = [tmp] + ([real] if real != tmp else [])
     return ff.worker_sandbox_settings(io_dir, os.path.join(job_root, "state"),
                                       jobs.setting("flow.factory.worker.allowedHosts"), places)
 
@@ -789,6 +797,14 @@ def _base_fetch(paths, n, did):
     return ok, reason, base
 
 
+def _tmp_refusal_parts(refused):
+    """("path=<p> reason=<why>", "remove <p>") from make_worker_tmp's
+    Refused."""
+    words = str(refused).split(" ", 1)[1] if " " in str(refused) else ""
+    m = re.match(r"^path=(\S+)", words)
+    return words, (f"remove {m.group(1)}" if m else "remove the job's temp folder")
+
+
 def _sandbox_checks(paths, n, job_key, did, directive, job, record, fetch):
     """The launch refusals of plan B8 step 3, before the claim and for fresh
     and resume launches alike: the exit status of a refused launch, else
@@ -801,7 +817,13 @@ def _sandbox_checks(paths, n, job_key, did, directive, job, record, fetch):
         return _not_started(paths, n, job_key, directive, reason,
                             f"FACTORY_REFUSED={reason} directive={did}{' ' + words if words else ''} next: {nxt}")
     try:
-        settings = launch_settings(paths, job, record)
+        tmp = jobs.make_worker_tmp(job["io_dir"])
+    except Refused as r:
+        words, nxt = _tmp_refusal_parts(r)
+        return _not_started(paths, n, job_key, directive, "worker_tmp_refused",
+                            f"FACTORY_REFUSED=worker_tmp_refused directive={did} {words} next: {nxt}")
+    try:
+        settings = launch_settings(paths, job, record, tmp)
     except Refused as r:
         words = str(r).split(" ", 1)[1] if " " in str(r) else ""
         nxt = jobs.WORKER_REFUSAL_NEXT[("sandbox_unchecked", "allowed_host")]
@@ -1138,6 +1160,14 @@ class Launcher:
         claude = shutil.which("claude")
         if not claude:
             raise Refused(f"claude_missing directive={self.did}")
+        # The temp folder is made and checked again here, just before claude
+        # starts, since the claim's check ran in another process.
+        try:
+            tmp = jobs.make_worker_tmp(job["io_dir"])
+        except Refused as r:
+            words, nxt = _tmp_refusal_parts(r)
+            self.token_not_started("worker_tmp_refused", words, nxt)
+            return
         env = worker_env(dict(os.environ), record_interpreter=self.interpreter, install=plugin, job=job,
                          directive=directive, paths=self.paths, extra_names=extra, gh_repo=gh_repo)
         # The read-only token is read again here, in this process, and
@@ -1149,18 +1179,18 @@ class Launcher:
         try:
             write_gh_config(env["GH_CONFIG_DIR"], token, jobs.person_git_config(), env.get("GH_HOST"))
             del token
-            self.run_worker(directive, job, record, plugin, env, stage, heartbeat, timeout, claude)
+            self.run_worker(directive, job, record, plugin, env, stage, heartbeat, timeout, claude, tmp)
         finally:
             # Whatever the outcome, the token does not outlive the run.
             jobs.remove_worker_token(job)
 
-    def run_worker(self, directive, job, record, plugin, env, stage, heartbeat, timeout, claude):
+    def run_worker(self, directive, job, record, plugin, env, stage, heartbeat, timeout, claude, tmp):
         """Write the sandbox settings and the prompt, start claude, watch it
         and finish the run (plan 2.10, B8)."""
         # The sandbox settings are written anew before every run (plan B8
         # step 2), so a worker's edit of the file never reaches the next one.
         sandbox_file = settings_path(self.paths, self.n)
-        _atomic_write(sandbox_file, json.dumps(launch_settings(self.paths, job, record), indent=1) + "\n")
+        _atomic_write(sandbox_file, json.dumps(launch_settings(self.paths, job, record, tmp), indent=1) + "\n")
         cmd = worker_command(claude, install=plugin, job=job, directive=directive, model=directive["model"],
                              settings=sandbox_file)
         _real_dir(self.rdir)

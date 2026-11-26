@@ -149,7 +149,7 @@ _fe_kill_group() {
 # its start time is the one recorded (a lease that records none is left
 # alone); then wait up to 5 s for them to be gone.
 _fe_cleanup() {
-  local f lpid lstart cpgid cstart pid start i alive
+  local f lpid lstart cpgid cstart pid start i alive t
   [ -n "${E2E_ROOT:-}" ] && [ -d "$E2E_ROOT" ] || return 0
   : > "$E2E_ROOT/fe-killed"
   while IFS= read -r -d '' f; do
@@ -175,6 +175,17 @@ _fe_cleanup() {
     [ -z "$alive" ] && break
     sleep 0.1
   done
+  # Each job's temp folder in /tmp (plan 1c B8), by its exact path, once
+  # the launchers are gone (one still running could make it again): a link
+  # is removed, never followed; a folder of this user's is deleted with find,
+  # which does not follow links inside it.
+  while IFS= read -r -d '' f; do
+    t=$(fe_job_tmp "$(jq -r '.io_dir // empty' "$f" 2>/dev/null)")
+    [ -n "$t" ] || continue
+    if [ -L "$t" ] || [ -f "$t" ]; then rm -f "$t"
+    elif [ -d "$t" ] && [ -O "$t" ]; then find "$t" -delete 2>/dev/null
+    fi
+  done < <(find "$E2E_ROOT" -name job.json -type f -print0 2>/dev/null)
 }
 trap '_fe_cleanup; _e2e_cleanup' EXIT
 
@@ -746,7 +757,7 @@ fe_enable() {
 # $E2E_DIR/area/jobs/issue-<n>/io (with in/ and out/), as physical paths. The
 # statements edit the dict d before it is written.
 fe_job() {
-  local n="$1" state="$2" edits="${3:-}" fdir area
+  local n="$1" state="$2" edits="${3:-}" fdir area t
   _fe_need_repo || return 97
   fdir=$(fe_factory_dir) || return 1
   area="$(cd "$E2E_DIR" && pwd -P)/area"
@@ -774,6 +785,16 @@ PY
     return 1
   fi
   printf 'job: fe_job %s %s%s\n' "$n" "$state" "${edits:+, edited by: $edits}" | fe_art
+  t=$(fe_job_tmp "$(jq -r '.io_dir // empty' "$fdir/jobs/issue-$n/job.json" 2>/dev/null)")
+  [ -n "$t" ] && fe_mask_text "$t" "/tmp/ffj-<issue-$n>"
+  return 0
+}
+
+# fe_job_tmp <io_dir> — the job's temp folder the launcher makes for a worker
+# (plan 1c B8): /tmp/ffj- and the first 12 hex of the sha256 of the io_dir.
+fe_job_tmp() {
+  [ -n "$1" ] || return 0
+  printf '/tmp/ffj-%s' "$(printf '%s' "$1" | { shasum -a 256 2>/dev/null || sha256sum; } | cut -c1-12)"
 }
 
 # fe_job_clone <n> — clone $E2E_REPO into job.json's worktree with

@@ -72,6 +72,12 @@
 #        not reached
 #   SB-L21 a worker launches after the base fetch failed, or after the clone's
 #        config changed
+#   SB-L22 the worker's CLAUDE_CODE_TMPDIR is not the job's short temp folder
+#        (or extraEnv or the person's value wins), the folder is not 0700 or
+#        not in allowWrite, a link or a file in its place is used or followed
+#        instead of refused, the refusal makes a directive every pass, or the
+#        folder outlives the job's terminal state (or its removal follows a
+#        link)
 #   SB-L14 a harness default hides a refusal, or a system runner is reached
 #   SB-L23 a worker launches with settings P16 did not check, or the
 #        fingerprint follows the person's host list, or makes other probes stale
@@ -1186,6 +1192,19 @@ sb_settings() { la_arg_after "${1:-1}" --settings; }
 # sb_has <file> <jq array expression> <value> — yes when the array holds it.
 sb_has() { jq -r --arg v "$3" "if ($2 | index(\$v)) != null then \"yes\" else \"no\" end" "$1" 2>/dev/null; }
 sb_area() { printf '%s/area' "$(cd "$E2E_DIR" && pwd -P)"; }
+# sb_tmp — the job's temp folder: /tmp/ffj- and the first 12 hex of the
+# sha256 of job.json's io_dir.
+sb_tmp() { fe_job_tmp "$(la_jq "$LA_J/job.json" .io_dir)"; }
+# sb_kind <path> — "dir|link|file|absent <mode> <uid>" without following a link.
+sb_kind() {
+  "$(fe_python)" -I -c 'import os, stat, sys
+try:
+    st = os.lstat(sys.argv[1])
+except FileNotFoundError:
+    print("absent"); raise SystemExit
+k = "link" if stat.S_ISLNK(st.st_mode) else "dir" if stat.S_ISDIR(st.st_mode) else "file"
+print(k, format(st.st_mode & 0o777, "o"), st.st_uid)' "$1"
+}
 # sb_refused <reason> — the launch refused with that reason, no worker run,
 # no attempt counted, a launch_not_started event naming it.
 sb_refused() {
@@ -1268,7 +1287,11 @@ e2e_expect_equal '[]' "$(la_jq "$SB_S" '.sandbox.excludedCommands | tojson')" "s
 e2e_expect_equal '["api.github.com","github.com"]' "$(la_jq "$SB_S" '.sandbox.network.allowedDomains | tojson')" "allowedDomains"
 e2e_expect_equal true "$(la_jq "$SB_S" .sandbox.network.strictAllowlist)" "network.strictAllowlist"
 e2e_expect_equal true "$(la_jq "$SB_S" .permissions.blockWritesOutsideWorkingDirectories)" "permissions.blockWritesOutsideWorkingDirectories"
-e2e_expect_equal "[\"$SB_IO\",\"$SB_ST\"]" "$(la_jq "$SB_S" '.sandbox.filesystem.allowWrite | tojson')" "allowWrite (io and state only)"
+SB_T=$(sb_tmp)
+SB_RT=$(cd "$SB_T" 2>/dev/null && pwd -P)
+if [ "$SB_RT" = "$SB_T" ]; then SB_W="[\"$SB_IO\",\"$SB_ST\",\"$SB_T\"]"
+else SB_W="[\"$SB_IO\",\"$SB_ST\",\"$SB_T\",\"$SB_RT\"]"; fi
+e2e_expect_equal "$SB_W" "$(la_jq "$SB_S" '.sandbox.filesystem.allowWrite | tojson')" "allowWrite (io, state and the job's temp folder only)"
 e2e_expect_equal yes "$(sb_has "$SB_S" .sandbox.filesystem.denyRead '~/Library/Keychains')" "denyRead holds ~/Library/Keychains"
 for SB_P in '~/.config/gh' '~/Library/Keychains' '~/.git-credentials' '~/.ssh' '~/.netrc'; do
     e2e_expect_equal yes "$(jq -r --arg p "$SB_P" 'if any(.sandbox.credentials.files[]; .path == $p and .mode == "deny") then "yes" else "no" end' "$SB_S")" "credentials.files denies $SB_P"
@@ -1518,6 +1541,95 @@ for SB_CASE in p16 runner origin setting fingerprint token; do
   sb_refused "$SB_WANT"
   e2e_expect_equal 1 "$(grep -c '"type": *"launch_not_started"' "$LA_J/events.jsonl" 2>/dev/null)" "launch_not_started events"
 done
+fi
+
+# ---------------------------------------------------------------- SB-L22
+if la_run SB-L22; then
+# Source: impl-notes "Lead decisions after waves 5-7" (B8 temp folder: a
+# short per-job folder /tmp/ffj-<12 hex>, made 0700 by the launcher, a link
+# or a folder not the person's refused, passed as CLAUDE_CODE_TMPDIR, in the
+# sandbox write list, removed when the job ends); the 12 hex are of the
+# sha256 of the job's recorded io_dir (B8 follow-up: the job key alone,
+# issue-<n>-j1, is the same in every repository on the machine). env-vars.md:
+# Claude Code ignores a TMPDIR override for sandboxed commands and reads
+# CLAUDE_CODE_TMPDIR from its own environment.
+fe_new sb-l22-tmp-folder
+e2e_describe "the job's temp folder already exists with mode 0755; extraEnv names CLAUDE_CODE_TMPDIR and the person's environment sets it to /tmp/person; a worker launch"
+la_seed
+la_plugin 'RUN: true'
+la_settings '.flow.factory.worker.extraEnv = ["CLAUDE_CODE_TMPDIR"]'
+fe_worker_says "worker-result=$LA_SUCCESS"
+SB_T=$(sb_tmp)
+mkdir -m 755 "$SB_T"
+e2e_run_bin CLAUDE_CODE_TMPDIR=/tmp/person bin/flow-factory.sh launch "$LA_ID"
+e2e_expect_line "LAUNCHED directive=$LA_ID"
+la_wait
+e2e_expect_equal 21 "${#SB_T}" "the folder path's length in bytes"
+e2e_expect_equal "$SB_T" "$(la_env_value 1 CLAUDE_CODE_TMPDIR)" "the worker's CLAUDE_CODE_TMPDIR"
+e2e_expect_equal "dir 700 $(id -u)" "$(sb_kind "$SB_T")" "the folder's kind, mode and owner"
+SB_S=$(sb_settings)
+SB_IO=$(la_jq "$LA_J/job.json" .io_dir)
+SB_RT=$(cd "$SB_T" && pwd -P)
+if [ "$SB_RT" = "$SB_T" ]; then SB_W="[\"$SB_IO\",\"$(dirname "$SB_IO")/state\",\"$SB_T\"]"
+else SB_W="[\"$SB_IO\",\"$(dirname "$SB_IO")/state\",\"$SB_T\",\"$SB_RT\"]"; fi
+e2e_expect_equal "$SB_W" "$(la_jq "$SB_S" '.sandbox.filesystem.allowWrite | tojson')" "allowWrite (io, state and the temp folder, and its real path)"
+
+for SB_CASE in link file; do
+  fe_new "sb-l22-tmp-$SB_CASE"
+  e2e_describe "a $SB_CASE is in the place of the job's temp folder (a link to a folder of mode 0755 elsewhere, or a regular file); a worker launch"
+  la_seed
+  la_plugin 'RUN: true'
+  fe_worker_says "worker-result=$LA_SUCCESS"
+  SB_T=$(sb_tmp)
+    mkdir -m 755 "$E2E_DIR/elsewhere"
+  if [ "$SB_CASE" = link ]; then ln -s "$E2E_DIR/elsewhere" "$SB_T"; SB_WHY=link; else : > "$SB_T"; SB_WHY=not_folder; fi
+  la_launch
+  e2e_expect_line "FACTORY_REFUSED=worker_tmp_refused directive=$LA_ID path=$SB_T reason=$SB_WHY next: remove $SB_T"
+  sb_refused worker_tmp_refused
+  e2e_expect_equal "dir 755" "$(sb_kind "$E2E_DIR/elsewhere" | cut -d' ' -f1-2)" "the link's target folder, unchanged"
+  rm -f "$SB_T"
+done
+
+fe_new sb-l22-tmp-bound
+e2e_describe "a link in the place of the job's temp folder; three next passes under E within syncIntervalSeconds (600)"
+LA_RECORD_EDITS="" sb_seed_next
+la_settings '.flow.factory.syncIntervalSeconds = 600'
+fe_worker_says "worker-result=$LA_SUCCESS"
+SB_T=$(sb_tmp)
+mkdir "$E2E_DIR/elsewhere"
+ln -s "$E2E_DIR/elsewhere" "$SB_T"
+for SB_I in 1 2 3; do
+  fe_e ordinary.json next --executor headless
+  SB_D=$(la_jq "$LA_J/job.json" .directive)
+  [ -n "$SB_D" ] && [ "$SB_D" != null ] && fe_wait_for 30 "[ \"\$(jq -r .not_started_reason '$LA_J/directives/$SB_D.json' 2>/dev/null)\" = worker_tmp_refused ]"
+done
+e2e_expect_equal 1 "$(sb_directives)" "directive files"
+e2e_expect_out "PAUSED worker_tmp_refused job=issue-7-j1 stage=build next: FACTORY_REFUSED=worker_tmp_refused"
+e2e_expect_equal 0 "$(la_launches)" "claude launches"
+rm -f "$SB_T"
+
+fe_new sb-l22-tmp-removed-at-terminal
+e2e_describe "the launcher is killed with SIGKILL while the worker sleeps; the worker's temp folder holds a file and a link to a folder outside it; a person cancels the job and next applies it"
+la_seed
+la_plugin 'RUN: true'
+la_settings '.flow.factory.leaseSeconds = 3 | .flow.factory.heartbeatSeconds = 1'
+fe_worker_says "worker-result=$LA_SUCCESS" worker-sleep=60
+SB_T=$(sb_tmp)
+la_launch
+e2e_expect_line "LAUNCHED directive=$LA_ID"
+fe_wait_for 15 "[ -n \"\$(jq -r '.child_pgid // empty' '$LA_J/directives/$LA_ID.lease.json' 2>/dev/null)\" ]"
+e2e_expect_equal "dir 700 $(id -u)" "$(sb_kind "$SB_T")" "the folder while the worker runs"
+mkdir -p "$SB_T/claude-$(id -u)" "$E2E_DIR/outside"
+printf 'keep\n' > "$E2E_DIR/outside/kept"
+printf 'x\n' > "$SB_T/claude-$(id -u)/scratch"
+ln -s "$E2E_DIR/outside" "$SB_T/claude-$(id -u)/out"
+kill -9 "$(la_jq "$LA_J/directives/$LA_ID.lease.json" .launcher_pid)"
+fe_person_terminal issue-7-j1 "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" cancel 7
+e2e_expect_equal 0 "$E2E_RC" "cancel exit status ($E2E_OUT)"
+fe_e ordinary.json next --executor headless
+e2e_expect_equal cancelled "$(la_jq "$LA_J/job.json" .state)" "job state"
+e2e_expect_equal absent "$([ -e "$SB_T" ] || [ -L "$SB_T" ] && echo present || echo absent)" "the temp folder after the terminal state"
+e2e_expect_equal keep "$(cat "$E2E_DIR/outside/kept" 2>/dev/null)" "the file behind the link, kept"
 fi
 
 # ---------------------------------------------------------------- SB-L23

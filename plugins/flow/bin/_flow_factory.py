@@ -5920,7 +5920,8 @@ FINGERPRINT_PLACES = {"clone": "/flow-factory-fp/clone", "main": "/flow-factory-
                                                                             "/flow-factory-fp/jobs/issue-2"],
                       "sessions": "/flow-factory-fp/sessions",
                       "env": {"CLAUDE_CONFIG_DIR": "/flow-factory-fp/claude-config",
-                              "GH_CONFIG_DIR": "/flow-factory-fp/gh-config", "XDG_CONFIG_HOME": "/flow-factory-fp/xdg"}}
+                              "GH_CONFIG_DIR": "/flow-factory-fp/gh-config", "XDG_CONFIG_HOME": "/flow-factory-fp/xdg"},
+                      "tmp": ["/flow-factory-fp/tmp"]}
 
 
 def bad_allowed_host(hosts):
@@ -5974,8 +5975,9 @@ def worker_sandbox_settings(io_dir=None, state_dir=None, allowed_hosts=None, pla
     "Free checks": Read and Edit rules on //path, Read covering Grep and
     Glob, Edit covering Write). places (a dict) names the clone, the main
     checkout, the job's own gh folder, the other jobs' folders, the sessions
-    folder and the person's CLAUDE_CONFIG_DIR, GH_CONFIG_DIR and
-    XDG_CONFIG_HOME (env), so this function reads nothing from the
+    folder, the person's CLAUDE_CONFIG_DIR, GH_CONFIG_DIR and
+    XDG_CONFIG_HOME (env), and the worker's temp folder paths (tmp, a list,
+    added to allowWrite), so this function reads nothing from the
     environment. An allowedHosts entry that is not a host name is refused:
     Refused("sandbox_unchecked allowed_host=<entry>")."""
     bad = bad_allowed_host(allowed_hosts)
@@ -6009,8 +6011,9 @@ def worker_sandbox_settings(io_dir=None, state_dir=None, allowed_hosts=None, pla
     if places.get("gh"):
         deny_write.append(places["gh"])
     deny += ["WebFetch", "WebSearch"]
-    if io_dir or state_dir:
-        filesystem["allowWrite"] = [p for p in (io_dir, state_dir) if p]
+    writes = [p for p in (io_dir, state_dir) if p] + list(places.get("tmp") or [])
+    if writes:
+        filesystem["allowWrite"] = writes
     if deny_write:
         filesystem["denyWrite"] = deny_write
     return {"sandbox": {

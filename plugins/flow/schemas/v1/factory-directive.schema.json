@@ -75,7 +75,7 @@
       "enum": [
         "probes_stale", "stage_budget_exhausted", "prompt_missing", "kind_not_built", "worker_token_missing",
         "worker_token_unchecked", "sandbox_unchecked", "sandbox_unavailable", "worker_config_loading",
-        "worker_mcp_unchecked", "worker_signing_unavailable", "fetch_failed", null
+        "worker_mcp_unchecked", "worker_signing_unavailable", "fetch_failed", "worker_tmp_refused", null
       ]
     }
   },

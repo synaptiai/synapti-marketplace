@@ -412,8 +412,10 @@ done
 # Source: 1b plan 2.2, the widened channel pattern, and 1c spec "Record
 # shapes", which adds engine for question_stored.
 e2e_expect_equal '^(terminal|launcher|engine|session:.+|comment:[0-9]+)$' "$(jq -r '."$defs".pending_event.properties.channel.pattern' "$FS_DIR_SCHEMA")" "the stored event's channel pattern"
-# Source: 1c spec "Record shapes" (the directive's not_started_reason list).
-e2e_expect_equal '["fetch_failed","kind_not_built","probes_stale","prompt_missing","sandbox_unavailable","sandbox_unchecked","stage_budget_exhausted","worker_config_loading","worker_mcp_unchecked","worker_signing_unavailable","worker_token_missing","worker_token_unchecked",null]' \
+# Source: 1c spec "Record shapes" (the directive's not_started_reason list);
+# impl-notes "Lead decisions after waves 5-7" (B8 temp folder) adds
+# worker_tmp_refused.
+e2e_expect_equal '["fetch_failed","kind_not_built","probes_stale","prompt_missing","sandbox_unavailable","sandbox_unchecked","stage_budget_exhausted","worker_config_loading","worker_mcp_unchecked","worker_signing_unavailable","worker_tmp_refused","worker_token_missing","worker_token_unchecked",null]' \
   "$(jq -c '.properties.not_started_reason.enum | (map(select(. != null)) | sort) + [null]' "$FS_DIR_SCHEMA")" "the directive's not_started_reason list"
 # S14. Source: bin/flow-question.sh ID_RE, the ids the clone's store mints.
 FS_QID_RE=$(sed -n 's/^ID_RE = re.compile(r"\(.*\)")$/\1/p' "$FS_BIN/flow-question.sh")
