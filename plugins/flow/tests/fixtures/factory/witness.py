@@ -477,7 +477,17 @@ def witness(data, c, rows, row, state, event, a, rd, issue=ISSUE):
         seed["lease"] = True
         job["directive"] = did
         job["holds_slot"] = job.get("holds_slot", True)
-    elif event in ("worker_parked", "question_stored"):
+    elif event == "worker_parked":
+        # A park the launcher decided carries its run's result, as a stage
+        # event does (plan 1c B13 step 3): the current directive, a result
+        # whose event is worker_parked, and the qid.
+        seed["directive"] = {"id": did, "kind": run_by, "stage": state, "max_budget_usd": 0.5}
+        seed["result"] = {"outcome": "no_result", "event": "worker_parked", "parked_qid": WORKER_QID}
+        seed["pending"] = {"event": event, "channel": "launcher", "args": {"directive": did, "qid": WORKER_QID},
+                           "facts": {}}
+        job["directive"] = did
+        job["holds_slot"] = job.get("holds_slot", True)
+    elif event == "question_stored":
         seed["pending"] = {"event": event, "channel": "launcher", "args": {}, "facts": {}}
     elif event == "launch_due":
         job["directive"] = None
@@ -583,6 +593,13 @@ def seed_1c(state, event, a, job, seed, key):
         job["holds_slot"] = job.get("holds_slot", True)
         seed["directive"] = {"id": did, "kind": "worker", "stage": state, "max_budget_usd": 0.5}
         seed["hold"] = {"qid": WORKER_QID, "directive": did, "stage": state}
+        # Row 67c's handler answers the question in the clone's store with
+        # flow-question.sh (plan 1c B13 step 2), so the clone holds it.
+        seed["clone"] = True
+        # The engine's poll count runs before the answer is decided and
+        # parks a held question at a pass with no interactive presence, so
+        # the pass has a live session's heartbeat.
+        seed["heartbeat"] = True
     if "failure_needs_person" in a and isinstance(seed.get("result"), dict):
         seed["result"]["terminal_reason"] = PREPARE_KIND[bool(a["failure_needs_person"])]
     if state == "waiting_operator" and a.get("park_tier_confirm") is True and "tier_confirm_blocking" not in a \

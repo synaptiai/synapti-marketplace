@@ -38,6 +38,10 @@ API:
   scan(paths, job, only=None) -> Scan(questions, refused, unreadable)
   write_raised(paths, job, question, directive=None, stage=None) -> record
   count_polls(paths, job, present, now=None) -> [status line]
+  park_due(rec, heartbeat, polls, now=None) -> reason or None
+  hint_qid(job), validate_hint(paths, job, qid), launcher_polls(job, rec)
+  held_for(paths, job_key, n, directive), store_ids(paths, job)
+  unanswered(paths, job, at_start) -> ([qid], unreadable)
   python_bin(paths, interpreter) -> F/python-bin
   redact_token(data) -> data with the read-only token and ghp_ forms as <token>
   cmd_await(argv), cmd_question(argv)
@@ -347,7 +351,7 @@ def scan(paths, job, only=None):
     questions, refused = [], list(store.refused)
     for qid in sorted(store.records):
         rec = store.records[qid]
-        if rec.get("blocking") != "yes" or rec.get("issue") != job.get("issue") or rec.get("status") != "open":
+        if not _raisable(job, rec):
             continue
         other = _other_job(paths, job["issue"], qid)
         if other:
@@ -355,6 +359,40 @@ def scan(paths, job, only=None):
             continue
         questions.append(rec)
     return Scan(questions, refused, store.unreadable)
+
+
+def _raisable(job, rec):
+    """T:events.question_stored: a Blocking: yes question of the job's issue
+    that is still open."""
+    return rec.get("blocking") == "yes" and rec.get("issue") == job.get("issue") and rec.get("status") == "open"
+
+
+def validate_hint(paths, job, qid):
+    """(question, None) when the qid the worker's poll record hints at passes
+    every check the scan makes (plan 1c B13 contract: the name, size and link
+    checks, the clone-config compare, the runtime folder, the parse, blocking
+    yes, the job's issue, status open, no record under another job); else
+    (None, the reason): the unreadable reason's name, a file refusal's
+    reason, missing, not_raised (a soft, another issue's or a closed
+    question) or other_job=<key>."""
+    if not isinstance(qid, str) or not STORE_QID.match(qid):
+        return None, "id"
+    store = read_store(paths, job, only=qid)
+    if store.unreadable:
+        return None, store.unreadable.split(" ", 1)[0]
+    for name, why in store.refused:
+        # The file itself, or the store folder (named by its path).
+        if name == qid + ".yaml" or not STORE_NAME.match(name):
+            return None, why
+    rec = store.records.get(qid)
+    if rec is None:
+        return None, "missing"
+    if not _raisable(job, rec):
+        return None, "not_raised"
+    other = _other_job(paths, job["issue"], qid)
+    if other:
+        return None, f"other_job={other}"
+    return rec, None
 
 
 # ---------------------------------------------------------------- writers
@@ -516,6 +554,110 @@ def count_polls(paths, job, present, now=None):
         if fields != {"polls": rec.get("polls"), "poll_bytes": rec.get("poll_bytes")}:
             _write_record(paths, n, dict(rec, **fields))
     return lines
+
+
+def hint_qid(job):
+    """The qid the io poll record's last complete line names when that line
+    printed PARK, else None. The record is the worker's: it is only a hint
+    of which qid to check, read without following a link or blocking."""
+    io_dir = job.get("io_dir") if isinstance(job, dict) else None
+    if not isinstance(io_dir, str):
+        return None
+    try:
+        data = jobs.read_worker_file(os.path.join(io_dir, "out", POLLS), poll_cap())
+    except Refused:
+        return None
+    end = data.rfind(b"\n")
+    if end < 0:
+        return None
+    last = data[:end].rsplit(b"\n", 1)[-1]
+    try:
+        obj = json.loads(last.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    qid = obj.get("qid") if isinstance(obj, dict) else None
+    if obj.get("printed") != "PARK" or not isinstance(qid, str) or not STORE_QID.match(qid):
+        return None
+    return qid
+
+
+def launcher_polls(job, rec):
+    """The engine's poll count for rec plus the poll record's lines for its
+    qid past poll_bytes. A poll record the reader refuses, or one shorter
+    than poll_bytes, counts as askHoldPolls: the engine parks such a hold at
+    once."""
+    polls = rec.get("polls") if isinstance(rec.get("polls"), int) and rec["polls"] >= 0 else 0
+    start = rec.get("poll_bytes") if isinstance(rec.get("poll_bytes"), int) and rec["poll_bytes"] >= 0 else 0
+    io_dir = job.get("io_dir")
+    try:
+        data = jobs.read_worker_file(os.path.join(io_dir, "out", POLLS), poll_cap()) if isinstance(io_dir, str) \
+            else b""
+    except Refused as e:
+        if _why(e) != "missing":
+            return jobs.ask_hold_polls()
+        data = b""
+    if len(data) < start:
+        return jobs.ask_hold_polls()
+    return polls + _lines_for(data[start:], rec.get("id"))[0]
+
+
+def _records(paths, job_key, n):
+    """[hold record] of every q- record of the job, by id."""
+    folder = os.path.join(_jdir(paths, n), "questions")
+    if os.path.islink(folder) or not os.path.isdir(folder):
+        return []
+    out = []
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return []
+    for name in names:
+        m = RECORD_NAME.match(name)
+        rec = hold_of(paths, job_key, m.group(1)) if m else None
+        if rec is not None:
+            out.append(rec)
+    return out
+
+
+def held_for(paths, job_key, n, directive):
+    """Whether a hold of the job is held for that directive (the launcher's
+    stage timeout waits while one is)."""
+    return any(r.get("hold") == "held" and r.get("directive") == directive for r in _records(paths, job_key, n))
+
+
+def store_ids(paths, job):
+    """The sorted ids in the job clone's store (questions_at_start), or None
+    when the store cannot be read."""
+    store = read_store(paths, job)
+    if store.unreadable:
+        return None
+    return sorted(store.records)
+
+
+def unanswered(paths, job, at_start):
+    """The post-stage check (plan 1c B13 contract; person_channels L73):
+    ([qid], None) of every Blocking: yes question of the job's issue, open or
+    answered, not in at_start (all of them when at_start is None), with no
+    engine person_answer event (no hold record, or answer_event null), and of
+    every hold of the job that is held with answer_event null; or (None, the
+    reason) when the store cannot be read."""
+    store = read_store(paths, job)
+    if store.unreadable:
+        return None, store.unreadable
+    bad = set()
+    for qid, rec in store.records.items():
+        if rec.get("blocking") != "yes" or rec.get("issue") != job.get("issue") \
+                or rec.get("status") not in ("open", "answered"):
+            continue
+        if isinstance(at_start, list) and qid in at_start:
+            continue
+        hold = hold_of(paths, job["key"], qid)
+        if hold is None or hold.get("answer_event") is None:
+            bad.add(qid)
+    for rec in _records(paths, job["key"], job["issue"]):
+        if rec.get("hold") == "held" and rec.get("answer_event") is None and STORE_QID.match(rec["id"]):
+            bad.add(rec["id"])
+    return sorted(bad), None
 
 
 def python_bin(paths, interpreter):
@@ -707,21 +849,33 @@ def _answered(paths, job, qid, rec):
     return f"ANSWERED {choice} {' '.join(CONTROL.sub('?', answer).split())}"
 
 
-def _decide(paths, job, qid, rec, own, heartbeat):
+def park_due(rec, heartbeat, polls, now=None):
+    """The reason a hold must park now, or None (plan 1c B13 contract): the
+    hold is parked; it is null and no heartbeat record exists; it is held
+    and askHoldSeconds have passed since held_since; or polls reaches
+    askHoldPolls. await passes its own poll lines plus this call; the
+    launcher passes the engine's count plus the lines past poll_bytes."""
+    now = time.time() if now is None else now
     hold = rec.get("hold") if rec else None
     if hold == "parked":
+        return "parked"
+    if hold is None and not heartbeat:
+        return "no_presence"
+    held_since = _epoch(rec.get("held_since")) if rec else None
+    if hold == "held" and held_since is not None and now - held_since >= jobs.ask_hold_seconds():
+        return "seconds"
+    if polls >= jobs.ask_hold_polls():
+        return "polls"
+    return None
+
+
+def _decide(paths, job, qid, rec, own, heartbeat):
+    if (rec or {}).get("hold") == "parked":
         return "PARK"
     answered = _answered(paths, job, qid, rec)
     if answered:
         return answered
-    if hold is None and not heartbeat:
-        return "PARK"
-    held_since = _epoch(rec.get("held_since")) if rec else None
-    if hold == "held" and held_since is not None and time.time() - held_since >= jobs.ask_hold_seconds():
-        return "PARK"
-    if own + 1 >= jobs.ask_hold_polls():
-        return "PARK"
-    return "WAITING"
+    return "PARK" if park_due(rec, heartbeat, own + 1) else "WAITING"
 
 
 def _await(argv):

@@ -142,7 +142,11 @@ BOOTSTRAP_TIMEOUT_SECONDS = 1800
 # The 1b caller handlers next runs in JobPass.apply (plan B13 table, B14 step 7).
 CALLER_1B = ("pr_close", "answer", "notice", "refuse_note", "issue_md", "intake_record", "hold_intent", "write")
 # The 1c caller handlers (plan 1c B7 step 4; B13, B14 and B15 add theirs).
-CALLER_1C = ("prepare_reuse", "prepared", "rebootstrap")
+CALLER_1C = ("prepare_reuse", "prepared", "rebootstrap",
+             "question_hold", "question_park", "question_answer", "question_refuse", "blocked_questions")
+# The pending events that carry a run's result: the stage events, the
+# judges' (judge_*) and a park the launcher decided (plan 1c B13 step 3).
+RESULT_EVENTS = STAGE_EVENTS + ("worker_parked",)
 # Rows whose handlers change a spec-input source outside the sync, so
 # J/sync/issue-set.json is deleted with them (plan 2.2, B14 step 7).
 ANSWER_FILE_ROWS = ("8a", "9a", "44v", "44u", "44w", "44x", "44q", "44")
@@ -161,6 +165,16 @@ GROUPS = ("probe", "sync", "unreadable", "usage", "budget", "orphan", "blocked",
 class FactFailed(Exception):
     """A built fact could not be computed this pass (a git command in the
     clone failed); the event is left for the next pass."""
+
+
+class QuestionRefused(Exception):
+    """A question handler refused (row 67c: the clone's config changed, the
+    store write failed): its line is printed, nothing is written and the
+    stored event is dropped, so it is not tried again every pass."""
+
+    def __init__(self, line):
+        super().__init__(line)
+        self.line = line
 
 
 class IntentUnknown(Refused):
@@ -1452,13 +1466,14 @@ class JobPass:
             # Carry item 2: the handled caller effects run inside the same
             # try, after kill_current, so a failure keeps what the kill did.
             self.caller_effects(d, ctx, new, line, to_run)
-        except (fgit.GitFailed, fgit.CloneConfigChanged, Refused, ValueError, OSError) as e:
+        except (fgit.GitFailed, fgit.CloneConfigChanged, Refused, QuestionRefused, ValueError, OSError,
+                subprocess.SubprocessError) as e:
             # No write of a decision that did not apply may be sent: every
             # outbox item this decision recorded is dropped, and what the
             # kill did is kept (B14 steps 7 and 9).
             self.drop_recorded(before)
             self.keep_kill(new, killed or "snapshot" in handlers)
-            if isinstance(e, fgithub.IntentNotPending) or \
+            if isinstance(e, (fgithub.IntentNotPending, QuestionRefused)) or \
                     (d.row == "41" and isinstance(e, (fgithub.IntentChanged, IntentUnknown))):
                 # R68, R32: a confirm that names another intent, or an
                 # intent whose item is not found or not the one recorded,
@@ -1591,9 +1606,16 @@ class JobPass:
             path = os.path.join(sdir, "issue-set.json")
             if not _linked_dir(sdir) and os.path.lexists(path):
                 os.unlink(path)
+        ran = set()
         for h, effect in to_run:
             if h not in CALLER_1B + CALLER_1C:
                 continue
+            if h.startswith("question_") or h == "blocked_questions":
+                # One run per decision: a group may hold two of the row's
+                # effects (rows 67 and 67c).
+                if h in ran:
+                    continue
+                ran.add(h)
             if h == "pr_close":
                 pr = new.get("pr")
                 if isinstance(pr, int) and not isinstance(pr, bool) and pr >= 1:
@@ -1620,6 +1642,16 @@ class JobPass:
                 self.effect_prepared(ctx, new, fields)
             elif h == "rebootstrap":
                 self.effect_rebootstrap(new, fields)
+            elif h == "question_hold":
+                self.effect_question_hold(d, ctx)
+            elif h == "question_park":
+                self.effect_question_park(ctx)
+            elif h == "question_answer":
+                self.effect_question_answer(ctx)
+            elif h == "question_refuse":
+                self.effect_question_refuse(d, ctx)
+            elif h == "blocked_questions":
+                self.effect_blocked_questions(ctx, new, fields)
         if row44:
             fintake.effect_answer(self.paths, new, args["qid"], args["text"])
         old_pi = self.job.get("pending_intent")
@@ -1664,6 +1696,98 @@ class JobPass:
         or skipped."""
         import _flow_factory_prepare as fprepare
         fields["rebootstrap"] = fprepare.rebootstrap(self.paths, new, self.p.record())
+
+    # 1c question handlers (plan 1c B13 step 2) ---------------------------------
+    def _qid(self, ctx):
+        qid = (ctx.args or {}).get("qid")
+        return qid if isinstance(qid, str) and fquestions.STORE_QID.match(qid) else None
+
+    def effect_question_hold(self, d, ctx):
+        """Row 67: the raised question's hold record becomes held from now,
+        for the job's current directive. The launcher's watch reads it and
+        suspends the stage timeout up to askHoldSeconds (B13 step 3). An
+        event with no qid (stored by hand, as B12's tests store one) has no
+        record to mark."""
+        qid = self._qid(ctx)
+        rec = fquestions.hold_of(self.paths, self.key, qid) if qid else None
+        if rec is None or rec.get("hold") is not None:
+            return
+        fquestions.set_hold(self.paths, self.job, qid, hold="held", held_since=ctx.now,
+                            directive=rec.get("directive") or self.job.get("directive"))
+
+    def effect_question_park(self, ctx):
+        """Row 67b: await must print PARK. With no heartbeat record await
+        already parks a null hold; beside a heartbeat record (a stale one:
+        no presence) it waits for the engine's decision, so the hold is
+        parked here (Inferred; plan B13 EX4 keeps it null with no heartbeat)."""
+        qid = self._qid(ctx)
+        rec = fquestions.hold_of(self.paths, self.key, qid) if qid else None
+        if rec is None or rec.get("hold") is not None:
+            return
+        if os.path.lexists(os.path.join(self.paths.fdir, "executors", "interactive.json")):
+            fquestions.set_hold(self.paths, self.job, qid, hold="parked")
+
+    def effect_question_answer(self, ctx):
+        """Row 67c: the clone-config compare, then flow-question.sh answer
+        <qid> --choice <n> --journal with cwd the clone, the guarded
+        environment with the worker's settings tier and F/python-bin first
+        on PATH; then the hold answered, with the engine's answer_event, which
+        await compares with the store's answer (plan 1c B13 contract)."""
+        args = ctx.args or {}
+        qid, choice = self._qid(ctx), args.get("choice")
+        if qid is None or not isinstance(choice, int) or isinstance(choice, bool) or choice < 1:
+            raise QuestionRefused(f"ANSWER_REFUSED=choice_invalid job={self.key} qid={args.get('qid')}")
+        wt = self.job.get("worktree")
+        if not isinstance(wt, str) or not os.path.isdir(wt) or os.path.islink(wt):
+            raise QuestionRefused(f"ANSWER_REFUSED=question_store_unwritable job={self.key} qid={qid} (no clone)")
+        changed = fgit.config_changed(wt, os.path.join(self.jdir, "clone-config"))
+        if changed:
+            raise QuestionRefused(f"ANSWER_REFUSED=clone_config_changed job={self.key} qid={qid} "
+                                  f"file={changed[0]} key={changed[1]}")
+        interpreter = self.p.record().get("interpreter")
+        if not isinstance(interpreter, str) or not os.path.isabs(interpreter):
+            raise QuestionRefused(f"ANSWER_REFUSED=question_store_unwritable job={self.key} qid={qid} (no interpreter)")
+        env = fquestions.worker_tier_env(self.paths.fdir)
+        env["PATH"] = fquestions.python_bin(self.paths, interpreter) + os.pathsep + env.get("PATH", "")
+        try:
+            r = subprocess.run([os.path.join(ff.BIN_DIR, "flow-question.sh"), "answer", qid, "--choice", str(choice),
+                                "--journal"], cwd=wt, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, timeout=120, check=False)
+        except subprocess.TimeoutExpired:
+            raise QuestionRefused(f"ANSWER_REFUSED=question_store_unwritable job={self.key} qid={qid} (timed out)")
+        if r.returncode != 0:
+            raise QuestionRefused(f"ANSWER_REFUSED=question_store_unwritable job={self.key} qid={qid} "
+                                  f"(exit {r.returncode})")
+        stored = fquestions.read_store(self.paths, self.job, only=qid).records.get(qid)
+        answer = stored.get("answer") if isinstance(stored, dict) else None
+        if not isinstance(answer, str) or stored.get("status") != "answered":
+            raise QuestionRefused(f"ANSWER_REFUSED=question_store_unwritable job={self.key} qid={qid} "
+                                  f"(the store does not read answered)")
+        fquestions.set_hold(self.paths, self.job, qid, hold="answered",
+                            answer_event={"event": "person_answer", "choice": choice, "answer": answer, "at": ctx.now})
+
+    def effect_question_refuse(self, d, ctx):
+        """Row 67d: no held question of the current directive has that id;
+        the line is printed and nothing else changes."""
+        qid = (ctx.args or {}).get("qid")
+        self.p.status("refused", f"EVENT_REFUSED={d.event} job={self.key} row={d.row} no held question with that id "
+                                 f"qid={qid if isinstance(qid, str) and fquestions.QID.match(qid) else '?'}")
+
+    def effect_blocked_questions(self, ctx, new, fields):
+        """Rows 43 and 43qr: blocked_questions, the park's qid and every other
+        parked hold of the parked run's directive."""
+        args = ctx.args or {}
+        ids = set()
+        qid = self._qid(ctx)
+        if qid:
+            ids.add(qid)
+        did = args.get("directive")
+        for rec in fquestions._records(self.paths, self.key, self.n):
+            if rec.get("hold") == "parked" and did and rec.get("directive") == did \
+                    and fquestions.STORE_QID.match(rec["id"]):
+                ids.add(rec["id"])
+        new["blocked_questions"] = sorted(ids) or None
+        fields["blocked_questions"] = new["blocked_questions"]
 
     def judge(self, ctx):
         judge = (ctx.result or {}).get("judge") if isinstance(ctx.result, dict) else None
@@ -2115,6 +2239,9 @@ class JobPass:
             jobs.write_job(self.paths, self.job)
             jobs.append_event(self.paths, self.n, {"type": "pending_changes", "job": self.key, "pass": self.p.pass_id,
                                                    "added": added, "pending_changes": changes + added})
+        # The engine's poll count, before any event (plan 1c B13 contract):
+        # a hold that must park is parked before an answer to it is decided.
+        self.hold_count()
         pending = self.load_pending()
         order = self.p.table.data["event_order"]
         seen = self.sync_fingerprint()
@@ -2147,10 +2274,67 @@ class JobPass:
                     self.run_engine_event("sync_tick")
             elif event == "launch_due":
                 continue
+            elif event == "question_stored":
+                self.question_scan()
             for name, rec in pending.get(event, []):
                 if self.moved:
                     return
                 self.apply_pending(event, name, rec)
+
+    def _worker_state(self):
+        """Whether the job is in a state question_stored occurs in and names
+        a clone that is a real folder (no clone yet: no store to read)."""
+        occurs = self.p.table.events.get("question_stored", {}).get("occurs_in", [])
+        wt = self.job.get("worktree")
+        return self.job.get("state") in occurs and isinstance(wt, str) and os.path.isdir(wt) \
+            and not os.path.islink(wt)
+
+    def hold_count(self):
+        """count_polls for the job's held questions, with this pass's
+        interactive_presence; one status line per park or refused read."""
+        if not self._worker_state():
+            return
+        for line in fquestions.count_polls(self.paths, self.job, self.p.interactive_presence()):
+            word, _, rest = line.partition(" ")
+            self.p.status("other", f"{word.upper()} {rest}")
+
+    def question_scan(self):
+        """T:events.question_stored, raised by the scan of the job's clone
+        store (plan 1c B13 contract): for each blocking open question of the
+        job's issue with no J/questions/<qid>.json, the hold record is written
+        under the job lock, then the event is decided; one decided later (a
+        fact failed or is unbuilt) is stored for the next pass, since the
+        record keeps the scan from raising it again."""
+        if not self._worker_state():
+            return
+        s = fquestions.scan(self.paths, self.job)
+        for name, why in s.refused:
+            self.p.status("other", f"QUESTION_STORE_REFUSED job={self.key} file={name} reason={why}")
+        if s.unreadable:
+            self.p.status("other", f"QUESTION_STORE_UNREADABLE job={self.key} {s.unreadable}")
+        for q in s.questions:
+            if self.moved:
+                return
+            qid = q["id"]
+            if os.path.lexists(os.path.join(self.jdir, "questions", qid + ".json")):
+                continue
+            try:
+                fquestions.write_raised(self.paths, self.job, q)
+            except Refused as r:
+                self.p.status("other", f"QUESTION_STORE_REFUSED job={self.key} {' '.join(str(r).split()[1:])}")
+                continue
+            if self.decide("question_stored", "engine", None, args={"qid": qid}) in ("failed", "blocked"):
+                jobs.store_pending(self.paths, self.n, "question_stored", {"qid": qid}, "engine",
+                                   {"pid": os.getpid(), "start": "", "ancestry": []}, {})
+
+    def result_lines(self, did, result):
+        """The question line a run's result names (the launcher's
+        question_store_refused or question_unanswered detail), printed by the
+        pass that applies the result."""
+        detail = result.get("detail") if isinstance(result, dict) else None
+        if isinstance(detail, str) and detail.startswith("question_"):
+            word, _, rest = detail.partition(" ")
+            self.p.status("other", f"{word.upper()} job={self.key} directive={did} {rest}")
 
     def run_engine_event(self, event):
         self.unvouched = True
@@ -2195,7 +2379,7 @@ class JobPass:
 
     def apply_pending(self, event, name, rec):
         args = rec.get("args") or {}
-        is_result = event in STAGE_EVENTS or event.startswith("judge_")
+        is_result = event in RESULT_EVENTS or event.startswith("judge_")
         if is_result:
             did = args.get("directive")
             why = self.directive_check(did)
@@ -2214,6 +2398,8 @@ class JobPass:
         comment = rec.get("comment") if isinstance(rec.get("comment"), dict) else {}
         self.event_at = comment.get("created_at") or rec.get("raised_at")
         result = _read_json(_result_path(self.paths, self.n, args.get("directive"))) if is_result else None
+        if is_result:
+            self.result_lines(args.get("directive"), result)
         outcome = self.decide(event, rec.get("channel"), rec.get("caller"), args=args, facts=facts,
                               result=result if isinstance(result, dict) else None)
         if outcome in ("applied", "nomove", "refused"):
@@ -2354,13 +2540,15 @@ class JobPass:
                                                "directive": did, "outcome": record.get("outcome"),
                                                "event": record.get("event")})
         event = record.get("event")
-        if event in STAGE_EVENTS:
+        if event in RESULT_EVENTS:
             self.unvouched = True
-            if self.decide(event, "launcher", None, args={"directive": did, "outcome": record.get("outcome")},
-                           facts={}, result=record) in ("failed", "blocked"):
+            args = {"directive": did, "outcome": record.get("outcome")}
+            if event == "worker_parked":
+                args["qid"] = record.get("parked_qid")
+            self.result_lines(did, record)
+            if self.decide(event, "launcher", None, args=args, facts={}, result=record) in ("failed", "blocked"):
                 caller = {"pid": line["caller_pid"], "start": line["caller_start"], "ancestry": []}
-                jobs.store_pending(self.paths, self.n, event, {"directive": did, "outcome": record.get("outcome")},
-                                   "launcher", caller, {})
+                jobs.store_pending(self.paths, self.n, event, args, "launcher", caller, {})
         elif record.get("outcome") == "usage_limit":
             self.pause_usage()
         return "drop"
@@ -2508,7 +2696,7 @@ class JobPass:
             if not jobs.PENDING_NAME.match(x):
                 continue
             event = x.split("-", 1)[1][:-len(".json")]
-            if event in STAGE_EVENTS or event.startswith("judge_"):
+            if event in RESULT_EVENTS or event.startswith("judge_"):
                 return True
         return False
 

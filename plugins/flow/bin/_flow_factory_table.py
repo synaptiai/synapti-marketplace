@@ -330,13 +330,23 @@ SEAM_KEYS = ("unbuilt", "default_unbuilt", "derived_inputs", "built_inputs", "bo
 #   hold_intent   record the pending intent and the held result (row 40)
 #   write         record, run or observe the blocking write
 #   replay        replay the held result after the release (rows 41, 41e, 41k)
+# The 1c question handlers (plan 1c B13 step 2), which next runs too:
+#   question_hold     row 67: the hold record held from now (the launcher's
+#                     stage timeout waits while it is)
+#   question_park     row 67b: a null hold parked when a heartbeat record
+#                     exists (with none, await already prints PARK)
+#   question_answer   row 67c: flow-question.sh answer --journal in the clone,
+#                     then the hold answered with its answer_event
+#   question_refuse   row 67d: the refusal line
+#   blocked_questions rows 43, 43qr: blocked_questions from the park
 JOB_HANDLERS = ("reason", "build_started", "counter", "round_limit", "attempt_add", "attempt_reset",
                 "paused_reason", "relaunch_fresh", "relaunch_resume", "records", "noop",
                 "intent_clear", "baseline", "revouch", "pending_keys")
 CALLER_HANDLERS = ("kill", "terminal", "snapshot", "reset", "launch", "no_launch", "write_in", "status_line",
                    "rebuild", "refuse", "create",
                    "pr_close", "answer", "notice", "refuse_note", "issue_md", "intake_record", "hold_intent",
-                   "write", "replay", "prepare_reuse", "prepared", "rebootstrap")
+                   "write", "replay", "prepare_reuse", "prepared", "rebootstrap",
+                   "question_hold", "question_park", "question_answer", "question_refuse", "blocked_questions")
 
 _EFFECT_GROUPS = {
     ('handled', 'kill'): [
@@ -553,19 +563,29 @@ _EFFECT_GROUPS = {
     ('handled', 'rebootstrap'): [
         're-bootstrap on rerunOn',
     ],
+    ('handled', 'question_hold'): [
+        'mark the question held',
+        'suspend the stage timeout up to askHoldSeconds',
+    ],
+    ('handled', 'question_park'): [
+        'await prints PARK',
+    ],
+    ('handled', 'question_answer'): [
+        'store the answer with flow-question.sh answer --journal',
+        'await prints ANSWERED; the worker continues in the same context',
+    ],
+    ('handled', 'question_refuse'): [
+        'refuse: no held question with that id',
+    ],
+    ('handled', 'blocked_questions'): [
+        'set the blocked question ids',
+    ],
     ('deferred', '1c'): [
         "emit 'confirm <intent>' only to an executor that can confirm (executor_can_confirm)",
         "emit 'confirm <intent>' only to an interactive executor that can confirm (executor_can_confirm); otherwise list it for a terminal confirm",
         "an interactive executor that can confirm (default permission mode) asks for each confirm-tier write in the session, through tier-gate's always-ask on 'flow-factory.sh confirm <intent>'",
         "the interactive executor that can confirm (default permission mode) asks for each write through tier-gate's always-ask on 'flow-factory.sh confirm <intent>'",
-        'set the blocked question ids',
-        'mark the question held',
         "emit 'ask <qid>' to the interactive executor",
-        'suspend the stage timeout up to askHoldSeconds',
-        'await prints PARK',
-        'store the answer with flow-question.sh answer --journal',
-        'await prints ANSWERED; the worker continues in the same context',
-        'refuse: no held question with that id',
         'wait for the remaining questions',
     ],
     ('deferred', '1d'): [

@@ -697,12 +697,13 @@ LOGGED_LISTS = {"orphan_group": "orphan_groups", "snapshot": "snapshots", "pendi
 # The job.json fields a transition or replayed line's fields object may set
 # in rebuild (plan 2.2 "How rebuild restores the 1b fields"): the 1b fields a
 # handler sets from the sync or the clock, and the four row 11 sets from the
-# prepare result (plan 1c B7). A line naming any other field (state, key,
+# prepare result (plan 1c B7), and blocked_questions from rows 43 and 43qr
+# (plan 1c B13). A line naming any other field (state, key,
 # cost) changes nothing (Inferred: only the writers of these fields put them
 # in a line).
 REPLAYED_FIELDS = ("vouch_at", "vouch_event_id", "base", "revouched_replies", "baseline_digest", "baseline_pending",
                    "intake_inputs", "intake", "needs_info", "pending_keys", "pending_intent", "held_result",
-                   "confirmed_intent", "branch", "goal_id", "worktree", "io_dir")
+                   "confirmed_intent", "branch", "goal_id", "worktree", "io_dir", "blocked_questions")
 
 
 def _apply_fields(job, line):

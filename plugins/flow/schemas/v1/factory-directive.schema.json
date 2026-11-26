@@ -147,9 +147,14 @@
         },
         "written_at": { "$ref": "#/$defs/utc" },
         "event": {
-          "description": "Null for usage_limit and not_started, which raise no event.",
+          "description": "Null for usage_limit and not_started, which raise no event; worker_parked when the worker exited after await printed PARK and one of await's PARK conditions held from the engine's records.",
           "type": ["string", "null"],
-          "enum": ["stage_succeeded", "stage_failed", null]
+          "enum": ["stage_succeeded", "stage_failed", "worker_parked", null]
+        },
+        "parked_qid": {
+          "description": "The question a worker_parked run parked on (plan 1c B13; name Inferred).",
+          "type": "string",
+          "pattern": "^q-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$"
         },
         "session_id": { "type": ["string", "null"] },
         "num_turns": { "type": ["integer", "null"], "minimum": 0 },
@@ -173,7 +178,7 @@
           "$ref": "#/$defs/judge"
         },
         "detail": {
-          "description": "A prepare directive's failure, in words: the refusal line, the refused host, the refused write or the path that made the tree dirty (plan 1c B7; name Inferred).",
+          "description": "A prepare directive's failure, in words: the refusal line, the refused host, the refused write or the path that made the tree dirty (plan 1c B7; name Inferred). For a worker run, the question rule that changed or kept its mapping: question_unanswered, question_store_unreadable or question_store_refused (plan 1c B13; names Inferred).",
           "type": "string"
         },
         "prepared": {

@@ -239,7 +239,8 @@ en_seed() {
       written_at: "2026-11-16T00:00:00Z", event: $r.event, session_id: null, num_turns: null,
       api_error_status: null, is_error: null, permission_denials: null, terminal_reason: ($r.terminal_reason // null),
       charged_usd: null, charge_basis: null, total_cost_usd: null, since_last_usd: null}
-      + (if $r.judge then {judge: $r.judge} else {} end)' > "$j/results/$did.json"
+      + (if $r.judge then {judge: $r.judge} else {} end)
+      + (if $r.parked_qid then {parked_qid: $r.parked_qid} else {} end)' > "$j/results/$did.json"
   fi
   if [ "$(jq -r .seed.lease <<<"$w")" = true ]; then
     pid=$(en_dead_pid)
@@ -257,12 +258,21 @@ en_seed() {
       raised_at: "2026-11-16T00:00:00Z"}' > "$j/pending/$now_seq-$(jq -r .event <<<"$pend").json"
   fi
   # Plan 1c B12 (seed_1c): the hold record of the answered worker question,
-  # as the engine owns it (decisions Q6), seeded by hand until B13 writes it.
+  # as the engine owns it (decisions Q6), seeded by hand, held from now (the
+  # engine's count parks a hold past askHoldSeconds before the answer).
   if [ "$(jq -r '.seed.hold // empty' <<<"$w")" != "" ]; then
     mkdir -p "$j/questions"
     jq -n --arg k "issue-$n-j1" --argjson h "$(jq -c .seed.hold <<<"$w")" '{job: $k, id: $h.qid,
       text: "Which port?", round: null, stage: $h.stage, directive: $h.directive, hold: "held",
-      held_since: "2026-11-16T00:00:00Z", polls: 1, poll_bytes: 0, answer_event: null}' > "$j/questions/$(jq -r .seed.hold.qid <<<"$w").json"
+      held_since: (now | strftime("%Y-%m-%dT%H:%M:%SZ")), polls: 1, poll_bytes: 0, answer_event: null}' > "$j/questions/$(jq -r .seed.hold.qid <<<"$w").json"
+    # The same question in the clone's store, stored by flow-question.sh
+    # with the recorded interpreter first on PATH (row 67c answers it there).
+    wt=$(en_job "$n" .worktree)
+    _fe_in_scratch sh -c 'cd "$1" && PATH="$2:$PATH" FLOW_QUESTION_ID_HINT="$3" exec "$4" add --situation "Which port?" \
+        --tried "read the config" --option 5100 --option 5110 --recommendation 5100 --blocking yes --risk low \
+        --command "e2e EN1" --class decision --issue "$5"' en-ask "$wt" "$(dirname "$(fe_python)")" \
+      "$(jq -r .seed.hold.qid <<<"$w")" "$E2E_ACTIVE_PLUGIN/bin/flow-question.sh" "$n" > /dev/null \
+      || _e2e_result fail "flow-question.sh add in job $n's clone"
   fi
   # A present interactive executor: a live session stub's heartbeat, written
   # by the engine's own writer below it, from the mode record the stub writes

@@ -117,6 +117,7 @@ import _flow_factory_intake as intake
 import _flow_factory_schema as schema
 import _flow_factory_sandbox as fsandbox
 import _flow_factory_prepare as fprepare
+import _flow_factory_questions as fquestions
 # The one start-time form every reader and writer of a lease compares.
 from _flow_factory_caller import lstart
 import _flow_stream  # noqa: F401  (ff.result_event and ff.stream_events import it lazily)
@@ -1067,6 +1068,8 @@ class Launcher:
         self.paths = None
         self.proc = None
         self.pgid = None
+        # The qid of a run the worker_parked rule parked (plan 1c B13 step 3).
+        self.park_qid = None
         self.lease = None
         self.directive = self.job = None
         self.stream = None
@@ -1206,6 +1209,7 @@ class Launcher:
         _real_dir(self.rdir)
         prompt_path = os.path.join(self.rdir, self.did + ".prompt.md")
         _atomic_write(prompt_path, render_prompt(plugin, directive))
+        self.questions_at_start(job)
         self.stream = os.path.join(self.rdir, self.did + ".stream.jsonl")
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
         with open(prompt_path, "rb") as pin, \
@@ -1227,6 +1231,19 @@ class Launcher:
                              heartbeat_at=_utc())
         timed_out = self.watch(timeout, heartbeat, stage)
         self.finish(timed_out)
+
+    def questions_at_start(self, job):
+        """The ids in the clone's question store before claude starts, into
+        the directive as questions_at_start (null when the store cannot be
+        read, so the post-stage check counts every question as the run's),
+        under the job lock (plan 1c B13 contract)."""
+        ids = fquestions.store_ids(self.paths, job)
+        with jobs.job_lock(self.paths, self.n):
+            path = _directive_path(self.paths, self.n, self.did)
+            directive = _read_json_or_raise(path)
+            directive["questions_at_start"] = ids
+            _write_checked(path, directive, None)
+        self.directive["questions_at_start"] = ids
 
     def run_judge(self):
         """The intake judge (plan B11 step 2): bin/flow-judge.sh --judge
@@ -1382,12 +1399,23 @@ class Launcher:
         began = time.monotonic()
         next_beat = began + heartbeat
         term_at = kill_at = None
+        # The stage timeout is suspended while a hold of this directive is
+        # held, for askHoldSeconds at most (plan 1c B13 step 3): the time
+        # spent held is added to the deadline.
+        cap = jobs.ask_hold_seconds() if self.directive.get("kind") == "worker" else 0
+        suspended, last, held, next_hold = 0.0, began, False, began
         while True:
             self.proc.poll()
             if self.proc.returncode is not None and not self.group_alive():
                 break
             now = time.monotonic()
-            if term_at is None and now >= began + timeout:
+            if cap and now >= next_hold:
+                held = self.hold_held()
+                next_hold = now + 1
+            if held and term_at is None:
+                suspended = min(float(cap), suspended + (now - last))
+            last = now
+            if term_at is None and now >= began + timeout + suspended:
                 self.log(f"stage timeout after {timeout} s: SIGTERM to group {self.pgid}")
                 self.signal_group(signal.SIGTERM)
                 term_at = now
@@ -1408,6 +1436,55 @@ class Launcher:
             except subprocess.TimeoutExpired:
                 pass
         return term_at is not None
+
+    def hold_held(self):
+        try:
+            return fquestions.held_for(self.paths, self.job_key, self.n, self.did)
+        except (OSError, ValueError):
+            return False
+
+    def question_rules(self, outcome, event):
+        """(outcome, event, detail) after the question rules, under the job
+        lock (plan 1c B13 contract). First worker_parked: when the io poll
+        record's last line printed PARK, its qid is checked with the scan's
+        reader (validate_hint; a qid that fails keeps today's mapping and the
+        detail names question_store_refused), its hold record written when
+        it has none, and when one of await's PARK conditions holds now from
+        engine-readable state (the hold, the heartbeat record, held_since,
+        the engine's count plus the lines past poll_bytes) the hold is parked
+        and the event is worker_parked. Then, for stage_succeeded only, the
+        post-stage check: a Blocking: yes question the run stored with no
+        engine answer, a hold still held with none, or a store that cannot be
+        read fails the stage (outcome error, question_unanswered or
+        question_store_unreadable)."""
+        detail = None
+        with jobs.job_lock(self.paths, self.n):
+            job = jobs.read_job(self.paths, self.n)
+            if not isinstance(job, dict):
+                raise Refused(f"job_unreadable job=issue-{self.n}")
+            qid = fquestions.hint_qid(job)
+            if qid:
+                q, why = fquestions.validate_hint(self.paths, job, qid)
+                if q is None:
+                    detail = f"question_store_refused qid={qid} reason={why}"
+                else:
+                    rec = fquestions.hold_of(self.paths, job["key"], qid) or fquestions.write_raised(
+                        self.paths, job, q, directive=self.did, stage=self.directive["stage"])
+                    heartbeat = os.path.lexists(os.path.join(self.paths.fdir, "executors", "interactive.json"))
+                    if fquestions.park_due(rec, heartbeat, fquestions.launcher_polls(job, rec)):
+                        if rec.get("hold") != "parked":
+                            fquestions.set_hold(self.paths, job, qid, hold="parked")
+                        self.park_qid = qid
+                        self.log(f"worker_parked qid={qid}")
+                        return outcome, "worker_parked", None
+            if event == "stage_succeeded":
+                bad, why = fquestions.unanswered(self.paths, job, self.directive.get("questions_at_start"))
+                if why:
+                    return "error", "stage_failed", why if why.startswith("question_") \
+                        else f"question_store_unreadable ({why})"
+                if bad:
+                    return "error", "stage_failed", "question_unanswered " + " ".join("qid=" + x for x in bad)
+        return outcome, event, detail
 
     def sandbox_failed(self, events, result):
         """Whether the run shows Claude Code's sandbox could not start (plan B8
@@ -1465,6 +1542,15 @@ class Launcher:
         result = ff.result_event(self.stream)
         init = ff.init_event(events)
         outcome, event = self.outcome(result, timed_out)
+        detail = None
+        if event is not None and outcome != "timeout":
+            try:
+                outcome, event, detail = self.question_rules(outcome, event)
+            except Exception as e:  # noqa: BLE001 - any failure fails the check closed
+                self.log(f"question rules failed: {type(e).__name__}: {e}")
+                if event == "stage_succeeded":
+                    outcome, event = "error", "stage_failed"
+                detail = "question_store_unreadable (the question check failed)"
         if outcome == "not_started":
             self.sandbox_not_started(events)
             if not events:
@@ -1495,6 +1581,10 @@ class Launcher:
                   "since_last_usd": _num(charge["since_last_usd"])}
         if record["num_turns"] is not None and record["num_turns"] < 0:
             record["num_turns"] = None
+        if detail:
+            record["detail"] = detail
+        if self.park_qid:
+            record["parked_qid"] = self.park_qid
         if not (os.path.isfile(self.interpreter) and os.access(self.interpreter, os.X_OK)):
             self.shell_report(record)
             return
@@ -1604,8 +1694,10 @@ class Launcher:
             self.apply_done.add("charge_event")
         if event and "pending" not in self.apply_done:
             caller = {"pid": self.pid, "start": self.start or "", "ancestry": ancestry_pids(self.pid)}
-            jobs.store_pending(self.paths, self.n, event, {"directive": self.did, "outcome": outcome},
-                               "launcher", caller, {})
+            args = {"directive": self.did, "outcome": outcome}
+            if event == "worker_parked":
+                args["qid"] = self.park_qid
+            jobs.store_pending(self.paths, self.n, event, args, "launcher", caller, {})
             self.apply_done.add("pending")
 
     def pause(self):
