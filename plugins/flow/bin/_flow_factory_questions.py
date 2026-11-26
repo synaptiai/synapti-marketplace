@@ -201,12 +201,26 @@ def guarded_env(fdir):
     return env
 
 
+def worker_tier_env(fdir):
+    """guarded_env with the worker's settings tier (map-interactive R11): the
+    launcher's worker_env passes FLOW_USER_SETTINGS only when
+    flow.factory.worker.extraEnv names it, so without that the worker's
+    flow-question.sh reads the user settings file in HOME, and so must the
+    engine's lookup of the worker's runtime folder."""
+    env = guarded_env(fdir)
+    extra = jobs.setting("flow.factory.worker.extraEnv") or []
+    if not (isinstance(extra, list) and "FLOW_USER_SETTINGS" in extra):
+        env.pop("FLOW_USER_SETTINGS", None)
+    return env
+
+
 def _runtime_dir(paths, clone):
     """(<runtime dir> of the clone, None) or (None, the unreadable reason):
     flow-question.sh's location rule, bin/flow-runtime-dir.sh run with cwd
-    the clone, the guarded environment and a timeout."""
+    the clone, the guarded environment with the worker's settings tier and a
+    timeout."""
     try:
-        r = subprocess.run([os.path.join(ff.BIN_DIR, "flow-runtime-dir.sh")], cwd=clone, env=guarded_env(paths.fdir),
+        r = subprocess.run([os.path.join(ff.BIN_DIR, "flow-runtime-dir.sh")], cwd=clone, env=worker_tier_env(paths.fdir),
                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                            timeout=RUNTIME_DIR_TIMEOUT, check=False)
     except subprocess.TimeoutExpired:
@@ -246,7 +260,10 @@ def read_store(paths, job, only=None):
         return Store({}, [], "question_store_unreadable (the clone is missing)")
     if not stat.S_ISDIR(st.st_mode):
         return Store({}, [], "question_store_unreadable (the clone is not a folder)")
-    changed = fgit.config_changed(clone, os.path.join(_jdir(paths, n), "clone-config"))
+    try:
+        changed = fgit.config_changed(clone, os.path.join(_jdir(paths, n), "clone-config"))
+    except (fgit.GitFailed, OSError) as e:
+        return Store({}, [], f"question_store_unreadable (the config compare failed: {e})")
     if changed:
         return Store({}, [], f"clone_config_changed file={changed[0]} key={changed[1]}")
     rel, why = _runtime_dir(paths, clone)
@@ -752,7 +769,8 @@ def cmd_await(argv):
     check gives PARK: a worker stops only on PARK."""
     try:
         printed = _await(argv)
-    except (Refused, OSError, ValueError, KeyError, TypeError):
+    except Exception:
+        # Whatever failed, the worker gets the one line it stops on.
         printed = "PARK"
     print(printed)
     return 0

@@ -890,8 +890,12 @@ fi
 #         the limit, a truncated or refused poll record, lost presence or an
 #         expired hold; or blocks on a FIFO
 #   EX-PB python-bin is a link, not the recorded interpreter, or writable
-#   EX14  question --prompt passes fence markers, control characters or more
-#         than 4,000 characters through, or a line without "> "
+#   EX14  question --prompt passes fence markers, control characters, the
+#         read-only token or more than 4,000 characters through, or a line
+#         without "> "; question reads the clone after the job is terminal
+#   EX-A2 await takes a lock or writes anything outside the job's io folder
+#   EX-AE an error await does not expect ends it without a line (a
+#         traceback), so the worker polls until the stage timeout
 
 EX_QA=q-20261126T100000Z-aaaaaa
 EX_QB=q-20261126T100000Z-bbbbbb
@@ -1317,6 +1321,11 @@ ex_fq "$EX_SCAN"
 e2e_expect_equal "questions=
 unreadable=clone_config_changed file=config key=core.fsmonitor" "$E2E_OUT" "the scan after a config change ($E2E_ERR)"
 git -C "$(ex_wt 7)" config --unset core.fsmonitor
+e2e_describe "map-interactive R11: the engine's FLOW_USER_SETTINGS names a file setting flow.runtime.stateDir .flowx; the worker gets no FLOW_USER_SETTINGS (worker.extraEnv does not name it), so its store is .flow and the scan still finds QA there"
+printf '%s\n' '{"flow": {"runtime": {"stateDir": ".flowx"}}}' > "$E2E_DIR/engine-user-settings.json"
+ex_fq "os.environ['FLOW_USER_SETTINGS'] = '$E2E_DIR/engine-user-settings.json'
+print(','.join(q['id'] for q in fq.scan(paths, jobs.read_job(paths, 7), only='$EX_QA').questions) or 'none')"
+e2e_expect_equal "$EX_QA" "$E2E_OUT" "the scan with the engine's own FLOW_USER_SETTINGS ($E2E_ERR)"
 e2e_describe "a plugin copy whose flow-runtime-dir.sh exits 1 in a job clone (and runs the shipped one elsewhere): unreadable question_store_unreadable"
 e2e_plugin_copy bin/flow-runtime-dir.sh "#!/bin/sh
 case \"\$PWD\" in */area/worktrees/*) exit 1 ;; esac
@@ -1369,6 +1378,21 @@ try:
 except jobs.Refused as e:
     print('refused', e)"
 e2e_expect_equal "refused lock_not_held lock=issue-7" "$E2E_OUT" "write_raised without the lock ($E2E_ERR)"
+e2e_describe "set_hold under the lock changes the named fields of QA's record; without the lock it is refused; for a qid with no record it gives None"
+ex_fq "j7 = jobs.read_job(paths, 7)
+with jobs.job_lock(paths, 7):
+    r = fq.set_hold(paths, j7, '$EX_QA', hold='held', held_since='2026-11-26T10:00:00Z')
+    print(r['hold'], r['held_since'], r['text'], fq.set_hold(paths, j7, '$EX_QB', hold='held'))
+print(fq.hold_of(paths, 'issue-7-j1', '$EX_QA')['hold'])
+try:
+    fq.set_hold(paths, j7, '$EX_QA', hold='parked')
+except jobs.Refused as e:
+    print('refused', e)
+print(fq.hold_of(paths, 'issue-7-j1', '$EX_QA')['hold'])"
+e2e_expect_equal "held 2026-11-26T10:00:00Z Port? token <token> and <token> end None
+held
+refused lock_not_held lock=issue-7
+held" "$E2E_OUT" "set_hold ($E2E_ERR)"
 fi
 
 # ---------------------------------------------------------------- EX-PC
@@ -1534,4 +1558,83 @@ e2e_run_bin bin/flow-factory.sh question "$EX_QA" < /dev/null
 e2e_expect_equal "0 QUESTION=$EX_QA job=issue-7-j1 hold=held status=open" "$E2E_RC $E2E_OUT" "question QA ($E2E_ERR)"
 e2e_run_bin bin/flow-factory.sh question "$EX_QB" < /dev/null
 e2e_expect_equal "5 FACTORY_REFUSED=question_unknown qid=$EX_QB" "$E2E_RC $E2E_OUT" "question QB"
+EX_GHP="ghp_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ"
+e2e_describe "QA's situation holds the security stand-in's token and a ghp_ string, an option holds the token: --prompt shows <token> for each and neither value"
+"$(fe_python)" -I - "$(ex_wt 7)/.flow/questions/$EX_QA.yaml" "$FE_TOKEN" "$EX_GHP" <<'PY'
+import sys, yaml
+p, tok, ghp = sys.argv[1:4]
+with open(p, encoding="utf-8") as f:
+    r = yaml.safe_load(f)
+r["situation"] = "use %s or %s?" % (tok, ghp)
+r["options"] = ["5100", "5110 " + tok]
+with open(p, "w", encoding="utf-8") as f:
+    yaml.safe_dump(r, f, sort_keys=False)
+PY
+e2e_run_bin bin/flow-factory.sh question "$EX_QA" --prompt < /dev/null
+e2e_expect_line "> use <token> or <token>?"
+e2e_expect_line "> 2. 5110 <token>"
+e2e_expect_no_out "$FE_TOKEN"
+e2e_expect_no_out "$EX_GHP"
+e2e_describe "job 7 merged, the clone's store removed, J/questions-final/QA.yaml holding another situation: question reads the copy"
+fe_job 7 merged "d['directive'] = 'issue-7-j1-build-1'"
+mkdir -p "$EX_F/jobs/issue-7/questions-final"
+sed 's/^situation: .*/situation: the final copy/; s/^status: open/status: answered/' "$(ex_wt 7)/.flow/questions/$EX_QA.yaml" > "$EX_F/jobs/issue-7/questions-final/$EX_QA.yaml"
+ex_gone "$(ex_wt 7)/.flow/questions/$EX_QA.yaml"
+e2e_run_bin bin/flow-factory.sh question "$EX_QA" < /dev/null
+e2e_expect_equal "0 QUESTION=$EX_QA job=issue-7-j1 hold=held status=answered" "$E2E_RC $E2E_OUT" "question QA after the job merged ($E2E_ERR)"
+e2e_run_bin bin/flow-factory.sh question "$EX_QA" --prompt < /dev/null
+e2e_expect_line "> the final copy"
+fi
+
+# ---------------------------------------------------------------- EX-A2
+if ex_run A2; then
+_flow_test_begin "question hold: await takes no lock and writes only the job's io folder (EX-A2)"
+fe_new ex-a2-writes
+# Source: plan B13 EX-A2 (F, J, the main checkout and the clone read-only, the
+# job's io folder writable as the worker sandbox's allowWrite leaves it:
+# await prints WAITING, exit 0, one poll line; after the run every file keeps
+# its owner's write bit and the main checkout's git status is empty);
+# design execution_model L36 ("await writes only its poll record ... and
+# takes no lock").
+ex_qbase
+ex_hold 7 "$EX_QA" held
+ex_heartbeat
+# ex_ro_await <what> — await QA from job 7's clone with F (inside the main
+# checkout), the main checkout and the clone read-only; the modes are put
+# back right after the call.
+ex_ro_await() {
+  chmod -R a-w "$E2E_REPO" "$(ex_wt 7)"
+  ex_aw 7 bin/flow-factory.sh await "$EX_QA" --max-seconds 0
+  chmod -R u+w "$E2E_REPO" "$(ex_wt 7)"
+  e2e_expect_equal "0 WAITING" "$E2E_RC $E2E_OUT" "await with everything but io read-only: $1 ($E2E_ERR)"
+}
+e2e_describe "QA held, a heartbeat record; the main checkout (F and J in it) and job 7's clone made read-only, the io folder writable"
+ex_ro_await "a held question"
+e2e_expect_equal 1 "$(ex_nlines "$(ex_polls 7)")" "poll lines"
+e2e_describe "the same with no hold record yet (await runs the read-only scan of the clone's store)"
+ex_hold 7 "$EX_QA" none
+ex_ro_await "no hold record"
+e2e_expect_equal 2 "$(ex_nlines "$(ex_polls 7)")" "poll lines"
+e2e_expect_equal "" "$(git -C "$E2E_REPO" status --porcelain 2>&1)" "the main checkout's git status"
+e2e_expect_equal "" "$(find "$E2E_REPO" "$(ex_wt 7)" ! -perm -u+w -print 2>&1 | head -3)" "files without the owner's write bit"
+e2e_expect_equal "" "$(cd "$(ex_io 7)" && find . -type f ! -name await-polls.jsonl -print)" "other files in the io folder"
+fi
+
+# ---------------------------------------------------------------- EX-AE
+if ex_run AE; then
+_flow_test_begin "question hold: an error await does not expect still prints PARK, exit 0 (EX-AE)"
+fe_new ex-ae-error
+# Source: spec Subcommands (await prints exactly one of ANSWERED, WAITING,
+# PARK; exit 0; any refusal from the dispatch's checks prints PARK); plan B13
+# step 7 (a worker told to stop only on PARK would otherwise retry until the
+# stage timeout).
+ex_qbase
+ex_heartbeat
+e2e_describe "a plugin copy whose clone-config compare raises RuntimeError; QA has no hold record, so await runs the scan: PARK, exit 0"
+e2e_copy_plugin "$E2E_PLUGIN_DIR" "$E2E_DIR/plugin" || _e2e_result fail "copied the plugin"
+E2E_ACTIVE_PLUGIN="$E2E_DIR/plugin"
+printf '\n\ndef config_changed(clone, copy_dir):\n    raise RuntimeError("e2e: the compare failed")\n' >> "$E2E_ACTIVE_PLUGIN/bin/_flow_factory_git.py"
+ex_aw 7 bin/flow-factory.sh await "$EX_QA" --max-seconds 0
+e2e_expect_equal "0 PARK" "$E2E_RC $E2E_OUT" "await with a failing compare ($E2E_ERR)"
+E2E_ACTIVE_PLUGIN="$E2E_PLUGIN_DIR"
 fi

@@ -8681,7 +8681,7 @@ def main(argv):
         try:
             import _flow_factory_questions
             return _flow_factory_questions.cmd_await(argv[1:])
-        except (Refused, ImportError, OSError, ValueError):
+        except Exception:
             print("PARK")
             return 0
     if argv[:1] and argv[0] in engine:
