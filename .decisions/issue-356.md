@@ -324,6 +324,24 @@ artifacts:
   - and add a test that a wildcard or cd call from a session in a repository with
     no factory is refused by the engine itself (exit 4)
   question_id: q-20261125T134642Z-39294d
+- type: escalation-asked
+  captured_at: '2026-11-25T23:56:52Z'
+  question_id: q-20261125T235651Z-73f6de
+  blocking: 'yes'
+  class: decision
+  command: /flow:start 356 (B8)
+  situation:
+  - A clone's .claude/settings.json can enable an installed plugin; under -p its hooks
+    then run in the worker
+  - and until P16 shows hooks run inside the sandbox they may run outside it. This
+    repository ena
+- type: escalation-resolved
+  captured_at: '2026-11-26T06:45:44Z'
+  escalation_field: options
+  outcome: Refuse a clone that enables any plugin while hooks_sandboxed is not true
+    (fails closed; refuses this repository until P16 says hooks are sandboxed or the
+    plugin is set false in settings.local.json)
+  question_id: q-20261125T235651Z-73f6de
 ---
 
 ## Specification
