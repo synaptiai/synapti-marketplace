@@ -87,21 +87,29 @@
 #        sessions folder (the hook's own root or another, through a link or a
 #        `..`, with and without jq), from a repository with or without a
 #        factory folder; or it denies another file under flow-factory
-#   TF20 (lead decision on B11, decisions q-20261124T182001Z-5db5c0) flow's
-#        own command blocks that hold a case statement or a quoted regex
-#        (address.md#3, pr.md#10, release.md!4, review.md#4, #9, #12) are
-#        denied, in a repository with a factory folder or without one: the
-#        reader takes a case pattern (`*)`, `*[!0-9]*)`) for a program, or a
-#        quoted program whose name is fixed ("$ROOT/bin/flow-s1.sh") for one
-#        that could be the engine; or, the other way, a call that could run
-#        the engine is let through: a pattern program (bin/flow-fac*.sh)
-#        from a repository with no factory, alone or after `cd <factory
-#        checkout> &&`, a call inside a case statement's body, after `case`
-#        written as an argument, in a quoted string or in a comment, in a
-#        case word or pattern's substitution, or through an unquoted
+#   TF20 (lead decision on B11; the B11 hook role, q-20261125T134642Z-39294d)
+#        flow's own command blocks that hold a case statement or a quoted
+#        regex (address.md#3, pr.md#10, release.md!4, review.md#4, #9, #12)
+#        are denied, in a repository with a factory folder or without one:
+#        the reader takes a case pattern (`*)`, `*[!0-9]*)`) for a program,
+#        or a quoted program whose name is fixed ("$ROOT/bin/flow-s1.sh") for
+#        one that could be the engine; or, the other way, a call that could
+#        run the engine is let through in a factory: a pattern program
+#        (bin/flow-fac*.sh), a call inside a case statement's body, after
+#        `case` written as an argument, in a quoted string or in a comment,
+#        in a case word or pattern's substitution, or through an unquoted
 #        variable; or text that only looks like part of a case statement
-#        (`esac>file; (call)`, a process substitution as a pattern or as
-#        the case word) hides the call that follows
+#        (`esac>file; (call)`, a process substitution as a pattern or as the
+#        case word) hides the call that follows; or, from a repository with
+#        no factory, a call whose only engine name is a pattern or a
+#        variable is refused (the hook reads only the literal names there),
+#        or a call with a literal engine name is let through
+#   TF21 (the B11 hook role, q-20261125T134642Z-39294d) from a repository
+#        with no factory, a command whose only engine-name match is a quoted
+#        regex ([0-9a-f]{7}) and whose program word is a variable followed by
+#        an expansion ($RUNNER $ARGS) gets another decision than at
+#        f5bda140, with or without jq; or the same text with a literal
+#        engine call is let through
 #
 # Every expected value is written out by hand from the plan or design line
 # named in each scenario; none is taken from the code under test.
@@ -1488,7 +1496,12 @@ for TF_CWD in "$E2E_REPO" "$TF_OTHER"; do
     tf_run default "$C" "$TF_CWD"
     tf_expect ask "$TF_W: $C"
   done
-  # Calls the reader must not lose.
+  # Calls the reader must not lose. In a factory each is denied. From a
+  # repository with no factory the hook reads only a call whose text names
+  # flow-factory.sh or _flow_factory.py (the B11 hook role,
+  # q-20261125T134642Z-39294d): that call is denied as in a factory, and a
+  # call through a pattern or a variable alone is left to the engine (no
+  # decision; PS17n in e2e-factory-engine-person pins the engine's refusal).
   for C in 'bin/flow-fac*.sh reject 7' \
            'docs/factory/../../bin/flow-fac*.sh reject 7' \
            '( bin/flow-fac*.sh reject 7 )' \
@@ -1514,15 +1527,53 @@ for TF_CWD in "$E2E_REPO" "$TF_OTHER"; do
            'python3 - < bin/_flow_fac*.py' \
            "grep 'flow-fac*.sh' f; \$ROOT/bin/flow-s1.sh reject 7" \
            "cd $E2E_REPO && bin/flow-fac*.sh confirm issue-7-j1-4-1"; do
+    TF20_E=deny
+    if [ "$TF_CWD" = "$TF_OTHER" ]; then
+      case "$C" in *flow-factory.sh*|*_flow_factory.py*) ;; *) TF20_E=none ;; esac
+    fi
     tf_run default "$C" "$TF_CWD"
-    tf_expect deny "$TF_W: $C"
+    tf_expect "$TF20_E" "$TF_W: $C"
   done
 done
-for C in 'bin/flow-fac*.sh reject 7' "cd $E2E_REPO && bin/flow-fac*.sh confirm issue-7-j1-4-1" 'flow-factory.sh reject 7'; do
+for C in 'bin/flow-fac*.sh reject 7' "cd $E2E_REPO && bin/flow-fac*.sh confirm issue-7-j1-4-1"; do
+  tf_run auto "$C" "$TF_OTHER"
+  tf_expect none "no factory, auto mode: $C"
+done
+for C in 'flow-factory.sh reject 7' "cd $E2E_REPO && flow-factory.sh confirm issue-7-j1-4-1"; do
   tf_run auto "$C" "$TF_OTHER"
   tf_expect deny "no factory, auto mode: $C"
   e2e_expect_equal "$(tf_terminal "$C")" "$(tf_reason)" "the deny text, auto mode: $C"
 done
-tf_run default "cd $E2E_REPO && bin/flow-fac*.sh confirm issue-7-j1-4-1" "$TF_OTHER"
-e2e_expect_equal "$(tf_terminal "cd $E2E_REPO && bin/flow-fac*.sh confirm issue-7-j1-4-1")" "$(tf_reason)" "the deny text, default mode, cd <factory checkout> && a pattern call"
+tf_run default "cd $E2E_REPO && flow-factory.sh confirm issue-7-j1-4-1" "$TF_OTHER"
+e2e_expect_equal "$(tf_terminal "cd $E2E_REPO && flow-factory.sh confirm issue-7-j1-4-1")" "$(tf_reason)" "the deny text, default mode, cd <factory checkout> && a literal call"
+fi
+
+# ---------------------------------------------------------------- TF21
+if tf_want TF21; then
+_flow_test_begin "tier-factory: from a repository with no factory, a quoted regex and a variable program get the decision they had before the factory scan reached them (TF21)"
+fe_new tf21-quoted-regex
+e2e_repo main
+# Source: the B11 hook role (q-20261125T134642Z-39294d) and the item before
+# it: outside a factory the hook refuses only a call whose text names
+# flow-factory.sh or _flow_factory.py, so a command whose only engine-name
+# match is a quoted regex ([0-9a-f]{7} could match flow-factory.sh) gets
+# the decision it got at f5bda140, with jq and without it: none, read with
+# that commit's hook on 2026-11-26 from a scratch repository with no factory.
+# The same text with a literal engine call is still denied (design
+# person_channels L31, the terminal text). The scratch repository has no
+# factory folder, and the hook runs in it as Claude Code runs it: without
+# jq the hook cannot read the payload's cwd and reads its own.
+e2e_describe "payload cwd and hook cwd a repository with no factory folder, mode default, with jq and without: commands whose only engine-name match is a quoted regex and whose program is a variable; the same with a literal engine call"
+e2e_expect_equal no "$([ -e "$E2E_REPO/.flow/factory" ] && echo yes || echo no)" "the repository has no factory folder"
+for TF21_J in jq nojq; do
+  TF21_ENV=(); [ "$TF21_J" = nojq ] && TF21_ENV=("PATH=$(e2e_path_without jq)")
+  for C in "grep -oE '[0-9a-f]{7}' f; \$RUNNER \$ARGS" "\$RUNNER \$ARGS --match '[0-9a-f]{7}'"; do
+    tf_run ${TF21_ENV[@]+"${TF21_ENV[@]}"} default "$C" "$E2E_REPO"
+    tf_expect none "no factory, $TF21_J: $C"
+  done
+  C="grep -oE '[0-9a-f]{7}' f; flow-factory.sh reject 7"
+  tf_run ${TF21_ENV[@]+"${TF21_ENV[@]}"} default "$C" "$E2E_REPO"
+  tf_expect deny "no factory, $TF21_J: $C"
+  e2e_expect_equal "$(tf_terminal "$C")" "$(tf_reason)" "the deny text, $TF21_J: $C"
+done
 fi

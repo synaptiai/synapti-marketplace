@@ -66,6 +66,9 @@
 #   PS18 answer NI-<k> needs --choice, resolves to one of two jobs that share
 #        the id, or is taken outside needs_info and needs_human (R11), or
 #        is read through a J/questions that is a symbolic link
+#   PS17n a session's confirm through a name pattern (bin/flow-fac*.sh), which
+#        flow's hook does not read outside a factory, releases the park:
+#        from a repository with no factory, or after cd <factory checkout>
 #   PS19 rebuild loses the 1b fields a transition or replayed line carries,
 #        the logged commands_seen and labels_set lists, or write_seq; takes
 #        head_sha from the clone (R52, carry item 1); or applies a field a
@@ -1582,6 +1585,49 @@ e2e_expect_line "INTENT_CHANGED=issue-7-j1-40-1 recorded=$PS_H current=$PS_H2"
 e2e_expect_no_out "RAISED person_confirm"
 e2e_expect_equal 0 "$(ps_pending_count 7)" "pending files"
 e2e_expect_equal waiting_operator "$(ps_jq "$PS_J/job.json" .state)" "state"
+fi
+
+# ---------------------------------------------------------------- PS17n
+if ps_run PS17n; then
+_flow_test_begin "person: confirm through a name pattern from a session in a repository with no factory is refused by the engine (PS17n)"
+fe_new ps17n-pattern-no-factory
+# Source: impl-notes "B11 hook role" (q-20261125T134642Z-39294d): outside a
+# factory flow's PreToolUse hook reads only a literal engine name, so a
+# person call through a pattern from a repository with no factory is left
+# to the engine, which refuses it in a session whatever the hook does;
+# design person_channels L37-L38 (a claude ancestor is a session; confirm
+# from a session prints PERSON_CONFIRM_REQUIRED, exit 4); plan 2.3 confirm
+# case 1 (the parked job's pending intent is what confirm would release).
+# Inferred: from the repository with no factory the engine finds no factory
+# directory, so no probe record, for the cwd and refuses before any intent
+# is read (FACTORY_REFUSED=no_probe_record, exit 5, as observed).
+e2e_describe "job 7 parked by row 40 on its assign_label intent P; a session (claude-named ancestor) whose cwd is a repository with no factory runs <plugin>/bin/flow-fac*.sh confirm P there, then cd <factory checkout> && <plugin>/bin/flow-fac*.sh confirm P"
+ps_seed
+fe_enable
+fe_job 7 prepare
+ps_assign 7
+ps_waiting 7 issue-7-j1-40-1
+( _e2e_git_env; cd "$E2E_DIR" && git init -q own ) || _flow_assert_fail "$E2E_NAME: could not make the repository with no factory"
+e2e_expect_equal no "$([ -e "$E2E_DIR/own/.flow" ] && echo yes || echo no)" "the repository with no factory has no runtime folder"
+PS_GLOB="$E2E_ACTIVE_PLUGIN/bin/flow-fac*.sh"
+# The pattern resolves to the engine's wrapper and to nothing else.
+e2e_expect_equal "$PS_W" "$(cd "$E2E_DIR/own" && for f in $PS_GLOB; do printf '%s\n' "$f"; done)" "the pattern's one match"
+fe_session_stub s1 default /bin/bash -c 'cd "$1" && '"$PS_GLOB"' confirm issue-7-j1-40-1' ps17n "$E2E_DIR/own"
+e2e_expect_equal 5 "$E2E_RC" "from the repository with no factory: exit status ($E2E_ERR)"
+e2e_expect_equal "FACTORY_REFUSED=no_probe_record next: run the phase 0 probes" "$E2E_OUT" "from the repository with no factory: stdout"
+e2e_expect_no_out "RAISED person_confirm"
+e2e_expect_no_out "type the job key"
+e2e_expect_equal 0 "$(ps_pending_count 7)" "pending files after the call from the repository with no factory"
+e2e_expect_equal waiting_operator "$(ps_jq "$PS_J/job.json" .state)" "state after the call from the repository with no factory"
+fe_session_stub s1 default /bin/bash -c 'cd "$1" && cd "$2" && '"$PS_GLOB"' confirm issue-7-j1-40-1' ps17n "$E2E_DIR/own" "$E2E_REPO"
+e2e_expect_equal 4 "$E2E_RC" "cd <factory checkout> &&: exit status ($E2E_ERR)"
+e2e_expect_line "PERSON_CONFIRM_REQUIRED next: run flow-factory.sh confirm issue-7-j1-40-1 in a terminal"
+e2e_expect_no_out "RAISED person_confirm"
+e2e_expect_no_out "type the job key"
+e2e_expect_equal 0 "$(ps_pending_count 7)" "pending files after cd <factory checkout> &&"
+e2e_expect_equal waiting_operator "$(ps_jq "$PS_J/job.json" .state)" "state after cd <factory checkout> &&"
+e2e_expect_equal issue-7-j1-40-1 "$(ps_jq "$PS_J/job.json" .pending_intent.id)" "the pending intent after both calls"
+fe_session_stub_end s1
 fi
 
 # ---------------------------------------------------------------- PS18

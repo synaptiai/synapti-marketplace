@@ -7,8 +7,8 @@
 # <main checkout>/<runtime dir>/factory for the command's repository), and in
 # any repository for a session payload (neither FLOW_FACTORY_JOB nor
 # _DIRECTIVE set) that names flow-factory, _flow_factory or sessions/modes,
-# or holds a pattern that could match the engine's name, for the session
-# rules below and rule 4 (plan B11, decisions q-20261124T182001Z-5db5c0);
+# for the session rules below and rule 4 (plan B11, decisions
+# q-20261124T182001Z-5db5c0 and q-20261125T134642Z-39294d);
 # in both cases only for a payload that names flow-factory, _flow_factory or /factory, in
 # any case, also once quotes and backslashes are removed, or that holds a
 # pattern that could match only names like the engine's; in a worker session
@@ -1606,19 +1606,22 @@ _tf_person_rule() {
 }
 
 # _tg_person_rules — rule 4 outside a factory (tier-gate.sh calls it after
-# _tg_session_rules for a non-worker payload with factory text), for every
-# text that could run the engine: one that names flow-factory.sh or
-# _flow_factory.py (_tf_names_file), or holds a pattern that could match
-# either (_tf_names_glob), as in a factory (decisions
-# q-20261124T182001Z-5db5c0).
+# _tg_session_rules for a non-worker payload with factory text), for a text
+# that names flow-factory.sh or _flow_factory.py itself (_tf_names_file).
+# Outside a factory the hook is advice (decisions q-20261125T134642Z-39294d):
+# a text where only a pattern (bin/flow-fac*.sh, or a quoted regex such as
+# [0-9a-f]{7}) could match the engine's name is left alone here, at no cost
+# to commands in other repositories, and a person call run through such a
+# pattern is left to the engine's own refusal in a session (design
+# person_channels L38). In a factory every pattern call is still read.
 _tg_person_rules() {
   [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}" ] || return 0
   local text gtext parsed=0
   [ "${TF_JQ:-}" != "" ] || _tf_read
   if [ "$TF_JQ" = 1 ]; then text="$TF_CMD"; else text="$TF_RAW"; fi
+  _tf_names_file "$text" || return 0
   gtext="$text"
   if [ "$TF_JQ" = 0 ] && _tf_raw_value; then gtext="$TF_VAL"; fi
-  _tf_names_file "$text" || _tf_names_glob "$gtext" || return 0
   if [ "$TF_JQ" = 1 ]; then
     if [ "${TF_SCANNED:-0}" = 1 ]; then parsed=1
     elif _tf_names_any "$text" || case "$text" in */flow-factory*) true ;; *) false ;; esac; then
