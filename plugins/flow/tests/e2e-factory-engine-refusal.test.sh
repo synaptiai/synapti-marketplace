@@ -547,6 +547,8 @@ for FR_MODE in exits blank; do
   else
     e2e_expect_equal "4|PERSON_ONLY_REFUSED=ancestry_unreadable" "$(cat "$FR_D/child.rc")|$FR_OUT" \
       "blank: a live ancestor ps prints nothing for is refused"
+    e2e_expect_equal 1 "$(wc -l < "$FR_D/ps-watched.log" | tr -d ' ')" \
+      "blank: P was asked for once (the walk does not keep reading a parent that did not change)"
   fi
 done
 fi
