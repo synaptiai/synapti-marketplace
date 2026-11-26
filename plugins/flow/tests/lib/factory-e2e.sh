@@ -150,6 +150,7 @@ _fe_kill_group() {
 # alone); then wait up to 5 s for them to be gone.
 _fe_cleanup() {
   local f lpid lstart cpgid cstart pid start i alive t
+  FE_TMP_LEFT=()
   [ -n "${E2E_ROOT:-}" ] && [ -d "$E2E_ROOT" ] || return 0
   : > "$E2E_ROOT/fe-killed"
   while IFS= read -r -d '' f; do
@@ -175,19 +176,29 @@ _fe_cleanup() {
     [ -z "$alive" ] && break
     sleep 0.1
   done
-  # Each job's temp folder in /tmp (plan 1c B8), by its exact path, once
-  # the launchers are gone (one still running could make it again): a link
-  # is removed, never followed; a folder of this user's is deleted with find,
-  # which does not follow links inside it.
+  # Each job's temp folder in /tmp (plan 1c B8), listed here while the job
+  # files exist and removed by _fe_tmp_cleanup after _e2e_cleanup: a launch
+  # that next started detached is in no lease, and one still running could
+  # make the folder again until the scratch folder it reads is gone.
   while IFS= read -r -d '' f; do
     t=$(fe_job_tmp "$(jq -r '.io_dir // empty' "$f" 2>/dev/null)")
-    [ -n "$t" ] || continue
+    [ -n "$t" ] && FE_TMP_LEFT+=("$t")
+  done < <(find "$E2E_ROOT" -name job.json -type f -print0 2>/dev/null)
+}
+
+# _fe_tmp_cleanup — remove each listed temp folder by its exact path: a link
+# or a file is removed, never followed; a folder of this user's is deleted
+# with find, which does not follow links inside it.
+_fe_tmp_cleanup() {
+  local t
+  for t in ${FE_TMP_LEFT[@]+"${FE_TMP_LEFT[@]}"}; do
     if [ -L "$t" ] || [ -f "$t" ]; then rm -f "$t"
     elif [ -d "$t" ] && [ -O "$t" ]; then find "$t" -delete 2>/dev/null
     fi
-  done < <(find "$E2E_ROOT" -name job.json -type f -print0 2>/dev/null)
+  done
+  return 0
 }
-trap '_fe_cleanup; _e2e_cleanup' EXIT
+trap '_fe_cleanup; _e2e_cleanup; _fe_tmp_cleanup' EXIT
 
 # The interpreter the probe record names: the PYTHON= line of
 # `flow-factory.sh probe --resolve-python`, resolved once per test file with
