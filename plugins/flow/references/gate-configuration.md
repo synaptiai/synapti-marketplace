@@ -209,7 +209,7 @@ One row per setting. The default is the value in the plugin's `settings.json` (o
 | `flow.factory.label` | `flow:factory` | `bin/_flow_factory_next.py` and `bin/_flow_factory_issue.py`: the label that makes an open issue a factory job. The issue module takes vouch_at from the latest event that added it, and reads a trusted removal of it after vouch_at as a cancel |
 | `flow.factory.concurrency` | `1` | `bin/_flow_factory_next.py`: jobs holding a worker slot at once, 1 to 4; a value above 4 reads as 4, and one below 1 as `1` |
 | `flow.factory.maxOpenJobs` | `5` | `bin/_flow_factory_next.py`: open jobs at once |
-| `flow.factory.leaseSeconds` | `180` | `bin/_flow_factory_next.py`: a lease with no heartbeat for this long has expired |
+| `flow.factory.leaseSeconds` | `180` | `bin/_flow_factory_next.py`: a lease with no heartbeat for this long has expired. `bin/_flow_factory_questions.py`: a worker's `await` counts only leases whose heartbeat is younger than this |
 | `flow.factory.heartbeatSeconds` | `60` | `bin/_flow_factory_launch.py`: how often a launcher renews its lease. `bin/_flow_factory_next.py`: the grace time; when a lease has gone `leaseSeconds` without a heartbeat but its launcher is still running, `next` waits this long once more before it revokes the lease and stops the run |
 | `flow.factory.nextBudgetSeconds` | `60` | `bin/_flow_factory_next.py`: the time one `next` pass may take |
 | `flow.factory.syncIntervalSeconds` | `60` | `bin/_flow_factory_next.py`: the least time between two GitHub syncs; `0` syncs every pass. `bin/_flow_factory_staleness.py`: also the least time between two re-runs of the environment check |

@@ -432,7 +432,7 @@ e2e_expect_line "FACTORY_REFUSED=stage_budget_exhausted stage=build remaining=0.
 _flow_test_begin "factory engine: a moved factory directory is refused before the module runs (ST11, B.3)"
 fe_new st-path-changed
 # Source of the expected values: amendment B.3; plan 2.7 order (step 1b, then the gate, then the path check).
-e2e_describe "enabled; next's module prints REACHED next. The pointer names /elsewhere/factory: next prints factory_path_changed, exit 5, and F is not created. With no pointer, and with fe_record's pointer, next is reached. wait prints not_built with the wrong pointer; the disabled line comes before the path check"
+e2e_describe "enabled; next's module prints REACHED next. The pointer names /elsewhere/factory: next prints factory_path_changed, exit 5, and F is not created. With no pointer, and with fe_record's pointer, next is reached. wait prints not_built with the wrong pointer, question the path check's line and await PARK; the disabled line comes before the path check"
 e2e_repo main
 fe_enable
 st_next_module 'def cmd_next(a):
@@ -446,10 +446,16 @@ e2e_expect_equal "FACTORY_REFUSED=factory_path_changed recorded=/elsewhere/facto
 if [ -e "$ST_F" ]; then e2e_expect_equal "absent" "present" "F after the refusal"; else e2e_expect_equal "absent" "absent" "F after the refusal"; fi
 fe_direct wait
 e2e_expect_equal "5 FACTORY_REFUSED=not_built" "$E2E_RC $E2E_OUT" "wait with the wrong pointer"
-for ST_SUB in run question runner await; do
+for ST_SUB in run runner; do
   fe_direct "$ST_SUB"
   e2e_expect_equal "5 FACTORY_REFUSED=not_built" "$E2E_RC $E2E_OUT" "$ST_SUB with the wrong pointer"
 done
+# question and await are built (plan 1c B13 step 7): question gets the path
+# check's line; await prints PARK, exit 0, for any refusal.
+fe_direct question q-20261126T100000Z-aaaaaa
+e2e_expect_equal "5 FACTORY_REFUSED=factory_path_changed recorded=/elsewhere/factory current=$ST_F" "$E2E_RC $E2E_OUT" "question with the wrong pointer"
+fe_direct await q-20261126T100000Z-aaaaaa --max-seconds 0
+e2e_expect_equal "0 PARK" "$E2E_RC $E2E_OUT" "await with the wrong pointer"
 fe_settings '{}'
 fe_direct next --executor headless
 e2e_expect_equal "5 FACTORY_REFUSED=disabled next: set flow.factory.enabled" "$E2E_RC $E2E_OUT" "disabled before the path check"

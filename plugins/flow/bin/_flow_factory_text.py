@@ -195,8 +195,10 @@ def _quote(text):
     return ["> " + line for line in (_neutralise(text).splitlines() or [""])]
 
 
-def _fence(name, lines):
-    return ["<<<UNTRUSTED_ISSUE_%s>>>" % name] + lines + ["<<<END_UNTRUSTED_ISSUE_%s>>>" % name, ""]
+def _fence(name, lines, prefix="UNTRUSTED_ISSUE"):
+    """lines between <<<PREFIX_NAME>>> and <<<END_PREFIX_NAME>>>, then an empty
+    line. Worker text uses the prefix UNTRUSTED_WORKER (plan 1c B13 step 6)."""
+    return ["<<<%s_%s>>>" % (prefix, name)] + lines + ["<<<END_%s_%s>>>" % (prefix, name), ""]
 
 
 def render_issue_md(items, others):

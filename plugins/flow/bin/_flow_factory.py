@@ -8665,11 +8665,25 @@ def main(argv):
     person = ("answer", "approve-spec", "confirm", "feedback", "rework", "retry", "reject", "cancel")
     engine = {"next": ("_flow_factory_next", "cmd_next"), "status": ("_flow_factory_person", "cmd_status"),
               "context": ("_flow_factory_person", "cmd_context"), "rebuild": ("_flow_factory_person", "cmd_rebuild"),
-              "launch": ("_flow_factory_launch", "cmd_launch"), "report": ("_flow_factory_launch", "cmd_report")}
+              "launch": ("_flow_factory_launch", "cmd_launch"), "report": ("_flow_factory_launch", "cmd_report"),
+              "question": ("_flow_factory_questions", "cmd_question")}
     engine.update({p: ("_flow_factory_person", "cmd_person") for p in person})
-    if argv[:1] and argv[0] in ("wait", "run", "question", "runner", "await"):
+    if argv[:1] and argv[0] in ("wait", "run", "runner"):
         print("FACTORY_REFUSED=not_built")
         return 5
+    if argv[:1] == ["await"]:
+        # A worker's await (plan 1c B13 step 7): outside the enabled gate (a
+        # worker that started before the factory was disabled still gets a
+        # line it acts on), and any refusal, the factory path check
+        # included (run by cmd_await on the factory it serves), prints PARK,
+        # exit 0: a worker told to stop only on PARK would otherwise retry
+        # until the stage timeout.
+        try:
+            import _flow_factory_questions
+            return _flow_factory_questions.cmd_await(argv[1:])
+        except (Refused, ImportError, OSError, ValueError):
+            print("PARK")
+            return 0
     if argv[:1] and argv[0] in engine:
         sub = argv[0]
         name, fn = engine[sub]

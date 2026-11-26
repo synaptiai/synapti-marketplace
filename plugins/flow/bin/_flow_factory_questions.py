@@ -1,23 +1,46 @@
-"""[flow] The engine's question records (plan 1c B12; decisions Q6: the engine
-owns the hold record).
+"""[flow] The engine's question records and the question hold (plan 1c B12,
+B13; decisions Q6: the engine owns the hold record).
 
 A job's question record is J/questions/<qid>.json. Intake writes one per
 needs-info question (NI-<k>) with job, id, text and round. A worker's
 blocking question (q-<time>-<hex>, flow-question.sh's id form) gets one more
-set of fields, which phase 1c B13 writes:
+set of fields, which write_raised writes when a scan raises it:
   stage         the stage whose worker asked it
   directive     that worker's directive id
   hold          held (the worker polls await), parked, answered or null
   held_since    when the hold began
   polls         the number of await polls the engine has read
   poll_bytes    how far into the io poll record the engine has read
-  answer_event  the person_answer event that answered it, or null
+  answer_event  the engine's person_answer event that answered it, or null:
+                {"event": "person_answer", "choice": <option number>,
+                 "answer": <option text>, "at": <time>} (shape Inferred,
+                B13 slice 1; the row 67c handler writes it)
 
-This module has the reader only; the writers come with B13.
+The worker's store is flow-question.sh's: one YAML file per question,
+<clone>/<runtime dir>/questions/<id>.yaml. The engine reads it itself
+(read_store, scan), never through flow-question.sh, and never follows a link
+or reads more than STORE_CAP bytes of a file.
+
+await (cmd_await) runs in the worker, inside its sandbox, where /bin/ps cannot
+run (impl-notes "B13 step 0"). So it finds its factory as the wrapper does,
+with FLOW_FACTORY_MAIN as the last source (await only; user decision
+q-20261126T134923Z-99b25f), judges a lease live from its fields (revoked_at
+null, heartbeat_at within leaseSeconds), and takes its job from the one live
+lease whose io folder it can write a probe file into (decisions "Free
+checks"; the sandbox lets a worker write only its own job's io and state).
+It writes only its poll record, <io>/out/await-polls.jsonl, takes no lock
+and writes nothing under F.
 
 API:
-  QID                       the two id forms a record can have
+  QID, STORE_QID            the record id forms; flow-question.sh's id form
   hold_of(paths, job_key, qid) -> dict or None
+  read_store(paths, job, only=None) -> Store(records, refused, unreadable)
+  scan(paths, job, only=None) -> Scan(questions, refused, unreadable)
+  write_raised(paths, job, question, directive=None, stage=None) -> record
+  count_polls(paths, job, present, now=None) -> [status line]
+  python_bin(paths, interpreter) -> F/python-bin
+  redact_token(data) -> data with the read-only token and ghp_ forms as <token>
+  cmd_await(argv), cmd_question(argv)
 """
 
 # The guard below must stay verbatim (tests/syspath-guard.test.sh matches it)
@@ -33,18 +56,64 @@ except OSError:
     _flow_cwd = None
 sys.path[:] = [p for p in sys.path if p and os.path.isabs(p) and os.path.realpath(p) != _flow_cwd]
 
+import collections
 import json
 import re
+import stat
+import subprocess
+import time
+from datetime import UTC, datetime
 
+import _flow_factory as ff
+from _flow_factory import Refused
 import _flow_factory_jobs as jobs
+from _journal_atomic import JournalAtomicError, _atomic_write
 
 # NI-<k> (intake) or flow-question.sh's id (q-<UTC time>-<6 hex>).
 QID = re.compile(r"^(NI-[1-9][0-9]*|q-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6})$")
+# flow-question.sh's id pattern (bin/flow-question.sh ID_RE).
+STORE_QID = re.compile(r"^q-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$")
+STORE_NAME = re.compile(r"^(q-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6})\.yaml$")
+RECORD_NAME = re.compile(r"^(q-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6})\.json$")
 JOB_KEY = re.compile(r"^issue-([1-9][0-9]*)-j[1-9][0-9]*$")
+JOB_FOLDER = re.compile(r"^issue-([1-9][0-9]*)$")
 HOLDS = ("held", "parked", "answered", None)
 # A record holds a question's text and a few fields; anything larger is not
 # one the engine wrote.
 RECORD_CAP = 256 * 1024
+# A store file larger than this is refused, never partly read (Inferred).
+STORE_CAP = 64 * 1024
+# Lease files and job files await reads: the engine writes them small.
+LEASE_CAP = 64 * 1024
+POLLS = "await-polls.jsonl"
+# The poll record's cap: askHoldPolls lines of up to 512 bytes, at least
+# 64 KiB (Inferred).
+POLL_LINE_BYTES = 512
+POLL_MIN_CAP = 64 * 1024
+LEASE_SECONDS = 180
+# The longest --max-seconds await honours in one call.
+MAX_WAIT = 600
+RUNTIME_DIR_TIMEOUT = 30
+# question --prompt: the whole quoted body, the situation and each option
+# (spec Failure modes: capped at 4,000).
+PROMPT_CAP = 4000
+SITUATION_CAP = 2500
+OPTION_CAP = 300
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+Store = collections.namedtuple("Store", "records refused unreadable")
+Scan = collections.namedtuple("Scan", "questions refused unreadable")
+
+
+def _jdir(paths, n):
+    return jobs.job_dir(paths, n)
+
+
+def _why(refusal):
+    """The reason=<why> part of a worker_file_refused or
+    worker_folder_refused Refused."""
+    text = str(refusal)
+    return text.rsplit(" reason=", 1)[1] if " reason=" in text else text
 
 
 def hold_of(paths, job_key, qid):
@@ -60,7 +129,7 @@ def hold_of(paths, job_key, qid):
     m = JOB_KEY.match(job_key)
     if not m or not QID.match(qid):
         return None
-    folder = os.path.join(jobs.job_dir(paths, int(m.group(1))), "questions")
+    folder = os.path.join(_jdir(paths, int(m.group(1))), "questions")
     if os.path.islink(folder) or not os.path.isdir(folder):
         return None
     try:
@@ -76,3 +145,721 @@ def hold_of(paths, job_key, qid):
     if rec.get("hold") not in HOLDS:
         return None
     return rec
+
+
+# ---------------------------------------------------------------- the token
+
+_TOKEN = []
+
+
+def _keychain_token():
+    """The read-only token the Keychain holds for
+    flow.factory.worker.ghTokenKeychainService, read once per process; None
+    when unset, missing or unreadable."""
+    if not _TOKEN:
+        token = None
+        try:
+            service = ff.token_service(jobs.setting)
+            if service:
+                token, _why_not = ff.read_keychain_token(service)
+        except (OSError, ValueError, Refused):
+            token = None
+        _TOKEN.append(token or None)
+    return _TOKEN[0]
+
+
+def redact_token(data):
+    """data (str or bytes) with the read-only token's value and every match
+    of GitHub's token forms (SECRET_FORMS[0]) replaced by <token>. The forms
+    are replaced even when the Keychain cannot be read. A token the worker
+    encoded (reversed, spaced, base64) is not found (a stated residual)."""
+    text = isinstance(data, str)
+    raw = data.encode("utf-8", "surrogateescape") if text else bytes(data)
+    token = _keychain_token()
+    if token:
+        raw = raw.replace(token.encode("utf-8", "surrogateescape"), b"<token>")
+    raw = ff.SECRET_FORMS[0][0].sub(b"<token>", raw)
+    return raw.decode("utf-8", "surrogateescape") if text else raw
+
+
+# ---------------------------------------------------------------- the store
+
+def guarded_env(fdir):
+    """The environment for a script run in a job clone (plan 1c B13 contract,
+    "The guarded environment"): the engine's git variables, with the hooks
+    folder and fsmonitor set through GIT_CONFIG_COUNT, since a script's own
+    git gets no -c flags. Writes nothing (the folder names are F's; await
+    runs where F cannot be written)."""
+    import _flow_factory_git as fgit
+    gdir = os.path.join(fdir, "git")
+    env = {k: v for k, v in os.environ.items() if k not in fgit.DROPPED_VARS}
+    env.pop("PYTHONPATH", None)
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.path.join(gdir, "global.config"),
+               GIT_TERMINAL_PROMPT="0", GIT_CONFIG_COUNT="2",
+               GIT_CONFIG_KEY_0="core.hooksPath", GIT_CONFIG_VALUE_0=os.path.join(gdir, "empty-hooks"),
+               GIT_CONFIG_KEY_1="core.fsmonitor", GIT_CONFIG_VALUE_1="false")
+    return env
+
+
+def _runtime_dir(paths, clone):
+    """(<runtime dir> of the clone, None) or (None, the unreadable reason):
+    flow-question.sh's location rule, bin/flow-runtime-dir.sh run with cwd
+    the clone, the guarded environment and a timeout."""
+    try:
+        r = subprocess.run([os.path.join(ff.BIN_DIR, "flow-runtime-dir.sh")], cwd=clone, env=guarded_env(paths.fdir),
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                           timeout=RUNTIME_DIR_TIMEOUT, check=False)
+    except subprocess.TimeoutExpired:
+        return None, "question_store_unreadable (the runtime folder lookup timed out)"
+    except (OSError, ValueError):
+        return None, "question_store_unreadable (the runtime folder lookup did not start)"
+    if r.returncode != 0:
+        return None, f"question_store_unreadable (the runtime folder lookup exited {r.returncode})"
+    try:
+        rel = r.stdout.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        rel = ""
+    if not rel or "\n" in rel or os.path.isabs(rel):
+        return None, "question_store_unreadable (the runtime folder lookup printed no folder)"
+    return rel, None
+
+
+def read_store(paths, job, only=None):
+    """Store(records {qid: record}, refused [(name, reason)], unreadable) of
+    job's clone store. Every record is a mapping whose id is its file's id;
+    no other filter. unreadable names why the store could not be read at all
+    (the clone's config changed, the runtime folder lookup failed, PyYAML
+    is missing); a store folder that does not exist yet is empty. Each level
+    from the clone down to the store folder must be a real folder (a link is
+    refused, nothing is created or removed); only names <id>.yaml with the
+    store's id pattern are read, each through read_worker_file (STORE_CAP),
+    so a link, a FIFO, a device or a larger file is refused, never followed
+    or partly read. With only, just that id's file is read."""
+    import _flow_factory_git as fgit
+    clone = job.get("worktree") if isinstance(job, dict) else None
+    n = job.get("issue") if isinstance(job, dict) else None
+    if not isinstance(clone, str) or not os.path.isabs(clone) or not isinstance(n, int):
+        return Store({}, [], "question_store_unreadable (the job names no clone)")
+    try:
+        st = os.lstat(clone)
+    except OSError:
+        return Store({}, [], "question_store_unreadable (the clone is missing)")
+    if not stat.S_ISDIR(st.st_mode):
+        return Store({}, [], "question_store_unreadable (the clone is not a folder)")
+    changed = fgit.config_changed(clone, os.path.join(_jdir(paths, n), "clone-config"))
+    if changed:
+        return Store({}, [], f"clone_config_changed file={changed[0]} key={changed[1]}")
+    rel, why = _runtime_dir(paths, clone)
+    if why:
+        return Store({}, [], why)
+    try:
+        import yaml
+    except ImportError:
+        return Store({}, [], "question_store_unreadable (import yaml failed)")
+    store = os.path.normpath(os.path.join(clone, rel, "questions"))
+    shown = os.path.relpath(store, clone)
+    try:
+        jobs.real_dir_or_refuse(store, clone)
+    except Refused as e:
+        if _why(e) == "missing":
+            return Store({}, [], None)
+        return Store({}, [(shown, _why(e))], None)
+    try:
+        names = sorted(os.listdir(store))
+    except OSError as e:
+        return Store({}, [(shown, f"unreadable ({e.strerror})")], None)
+    records, refused = {}, []
+    for name in names:
+        m = STORE_NAME.match(name)
+        if not m or (only is not None and m.group(1) != only):
+            continue
+        qid = m.group(1)
+        try:
+            data = jobs.read_worker_file(os.path.join(store, name), STORE_CAP)
+        except Refused as e:
+            refused.append((name, _why(e)))
+            continue
+        try:
+            rec = yaml.safe_load(data.decode("utf-8"))
+        except UnicodeDecodeError:
+            refused.append((name, "not_utf8"))
+            continue
+        except yaml.YAMLError:
+            refused.append((name, "not_yaml"))
+            continue
+        if not isinstance(rec, dict):
+            refused.append((name, "not_mapping"))
+            continue
+        if rec.get("id") != qid:
+            refused.append((name, "id_mismatch"))
+            continue
+        records[qid] = rec
+    return Store(records, refused, None)
+
+
+def _other_job(paths, n, qid):
+    """The job key of another job (not issue n) that has a record for qid in
+    its J/questions, or None."""
+    jroot = os.path.join(paths.fdir, "jobs")
+    try:
+        names = os.listdir(jroot)
+    except OSError:
+        return None
+    for name in sorted(names):
+        m = JOB_FOLDER.match(name)
+        if not m or int(m.group(1)) == n:
+            continue
+        path = os.path.join(jroot, name, "questions", qid + ".json")
+        if not os.path.lexists(path):
+            continue
+        try:
+            rec = json.loads(jobs.read_worker_file(path, RECORD_CAP).decode("utf-8"))
+            key = rec.get("job") if isinstance(rec, dict) else None
+        except (Refused, UnicodeDecodeError, ValueError):
+            key = None
+        return key if isinstance(key, str) and JOB_KEY.match(key) else name
+    return None
+
+
+def scan(paths, job, only=None):
+    """Scan(questions, refused, unreadable): the store's records (read_store)
+    that the engine may raise as question_stored: blocking yes, issue the
+    job's, status open, and no other job holding a record for the id (that
+    id is refused naming the other job). Writes nothing."""
+    store = read_store(paths, job, only)
+    questions, refused = [], list(store.refused)
+    for qid in sorted(store.records):
+        rec = store.records[qid]
+        if rec.get("blocking") != "yes" or rec.get("issue") != job.get("issue") or rec.get("status") != "open":
+            continue
+        other = _other_job(paths, job["issue"], qid)
+        if other:
+            refused.append((qid, f"other_job={other}"))
+            continue
+        questions.append(rec)
+    return Scan(questions, refused, store.unreadable)
+
+
+# ---------------------------------------------------------------- writers
+
+def _questions_dir(paths, n):
+    """J/questions of issue n, made when missing; refused when it is a link
+    or not a folder."""
+    folder = os.path.join(_jdir(paths, n), "questions")
+    try:
+        st = os.lstat(folder)
+    except FileNotFoundError:
+        try:
+            os.mkdir(folder, 0o700)
+        except OSError as e:
+            raise Refused(f"worker_folder_refused path={folder} reason=unwritable ({e.strerror})")
+        return folder
+    except OSError as e:
+        raise Refused(f"worker_folder_refused path={folder} reason=unreadable ({e.strerror})")
+    if stat.S_ISLNK(st.st_mode):
+        raise Refused(f"worker_folder_refused path={folder} reason=link")
+    if not stat.S_ISDIR(st.st_mode):
+        raise Refused(f"worker_folder_refused path={folder} reason=not_folder")
+    return folder
+
+
+def _write_record(paths, n, rec):
+    folder = _questions_dir(paths, n)
+    try:
+        _atomic_write(os.path.join(folder, rec["id"] + ".json"), json.dumps(rec, sort_keys=True) + "\n")
+    except JournalAtomicError as e:
+        raise Refused(f"question_record_unwritable qid={rec['id']} {e.summary}")
+
+
+def write_raised(paths, job, question, directive=None, stage=None):
+    """The hold record of a question the scan raises (B12's layout, hold
+    null), written under the job's lock before the event is applied; the
+    record already there is returned unchanged. A qid another job holds a
+    record for is refused (question_store_refused) before anything is
+    written. The text is the question's situation through redact_token."""
+    n = job["issue"]
+    jobs._need_job_lock(n)
+    qid = question.get("id")
+    if not isinstance(qid, str) or not STORE_QID.match(qid):
+        raise Refused(f"question_store_refused qid={qid} reason=id")
+    other = _other_job(paths, n, qid)
+    if other:
+        raise Refused(f"question_store_refused qid={qid} other_job={other}")
+    existing = hold_of(paths, job["key"], qid)
+    if existing is not None:
+        return existing
+    if os.path.lexists(os.path.join(_jdir(paths, n), "questions", qid + ".json")):
+        raise Refused(f"question_store_refused qid={qid} reason=record_unreadable")
+    rec = {"job": job["key"], "id": qid, "text": redact_token(str(question.get("situation") or "")),
+           "stage": stage or job.get("state"), "directive": directive or job.get("directive"), "hold": None,
+           "held_since": None, "polls": 0, "poll_bytes": 0, "answer_event": None}
+    _write_record(paths, n, rec)
+    return rec
+
+
+def set_hold(paths, job, qid, **fields):
+    """Update fields of job's hold record for qid under the job's lock and
+    return it; None when there is no such record."""
+    jobs._need_job_lock(job["issue"])
+    rec = hold_of(paths, job["key"], qid)
+    if rec is None:
+        return None
+    rec = dict(rec, **fields)
+    _write_record(paths, job["issue"], rec)
+    return rec
+
+
+def _epoch(text):
+    if not isinstance(text, str):
+        return None
+    try:
+        return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp()
+    except ValueError:
+        return None
+
+
+def poll_cap():
+    return max(jobs.ask_hold_polls() * POLL_LINE_BYTES, POLL_MIN_CAP)
+
+
+def _lines_for(data, qid):
+    """(the number of complete lines of data that name qid, the bytes those
+    complete lines take). A last line with no newline is not counted."""
+    end = data.rfind(b"\n") + 1
+    count = 0
+    for line in data[:end].split(b"\n"):
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            continue
+        if isinstance(obj, dict) and obj.get("qid") == qid:
+            count += 1
+    return count, end
+
+
+def count_polls(paths, job, present, now=None):
+    """The engine's poll count at a pass (plan 1c B13 contract), under the
+    job's lock: for each held question of the job, the poll record's lines
+    for its qid past poll_bytes are added to polls and poll_bytes moves past
+    them. The question is parked when the poll record is shorter than
+    poll_bytes (truncated or replaced), when read_worker_file refuses it (a
+    link, a FIFO, a device, over the cap), at askHoldPolls, at askHoldSeconds
+    since held_since, and when present (interactive_presence at this pass)
+    is false. Returns one status line per park."""
+    n = job["issue"]
+    jobs._need_job_lock(n)
+    now = time.time() if now is None else now
+    folder = os.path.join(_jdir(paths, n), "questions")
+    if os.path.islink(folder) or not os.path.isdir(folder):
+        return []
+    io_dir = job.get("io_dir")
+    path = os.path.join(io_dir, "out", POLLS) if isinstance(io_dir, str) else None
+    limit, seconds = jobs.ask_hold_polls(), jobs.ask_hold_seconds()
+    lines = []
+    for name in sorted(os.listdir(folder)):
+        m = RECORD_NAME.match(name)
+        if not m:
+            continue
+        qid = m.group(1)
+        rec = hold_of(paths, job["key"], qid)
+        if rec is None or rec.get("hold") != "held":
+            continue
+        polls = rec.get("polls") if isinstance(rec.get("polls"), int) and rec["polls"] >= 0 else 0
+        start = rec.get("poll_bytes") if isinstance(rec.get("poll_bytes"), int) and rec["poll_bytes"] >= 0 else 0
+        reason = None
+        try:
+            data = jobs.read_worker_file(path, poll_cap()) if path else b""
+        except Refused as e:
+            data = None
+            why = _why(e)
+            if why == "missing":
+                data = b""
+            else:
+                lines.append(f"question_store_refused job={job['key']} qid={qid} reason={why}")
+                reason = "refused"
+        if reason is None and len(data) < start:
+            reason = "truncated"
+        if reason is None:
+            got, used = _lines_for(data[start:], qid)
+            polls, start = polls + got, start + used
+            held_since = _epoch(rec.get("held_since"))
+            if polls >= limit:
+                reason = "polls"
+            elif held_since is not None and now - held_since >= seconds:
+                reason = "seconds"
+            elif not present:
+                reason = "no_presence"
+        fields = {"polls": polls, "poll_bytes": start}
+        if reason is not None:
+            fields["hold"] = "parked"
+            if reason != "refused":
+                lines.append(f"question_parked job={job['key']} qid={qid} reason={reason}")
+        if fields != {"polls": rec.get("polls"), "poll_bytes": rec.get("poll_bytes")}:
+            _write_record(paths, n, dict(rec, **fields))
+    return lines
+
+
+def python_bin(paths, interpreter):
+    """F/python-bin, an engine-made folder (mode 0700, a link or a file there
+    refused) holding python3: a two-line script that execs the recorded
+    interpreter, written with _atomic_write, mode 0700. A script, not a link:
+    a venv's interpreter reached through a link may not find its pyvenv.cfg.
+    Rewritten when it names another interpreter."""
+    folder = os.path.join(paths.fdir, "python-bin")
+    try:
+        st = os.lstat(folder)
+    except FileNotFoundError:
+        st = None
+    except OSError as e:
+        raise Refused(f"worker_folder_refused path={folder} reason=unreadable ({e.strerror})")
+    if st is None:
+        try:
+            os.mkdir(folder, 0o700)
+        except OSError as e:
+            raise Refused(f"worker_folder_refused path={folder} reason=unwritable ({e.strerror})")
+    elif stat.S_ISLNK(st.st_mode):
+        raise Refused(f"worker_folder_refused path={folder} reason=link")
+    elif not stat.S_ISDIR(st.st_mode):
+        raise Refused(f"worker_folder_refused path={folder} reason=not_folder")
+    os.chmod(folder, 0o700)
+    script = "#!/bin/sh\nexec '" + interpreter.replace("'", "'\\''") + "' \"$@\"\n"
+    path = os.path.join(folder, "python3")
+    current = None
+    if os.path.isfile(path) and not os.path.islink(path):
+        try:
+            current = jobs.read_worker_file(path, STORE_CAP).decode("utf-8")
+        except (Refused, UnicodeDecodeError):
+            current = None
+    if current != script:
+        try:
+            _atomic_write(path, script)
+        except JournalAtomicError as e:
+            raise Refused(f"worker_folder_refused path={folder} reason=unwritable ({e.summary})")
+    os.chmod(path, 0o700)
+    return folder
+
+
+# ---------------------------------------------------------------- await
+
+def _has_record(fdir):
+    return bool(fdir) and os.path.isfile(os.path.join(fdir, "probes.json"))
+
+
+def await_paths():
+    """The Paths await serves, found as the wrapper finds F for it: the
+    outermost launcher ancestor's factory (none when the ancestry cannot be
+    read, as inside the sandbox), else the cwd's; when that F holds no probe
+    record, the factory of FLOW_FACTORY_MAIN by the same cwd rule (await
+    only). None when none of them holds a record."""
+    import _flow_factory_caller as fcaller
+    try:
+        fdir = fcaller._launcher_dir(fcaller.ancestry())
+    except fcaller.AncestryUnreadable:
+        fdir = None
+    if not fdir:
+        fdir = fcaller._cwd_factory_dir()
+    if not _has_record(fdir):
+        main = os.environ.get("FLOW_FACTORY_MAIN") or ""
+        fdir = fcaller._cwd_factory_dir(main) if os.path.isabs(main) and os.path.isdir(main) else None
+        if not _has_record(fdir):
+            return None
+    fdir = os.path.abspath(fdir)
+    found = jobs.resolve(cwd=fdir, create=False)
+    return jobs.Paths(found.main, fdir, found.plugin)
+
+
+def _read_json(path, cap):
+    try:
+        obj = json.loads(jobs.read_worker_file(path, cap).decode("utf-8"))
+    except (Refused, UnicodeDecodeError, ValueError):
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def _lease_seconds():
+    value = jobs.setting("flow.factory.leaseSeconds", LEASE_SECONDS)
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else LEASE_SECONDS
+
+
+def live_lease_jobs(paths, now=None):
+    """[job] for each live lease in F (revoked_at null, heartbeat_at within
+    leaseSeconds; judged from its fields alone, since ps cannot run in the
+    sandbox), whose directive is its job's current one."""
+    now = time.time() if now is None else now
+    window = _lease_seconds()
+    jroot = os.path.join(paths.fdir, "jobs")
+    out = []
+    try:
+        names = sorted(os.listdir(jroot))
+    except OSError:
+        return out
+    for name in names:
+        m = JOB_FOLDER.match(name)
+        if not m:
+            continue
+        n = int(m.group(1))
+        ddir = os.path.join(jroot, name, "directives")
+        if os.path.islink(os.path.join(jroot, name)) or os.path.islink(ddir) or not os.path.isdir(ddir):
+            continue
+        job = None
+        for lname in sorted(os.listdir(ddir)):
+            if not lname.endswith(".lease.json"):
+                continue
+            lease = _read_json(os.path.join(ddir, lname), LEASE_CAP)
+            if not lease or lease.get("revoked_at") is not None:
+                continue
+            beat = _epoch(lease.get("heartbeat_at"))
+            if beat is None or now - beat >= window or beat - now > window:
+                continue
+            if job is None:
+                job = jobs.read_job(paths, n)
+            if isinstance(job, dict) and lease.get("directive") == job.get("directive") \
+                    and lease.get("directive") == lname[:-len(".lease.json")]:
+                out.append(job)
+                break
+    return out
+
+
+def _io_writable(io_dir):
+    """Whether this process can make a file in io_dir (a real folder): a
+    probe file made with O_EXCL and O_NOFOLLOW, then removed."""
+    if not isinstance(io_dir, str) or not os.path.isabs(io_dir):
+        return False
+    try:
+        if not stat.S_ISDIR(os.lstat(io_dir).st_mode):
+            return False
+        probe = os.path.join(io_dir, ".await-probe-%d-%s" % (os.getpid(), os.urandom(4).hex()))
+        fd = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    except OSError:
+        return False
+    os.close(fd)
+    try:
+        os.unlink(probe)
+    except OSError:
+        pass
+    return True
+
+
+def _own_polls(path, qid):
+    """The number of lines for qid in the poll record, or None when the
+    record is refused (a link, not a regular file, over the cap)."""
+    try:
+        data = jobs.read_worker_file(path, poll_cap())
+    except Refused as e:
+        return 0 if _why(e) == "missing" else None
+    return _lines_for(data, qid)[0]
+
+
+def _append_poll(path, line):
+    """Append one JSON line to the poll record: never through a link, and
+    only to a regular file."""
+    out = os.path.dirname(path)
+    try:
+        if not stat.S_ISDIR(os.lstat(out).st_mode):
+            return
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_NONBLOCK", 0), 0o600)
+    except OSError:
+        return
+    try:
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            os.write(fd, (json.dumps(line, sort_keys=True) + "\n").encode("utf-8"))
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _answered(paths, job, qid, rec):
+    """ANSWERED <choice> <text> when the hold is answered and the store's
+    answer equals the engine's answer_event; else None."""
+    event = rec.get("answer_event") if rec else None
+    if not rec or rec.get("hold") != "answered" or not isinstance(event, dict):
+        return None
+    choice, answer = event.get("choice"), event.get("answer")
+    if not isinstance(choice, int) or isinstance(choice, bool) or choice < 1 or not isinstance(answer, str):
+        return None
+    stored = read_store(paths, job, only=qid).records.get(qid)
+    if not stored or stored.get("status") != "answered" or stored.get("answer") != answer:
+        return None
+    options = stored.get("options")
+    if not isinstance(options, list) or len(options) < choice or options[choice - 1] != answer:
+        return None
+    return f"ANSWERED {choice} {' '.join(CONTROL.sub('?', answer).split())}"
+
+
+def _decide(paths, job, qid, rec, own, heartbeat):
+    hold = rec.get("hold") if rec else None
+    if hold == "parked":
+        return "PARK"
+    answered = _answered(paths, job, qid, rec)
+    if answered:
+        return answered
+    if hold is None and not heartbeat:
+        return "PARK"
+    held_since = _epoch(rec.get("held_since")) if rec else None
+    if hold == "held" and held_since is not None and time.time() - held_since >= jobs.ask_hold_seconds():
+        return "PARK"
+    if own + 1 >= jobs.ask_hold_polls():
+        return "PARK"
+    return "WAITING"
+
+
+def _await(argv):
+    """The line await prints (ANSWERED <choice> <text>, WAITING or PARK)."""
+    args = list(argv)
+    max_seconds = 0
+    if "--max-seconds" in args:
+        i = args.index("--max-seconds")
+        if i + 1 >= len(args) or not re.fullmatch(r"[0-9]{1,6}", args[i + 1]):
+            return "PARK"
+        max_seconds = min(int(args[i + 1]), MAX_WAIT)
+        del args[i:i + 2]
+    if len(args) != 1 or not STORE_QID.match(args[0]):
+        return "PARK"
+    qid = args[0]
+    paths = await_paths()
+    if paths is None or jobs.factory_path_check(paths):
+        return "PARK"
+    writable = [job for job in live_lease_jobs(paths) if _io_writable(job.get("io_dir"))]
+    if len(writable) != 1:
+        return "PARK"
+    job = writable[0]
+    rec = hold_of(paths, job["key"], qid)
+    if rec is None and qid not in [q["id"] for q in scan(paths, job, only=qid).questions]:
+        # Not a question of this job: no poll line.
+        return "PARK"
+    poll = os.path.join(job["io_dir"], "out", POLLS)
+    heartbeat = os.path.lexists(os.path.join(paths.fdir, "executors", "interactive.json"))
+    deadline = time.time() + max_seconds
+    while True:
+        own = _own_polls(poll, qid)
+        printed = "PARK" if own is None else _decide(paths, job, qid, rec, own, heartbeat)
+        if printed != "WAITING" or time.time() >= deadline:
+            break
+        time.sleep(min(0.5, max(0.0, deadline - time.time())))
+        rec = hold_of(paths, job["key"], qid) or rec
+        heartbeat = os.path.lexists(os.path.join(paths.fdir, "executors", "interactive.json"))
+    _append_poll(poll, {"qid": qid, "at": ff.utc_now(), "printed": printed.split(" ", 1)[0]})
+    return printed
+
+
+def cmd_await(argv):
+    """await <qid> [--max-seconds <n>]: prints exactly one of ANSWERED
+    <choice> <text>, WAITING or PARK, exit 0. Anything it cannot read or
+    check gives PARK: a worker stops only on PARK."""
+    try:
+        printed = _await(argv)
+    except (Refused, OSError, ValueError, KeyError, TypeError):
+        printed = "PARK"
+    print(printed)
+    return 0
+
+
+# ---------------------------------------------------------------- question
+
+def _question_paths():
+    """The factory find_factory_dir names (a worker's launcher's, else the
+    cwd's); no variable chooses it."""
+    import _flow_factory_caller as fcaller
+    try:
+        fdir, how = fcaller.find_factory_dir()
+    except fcaller.AncestryUnreadable:
+        fdir, how = None, None
+    if how == "launcher" and os.path.isdir(fdir):
+        found = jobs.resolve(cwd=fdir, create=False)
+        return jobs.Paths(found.main, fdir, found.plugin)
+    return jobs.resolve(create=False)
+
+
+def _find_job(paths, qid):
+    jroot = os.path.join(paths.fdir, "jobs")
+    try:
+        names = sorted(os.listdir(jroot))
+    except OSError:
+        return None, None
+    for name in names:
+        m = JOB_FOLDER.match(name)
+        if not m:
+            continue
+        job = jobs.read_job(paths, int(m.group(1)))
+        if not isinstance(job, dict):
+            continue
+        rec = hold_of(paths, job.get("key"), qid)
+        if rec is not None:
+            return job, rec
+    return None, None
+
+
+def _stored(paths, job, qid):
+    """The stored question: from J/questions-final/ once the job is in a
+    terminal state, else from the clone's store; None when unreadable."""
+    if job.get("state") in jobs.TERMINAL_STATES:
+        path = os.path.join(_jdir(paths, job["issue"]), "questions-final", qid + ".yaml")
+        try:
+            import yaml
+            rec = yaml.safe_load(jobs.read_worker_file(path, STORE_CAP).decode("utf-8"))
+        except (Refused, ImportError, UnicodeDecodeError, ValueError):
+            return None
+        except Exception:
+            return None
+        return rec if isinstance(rec, dict) and rec.get("id") == qid else None
+    return read_store(paths, job, only=qid).records.get(qid)
+
+
+def _clean(text, cap):
+    text = CONTROL.sub("?", str(text).replace("\r\n", "\n").replace("\t", " "))
+    return text if len(text) <= cap else text[:cap] + " [cut]"
+
+
+def prompt_lines(stored):
+    """The stored question fenced as UNTRUSTED_WORKER_TEXT: the situation and
+    the numbered options, the token redacted, control characters as ?,
+    each line quoted with "> ", runs of three or more < or > neutralised,
+    the body capped at PROMPT_CAP characters."""
+    import _flow_factory_text as ftext
+    parts = [_clean(redact_token(str(stored.get("situation") or "")), SITUATION_CAP), ""]
+    options = stored.get("options") if isinstance(stored.get("options"), list) else []
+    for i, option in enumerate(options[:3], 1):
+        parts.append(f"{i}. " + " ".join(_clean(redact_token(str(option)), OPTION_CAP).split()))
+    body, used = [], 0
+    for line in ftext._quote("\n".join(parts)):
+        if used + len(line) + 1 > PROMPT_CAP:
+            room = PROMPT_CAP - used - 1
+            if room > len("> [cut]"):
+                body.append(line[:room - len(" [cut]")] + " [cut]")
+            break
+        body.append(line)
+        used += len(line) + 1
+    return ftext._fence("TEXT", body, prefix="UNTRUSTED_WORKER")
+
+
+def cmd_question(argv):
+    """question <qid> [--prompt]: one line QUESTION=<qid> job=<key>
+    hold=<hold> status=<the store's status>, or with --prompt the stored
+    question fenced (prompt_lines). Only reads."""
+    args = list(argv)
+    prompt = "--prompt" in args
+    args = [a for a in args if a != "--prompt"]
+    if len(args) != 1:
+        sys.stderr.write("flow-factory.sh question: usage: flow-factory.sh question <qid> [--prompt]\n")
+        return 2
+    qid = args[0]
+    if not QID.match(qid):
+        raise Refused(f"question_unknown qid={qid}")
+    paths = _question_paths()
+    job, rec = _find_job(paths, qid)
+    if job is None:
+        raise Refused(f"question_unknown qid={qid}")
+    stored = _stored(paths, job, qid)
+    if not prompt:
+        status = stored.get("status") if stored else "unreadable"
+        hold = rec.get("hold") if rec.get("hold") is not None else "null"
+        print(f"QUESTION={qid} job={job['key']} hold={hold} status={status}")
+        return 0
+    if not stored:
+        raise Refused(f"question_store_unreadable qid={qid}")
+    print("\n".join(prompt_lines(stored)), end="\n")
+    return 0

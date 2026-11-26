@@ -31,8 +31,13 @@
 #   2. Otherwise F is <main checkout>/<runtime dir>/factory for the working
 #      directory's repository; the main checkout is the parent of the common
 #      git directory, also from a linked worktree.
-# No variable chooses F. So a worker run by a launcher finds the launcher's
-# record from its own clone, or from outside any repository.
+# No variable chooses F, with one exception: for `await` only, when neither
+# finds a probe record, F is <main checkout>/<runtime dir>/factory for the
+# repository FLOW_FACTORY_MAIN names (an absolute folder; plan 1c B13, user
+# decision q-20261126T134923Z-99b25f), because inside the worker sandbox ps
+# cannot run and the job clone has no factory. So a worker run by a launcher
+# finds the launcher's record from its own clone, or from outside any
+# repository.
 #
 # First, a person-only subcommand (answer, approve-spec, confirm, feedback,
 # rework, retry, reject, cancel, rebuild) or run, next or probe, from a worker,
@@ -52,9 +57,10 @@
 #     not an executable file, is a #! script, has a shims component, or lies
 #     inside the main checkout)
 #
-# With no record at F (either refusal above), `await` prints PARK and exits 0
-# instead (plan 1c B13 step 6a: a worker in its clone with no launcher the
-# walk can read stops on PARK rather than retrying).
+# With no record at F, nor at FLOW_FACTORY_MAIN's factory, `await` prints
+# PARK and exits 0 instead of either refusal above (plan 1c B13 step 6a: a
+# worker in its clone with no launcher the walk can read stops on PARK rather
+# than retrying).
 #
 # With the recorded interpreter refused, two subcommands are answered here
 # instead: `await` prints PARK and exits 0, and `report <directive-id>` appends
@@ -132,13 +138,23 @@ fi
 
 HERE=$(cd "$(dirname -- "$0")" && pwd -P) || refuse plugin_unreadable
 
-# ff_cwd_lookup — set main_top, common and F from the working directory's
-# repository. The runtime directory helper gets no PYTHONPATH, so it starts no
-# python3 to sanitize one.
+# ff_cwd_lookup [<dir> soft] — set main_top, common and F from the
+# repository of <dir> (default the working directory). The runtime directory
+# helper gets no PYTHONPATH, so it starts no python3 to sanitize one. With
+# soft, a folder outside a repository or an unreadable runtime directory
+# returns 1 with F empty instead of refusing.
 ff_cwd_lookup() {
-  common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || refuse not_in_repository
+  local dir="${1:-.}" soft="${2:-}"
+  F=""
+  if ! common=$(cd "$dir" 2>/dev/null && git rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
+    [ -n "$soft" ] && return 1
+    refuse not_in_repository
+  fi
   main_top=$(dirname -- "$common")
-  runtime_dir=$(cd "$main_top" && env -u PYTHONPATH "$HERE/flow-runtime-dir.sh" 2>/dev/null) || refuse runtime_dir_unreadable
+  if ! runtime_dir=$(cd "$main_top" && env -u PYTHONPATH "$HERE/flow-runtime-dir.sh" 2>/dev/null); then
+    [ -n "$soft" ] && return 1
+    refuse runtime_dir_unreadable
+  fi
   F="$main_top/$runtime_dir/factory"
 }
 
@@ -401,17 +417,31 @@ if [ -n "$F" ]; then
   # there names the main checkout whatever the working directory is.
   main_top=$(env -u GIT_DIR -u GIT_WORK_TREE git -C "$F" rev-parse --show-toplevel 2>/dev/null) || main_top=""
   common=$(env -u GIT_DIR -u GIT_WORK_TREE git -C "$F" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || common=""
+elif [ "${1:-}" = await ]; then
+  ff_cwd_lookup . soft || F=""
 else
   ff_cwd_lookup
 fi
 record="$F/probes.json"
 
+if [ ! -f "$record" ] && [ "${1:-}" = await ]; then
+  # A worker's await from its clone inside the sandbox: the walk cannot run
+  # ps there and the clone has no factory. For await only, F is then the
+  # factory of FLOW_FACTORY_MAIN (set by the launcher's worker_env) by the
+  # same cwd rule (user decision q-20261126T134923Z-99b25f); await itself
+  # picks the job by the io folder it can write. With no record there either
+  # it is told PARK, as when the interpreter is gone below: a worker stops
+  # only on PARK, so a refusal line would leave it polling until the stage
+  # timeout.
+  F=""
+  case "${FLOW_FACTORY_MAIN:-}" in
+    /*) [ -d "$FLOW_FACTORY_MAIN" ] && ff_cwd_lookup "$FLOW_FACTORY_MAIN" soft ;;
+  esac
+  record="$F/probes.json"
+  [ -n "$F" ] && [ -f "$record" ] || { printf '%s\n' PARK; exit 0; }
+fi
+
 if [ ! -f "$record" ]; then
-  # A worker's await from its clone (no launcher ancestor the walk could read,
-  # and no factory for the working directory) is told PARK, as when the
-  # interpreter is gone below: a worker stops only on PARK, so a refusal
-  # line would leave it polling until the stage timeout.
-  [ "${1:-}" = await ] && { printf '%s\n' PARK; exit 0; }
   pointer="$common/flow-factory-path"
   if [ -n "$common" ] && [ -f "$pointer" ] && [ ! -L "$pointer" ]; then
     recorded=$(head -n 1 "$pointer" 2>/dev/null) || recorded=""
