@@ -647,10 +647,13 @@ def prelaunch_config_loading(paths, n, job, record):
     return found
 
 
-def render_prompt(plugin, directive):
+def render_prompt(plugin, directive, question_line=""):
     """The prompt text: the stage template for a fresh launch, with a line
     naming the snapshot ref when one was made; resume.prompt.md for a
-    resume, its placeholders filled and the lines they emptied removed."""
+    resume, its placeholders filled and the lines they emptied removed.
+    question_line fills {question_line} (a row 44 relaunch's answered
+    questions, fquestions.question_lines); it is filled last, so worker text
+    that holds another placeholder is not expanded."""
     snap = directive.get("snapshot_ref")
     snapshot_line = f"Edits from an earlier session are kept in {snap}." if snap else ""
     if directive["start_mode"] == "resume":
@@ -658,8 +661,7 @@ def render_prompt(plugin, directive):
             text = f.read()
         fills = {"{reason}": RESUME_REASONS.get(directive.get("cause_row"), RESUME_REASON_OTHER),
                  "{snapshot_line}": snapshot_line,
-                 # Questions arrive in phase 1c; 1a has none to name.
-                 "{question_line}": ""}
+                 "{question_line}": question_line if directive.get("cause_row") == "44" else ""}
         out = []
         for line in text.splitlines():
             filled = line
@@ -1208,7 +1210,15 @@ class Launcher:
                              settings=sandbox_file)
         _real_dir(self.rdir)
         prompt_path = os.path.join(self.rdir, self.did + ".prompt.md")
-        _atomic_write(prompt_path, render_prompt(plugin, directive))
+        question_line = ""
+        if directive.get("start_mode") == "resume" and directive.get("cause_row") == "44":
+            # The answered questions rows 43 and 43qr recorded (plan 1c B13
+            # step 5); a record that cannot be read names nothing.
+            try:
+                question_line = fquestions.question_lines(self.paths, job, job.get("blocked_questions"))
+            except Exception:  # noqa: BLE001 - the prompt goes without the line
+                question_line = ""
+        _atomic_write(prompt_path, render_prompt(plugin, directive, question_line))
         self.questions_at_start(job)
         self.stream = os.path.join(self.rdir, self.did + ".stream.jsonl")
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW

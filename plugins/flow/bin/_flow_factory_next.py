@@ -2044,6 +2044,15 @@ class JobPass:
         self._clone = None
 
     def terminal(self, new):
+        # The job's questions are copied into J/questions-final before the
+        # clone can be reused (plan 1c B13 step 4). The copy never stops the
+        # terminal move: whatever goes wrong is a status line.
+        try:
+            for line in fquestions.copy_on_terminal(self.paths, self.job):
+                self.p.status("other", line)
+        except Exception as e:  # noqa: BLE001 - the job still ends
+            self.p.status("other", f"QUESTION_STORE_UNREADABLE job={self.key} question_copy_failed "
+                                   f"({' '.join(str(e).split())}) at=terminal")
         # The read-only token leaves the job's gh folder (plan 1c B9 step 2).
         jobs.remove_worker_token(self.job)
         # The worker's temp folder goes too (lead decisions after waves 5-7).

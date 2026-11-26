@@ -42,6 +42,8 @@ API:
   hint_qid(job), validate_hint(paths, job, qid), launcher_polls(job, rec)
   held_for(paths, job_key, n, directive), store_ids(paths, job)
   unanswered(paths, job, at_start) -> ([qid], unreadable)
+  copy_on_terminal(paths, job) -> [status line]
+  question_lines(paths, job, qids) -> the resume prompt's question text
   python_bin(paths, interpreter) -> F/python-bin
   redact_token(data) -> data with the read-only token and ghp_ forms as <token>
   cmd_await(argv), cmd_question(argv)
@@ -242,7 +244,7 @@ def _runtime_dir(paths, clone):
     return rel, None
 
 
-def read_store(paths, job, only=None):
+def read_store(paths, job, only=None, raw=None):
     """Store(records {qid: record}, refused [(name, reason)], unreadable) of
     job's clone store. Every record is a mapping whose id is its file's id;
     no other filter. unreadable names why the store could not be read at all
@@ -252,7 +254,8 @@ def read_store(paths, job, only=None):
     refused, nothing is created or removed); only names <id>.yaml with the
     store's id pattern are read, each through read_worker_file (STORE_CAP),
     so a link, a FIFO, a device or a larger file is refused, never followed
-    or partly read. With only, just that id's file is read."""
+    or partly read. With only, just that id's file is read. A dict given as
+    raw gets each accepted record's file bytes, by id (copy_on_terminal)."""
     import _flow_factory_git as fgit
     clone = job.get("worktree") if isinstance(job, dict) else None
     n = job.get("issue") if isinstance(job, dict) else None
@@ -315,6 +318,8 @@ def read_store(paths, job, only=None):
             refused.append((name, "id_mismatch"))
             continue
         records[qid] = rec
+        if raw is not None:
+            raw[qid] = data
     return Store(records, refused, None)
 
 
@@ -393,6 +398,78 @@ def validate_hint(paths, job, qid):
     if other:
         return None, f"other_job={other}"
     return rec, None
+
+
+# ---------------------------------------------------------------- the end
+
+def copy_on_terminal(paths, job):
+    """At a terminal state, copy the job's questions from its clone's store
+    into J/questions-final/<id>.yaml (plan 1c B13 step 4), so question still
+    reads them after the clone is reused or removed. The files are listed
+    and read as read_store reads them (name pattern, real folders, through
+    read_worker_file with STORE_CAP: a link, a FIFO, a device or a larger
+    file is refused, never followed, read in part or waited on); only a
+    mapping whose id is its file's and whose issue is the job's is copied
+    (Inferred: soft questions too), byte for byte except that redact_token
+    has replaced the token runs. Returns the status lines: one per refused
+    file, or the reason the store could not be read. A job with no clone, or
+    a clone with no store, gives none."""
+    clone = job.get("worktree") if isinstance(job, dict) else None
+    if not isinstance(clone, str) or not os.path.isabs(clone) or not os.path.isdir(clone) \
+            or os.path.islink(clone):
+        return []
+    raw = {}
+    store = read_store(paths, job, raw=raw)
+    lines = [f"QUESTION_STORE_REFUSED job={job['key']} file={name} reason={why} at=terminal"
+             for name, why in store.refused]
+    if store.unreadable:
+        lines.append(f"QUESTION_STORE_UNREADABLE job={job['key']} {store.unreadable} at=terminal")
+    wanted = [qid for qid in sorted(store.records) if store.records[qid].get("issue") == job.get("issue")]
+    if not wanted:
+        return lines
+    folder = os.path.join(_jdir(paths, job["issue"]), "questions-final")
+    try:
+        st = os.lstat(folder)
+    except FileNotFoundError:
+        os.mkdir(folder, 0o700)
+        st = os.lstat(folder)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        return lines + [f"QUESTION_STORE_REFUSED job={job['key']} file=questions-final reason=not_folder at=terminal"]
+    for qid in wanted:
+        # read_store decoded these bytes as UTF-8, so the text form writes
+        # them back unchanged.
+        text = redact_token(raw[qid].decode("utf-8"))
+        try:
+            _atomic_write(os.path.join(folder, qid + ".yaml"), text)
+        except JournalAtomicError as e:
+            lines.append(f"QUESTION_STORE_REFUSED job={job['key']} file={qid}.yaml reason=unwritable "
+                         f"({' '.join(e.summary.split())}) at=terminal")
+    return lines
+
+
+def question_lines(paths, job, qids):
+    """The resume prompt's {question_line} for a row 44 relaunch (plan 1c
+    B13 step 5; design execution_model, Prompts: the prompt says which
+    question was answered and that the answer is read with flow-question.sh
+    get <id>): for each id of qids that has a hold record of the job, a line
+    naming it and the command, then its text as the worker stored it, through
+    redact_token (the prompt file is kept in J/results), control characters
+    as ?, capped at SITUATION_CAP, quoted with "> ", runs of three or more <
+    or > neutralised, fenced as UNTRUSTED_WORKER_TEXT. "" when none has."""
+    import _flow_factory_text as ftext
+    out = []
+    for qid in qids if isinstance(qids, list) else []:
+        if not isinstance(qid, str) or not STORE_QID.match(qid):
+            continue
+        rec = hold_of(paths, job.get("key"), qid)
+        if rec is None:
+            continue
+        out.append(f"The question {qid} that this stage stored was answered. "
+                   f"Read the answer with: flow-question.sh get {qid}")
+        out.append("The question as it was stored:")
+        body = ftext._quote(_clean(redact_token(str(rec.get("text") or "")), SITUATION_CAP))
+        out += ftext._fence("TEXT", body, prefix="UNTRUSTED_WORKER")[:-1]
+    return "\n".join(out)
 
 
 # ---------------------------------------------------------------- writers

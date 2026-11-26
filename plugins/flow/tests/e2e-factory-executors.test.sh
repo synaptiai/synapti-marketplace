@@ -1997,6 +1997,12 @@ e2e_expect_equal worker_parked "$(ex_result "$EX_D7" .event)" "the result's even
 ex_lnext
 e2e_expect_equal 43 "$(ex_last 7 worker_parked)" "the worker_parked row"
 e2e_expect_equal "needs_human [\"$EX_QA\"]" "$(ex_job 7 '"\(.state) \(.blocked_questions | tojson)"')" "state, blocked_questions"
+# EX-Q8 (plan B13: after T:43, answer <qid> --choice 1 from a terminal finds
+# the job through the record 67b's scan wrote, not question_unknown).
+e2e_describe "EX-Q8: after T:43, answer QA --choice 1 from a terminal"
+fe_person_terminal issue-7-j1 "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" answer "$EX_QA" --choice 1
+e2e_expect_out "job=issue-7-j1"
+e2e_expect_no_out question_unknown
 fe_art_state 7
 fi
 
@@ -2214,4 +2220,292 @@ e2e_expect_equal worker_parked "$(ex_result "$EX_DR" .event)" "the result's even
 fe_e "$E2E_DIR/answered.json" next --executor headless
 e2e_expect_equal 44b "$(ex_last 7 worker_parked)" "the worker_parked row"
 e2e_expect_equal "needs_human resolve_repeat" "$(ex_job 7 '"\(.state) \(.reason)"')" "state, reason"
+fi
+
+# ================================================================ B13 slice 3
+# The terminal copy of a job's questions (plan 1c B13 step 4) and the
+# scenarios of B13's test plan that slices 1 and 2 left unwritten or ran only
+# on the engine's side.
+#
+# Ways it can be wrong, written down before the code:
+#   EX-CT the copy keeps the read-only token or a ghp_ form, re-writes the
+#         file in another form, copies a link's target, blocks on a FIFO,
+#         copies a refused or another issue's file, or copies through a
+#         linked store folder; question reads the clone after the job ends
+#   EX-Q1 job 8's copy of job 7's qid writes a second record, changes job 7's,
+#         or makes answer ambiguous
+#   EX-Q2 a pass that finds the presence gone leaves a held question held, or
+#         parks it twice
+#   EX3s  the launcher does not count await's own poll lines, so a park from
+#         await's count maps no worker_parked
+#   EX-P2 the launcher's look for a PARK hint blocks on a FIFO or reads a
+#         link or a large poll record, or maps a park from it
+#   EX-Q5 a stage that ends after its clone's config changed is not parked by
+#         row 43x
+
+# ex_hpass20 — ex_hpass, killed by SIGALRM after 20 s (perl's alarm survives
+# the exec), so a read that blocks fails the scenario instead of the suite.
+ex_hpass20() {
+  _fe_py_cmd fe_e "$E2E_DIR/empty.json" next --executor headless || return 1
+  _e2e_exec perl -e 'alarm shift; exec @ARGV or die "exec: $!"' 20 "$(fe_python)" -E "${FE_CMD[@]:2}"
+  printf -- '--- expectations\n' | _e2e_art
+}
+# ex_cancel <n> — a stored person_cancel of job n, applied by a pass under
+# ex_hpass20.
+ex_cancel() {
+  ex_pend "$1" person_cancel '{}'
+  ex_hpass20
+  e2e_expect_equal 0 "$E2E_RC" "the cancelling pass ($E2E_ERR)"
+  e2e_expect_equal cancelled "$(ex_job "$1" .state)" "job $1's state after the cancel"
+}
+
+# ---------------------------------------------------------------- EX-CT
+if ex_run CT; then
+_flow_test_begin "question hold: at a terminal state the job's questions are copied into J/questions-final with the token replaced; links, FIFOs and refused files are not copied (EX12, EX-Q3)"
+fe_new ex-ct-copy
+# Source: plan B13 step 4 and contract ("copy_on_terminal copies the files it
+# lists the same way (name pattern), reading each through read_worker_file
+# (cap 64 KiB, so a link, a FIFO or a device is not copied and never blocks),
+# into J/questions-final/, byte for byte except that fquestions.redact_token
+# has replaced the read-only token's value and GitHub's token forms with
+# <token>"); EX12 (grep -r of J for either value finds nothing; the copy
+# differs from the store file only in those runs); EX-Q3 (a link to a canary
+# outside the clone, a linked store folder and a FIFO: not copied, the pass
+# finishes under timeout 20, the status line names question_store_refused).
+# Inferred: the copy takes every record of the job's issue the store reader
+# accepts (soft ones too), not another issue's; each refused file gives
+# QUESTION_STORE_REFUSED job= file= reason= at=terminal.
+ex_jobs_base
+ex_qjob 7
+EX_GHP="ghp_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ"
+ex_ask 7 "$EX_QA" yes 7 "Port? token $FE_TOKEN and $EX_GHP end"
+ex_ask 7 "$EX_QB" soft
+ex_ask 7 q-20261126T100000Z-000002 yes 8
+ex_hold 7 "$EX_QA" parked
+EX_S="$(ex_wt 7)/.flow/questions"
+printf 'canary\n' > "$E2E_DIR/canary.txt"
+ln -s "$E2E_DIR/canary.txt" "$EX_S/q-20261126T100000Z-00000a.yaml"
+head -c 102400 /dev/zero | tr '\0' a > "$EX_S/q-20261126T100000Z-00000b.yaml"
+mkfifo "$EX_S/q-20261126T100000Z-00000e.yaml"
+EX_FIN="$EX_F/jobs/issue-7/questions-final"
+e2e_describe "job 7's store: QA (blocking, the token and a ghp_ string in its situation), QB (soft), an issue 8 question, a link to a canary, 100 KiB and a FIFO; question QA before the end; a cancel"
+e2e_run_bin bin/flow-factory.sh question "$EX_QA"
+e2e_expect_equal "QUESTION=$EX_QA job=issue-7-j1 hold=parked status=open" "$E2E_OUT" "question QA while the job runs ($E2E_ERR)"
+EX_T0=$(date +%s)
+ex_cancel 7
+e2e_expect_equal yes "$([ $(( $(date +%s) - EX_T0 )) -lt 20 ] && echo yes || echo no)" "the cancelling pass ended within 20 s"
+e2e_expect_out "QUESTION_STORE_REFUSED job=issue-7-j1 file=q-20261126T100000Z-00000a.yaml reason=link at=terminal"
+e2e_expect_out "QUESTION_STORE_REFUSED job=issue-7-j1 file=q-20261126T100000Z-00000b.yaml reason=too_large at=terminal"
+e2e_expect_out "QUESTION_STORE_REFUSED job=issue-7-j1 file=q-20261126T100000Z-00000e.yaml reason=not_regular at=terminal"
+e2e_expect_equal "$EX_QA.yaml $EX_QB.yaml" "$(ls "$EX_FIN" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')" "J/questions-final"
+sed -e "s/$FE_TOKEN/<token>/g" -e "s/$EX_GHP/<token>/g" "$EX_S/$EX_QA.yaml" > "$E2E_DIR/qa-expected.yaml"
+if cmp -s "$E2E_DIR/qa-expected.yaml" "$EX_FIN/$EX_QA.yaml"; then EX_X=same; else EX_X=differs; fi
+e2e_expect_equal same "$EX_X" "QA's copy against the store file with the token runs replaced"
+e2e_expect_equal 2 "$(grep -o '<token>' "$EX_FIN/$EX_QA.yaml" | wc -l | tr -d ' ')" "<token> runs in QA's copy"
+if cmp -s "$EX_S/$EX_QB.yaml" "$EX_FIN/$EX_QB.yaml"; then EX_X=same; else EX_X=differs; fi
+e2e_expect_equal same "$EX_X" "QB's copy against the store file"
+e2e_expect_equal "0 0 0" "$(grep -rlF "$FE_TOKEN" "$EX_F/jobs/issue-7" | wc -l | tr -d ' ') $(grep -rlF "$EX_GHP" "$EX_F/jobs/issue-7" | wc -l | tr -d ' ') $(grep -rlF canary "$EX_F/jobs/issue-7" | wc -l | tr -d ' ')" \
+  "files under J holding the token, the ghp_ string or the canary"
+e2e_expect_equal 700 "$(stat -f %Lp "$EX_FIN" 2>/dev/null || stat -c %a "$EX_FIN")" "J/questions-final's mode"
+e2e_describe "after the cancel, the clone's QA rewritten: question QA --prompt reads the copy (<token>, the old situation)"
+sed 's/^situation: .*/situation: rewritten after the end/' "$EX_S/$EX_QA.yaml" > "$E2E_DIR/qa-rewritten.yaml"
+mv "$E2E_DIR/qa-rewritten.yaml" "$EX_S/$EX_QA.yaml"
+e2e_run_bin bin/flow-factory.sh question "$EX_QA" --prompt
+e2e_expect_equal 0 "$E2E_RC" "question --prompt exit status ($E2E_ERR)"
+e2e_expect_line "> Port? token <token> and <token> end"
+e2e_expect_no_out "rewritten after the end"
+fe_art_state 7
+
+fe_new ex-ct-linked-store
+e2e_describe "EX-Q3's second run: the store folder itself a link to a copy outside the clone; a cancel: nothing copied, the line names the folder"
+ex_jobs_base
+ex_qjob 7
+ex_ask 7 "$EX_QA"
+EX_S="$(ex_wt 7)/.flow/questions"
+mv "$EX_S" "$E2E_DIR/store-copy"
+ln -s "$E2E_DIR/store-copy" "$EX_S"
+ex_cancel 7
+e2e_expect_out "QUESTION_STORE_REFUSED job=issue-7-j1 file=.flow/questions reason=link at=terminal"
+e2e_expect_equal absent "$([ -e "$EX_F/jobs/issue-7/questions-final" ] && echo present || echo absent)" "J/questions-final"
+fe_art_state 7
+
+fe_new ex-ct-nothing
+e2e_describe "a job with no clone and one whose clone has no store: a cancel prints no question line and writes no J/questions-final"
+ex_jobs_base
+fe_job 7 build "d['vouch_at'] = '2026-11-16T00:00:00Z'"
+ex_qjob 8
+ex_cancel 7
+e2e_expect_no_out QUESTION_
+ex_cancel 8
+e2e_expect_no_out QUESTION_
+e2e_expect_equal "absent absent" "$([ -e "$EX_F/jobs/issue-7/questions-final" ] && echo present || echo absent) $([ -e "$EX_F/jobs/issue-8/questions-final" ] && echo present || echo absent)" "J/questions-final of jobs 7 and 8"
+fi
+
+# ---------------------------------------------------------------- EX-Q1
+if ex_run Q1; then
+_flow_test_begin "question hold: job 8's worker storing job 7's qid is refused by next's scan, job 7's record is unchanged, and answer finds job 7 alone (EX-Q1, EX-Q7)"
+fe_new ex-q1-other-job
+# Source: plan B13 contract (a qid whose J/questions/<qid>.json already
+# exists under another job is refused before anything is written,
+# question_store_refused naming the other job, so _lookup_item never finds
+# two jobs); EX-Q1 (job 7's hold unchanged, map-interactive R10); EX-Q7
+# (exactly one J/questions/<qid>.json, job 7's; answer <qid> from a terminal
+# finds job 7, no QUESTION_AMBIGUOUS).
+ex_jobs_base
+ex_qjob 7
+ex_qjob 8
+ex_ask 7 "$EX_QA"
+ex_hold 7 "$EX_QA" parked
+ex_ask 8 "$EX_QA"
+EX_BEFORE=$(cat "$EX_F/jobs/issue-7/questions/$EX_QA.json")
+e2e_describe "QA in job 7's store with job 7's parked record; job 8's store holds a blocking question of issue 8 under the same id; a headless pass"
+ex_hpass
+e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
+e2e_expect_out "QUESTION_STORE_REFUSED job=issue-8-j1 file=$EX_QA reason=other_job=issue-7-j1"
+e2e_expect_equal "" "$(ex_last 8 question_stored)" "job 8's question_stored rows"
+e2e_expect_equal "$EX_BEFORE" "$(cat "$EX_F/jobs/issue-7/questions/$EX_QA.json")" "job 7's record"
+e2e_expect_equal "$EX_F/jobs/issue-7/questions/$EX_QA.json" "$(find "$EX_F/jobs" -name "$EX_QA.json")" "records named QA under the jobs folder"
+e2e_describe "answer QA --choice 1 from a terminal"
+fe_person_terminal issue-7-j1 "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" answer "$EX_QA" --choice 1
+e2e_expect_out "job=issue-7-j1"
+e2e_expect_no_out QUESTION_AMBIGUOUS
+e2e_expect_no_out issue-8-j1
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- EX-Q2
+if ex_run Q2; then
+_flow_test_begin "question hold: a heartbeat 299 s old at await and 301 s at the next pass gives one park, which await then reads (EX-Q2)"
+fe_new ex-q2-presence
+# Source: plan B13 EX-Q2 (heartbeat 299 s at await, 301 s at the pass: the
+# hold record shows one decision, parked, and the next await prints PARK;
+# map-seams risk 2); the contract (await waits for the engine's decision
+# while a heartbeat record exists; at a pass where interactive_presence is
+# false for a held question the engine writes parked);
+# presenceTimeoutSeconds 300 (settings.json).
+ex_jobs_base
+ex_qjob 7
+ex_ask 7 "$EX_QA"
+ex_hold 7 "$EX_QA" held
+ex_live_hb s1
+# ex_hb_age <seconds> — the heartbeat record's heartbeat_at that many
+# seconds ago.
+ex_hb_age() { jq --arg at "$(ex_at "-$1")" '.heartbeat_at = $at' "$EX_HB" > "$EX_HB.t" && mv "$EX_HB.t" "$EX_HB"; }
+e2e_describe "QA held; the session's heartbeat 299 s old: await; then 301 s old: a pass, a second pass, await"
+ex_hb_age 299
+ex_aw 7 bin/flow-factory.sh await "$EX_QA" --max-seconds 0
+e2e_expect_equal "0 WAITING" "$E2E_RC $E2E_OUT" "await at 299 s ($E2E_ERR)"
+ex_hb_age 301
+ex_hpass
+e2e_expect_equal 0 "$E2E_RC" "the first pass ($E2E_ERR)"
+e2e_expect_out "QUESTION_PARKED job=issue-7-j1 qid=$EX_QA reason=no_presence"
+e2e_expect_equal "parked 1" "$(ex_rec 7 "$EX_QA" '"\(.hold) \(.polls)"')" "the hold record after the first pass (one poll line counted)"
+EX_AFTER=$(cat "$EX_F/jobs/issue-7/questions/$EX_QA.json")
+ex_hpass
+e2e_expect_no_out QUESTION_PARKED
+e2e_expect_equal "$EX_AFTER" "$(cat "$EX_F/jobs/issue-7/questions/$EX_QA.json")" "the hold record after the second pass"
+ex_aw 7 bin/flow-factory.sh await "$EX_QA" --max-seconds 0
+e2e_expect_equal "0 PARK" "$E2E_RC $E2E_OUT" "await after the park ($E2E_ERR)"
+fe_session_stub_end s1
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- EX3s
+if ex_run 3s; then
+_flow_test_begin "question hold: with a stale heartbeat and no engine pass, await parks on its own count and the launcher maps worker_parked from the lines past poll_bytes (EX3s)"
+fe_new ex-3s-stale
+# Source: plan B13 EX3s (askHoldPolls 3, a heartbeat whose pid is dead, no
+# engine pass between the calls: call 3 prints PARK from await's own count,
+# the stand-in exits, and the launcher maps worker_parked, its re-evaluation
+# counting the three lines past poll_bytes 0; the stage timeout did not
+# fire).
+ex_l7 "$(ex_qknob)" worker-await-sleep=0 "$EX_OK"
+ex_set '.flow.factory.askHoldPolls = 3 | .flow.factory.worker.stages.build.timeoutSeconds = 60'
+ex_heartbeat
+e2e_describe "askHoldPolls 3; a heartbeat record whose pid is dead; job 7 launches, stores QA and awaits; no pass until the worker has exited"
+ex_lnext
+ex_wait_worker "$EX_D7"
+e2e_expect_equal "WAITING WAITING PARK" "$(ex_await_log)" "await's lines"
+e2e_expect_equal "worker_parked $EX_QA parked" "$(ex_result "$EX_D7" '"\(.event) \(.parked_qid)"') $(ex_rec 7 "$EX_QA" .hold)" "the result and the hold the launcher wrote"
+e2e_expect_equal 0 "$(grep -c 'stage timeout' "$EX_F/jobs/issue-7/results/$EX_D7.launcher.log" 2>/dev/null)" "stage timeout lines in the launcher log"
+ex_lnext
+e2e_expect_equal 43 "$(ex_last 7 worker_parked)" "the worker_parked row"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- EX-P2 (launcher)
+if ex_run P2l; then
+_flow_test_begin "question hold: a poll record that is a FIFO, a link to /dev/zero or 10 MiB never blocks the launcher or a pass, maps no worker_parked and parks the hold (EX-P2)"
+# Source: plan B13 EX-P2 (a held question with a fresh default-mode
+# heartbeat; the stand-in, worker-script exit 99, replaces await-polls.jsonl
+# with a FIFO, a link to /dev/zero and a 10 MiB file: each next, under
+# timeout 20, finishes, the hold is parked and the status line names
+# question_store_refused; the launcher's read of the poll record after the
+# worker exits, where it looks for a PARK hint, also finishes and gives no
+# worker_parked).
+EX_PP='p="$FLOW_FACTORY_IO/out/await-polls.jsonl"; mkdir -p "$FLOW_FACTORY_IO/out"; rm -f "$p"'
+for EX_KIND in fifo zero big; do
+  case "$EX_KIND" in
+    fifo) EX_MAKE='mkfifo "$p"'; EX_WHY=not_regular ;;
+    zero) EX_MAKE='ln -s /dev/zero "$p"'; EX_WHY=link ;;
+    big) EX_MAKE='head -c 10485760 /dev/zero > "$p"'; EX_WHY=too_large ;;
+  esac
+  fe_new "ex-p2-launcher-$EX_KIND"
+  e2e_describe "QA held with a fresh heartbeat; the stand-in makes its poll record a $EX_KIND and exits 99; a pass after the run"
+  ex_l7 "$(ex_qknob)" "worker-hold-before-await=$E2E_DIR/go" "worker-script=$EX_PP; $EX_MAKE; exit 99"
+  ex_live_hb s1
+  ex_lnext
+  fe_wait_for 30 "[ -f '$(ex_wt 7)/.flow/questions/$EX_QA.yaml' ]"
+  ex_lnext
+  e2e_expect_equal held "$(ex_rec 7 "$EX_QA" .hold)" "$EX_KIND: the hold"
+  : > "$E2E_DIR/go"
+  ex_wait_worker "$EX_D7"
+  e2e_expect_equal "no_result stage_failed" "$(ex_result "$EX_D7" '"\(.outcome) \(.event)"')" "$EX_KIND: the result (no worker_parked)"
+  ex_hpass20
+  e2e_expect_equal 0 "$E2E_RC" "$EX_KIND: the pass after the run ($E2E_ERR)"
+  e2e_expect_out "QUESTION_STORE_REFUSED job=issue-7-j1 qid=$EX_QA reason=$EX_WHY"
+  e2e_expect_equal parked "$(ex_rec 7 "$EX_QA" .hold)" "$EX_KIND: the hold after the pass"
+  e2e_expect_equal "" "$(ex_last 7 worker_parked)" "$EX_KIND: worker_parked rows"
+  fe_session_stub_end s1
+  fe_art_state 7
+done
+fi
+
+# ---------------------------------------------------------------- EX-Q5 (43x)
+if ex_run Q5x; then
+_flow_test_begin "question hold: a stage whose clone's config changed while its question was held ends at row 43x, and 67c wrote nothing (EX-Q5)"
+fe_new ex-q5x-config
+# Source: plan B13 EX-Q5 (a held question; the stand-in sets core.fsmonitor in
+# the clone's .git/config; answer --choice 1 and next: the 67c handler
+# refuses with clone_config_changed, nothing is written in the store, the
+# fsmonitor script's marker is absent, await never prints ANSWERED; when the
+# stage then ends with stage_failed, row 43x, stage_failed with
+# clone_config_changed, to needs_human, parks the job); T:43x (reason
+# protected).
+printf '#!/bin/sh\n: > "%s/fsmonitor-ran"\n' "$E2E_DIR" > "$E2E_DIR/fsmonitor.sh"
+chmod +x "$E2E_DIR/fsmonitor.sh"
+ex_l7 "$(ex_qknob)" "worker-hold-before-await=$E2E_DIR/go" \
+  "worker-script=git config core.fsmonitor '$E2E_DIR/fsmonitor.sh'; i=0; while [ ! -f '$E2E_DIR/done' ] && [ \$i -lt 300 ]; do sleep 0.1; i=\$((i + 1)); done; exit 99"
+ex_live_hb s1
+e2e_describe "job 7 launches and stores QA; a pass holds it; the stand-in sets core.fsmonitor; answer --choice 1 and a pass; the stand-in exits 99; a pass"
+ex_lnext
+fe_wait_for 30 "[ -f '$(ex_wt 7)/.flow/questions/$EX_QA.yaml' ]"
+ex_lnext
+e2e_expect_equal held "$(ex_rec 7 "$EX_QA" .hold)" "the hold"
+: > "$E2E_DIR/go"
+fe_wait_for 30 "git -C '$(ex_wt 7)' config --get core.fsmonitor > /dev/null"
+ex_pend 7 person_answer "{\"qid\": \"$EX_QA\", \"choice\": 1}"
+ex_hpass
+e2e_expect_out "clone_config_changed"
+e2e_expect_equal "open held null" "$(ex_sf 7 "$EX_QA" status) $(ex_rec 7 "$EX_QA" '"\(.hold) \(.answer_event)"')" "the store's status and the hold record"
+: > "$E2E_DIR/done"
+ex_wait_worker "$EX_D7"
+e2e_expect_equal stage_failed "$(ex_result "$EX_D7" .event)" "the result's event"
+ex_hpass
+e2e_expect_equal 43x "$(ex_last 7 stage_failed)" "the stage_failed row"
+e2e_expect_equal "needs_human protected" "$(ex_job 7 '"\(.state) \(.reason)"')" "state, reason"
+e2e_expect_equal absent "$([ -e "$E2E_DIR/fsmonitor-ran" ] && echo present || echo absent)" "the fsmonitor script's marker"
+e2e_expect_equal 0 "$(cat "$E2E_BIN/await.log" 2>/dev/null | grep -c ANSWERED)" "ANSWERED lines from await"
+fe_session_stub_end s1
+fe_art_state 7
 fi
