@@ -342,6 +342,27 @@ artifacts:
     (fails closed; refuses this repository until P16 says hooks are sandboxed or the
     plugin is set false in settings.local.json)
   question_id: q-20261125T235651Z-73f6de
+- type: escalation-asked
+  captured_at: '2026-11-26T13:49:23Z'
+  question_id: q-20261126T134923Z-99b25f
+  blocking: 'yes'
+  class: decision
+  command: /flow:start 356 (B13)
+  situation:
+  - Inside the worker sandbox
+  - 'flow-factory.sh await cannot find the factory folder: the wrapper finds it only
+    by walking parent processes with ps (blocked or hidden in the sandbox) or from
+    the working fo'
+- type: escalation-resolved
+  captured_at: '2026-11-26T14:08:21Z'
+  escalation_field: options
+  outcome:
+  - For await only
+  - take the factory folder from FLOW_FACTORY_MAIN (set by the launcher) when the
+    other lookups find none
+  - and judge a lease live from its fields; the io-folder probe still picks the job
+    and the engine's own checks ignore anything a worker fakes
+  question_id: q-20261126T134923Z-99b25f
 ---
 
 ## Specification
