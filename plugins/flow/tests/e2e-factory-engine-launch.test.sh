@@ -78,6 +78,10 @@
 #        instead of refused, the refusal makes a directive every pass, or the
 #        folder outlives the job's terminal state (or its removal follows a
 #        link)
+#   LA-R1 the hold reserve is not taken from the run's share (a stage with no
+#        room for allowance plus reserve launches), is added above the limit,
+#        or next and status do not pause on it (plan 1c B13 step 3)
+#   LA-R2 a directive's max_budget_cap_usd is ignored
 #   SB-L14 a harness default hides a refusal, or a system runner is reached
 #   SB-L23 a worker launches with settings P16 did not check, or the
 #        fingerprint follows the person's host list, or makes other probes stale
@@ -2362,6 +2366,88 @@ fe_worker_says "worker-result=$LA_SUCCESS"
 la_launch
 e2e_expect_line "LAUNCHED directive=$LA_ID"
 la_wait
+fi
+
+# ---------------------------------------------------------------- LA-R1, LA-R2
+# The hold reserve (plan 1c B13 step 3): askHoldPolls x the per-poll cost,
+# P14's cost_usd over the await calls its facts record (polls), taken from the
+# run's share of the stage budget. Expected values by hand from A.10's
+# formula: per-poll 0.40 / 4 = 0.10, reserve 18 x 0.10 = 1.80, allowance 0.50.
+LA_P14_GO="d['probes']['P14'].update(result='go', cost_usd=0.40, facts={'polls': 4})"
+if la_run LA-R1; then
+fe_new la-r1-reserve-launch
+e2e_describe "P14 go with cost_usd 0.40 and polls 4 (reserve 1.80), build budget 9.00, nothing spent: third 3.00, limit 3.00 - 0.50 - 1.80 = 0.70, so --max-budget-usd 2.5 (limit + reserve) and the directive's max_budget_usd 2.5"
+LA_RECORD_EDITS="$LA_P14_GO" la_seed
+la_settings '.flow.factory.worker.stages.build.maxBudgetUsd = 9'
+la_plugin 'RUN: true'
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch
+la_wait
+e2e_expect_equal 2.5 "$(la_arg_after 1 --max-budget-usd)" "--max-budget-usd"
+e2e_expect_equal 250 "$(la_cents "$LA_J/directives/$LA_ID.json" .max_budget_usd)" "the directive's max_budget_usd in cents"
+
+fe_new la-r1-reserve-refused
+e2e_describe "the same record, build budget 3.00, nothing spent: third 1.00, 1.00 - 0.50 - 1.80 < 0: the launch is refused naming the reserve, remaining=1.00 needed=2.30 reserve=1.80, and nothing starts"
+LA_RECORD_EDITS="$LA_P14_GO" la_seed
+la_settings '.flow.factory.worker.stages.build.maxBudgetUsd = 3'
+la_plugin 'RUN: true'
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch
+e2e_expect_equal 5 "$E2E_RC" "exit status"
+e2e_expect_line "FACTORY_REFUSED=stage_budget_exhausted stage=build remaining=1.00 needed=2.30 reserve=1.80"
+e2e_expect_equal stage_budget_exhausted "$(la_jq "$LA_J/directives/$LA_ID.json" .not_started_reason)" "not_started_reason"
+e2e_expect_equal 0 "$(la_launches)" "claude launches"
+
+fe_new la-r1-reserve-paused
+e2e_describe "the same record and build budget 3.00, a build job with no directive: three next passes under E (ordinary seam: cost_cap_reached and prelaunch_protected_failed false) print PAUSED stage_budget_exhausted and make no directive file; status prints the same line"
+e2e_repo main
+fe_record "$LA_P14_GO"
+fe_enable
+fe_job 7 build
+fe_job_clone 7
+LA_F=$(fe_factory_dir)
+LA_J="$LA_F/jobs/issue-7"
+la_settings '.flow.factory.worker.stages.build.maxBudgetUsd = 3'
+la_plugin 'RUN: true'
+for LA_PASS in 1 2 3; do
+  fe_e ordinary.json next --executor headless
+  e2e_expect_equal 0 "$E2E_RC" "pass $LA_PASS exit status ($E2E_ERR)"
+  e2e_expect_line '{"status":"PAUSED stage_budget_exhausted job=issue-7-j1 stage=build next: raise flow.factory.worker.stages.build.maxBudgetUsd or cancel the job"}'
+done
+e2e_expect_equal 0 "$(find "$LA_J/directives" -name 'issue-7-j1-*.json' 2>/dev/null | wc -l | tr -d ' ')" "directive files"
+e2e_expect_equal 0 "$(la_launches)" "claude launches"
+e2e_run_bin bin/flow-factory.sh status
+e2e_expect_equal 0 "$E2E_RC" "status exit status ($E2E_ERR)"
+e2e_expect_line "PAUSED stage_budget_exhausted job=issue-7-j1 stage=build next: raise flow.factory.worker.stages.build.maxBudgetUsd or cancel the job"
+
+fe_new la-r1-p14-not-go
+e2e_describe "P14 no-go with the same cost_usd and polls (reserve 0), build budget 3.00: the launch goes ahead with --max-budget-usd 0.5 (min(1.00, 3.00) - 0.50)"
+LA_RECORD_EDITS="d['probes']['P14'].update(result='no-go', cost_usd=0.40, facts={'polls': 4})" la_seed
+la_settings '.flow.factory.worker.stages.build.maxBudgetUsd = 3'
+la_plugin 'RUN: true'
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch
+la_wait
+e2e_expect_equal 0.5 "$(la_arg_after 1 --max-budget-usd)" "--max-budget-usd"
+e2e_expect_equal 50 "$(la_cents "$LA_J/directives/$LA_ID.json" .max_budget_usd)" "the directive's max_budget_usd in cents"
+fi
+
+if la_run LA-R2; then
+fe_new la-r2-directive-cap
+e2e_describe "build budget 20, nothing spent, allowance 0.50, no P14 polls (reserve 0); a directive with max_budget_cap_usd 1.0 runs with --max-budget-usd 1 and records 1.0 (min(6.16, 1.0); 6.16 = 20 / 3 rounded down to the cent less 0.50); the same directive without the field runs with 6.16"
+la_seed "" "d['max_budget_cap_usd'] = 1.0"
+la_settings '.flow.factory.worker.stages.build.maxBudgetUsd = 20'
+la_plugin 'RUN: true'
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch
+la_wait
+e2e_expect_equal 1 "$(la_arg_after 1 --max-budget-usd)" "--max-budget-usd with the cap"
+e2e_expect_equal 100 "$(la_cents "$LA_J/directives/$LA_ID.json" .max_budget_usd)" "max_budget_usd with the cap, in cents"
+la_next_directive issue-7-j1-build-2
+la_launch issue-7-j1-build-2
+la_wait issue-7-j1-build-2
+e2e_expect_equal 6.16 "$(la_arg_after 2 --max-budget-usd)" "--max-budget-usd without the cap"
+e2e_expect_equal 616 "$(la_cents "$LA_J/directives/issue-7-j1-build-2.json" .max_budget_usd)" "max_budget_usd without the cap, in cents"
 fi
 
 # ---------------------------------------------------------------- reaping

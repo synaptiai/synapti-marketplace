@@ -2521,7 +2521,7 @@ class JobPass:
         for a job-level reason less than syncIntervalSeconds ago (plan B8 step
         3a). None when the launch may go ahead."""
         budget = self.p.setting(f"flow.factory.worker.stages.{stage}.maxBudgetUsd")
-        line = jobs.worker_budget_paused(self.key, stage, budget, self.job)
+        line = jobs.worker_budget_paused(self.key, stage, budget, self.job, jobs.hold_reserve(self.p.record()))
         if line:
             self.p.status("budget", line)
             return line

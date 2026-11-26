@@ -887,10 +887,20 @@ def _claim_worker(paths, n, job_key, did, stage, directive, job, record, fetch=N
         raise Refused(f"stage_budget_unset stage={stage}")
     spent = (job.get("cost") or {}).get("stage_usd", {}).get(stage, 0)
     allowance = jobs.turn_allowance(job)
-    limit = jobs.launch_limit(budget, spent, allowance)
+    # The hold reserve comes out of the run's share of the stage budget, not
+    # above it (plan 1c B13 step 3, amendments A.10): the run is given limit
+    # + reserve, so its total stays inside min(third, budget - spent).
+    reserve = jobs.hold_reserve(record)
+    limit = jobs.launch_limit(budget, spent, allowance + reserve)
     if limit is None:
         return _not_started(paths, n, job_key, directive, "stage_budget_exhausted",
-                            jobs.stage_budget_line(stage, budget, spent, allowance))
+                            jobs.stage_budget_line(stage, budget, spent, allowance, reserve))
+    limit = limit + reserve
+    cap = directive.get("max_budget_cap_usd")
+    if not isinstance(cap, bool) and isinstance(cap, (int, float)) and cap > 0:
+        # Only the probes' scratch directives carry a cap (B2): their runs
+        # are bounded by it whatever the person's stage budgets are.
+        limit = min(limit, jobs.usd(cap))
     model = _model(directive, record)
     if not model:
         raise Refused(f"model_unknown directive={did} next: set flow.factory.worker.model or "

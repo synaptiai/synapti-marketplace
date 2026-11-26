@@ -33,6 +33,8 @@ Every engine module reads and writes job state through this module:
                                               P16, the settings fingerprint, allowedHosts and
                                               mcpConfig, read before any worker launch
   charge_run, launch_limit, turn_allowance, dearest_turn, usd_arg, stage_budget_line
+  hold_reserve(record) -> Decimal             askHoldPolls x P14's per-poll cost, 0 without a go P14
+  ask_hold_polls(), ask_hold_seconds()        the two hold settings, defaults 18 and 1800
 
 Every amount this module returns is a Decimal. Values written to job.json and
 events.jsonl may hold Decimals: they are written as JSON numbers.
@@ -102,6 +104,9 @@ AREA_RESET = "flow-factory.sh probe --environment --reset-worker-area"
 # 39d, 39l and 39ld relaunch while attempt < 2, and rows 43a and 43l park a
 # failure at attempt 2 (amendments.md A.10).
 RUNS_PER_STAGE = 3
+# flow.factory.askHoldPolls and askHoldSeconds defaults (settings.json).
+ASK_HOLD_POLLS = 18
+ASK_HOLD_SECONDS = 1800
 
 Paths = collections.namedtuple("Paths", "main fdir plugin")
 Unreadable = collections.namedtuple("Unreadable", "folder reason")
@@ -1148,14 +1153,50 @@ def launch_limit(stage_budget_usd, stage_spent_usd, allowance_usd):
     return limit if limit > 0 else None
 
 
-def stage_budget_line(stage, stage_budget_usd, stage_spent_usd, allowance_usd):
+def stage_budget_line(stage, stage_budget_usd, stage_spent_usd, allowance_usd, reserve=Decimal(0)):
     """The stage_budget_exhausted refusal line: remaining is the most one run
-    may use before the allowance, needed the allowance, both to the cent."""
+    may use before the allowance, needed the allowance plus the hold reserve
+    (hold_reserve), each to the cent; a reserve above 0 is named as
+    reserve=<r>, and with none the line is as it was before phase 1c."""
     budget, spent = usd(stage_budget_usd), usd(stage_spent_usd)
     third = (budget / RUNS_PER_STAGE).quantize(CENT, rounding=ROUND_DOWN)
     remaining = min(third, budget - spent).quantize(CENT, rounding=ROUND_DOWN)
-    needed = usd(allowance_usd).quantize(CENT)
-    return f"FACTORY_REFUSED=stage_budget_exhausted stage={stage} remaining={remaining} needed={needed}"
+    reserve = usd(reserve)
+    needed = (usd(allowance_usd) + reserve).quantize(CENT)
+    line = f"FACTORY_REFUSED=stage_budget_exhausted stage={stage} remaining={remaining} needed={needed}"
+    return line + (f" reserve={reserve.quantize(CENT)}" if reserve > 0 else "")
+
+
+def ask_hold_polls():
+    """flow.factory.askHoldPolls: an int of at least 1, else the default 18."""
+    value = setting("flow.factory.askHoldPolls", ASK_HOLD_POLLS)
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else ASK_HOLD_POLLS
+
+
+def ask_hold_seconds():
+    """flow.factory.askHoldSeconds: an int of at least 1, else the default 1800."""
+    value = setting("flow.factory.askHoldSeconds", ASK_HOLD_SECONDS)
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else ASK_HOLD_SECONDS
+
+
+def hold_reserve(record):
+    """The hold reserve of a worker run (plan 1c B13 step 3): askHoldPolls
+    times the per-poll cost, the per-poll cost being P14's cost_usd over the
+    await calls P14's facts record as polls, rounded up to the cent. 0 when
+    the record is not a mapping, P14's result is not go, or its entry has no
+    whole polls of at least 1 or no cost_usd of at least 0. The launcher's
+    claim, next's worker_precheck and status all call this one function."""
+    probes = record.get("probes") if isinstance(record, dict) else None
+    entry = probes.get("P14") if isinstance(probes, dict) else None
+    if not isinstance(entry, dict) or entry.get("result") != "go":
+        return Decimal(0)
+    facts = entry.get("facts") if isinstance(entry.get("facts"), dict) else {}
+    polls, cost = facts.get("polls"), entry.get("cost_usd")
+    if isinstance(polls, bool) or not isinstance(polls, int) or polls < 1:
+        return Decimal(0)
+    if isinstance(cost, bool) or not isinstance(cost, (int, float)) or cost < 0:
+        return Decimal(0)
+    return (usd(cost) / polls * ask_hold_polls()).quantize(CENT, rounding=ROUND_UP)
 
 
 def clone_changed_line(key, worktree, jdir, f, k):
@@ -1172,17 +1213,18 @@ def clone_changed_line(key, worktree, jdir, f, k):
     return f"CLONE_CONFIG_CHANGED job={key} file={f} key={k} next: {step}"
 
 
-def worker_budget_paused(key, stage, budget, job):
+def worker_budget_paused(key, stage, budget, job, reserve=Decimal(0)):
     """The PAUSED status line when a worker launch of stage would only be
     refused for its budget, or None: stage_budget_unset when budget (the
     stage's maxBudgetUsd setting) is missing or not positive, which launch
-    refuses; stage_budget_exhausted when launch_limit leaves no room. The
-    one rule next's worker_precheck and status both print."""
+    refuses; stage_budget_exhausted when launch_limit leaves no room for the
+    allowance plus reserve (hold_reserve). The one rule next's
+    worker_precheck and status both print."""
     if isinstance(budget, bool) or not isinstance(budget, (int, float)) or budget <= 0:
         return (f"PAUSED stage_budget_unset job={key} stage={stage} next: set "
                 f"flow.factory.worker.stages.{stage}.maxBudgetUsd to a positive amount")
     spent = (job.get("cost") or {}).get("stage_usd", {}).get(stage, 0)
-    if launch_limit(budget, spent, turn_allowance(job)) is None:
+    if launch_limit(budget, spent, turn_allowance(job) + usd(reserve)) is None:
         return (f"PAUSED stage_budget_exhausted job={key} stage={stage} next: raise "
                 f"flow.factory.worker.stages.{stage}.maxBudgetUsd or cancel the job")
     return None

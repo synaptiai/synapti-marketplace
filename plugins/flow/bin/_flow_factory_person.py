@@ -988,6 +988,8 @@ def _engine_lines(paths, table, found, state):
     until = state.get("paused_until")
     if isinstance(until, str) and until > ff.utc_now():
         groups["usage"].append(f"PAUSED usage_limit until={until}")
+    # The hold reserve, read from the probe record once per call (B13 step 3).
+    reserve = jobs.hold_reserve(staleness._record(paths.fdir))
     for n, job in found:
         if not isinstance(job, dict) or table.kind(job.get("state")) == "terminal":
             continue
@@ -999,7 +1001,7 @@ def _engine_lines(paths, table, found, state):
                 _real_folder(os.path.join(jdir, "directives"))
                 and fnext.directive_open(paths, n, job.get("directive"))):
             line = jobs.worker_budget_paused(key, st, jobs.setting(f"flow.factory.worker.stages.{st}.maxBudgetUsd"),
-                                             job)
+                                             job, reserve)
             if line:
                 groups["budget"].append(line)
         for entry in job.get("orphan_groups") or []:
