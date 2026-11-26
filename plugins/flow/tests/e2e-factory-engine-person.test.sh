@@ -1022,8 +1022,10 @@ fe_e ordinary.json next --executor headless
 e2e_expect_equal 0 "$E2E_RC" "pass 3 exit status ($E2E_ERR)"
 fe_gh api_repos_flow-e2e_scratch_pulls_12 "{\"state\":\"open\",\"merged\":false,\"merged_at\":null,\"head\":{\"sha\":\"$PS_B40\"}}"
 # No default_unbuilt: an unbuilt fact has no value, as without the seam, so
-# github_change in needs_human is blocked and the change stays pending.
-printf '%s\n' '{"unbuilt": {"*": {"executor_can_confirm": true}}}' > "$E2E_DIR/blocking.json"
+# github_change in needs_human is blocked and the change stays pending. The
+# one fact named is a 1d fact that pair does not read (plan 1c B12 made the
+# 1c fact named here before a built one, which a seam may not give).
+printf '%s\n' '{"unbuilt": {"*": {"spec_approval_required": false}}}' > "$E2E_DIR/blocking.json"
 fe_e "$E2E_DIR/blocking.json" next --executor headless
 e2e_expect_equal 0 "$E2E_RC" "pass 4 exit status ($E2E_ERR)"
 e2e_expect_equal "39ld 66b 39ld 66b 43o" "$(ps_rows)" "rows of the live job"

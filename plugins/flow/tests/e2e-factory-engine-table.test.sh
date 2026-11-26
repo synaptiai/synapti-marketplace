@@ -373,7 +373,7 @@ e2e_expect_line "problem: row 21 effect not classified: teleport the job"
 _flow_test_begin "factory table: outside the seam, a pair that reads an unbuilt fact is Blocked (TB8)"
 fe_new tb8-fence
 e2e_repo main
-e2e_describe "build, launch_due with no seam: Blocked on the first unbuilt fact in sorted order of the facts the pair reads, computed here from the table and the 1a and 1b built lists, not from the evaluator"
+e2e_describe "build, launch_due with no seam: Blocked on the first unbuilt fact in sorted order of the facts the pair reads, computed here from the table and the 1a, 1b and 1c built lists, not from the evaluator"
 read -r -d '' TB_CODE <<'PY' || true
 BUILT_1A = {'probes_stale', 'group_gone', 'orphan_group_alive', 'attempts_exhausted', 'slot_free', 'slot_available',
             'tree_dirty', 'clone_config_changed', 'unvouched_session_action', 'build_started', 'blocked_before_spec',
@@ -384,7 +384,9 @@ BUILT_1B = {'issue_changed', 'untrusted_edit', 'needs_info_answer', 'untrusted_n
             'intake_rounds_exhausted', 'cancel_signal', 'untrusted_close', 'via_comment', 'retry_by_triage_only',
             'tier_confirm_blocking', 'park_tier_confirm', 'intent_effect_observed', 'intent_key_not_confirm',
             'pending_intent_stale', 'dependency_open', 'creation_allowed'}
-BUILT_1A = BUILT_1A | BUILT_1B
+# The four facts plan 1c B12 builds.
+BUILT_1C = {'interactive_presence', 'held_question', 'executor_can_confirm', 'failure_needs_person'}
+BUILT_1A = BUILT_1A | BUILT_1B | BUILT_1C
 c = checker('build')
 state, event = 'build', 'launch_due'
 rows = [r for r in DATA['rows'] if state in r['from'] and r['event'] == event]

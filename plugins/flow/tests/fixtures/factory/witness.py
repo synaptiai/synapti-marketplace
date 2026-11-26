@@ -28,7 +28,8 @@ pair (SEAM_MISSING).
 
 The choice among the assignments under which a row wins: an assignment the
 engine cannot produce is skipped (both derived facts true; slot_free true with
-slot_available false; tree_dirty true with clone_config_changed true; a PR
+slot_available false; tree_dirty true with clone_config_changed true;
+executor_can_confirm true in approve; a PR
 change fact true for an event other than github_change, because a pending
 change raises github_change first in the pass), and of the rest the one with
 the lowest seeding cost wins, the first in the checker's order on a tie. The
@@ -79,6 +80,17 @@ BUILT_1B = (
     "tier_confirm_blocking", "park_tier_confirm", "intent_effect_observed", "intent_key_not_confirm",
     "pending_intent_stale", "dependency_open", "creation_allowed",
 )
+# Plan 1c B12: the four facts phase 1c builds. A witness gives each one
+# through what the engine reads (seed_1c): a live session's heartbeat, the
+# session itself running next --executor interactive, a hold record, or the
+# prepare result's terminal_reason, never the seam.
+BUILT_1C = ("interactive_presence", "held_question", "executor_can_confirm", "failure_needs_person")
+# A worker question's id (flow-question.sh's form), answered in a stage
+# state (rows 67c, 67d), and the prepare kinds the result names
+# (T:facts.failure_needs_person; the prepare directive's kinds as the plan's
+# B7 notes list them: fetch_failed is one a retry can change).
+WORKER_QID = "q-20261116T000000Z-0000a1"
+PREPARE_KIND = {True: "bootstrap_failed", False: "fetch_failed"}
 # The issue facts: read from the sync's issue reads, so a pair that reads one
 # needs a world for the gh stand-in (plan 3.1).
 ISSUE_FACTS = ("untrusted_edit", "needs_info_answer", "untrusted_needs_info_answer", "cancel_signal",
@@ -118,7 +130,6 @@ SEAM_BUILT = ("group_gone", "unvouched_session_action")
 # fence's expected line. Only the facts a fence scenario can name are needed;
 # the test checks the one it uses against the engine's output.
 UNBUILT_PHASE = {
-    "1c": ("interactive_presence", "held_question", "executor_can_confirm", "failure_needs_person"),
     "1d": ("spec_approval_required", "spec_change_needs_approval", "approval_matches_current",
            "spec_rounds_exhausted"),
     "1e": ("protected_change", "gate_commands_missing", "gate_pass", "diff_risk_needs_approval", "gate_at_head",
@@ -157,7 +168,8 @@ def load(path):
 
 def unbuilt_facts(data, c):
     derived = {c.bw_fact, c.pk["fact"] if c.pk else None}
-    return set(f for f in data["facts"] if f not in BUILT_1A and f not in BUILT_1B and f not in derived)
+    return set(f for f in data["facts"]
+               if f not in BUILT_1A and f not in BUILT_1B and f not in BUILT_1C and f not in derived)
 
 
 def reads(data, c, state, event):
@@ -242,6 +254,9 @@ def realizable(c, row, state, event, a, rd):
         return "slot_free true needs a free slot, which makes slot_available true"
     if a.get("tree_dirty") is True and a.get("clone_config_changed") is True:
         return "tree_dirty reads false when clone_config_changed is true"
+    if a.get("executor_can_confirm") is True and state == "approve":
+        # Plan 1c B12 interface contract (map-seams R3).
+        return "executor_can_confirm is false in approve"
     if event != "github_change" and any(a.get(f) for f in PR_CHANGE_FACTS if f in rd):
         return "a pending PR change raises github_change first"
     if row is not None and row.get("to") in COMPUTED and resume_seed(c, row, a) is None:
@@ -261,6 +276,12 @@ def cost(data, c, row, state, event, a, rd):
         k += 1
     if row is not None and is_launch(row) and data["states"][state].get("run_by") == "worker":
         k += 20
+    # Plan 1c B7, B12: the prepare directive runs for real (a clone, a
+    # launcher process); the seam may not give it a body.
+    if row is not None and is_launch(row) and state == "prepare":
+        k += 20
+    # A session stub for executor_can_confirm or interactive_presence.
+    k += 2 * bool(a.get("executor_can_confirm")) + 2 * bool(a.get("interactive_presence"))
     return k
 
 
@@ -343,6 +364,7 @@ def witness(data, c, rows, row, state, event, a, rd, issue=ISSUE):
          "unbuilt": {f: v for f, v in read_a.items() if f in unbuilt},
          "built": {f: v for f, v in read_a.items() if f in BUILT_1A},
          "built_1b": {f: v for f, v in read_a.items() if f in BUILT_1B},
+         "built_1c": {f: v for f, v in read_a.items() if f in BUILT_1C},
          "derived_inputs": derived_inputs(c, rows, state, a),
          "built_inputs": {}}
     run_by = data["states"][state].get("run_by")
@@ -418,7 +440,8 @@ def witness(data, c, rows, row, state, event, a, rd, issue=ISSUE):
             "stale_probes": read_a.get("probes_stale") is True,
             "pending": None, "directive": None, "result": None, "lease": False,
             "bodies": {}, "worker_launch": False, "judge_launch": None, "issue_md": False,
-            "world": None, "tiers": {}, "pending_intent": None, "question": None}
+            "world": None, "tiers": {}, "pending_intent": None, "question": None,
+            "session": None, "heartbeat": False, "hold": None}
     if event == "github_change":
         guard = row.get("guard", {}) if row is not None else a
         names = [f for f, v in guard.items() if v is True and f in rd and f not in JOB_FACTS
@@ -428,6 +451,9 @@ def witness(data, c, rows, row, state, event, a, rd, issue=ISSUE):
         job["pending_changes"] = names
     elif person:
         args = {"intent": INTENT_ID % issue} if event == "person_confirm" else PERSON_ARGS.get(event, {})
+        if event == "person_answer" and "held_question" in read_a:
+            # A worker's question, answered by choice (plan 1c B12).
+            args = {"qid": WORKER_QID, "choice": 1}
         seed["pending"] = {"event": event, "channel": "terminal", "args": args,
                            "facts": {"unvouched_session_action": bool(read_a.get("unvouched_session_action", False)),
                                      "via_comment": bool(read_a.get("via_comment", False)),
@@ -468,6 +494,7 @@ def witness(data, c, rows, row, state, event, a, rd, issue=ISSUE):
             else:
                 seed["bodies"] = {"%s:%s" % (run_by, state): "judge_approve" if run_by == "judge" else "succeeded"}
     seed_1b(c, rows, row, state, event, read_a, job, seed, a)
+    seed_1c(state, event, read_a, job, seed, key)
     # sync_tick needs nothing beyond the state: the pass raises it in every
     # state where it occurs.
     w["seed"] = seed
@@ -494,7 +521,8 @@ def seed_1b(c, rows, row, state, event, a, job, seed, full):
     world = None
     if set(a) & set(ISSUE_FACTS) or seed.get("judge_launch"):
         world = {}
-    if "needs_info_answer" in a or "untrusted_needs_info_answer" in a or event == "person_answer":
+    if "needs_info_answer" in a or "untrusted_needs_info_answer" in a or (
+            event == "person_answer" and "held_question" not in a):
         job["needs_info"] = {"asked_at": "2026-11-16T00:30:00Z", "questions": ["NI-1"], "round": 1, "earlier": []}
         seed["question"] = "NI-1"
     if "issue_changed" in a:
@@ -533,6 +561,38 @@ def seed_1b(c, rows, row, state, event, a, job, seed, full):
         job["vouch_at"] = VOUCH_AT
     seed["world"] = world
     seed["tiers"] = tiers
+
+
+def seed_1c(state, event, a, job, seed, key):
+    """The inputs of the 1c facts the witness reads (plan 1c B12):
+    seed["session"] "default" runs next --executor interactive below a
+    session stub whose default-mode record is written just before, for
+    executor_can_confirm true (false needs nothing: the headless pass gives
+    it); seed["heartbeat"] a heartbeat of a live session stub, written by the
+    engine's own writer, for interactive_presence true (the probe record says
+    P14 passed); seed["hold"] the hold record for the answered worker
+    question, held, naming the job's current directive, for held_question
+    true; the prepare result's terminal_reason for failure_needs_person."""
+    if a.get("executor_can_confirm") is True:
+        seed["session"] = "default"
+    if a.get("interactive_presence") is True:
+        seed["heartbeat"] = True
+    if a.get("held_question") is True:
+        did = "%s-%s-1" % (key, state)
+        job["directive"] = did
+        job["holds_slot"] = job.get("holds_slot", True)
+        seed["directive"] = {"id": did, "kind": "worker", "stage": state, "max_budget_usd": 0.5}
+        seed["hold"] = {"qid": WORKER_QID, "directive": did, "stage": state}
+    if "failure_needs_person" in a and isinstance(seed.get("result"), dict):
+        seed["result"]["terminal_reason"] = PREPARE_KIND[bool(a["failure_needs_person"])]
+    if state == "waiting_operator" and a.get("park_tier_confirm") is True and "tier_confirm_blocking" not in a \
+            and not job.get("resume_state"):
+        # A tier_confirm park that stays (row 41n) records no resume_state.
+        # The pass's later sync_tick now reads executor_can_confirm for real
+        # (false in a headless pass), so a confirm key on the path keeps it a
+        # no-move (T:events.sync_tick no_move_ok) instead of resuming into a
+        # state no parking row recorded; a real tier_confirm park has one.
+        seed["tiers"][PATH_KEYS["intake"][-1]] = "confirm"
 
 
 def best_per(cands, keyfn):

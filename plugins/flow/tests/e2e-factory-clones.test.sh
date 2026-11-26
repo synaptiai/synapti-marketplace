@@ -1393,8 +1393,9 @@ fe_new cl11b-copy-refused
 # Source: design worktrees_ports_bootstrap_auth L35 (refusing symlinks, paths
 # outside the repository, protected or config paths, and files that are not
 # ignored); spec failure modes (copy_refused, then T:12 prepare_failed; no
-# assignment or label, T:11). failure_needs_person is unbuilt until B12, so
-# the seam copy gives it true for row 12.
+# assignment or label, T:11). failure_needs_person is computed from the
+# result's terminal_reason (plan 1c B12), so row 12 follows with no seam
+# value.
 e2e_describe "a link lnk.env in the main checkout (ignored); bootstrap.copy [lnk.env] through next with a world; then direct launches with [../x], [.claude/settings.json] and [README.md] (tracked)"
 cl_prep "d['directive'] = None; d['holds_slot'] = False; d.pop('slot')"
 printf 'lnk.env\n' > "$E2E_REPO/.gitignore"
@@ -1404,7 +1405,7 @@ fe_world_new flow-e2e-engine flow-e2e/scratch
 fe_gh --version 'gh version 2.101.0 (2026-09-15)'
 fe_world_issue 7 "Add a port setting" "The service needs a port setting."
 cl_boot '[]' '["lnk.env"]'
-cl_fix '.unbuilt["*"].failure_needs_person = true'
+cl_fix .
 fe_e "$E2E_DIR/fix.json" next --executor headless
 CL_D=$(cl_jq 7 .directive)
 cl_finish 7 "$CL_D" 90
@@ -1434,11 +1435,11 @@ fe_new cl11c-timeout
 # timeout_seconds; the E fixture key timeouts.bootstrap_seconds; any other
 # name under timeouts prints SEAM_REFUSED=timeouts.<name>
 # provider=unknown_key and exits 2); T:12 with failure_needs_person from the
-# seam until B12.
+# result's terminal_reason (plan 1c B12).
 e2e_describe "fixture timeouts.bootstrap_seconds 2; bootstrap.commands [sleep 10]; next launches prepare; after its result, next; then a fixture with timeouts.other"
 cl_prep "d['directive'] = None; d['holds_slot'] = False; d.pop('slot')"
 cl_boot '["sleep 10"]'
-cl_fix '.unbuilt["*"].failure_needs_person = true | .timeouts = {bootstrap_seconds: 2}'
+cl_fix '.timeouts = {bootstrap_seconds: 2}'
 fe_e "$E2E_DIR/fix.json" next --executor headless
 CL_D=$(cl_jq 7 .directive)
 e2e_expect_equal 2 "$(jq -r .timeout_seconds "$CL_J/directives/$CL_D.json")" "the directive's timeout_seconds"

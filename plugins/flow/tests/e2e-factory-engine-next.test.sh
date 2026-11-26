@@ -1100,10 +1100,9 @@ nx_base() {
 }
 nx_line_count() { printf '%s\n' "$E2E_OUT" | grep -cF -- "$1"; }
 nx_posts_to() { fe_world_posts | jq -r --arg p "$1" 'select(.path | endswith($p)) | .path' | grep -c .; }
-nx_no_confirm() {
-  jq '.unbuilt["*"].executor_can_confirm = false' "$FE_FIXTURES/seam/ordinary.json" > "$E2E_DIR/no-confirm.json"
-  NX_FIX="$E2E_DIR/no-confirm.json"
-}
+# nx_no_confirm — executor_can_confirm false: since plan 1c B12 the fact is
+# built and every headless pass gives it false, so the ordinary seam does.
+nx_no_confirm() { NX_FIX=""; }
 NX_ACCEPT='{"decision":"ACCEPT","risk":"low","surfaces":[],"scope":"s","proposed_criteria":["c"],"questions":[],"reason":"r"}'
 
 # ---------------------------------------------------------------- B14 helpers (NX32 to NX56)
@@ -1242,7 +1241,7 @@ fe_new nx19-tier-park
 # (waiting_operator, sync_tick, tier_confirm_blocking false -> the resume
 # state, clear pending_keys); plan 3.3 (the 40b scenarios use a seam copy
 # with executor_can_confirm false).
-e2e_describe "job 7 in intake; user settings tiers.issueAssign confirm; the seam copy with executor_can_confirm false; pass 1 parks, pass 2 posts the comment, then tiers.issueAssign journal and pass 3 releases"
+e2e_describe "job 7 in intake; user settings tiers.issueAssign confirm; a headless pass, so executor_can_confirm false; pass 1 parks, pass 2 posts the comment, then tiers.issueAssign journal and pass 3 releases"
 nx_base intake
 nx_settings '.tiers.issueAssign = "confirm"'
 nx_no_confirm
@@ -1272,7 +1271,7 @@ fe_new nx20-fetch-failed
 # Source: plan 3.1 (a failed fetch or a missing ref counts as confirm); plan
 # 2.3 (BASE_FETCH_FAILED and BASE_REF_UNRESOLVED lines); plan 3.3 (the two
 # fail-closed parks, with no network call); T:40b.
-e2e_describe "job 7 in intake with the origin URL pointed at a missing local path; the seam copy with executor_can_confirm false"
+e2e_describe "job 7 in intake with the origin URL pointed at a missing local path; a headless pass, so executor_can_confirm false"
 nx_base intake
 _fe_in_scratch git remote set-url origin "$E2E_DIR/missing.git"
 nx_no_confirm
@@ -2584,10 +2583,10 @@ fe_new nx63-issue-md-one-writer
 # in/issue.md is byte-equal to 66i's); design stages L39 and T:66i (the only
 # writer of in/issue.md); B11 rewrite_in (a worker launch copies J/in-copies
 # into the io folder's in/). The later launch is spec's worker, the first
-# worker after intake (prepare is an engine directive, given a seam body
-# here); every pass after the comment has no sync, so the comment does not
+# worker after intake (prepare is an engine directive, run for real since
+# plan 1c B12 refuses its seam body); every pass after the comment has no sync, so the comment does not
 # send the job back to intake (T:50).
-e2e_describe "job 7 in intake with its clone; pass 1 gives row 66i and the judge (ACCEPT); after its result, a maintainer posts a /flow-factory spec comment; then passes with no sync, under a seam giving prepare's directive a body, until spec's worker is launched (at most six)"
+e2e_describe "job 7 in intake with its clone; pass 1 gives row 66i and the judge (ACCEPT); after its result, a maintainer posts a /flow-factory spec comment; then passes with no sync, with prepare's directive run for real, until spec's worker is launched (at most six)"
 nx_base intake
 fe_job_clone 7
 nx_plugin 'RUN: true'
@@ -2598,8 +2597,6 @@ e2e_expect_equal 66i "$(nx_rows)" "rows after pass 1"
 cp "$NX_J/in-copies/issue.md" "$E2E_DIR/issue-66i.md"
 fe_wait_for 45 "[ -f '$NX_J/results/issue-7-j1-intake-1.json' ]"
 fe_world_comment 7 951 maintainer write 2026-11-16T02:00:00Z "/flow-factory spec Use port 9090."
-jq '.bodies = {"directive:prepare": "succeeded"}' "$FE_FIXTURES/seam/ordinary.json" > "$E2E_DIR/prepare-body.json"
-NX_FIX="$E2E_DIR/prepare-body.json"
 for NX_K in 1 2 3 4 5 6; do
   [ "$(nx_jq "$NX_J/job.json" '.directive // ""')" = issue-7-j1-spec-1 ] && break
   nx_nosync
@@ -2627,7 +2624,7 @@ fe_new nx63b-issue-md-synced
 # set: the digest does not change and no sync sends the job back to intake
 # (T:50, issue_changed), while the sync's set does list it under Other
 # comments.
-e2e_describe "job 7 in intake with its clone; pass 1 gives row 66i and the judge (ACCEPT); after its result, an outsider (read) posts a plain comment at 02:00; then passes with a sync, under a seam giving prepare's directive a body, until spec's worker is launched (at most six)"
+e2e_describe "job 7 in intake with its clone; pass 1 gives row 66i and the judge (ACCEPT); after its result, an outsider (read) posts a plain comment at 02:00; then passes with a sync, with prepare's directive run for real, until spec's worker is launched (at most six)"
 nx_base intake
 fe_job_clone 7
 nx_plugin 'RUN: true'
@@ -2638,8 +2635,6 @@ e2e_expect_equal 66i "$(nx_rows)" "rows after pass 1"
 cp "$NX_J/in-copies/issue.md" "$E2E_DIR/issue-66i.md"
 fe_wait_for 45 "[ -f '$NX_J/results/issue-7-j1-intake-1.json' ]"
 fe_world_comment 7 952 outsider read 2026-11-16T02:00:00Z "I would pick port 9090."
-jq '.bodies = {"directive:prepare": "succeeded"}' "$FE_FIXTURES/seam/ordinary.json" > "$E2E_DIR/prepare-body.json"
-NX_FIX="$E2E_DIR/prepare-body.json"
 for NX_K in 1 2 3 4 5 6; do
   [ "$(nx_jq "$NX_J/job.json" '.directive // ""')" = issue-7-j1-spec-1 ] && break
   nx_next
@@ -2909,10 +2904,8 @@ fe_new nx36c-replay-fails-no-launch
 # confirmed_intent and is retried by the next pass): the stage whose result is
 # held is not launched again meanwhile (Inferred: the held result is applied
 # before any launch).
-e2e_describe "as nx36b with no stored event, under a seam giving prepare's directive a body (a launch would make a directive at once); one pass"
+e2e_describe "as nx36b with no stored event, (a launch of prepare's directive would make a directive at once); one pass"
 nx_base prepare "d['held_result'] = {'event': 'stage_succeeded', 'args': {}, 'channel': 'launcher', 'caller': {'pid': 4242, 'start': 'Mon Nov 16 00:00:00 2026', 'ancestry': [4242, 1]}, 'facts': {}}; d['confirmed_intent'] = 'issue-7-j1-40-1'"
-jq '.bodies = {"directive:prepare": "succeeded"}' "$FE_FIXTURES/seam/ordinary.json" > "$E2E_DIR/prepare-body.json"
-NX_FIX="$E2E_DIR/prepare-body.json"
 fe_world_knob list_fails '["user"]'
 nx_next
 e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
@@ -3467,11 +3460,9 @@ fe_new nx56a-rebuild-4-8r-6-40
 # Source: plan R36 (rebuild after rows 4, 6, 8r, 40, 40b -> job.json equal to
 # the pre-rebuild file, sync fields excluded, which shows the transition
 # lines' fields and the LOGGED_LISTS lines carry every 1b field); 1a AC10.
-e2e_describe "job 7 in intake with a created line; the judge answers NEEDS_INFO then ACCEPT; a terminal retry; the prepare directive's body under the seam; tiers.issueAssign confirm before prepare's result; passes until row 40; then rebuild"
+e2e_describe "job 7 in intake with a created line; the judge answers NEEDS_INFO then ACCEPT; a terminal retry; the prepare directive run for real, launched under the journal tier; tiers.issueAssign confirm before prepare's result; passes until row 40; then rebuild"
 nx_base intake
 nx_created
-jq '.bodies = {"directive:prepare": "succeeded"}' "$FE_FIXTURES/seam/ordinary.json" > "$E2E_DIR/prepare-body.json"
-NX_FIX="$E2E_DIR/prepare-body.json"
 fe_judge_says '{"decision":"NEEDS_INFO","risk":"low","surfaces":[],"scope":"s","proposed_criteria":[],"questions":["Which port?"],"reason":"r"}' "$NX_ACCEPT"
 nx_next
 nx_wait_job_result
@@ -3483,7 +3474,15 @@ nx_next
 nx_wait_job_result
 nx_next
 e2e_expect_equal prepare "$(nx_jq "$NX_J/job.json" .state)" "row 6"
+# Prepare's directive is launched under the journal tier (a confirm key
+# would park it before launch, T:40b, since a headless pass cannot confirm,
+# plan 1c B12); the key is set to confirm before its result is applied.
+for NX_I in 1 2 3; do
+  case "$(nx_jq "$NX_J/job.json" '.directive // ""')" in *-prepare-*) break ;; esac
+  nx_next
+done
 nx_settings '.tiers.issueAssign = "confirm"'
+nx_wait_job_result
 for NX_I in 1 2 3; do
   nx_next
   [ "$(nx_jq "$NX_J/job.json" .state)" = waiting_operator ] && break
@@ -3492,7 +3491,7 @@ e2e_expect_equal 40 "$(nx_rows | tr ' ' '\n' | tail -n 1)" "the last row"
 e2e_expect_equal 1 "$(nx_rows | tr ' ' '\n' | grep -c '^8r$')" "row 8r ran"
 nx_rebuild_compare "rows 4, 8r, 6 and 40"
 fe_new nx56b-rebuild-40b
-e2e_describe "job 7 in intake with a created line; tiers.issueAssign confirm and the seam copy with executor_can_confirm false; one pass (row 40b); then rebuild"
+e2e_describe "job 7 in intake with a created line; tiers.issueAssign confirm and a headless pass, so executor_can_confirm false; one pass (row 40b); then rebuild"
 nx_base intake
 nx_created
 nx_settings '.tiers.issueAssign = "confirm"'
