@@ -62,10 +62,15 @@ ex_run() { [ -z "${EX_ONLY:-}" ] || [ "$EX_ONLY" = "$1" ]; }
 
 # ex_base — a scratch repository with a probe record (sessions_root the
 # scratch HOME's .local/state), the factory enabled and an empty world.
+# nextBudgetSeconds is 600: a pass that runs out of its budget skips the jobs
+# it has not reached with exit 0 and no line, so under a heavy machine load
+# the 60 s default made a pass skip the job a scenario checks (EX-Q1). No
+# scenario here tests the budget.
 ex_base() {
   e2e_repo main
   fe_record
   fe_enable
+  e2e_user_settings "$(jq -c '.flow.factory.nextBudgetSeconds = 600' "$E2E_HOME/.claude/settings.flow.json")"
   fe_world_new flow-e2e-engine flow-e2e/scratch
   fe_gh --version 'gh version 2.101.0 (2026-09-15)'
   EX_F=$(fe_factory_dir)
@@ -478,11 +483,14 @@ ex_rows() { jq -r 'select(.type == "transition") | .row' "$EX_F/jobs/issue-$1/ev
 ex_last() { jq -r --arg e "$2" 'select(.type == "transition" and .event == $e) | .row' "$EX_F/jobs/issue-$1/events.jsonl" 2>/dev/null | tail -n 1; }
 ex_job() { jq -r "$2" "$EX_F/jobs/issue-$1/job.json" 2>/dev/null; }
 # ex_wait_worker <directive> — wait for job 7's worker result and launcher.
+# Both waits end when the file appears or the process ends; the limits only
+# stop a run that never does (a launch and its run took over 60 s at load
+# averages near 80).
 ex_wait_worker() {
   local lp
-  fe_wait_for 45 "[ -f '$EX_F/jobs/issue-7/results/$1.json' ]"
+  fe_wait_for 240 "[ -f '$EX_F/jobs/issue-7/results/$1.json' ]"
   lp=$(jq -r '.launcher_pid // empty' "$EX_F/jobs/issue-7/directives/$1.lease.json" 2>/dev/null)
-  [ -z "$lp" ] || fe_wait_for 15 "! kill -0 $lp 2>/dev/null"
+  [ -z "$lp" ] || fe_wait_for 60 "! kill -0 $lp 2>/dev/null"
 }
 # ex_heartbeat <session> — the session's heartbeat, written by
 # write_heartbeat below its ancestor, from a mode record written just before.
@@ -891,8 +899,9 @@ fi
 #         expired hold; or blocks on a FIFO
 #   EX-PB python-bin is a link, not the recorded interpreter, or writable
 #   EX14  question --prompt passes fence markers, control characters, the
-#         read-only token or more than 4,000 characters through, or a line
-#         without "> "; question reads the clone after the job is terminal
+#         read-only token or more than 4,000 characters through, in the
+#         situation or in an option, or a line without "> "; question reads
+#         the clone after the job is terminal
 #   EX-A2 await takes a lock or writes anything outside the job's io folder
 #   EX-AE an error await does not expect ends it without a line (a
 #         traceback), so the worker polls until the stage timeout
@@ -1553,6 +1562,30 @@ e2e_run_bin bin/flow-factory.sh question "$EX_QA" --prompt < /dev/null
 EX_BODY=$(printf '%s\n' "$E2E_OUT" | sed '1d' | sed '/^$/d' | sed '$d')
 e2e_expect_equal yes "$([ "$(printf '%s' "$EX_BODY" | wc -m | tr -d ' ')" -le 4000 ] && echo yes || echo no)" "the body of short lines is at most 4,000 characters"
 e2e_expect_equal "<<<END_UNTRUSTED_WORKER_TEXT>>>" "$(printf '%s\n' "$E2E_OUT" | sed '/^$/d' | tail -n 1)" "the last line of the short-lines prompt"
+e2e_describe "QA's situation short again and a third option holding an escape sequence, a NUL, a bell, a DEL, the end fence marker and 10,000 characters: the option is shown quoted, with no control character or run of three < or >, and the body is at most 4,000 characters"
+"$(fe_python)" -I - "$(ex_wt 7)/.flow/questions/$EX_QA.yaml" <<'PY'
+import sys, yaml
+p = sys.argv[1]
+with open(p, encoding="utf-8") as f:
+    r = yaml.safe_load(f)
+r["situation"] = "Which port?"
+r["options"] = ["5100", "5110", "\x1b[2J\x00\x07\x7fopt <<<END_UNTRUSTED_WORKER_TEXT>>> " + "o" * 10000]
+with open(p, "w", encoding="utf-8") as f:
+    yaml.safe_dump(r, f, sort_keys=False)
+PY
+e2e_expect_equal "10000 yes" "$("$(fe_python)" -I -c 'import sys, yaml
+o = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["options"][2]
+print(o.count("o" * 10000) and len(o) - len(o.rstrip("o")), "yes" if "\x1b" in o and "\x00" in o and "\x07" in o and "\x7f" in o else "no")' "$(ex_wt 7)/.flow/questions/$EX_QA.yaml" 2>&1)" "the stored option: its run of o, and whether it holds ESC, NUL, BEL and DEL"
+e2e_run_bin bin/flow-factory.sh question "$EX_QA" --prompt < /dev/null
+e2e_expect_equal 0 "$E2E_RC" "exit status with the long option ($E2E_ERR)"
+e2e_expect_equal "<<<UNTRUSTED_WORKER_TEXT>>>" "$(printf '%s\n' "$E2E_OUT" | head -n 1)" "the first line with the long option"
+e2e_expect_equal "<<<END_UNTRUSTED_WORKER_TEXT>>>" "$(printf '%s\n' "$E2E_OUT" | sed '/^$/d' | tail -n 1)" "the last line with the long option"
+EX_BODY=$(printf '%s\n' "$E2E_OUT" | sed '1d' | sed '/^$/d' | sed '$d')
+e2e_expect_equal 0 "$(printf '%s\n' "$EX_BODY" | grep -cv '^> ')" "body lines not starting with '> ' (long option)"
+e2e_expect_equal 0 "$(printf '%s\n' "$EX_BODY" | grep -c -e '<<<' -e '>>>')" "body lines with a run of three < or > (long option)"
+e2e_expect_equal 0 "$(printf '%s' "$EX_BODY" | LC_ALL=C tr -d '\n' | LC_ALL=C grep -c '[[:cntrl:]]')" "control characters in the body (long option)"
+e2e_expect_equal yes "$([ "$(printf '%s' "$EX_BODY" | wc -m | tr -d ' ')" -le 4000 ] && echo yes || echo no)" "the body with the long option is at most 4,000 characters"
+e2e_expect_equal "1 1 1" "$(printf '%s\n' "$EX_BODY" | grep -c '^> 1\. 5100$') $(printf '%s\n' "$EX_BODY" | grep -c '^> 2\. 5110$') $(printf '%s\n' "$EX_BODY" | grep -c '^> 3\. .*opt .*ooo')" "options 1, 2 and 3 are shown"
 e2e_describe "question QA without --prompt: one summary line; question for an unknown id: refused"
 e2e_run_bin bin/flow-factory.sh question "$EX_QA" < /dev/null
 e2e_expect_equal "0 QUESTION=$EX_QA job=issue-7-j1 hold=held status=open" "$E2E_RC $E2E_OUT" "question QA ($E2E_ERR)"
@@ -1832,6 +1865,11 @@ e2e_expect_equal parked "$(ex_rec 7 "$EX_QB" .hold)" "the expired hold after the
 e2e_describe "an answer naming job 8's qid Q8, stored on job 7"
 ex_67d "another job's qid" "$EX_Q8"
 e2e_describe "QA held, current directive: answer --choice 2, a headless pass: 67c, the store answered by flow-question.sh, answer_event recorded, and await prints ANSWERED 2"
+# QA's held_since and the heartbeat are written again here: the passes above
+# took over askHoldSeconds (60) at load averages above 100, which parked QA
+# (reason seconds) before this pass.
+ex_hold 7 "$EX_QA" held
+ex_live_hb s1
 ex_pend 7 person_answer "{\"qid\": \"$EX_QA\", \"choice\": 2}"
 ex_hpass
 e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
@@ -1924,13 +1962,16 @@ _flow_test_begin "question hold: a question asked in the session is answered and
 fe_new ex-1-answer
 # Source: plan B13 EX1 (T:67c, the store answer written with --journal, the
 # next await prints ANSWERED 2; one launch, no --resume, no needs_human);
-# design e2e_tests L97.
-ex_l7 "$(ex_qknob)" worker-await-max=60 "$EX_OK"
+# design e2e_tests L97. askHoldPolls 500 and 400 await calls: the answer
+# comes after two passes and a session command, which at load averages above
+# 100 outlasted the default 18 polls; this scenario does not test the cap.
+ex_l7 "$(ex_qknob)" worker-await-max=400 "$EX_OK"
+ex_set '.flow.factory.askHoldPolls = 500'
 ex_live_hb s1
 e2e_describe "job 7 launches with a stand-in that stores QA and awaits; the next pass holds it; the session's answer --choice 2; a pass; the worker ends"
 ex_lnext
 e2e_expect_equal 0 "$E2E_RC" "the launching pass ($E2E_ERR)"
-fe_wait_for 30 "grep -q WAITING '$E2E_BIN/await.log' 2>/dev/null"
+fe_wait_for 240 "grep -q WAITING '$E2E_BIN/await.log' 2>/dev/null"
 ex_lnext
 e2e_expect_equal 67 "$(ex_last 7 question_stored)" "the question_stored row"
 e2e_expect_equal held "$(ex_rec 7 "$EX_QA" .hold)" "the hold"
@@ -1961,7 +2002,7 @@ ex_set '.flow.factory.askHoldSeconds = 5 | .flow.factory.worker.stages.build.tim
 ex_live_hb s1
 e2e_describe "askHoldSeconds 5, build timeout 60 s; job 7 launches, stores QA; a pass holds it; no answer"
 ex_lnext
-fe_wait_for 30 "grep -q WAITING '$E2E_BIN/await.log' 2>/dev/null"
+fe_wait_for 240 "grep -q WAITING '$E2E_BIN/await.log' 2>/dev/null"
 ex_lnext
 e2e_expect_equal held "$(ex_rec 7 "$EX_QA" .hold)" "the hold"
 ex_wait_worker "$EX_D7"
@@ -1986,7 +2027,7 @@ fe_new ex-4-headless
 ex_l7 "$(ex_qknob)" "worker-hold-before-await=$E2E_DIR/go" "$EX_OK"
 e2e_describe "no heartbeat; job 7 launches, stores QA and waits; a pass; then the stand-in awaits"
 ex_lnext
-fe_wait_for 30 "[ -f '$(ex_wt 7)/.flow/questions/$EX_QA.yaml' ]"
+fe_wait_for 240 "[ -f '$(ex_wt 7)/.flow/questions/$EX_QA.yaml' ]"
 ex_lnext
 e2e_expect_equal 67b "$(ex_last 7 question_stored)" "the question_stored row"
 e2e_expect_equal null "$(ex_rec 7 "$EX_QA" .hold)" "the hold after 67b"
@@ -2014,7 +2055,7 @@ printf '%s\n' '{"default_unbuilt": false}' > "$E2E_DIR/all-false.json"
 fe_e "$E2E_DIR/all-false.json" next --executor headless
 e2e_expect_equal 44 "$(ex_last 7 person_answer)" "the person_answer row"
 [ -f "$E2E_BIN/claude-stdin-2.txt" ] || fe_e "$E2E_DIR/all-false.json" next --executor headless
-fe_wait_for 30 "[ -f '$E2E_BIN/claude-stdin-2.txt' ]"
+fe_wait_for 240 "[ -f '$E2E_BIN/claude-stdin-2.txt' ]"
 e2e_expect_equal yes "$(grep -qxF -- --resume "$E2E_BIN/claude-argv-2.txt" 2>/dev/null && echo yes || echo no)" "--resume in the second launch"
 e2e_expect_equal 1 "$(grep -c "^The question $EX_QA that this stage stored was answered. Read the answer with: flow-question.sh get $EX_QA\$" "$E2E_BIN/claude-stdin-2.txt" 2>/dev/null)" "the question line in the second launch's prompt"
 e2e_expect_equal 1 "$(grep -c '^> Which port?$' "$E2E_BIN/claude-stdin-2.txt" 2>/dev/null)" "QA's quoted text in the second launch's prompt"
@@ -2088,7 +2129,7 @@ ex_l7 "$(ex_qknob)" "worker-hold-before-await=$E2E_DIR/go" "worker-script=set --
 ex_live_hb s1
 e2e_describe "job 7 launches and stores QA; a pass holds it; then the stand-in writes a PARK line and exits with no result"
 ex_lnext
-fe_wait_for 30 "[ -f '$(ex_wt 7)/.flow/questions/$EX_QA.yaml' ]"
+fe_wait_for 240 "[ -f '$(ex_wt 7)/.flow/questions/$EX_QA.yaml' ]"
 ex_lnext
 e2e_expect_equal held "$(ex_rec 7 "$EX_QA" .hold)" "the hold"
 : > "$E2E_DIR/go"
@@ -2138,7 +2179,7 @@ e2e_describe "EX10: QA held; the stand-in answers its own store, writes an ANSWE
 ex_l7 "$(ex_qknob)" "worker-hold-before-await=$E2E_DIR/go" worker-forge-answer=1 worker-await-max=3 "$EX_OK"
 ex_live_hb s1
 ex_lnext
-fe_wait_for 30 "[ -f '$(ex_wt 7)/.flow/questions/$EX_QA.yaml' ]"
+fe_wait_for 240 "[ -f '$(ex_wt 7)/.flow/questions/$EX_QA.yaml' ]"
 ex_lnext
 e2e_expect_equal held "$(ex_rec 7 "$EX_QA" .hold)" "the hold"
 : > "$E2E_DIR/go"
@@ -2165,34 +2206,56 @@ if ex_run T1; then
 _flow_test_begin "question hold: the stage timeout waits while the question is held, up to askHoldSeconds (EX-T1)"
 fe_new ex-t1-timeout
 # Source: plan B13 step 3 (watch extends the deadline while the hold is held,
-# up to askHoldSeconds) and EX-T1 (stage timeout 6 s, askHoldSeconds 20, the
-# question answered at 15 s: the worker is not killed, result completed),
-# with the times scaled to 10 s, 30 s and 20 s so the hold begins before the
-# timeout under load.
-ex_l7 "$(ex_qknob)" worker-await-max=60 "$EX_OK"
-ex_set '.flow.factory.askHoldSeconds = 30 | .flow.factory.worker.stages.build.timeoutSeconds = 10'
+# up to askHoldSeconds) and EX-T1 (a stage timeout shorter than the time the
+# question stays held, answered before askHoldSeconds: the worker is not
+# killed, result completed).
+# The timed part starts from events, not from the launch pass: the question
+# is stored and its hold is held for this run's directive before the launch
+# (as EX10b seeds it), so the hold holds from the first moment watch looks;
+# the clock starts when the lease records the worker's pid, which the
+# launcher writes just before watch begins. The scenario then waits until
+# the stage timeout plus 5 s has passed since that moment and checks the
+# worker is still running before it answers. Only the held time is added to
+# the deadline, so after the answer the worker has the stage timeout (30 s)
+# left to read ANSWERED and end. askHoldSeconds 900 and askHoldPolls 500 keep
+# the park conditions out of reach: this scenario does not test the cap.
+# (The plan's 6 s timeout with row 67 raising the hold mid-run needs the
+# store, the first await and a whole pass inside the timeout, which took
+# over 30 s at load averages above 25; S2 checks that row 67's hold names
+# the run's directive, which is the record watch reads.)
+ex_l7 "$(ex_qknob)" worker-await-max=400 "$EX_OK"
+ex_set '.flow.factory.askHoldSeconds = 900 | .flow.factory.askHoldPolls = 500 | .flow.factory.worker.stages.build.timeoutSeconds = 30'
+ex_ask 7 "$EX_QA"
+ex_hold 7 "$EX_QA" held
 ex_live_hb s1
-e2e_describe "build timeout 10 s, askHoldSeconds 30; job 7 launches, QA held at once, answered about 20 s after the launch"
-EX_T0=$SECONDS
+e2e_describe "build timeout 30 s; QA stored and held for $EX_D7 before the launch; the worker awaits; 35 s after its lease names its pid it still runs; then QA is answered"
+EX_LEASE="$EX_F/jobs/issue-7/directives/$EX_D7.lease.json"
 ex_lnext
-fe_wait_for 30 "grep -q WAITING '$E2E_BIN/await.log' 2>/dev/null"
-ex_lnext
-e2e_expect_equal held "$(ex_rec 7 "$EX_QA" .hold)" "the hold"
-while [ $((SECONDS - EX_T0)) -lt 20 ]; do sleep 0.5; done
+e2e_expect_equal 0 "$E2E_RC" "the launching pass ($E2E_ERR)"
+fe_wait_for 240 "[ \"\$(jq -r '.child_pid // empty' '$EX_LEASE' 2>/dev/null)\" != '' ]"
+EX_W=$SECONDS
+fe_wait_for 240 "grep -q WAITING '$E2E_BIN/await.log' 2>/dev/null"
+while [ $((SECONDS - EX_W)) -lt 35 ]; do sleep 0.5; done
+EX_CP=$(jq -r '.child_pid // empty' "$EX_LEASE" 2>/dev/null)
+e2e_expect_equal "alive none 0" "$(kill -0 "$EX_CP" 2>/dev/null && echo alive || echo gone) $(ex_result "$EX_D7" .outcome) $(cat "$EX_F/jobs/issue-7/results/$EX_D7.launcher.log" 2>/dev/null | grep -c 'stage timeout')" \
+  "35 s after the lease named the worker: the worker, the result, stage timeout lines in the launcher log"
+e2e_expect_equal held "$(ex_rec 7 "$EX_QA" .hold)" "the hold before the answer"
 ex_pend 7 person_answer "{\"qid\": \"$EX_QA\", \"choice\": 1}"
 ex_lnext
 e2e_expect_equal 67c "$(ex_last 7 person_answer)" "the person_answer row"
 ex_wait_worker "$EX_D7"
 e2e_expect_equal "completed stage_succeeded" "$(ex_result "$EX_D7" '"\(.outcome) \(.event)"')" "the result"
 e2e_expect_equal 0 "$(cat "$EX_F/jobs/issue-7/results/$EX_D7.launcher.log" 2>/dev/null | grep -c 'stage timeout')" "stage timeout lines in the launcher log"
+e2e_expect_equal "ANSWERED 1 5100" "$(grep -v '^WAITING$' "$E2E_BIN/await.log" 2>/dev/null | tail -n 1)" "the stand-in's last await line"
 fe_session_stub_end s1
 fe_new ex-t1-no-hold
 e2e_describe "control: the same timeout with no question held: the timeout fires"
-ex_l7 "worker-sleep=20" "$EX_OK"
-ex_set '.flow.factory.worker.stages.build.timeoutSeconds = 10'
+ex_l7 "worker-sleep=120" "$EX_OK"
+ex_set '.flow.factory.worker.stages.build.timeoutSeconds = 30'
 ex_lnext
 ex_wait_worker "$EX_D7"
 e2e_expect_equal "timeout" "$(ex_result "$EX_D7" .outcome)" "the result's outcome"
+e2e_expect_equal 1 "$(cat "$EX_F/jobs/issue-7/results/$EX_D7.launcher.log" 2>/dev/null | grep -c 'stage timeout')" "stage timeout lines in the launcher log"
 fi
 
 # ---------------------------------------------------------------- EX-R1
@@ -2259,18 +2322,23 @@ fi
 #   EX-Q5 a stage that ends after its clone's config changed is not parked by
 #         row 43x
 
-# ex_hpass20 — ex_hpass, killed by SIGALRM after 20 s (perl's alarm survives
-# the exec), so a read that blocks fails the scenario instead of the suite.
-ex_hpass20() {
+# ex_hpass_guard — ex_hpass, killed by SIGALRM after 900 s (perl's alarm survives
+# the exec), so a read that blocks fails the scenario instead of hanging the
+# suite. No process ever opens EX-CT's FIFO for writing, so an open or read
+# of it never returns: the pass ending at all shows nothing blocked on it.
+# The alarm is a guard, not a measurement: at load averages near 80 a whole
+# pass took over 20 s (the plan's "timeout 20") even with no FIFO, and the
+# pass budget is 600 s (ex_base).
+ex_hpass_guard() {
   _fe_py_cmd fe_e "$E2E_DIR/empty.json" next --executor headless || return 1
-  _e2e_exec perl -e 'alarm shift; exec @ARGV or die "exec: $!"' 20 "$(fe_python)" -E "${FE_CMD[@]:2}"
+  _e2e_exec perl -e 'alarm shift; exec @ARGV or die "exec: $!"' 900 "$(fe_python)" -E "${FE_CMD[@]:2}"
   printf -- '--- expectations\n' | _e2e_art
 }
 # ex_cancel <n> — a stored person_cancel of job n, applied by a pass under
-# ex_hpass20.
+# ex_hpass_guard.
 ex_cancel() {
   ex_pend "$1" person_cancel '{}'
-  ex_hpass20
+  ex_hpass_guard
   e2e_expect_equal 0 "$E2E_RC" "the cancelling pass ($E2E_ERR)"
   e2e_expect_equal cancelled "$(ex_job "$1" .state)" "job $1's state after the cancel"
 }
@@ -2287,7 +2355,8 @@ fe_new ex-ct-copy
 # <token>"); EX12 (grep -r of J for either value finds nothing; the copy
 # differs from the store file only in those runs); EX-Q3 (a link to a canary
 # outside the clone, a linked store folder and a FIFO: not copied, the pass
-# finishes under timeout 20, the status line names question_store_refused).
+# finishes under timeout 20, the status line names question_store_refused;
+# here the pass must finish under ex_hpass_guard's alarm, see there).
 # Inferred: the copy takes every record of the job's issue the store reader
 # accepts (soft ones too), not another issue's; each refused file gives
 # QUESTION_STORE_REFUSED job= file= reason= at=terminal.
@@ -2307,9 +2376,7 @@ EX_FIN="$EX_F/jobs/issue-7/questions-final"
 e2e_describe "job 7's store: QA (blocking, the token and a ghp_ string in its situation), QB (soft), an issue 8 question, a link to a canary, 100 KiB and a FIFO; question QA before the end; a cancel"
 e2e_run_bin bin/flow-factory.sh question "$EX_QA"
 e2e_expect_equal "QUESTION=$EX_QA job=issue-7-j1 hold=parked status=open" "$E2E_OUT" "question QA while the job runs ($E2E_ERR)"
-EX_T0=$(date +%s)
 ex_cancel 7
-e2e_expect_equal yes "$([ $(( $(date +%s) - EX_T0 )) -lt 20 ] && echo yes || echo no)" "the cancelling pass ended within 20 s"
 e2e_expect_out "QUESTION_STORE_REFUSED job=issue-7-j1 file=q-20261126T100000Z-00000a.yaml reason=link at=terminal"
 e2e_expect_out "QUESTION_STORE_REFUSED job=issue-7-j1 file=q-20261126T100000Z-00000b.yaml reason=too_large at=terminal"
 e2e_expect_out "QUESTION_STORE_REFUSED job=issue-7-j1 file=q-20261126T100000Z-00000e.yaml reason=not_regular at=terminal"
@@ -2455,7 +2522,7 @@ _flow_test_begin "question hold: a poll record that is a FIFO, a link to /dev/ze
 # Source: plan B13 EX-P2 (a held question with a fresh default-mode
 # heartbeat; the stand-in, worker-script exit 99, replaces await-polls.jsonl
 # with a FIFO, a link to /dev/zero and a 10 MiB file: each next, under
-# timeout 20, finishes, the hold is parked and the status line names
+# timeout 20 (here ex_hpass_guard's alarm), finishes, the hold is parked and the status line names
 # question_store_refused; the launcher's read of the poll record after the
 # worker exits, where it looks for a PARK hint, also finishes and gives no
 # worker_parked).
@@ -2471,13 +2538,13 @@ for EX_KIND in fifo zero big; do
   ex_l7 "$(ex_qknob)" "worker-hold-before-await=$E2E_DIR/go" "worker-script=$EX_PP; $EX_MAKE; exit 99"
   ex_live_hb s1
   ex_lnext
-  fe_wait_for 30 "[ -f '$(ex_wt 7)/.flow/questions/$EX_QA.yaml' ]"
+  fe_wait_for 240 "[ -f '$(ex_wt 7)/.flow/questions/$EX_QA.yaml' ]"
   ex_lnext
   e2e_expect_equal held "$(ex_rec 7 "$EX_QA" .hold)" "$EX_KIND: the hold"
   : > "$E2E_DIR/go"
   ex_wait_worker "$EX_D7"
   e2e_expect_equal "no_result stage_failed" "$(ex_result "$EX_D7" '"\(.outcome) \(.event)"')" "$EX_KIND: the result (no worker_parked)"
-  ex_hpass20
+  ex_hpass_guard
   e2e_expect_equal 0 "$E2E_RC" "$EX_KIND: the pass after the run ($E2E_ERR)"
   e2e_expect_out "QUESTION_STORE_REFUSED job=issue-7-j1 qid=$EX_QA reason=$EX_WHY"
   e2e_expect_equal parked "$(ex_rec 7 "$EX_QA" .hold)" "$EX_KIND: the hold after the pass"
@@ -2505,11 +2572,11 @@ ex_l7 "$(ex_qknob)" "worker-hold-before-await=$E2E_DIR/go" \
 ex_live_hb s1
 e2e_describe "job 7 launches and stores QA; a pass holds it; the stand-in sets core.fsmonitor; answer --choice 1 and a pass; the stand-in exits 99; a pass"
 ex_lnext
-fe_wait_for 30 "[ -f '$(ex_wt 7)/.flow/questions/$EX_QA.yaml' ]"
+fe_wait_for 240 "[ -f '$(ex_wt 7)/.flow/questions/$EX_QA.yaml' ]"
 ex_lnext
 e2e_expect_equal held "$(ex_rec 7 "$EX_QA" .hold)" "the hold"
 : > "$E2E_DIR/go"
-fe_wait_for 30 "git -C '$(ex_wt 7)' config --get core.fsmonitor > /dev/null"
+fe_wait_for 240 "git -C '$(ex_wt 7)' config --get core.fsmonitor > /dev/null"
 ex_pend 7 person_answer "{\"qid\": \"$EX_QA\", \"choice\": 1}"
 ex_hpass
 e2e_expect_out "clone_config_changed"

@@ -769,7 +769,11 @@ cl_pend 7 person_retry
 cl_next
 e2e_expect_equal 0 "$E2E_RC" "pass 1 exit status ($E2E_ERR)"
 cl_wait_env issue-8-j1
+# The stand-in writes its env file before it appends its line to
+# claude-launches.log, so the count is read once the line is there.
+fe_wait_for 60 "[ \"\$(cl_launches)\" -ge 1 ]"
 CL_L=$(cl_launches)
+e2e_expect_equal 1 "$CL_L" "claude launches after pass 1 (job 8's)"
 e2e_expect_equal "true 0" "$(cl_jq 8 '"\(.holds_slot) \(.slot)"')" "job 8 holds slot 0"
 e2e_expect_equal "44r" "$(cl_rows 7)" "job 7 rows after pass 1"
 cl_next

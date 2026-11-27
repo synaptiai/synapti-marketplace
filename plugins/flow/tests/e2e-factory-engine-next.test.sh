@@ -93,6 +93,10 @@
 #        it reads it) leaves nothing on record and the job holds its slot
 #        with no worker; or a pass starts a second launch while the first
 #        still runs, or takes a missing launch record for an ended launch
+#        (nx68h: a stale record left by a restart whose launch wrote none);
+#        a launcher of a directive the engine replaced runs beside the
+#        relaunch (nx68g); a launch refused on every pass is never parked
+#        (nx68i)
 #
 # Amounts are compared in whole cents through jq. Elapsed times go to stdout,
 # not to the artifacts, so the artifacts stay the same from run to run.
@@ -192,16 +196,19 @@ nx_directives() { find "$NX_J/directives" -name '*.json' ! -name '*.lease.json' 
 nx_leases() { find "$NX_J/directives" -name '*.lease.json' 2>/dev/null | wc -l | tr -d ' '; }
 nx_block() { awk -v n="$1" '$0 == "--- start" { k++; next } k == n' "$E2E_BIN/claude-script.out" 2>/dev/null; }
 
-nx_wait_result() { fe_wait_for "${2:-45}" "[ -f '$NX_J/results/$1.json' ]"; }
+# The waits below end when the file appears or the process ends; the default
+# limits only stop a run that never does (launches took over 45 s at load
+# averages near 185).
+nx_wait_result() { fe_wait_for "${2:-240}" "[ -f '$NX_J/results/$1.json' ]"; }
 nx_wait_child() { fe_wait_for "${2:-30}" "[ -n \"\$(jq -r '.child_pgid // empty' '$NX_J/directives/$1.lease.json' 2>/dev/null)\" ]"; }
 nx_wait_launcher_gone() {
   local lp
   lp=$(nx_lease "$1" launcher_pid)
-  [ -n "$lp" ] && fe_wait_for 15 "! kill -0 $lp 2>/dev/null"
+  [ -n "$lp" ] && fe_wait_for 60 "! kill -0 $lp 2>/dev/null"
 }
 nx_kill_group() { kill -9 -- "-$(nx_lease "$1" child_pgid)" 2>/dev/null; }
 # nx_finish <directive> — wait for its result and its launcher to end.
-nx_finish() { nx_wait_result "$1" "${2:-45}" && nx_wait_launcher_gone "$1"; }
+nx_finish() { nx_wait_result "$1" "${2:-240}" && nx_wait_launcher_gone "$1"; }
 
 NX_SUCCESS='{"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0.05}'
 
@@ -3880,4 +3887,103 @@ nx_finish "$D1"
 e2e_expect_equal outside "$(cat "$E2E_DIR/outside.txt")" "the link's target is unchanged"
 e2e_expect_equal "absent yes" "$([ -e "$NX_J/results/$D1.launch" ] && echo present || echo absent) $([ -L "$NX_J/results/$D1.launch.log" ] && echo yes || echo no)" "no launch record; the link is left as it was"
 e2e_expect_equal "1 1" "$(nx_leases) $(nx_launches)" "the launch still ran: leases, claude launches"
+
+fe_new nx68g-launcher-not-current
+# Source: impl-notes "Lead decisions after B13" (accepted: Launcher.run
+# refuses a directive that is no longer job.directive). The engine expires a
+# directive whose launcher wrote no lease within leaseSeconds and makes the
+# stage's next one (NX68d); a launcher of the expired directive that reaches
+# its lease only then must not run beside the relaunch. The marker is run
+# directly, as a launcher that slow would run, on a claimed directive.
+e2e_describe "job 7 in build whose job.directive is $D2; $D1 claimed (started_at set) with no lease; the launcher marker run directly for $D1"
+nx_seed "d['directive'] = '$D2'; d['holds_slot'] = True; d['slot'] = 0; d['stage_launches'] = {'build': 2}; d['attempt'] = 1"
+fe_directive "$D1" "d['started_at'] = '2026-11-16T00:00:00Z'; d['max_budget_usd'] = 0.5; d['model'] = 'claude-opus-5-5'"
+fe_directive "$D2" "d['max_budget_usd'] = 0.5; d['model'] = 'claude-opus-5-5'"
+nx_plugin 'RUN: true'
+fe_worker_says "worker-result=$NX_SUCCESS"
+NX_JOB0=$(cat "$NX_J/job.json")
+_e2e_exec "$(fe_python)" -E "$E2E_ACTIVE_PLUGIN/bin/_flow_factory_launch.py" --factory-dir "$NX_F" "$D1"
+e2e_expect_equal 1 "$E2E_RC" "launcher exit status"
+e2e_expect_equal 1 "$(grep -c "directive_unknown directive=$D1" "$NX_J/results/$D1.launcher.log" 2>/dev/null)" "the launcher log names directive_unknown"
+e2e_expect_equal "absent absent 0" "$([ -e "$NX_J/directives/$D1.lease.json" ] && echo present || echo absent) $([ -e "$NX_J/directives/$D2.lease.json" ] && echo present || echo absent) $(nx_launches)" "leases of $D1 and $D2, claude launches"
+e2e_expect_equal "$NX_JOB0" "$(cat "$NX_J/job.json")" "job.json"
+fe_art_state 7
+
+fe_new nx68g-control-current
+# Source: as nx68g; the control: the same claimed directive when it is
+# job.directive runs (the refusal comes from the job.directive check alone).
+e2e_describe "as nx68g, but job.directive is $D1: the launcher marker runs claude and writes the lease"
+nx_seed "d['directive'] = '$D1'; d['holds_slot'] = True; d['slot'] = 0; d['stage_launches'] = {'build': 1}"
+fe_directive "$D1" "d['started_at'] = '2026-11-16T00:00:00Z'; d['max_budget_usd'] = 0.5; d['model'] = 'claude-opus-5-5'"
+nx_plugin 'RUN: true'
+fe_worker_says "worker-result=$NX_SUCCESS"
+_e2e_exec "$(fe_python)" -E "$E2E_ACTIVE_PLUGIN/bin/_flow_factory_launch.py" --factory-dir "$NX_F" "$D1"
+e2e_expect_equal 0 "$E2E_RC" "launcher exit status"
+e2e_expect_equal "present 1 completed" "$([ -e "$NX_J/directives/$D1.lease.json" ] && echo present || echo absent) $(nx_launches) $(nx_jq "$NX_J/results/$D1.json" .outcome)" "the lease of $D1, claude launches, the result"
+
+fe_new nx68h-restart-without-record
+# Source: as nx68a and nx68e: the restart removes the launch record before it
+# starts the directive again, so when the new launch can write no record (its
+# log is a link, nx68e) the next pass finds none and leaves the directive to
+# the lease expiry, instead of restarting it again from the first launch's
+# record, whose process is gone.
+e2e_describe "as nx68a, with the stand-in refusing every launch; after pass 1 J/results/$D1.launch.log is made a link; passes 2 and 3"
+nx_seed
+nx_plugin 'RUN: true'
+NX_PSD="$E2E_DIR/nx68-ps"
+nx_ps_standin "$NX_PSD"
+: > "$NX_PSD/refuse"
+fe_worker_says "worker-result=$NX_SUCCESS"
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "pass 1 exit status ($E2E_ERR)"
+fe_wait_for 60 "grep -qx 'PERSON_ONLY_REFUSED=ancestry_unreadable' '$NX_J/results/$D1.launch.log' 2>/dev/null"
+NX_SP=$(nx_spawn_pid "$D1")
+[ -n "$NX_SP" ] && fe_wait_for 30 "! kill -0 $NX_SP 2>/dev/null"
+printf 'outside\n' > "$E2E_DIR/outside.txt"
+rm -f "$NX_J/results/$D1.launch.log"
+ln -s "$E2E_DIR/outside.txt" "$NX_J/results/$D1.launch.log"
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+e2e_expect_out "LAUNCH_RESTARTED directive=$D1 after: no output"
+e2e_expect_equal absent "$([ -e "$NX_J/results/$D1.launch" ] && echo present || echo absent)" "the launch record after pass 2"
+fe_wait_for 60 "[ \"\$(grep -c '^refused ' '$NX_PSD/standin.log' 2>/dev/null)\" -ge 2 ]"
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "pass 3 exit status ($E2E_ERR)"
+e2e_expect_no_out LAUNCH_RESTARTED
+e2e_expect_equal 1 "$(nx_ev_count 7 '.type == "launch_not_started" and .reason == "launch_ended_unclaimed"')" "launch_not_started events after pass 3"
+e2e_expect_equal "66b 66b" "$(nx_rows)" "rows after pass 3"
+e2e_expect_equal "outside 0" "$(cat "$E2E_DIR/outside.txt") $(nx_launches)" "the link's target, claude launches"
+
+fe_new nx68i-refused-every-pass
+# Source: impl-notes "Unclaimed launches and the /tmp/ffj leak" ("a launch
+# refused the same way on every pass is started again on every pass ... the
+# expiry still bounds it: created_at is unchanged, so after leaseSeconds the
+# directive expires and three expiries park the job (43l)"); T:39l (attempt
+# += 1 and relaunch while attempt < 2), T:43l (attempts_exhausted: to
+# needs_human, reason attempts_exhausted); RUNS_PER_STAGE 3.
+e2e_describe "job 7 due in build; leaseSeconds 3; the stand-in refuses every launch; passes until the job leaves build (at most 40), each after the last recorded launch has ended"
+nx_seed
+nx_plugin 'RUN: true'
+NX_PSD="$E2E_DIR/nx68-ps"
+nx_ps_standin "$NX_PSD"
+: > "$NX_PSD/refuse"
+nx_settings '.flow.factory.leaseSeconds = 3'
+fe_worker_says "worker-result=$NX_SUCCESS"
+NX_PASSES=0
+NX_BAD=""
+while [ "$NX_PASSES" -lt 40 ]; do
+  nx_next
+  NX_PASSES=$((NX_PASSES + 1))
+  [ "$E2E_RC" = 0 ] || NX_BAD="$NX_BAD pass $NX_PASSES exit $E2E_RC;"
+  [ "$(nx_jq "$NX_J/job.json" .state)" = build ] || break
+  NX_D=$(nx_jq "$NX_J/job.json" .directive)
+  NX_SP=$(nx_spawn_pid "$NX_D")
+  [ -n "$NX_SP" ] && fe_wait_for 30 "! kill -0 $NX_SP 2>/dev/null"
+done
+printf 'passes: %s; rows: %s\n' "$NX_PASSES" "$(nx_rows)" | _e2e_art
+e2e_expect_equal "" "$NX_BAD" "passes that did not exit 0"
+e2e_expect_equal "needs_human attempts_exhausted 2" "$(nx_jq "$NX_J/job.json" '"\(.state) \(.reason) \(.attempt)"')" "state, reason, attempt"
+e2e_expect_equal "39l 39l 43l" "$(nx_rows | tr ' ' '\n' | grep -E '^(39l|43l)$' | tr '\n' ' ' | sed 's/ $//')" "the expiry rows in order"
+e2e_expect_equal "3 0" "$(nx_directives) $(nx_launches)" "directives, claude launches"
+fe_art_state 7
 fi
