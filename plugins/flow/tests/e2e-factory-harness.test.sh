@@ -53,6 +53,9 @@
 #      new reads need (api user, api repos/O/R)
 #   H18 _fe_scratch_env passes the test's own XDG_STATE_HOME on, so a probe
 #      started through it makes folders outside the scratch HOME
+#   H19 a job's temp folder in /tmp is left after the file exits when the
+#      job's job.json cannot be read by then (the cleanup listed folders by
+#      job.json's io_dir only)
 #   H-S1 fe_session_stub's command has no ancestor named claude (a presence
 #      test then runs against a process that is not one), keeps a terminal,
 #      or writes a mode record naming another pid or start; a second call
@@ -314,6 +317,46 @@ if diff -r "$FH_RUNS/a" "$FH_RUNS/b" > "$FH_RUNS/diff" 2>&1; then
 else
   { printf 'diff:\n'; cat "$FH_RUNS/diff"; } | _e2e_art
   e2e_expect_equal identical different "the two runs' artifacts"
+fi
+fi
+
+# The inner half of H19, run only by H19's nested run: a job seeded with
+# fe_job, its temp folder made as the launcher makes it (mode 0700), and then
+# job.json made unreadable, as la23b in e2e-factory-engine-launch does while
+# its worker runs. The file's exit must still remove the folder.
+if [ "${FE_HARNESS_ONLY:-}" = h19-inner ]; then
+_flow_test_begin "factory helpers: inner run for H19"
+fe_new fh-tmp-inner
+e2e_describe "fe_job 7 build, its temp folder made, job.json then made unreadable ('{')"
+e2e_repo main
+fe_record
+fe_job 7 build
+FH_T=$(fe_job_tmp "$(jq -r '.io_dir // empty' "$(fe_factory_dir)/jobs/issue-7/job.json")")
+mkdir -m 700 "$FH_T"
+printf '%s\n' "$FH_T" > "${FH_TMP_NOTE:?}"
+printf '{' > "$(fe_factory_dir)/jobs/issue-7/job.json"
+e2e_expect_equal yes "$([ -d "$FH_T" ] && echo yes || echo no)" "the temp folder exists before the exit"
+fi
+
+if fh_run h19; then
+_flow_test_begin "factory helpers: a job's temp folder is removed at the file's exit when job.json cannot be read by then (H19)"
+fe_new fh-tmp-unreadable
+# Source: plan 1c B8 (the folder is removed when the job ends; the harness
+# removes the folders its scenarios leave); the folder la23b left in
+# /tmp on every run (impl-notes "Check of 3609e9da..d6d539dd").
+e2e_describe "run this file with only the inner half of H19 selected; after it exits, the folder it made is gone"
+FH_RUNS="$E2E_DIR/runs"
+mkdir -p "$FH_RUNS"
+FH_TMP_NOTE="$FH_RUNS/tmp-path" FE_HARNESS_ONLY=h19-inner FLOW_TEST_JOBS=1 FLOW_TEST_TIMES="$FH_RUNS/times" \
+  "$REPO_ROOT/plugins/flow/tests/run.sh" "$FH_FILE" > "$FH_RUNS/inner.log" 2>&1
+e2e_expect_equal "0" "$?" "the inner run's exit status"
+FH_T=$(cat "$FH_RUNS/tmp-path" 2>/dev/null)
+e2e_expect_equal yes "$([[ "$FH_T" =~ ^/tmp/ffj-[0-9a-f]{12}$ ]] && echo yes || echo "no ($FH_T)")" "the inner run named its temp folder"
+if [ -n "$FH_T" ] && [ -d "$FH_T" ]; then
+  e2e_expect_equal gone present "the temp folder after the inner run's exit"
+  [ -O "$FH_T" ] && find "$FH_T" -delete
+else
+  e2e_expect_equal gone gone "the temp folder after the inner run's exit"
 fi
 fi
 

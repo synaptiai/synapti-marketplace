@@ -184,6 +184,13 @@ _fe_cleanup() {
     t=$(fe_job_tmp "$(jq -r '.io_dir // empty' "$f" 2>/dev/null)")
     [ -n "$t" ] && FE_TMP_LEFT+=("$t")
   done < <(find "$E2E_ROOT" -name job.json -type f -print0 2>/dev/null)
+  # And each folder fe_job named when it seeded a job, whatever job.json
+  # holds by now.
+  if [ -f "$E2E_ROOT/fe-tmp-seeded" ]; then
+    while IFS= read -r t; do
+      case "$t" in /tmp/ffj-*) FE_TMP_LEFT+=("$t") ;; esac
+    done < "$E2E_ROOT/fe-tmp-seeded"
+  fi
 }
 
 # _fe_tmp_cleanup — remove each listed temp folder by its exact path: a link
@@ -797,7 +804,12 @@ PY
   fi
   printf 'job: fe_job %s %s%s\n' "$n" "$state" "${edits:+, edited by: $edits}" | fe_art
   t=$(fe_job_tmp "$(jq -r '.io_dir // empty' "$fdir/jobs/issue-$n/job.json" 2>/dev/null)")
-  [ -n "$t" ] && fe_mask_text "$t" "/tmp/ffj-<issue-$n>"
+  if [ -n "$t" ]; then
+    fe_mask_text "$t" "/tmp/ffj-<issue-$n>"
+    # Listed now as well as at the exit: a scenario may leave job.json
+    # unreadable (la23b), and the exit's listing reads io_dir from it.
+    printf '%s\n' "$t" >> "$E2E_ROOT/fe-tmp-seeded"
+  fi
   return 0
 }
 
