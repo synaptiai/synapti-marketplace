@@ -651,8 +651,8 @@ def render_prompt(plugin, directive, question_line=""):
     """The prompt text: the stage template for a fresh launch, with a line
     naming the snapshot ref when one was made; resume.prompt.md for a
     resume, its placeholders filled and the lines they emptied removed.
-    question_line fills {question_line} (a row 44 relaunch's answered
-    questions, fquestions.question_lines); it is filled last, so worker text
+    question_line fills {question_line} (Launcher.run passes a row 44
+    relaunch's answered questions, fquestions.question_lines); it is filled last, so worker text
     that holds another placeholder is not expanded."""
     snap = directive.get("snapshot_ref")
     snapshot_line = f"Edits from an earlier session are kept in {snap}." if snap else ""
@@ -661,7 +661,7 @@ def render_prompt(plugin, directive, question_line=""):
             text = f.read()
         fills = {"{reason}": RESUME_REASONS.get(directive.get("cause_row"), RESUME_REASON_OTHER),
                  "{snapshot_line}": snapshot_line,
-                 "{question_line}": question_line if directive.get("cause_row") == "44" else ""}
+                 "{question_line}": question_line}
         out = []
         for line in text.splitlines():
             filled = line
