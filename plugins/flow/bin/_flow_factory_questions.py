@@ -153,6 +153,29 @@ def hold_of(paths, job_key, qid):
     return rec
 
 
+def blocked_ids(job):
+    """The question ids a parked job waits for: its blocked_questions when it
+    is in needs_human with reason question, else none. Nothing clears
+    blocked_questions, so the reason is read too."""
+    if not isinstance(job, dict) or job.get("state") != "needs_human" or job.get("reason") != "question":
+        return []
+    return [q for q in job.get("blocked_questions") or [] if isinstance(q, str) and STORE_QID.match(q)]
+
+
+def answer_counts(paths, job, qid, stages):
+    """Whether an answer to the worker question qid counts for job (decisions
+    Q1; plan 1c B14 contract), in one of two cases only: the job is parked
+    (blocked_ids) and qid is one of its blocked ids, or the job is in one of
+    stages (the worker stages, where question_stored occurs) and qid has this
+    job's own hold record (rows 67c and 67d decide the rest). With paths
+    None the hold cannot be read, so the second case does not count."""
+    if not isinstance(qid, str) or not STORE_QID.match(qid) or not isinstance(job, dict):
+        return False
+    if qid in blocked_ids(job):
+        return True
+    return paths is not None and job.get("state") in stages and hold_of(paths, job.get("key"), qid) is not None
+
+
 # ---------------------------------------------------------------- the token
 
 _TOKEN = []
@@ -1083,6 +1106,14 @@ def prompt_lines(stored):
         body.append(line)
         used += len(line) + 1
     return ftext._fence("TEXT", body, prefix="UNTRUSTED_WORKER")
+
+
+def notice_lines(stored):
+    """The question notice's body for one stored question (plan 1c B14): the
+    lines prompt_lines gives, without the empty line after the fence. The
+    token is replaced there, once, for the notice and for question --prompt
+    alike."""
+    return prompt_lines(stored)[:-1]
 
 
 def cmd_question(argv):

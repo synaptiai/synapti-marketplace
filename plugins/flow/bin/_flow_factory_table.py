@@ -339,6 +339,8 @@ SEAM_KEYS = ("unbuilt", "default_unbuilt", "derived_inputs", "built_inputs", "bo
 #                     then the hold answered with its answer_event
 #   question_refuse   row 67d: the refusal line
 #   blocked_questions rows 43, 43qr: blocked_questions from the park
+#   question_wait     row 44q: a line naming the blocked ids still waiting
+#                     (open_questions_remaining is a 1g fact, from the seam)
 JOB_HANDLERS = ("reason", "build_started", "counter", "round_limit", "attempt_add", "attempt_reset",
                 "paused_reason", "relaunch_fresh", "relaunch_resume", "records", "noop",
                 "intent_clear", "baseline", "revouch", "pending_keys")
@@ -346,7 +348,8 @@ CALLER_HANDLERS = ("kill", "terminal", "snapshot", "reset", "launch", "no_launch
                    "rebuild", "refuse", "create",
                    "pr_close", "answer", "notice", "refuse_note", "issue_md", "intake_record", "hold_intent",
                    "write", "replay", "prepare_reuse", "prepared", "rebootstrap",
-                   "question_hold", "question_park", "question_answer", "question_refuse", "blocked_questions")
+                   "question_hold", "question_park", "question_answer", "question_refuse", "question_wait",
+                   "blocked_questions")
 
 _EFFECT_GROUPS = {
     ('handled', 'kill'): [
@@ -580,13 +583,15 @@ _EFFECT_GROUPS = {
     ('handled', 'blocked_questions'): [
         'set the blocked question ids',
     ],
+    ('handled', 'question_wait'): [
+        'wait for the remaining questions',
+    ],
     ('deferred', '1c'): [
         "emit 'confirm <intent>' only to an executor that can confirm (executor_can_confirm)",
         "emit 'confirm <intent>' only to an interactive executor that can confirm (executor_can_confirm); otherwise list it for a terminal confirm",
         "an interactive executor that can confirm (default permission mode) asks for each confirm-tier write in the session, through tier-gate's always-ask on 'flow-factory.sh confirm <intent>'",
         "the interactive executor that can confirm (default permission mode) asks for each write through tier-gate's always-ask on 'flow-factory.sh confirm <intent>'",
         "emit 'ask <qid>' to the interactive executor",
-        'wait for the remaining questions',
     ],
     ('deferred', '1d'): [
         'recompute spec_hash at the new head; an approval must name the new spec_hash (row 15s refuses an old one)',

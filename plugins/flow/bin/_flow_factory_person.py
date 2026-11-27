@@ -462,6 +462,25 @@ def _person_args(sub, argv):
     return job, None, {}
 
 
+def _worker_answer_refused(paths, table, sub, args, job):
+    """For answer <q- id>: print the refusal line and return True unless the
+    answer counts for the job (fquestions.answer_counts: the parked job's
+    blocked question, or a worker stage's own hold record; plan 1c B14,
+    decisions Q1). Checked before the confirmation and again under the job
+    lock, so nothing is stored for a job that is not waiting for it."""
+    import _flow_factory_questions as fquestions
+    qid = args.get("qid") if sub == "answer" else None
+    if not isinstance(qid, str) or not fquestions.STORE_QID.match(qid):
+        return False
+    stages = table.events.get("question_stored", {}).get("occurs_in", [])
+    if fquestions.answer_counts(paths, job, qid, stages):
+        return False
+    waiting = fquestions.blocked_ids(job)
+    print(f"ANSWER_REFUSED=question_not_waiting job={job['key']} qid={qid} state={job['state']} "
+          f"waiting={','.join(waiting) if waiting else 'none'}")
+    return True
+
+
 def cmd_person(sub, argv):
     event = EVENTS.get(sub)
     if event is None or sub == "rebuild":
@@ -488,6 +507,8 @@ def cmd_person(sub, argv):
     if not _occurs(table, event, job["state"]) or (ni and job["state"] not in NI_STATES):
         print(f"EVENT_REFUSED={event} state={job['state']}")
         return 3
+    if _worker_answer_refused(paths, table, sub, args, job):
+        return 3
     channel = confirm(sub, argv, job, session_ok=(sub == "answer" and "text" not in args))
     if channel is None:
         return 4
@@ -500,6 +521,8 @@ def cmd_person(sub, argv):
             raise Refused(f"job_unknown job={job['key']}")
         if not _occurs(table, event, again["state"]) or (ni and again["state"] not in NI_STATES):
             print(f"EVENT_REFUSED={event} state={again['state']}")
+            return 3
+        if _worker_answer_refused(paths, table, sub, args, again):
             return 3
         jobs.store_pending(paths, n, event, args, channel, caller, {"unvouched_session_action": False})
     print(f"RAISED {event} job={job['key']}")

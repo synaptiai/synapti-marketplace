@@ -100,6 +100,7 @@ import _flow_factory_caller as fcaller
 import _flow_factory_github as github
 import _flow_factory_jobs as jobs
 import _flow_factory_person as person
+import _flow_factory_questions as fquestions
 import _flow_factory_table as ftable
 import _flow_factory_text as text
 
@@ -274,8 +275,11 @@ def _answer_states(qid):
     return None
 
 
-def _refusal(name, args, job, table):
-    """The reason a counted command is refused, or None."""
+def _refusal(name, args, job, table, paths=None):
+    """The reason a counted command is refused, or None. An answer to a
+    worker question (a q- id) counts only when fquestions.answer_counts
+    says so; the note names the ids the job waits for, never the comment's
+    own id."""
     state, key = job.get("state"), job.get("key")
     where = f"Job {key} is in state {state}, where this command does not apply."
     if state not in table.events.get(EVENTS[name], {}).get("occurs_in", []):
@@ -290,10 +294,15 @@ def _refusal(name, args, job, table):
             return where
         if NI_ID.fullmatch(args["qid"]) and args["qid"] not in _questions(job):
             return f"Job {key} has no question {args['qid']}."
+        if fquestions.STORE_QID.match(args["qid"]) and not fquestions.answer_counts(
+                paths, job, args["qid"], table.events.get("question_stored", {}).get("occurs_in", [])):
+            waiting = fquestions.blocked_ids(job)
+            return (f"Job {key} is not waiting for an answer to that question. "
+                    f"The questions it waits for: {', '.join(waiting) if waiting else 'none'}.")
     return None
 
 
-def scan(snapshot, job, perms, engine_login, table=None, reads=None):
+def scan(snapshot, job, perms, engine_login, table=None, reads=None, paths=None):
     if not isinstance(engine_login, str) or not engine_login:
         raise ValueError("engine login unknown")
     table = table or ftable.load_table()
@@ -323,7 +332,7 @@ def scan(snapshot, job, perms, engine_login, table=None, reads=None):
                "permission": perms.of(author) if isinstance(author, str) and author else "none"}
         if counts:
             args = _args(name, rest)
-            reason = _refusal(name, args, job, table)
+            reason = _refusal(name, args, job, table, paths)
             if reason is None:
                 cmd.update(args=args, **{"raise": True})
             else:

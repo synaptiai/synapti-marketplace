@@ -63,6 +63,9 @@
 #        intent_confirmed line (R69, Q16); a changed item is asked about; a
 #        probe intent is confirmed, or is refused for the session first; a
 #        J/outbox linked while the prompt waits is written through
+#   PS-Q1 answer <q- id> stored for a job not waiting for it (another job's,
+#        a stale blocked list, an empty one), or refused for a
+#        worker stage's own held question (decisions Q1, plan 1c B14)
 #   PS18 answer NI-<k> needs --choice, resolves to one of two jobs that share
 #        the id, or is taken outside needs_info and needs_human (R11), or
 #        is read through a J/questions that is a symbolic link
@@ -1832,6 +1835,66 @@ e2e_expect_equal 5 "$E2E_RC" "rebuild exit status"
 e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -c '^FACTORY_REFUSED=factory_dir_refused .*jobs')" "one factory_dir_refused line naming jobs"
 e2e_expect_no_out "type the job key"
 e2e_expect_equal absent "$([ -e "$E2E_DIR/elsewhere/jobs/issue-7/job.json.bak" ] && echo present || echo absent)" "job.json.bak behind the link"
+fi
+
+# ---------------------------------------------------------------- PS-Q1
+if ps_run PSQ1; then
+_flow_test_begin "person: answer <q- id> counts only for a held question of a worker stage or a parked job's blocked question (PS-Q1, decisions Q1)"
+fe_new psq1-answer-worker-question
+# Source: plan 1c B14 contract (a terminal or session answer to a q- id is
+# accepted only when the job is in needs_human with reason question and the
+# qid is in its blocked_questions, or the job is in a worker stage and the
+# qid has this job's hold record; any other is refused before a pending
+# event is written); T:67c (person_answer in build); design person_channels
+# L40 (answer --choice from a session in any permission mode).
+QA=q-20261126T100000Z-aaaaaa
+QB=q-20261126T100000Z-bbbbbb
+ps_seed
+fe_enable
+fe_job 7 build "d['vouch_at'] = '$PS_T0'; d['build_started'] = True; d['directive'] = 'issue-7-j1-build-1'"
+fe_job 8 needs_human "d['vouch_at'] = '$PS_T0'; d['reason'] = 'attempts_exhausted'; d['blocked_stage'] = 'build'; d['blocked_questions'] = ['$QB']"
+# psq1_hold <n> <qid> <hold> — job n's hold record for qid (B12's layout).
+psq1_hold() {
+  mkdir -p "$PS_F/jobs/issue-$1/questions"
+  jq -n --arg j "issue-$1-j1" --arg q "$2" --arg h "$3" '{job: $j, id: $q, text: "Which port?", stage: "build",
+    directive: "\($j)-build-1", hold: $h, held_since: "2026-11-16T00:00:00Z", polls: 0, poll_bytes: 0,
+    answer_event: null}' > "$PS_F/jobs/issue-$1/questions/$2.json"
+}
+psq1_hold 7 "$QA" held
+psq1_hold 8 "$QB" parked
+e2e_describe "job 7 in build holding QA (hold held, blocked_questions null): answer QA --choice 2 from a terminal, then from a default-mode session: each stores one pending person_answer"
+fe_person_terminal issue-7-j1 "$PS_W" answer "$QA" --choice 2
+e2e_expect_equal 0 "$E2E_RC" "terminal: exit status ($E2E_OUT)"
+e2e_expect_line "RAISED person_answer job=issue-7-j1"
+PS_P=$(find "$PS_J/pending" -name '*-person_answer.json' 2>/dev/null | head -n 1)
+e2e_expect_equal "terminal $QA 2" "$(ps_jq "$PS_P" '"\(.channel) \(.args.qid) \(.args.choice)"')" "terminal: the pending event"
+rm -f "$PS_P"
+fe_session_stub s1 default "$PS_W" answer "$QA" --choice 2
+e2e_expect_equal 0 "$E2E_RC" "session: exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "RAISED person_answer job=issue-7-j1" "$E2E_OUT" "session: stdout"
+PS_P=$(find "$PS_J/pending" -name '*-person_answer.json' 2>/dev/null | head -n 1)
+e2e_expect_equal "session $QA 2" "$(ps_jq "$PS_P" '"\(.channel | split(":")[0]) \(.args.qid) \(.args.choice)"')" "session: the pending event"
+rm -f "$PS_P"
+fe_session_stub_end s1
+e2e_describe "QB is job 8's, and job 8 is in needs_human with reason attempts_exhausted although blocked_questions still lists QB: refused with the ids it waits for (none), no pending event for job 8"
+PS_J8=$(jq -S . "$PS_F/jobs/issue-8/job.json")
+fe_person_terminal issue-8-j1 "$PS_W" answer "$QB" --choice 1
+e2e_expect_equal 3 "$E2E_RC" "stale list: exit status"
+e2e_expect_line "ANSWER_REFUSED=question_not_waiting job=issue-8-j1 qid=$QB state=needs_human waiting=none"
+e2e_expect_equal 0 "$(ps_pending_count 8)" "stale list: pending files of job 8"
+e2e_expect_equal "$PS_J8" "$(jq -S . "$PS_F/jobs/issue-8/job.json")" "stale list: job 8's job.json unchanged"
+e2e_describe "job 8 parked with reason question and blocked_questions [QB]: the answer is stored; then the same with blocked_questions [] is refused"
+fe_job 8 needs_human "d['vouch_at'] = '$PS_T0'; d['reason'] = 'question'; d['blocked_stage'] = 'build'; d['blocked_questions'] = ['$QB']"
+fe_person_terminal issue-8-j1 "$PS_W" answer "$QB" --choice 1
+e2e_expect_equal 0 "$E2E_RC" "parked: exit status ($E2E_OUT)"
+e2e_expect_line "RAISED person_answer job=issue-8-j1"
+e2e_expect_equal 1 "$(ps_pending_count 8)" "parked: pending files of job 8"
+find "$PS_F/jobs/issue-8/pending" -name '*.json' -delete
+fe_job 8 needs_human "d['vouch_at'] = '$PS_T0'; d['reason'] = 'question'; d['blocked_stage'] = 'build'; d['blocked_questions'] = []"
+fe_person_terminal issue-8-j1 "$PS_W" answer "$QB" --choice 1
+e2e_expect_equal 3 "$E2E_RC" "not blocked: exit status"
+e2e_expect_line "ANSWER_REFUSED=question_not_waiting job=issue-8-j1 qid=$QB state=needs_human waiting=none"
+e2e_expect_equal 0 "$(ps_pending_count 8)" "not blocked: pending files of job 8"
 fi
 
 _flow_test_summary

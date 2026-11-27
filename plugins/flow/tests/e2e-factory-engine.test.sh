@@ -387,9 +387,15 @@ en_expect_effects() {
     e2e_expect_equal sent "$(jq -r .status "$j/outbox/issue-$n-j1-40-1.json" 2>/dev/null)" "row $id: the pending intent's item is sent" ;;
   esac
   # Source: plan B14 step 8: on entry to needs_human, one needs-human notice
-  # recorded for the row.
+  # recorded for the row; plan 1c B14: with reason question (rows 43, 43qr)
+  # also one question notice, posted alongside it.
   if [ "$(jq -r '.expect.to // empty' <<<"$w")" = needs_human ]; then
-    e2e_expect_equal 1 "$(cat "$j/outbox/"*.json 2>/dev/null | jq -r --arg r "$id" 'select(.row == $r and .kind == "comment" and .state_at_write == "needs_human") | .id' | grep -c .)" "row $id: one needs-human notice"
+    if jq -e 'any(.[]; . == "reason question")' <<<"$effects" >/dev/null; then
+      e2e_expect_equal 2 "$(cat "$j/outbox/"*.json 2>/dev/null | jq -r --arg r "$id" 'select(.row == $r and .kind == "comment" and .state_at_write == "needs_human") | .id' | grep -c .)" "row $id: the needs-human and the question notice"
+      e2e_expect_equal 1 "$(cat "$j/outbox/"*.body.md 2>/dev/null | grep -c 'asked a question it cannot go on without')" "row $id: one question notice body"
+    else
+      e2e_expect_equal 1 "$(cat "$j/outbox/"*.json 2>/dev/null | jq -r --arg r "$id" 'select(.row == $r and .kind == "comment" and .state_at_write == "needs_human") | .id' | grep -c .)" "row $id: one needs-human notice"
+    fi
   fi
 }
 

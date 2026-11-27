@@ -143,7 +143,8 @@ BOOTSTRAP_TIMEOUT_SECONDS = 1800
 CALLER_1B = ("pr_close", "answer", "notice", "refuse_note", "issue_md", "intake_record", "hold_intent", "write")
 # The 1c caller handlers (plan 1c B7 step 4; B13, B14 and B15 add theirs).
 CALLER_1C = ("prepare_reuse", "prepared", "rebootstrap",
-             "question_hold", "question_park", "question_answer", "question_refuse", "blocked_questions")
+             "question_hold", "question_park", "question_answer", "question_refuse", "question_wait",
+             "blocked_questions")
 # The pending events that carry a run's result: the stage events, the
 # judges' (judge_*) and a park the launcher decided (plan 1c B13 step 3).
 RESULT_EVENTS = STAGE_EVENTS + ("worker_parked",)
@@ -1666,7 +1667,7 @@ class JobPass:
         # line), so a decision that fails leaves nothing but items
         # drop_recorded drops. The dropped intent and the labels_set line come
         # last, after every handler ran.
-        labels_line = self.parked_notices(d, new, frm, to) if frm != to else None
+        labels_line = self.parked_notices(d, new, frm, to, ctx) if frm != to else None
         names = set(h for h, _ in to_run) | set(ftable.EFFECTS[e][1] for e in d.effects
                                                if ftable.EFFECTS[e][0] == "handled")
         args = ctx.args or {}
@@ -1675,7 +1676,14 @@ class JobPass:
         # file before the job resumes (journal wave 3, open for B14).
         row44 = d.row == "44" and d.event == "person_answer" and "answer" not in names \
             and isinstance(args.get("qid"), str) and args["qid"].startswith("NI-") and isinstance(args.get("text"), str)
-        answers = "answer" in names or row44
+        # A worker question's answer (a q- id) goes to the clone's question
+        # store, never to the answers file, so the issue set stays (plan 1c
+        # B14 step 3; decisions Q1). Row 44 has no "record the answer"
+        # effect, so its store write runs after the handlers.
+        worker_answer = d.event == "person_answer" and isinstance(args.get("qid"), str) \
+            and bool(fquestions.STORE_QID.match(args["qid"]))
+        store44 = worker_answer and d.row == "44" and "answer" not in names
+        answers = ("answer" in names and not worker_answer) or row44
         if "revouch" in names or (answers and (d.row in ANSWER_FILE_ROWS or d.event == "person_answer")):
             # A spec-input source changes outside the sync, so the issue set
             # goes (plan 2.2). Before the answers file is written: deleting
@@ -1730,10 +1738,14 @@ class JobPass:
                 self.effect_question_answer(ctx)
             elif h == "question_refuse":
                 self.effect_question_refuse(d, ctx)
+            elif h == "question_wait":
+                self.effect_question_wait(ctx)
             elif h == "blocked_questions":
                 self.effect_blocked_questions(ctx, new, fields)
         if row44:
             fintake.effect_answer(self.paths, new, args["qid"], args["text"])
+        if store44:
+            self.store_answer(ctx, parked=True)
         old_pi = self.job.get("pending_intent")
         if "intent_clear" in names and isinstance(old_pi, dict) and new.get("pending_intent") is None:
             self.drop_intent(new, old_pi.get("id"))
@@ -1808,15 +1820,29 @@ class JobPass:
             fquestions.set_hold(self.paths, self.job, qid, hold="parked")
 
     def effect_question_answer(self, ctx):
-        """Row 67c: the clone-config compare, then flow-question.sh answer
+        """Row 67c: the held question's answer, through store_answer."""
+        self.store_answer(ctx)
+
+    def store_answer(self, ctx, parked=False):
+        """The one writer of a worker question's answer (rows 67c, 44 and the
+        rows that record the answer in needs_human; plan 1c B13 contract and
+        B14 step 3): the clone-config compare, then flow-question.sh answer
         <qid> --choice <n> --journal with cwd the clone, the guarded
         environment with the worker's settings tier and F/python-bin first
-        on PATH; then the hold answered, with the engine's answer_event, which
-        await compares with the store's answer (plan 1c B13 contract)."""
+        on PATH; then the hold answered, with the engine's answer_event,
+        which await compares with the store's answer. On the parked path
+        (parked) the qid must be one the job waits for (blocked_ids). A store
+        that already reads answered with the chosen option (a pass that
+        stopped after its store write) is not answered again, since
+        flow-question.sh refuses a question that is not open."""
         args = ctx.args or {}
         qid, choice = self._qid(ctx), args.get("choice")
         if qid is None or not isinstance(choice, int) or isinstance(choice, bool) or choice < 1:
             raise QuestionRefused(f"ANSWER_REFUSED=choice_invalid job={self.key} qid={args.get('qid')}")
+        if parked and qid not in fquestions.blocked_ids(self.job):
+            raise QuestionRefused(f"ANSWER_REFUSED=question_not_waiting job={self.key} qid={qid}")
+        if fquestions.hold_of(self.paths, self.key, qid) is None:
+            raise QuestionRefused(f"ANSWER_REFUSED=question_store_unwritable job={self.key} qid={qid} (no hold record)")
         wt = self.job.get("worktree")
         if not isinstance(wt, str) or not os.path.isdir(wt) or os.path.islink(wt):
             raise QuestionRefused(f"ANSWER_REFUSED=question_store_unwritable job={self.key} qid={qid} (no clone)")
@@ -1824,27 +1850,48 @@ class JobPass:
         if changed:
             raise QuestionRefused(f"ANSWER_REFUSED=clone_config_changed job={self.key} qid={qid} "
                                   f"file={changed[0]} key={changed[1]}")
-        interpreter = self.p.record().get("interpreter")
-        if not isinstance(interpreter, str) or not os.path.isabs(interpreter):
-            raise QuestionRefused(f"ANSWER_REFUSED=question_store_unwritable job={self.key} qid={qid} (no interpreter)")
-        env = fquestions.worker_tier_env(self.paths.fdir)
-        env["PATH"] = fquestions.python_bin(self.paths, interpreter) + os.pathsep + env.get("PATH", "")
-        try:
-            r = subprocess.run([os.path.join(ff.BIN_DIR, "flow-question.sh"), "answer", qid, "--choice", str(choice),
-                                "--journal"], cwd=wt, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, timeout=120, check=False)
-        except subprocess.TimeoutExpired:
-            raise QuestionRefused(f"ANSWER_REFUSED=question_store_unwritable job={self.key} qid={qid} (timed out)")
-        if r.returncode != 0:
-            raise QuestionRefused(f"ANSWER_REFUSED=question_store_unwritable job={self.key} qid={qid} "
-                                  f"(exit {r.returncode})")
         stored = fquestions.read_store(self.paths, self.job, only=qid).records.get(qid)
+        if not self._store_answered(stored, choice):
+            interpreter = self.p.record().get("interpreter")
+            if not isinstance(interpreter, str) or not os.path.isabs(interpreter):
+                raise QuestionRefused(f"ANSWER_REFUSED=question_store_unwritable job={self.key} qid={qid} "
+                                      f"(no interpreter)")
+            env = fquestions.worker_tier_env(self.paths.fdir)
+            env["PATH"] = fquestions.python_bin(self.paths, interpreter) + os.pathsep + env.get("PATH", "")
+            try:
+                r = subprocess.run([os.path.join(ff.BIN_DIR, "flow-question.sh"), "answer", qid, "--choice",
+                                    str(choice), "--journal"], cwd=wt, env=env, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120, check=False)
+            except subprocess.TimeoutExpired:
+                raise QuestionRefused(f"ANSWER_REFUSED=question_store_unwritable job={self.key} qid={qid} (timed out)")
+            if r.returncode != 0:
+                raise QuestionRefused(f"ANSWER_REFUSED=question_store_unwritable job={self.key} qid={qid} "
+                                      f"(exit {r.returncode})")
+            stored = fquestions.read_store(self.paths, self.job, only=qid).records.get(qid)
         answer = stored.get("answer") if isinstance(stored, dict) else None
         if not isinstance(answer, str) or stored.get("status") != "answered":
             raise QuestionRefused(f"ANSWER_REFUSED=question_store_unwritable job={self.key} qid={qid} "
                                   f"(the store does not read answered)")
         fquestions.set_hold(self.paths, self.job, qid, hold="answered",
                             answer_event={"event": "person_answer", "choice": choice, "answer": answer, "at": ctx.now})
+
+    @staticmethod
+    def _store_answered(stored, choice):
+        """The store record already reads answered with option choice."""
+        if not isinstance(stored, dict) or stored.get("status") != "answered":
+            return False
+        options = stored.get("options")
+        return isinstance(options, list) and 1 <= choice <= len(options) \
+            and isinstance(stored.get("answer"), str) and stored["answer"] == options[choice - 1]
+
+    def effect_question_wait(self, ctx):
+        """Row 44q: the job stays parked until every blocked question has an
+        answer (open_questions_remaining comes from the seam until 1g); the
+        line names the ids still waiting."""
+        left = [q for q in fquestions.blocked_ids(self.job)
+                if (fquestions.hold_of(self.paths, self.key, q) or {}).get("hold") != "answered"
+                and q != self._qid(ctx)]
+        self.p.status("other", f"QUESTIONS_WAITING job={self.key} remaining={','.join(left) if left else 'none'}")
 
     def effect_question_refuse(self, d, ctx):
         """Row 67d: no held question of the current directive has that id;
@@ -1856,6 +1903,12 @@ class JobPass:
     def effect_blocked_questions(self, ctx, new, fields):
         """Rows 43 and 43qr: blocked_questions, the park's qid and every other
         parked hold of the parked run's directive."""
+        new["blocked_questions"] = self.blocked_ids(ctx) or None
+        fields["blocked_questions"] = new["blocked_questions"]
+
+    def blocked_ids(self, ctx):
+        """The ids a park blocks on: the park's qid plus every other parked
+        hold of the parked run's directive, sorted."""
         args = ctx.args or {}
         ids = set()
         qid = self._qid(ctx)
@@ -1866,8 +1919,7 @@ class JobPass:
             if rec.get("hold") == "parked" and did and rec.get("directive") == did \
                     and fquestions.STORE_QID.match(rec["id"]):
                 ids.add(rec["id"])
-        new["blocked_questions"] = sorted(ids) or None
-        fields["blocked_questions"] = new["blocked_questions"]
+        return sorted(ids)
 
     def judge(self, ctx):
         judge = (ctx.result or {}).get("judge") if isinstance(ctx.result, dict) else None
@@ -1882,6 +1934,9 @@ class JobPass:
                                                    "comments": ids})
             return
         args = ctx.args or {}
+        if isinstance(args.get("qid"), str) and fquestions.STORE_QID.match(args["qid"]):
+            self.store_answer(ctx, parked=True)
+            return
         fintake.effect_answer(self.paths, new, args.get("qid"), args.get("text") if isinstance(args.get("text"), str)
                               else "")
 
@@ -2027,7 +2082,7 @@ class JobPass:
         fgithub._sent(self.paths, self.n, path, item, effect)
         lines.append(f"WRITE_SKIPPED job={self.key} intent={iid} found={fgithub._found_text(effect)}")
 
-    def parked_notices(self, d, new, frm, to):
+    def parked_notices(self, d, new, frm, to, ctx=None):
         """B14 step 8: on entry to needs_info a label_add of labels.needsInfo;
         on entry to needs_human the needs-human notice and a label_add of
         labels.needsHuman; on entry to waiting_operator with reason
@@ -2046,6 +2101,8 @@ class JobPass:
             labels = []
         if to == "needs_human":
             fintake.effect_needs_human(self.paths, new, repo=repo, row=d.row)
+            if new.get("reason") == "question" and ctx is not None:
+                self.question_notice(d, ctx, new, repo)
         elif to == "waiting_operator" and new.get("reason") == "tier_confirm" and new.get("pending_keys"):
             fintake.effect_tier_confirm(self.paths, new, list(new["pending_keys"]), repo=repo, row=d.row)
         if to in LABELLED_PARKS:
@@ -2060,6 +2117,31 @@ class JobPass:
             # Appended by caller_effects once every other effect ran.
             return {"type": "labels_set", "job": self.key, "time": ff.utc_now(), "labels_set": list(labels)}
         return None
+
+    def question_notice(self, d, ctx, new, repo):
+        """Plan 1c B14: on entry to needs_human with reason question, one
+        question notice for the ids rows 43 and 43qr block on (the same ids
+        effect_blocked_questions sets, computed here because this notice is
+        recorded before the handlers run): each qid, its question and
+        options as the clone's store holds them, fenced as worker text by
+        fquestions.notice_lines, and the answer form of design runner L14.
+        Posted alongside the needs-human notice (Inferred: the plan names the
+        question notice and does not drop the other)."""
+        ids = self.blocked_ids(ctx)
+        if not ids:
+            return
+        parts = []
+        for qid in ids:
+            stored = fquestions.read_store(self.paths, self.job, only=qid).records.get(qid)
+            if not isinstance(stored, dict):
+                rec = fquestions.hold_of(self.paths, self.key, qid) or {}
+                stored = {"situation": rec.get("text") or "", "options": []}
+            parts.append(f"Question {qid}:")
+            parts += fquestions.notice_lines(stored)
+            parts.append(f"To answer it, comment /flow-factory answer {qid} followed by the number of the option "
+                         f"you choose.")
+            parts.append("")
+        fintake.effect_question_notice(self.paths, new, "\n".join(parts).rstrip("\n"), repo=repo, row=d.row)
 
     def replay(self):
         """B14 step 10: decide held_result's event once in the resume state,
@@ -2266,7 +2348,7 @@ class JobPass:
         try:
             repo, login = self.repo(), self.login()
             reads = fcommands.marker_reads(self.paths, self.n, self.key)
-            for cmd in fcommands.scan(snap, self.job, self.p.perms, login, self.p.table, reads=reads):
+            for cmd in fcommands.scan(snap, self.job, self.p.perms, login, self.p.table, reads=reads, paths=self.paths):
                 for line in fcommands.store(self.paths, self.job, cmd, repo=repo, caller=self.p.me):
                     self.p.status("sync", line)
             # Only now has every command of this read been judged, so only

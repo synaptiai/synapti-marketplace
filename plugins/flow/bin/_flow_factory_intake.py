@@ -340,6 +340,17 @@ def effect_needs_human(paths, job, *, repo, row):
     return _notice(paths, job, row, _template("needs-human", {"reason": G.EngineText(reason)}), "needs_human", repo)
 
 
+def effect_question_notice(paths, job, questions, *, repo, row):
+    """The question notice on entry to needs_human with reason question
+    (plan 1c B14), recorded for the row that parked. questions is worker
+    text already fenced, quoted and with the token replaced; it is passed as
+    a plain string, so its backticks are escaped."""
+    _locked(job)
+    if not isinstance(questions, str) or not questions:
+        raise ValueError("a question notice has no questions")
+    return _notice(paths, job, row, _template("question", {"questions": questions}), "needs_human", repo)
+
+
 def effect_tier_confirm(paths, job, keys, *, repo, row):
     """The tier-confirm notice on entry to waiting_operator with reason
     tier_confirm, naming each key, recorded for the row that parked."""
