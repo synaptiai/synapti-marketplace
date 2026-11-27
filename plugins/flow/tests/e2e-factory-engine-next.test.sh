@@ -3961,26 +3961,45 @@ fe_new nx68i-refused-every-pass
 # directive expires and three expiries park the job (43l)"); T:39l (attempt
 # += 1 and relaunch while attempt < 2), T:43l (attempts_exhausted: to
 # needs_human, reason attempts_exhausted); RUNS_PER_STAGE 3.
-e2e_describe "job 7 due in build; leaseSeconds 3; the stand-in refuses every launch; passes until the job leaves build (at most 40), each after the last recorded launch has ended"
+# Each directive is first restarted at least once (a launch_ended_unclaimed
+# event names it) with leaseSeconds at its default, so the expiry cannot come
+# first however slow a pass is; its created_at is checked unchanged by the
+# restarts and then set back to 2026-11-16, standing in for leaseSeconds
+# passing, and the next pass expires it.
+e2e_describe "job 7 due in build; the stand-in refuses every launch; for each of three directives: passes until it was started again, its created_at checked unchanged and set back, and one pass"
 nx_seed
 nx_plugin 'RUN: true'
 NX_PSD="$E2E_DIR/nx68-ps"
 nx_ps_standin "$NX_PSD"
 : > "$NX_PSD/refuse"
-nx_settings '.flow.factory.leaseSeconds = 3'
 fe_worker_says "worker-result=$NX_SUCCESS"
-NX_PASSES=0
 NX_BAD=""
-while [ "$NX_PASSES" -lt 40 ]; do
+# nx68i_pass — a pass, then wait for the launch recorded for the job's
+# directive (if any) to end.
+nx68i_pass() {
+  local d sp
   nx_next
-  NX_PASSES=$((NX_PASSES + 1))
-  [ "$E2E_RC" = 0 ] || NX_BAD="$NX_BAD pass $NX_PASSES exit $E2E_RC;"
-  [ "$(nx_jq "$NX_J/job.json" .state)" = build ] || break
+  [ "$E2E_RC" = 0 ] || NX_BAD="$NX_BAD exit $E2E_RC;"
+  d=$(nx_jq "$NX_J/job.json" .directive)
+  sp=$(nx_spawn_pid "$d")
+  [ -n "$sp" ] && fe_wait_for 60 "! kill -0 $sp 2>/dev/null"
+  return 0
+}
+nx68i_pass
+for NX_K in 1 2 3; do
   NX_D=$(nx_jq "$NX_J/job.json" .directive)
-  NX_SP=$(nx_spawn_pid "$NX_D")
-  [ -n "$NX_SP" ] && fe_wait_for 30 "! kill -0 $NX_SP 2>/dev/null"
+  NX_C0=$(nx_jq "$NX_J/directives/$NX_D.json" .created_at)
+  NX_I=0
+  while [ "$NX_I" -lt 10 ] && [ "$(nx_ev_count 7 '.type == "launch_not_started" and .reason == "launch_ended_unclaimed" and .directive == "'"$NX_D"'"')" = 0 ]; do
+    nx68i_pass
+    NX_I=$((NX_I + 1))
+  done
+  e2e_expect_equal "yes $NX_C0" "$([ "$(nx_ev_count 7 '.type == "launch_not_started" and .reason == "launch_ended_unclaimed" and .directive == "'"$NX_D"'"')" -ge 1 ] && echo yes || echo no) $(nx_jq "$NX_J/directives/$NX_D.json" .created_at)" \
+    "directive $NX_K ($NX_D): started again at least once, and its created_at after the restarts"
+  jq '.created_at = "2026-11-16T00:00:00Z"' "$NX_J/directives/$NX_D.json" > "$NX_J/directives/$NX_D.json.t" && mv "$NX_J/directives/$NX_D.json.t" "$NX_J/directives/$NX_D.json"
+  nx68i_pass
 done
-printf 'passes: %s; rows: %s\n' "$NX_PASSES" "$(nx_rows)" | _e2e_art
+printf 'rows: %s\n' "$(nx_rows)" | _e2e_art
 e2e_expect_equal "" "$NX_BAD" "passes that did not exit 0"
 e2e_expect_equal "needs_human attempts_exhausted 2" "$(nx_jq "$NX_J/job.json" '"\(.state) \(.reason) \(.attempt)"')" "state, reason, attempt"
 e2e_expect_equal "39l 39l 43l" "$(nx_rows | tr ' ' '\n' | grep -E '^(39l|43l)$' | tr '\n' ' ' | sed 's/ $//')" "the expiry rows in order"
