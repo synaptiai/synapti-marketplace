@@ -89,11 +89,15 @@
 #   NX66 a trusted rename does not reach the next issue.md title fence (R99)
 #   NX67 a blocked replay drops the held result, or holds back the job's
 #        other events (B14 step 10)
+#   NX68 a launch that ends without claiming its directive (refused before
+#        it reads it) leaves nothing on record and the job holds its slot
+#        with no worker; or a pass starts a second launch while the first
+#        still runs, or takes a missing launch record for an ended launch
 #
 # Amounts are compared in whole cents through jq. Elapsed times go to stdout,
 # not to the artifacts, so the artifacts stay the same from run to run.
 #
-# NX_ONLY=<id> (NX1 ... NX67, NXAC7, NXAC8, NX12b) runs only that scenario.
+# NX_ONLY=<id> (NX1 ... NX68, NXAC7, NXAC8, NX12b) runs only that scenario.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -3660,4 +3664,169 @@ e2e_expect_equal yes "$([ -f "$E2E_DIR/bg-probe.rc" ] && echo "no, the probe had
 e2e_expect_equal yes "$NX_WAIT" "the record step gave up on the held lock after 2 s (locked, 1.9-2.9 s)"
 e2e_expect_equal "$NX_REC0" "$(jq -c .groups.environment "$NX_F/probes.json")" "the record's environment group after the record step"
 nx_finish "$D1"
+fi
+
+# ---------------------------------------------------------------- NX68
+# nx_ps_standin <dir> — in the scenario's plugin copy, point the caller
+# module's PS at <dir>/ps: a stand-in that runs /bin/ps, except for the
+# ancestry read a `flow-factory.sh launch` process makes of itself (format
+# ppid=,lstart=,command=, the pid asked for is the stand-in's parent, and
+# that parent's command holds " launch issue-"). For that read only:
+# while <dir>/refuse exists it prints nothing and exits 1, so the launch is
+# refused ancestry_unreadable before it reads the directive; while <dir>/hold
+# exists it waits (8 s at most, below the caller's 10 s ps timeout) and then
+# runs /bin/ps. next's own early check, lstart and the liveness reads are
+# passed to /bin/ps. The caller runs ps with LC_ALL=C as its whole
+# environment, so the stand-in uses builtins and absolute paths only.
+nx_ps_standin() {
+  local d="$1"
+  mkdir -p "$d"
+  cat > "$d/ps" <<SH
+#!/bin/bash
+D='$d'
+fmt=""; pid=""; prev=""
+for a in "\$@"; do
+  [ "\$prev" = -o ] && fmt="\$a"
+  [ "\$prev" = -p ] && pid="\$a"
+  prev="\$a"
+done
+if [ "\$fmt" = "ppid=,lstart=,command=" ] && [ "\$pid" = "\$PPID" ]; then
+  cmd=\$(/bin/ps -ww -o command= -p "\$PPID" 2>/dev/null)
+  case "\$cmd" in
+    *" launch issue-"*)
+      if [ -e "\$D/refuse" ]; then printf 'refused %s\n' "\$pid" >> "\$D/standin.log"; exit 1; fi
+      if [ -e "\$D/hold" ]; then
+        printf 'held %s\n' "\$pid" >> "\$D/standin.log"
+        i=0
+        while [ -e "\$D/hold" ] && [ "\$i" -lt 80 ]; do /bin/sleep 0.1; i=\$((i + 1)); done
+        printf 'released %s\n' "\$pid" >> "\$D/standin.log"
+      fi ;;
+  esac
+fi
+exec /bin/ps "\$@"
+SH
+  chmod +x "$d/ps"
+  sed -i.bak "s|^PS = \"/bin/ps\"\$|PS = \"$d/ps\"|" "$E2E_ACTIVE_PLUGIN/bin/_flow_factory_caller.py"
+  rm -f "$E2E_ACTIVE_PLUGIN/bin/_flow_factory_caller.py.bak"
+  e2e_expect_equal 1 "$(grep -c "^PS = \"$d/ps\"\$" "$E2E_ACTIVE_PLUGIN/bin/_flow_factory_caller.py")" "the plugin copy names the stand-in ps"
+  printf 'stand-in ps: %s (written by this scenario)\n' "$d/ps" | _e2e_art
+}
+# nx_spawn_pid <directive> — the pid next recorded for that directive's launch.
+nx_spawn_pid() { jq -r '.pid // empty' "$NX_J/results/$1.launch" 2>/dev/null; }
+
+if nx_run NX68; then
+_flow_test_begin "next: a launch that ended without claiming its directive is on record and started again by the next pass; a running one is not (NX68)"
+fe_new nx68a-launch-refused
+# Source: impl-notes "CL9 flake — cause and fix" (a launch refused before it
+# reads the directive left nothing on record, and the job held its slot with
+# no worker); execution_model L66 (the engine accepts launch only for a
+# directive next created and has not started, so the same directive may be
+# started again), L137 (a job keeps its slot through its active states); the
+# refusal counts no attempt, as a launch_not_started does (L65).
+e2e_describe "job 7 due in build; the stand-in ps refuses the launch's own ancestry read in pass 1 (PERSON_ONLY_REFUSED=ancestry_unreadable, exit 4); pass 2 runs with the stand-in passing every read"
+nx_seed
+nx_plugin 'RUN: true'
+NX_PSD="$E2E_DIR/nx68-ps"
+nx_ps_standin "$NX_PSD"
+: > "$NX_PSD/refuse"
+fe_worker_says "worker-result=$NX_SUCCESS"
+NX_ATT0=$(nx_jq "$NX_J/job.json" .attempt)
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "pass 1 exit status ($E2E_ERR)"
+e2e_expect_equal 66b "$(nx_rows)" "pass 1 rows"
+e2e_expect_equal "$D1" "$(nx_jq "$NX_J/job.json" .directive)" "pass 1 job.directive"
+fe_wait_for 30 "grep -qx 'PERSON_ONLY_REFUSED=ancestry_unreadable' '$NX_J/results/$D1.launch.log' 2>/dev/null"
+e2e_expect_equal "PERSON_ONLY_REFUSED=ancestry_unreadable" "$(cat "$NX_J/results/$D1.launch.log" 2>/dev/null)" "the launch's output is kept in J/results/$D1.launch.log"
+NX_SP=$(nx_spawn_pid "$D1")
+e2e_expect_equal yes "$([[ "$NX_SP" =~ ^[1-9][0-9]*$ ]] && echo yes || echo "no ($NX_SP)")" "J/results/$D1.launch records the launch's pid"
+[ -n "$NX_SP" ] && fe_wait_for 15 "! kill -0 $NX_SP 2>/dev/null"
+e2e_expect_equal 1 "$(grep -c '^refused ' "$NX_PSD/standin.log" 2>/dev/null)" "the stand-in refused one launch"
+e2e_expect_equal "null 0 0" "$(nx_jq "$NX_J/directives/$D1.json" .started_at) $(nx_leases) $(nx_launches)" "pass 1: the directive is not started, no lease, no claude"
+rm -f "$NX_PSD/refuse"
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+e2e_expect_equal wait "$(nx_last)" "pass 2 last line"
+e2e_expect_equal 1 "$(nx_ev_count 7 '.type == "launch_not_started" and .directive == "'"$D1"'" and .reason == "launch_ended_unclaimed" and .detail == "PERSON_ONLY_REFUSED=ancestry_unreadable"')" "pass 2: one launch_not_started event names the launch's own line"
+e2e_expect_out "LAUNCH_RESTARTED directive=$D1 after: PERSON_ONLY_REFUSED=ancestry_unreadable"
+nx_finish "$D1"
+e2e_expect_equal completed "$(nx_jq "$NX_J/results/$D1.json" .outcome)" "the same directive ran to its result"
+e2e_expect_equal "1 1 1" "$(nx_directives) $(nx_leases) $(nx_launches)" "directives, leases, claude launches"
+e2e_expect_equal 66b "$(nx_rows)" "rows after pass 2 (no expiry row: nothing was charged or counted)"
+e2e_expect_equal "$NX_ATT0" "$(nx_jq "$NX_J/job.json" .attempt)" "attempt unchanged"
+e2e_expect_equal "1 true 0" "$(nx_jq "$NX_J/job.json" '"\(.stage_launches.build) \(.holds_slot) \(.slot)"')" "stage_launches.build, holds_slot, slot"
+fe_art_state 7
+
+fe_new nx68b-launch-running
+# Source: as nx68a; a launch still running has not ended, so the pass leaves
+# it alone (two launches of one directive would be refused, and the slot is
+# the running launch's).
+e2e_describe "as nx68a, but the stand-in holds the launch's ancestry read (up to 8 s) instead of refusing it; pass 2 runs while it is held"
+nx_seed
+nx_plugin 'RUN: true'
+NX_PSD="$E2E_DIR/nx68-ps"
+nx_ps_standin "$NX_PSD"
+: > "$NX_PSD/hold"
+fe_worker_says "worker-result=$NX_SUCCESS"
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "pass 1 exit status ($E2E_ERR)"
+fe_wait_for 30 "grep -q '^held ' '$NX_PSD/standin.log' 2>/dev/null"
+nx_next
+NX_REL=$(grep -c '^released ' "$NX_PSD/standin.log" 2>/dev/null)
+rm -f "$NX_PSD/hold"
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+e2e_expect_equal 0 "$NX_REL" "pass 2 ended while the launch was still held (the case is reached)"
+e2e_expect_equal 0 "$(nx_ev_count 7 '.type == "launch_not_started"')" "pass 2: no launch_not_started event"
+nx_finish "$D1"
+e2e_expect_equal 1 "$(grep -c '^held ' "$NX_PSD/standin.log" 2>/dev/null)" "one launch was started (pass 2 started none)"
+e2e_expect_equal "1 1 1" "$(nx_directives) $(nx_leases) $(nx_launches)" "directives, leases, claude launches"
+
+fe_new nx68c-no-spawn-record
+# Source: as nx68a; a directive with no launch record (next ended before it
+# wrote one, or an older factory) is not known to have ended: it is left to
+# the lease expiry after leaseSeconds (liveness).
+e2e_describe "job 7 in build whose current directive was made now, with no lease and no launch record"
+e2e_repo main
+fe_record
+fe_enable
+fe_job 7 build "d['directive'] = 'issue-7-j1-build-1'; d['holds_slot'] = True; d['slot'] = 0"
+fe_job_clone 7
+NX_F=$(fe_factory_dir); NX_J="$NX_F/jobs/issue-7"; NX_FIX=""
+fe_directive issue-7-j1-build-1 "d['created_at'] = __import__('time').strftime('%Y-%m-%dT%H:%M:%SZ', __import__('time').gmtime())"
+nx_plugin 'RUN: true'
+fe_worker_says "worker-result=$NX_SUCCESS"
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_equal wait "$(nx_last)" "last line"
+e2e_expect_equal 0 "$(nx_ev_count 7 '.type == "launch_not_started"')" "no launch_not_started event"
+e2e_expect_equal absent "$([ -e "$NX_J/results/$D1.launch.log" ] && echo present || echo absent)" "no launch was started"
+sleep 2
+e2e_expect_equal "0 0" "$(nx_leases) $(nx_launches)" "leases, claude launches"
+
+fe_new nx68d-no-lease-expiry
+# Source: T:39l (lease_expired, group_gone, not attempts_exhausted, not
+# tree_dirty: attempt += 1 and relaunch); liveness ("a claimed directive whose
+# launcher never wrote a lease within leaseSeconds expires the same way, with
+# nothing to kill"). The relaunch is a new directive of the stage.
+e2e_describe "job 7 in build whose current directive was made at 2026-11-16T00:00:00Z, with no lease and no launch record; leaseSeconds 3"
+e2e_repo main
+fe_record
+fe_enable
+fe_job 7 build "d['directive'] = 'issue-7-j1-build-1'; d['holds_slot'] = True; d['slot'] = 0; d['stage_launches'] = {'build': 1}"
+fe_job_clone 7
+NX_F=$(fe_factory_dir); NX_J="$NX_F/jobs/issue-7"; NX_FIX=""
+fe_directive issue-7-j1-build-1
+nx_plugin 'RUN: true'
+nx_settings '.flow.factory.leaseSeconds = 3'
+fe_worker_says "worker-result=$NX_SUCCESS"
+NX_ATT0=$(nx_jq "$NX_J/job.json" .attempt)
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_equal "39l" "$(nx_rows | cut -d' ' -f1)" "the first row is the expiry"
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+printf 'rows after two passes: %s; directive: %s\n' "$(nx_rows)" "$(nx_jq "$NX_J/job.json" .directive)" | _e2e_art
+e2e_expect_equal "$D2" "$(nx_jq "$NX_J/job.json" .directive)" "the relaunch is the stage's next directive"
+e2e_expect_equal "$((NX_ATT0 + 1))" "$(nx_jq "$NX_J/job.json" .attempt)" "one attempt counted"
+nx_finish "$D2"
+e2e_expect_equal "1 1" "$(nx_leases) $(nx_launches)" "leases, claude launches"
 fi

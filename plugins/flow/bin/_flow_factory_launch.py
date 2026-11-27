@@ -732,7 +732,8 @@ def cmd_launch(argv):
         if directive.get("started_at") is not None:
             raise Refused(f"directive_started directive={did}")
         # A refusal from here on is also an event, so the reason is on
-        # record: next starts launch with its output on /dev/null.
+        # record. One before it is on record only through the launch's
+        # output, which next keeps in J/results/<id>.launch.log.
         try:
             kind = directive["kind"]
             # Phase 1b launches the intake judge and 1c the prepare
@@ -1149,7 +1150,10 @@ class Launcher:
         with jobs.job_lock(self.paths, self.n):
             directive = _read_json_or_raise(_directive_path(self.paths, self.n, self.did))
             job = jobs.read_job(self.paths, self.n)
-            if not isinstance(directive, dict) or not isinstance(job, dict) or not directive.get("started_at"):
+            # Not the job's current directive any more: the engine expired it
+            # (no lease within leaseSeconds) and made the stage's next one.
+            if not isinstance(directive, dict) or not isinstance(job, dict) or not directive.get("started_at") \
+                    or job.get("directive") != self.did:
                 raise Refused(f"directive_unknown directive={self.did}")
             self.directive = directive
             self.write_lease()

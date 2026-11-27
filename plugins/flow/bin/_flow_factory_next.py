@@ -846,22 +846,43 @@ class Pass:
                         jp = JobPass(self, n, current, holds=holds, open_jobs=open_jobs, holders=all_jobs)
                         did = jp.launch_due()
                 if did:
-                    self.spawn_launch(did)
+                    self.spawn_launch(n, did)
             except Refused as r:
                 if not str(r).startswith("lock_timeout"):
                     self.status("other", f"FACTORY_REFUSED={r} job=issue-{n}")
 
-    def spawn_launch(self, did):
+    def spawn_launch(self, n, did):
         """`flow-factory.sh launch <id>`, cwd the main checkout, in a session
-        of its own with the standard streams on /dev/null; not waited for
-        (it double-forks the launcher and ends)."""
+        of its own, stdin on /dev/null; not waited for (it double-forks the
+        launcher and ends). Its stdout and stderr go to
+        J/results/<id>.launch.log and its pid and start time to
+        J/results/<id>.launch (launch_record_path), so a later pass can tell a
+        launch that ended without claiming the directive (refused before it
+        read it, so it wrote no event) from one still running
+        (JobPass.unclaimed_restart). A linked J/results, or a log that cannot
+        be opened without following a link, gets /dev/null and no record."""
         wrapper = os.path.join(ff.BIN_DIR, "flow-factory.sh")
+        log = launch_log_open(self.paths, n, did)
         try:
-            subprocess.Popen([wrapper, "launch", did], cwd=self.paths.main, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-                             close_fds=True)
+            proc = subprocess.Popen([wrapper, "launch", did], cwd=self.paths.main, stdin=subprocess.DEVNULL,
+                                    stdout=log if log is not None else subprocess.DEVNULL,
+                                    stderr=log if log is not None else subprocess.DEVNULL,
+                                    start_new_session=True, close_fds=True)
         except OSError as e:
             self.status("other", f"LAUNCH_NOT_STARTED directive={did} {e.strerror or e}")
+            return
+        finally:
+            if log is not None:
+                os.close(log)
+        if log is None:
+            return
+        start = fcaller.lstart(proc.pid)
+        record = {"pid": proc.pid, "start": start, "exit": proc.poll() if start is None else None,
+                  "spawned_at": ff.utc_now(), "pass": self.pass_id}
+        try:
+            _atomic_write(launch_record_path(self.paths, n, did), json.dumps(record, sort_keys=True) + "\n")
+        except (JournalAtomicError, OSError):
+            pass
 
     # output ----------------------------------------------------------------
     def final_word(self):
@@ -1067,6 +1088,65 @@ def last_refusal(paths, n, did):
     except OSError:
         return None
     return found
+
+
+def launch_record_path(paths, n, did):
+    return os.path.join(jobs.job_dir(paths, n), "results", did + ".launch")
+
+
+def launch_log_path(paths, n, did):
+    return os.path.join(jobs.job_dir(paths, n), "results", did + ".launch.log")
+
+
+def launch_log_open(paths, n, did):
+    """A write descriptor for J/results/<id>.launch.log, emptied, opened
+    without following a link; None when J/results is linked or cannot be
+    made, or the log cannot be opened."""
+    rdir = os.path.join(jobs.job_dir(paths, n), "results")
+    try:
+        if _linked_dir(jobs.job_dir(paths, n)) or _linked_dir(rdir):
+            return None
+        jobs._ensure(paths, rdir)
+        return os.open(launch_log_path(paths, n, did),
+                       os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), 0o600)
+    except (OSError, Refused):
+        return None
+
+
+def launch_log_line(paths, n, did):
+    """The launch's last non-empty output line (its refusal), at most 300
+    characters with control characters replaced, or "no output"."""
+    path = launch_log_path(paths, n, did)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return "no output"
+    try:
+        size = os.fstat(fd).st_size
+        os.lseek(fd, max(0, size - 65536), os.SEEK_SET)
+        data = os.read(fd, 65536)
+    except OSError:
+        data = b""
+    finally:
+        os.close(fd)
+    lines = [x.strip() for x in data.decode("utf-8", "replace").splitlines() if x.strip()]
+    if not lines:
+        return "no output"
+    return re.sub(r"[\x00-\x1f\x7f]", "?", lines[-1])[:300]
+
+
+def launch_ended(record):
+    """Whether the launch a launch record names has ended: its exit status was
+    seen at spawn, or its pid no longer runs with the recorded start time.
+    False when the record cannot tell (no record, no start time)."""
+    if not isinstance(record, dict):
+        return False
+    if isinstance(record.get("exit"), int) and not isinstance(record.get("exit"), bool):
+        return True
+    pid, start = record.get("pid"), record.get("start")
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1 or not isinstance(start, str):
+        return False
+    return fcaller.lstart(pid) != start
 
 
 def directive_open(paths, n, did):
@@ -2576,7 +2656,7 @@ class JobPass:
         grace (A+11). A claimed directive whose launcher never wrote a lease
         within leaseSeconds expires the same way, with nothing to kill."""
         did = self.job.get("directive")
-        if not did or not directive_open(self.paths, self.n, did):
+        if not did or not self.current_open(did):
             if self.job.get("lease_grace"):
                 self.write_grace(None)
             return
@@ -2616,6 +2696,48 @@ class JobPass:
             self.job["updated_at"] = ff.utc_now()
             jobs.write_job(self.paths, self.job)
 
+    def current_open(self, did):
+        """directive_open, except that a directive with no lease is not open
+        once the engine has decided the stage's relaunch (job.relaunch, set
+        by the expiry of a directive whose launcher never wrote a lease): the
+        relaunch is the stage's next directive, and the expired one is not
+        expired again by every later pass."""
+        if not directive_open(self.paths, self.n, did):
+            return False
+        if self.job.get("relaunch") and not os.path.lexists(_lease_path(self.paths, self.n, did)):
+            return False
+        return True
+
+    def unclaimed_restart(self, did):
+        """The directive id to start again when the current directive's launch
+        ended without claiming it (started_at null, no lease, and its launch
+        record shows the process gone): a launch refused before it read the
+        directive writes no event, so its last output line is recorded here
+        as a launch_not_started event, the record is removed (a second pass
+        then sees no record and starts nothing), and phase C starts the same
+        directive again. No attempt is counted and the slot stays. None
+        otherwise: the launch still runs, it claimed the directive, or no
+        record tells (that directive is left to the lease expiry)."""
+        directive = _read_json(_directive_path(self.paths, self.n, did))
+        if not isinstance(directive, dict) or directive.get("started_at") is not None:
+            return None
+        if os.path.lexists(_lease_path(self.paths, self.n, did)):
+            return None
+        path = launch_record_path(self.paths, self.n, did)
+        if not launch_ended(_read_json(path)):
+            return None
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return None
+        line = launch_log_line(self.paths, self.n, did)
+        jobs.append_event(self.paths, self.n, {"type": "launch_not_started", "job": self.key, "pass": self.p.pass_id,
+                                               "directive": did, "reason": "launch_ended_unclaimed", "detail": line})
+        self.p.status("other", f"LAUNCH_RESTARTED directive={did} after: {line}")
+        return did
+
     def write_grace(self, value):
         self.job = dict(self.job, lease_grace=value, updated_at=ff.utc_now())
         jobs.write_job(self.paths, self.job)
@@ -2625,8 +2747,8 @@ class JobPass:
         """launch_due for this job, under the global and the job lock. Returns
         the directive id to start once the locks are released, or None."""
         did = self.job.get("directive")
-        if did and directive_open(self.paths, self.n, did):
-            return None
+        if did and self.current_open(did):
+            return self.unclaimed_restart(did)
         if self.unapplied_results():
             return None
         state = self.job["state"]
