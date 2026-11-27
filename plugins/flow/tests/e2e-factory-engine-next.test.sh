@@ -3722,7 +3722,9 @@ fe_new nx68a-launch-refused
 # no worker); execution_model L66 (the engine accepts launch only for a
 # directive next created and has not started, so the same directive may be
 # started again), L137 (a job keeps its slot through its active states); the
-# refusal counts no attempt, as a launch_not_started does (L65).
+# refusal counts no attempt, as a launch_not_started does (L65); the restart
+# takes the launch_due choice again (T:66b), so the tier, cost and protected
+# guards apply to it as to a new launch.
 e2e_describe "job 7 due in build; the stand-in ps refuses the launch's own ancestry read in pass 1 (PERSON_ONLY_REFUSED=ancestry_unreadable, exit 4); pass 2 runs with the stand-in passing every read"
 nx_seed
 nx_plugin 'RUN: true'
@@ -3751,7 +3753,7 @@ e2e_expect_out "LAUNCH_RESTARTED directive=$D1 after: PERSON_ONLY_REFUSED=ancest
 nx_finish "$D1"
 e2e_expect_equal completed "$(nx_jq "$NX_J/results/$D1.json" .outcome)" "the same directive ran to its result"
 e2e_expect_equal "1 1 1" "$(nx_directives) $(nx_leases) $(nx_launches)" "directives, leases, claude launches"
-e2e_expect_equal 66b "$(nx_rows)" "rows after pass 2 (no expiry row: nothing was charged or counted)"
+e2e_expect_equal "66b 66b" "$(nx_rows)" "rows after pass 2 (launch_due chose the launch again; no expiry row, nothing charged or counted)"
 e2e_expect_equal "$NX_ATT0" "$(nx_jq "$NX_J/job.json" .attempt)" "attempt unchanged"
 e2e_expect_equal "1 true 0" "$(nx_jq "$NX_J/job.json" '"\(.stage_launches.build) \(.holds_slot) \(.slot)"')" "stage_launches.build, holds_slot, slot"
 fe_art_state 7
@@ -3829,4 +3831,53 @@ e2e_expect_equal "$D2" "$(nx_jq "$NX_J/job.json" .directive)" "the relaunch is t
 e2e_expect_equal "$((NX_ATT0 + 1))" "$(nx_jq "$NX_J/job.json" .attempt)" "one attempt counted"
 nx_finish "$D2"
 e2e_expect_equal "1 1" "$(nx_leases) $(nx_launches)" "leases, claude launches"
+
+fe_new nx68f-restart-paused
+# Source: as nx68a; T:66b and the worker pre-check (plan B8 step 3a): a
+# directive whose launch ended unclaimed takes the launch_due choice again,
+# so a pass that would not launch a new directive does not start it either,
+# and keeps its launch record for a later pass.
+e2e_describe "as nx68a, but pass 2 runs with the build budget set to 0 (the pre-check pauses the launch); pass 3 with the budget back"
+nx_seed
+nx_plugin 'RUN: true'
+NX_PSD="$E2E_DIR/nx68-ps"
+nx_ps_standin "$NX_PSD"
+: > "$NX_PSD/refuse"
+fe_worker_says "worker-result=$NX_SUCCESS"
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "pass 1 exit status ($E2E_ERR)"
+fe_wait_for 30 "grep -qx 'PERSON_ONLY_REFUSED=ancestry_unreadable' '$NX_J/results/$D1.launch.log' 2>/dev/null"
+NX_SP=$(nx_spawn_pid "$D1")
+[ -n "$NX_SP" ] && fe_wait_for 15 "! kill -0 $NX_SP 2>/dev/null"
+rm -f "$NX_PSD/refuse"
+nx_settings '.flow.factory.worker.stages.build.maxBudgetUsd = 0'
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+e2e_expect_out "PAUSED"
+e2e_expect_equal 0 "$(nx_ev_count 7 '.type == "launch_not_started"')" "pass 2: no launch_not_started event"
+e2e_expect_equal present "$([ -f "$NX_J/results/$D1.launch" ] && echo present || echo absent)" "pass 2 keeps the launch record"
+e2e_expect_equal 0 "$(nx_launches)" "pass 2: no claude launch"
+nx_settings 'del(.flow.factory.worker.stages.build.maxBudgetUsd)'
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "pass 3 exit status ($E2E_ERR)"
+e2e_expect_equal 1 "$(nx_ev_count 7 '.type == "launch_not_started" and .reason == "launch_ended_unclaimed"')" "pass 3: one launch_not_started event"
+nx_finish "$D1"
+e2e_expect_equal "1 1 1" "$(nx_directives) $(nx_leases) $(nx_launches)" "directives, leases, claude launches"
+
+fe_new nx68e-linked-log
+# Source: as nx68a; journal wave 4 "Linked job folders" (nothing in the job
+# folder is written through a link).
+e2e_describe "job 7 due in build; J/results/$D1.launch.log is a symbolic link to a file outside the factory before pass 1"
+nx_seed
+nx_plugin 'RUN: true'
+fe_worker_says "worker-result=$NX_SUCCESS"
+mkdir -p "$NX_J/results"
+printf 'outside\n' > "$E2E_DIR/outside.txt"
+ln -s "$E2E_DIR/outside.txt" "$NX_J/results/$D1.launch.log"
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+nx_finish "$D1"
+e2e_expect_equal outside "$(cat "$E2E_DIR/outside.txt")" "the link's target is unchanged"
+e2e_expect_equal "absent yes" "$([ -e "$NX_J/results/$D1.launch" ] && echo present || echo absent) $([ -L "$NX_J/results/$D1.launch.log" ] && echo yes || echo no)" "no launch record; the link is left as it was"
+e2e_expect_equal "1 1" "$(nx_leases) $(nx_launches)" "the launch still ran: leases, claude launches"
 fi

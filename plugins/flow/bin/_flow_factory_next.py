@@ -2698,36 +2698,40 @@ class JobPass:
 
     def current_open(self, did):
         """directive_open, except that a directive with no lease is not open
-        once the engine has decided the stage's relaunch (job.relaunch, set
-        by the expiry of a directive whose launcher never wrote a lease): the
-        relaunch is the stage's next directive, and the expired one is not
-        expired again by every later pass."""
+        once the engine has decided the stage's relaunch (job.relaunch, which
+        any relaunch row sets; with no lease it is the expiry of a directive
+        whose launcher never wrote one): the relaunch is the stage's next
+        directive, and the expired one is not expired again by every later
+        pass."""
         if not directive_open(self.paths, self.n, did):
             return False
         if self.job.get("relaunch") and not os.path.lexists(_lease_path(self.paths, self.n, did)):
             return False
         return True
 
-    def unclaimed_restart(self, did):
-        """The directive id to start again when the current directive's launch
-        ended without claiming it (started_at null, no lease, and its launch
-        record shows the process gone): a launch refused before it read the
-        directive writes no event, so its last output line is recorded here
-        as a launch_not_started event, the record is removed (a second pass
-        then sees no record and starts nothing), and phase C starts the same
-        directive again. No attempt is counted and the slot stays. None
-        otherwise: the launch still runs, it claimed the directive, or no
-        record tells (that directive is left to the lease expiry)."""
+    def unclaimed_ended(self, did):
+        """Whether the current directive's launch ended without claiming it:
+        started_at null, no lease, and its launch record shows the process
+        gone. A launch refused before it read the directive writes no event;
+        such a directive takes launch_due again (unclaimed_restart). False
+        when the launch still runs, it claimed the directive, or no record
+        tells (that directive is left to the lease expiry)."""
         directive = _read_json(_directive_path(self.paths, self.n, did))
         if not isinstance(directive, dict) or directive.get("started_at") is not None:
-            return None
+            return False
         if os.path.lexists(_lease_path(self.paths, self.n, did)):
-            return None
-        path = launch_record_path(self.paths, self.n, did)
-        if not launch_ended(_read_json(path)):
-            return None
+            return False
+        return launch_ended(_read_json(launch_record_path(self.paths, self.n, did)))
+
+    def unclaimed_restart(self, did):
+        """After launch_due chose a launching row for a directive whose launch
+        ended unclaimed: remove its launch record (a second pass then sees
+        none and starts nothing), record the launch's last output line as a
+        launch_not_started event, and return the same id, which phase C
+        starts again. No attempt is counted and the slot stays. None when the
+        record cannot be removed."""
         try:
-            os.unlink(path)
+            os.unlink(launch_record_path(self.paths, self.n, did))
         except FileNotFoundError:
             pass
         except OSError:
@@ -2747,8 +2751,14 @@ class JobPass:
         """launch_due for this job, under the global and the job lock. Returns
         the directive id to start once the locks are released, or None."""
         did = self.job.get("directive")
+        # A directive whose launch ended without claiming it takes the same
+        # choice as a new launch (the tier, cost and protected guards and the
+        # worker pre-check), and a launching row starts it again.
+        reuse = None
         if did and self.current_open(did):
-            return self.unclaimed_restart(did)
+            if not self.unclaimed_ended(did):
+                return None
+            reuse = did
         if self.unapplied_results():
             return None
         state = self.job["state"]
@@ -2786,10 +2796,15 @@ class JobPass:
         made = {}
 
         def launch(new):
+            if reuse is not None:
+                made["id"] = reuse
+                return
             made["id"] = self.create_directive(new, state, kind, body)
 
         if self.apply(d, ctx, launch=launch) != "applied":
             return None
+        if reuse is not None:
+            return self.unclaimed_restart(reuse) if body is None else None
         return made.get("id") if body is None else None
 
     def record_decision(self, d, state):
