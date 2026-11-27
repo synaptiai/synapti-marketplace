@@ -2003,6 +2003,22 @@ e2e_describe "EX-Q8: after T:43, answer QA --choice 1 from a terminal"
 fe_person_terminal issue-7-j1 "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" answer "$EX_QA" --choice 1
 e2e_expect_out "job=issue-7-j1"
 e2e_expect_no_out question_unknown
+# Step 5 on the engine's own path (plan B13 step 5; T:44): the next pass
+# applies the answer at row 44 and relaunches build as a resume, whose prompt
+# names QA from blocked_questions. Row 44's rivals (44q, 44x) read 1g facts,
+# so the seam gives every unbuilt fact false; the person rows read the issue
+# facts of a sync, so every pass syncs (syncIntervalSeconds 0).
+ex_set '.flow.factory.syncIntervalSeconds = 0'
+e2e_describe "the passes after the answer, every unbuilt fact false from the seam: row 44, the relaunch resumes, and its prompt names QA"
+printf '%s\n' '{"default_unbuilt": false}' > "$E2E_DIR/all-false.json"
+fe_e "$E2E_DIR/all-false.json" next --executor headless
+e2e_expect_equal 44 "$(ex_last 7 person_answer)" "the person_answer row"
+[ -f "$E2E_BIN/claude-stdin-2.txt" ] || fe_e "$E2E_DIR/all-false.json" next --executor headless
+fe_wait_for 30 "[ -f '$E2E_BIN/claude-stdin-2.txt' ]"
+e2e_expect_equal yes "$(grep -qxF -- --resume "$E2E_BIN/claude-argv-2.txt" 2>/dev/null && echo yes || echo no)" "--resume in the second launch"
+e2e_expect_equal 1 "$(grep -c "^The question $EX_QA that this stage stored was answered. Read the answer with: flow-question.sh get $EX_QA\$" "$E2E_BIN/claude-stdin-2.txt" 2>/dev/null)" "the question line in the second launch's prompt"
+e2e_expect_equal 1 "$(grep -c '^> Which port?$' "$E2E_BIN/claude-stdin-2.txt" 2>/dev/null)" "QA's quoted text in the second launch's prompt"
+ex_wait_worker issue-7-j1-build-2
 fe_art_state 7
 fi
 
