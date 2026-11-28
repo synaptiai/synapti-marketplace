@@ -120,12 +120,16 @@ def ancestry(pid=None):
     nothing or no readable line for a pid that is not 1, or when the walk
     does not end.
 
-    One case is not a failure: an ancestor that exits while the walk reads
-    it (next ends right after it starts a detached launch). When ps prints
-    nothing for the parent of the last process read, that process is read
-    again; if it is the same process (the same start time) and now has
-    another parent, the one that exited is no longer an ancestor and the walk
-    goes on from the new parent. Each such read counts toward MAX_DEPTH."""
+    One case is not a failure: ancestors that exit while the walk reads
+    them (next ends right after it starts a detached launch, and the
+    subshell that ran next ends with it). When ps prints nothing for the
+    parent of the last process read, the processes already read are read
+    again, the last first, until one is the same process (the same start
+    time) as when it was read; if that one now has another parent, the ones
+    read after it have ended and are no longer ancestors, and the walk goes
+    on from the new parent. Otherwise (it has the same parent, which ps
+    prints nothing for) the walk fails. Each such read counts toward
+    MAX_DEPTH."""
     p = os.getpid() if pid is None else pid
     out = []
     reads = 0
@@ -140,17 +144,25 @@ def ancestry(pid=None):
         if parsed is None:
             if p == 1:
                 break
-            if out:
-                child, old_ppid, old_start, _command = out[-1]
+            k = len(out) - 1
+            now = None
+            while k >= 0:
+                if reads >= MAX_DEPTH:
+                    raise AncestryUnreadable("the ancestry is longer than %d" % MAX_DEPTH)
                 reads += 1
-                again = _ps(["-ww", "-o", "ppid=,lstart=,command=", "-p", str(child)])
+                again = _ps(["-ww", "-o", "ppid=,lstart=,command=", "-p", str(out[k][0])])
                 now = _parse_line(again) if again else None
-                if now is not None and now[1] == old_start and now[0] != old_ppid:
-                    out[-1] = (child, now[0], now[1], now[2])
-                    if now[0] == child:
-                        break
-                    p = now[0]
-                    continue
+                if now is not None and now[1] == out[k][2]:
+                    break
+                k -= 1
+            if k >= 0 and now[0] != out[k][1]:
+                child = out[k][0]
+                del out[k + 1:]
+                out[k] = (child, now[0], now[1], now[2])
+                if now[0] == child:
+                    break
+                p = now[0]
+                continue
             raise AncestryUnreadable("ps printed nothing readable for pid %d" % p)
         ppid, start, command = parsed
         out.append((p, ppid, start, command))
