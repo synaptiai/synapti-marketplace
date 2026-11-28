@@ -400,14 +400,14 @@ fi
 if fw_run WR9; then
 _flow_test_begin "factory wrapper: under a live launcher the record is the launcher's, not the working directory's (WR9)"
 fe_new fw-launcher-lookup
-e2e_describe "a fake launcher for the scratch main checkout's factory directory; its worker runs status --json, with every FLOW_FACTORY_* removed, from (i) a clone with no record and (ii) /tmp: both reach the engine (its empty status JSON), not the shell's no_probe_record or not_in_repository"
+e2e_describe "a fake launcher for the scratch main checkout's factory directory; its worker runs, with every FLOW_FACTORY_* removed, (i) status --json from a clone with no record and (ii) wait from /tmp: both reach the engine (its empty status JSON; the enabled gate's line), not the shell's no_probe_record or not_in_repository"
 e2e_repo main
 fe_record
 FW_F=$(fe_factory_dir)
 FW_OTHER=$(fw_clone_no_record)
 FW_LEASE="$FW_F/jobs/issue-7/directives/$FW_ID.lease.json"
 fw_worker_script "$E2E_DIR/worker.sh" "$FW_LEASE" "fw_w clone $(printf %q "$FW_OTHER") -- status --json
-fw_w tmp /tmp -- status --json"
+fw_w tmp /tmp -- wait --max-seconds 1"
 FW_LPID=$(fe_fake_launcher "$FW_F" "$FW_ID" "$E2E_DIR/worker.sh")
 [ -n "$FW_LPID" ] && fe_mask_pid "$FW_LPID" launcher
 fe_wait_for 60 "[ -f '$E2E_DIR/w/tmp.rc' ]"
@@ -416,8 +416,12 @@ fw_worker_result clone
 e2e_expect_equal 0 "$E2E_RC" "(i) exit status"
 fw_expect_status_json "(i) stdout, from a clone with no record"
 fw_worker_result tmp
-e2e_expect_equal 0 "$E2E_RC" "(ii) exit status"
-fw_expect_status_json "(ii) stdout, from /tmp"
+# From /tmp, status's own path lookup refuses not_in_repository, a line the
+# shell prints too, so (ii) runs wait: the factory is not enabled here, and the
+# enabled gate's line, printed before any lookup from the working directory,
+# comes only from the engine.
+e2e_expect_equal 5 "$E2E_RC" "(ii) exit status"
+e2e_expect_equal "FACTORY_REFUSED=disabled next: set flow.factory.enabled" "$E2E_OUT" "(ii) stdout, from /tmp"
 fi
 
 if fw_run WR10; then
