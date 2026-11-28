@@ -1952,6 +1952,14 @@ PS_P=$(find "$PS_J/pending" -name '*-person_answer.json' 2>/dev/null | head -n 1
 e2e_expect_equal "session $QA 2" "$(ps_jq "$PS_P" '"\(.channel | split(":")[0]) \(.args.qid) \(.args.choice)"')" "session: the pending event"
 rm -f "$PS_P"
 fe_session_stub_end s1
+e2e_describe "answer QA --choice 2 --text hi from a terminal: a worker question's answer takes no text (impl-notes \"Lead decisions after wave 9b\" item 3): a usage line, exit 2, nothing stored"
+fe_person_terminal issue-7-j1 "$PS_W" answer "$QA" --choice 2 --text hi
+e2e_expect_equal 2 "$E2E_RC" "--text for a q- id: exit status ($E2E_OUT)"
+e2e_expect_equal 0 "$(find "$PS_J/pending" -name '*-person_answer.json' 2>/dev/null | wc -l | tr -d ' ')" "--text for a q- id: pending files of job 7"
+e2e_expect_no_out "type the job key"
+e2e_run_bin bin/flow-factory.sh answer "$QA" --choice 2 --text hi < /dev/null
+e2e_expect_equal "2|" "$E2E_RC|$E2E_OUT" "--text for a q- id without a terminal: exit status and stdout"
+e2e_expect_err "flow-factory.sh answer: --text is not taken for a worker question (q- id); give --choice only"
 e2e_describe "QB is job 8's, and job 8 is in needs_human with reason attempts_exhausted although blocked_questions still lists QB: refused with the ids it waits for (none), no pending event for job 8"
 PS_J8=$(jq -S . "$PS_F/jobs/issue-8/job.json")
 fe_person_terminal issue-8-j1 "$PS_W" answer "$QB" --choice 1

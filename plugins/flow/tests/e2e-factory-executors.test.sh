@@ -2744,9 +2744,9 @@ fe_new ex-rn45
 # Source: plan B14 contract (on entry to needs_human with reason question, one
 # question notice through the outbox: the engine marker, the qid, the question
 # and options fenced as worker text, and the form /flow-factory answer <qid>
-# <n>, design runner L14 without its [<text>]: flow-question.sh answer has no
-# field that carries a text to the worker, impl-notes "Lead decisions after
-# wave 9"); T:43, T:44 (--resume <session_id>
+# <n>, design runner L14 (a q- answer takes no text: flow-question.sh answer
+# has no field that carries a text to the worker, impl-notes "Lead decisions
+# after wave 9" and "after wave 9b" item 3); T:43, T:44 (--resume <session_id>
 # --fork-session); design person_channels "Trusted means write access";
 # decisions Q1 (the answer is written to the clone's question store).
 e2e_describe "job 7 parks on QA with no heartbeat; T:43; then a second pass"

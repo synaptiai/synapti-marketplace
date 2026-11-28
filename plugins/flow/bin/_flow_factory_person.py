@@ -478,6 +478,12 @@ def _person_args(sub, argv):
         need = "text" if NI_ID.match(qid) else "choice"
         if need not in o:
             raise _Usage(f"--{need} is required")
+        # A worker question's answer is its option number alone:
+        # flow-question.sh answer stores no text, so a text would be dropped
+        # without a word (impl-notes, lead decisions after wave 9b, item 3).
+        import _flow_factory_questions as fquestions
+        if "text" in o and fquestions.STORE_QID.match(qid):
+            raise _Usage("--text is not taken for a worker question (q- id); give --choice only")
         args = {"qid": qid}
         for name in ("choice", "text"):
             if name in o:

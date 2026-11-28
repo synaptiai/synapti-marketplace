@@ -787,7 +787,7 @@ fe_job 8 build "d['vouch_at'] = '2026-11-18T10:00:00Z'; d['directive'] = 'issue-
 cm_c 31 wrt write 2026-11-18T11:00:00Z '/flow-factory answer q-20261126T100000Z-bbbbbb 1'
 cm_c 32 wrt write 2026-11-18T11:05:00Z '/flow-factory answer q-20261126T100000Z-aaaaaa 1'
 cm_c 33 wrt write 2026-11-18T11:10:00Z '/flow-factory answer q-20261126T100000Z-aaaaaa 2 use the second'
-e2e_describe "job 7 parked in needs_human with reason question and blocked_questions [QA], QA's hold record parked; job 8 in build holding QB (hold held). decisions Q1 and plan 1c B14's contract: a q- answer counts in two cases only, the job in needs_human with reason question and the qid in its blocked_questions, or the job in a worker stage with this job's own hold record for the qid; any other is refused before a pending event, with a status note naming the job's blocked ids and not the comment's id. CM-Q1: comment 31 answers QB (job 8's question): no pending event for job 7, one note naming QA, job 7's state, reason and blocked_questions unchanged. CM-Q2: comments 32 and 33 answer QA: two pending person_answer events. CM-Q3 (in memory, scan only): job 7 in build with QA's hold held and blocked_questions null: comment 32 raises; with QA's record held for an earlier stage's directive (impl-notes \"Lead decisions after wave 9b\" item 2), with QA's record removed, or answering QB, or scanned without the factory paths: a note. A needs_human job whose reason is attempts_exhausted but whose blocked_questions still lists QA: a note (nothing clears blocked_questions)"
+e2e_describe "job 7 parked in needs_human with reason question and blocked_questions [QA], QA's hold record parked; job 8 in build holding QB (hold held). decisions Q1 and plan 1c B14's contract: a q- answer counts in two cases only, the job in needs_human with reason question and the qid in its blocked_questions, or the job in a worker stage with this job's own hold record for the qid; any other is refused before a pending event, with a status note naming the job's blocked ids and not the comment's id. CM-Q1: comment 31 answers QB (job 8's question): no pending event for job 7, one note naming QA, job 7's state, reason and blocked_questions unchanged. CM-Q2: comment 32 answers QA: a pending person_answer event; comment 33 answers QA with text after the option number, which a worker question's answer does not take (impl-notes \"Lead decisions after wave 9b\" item 3): a form note giving the q- form, without [<text>] and without the comment's text, and no pending event. CM-Q3 (in memory, scan only): job 7 in build with QA's hold held and blocked_questions null: comment 32 raises; with QA's record held for an earlier stage's directive (impl-notes \"Lead decisions after wave 9b\" item 2), with QA's record removed, or answering QB, or scanned without the factory paths: a note. A needs_human job whose reason is attempts_exhausted but whose blocked_questions still lists QA: a note (nothing clears blocked_questions)"
 read -r -d '' CM_CODE <<'PY' || true
 QA, QB = 'q-20261126T100000Z-aaaaaa', 'q-20261126T100000Z-bbbbbb'
 def hold(n, qid, h, directive):
@@ -810,6 +810,8 @@ print('pending count %d' % len(pending()))
 for i, it in sorted(items().items()):
     b = body(it)
     print('note %s ref=%s names-QA=%s names-QB=%s' % (i, it['ref'], QA in b, QB in b))
+    print('note %s q-form=%s text-part=%s text-copied=%s' % (i, '`/flow-factory answer <question id> <option number>`, with nothing after the option number' in b,
+                                                          '[<text>]' in b, 'use the second' in b))
 print('job 7 kept %s' % (keep(J()) == before))
 def one(label, job, cid, **kw):
     for c in C.scan(I.read_issue(gh, REPO, 7, job, perms()), job, perms(), LOGIN, **kw):
@@ -832,11 +834,12 @@ cm_py "$CM_CODE"
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_ERR)"
 e2e_expect_line 'cmd 31 answer raise=False trusted=True triage_only=False event=person_answer args={} note=yes'
 e2e_expect_line 'cmd 32 answer raise=True trusted=True triage_only=False event=person_answer args={"choice": 1, "qid": "q-20261126T100000Z-aaaaaa"} note=no'
-e2e_expect_line 'cmd 33 answer raise=True trusted=True triage_only=False event=person_answer args={"choice": 2, "qid": "q-20261126T100000Z-aaaaaa", "text": "use the second"} note=no'
+e2e_expect_line 'cmd 33 answer raise=False trusted=True triage_only=False event=person_answer args={} note=yes'
 e2e_expect_line 'pending person_answer comment:32 {"choice": 1, "qid": "q-20261126T100000Z-aaaaaa"}'
-e2e_expect_line 'pending person_answer comment:33 {"choice": 2, "qid": "q-20261126T100000Z-aaaaaa", "text": "use the second"}'
-e2e_expect_line "pending count 2"
+e2e_expect_line "pending count 1"
 e2e_expect_line "note issue-7-j1-note-1 ref=31 names-QA=True names-QB=False"
+e2e_expect_line "note issue-7-j1-note-2 ref=33 names-QA=False names-QB=False"
+e2e_expect_line "note issue-7-j1-note-2 q-form=True text-part=False text-copied=False"
 e2e_expect_line "job 7 kept True"
 e2e_expect_line "build held QA raise=True note=no"
 e2e_expect_line "build held QA without paths raise=False note=yes"

@@ -26,6 +26,9 @@ only when:
 A counted command whose event does not occur in the job's state, or whose
 arguments do not have the form of runner L14 (and Q17 for an answer to a
 needs-info question), is refused with one status note instead of an event.
+An answer to a worker question (a q- id of the clone's store) is the option
+number alone; one with text after it is refused with the q- form
+(STORE_ANSWER_FORM), so the text is never dropped silently.
 An answer to a needs-info question NI-<k> applies in the person module's
 NI_STATES, needs_info and needs_human (rows 8a, 9a, 44v, 44u, 44w, 44x and
 44q), the same states as the terminal answer, and only for a question the
@@ -113,13 +116,19 @@ NI_ID = re.compile(r"NI-[1-9][0-9]{0,8}")
 SPEC_ID = re.compile(r"SPEC-[1-9][0-9]{0,8}")
 QID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 CHOICE = re.compile(r"[1-9][0-9]{0,8}")
-FORMS = {"answer": "`/flow-factory answer NI-<k> <text>` for a needs-info question, or "
-                   "`/flow-factory answer <question id> <option number> [<text>]`",
+FORMS = {"answer": "`/flow-factory answer NI-<k> <text>` for a needs-info question, "
+                   "`/flow-factory answer SPEC-<k> <option number> [<text>]` for a spec question, or "
+                   "`/flow-factory answer <question id> <option number>` for a worker question",
          "approve-spec": "`/flow-factory approve-spec <spec hash> [<head>]`, each at least 12 lower-case hex digits",
          "rework": "`/flow-factory rework <text>`",
          "retry": "`/flow-factory retry`, with nothing after it",
          "reject": "`/flow-factory reject`, with nothing after it",
          "cancel": "`/flow-factory cancel`, with nothing after it"}
+# A worker question's answer (a q- id of the clone's store) is its option
+# number alone: flow-question.sh answer stores no text, so a text after the
+# number would be dropped without a word (impl-notes, lead decisions after
+# wave 9b, item 3). A malformed answer to a q- id gets this form only.
+STORE_ANSWER_FORM = "`/flow-factory answer <question id> <option number>`, with nothing after the option number"
 NOTE_KEY = ("issueUpdate",)
 TEMPLATE = os.path.join(ff.PLUGIN_ROOT, "templates", "factory", "status-note.comment.md")
 PLACEHOLDER = re.compile(r"\{(what|reason)\}")
@@ -257,8 +266,21 @@ def _args(name, rest):
         return None
     args = {"qid": qid, "choice": int(more[0])}
     if len(more) == 2 and more[1].strip():
+        if fquestions.STORE_QID.match(qid):
+            return None
         args["text"] = more[1].strip()
     return args
+
+
+def _form(name, rest):
+    """The form a malformed command's note gives: FORMS[name], or for an
+    answer whose first word is a worker question's id, STORE_ANSWER_FORM."""
+    if name == "answer":
+        words = _words(rest)
+        first = words.split(None, 1)[0] if words else ""
+        if fquestions.STORE_QID.match(first):
+            return STORE_ANSWER_FORM
+    return FORMS[name]
 
 
 def _answer_states(qid):
@@ -275,7 +297,7 @@ def _answer_states(qid):
     return None
 
 
-def _refusal(name, args, job, table, paths=None):
+def _refusal(name, args, job, table, paths=None, form=None):
     """The reason a counted command is refused, or None. An answer to a
     worker question (a q- id) counts only when fquestions.answer_counts
     says so; the note names the ids the job waits for, never the comment's
@@ -285,7 +307,7 @@ def _refusal(name, args, job, table, paths=None):
     if state not in table.events.get(EVENTS[name], {}).get("occurs_in", []):
         return where
     if args is None:
-        return github.EngineText(f"The form is {FORMS[name]}.")
+        return github.EngineText(f"The form is {form or FORMS[name]}.")
     if name == "answer":
         only = _answer_states(args["qid"])
         if only is not None and state not in only:
@@ -332,7 +354,7 @@ def scan(snapshot, job, perms, engine_login, table=None, reads=None, paths=None)
                "permission": perms.of(author) if isinstance(author, str) and author else "none"}
         if counts:
             args = _args(name, rest)
-            reason = _refusal(name, args, job, table, paths)
+            reason = _refusal(name, args, job, table, paths, form=_form(name, rest))
             if reason is None:
                 cmd.update(args=args, **{"raise": True})
             else:
