@@ -55,6 +55,10 @@
 #        park whose reason is no longer question, a question in a worker
 #        stage with no hold record of this job; or the held question of a
 #        worker stage refused because only the blocked ids are read
+#   CM-Q3 (pass) the raise only works in memory: next's own sync scans the
+#        comments without the factory's paths, so the held question's answer
+#        gets a note, or the stored event does not take T:67c and the clone's
+#        store and the hold record are left unanswered
 #
 # Every expected value is written out by hand from the design line or risk
 # row named in the scenario, never from the module's output.
@@ -836,3 +840,58 @@ e2e_expect_line "build held QA without paths raise=False note=yes"
 e2e_expect_line "build QB of job 8 raise=False note=yes"
 e2e_expect_line "build QA no record raise=False note=yes"
 e2e_expect_line "stale blocked list raise=False note=yes"
+
+# ---------------------------------------------------------------------------
+_flow_test_begin "factory commands: a trusted answer to job 7's held question is raised by next's own sync and takes T:67c at the next pass (CM-Q3's pass)"
+# Source: plan 1c B14 test plan CM-Q3 (job 7 in build holding q-A, hold record
+# held, blocked_questions null; a trusted /flow-factory answer q-A 1: pending
+# person_answer, and the next pass applies T:67c); T:67c (store the answer
+# with flow-question.sh answer --journal); plan B13 contract (67c sets the hold
+# answered with the engine's answer_event, which await compares with the
+# store's answer). The worker side (clone, store, hold, lease, heartbeat) is
+# laid out as the executors file lays it out for RN-H.
+cm_start cm-q3-pass build "d['directive'] = 'issue-7-j1-build-1'"
+fe_enable
+e2e_user_settings "$(jq -c '.flow.factory.nextBudgetSeconds = 600 | .flow.factory.syncIntervalSeconds = 0 | .flow.factory.askHoldSeconds = 3600' "$E2E_HOME/.claude/settings.flow.json")"
+fe_gh --version 'gh version 2.101.0 (2026-09-15)'
+CQ_F=$(fe_factory_dir)
+CQ_QA=q-20261126T100000Z-aaaaaa
+CQ_WT="$(cd "$E2E_DIR" && pwd -P)/area/worktrees/issue-7"
+fe_job_clone 7
+fe_directive issue-7-j1-build-1
+CQ_AT=$("$(fe_python)" -I -c 'import time; print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))')
+jq -n --arg at "$CQ_AT" '{directive: "issue-7-j1-build-1", kind: "worker", host: "h", launcher_pid: 999999,
+  launcher_start: "Thu Jan  1 00:00:00 1970", started_at: $at, heartbeat_at: $at, child_pid: null, child_pgid: null,
+  child_start: null, revoked_at: null}' > "$CQ_F/jobs/issue-7/directives/issue-7-j1-build-1.lease.json"
+_fe_in_scratch sh -c 'cd "$1" && shift && PATH="$1:$PATH" && shift && exec "$@"' cq "$CQ_WT" "$(dirname "$(fe_python)")" \
+  env FLOW_QUESTION_ID_HINT="$CQ_QA" "$E2E_ACTIVE_PLUGIN/bin/flow-question.sh" add --situation "Which port?" \
+  --tried "read the config" --option 5100 --option 5110 --recommendation 5100 --blocking yes --risk low \
+  --command "e2e B14" --class decision --issue 7 > /dev/null || _e2e_result fail "flow-question.sh add in job 7's clone"
+mkdir -p "$CQ_F/jobs/issue-7/questions"
+jq -n --arg q "$CQ_QA" --arg at "$CQ_AT" '{job: "issue-7-j1", id: $q, text: "Which port?", stage: "build",
+  directive: "issue-7-j1-build-1", hold: "held", held_since: $at, polls: 0, poll_bytes: 0, answer_event: null}' \
+  > "$CQ_F/jobs/issue-7/questions/$CQ_QA.json"
+fe_session_stub s1 default true
+fe_session_stub --no-mode s1 default env "$(fe_python)" -E -c "import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import _flow_factory_jobs as jobs
+import _flow_factory_executor as fexec
+print('heartbeat', fexec.write_heartbeat(jobs.resolve(create=False)) is not None)" "$E2E_ACTIVE_PLUGIN/bin"
+e2e_expect_line "heartbeat True"
+cm_c 34 wrt write 2026-11-18T11:00:00Z "/flow-factory answer $CQ_QA 2"
+printf '{}\n' > "$E2E_DIR/empty.json"
+e2e_describe "job 7 in build-1 holding $CQ_QA (store open, hold held, blocked_questions null), a fresh default-mode heartbeat; comment 34 by a write-access account answers it with option 2; headless passes of next until the answer is applied (two at most: the first may only sync)"
+cq_row() { jq -r 'select(.type == "transition" and .event == "person_answer") | .row' "$CQ_F/jobs/issue-7/events.jsonl" 2>/dev/null | tail -n 1; }
+fe_e "$E2E_DIR/empty.json" next --executor headless
+e2e_expect_equal 0 "$E2E_RC" "the first pass ($E2E_ERR)"
+[ -n "$(cq_row)" ] || { fe_e "$E2E_DIR/empty.json" next --executor headless; e2e_expect_equal 0 "$E2E_RC" "the second pass ($E2E_ERR)"; }
+e2e_expect_equal 67c "$(cq_row)" "the person_answer row"
+e2e_expect_equal "comment:34" "$(jq -r 'select(.type == "transition" and .event == "person_answer") | .channel' "$CQ_F/jobs/issue-7/events.jsonl" 2>/dev/null | tail -n 1)" "the answer's channel"
+e2e_expect_equal 0 "$(find "$CQ_F/jobs/issue-7/outbox" -name '*note*' 2>/dev/null | wc -l | tr -d ' ')" "status notes for job 7"
+e2e_expect_equal "answered 5110" "$("$(fe_python)" -I -c 'import sys, yaml
+r = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+print(r.get("status"), r.get("answer"))' "$CQ_WT/.flow/questions/$CQ_QA.yaml")" "the clone store's status and answer"
+e2e_expect_equal "answered person_answer 2 5110" "$(jq -r '"\(.hold) \(.answer_event.event) \(.answer_event.choice) \(.answer_event.answer)"' "$CQ_F/jobs/issue-7/questions/$CQ_QA.json")" "the hold record"
+e2e_expect_equal "build issue-7-j1-build-1 null" "$(jq -r '"\(.state) \(.directive) \(.blocked_questions)"' "$CQ_F/jobs/issue-7/job.json")" "job 7's state, directive and blocked_questions"
+fe_session_stub_end s1

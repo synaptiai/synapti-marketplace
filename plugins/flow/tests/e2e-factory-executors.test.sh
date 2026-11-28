@@ -601,6 +601,11 @@ ex_e s1 default interactive
 e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
 e2e_expect_equal 66bp "$(ex_rows 7)" "rows in default mode"
 e2e_expect_equal "build issue-7-j1-build-1" "$(ex_job 7 '"\(.state) \(.directive)"')" "state, directive"
+# T:66bp's effect "asks for each confirm-tier write in the session through
+# tier-gate's always-ask" is the confirm_at_write handler, which prints no
+# item at the launch (plan 1c B15 rows 66bp, 66p and 41p; impl-notes "Lead
+# decisions after wave 9").
+ex_item_check "row 66bp" ""
 ex_wait_worker issue-7-j1-build-1
 fe_art_state 7
 fe_session_stub_end s1
@@ -1873,8 +1878,22 @@ ex_67d "a hold of an earlier stage's directive" "$EX_QB"
 ex_hold 7 "$EX_QB" held "r['held_since'] = '2026-11-16T00:00:00Z'"
 ex_67d "an expired hold" "$EX_QB" any
 e2e_expect_equal parked "$(ex_rec 7 "$EX_QB" .hold)" "the expired hold after the pass"
-e2e_describe "an answer naming job 8's qid Q8, stored on job 7"
-ex_67d "another job's qid" "$EX_Q8"
+e2e_describe "a trusted comment on issue 7 answers job 8's qid Q8 (plan B14: refused before any pending event, with a status note naming the ids job 7 waits for); a headless pass with the sync due"
+EX_S3J=$(jq -S '{state, reason, directive, blocked_questions}' "$EX_F/jobs/issue-7/job.json")
+EX_S3N=$(jq -r 'select(.type == "transition" and .event == "person_answer") | .row' "$EX_F/jobs/issue-7/events.jsonl" | wc -l | tr -d ' ')
+_fe_world "s3 now" '.now = "2026-11-27T00:00:00Z"'
+fe_world_label 7 flow:factory wrt write 2026-11-16T00:00:00Z
+jq '.vouch_at = "2026-11-16T00:00:00Z"' "$EX_F/jobs/issue-7/job.json" > "$EX_F/jobs/issue-7/job.json.t" && mv "$EX_F/jobs/issue-7/job.json.t" "$EX_F/jobs/issue-7/job.json"
+ex_set '.flow.factory.syncIntervalSeconds = 0'
+fe_world_comment 7 9301 wrt write 2026-11-27T01:00:00Z "/flow-factory answer $EX_Q8 1"
+ex_hpass
+e2e_expect_equal 0 "$E2E_RC" "another job's qid: next exit status ($E2E_ERR)"
+e2e_expect_equal "$EX_S3N" "$(jq -r 'select(.type == "transition" and .event == "person_answer") | .row' "$EX_F/jobs/issue-7/events.jsonl" | wc -l | tr -d ' ')" "another job's qid: person_answer transitions"
+e2e_expect_equal 0 "$(find "$EX_F/jobs/issue-7/pending" -name '*-person_answer.json' 2>/dev/null | wc -l | tr -d ' ')" "another job's qid: stored person_answer events"
+e2e_expect_equal 1 "$(fe_world_posts | jq -r 'select(.method == "POST" and (.path | endswith("/issues/7/comments"))) | .body // ""' | grep -cF 'Job issue-7-j1 is not waiting for an answer to that question. The questions it waits for: none.')" "another job's qid: the status note on issue 7"
+e2e_expect_equal 0 "$(fe_world_posts | grep -cF "$EX_Q8")" "another job's qid: posts naming Q8"
+e2e_expect_equal "$EX_S3J" "$(jq -S '{state, reason, directive, blocked_questions}' "$EX_F/jobs/issue-7/job.json")" "another job's qid: job 7's state, reason, directive and blocked_questions"
+e2e_expect_equal none "$(ex_rec 7 "$EX_Q8" .hold)" "another job's qid: job 7's hold record for Q8"
 e2e_describe "QA held, current directive: answer --choice 2, a headless pass: 67c, the store answered by flow-question.sh, answer_event recorded, and await prints ANSWERED 2"
 # QA's held_since and the heartbeat are written again here: the passes above
 # took over askHoldSeconds (60) at load averages above 100, which parked QA
@@ -2695,7 +2714,9 @@ fe_new ex-rn45
 # Source: plan B14 contract (on entry to needs_human with reason question, one
 # question notice through the outbox: the engine marker, the qid, the question
 # and options fenced as worker text, and the form /flow-factory answer <qid>
-# <n> [<text>], design runner L14); T:43, T:44 (--resume <session_id>
+# <n>, design runner L14 without its [<text>]: flow-question.sh answer has no
+# field that carries a text to the worker, impl-notes "Lead decisions after
+# wave 9"); T:43, T:44 (--resume <session_id>
 # --fork-session); design person_channels "Trusted means write access";
 # decisions Q1 (the answer is written to the clone's question store).
 e2e_describe "job 7 parks on QA with no heartbeat; T:43; then a second pass"
@@ -2708,7 +2729,8 @@ e2e_expect_equal 1 "$(printf '%s\n' "$EX_RN_BODY" | grep -cxF "Question $EX_QA:"
 e2e_expect_equal 1 "$(printf '%s\n' "$EX_RN_BODY" | grep -cxF '<<<UNTRUSTED_WORKER_TEXT>>>')" "the worker-text fence"
 e2e_expect_equal 1 "$(printf '%s\n' "$EX_RN_BODY" | grep -cxF '> Which port?')" "the question, quoted"
 e2e_expect_equal 1 "$(printf '%s\n' "$EX_RN_BODY" | grep -cxF '> 2. 5110')" "option 2, quoted"
-e2e_expect_equal 1 "$(printf '%s\n' "$EX_RN_BODY" | grep -cF '`/flow-factory answer <qid> <n> [<text>]`')" "the answer form"
+e2e_expect_equal 1 "$(printf '%s\n' "$EX_RN_BODY" | grep -cF '`/flow-factory answer <qid> <n>`')" "the answer form"
+e2e_expect_equal 0 "$(printf '%s\n' "$EX_RN_BODY" | grep -cF '[<text>]')" "a text part in the answer form"
 e2e_expect_equal 1 "$(printf '%s\n' "$EX_RN_BODY" | grep -cF "To answer it, comment /flow-factory answer $EX_QA followed by the number of the option you choose.")" "the form named for QA"
 fe_e "$E2E_DIR/all-false.json" next --executor headless
 e2e_expect_equal 1 "$(ex_rn_notices | wc -l | tr -d ' ')" "question notices after a second pass"
@@ -2758,6 +2780,43 @@ fe_e "$E2E_DIR/all-false.json" next --executor headless
 e2e_expect_equal "needs_human 0" "$(ex_job 7 .state) $(find "$EX_F/jobs/issue-7/pending" -name '*.json' 2>/dev/null | wc -l | tr -d ' ')" "after the sync: state, pending events"
 e2e_expect_equal "" "$(ex_last 7 person_cancel)$(ex_last 7 person_approve_spec)" "rows for a command in the engine's notice"
 e2e_expect_no_out "UNTRUSTED_COMMAND"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- RN-F
+if ex_run RNF; then
+_flow_test_begin "headless answer path: when the clone's store record of the parked question cannot be read, the notice shows the hold record's text (RN-F)"
+fe_new ex-rnf-fallback
+# Source: plan B14 contract (the notice carries the qid and the question
+# fenced as worker text); impl-notes B14 ("A store that cannot be read falls
+# back to the hold record's text"); plan B13 (the hold record's text is the
+# engine's redacted copy of the question; a store file that is a link is
+# refused, never followed). The hold record's text is changed by hand so the
+# two sources can be told apart.
+ex_l7 "$(ex_qknob)" "$EX_OK"
+_fe_world "rn now" '.now = "2026-11-27T00:00:00Z"'
+fe_world_label 7 flow:factory wrt write 2026-11-16T00:00:00Z
+ex_set '.flow.factory.syncIntervalSeconds = 0'
+printf '%s\n' '{"default_unbuilt": false}' > "$E2E_DIR/all-false.json"
+e2e_describe "job 7 parks on QA with no heartbeat (worker_parked); then QA's store file is replaced by a link to a copy outside the clone and the hold record's text set to 'Which port? (the hold record)'; a headless pass takes T:43 and posts the notices"
+ex_lnext
+ex_wait_worker "$EX_D7"
+e2e_expect_equal "PARK worker_parked" "$(ex_await_log) $(ex_result "$EX_D7" .event)" "await's lines, the result's event"
+EX_SF="$(ex_wt 7)/.flow/questions/$EX_QA.yaml"
+cp "$EX_SF" "$E2E_DIR/outside.yaml" && ex_gone "$EX_SF" && ln -s "$E2E_DIR/outside.yaml" "$EX_SF" \
+  || _e2e_result fail "replace QA's store file with a link"
+jq '.text = "Which port? (the hold record)"' "$EX_F/jobs/issue-7/questions/$EX_QA.json" > "$E2E_DIR/hold.t" \
+  && mv "$E2E_DIR/hold.t" "$EX_F/jobs/issue-7/questions/$EX_QA.json"
+fe_e "$E2E_DIR/all-false.json" next --executor headless
+e2e_expect_equal 43 "$(ex_last 7 worker_parked)" "the worker_parked row"
+e2e_expect_equal 1 "$(ex_rn_notices | wc -l | tr -d ' ')" "question notices"
+EX_RN_BODY=$(ex_rn_notices | head -n 1 | jq -r .)
+printf 'question notice:\n%s\n' "$EX_RN_BODY" | fe_art
+e2e_expect_equal 1 "$(printf '%s\n' "$EX_RN_BODY" | grep -cxF "Question $EX_QA:")" "the qid"
+e2e_expect_equal 1 "$(printf '%s\n' "$EX_RN_BODY" | grep -cxF '<<<UNTRUSTED_WORKER_TEXT>>>')" "the worker-text fence"
+e2e_expect_equal 1 "$(printf '%s\n' "$EX_RN_BODY" | grep -cxF '> Which port? (the hold record)')" "the hold record's text, quoted"
+e2e_expect_equal 0 "$(printf '%s\n' "$EX_RN_BODY" | grep -cE '^> [0-9]\. ')" "option lines (the hold record has none)"
+e2e_expect_equal "symlink" "$([ -L "$EX_SF" ] && echo symlink || echo other)" "QA's store file is still the link"
 fe_art_state 7
 fi
 
@@ -3747,5 +3806,70 @@ EX_GAP=$("$(fe_python)" -I -c 'import sys; print("no" if float(sys.argv[1]) - fl
 e2e_expect_equal "woke_at_once=no" "woke_at_once=$EX_GAP" "a start read before the due sync"
 e2e_expect_equal absent "$([ -e "$EX_F/jobs/issue-8" ] && echo present || echo absent)" "job 8's folder after wait"
 e2e_expect_equal "[]" "$(jq -c '.pending_changes // []' "$EX_F/jobs/issue-7/job.json")" "job 7's pending_changes after wait"
+fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- EX1f
+if ex_run 1f; then
+_flow_test_begin "person items: when the clone's store record cannot be read, the ask item shows the hold record's text (EX1f)"
+fe_new ex-1f-fallback
+# Source: plan B15 interface contract (ask <qid> followed by the fenced,
+# capped question text); impl-notes B15 ("the hold record's text when the
+# store cannot be read"); plan B13 (a store file that is a link is refused,
+# never followed). The hold record's text is set by hand so the two sources
+# can be told apart.
+ex_jobs_base
+ex_qjob 7
+ex_ask 7 "$EX_QA"
+ex_set '.flow.factory.askHoldSeconds = 3600'
+ex_hold 7 "$EX_QA" held "r['text'] = 'Which port? (the hold record)'"
+EX_SF="$(ex_wt 7)/.flow/questions/$EX_QA.yaml"
+cp "$EX_SF" "$E2E_DIR/outside.yaml" && ex_gone "$EX_SF" && ln -s "$E2E_DIR/outside.yaml" "$EX_SF" \
+  || _e2e_result fail "replace QA's store file with a link"
+e2e_describe "QA held for the current directive, its store file a link to a copy outside the clone, the hold record's text 'Which port? (the hold record)'; an interactive pass of s1 in default mode"
+ex_e s1 default interactive "$E2E_DIR/empty.json"
+e2e_expect_equal 0 "$E2E_RC" "the pass ($E2E_ERR)"
+EX_ITEMS=$(ex_items)
+printf 'items:\n%s\n' "$EX_ITEMS" | fe_art
+e2e_expect_equal "ask $EX_QA" "$(printf '%s\n' "$EX_ITEMS" | head -n 1)" "the item's first line"
+e2e_expect_equal 1 "$(printf '%s\n' "$EX_ITEMS" | grep -cxF '<<<UNTRUSTED_WORKER_TEXT>>>')" "the worker-text fence"
+e2e_expect_equal 1 "$(printf '%s\n' "$EX_ITEMS" | grep -cxF '> Which port? (the hold record)')" "the hold record's text, quoted"
+e2e_expect_equal 0 "$(printf '%s\n' "$EX_ITEMS" | grep -cE '^> [0-9]\. ')" "option lines (the hold record has none)"
+fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- EX-CW
+if ex_run CW; then
+_flow_test_begin "person items: rows 41p and 66p print no item; the confirm item for the write comes from row 40 (EX-CW, AC9)"
+fe_new ex-cw-at-write
+# Source: plan B15 (rows 66bp, 66p and 41p: "asks for each confirm-tier write
+# in the session through tier-gate's always-ask on 'flow-factory.sh confirm
+# <intent>'"); impl-notes "Lead decisions after wave 9" (their handler adds no
+# item, and the ask comes from row 40); T:41p (a tier_confirm park whose
+# session can confirm resumes), T:66p (prepare launches when its session can
+# confirm), T:40 (prepare's result with a confirm-tier write records the
+# pending intent and emits confirm <intent>). Row 66bp's half is in S5.
+ex_jobs_base
+fe_job 7 waiting_operator "d['vouch_at'] = '2026-11-16T00:00:00Z'; d['reason'] = 'tier_confirm'; d['resume_state'] = 'prepare'"
+ex_tier '.tiers.issueAssign = "confirm"'
+e2e_describe "job 7 in waiting_operator, reason tier_confirm, resume_state prepare, tiers.issueAssign confirm; interactive passes of s1 in default mode until prepare has launched, then until its result is taken"
+ex_e s1 default interactive
+e2e_expect_equal 0 "$E2E_RC" "the first pass ($E2E_ERR)"
+e2e_expect_equal 41p "$(ex_last 7 sync_tick)" "the sync_tick row"
+ex_item_check "row 41p" ""
+[ -n "$(ex_last 7 launch_due)" ] || { ex_e s1 default interactive; e2e_expect_equal 0 "$E2E_RC" "the second pass ($E2E_ERR)"; }
+e2e_expect_equal 66p "$(ex_last 7 launch_due)" "the launch_due row"
+ex_item_check "row 66p" ""
+EX_DP=$(ex_job 7 .directive)
+e2e_expect_equal issue-7-j1-prepare-1 "$EX_DP" "prepare's directive"
+fe_wait_for 240 "[ -f '$EX_F/jobs/issue-7/results/$EX_DP.json' ]"
+EX_LP=$(jq -r '.launcher_pid // empty' "$EX_F/jobs/issue-7/directives/$EX_DP.lease.json" 2>/dev/null)
+[ -z "$EX_LP" ] || fe_wait_for 60 "! kill -0 $EX_LP 2>/dev/null"
+e2e_expect_equal stage_succeeded "$(jq -r .event "$EX_F/jobs/issue-7/results/$EX_DP.json" 2>/dev/null)" "prepare's result"
+ex_e s1 default interactive
+e2e_expect_equal 0 "$E2E_RC" "the pass after prepare ($E2E_ERR)"
+e2e_expect_equal "40 $EX_I7" "$(ex_last 7 stage_succeeded) $(ex_job 7 .pending_intent.id)" "the stage_succeeded row and the pending intent"
+e2e_expect_equal "confirm $EX_I7" "$(ex_items | head -n 1)" "the confirm item, from row 40"
+fe_art_state 7
 fe_session_stub_end s1
 fi
