@@ -193,13 +193,19 @@ def answer_counts(paths, job, qid, stages):
     Q1; plan 1c B14 contract), in one of two cases only: the job is parked
     (blocked_ids) and qid is one of its blocked ids, or the job is in one of
     stages (the worker stages, where question_stored occurs) and qid has this
-    job's own hold record (rows 67c and 67d decide the rest). With paths
-    None the hold cannot be read, so the second case does not count."""
+    job's own hold record for the job's current directive (rows 67c and 67d
+    decide the rest; a hold of an earlier stage's directive is refused here,
+    as held_ids leaves it out). With paths None the hold cannot be read, so
+    the second case does not count."""
     if not isinstance(qid, str) or not STORE_QID.match(qid) or not isinstance(job, dict):
         return False
     if qid in blocked_ids(job):
         return True
-    return paths is not None and job.get("state") in stages and hold_of(paths, job.get("key"), qid) is not None
+    if paths is None or job.get("state") not in stages:
+        return False
+    rec = hold_of(paths, job.get("key"), qid)
+    did = job.get("directive")
+    return rec is not None and isinstance(did, str) and rec.get("directive") == did
 
 
 # ---------------------------------------------------------------- the token

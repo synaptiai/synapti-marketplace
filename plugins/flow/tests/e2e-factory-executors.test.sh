@@ -1698,7 +1698,9 @@ fi
 #         match missing); 67c writes no store answer, no answer_event or
 #         one await cannot read; an expired hold is still answered; a
 #         comment answering another job's qid is stored for this job
-#         instead of being refused with a note (plan B14)
+#         instead of being refused with a note (plan B14); a comment or
+#         terminal answer to a hold of an earlier stage's directive is stored
+#         and reaches 67d instead of being refused before any pending event
 #   EX-Q5 67c writes the clone's store after its .git/config changed
 #   EX-Q11 67c runs flow-question.sh with a python3 that has no PyYAML
 #   EX1   the answer reaches the worker through a relaunch, or not at all
@@ -1834,7 +1836,7 @@ fi
 
 # ---------------------------------------------------------------- S3
 if ex_run S3; then
-_flow_test_begin "question hold: an answer to a held question of the current directive takes 67c and reaches await; a parked, answered, earlier-directive or expired hold takes 67d, and another job's qid is refused before any pending event; none changes the job (S3)"
+_flow_test_begin "question hold: an answer to a held question of the current directive takes 67c and reaches await; a parked, answered, earlier-directive or expired hold takes 67d, and another job's qid or a hold of an earlier stage's directive is refused before any pending event; none changes the job (S3)"
 fe_new ex-s3-answer
 # Source: T:67c (store the answer with flow-question.sh answer --journal;
 # await prints ANSWERED), T:67d (refuse: no held question with that id),
@@ -1877,6 +1879,20 @@ ex_hold 7 "$EX_QB" answered
 ex_67d "an answered hold" "$EX_QB"
 ex_hold 7 "$EX_QB" held "r['directive'] = 'issue-7-j1-spec-1'; r['stage'] = 'spec'"
 ex_67d "a hold of an earlier stage's directive" "$EX_QB"
+# The stored event above was written by hand, as one stored before the stage
+# changed would be; a person's answer to that hold now is refused before any
+# pending event (impl-notes "Lead decisions after wave 9b" item 2: the gate
+# compares the hold record's directive with the job's, as held_ids does).
+e2e_describe "the same hold of the spec directive answered from a terminal: refused before the confirmation with the ids job 7 waits for (none), no pending event, the hold and job.json unchanged"
+EX_S3H=$(cat "$EX_F/jobs/issue-7/questions/$EX_QB.json")
+EX_S3JJ=$(jq -S 'del(.updated_at)' "$EX_F/jobs/issue-7/job.json")
+fe_person_terminal issue-7-j1 "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" answer "$EX_QB" --choice 1
+e2e_expect_equal 3 "$E2E_RC" "an earlier stage's hold from a terminal: exit status ($E2E_OUT)"
+e2e_expect_line "ANSWER_REFUSED=question_not_waiting job=issue-7-j1 qid=$EX_QB state=build waiting=none"
+e2e_expect_no_out "type the job key"
+e2e_expect_equal 0 "$(find "$EX_F/jobs/issue-7/pending" -name '*-person_answer.json' 2>/dev/null | wc -l | tr -d ' ')" "an earlier stage's hold from a terminal: stored person_answer events"
+e2e_expect_equal "$EX_S3H" "$(cat "$EX_F/jobs/issue-7/questions/$EX_QB.json")" "an earlier stage's hold from a terminal: the hold record"
+e2e_expect_equal "$EX_S3JJ" "$(jq -S 'del(.updated_at)' "$EX_F/jobs/issue-7/job.json")" "an earlier stage's hold from a terminal: job.json"
 ex_hold 7 "$EX_QB" held "r['held_since'] = '2026-11-16T00:00:00Z'"
 ex_67d "an expired hold" "$EX_QB" any
 e2e_expect_equal parked "$(ex_rec 7 "$EX_QB" .hold)" "the expired hold after the pass"
@@ -1896,6 +1912,18 @@ e2e_expect_equal 1 "$(fe_world_posts | jq -r 'select(.method == "POST" and (.pat
 e2e_expect_equal 0 "$(fe_world_posts | grep -cF "$EX_Q8")" "another job's qid: posts naming Q8"
 e2e_expect_equal "$EX_S3J" "$(jq -S '{state, reason, directive, blocked_questions}' "$EX_F/jobs/issue-7/job.json")" "another job's qid: job 7's state, reason, directive and blocked_questions"
 e2e_expect_equal none "$(ex_rec 7 "$EX_Q8" .hold)" "another job's qid: job 7's hold record for Q8"
+e2e_describe "QB held again for the spec directive issue-7-j1-spec-1 while job 7 is in build-1; a trusted comment on issue 7 answers it (impl-notes \"Lead decisions after wave 9b\" item 2: refused before any pending event, with the same status note); a headless pass with the sync due"
+ex_hold 7 "$EX_QB" held "r['directive'] = 'issue-7-j1-spec-1'; r['stage'] = 'spec'"
+EX_S3H=$(cat "$EX_F/jobs/issue-7/questions/$EX_QB.json")
+fe_world_comment 7 9302 wrt write 2026-11-27T01:05:00Z "/flow-factory answer $EX_QB 1"
+ex_hpass
+e2e_expect_equal 0 "$E2E_RC" "an earlier stage's hold by comment: next exit status ($E2E_ERR)"
+e2e_expect_equal "$EX_S3N" "$(jq -r 'select(.type == "transition" and .event == "person_answer") | .row' "$EX_F/jobs/issue-7/events.jsonl" | wc -l | tr -d ' ')" "an earlier stage's hold by comment: person_answer transitions"
+e2e_expect_equal 0 "$(find "$EX_F/jobs/issue-7/pending" -name '*-person_answer.json' 2>/dev/null | wc -l | tr -d ' ')" "an earlier stage's hold by comment: stored person_answer events"
+e2e_expect_equal 2 "$(fe_world_posts | jq -r 'select(.method == "POST" and (.path | endswith("/issues/7/comments"))) | .body // ""' | grep -cF 'Job issue-7-j1 is not waiting for an answer to that question. The questions it waits for: none.')" "an earlier stage's hold by comment: status notes on issue 7 (Q8's and this one)"
+e2e_expect_equal 0 "$(fe_world_posts | grep -cF "$EX_QB")" "an earlier stage's hold by comment: posts naming QB"
+e2e_expect_equal "$EX_S3J" "$(jq -S '{state, reason, directive, blocked_questions}' "$EX_F/jobs/issue-7/job.json")" "an earlier stage's hold by comment: job 7's state, reason, directive and blocked_questions"
+e2e_expect_equal "$EX_S3H" "$(cat "$EX_F/jobs/issue-7/questions/$EX_QB.json")" "an earlier stage's hold by comment: the hold record"
 e2e_describe "QA held, current directive: answer --choice 2, a headless pass: 67c, the store answered by flow-question.sh, answer_event recorded, and await prints ANSWERED 2"
 # QA's held_since and the heartbeat are written again here: the passes above
 # took over askHoldSeconds (60) at load averages above 100, which parked QA

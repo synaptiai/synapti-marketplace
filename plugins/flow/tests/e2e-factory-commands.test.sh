@@ -787,7 +787,7 @@ fe_job 8 build "d['vouch_at'] = '2026-11-18T10:00:00Z'; d['directive'] = 'issue-
 cm_c 31 wrt write 2026-11-18T11:00:00Z '/flow-factory answer q-20261126T100000Z-bbbbbb 1'
 cm_c 32 wrt write 2026-11-18T11:05:00Z '/flow-factory answer q-20261126T100000Z-aaaaaa 1'
 cm_c 33 wrt write 2026-11-18T11:10:00Z '/flow-factory answer q-20261126T100000Z-aaaaaa 2 use the second'
-e2e_describe "job 7 parked in needs_human with reason question and blocked_questions [QA], QA's hold record parked; job 8 in build holding QB (hold held). decisions Q1 and plan 1c B14's contract: a q- answer counts in two cases only, the job in needs_human with reason question and the qid in its blocked_questions, or the job in a worker stage with this job's own hold record for the qid; any other is refused before a pending event, with a status note naming the job's blocked ids and not the comment's id. CM-Q1: comment 31 answers QB (job 8's question): no pending event for job 7, one note naming QA, job 7's state, reason and blocked_questions unchanged. CM-Q2: comments 32 and 33 answer QA: two pending person_answer events. CM-Q3 (in memory, scan only): job 7 in build with QA's hold held and blocked_questions null: comment 32 raises; with QA's record removed, or answering QB, or scanned without the factory paths: a note. A needs_human job whose reason is attempts_exhausted but whose blocked_questions still lists QA: a note (nothing clears blocked_questions)"
+e2e_describe "job 7 parked in needs_human with reason question and blocked_questions [QA], QA's hold record parked; job 8 in build holding QB (hold held). decisions Q1 and plan 1c B14's contract: a q- answer counts in two cases only, the job in needs_human with reason question and the qid in its blocked_questions, or the job in a worker stage with this job's own hold record for the qid; any other is refused before a pending event, with a status note naming the job's blocked ids and not the comment's id. CM-Q1: comment 31 answers QB (job 8's question): no pending event for job 7, one note naming QA, job 7's state, reason and blocked_questions unchanged. CM-Q2: comments 32 and 33 answer QA: two pending person_answer events. CM-Q3 (in memory, scan only): job 7 in build with QA's hold held and blocked_questions null: comment 32 raises; with QA's record held for an earlier stage's directive (impl-notes \"Lead decisions after wave 9b\" item 2), with QA's record removed, or answering QB, or scanned without the factory paths: a note. A needs_human job whose reason is attempts_exhausted but whose blocked_questions still lists QA: a note (nothing clears blocked_questions)"
 read -r -d '' CM_CODE <<'PY' || true
 QA, QB = 'q-20261126T100000Z-aaaaaa', 'q-20261126T100000Z-bbbbbb'
 def hold(n, qid, h, directive):
@@ -820,6 +820,9 @@ build = state(fresh, 'build', reason=None, blocked_questions=None, directive='is
 hold(7, QA, 'held', 'issue-7-j1-build-1')
 one('build held QA', build, 32, paths=P)
 one('build held QA without paths', build, 32)
+hold(7, QA, 'held', 'issue-7-j1-spec-1')
+one('build QA held for the spec directive', build, 32, paths=P)
+hold(7, QA, 'held', 'issue-7-j1-build-1')
 one('build QB of job 8', build, 31, paths=P)
 os.unlink(os.path.join(JD, 'questions', QA + '.json'))
 one('build QA no record', build, 32, paths=P)
@@ -837,6 +840,7 @@ e2e_expect_line "note issue-7-j1-note-1 ref=31 names-QA=True names-QB=False"
 e2e_expect_line "job 7 kept True"
 e2e_expect_line "build held QA raise=True note=no"
 e2e_expect_line "build held QA without paths raise=False note=yes"
+e2e_expect_line "build QA held for the spec directive raise=False note=yes"
 e2e_expect_line "build QB of job 8 raise=False note=yes"
 e2e_expect_line "build QA no record raise=False note=yes"
 e2e_expect_line "stale blocked list raise=False note=yes"
