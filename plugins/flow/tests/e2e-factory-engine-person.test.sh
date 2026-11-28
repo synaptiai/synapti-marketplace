@@ -262,6 +262,17 @@ def want(argv, body):
 PY
 ps_py() { fe_py "$PS_PRE
 $1"; }
+# ps_heartbeat <session> — the session stub's default-mode record and the
+# heartbeat the engine's writer makes from it below the stub.
+ps_heartbeat() {
+  fe_session_stub "$1" default "$(fe_python)" -E -c "import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import _flow_factory_jobs as jobs
+import _flow_factory_executor as fexec
+print('heartbeat', fexec.write_heartbeat(jobs.resolve(create=False)) is not None)" "$E2E_ACTIVE_PLUGIN/bin"
+  e2e_expect_line "heartbeat True"
+}
 
 # ---------------------------------------------------------------- PS1
 if ps_run PS1; then
@@ -456,11 +467,15 @@ e2e_run_bin CLAUDECODE=1 bin/flow-factory.sh answer q1 --choice 1 --text hi
 e2e_expect_equal 4 "$E2E_RC" "(a) exit status"
 e2e_expect_equal "PERSON_CONFIRM_REQUIRED next: run flow-factory.sh answer q1 --choice 1 --text hi in a terminal" "$E2E_OUT" "(a) stdout"
 e2e_expect_equal 0 "$(ps_pending_count)" "(a) pending files"
-e2e_run_bin CLAUDECODE=1 CLAUDE_SESSION_ID=s-ps7 bin/flow-factory.sh answer q1 --choice 1
+# (b) runs below a session stub (a claude-named ancestor, CLAUDE_SESSION_ID
+# unset): the channel is the session's own mode record's session_id (plan
+# 1c B15 step 3), never an environment variable.
+fe_session_stub s-ps7 auto env CLAUDE_SESSION_ID=other "$PS_W" answer q1 --choice 1
 e2e_expect_equal 0 "$E2E_RC" "(b) exit status ($E2E_ERR)"
 e2e_expect_equal "RAISED person_answer job=issue-7-j1" "$E2E_OUT" "(b) stdout"
 PS_P=$(find "$PS_J/pending" -name '*-person_answer.json' 2>/dev/null | head -n 1)
 e2e_expect_equal "session:s-ps7 q1 1 false" "$(ps_jq "$PS_P" '"\(.channel) \(.args.qid) \(.args.choice) \(.facts.unvouched_session_action)"')" "(b) pending channel, args, fact"
+fe_session_stub_end s-ps7
 rm -f "$PS_P"
 fe_detached "$PS_W" answer q1 --choice 1
 e2e_expect_equal 4 "$E2E_RC" "(c) exit status"
@@ -483,6 +498,67 @@ e2e_expect_equal 4 "$E2E_RC" "(e) exit status"
 e2e_expect_line "PERSON_CONFIRM_REQUIRED next: run flow-factory.sh cancel 7 in a terminal"
 e2e_expect_no_out "type the job key"
 e2e_expect_equal 0 "$(ps_pending_count)" "(d), (e) pending files"
+fe_new ps7-session-reject
+# Source: plan 1c B15 PS7 (CLAUDE_SESSION_ID unset; a default-mode record
+# written with --asked for that reject call accepts it on channel
+# session:<the record's session_id>; an auto-mode record with --asked, no
+# record, and an auto-mode stub whose CLAUDE_SESSION_ID names a default-mode
+# session are refused); person_channels L38; decisions O10. The heartbeat is
+# the session's own (T:facts.unvouched_session_action: "the session's
+# heartbeat record shows permission mode default").
+e2e_describe "job 7 in needs_human; s1 writes its default heartbeat; reject 7 from s2 (auto, asked), from s3 (no record), from s4 (auto, asked, CLAUDE_SESSION_ID=s1), then from s1 (default, asked)"
+ps_seed
+fe_enable
+fe_job 7 needs_human "d['reason'] = 'attempts_exhausted'; d['blocked_stage'] = 'build'"
+ps_heartbeat s1
+PS_REQ="PERSON_CONFIRM_REQUIRED next: run flow-factory.sh reject 7 in a terminal"
+fe_session_stub --asked 'reject 7' s2 auto "$PS_W" reject 7
+e2e_expect_equal "4 $PS_REQ" "$E2E_RC $E2E_OUT" "an auto-mode record asked for the call"
+fe_session_stub --no-mode s3 default "$PS_W" reject 7
+e2e_expect_equal "4 $PS_REQ" "$E2E_RC $E2E_OUT" "no record"
+fe_session_stub --asked 'reject 7' s4 auto env CLAUDE_SESSION_ID=s1 "$PS_W" reject 7
+e2e_expect_equal "4 $PS_REQ" "$E2E_RC $E2E_OUT" "an auto-mode session naming s1 in CLAUDE_SESSION_ID"
+e2e_expect_equal 0 "$(ps_pending_count)" "pending files after the refusals"
+fe_session_stub --asked 'reject 7' s1 default "$PS_W" reject 7
+e2e_expect_equal "0 RAISED person_reject job=issue-7-j1" "$E2E_RC $E2E_OUT" "a default-mode record asked for the call ($E2E_ERR)"
+PS_P=$(find "$PS_J/pending" -name '*-person_reject.json' 2>/dev/null | head -n 1)
+e2e_expect_equal "session:s1 false" "$(ps_jq "$PS_P" '"\(.channel) \(.facts.unvouched_session_action)"')" "the stored reject"
+for s in s1 s2 s3 s4; do fe_session_stub_end "$s"; done
+fi
+
+# ---------------------------------------------------------------- PS7s
+if ps_run PS7s; then
+_flow_test_begin "person: while the interactive group is stale every in-session person action is refused and no question is held (PS7s)"
+fe_new ps7s-stale
+# Source: plan 1c B15 PS7s; design execution_model L146 and phasing L28
+# (stale interactive group: in-session person actions refused with
+# PERSON_CONFIRM_REQUIRED; question holding off); T:67b.
+PS_QA=q-20261126T100000Z-aaaaaa
+e2e_describe "the interactive group keyed to claude 2.1.300; job 7 in needs_human; job 8 in build holding $PS_QA (hand-written hold record) with a stored question_stored; s1's default heartbeat; reject 7 from s1 asked; a headless pass; answer $PS_QA --choice 1 from s1"
+PS_RECORD_EDITS="d['groups']['interactive']['keyed_on']['claude_version'] = '2.1.300 (Claude Code)'" ps_seed
+fe_enable
+fe_job 7 needs_human "d['reason'] = 'attempts_exhausted'; d['blocked_stage'] = 'build'"
+fe_job 8 build "d['vouch_at'] = '2026-11-16T00:00:00Z'; d['directive'] = 'issue-8-j1-build-1'"
+fe_directive issue-8-j1-build-1
+mkdir -p "$PS_F/jobs/issue-8/questions" "$PS_F/jobs/issue-8/pending"
+jq -n --arg q "$PS_QA" '{job: "issue-8-j1", id: $q, text: "Which port?", stage: "build", directive: "issue-8-j1-build-1",
+  hold: null, held_since: null, polls: 0, poll_bytes: 0, answer_event: null}' > "$PS_F/jobs/issue-8/questions/$PS_QA.json"
+jq -n --arg q "$PS_QA" '{event: "question_stored", args: {qid: $q}, channel: "launcher",
+  caller: {pid: 4242, start: "Mon Nov 16 00:00:00 2026", ancestry: [4242, 1]}, facts: {},
+  raised_at: "2026-11-16T00:00:00Z"}' > "$PS_F/jobs/issue-8/pending/00000000000000000001-question_stored.json"
+ps_heartbeat s1
+fe_session_stub --asked 'reject 7' s1 default "$PS_W" reject 7
+e2e_expect_equal "4 PERSON_CONFIRM_REQUIRED next: run flow-factory.sh reject 7 in a terminal" "$E2E_RC $E2E_OUT" "reject 7 while stale"
+e2e_expect_equal 0 "$(ps_pending_count 7)" "job 7's pending files"
+fe_e "$FE_FIXTURES/seam/ordinary.json" next --executor headless
+e2e_expect_equal 0 "$E2E_RC" "the headless pass ($E2E_ERR)"
+e2e_expect_equal 67b "$(jq -r 'select(.type == "transition" and .event == "question_stored") | .row' "$PS_F/jobs/issue-8/events.jsonl" | tail -n 1)" "the question_stored row"
+e2e_expect_equal 0 "$(ps_pending_count 8)" "job 8's pending files after the pass"
+fe_e "$FE_FIXTURES/seam/ordinary.json" next --executor headless
+fe_session_stub s1 default "$PS_W" answer "$PS_QA" --choice 1
+e2e_expect_equal "4 PERSON_CONFIRM_REQUIRED next: run flow-factory.sh answer $PS_QA --choice 1 in a terminal" "$E2E_RC $E2E_OUT" "answer --choice while stale"
+e2e_expect_equal 0 "$(ps_pending_count 8)" "job 8's pending files after the answer"
+fe_session_stub_end s1
 fi
 
 # ---------------------------------------------------------------- PS8

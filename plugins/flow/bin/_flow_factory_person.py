@@ -35,13 +35,24 @@ enabled gate and the factory path check (plan 2.7).
 
 The confirmation holds no lock while it waits at the terminal (amendment
 A+7). Inside a Claude session (CLAUDECODE set, or an ancestor whose program is
-named claude) phase 1a has no heartbeat record to show the session's
-permission mode, so every always-ask subcommand, rebuild, and answer with
---text are refused with PERSON_CONFIRM_REQUIRED (person_channels L38; rows
-69a-69h); answer with --choice only is taken as the session's answer
-(person_channels L40). Outside a session the subcommand opens /dev/tty,
-prints what it is about to do, and acts only when the job key is typed back
-(person_channels L42).
+named claude) the session is the caller's claude ancestor, never an
+environment variable, and every in-session person action is refused with
+PERSON_CONFIRM_REQUIRED while the interactive probe group is stale
+(execution_model L146, phasing L28). Otherwise (plan 1c B15; person_channels
+L38 and L40; decisions O10):
+- an always-ask subcommand (approve-spec, confirm, feedback, rework, retry,
+  reject, cancel, rebuild) and answer with --text are taken only on the
+  session's own mode record (fexec.own_session) written in default mode for
+  this very call (its command is the subcommand and its arguments, which the
+  hook records only when tier-gate asked the person; one use), beside a
+  heartbeat record of the same session (claude pid, start and session_id) in
+  default mode; the channel is session:<session_id>. Anything else refuses.
+- answer with --choice only is the session's answer in every permission
+  mode, on channel session:<the record's session_id> when the record is in
+  its window, else session:pid-<claude pid>-<k> (<k> as in the record's file
+  name); with no claude ancestor it is refused.
+Outside a session the subcommand opens /dev/tty, prints what it is about to
+do, and acts only when the job key is typed back (person_channels L42).
 """
 
 # The guard below must stay verbatim (tests/syspath-guard.test.sh matches it)
@@ -379,25 +390,56 @@ def _read_typed(fd, seconds):
     return got.splitlines()[0].decode("utf-8", "replace") if got.splitlines() else ""
 
 
-def confirm(sub, argv, job, session_ok=False, shown=()):
-    """The channel the person confirmed on ("terminal", or "session:<id>" for
-    answer --choice from a session), or None after printing
-    PERSON_CONFIRM_REQUIRED. The shown lines (confirm's literal, body and
-    hashes) are written to the terminal just before the prompt, where the
-    person reads it, so stdout keeps one outcome line. Holds no lock."""
+def _session_channel(paths, sub, argv, session_ok):
+    """The channel of an in-session person action, or None to refuse it
+    (module docstring; plan 1c B15). session_ok is answer with --choice
+    only. The asked-call record is read once: own_session clears its command
+    when it serves the call, so a refusal after that point still uses it."""
+    import _flow_factory_executor as fexec
+    if paths is None or staleness.interactive_stale(paths.fdir):
+        return None
+    if session_ok:
+        own = fexec.own_session(paths)
+        sid = own.get("session_id") if isinstance(own, dict) else None
+        if isinstance(sid, str) and sid:
+            return "session:" + sid
+        anc = fexec.claude_ancestor()
+        if anc is None:
+            return None
+        return "session:pid-%d-%s" % (anc[0], fexec.record_key(anc[1]))
+    own = fexec.own_session(paths, command=" ".join([sub] + list(argv)))
+    if not isinstance(own, dict) or own.get("permission_mode") != "default":
+        return None
+    sid = own.get("session_id")
+    if not isinstance(sid, str) or not sid:
+        return None
+    path = fexec.heartbeat_path(paths)
+    hb = None if os.path.islink(os.path.dirname(path)) else fexec._read_json(path)
+    if not isinstance(hb, dict) or hb.get("permission_mode") != "default" or hb.get("session_id") != sid \
+            or hb.get("claude_pid") != own.get("claude_pid") or hb.get("claude_start") != own.get("claude_start"):
+        return None
+    return "session:" + sid
+
+
+def confirm(sub, argv, job, session_ok=False, shown=(), paths=None):
+    """The channel the person confirmed on ("terminal", or "session:<id>" /
+    "session:pid-<pid>-<k>" from a session, _session_channel), or None after
+    printing PERSON_CONFIRM_REQUIRED. The shown lines (confirm's literal,
+    body and hashes) are written to the terminal just before the prompt,
+    where the person reads it, so stdout keeps one outcome line. Holds no
+    lock."""
     required = _required_line(sub, argv)
     try:
         inside = fcaller.in_session()
     except fcaller.AncestryUnreadable:
         inside = True
     if inside:
-        # Phase 1a has no heartbeat record that could show the session's
-        # permission mode (person_channels L38): only answer --choice is taken
-        # from a session (L40). For answer --text this check sits outside the
-        # table (amendment C conflicts 2); for the always-ask subcommands it is
-        # rows 69a-69h with unvouched_session_action true.
-        if session_ok:
-            return "session:" + (os.environ.get("CLAUDE_SESSION_ID") or "unknown")
+        # For answer --text this check sits outside the table (amendment C
+        # conflicts 2); for the always-ask subcommands it is rows 69a-69h
+        # with unvouched_session_action true.
+        channel = _session_channel(paths, sub, argv, session_ok)
+        if channel is not None:
+            return channel
         print(required)
         return None
     try:
@@ -509,7 +551,7 @@ def cmd_person(sub, argv):
         return 3
     if _worker_answer_refused(paths, table, sub, args, job):
         return 3
-    channel = confirm(sub, argv, job, session_ok=(sub == "answer" and "text" not in args))
+    channel = confirm(sub, argv, job, session_ok=(sub == "answer" and "text" not in args), paths=paths)
     if channel is None:
         return 4
     caller = _caller()
@@ -581,7 +623,7 @@ def _cmd_confirm(argv, iid, paths, table):
     if case not in ("release", "notice"):
         print(_confirm_refusal(case, iid, job))
         return 3
-    channel = confirm("confirm", argv, job, shown=shown)
+    channel = confirm("confirm", argv, job, shown=shown, paths=paths)
     if channel is None:
         return 4
     caller = _caller()
@@ -944,7 +986,7 @@ def cmd_rebuild(argv):
     if not _occurs(table, "person_rebuild", state):
         print(f"EVENT_REFUSED=person_rebuild state={state}")
         return 3
-    channel = confirm("rebuild", argv, {"key": key, "state": state})
+    channel = confirm("rebuild", argv, {"key": key, "state": state}, paths=paths)
     if channel is None:
         return 4
     caller = _caller()

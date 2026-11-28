@@ -1753,6 +1753,11 @@ ex_l7() {
 }
 # ex_lnext — a headless pass of E with the ordinary seam (launches run).
 ex_lnext() { fe_e ordinary.json next --executor headless; }
+# ex_items — the person item lines of the last next (plan 1c B15): its stdout
+# without the {"status": ...} lines and without the final word.
+ex_items() { printf '%s\n' "$E2E_OUT" | grep -v '^{"status":' | sed '$d'; }
+# ex_item_check <what> <want> — the person item lines equal want (empty: none).
+ex_item_check() { e2e_expect_equal "$2" "$(ex_items)" "$1: the person item lines"; }
 # ex_await_log — the stand-in's await lines, joined by spaces.
 ex_await_log() { tr '\n' ' ' < "$E2E_BIN/await.log" 2>/dev/null | sed 's/ $//'; }
 # ex_result <directive> <jq filter> — of job 7's result record, or "none".
@@ -1972,9 +1977,23 @@ e2e_describe "job 7 launches with a stand-in that stores QA and awaits; the next
 ex_lnext
 e2e_expect_equal 0 "$E2E_RC" "the launching pass ($E2E_ERR)"
 fe_wait_for 240 "grep -q WAITING '$E2E_BIN/await.log' 2>/dev/null"
-ex_lnext
+# The holding pass is the session's own interactive next, so it prints the
+# ask item (plan B15: EX1's item half; T:67 "emit 'ask <qid>' to the
+# interactive executor").
+ex_e s1 default interactive
+e2e_expect_equal 0 "$E2E_RC" "the session's holding pass ($E2E_ERR)"
 e2e_expect_equal 67 "$(ex_last 7 question_stored)" "the question_stored row"
 e2e_expect_equal held "$(ex_rec 7 "$EX_QA" .hold)" "the hold"
+ex_item_check "the session's pass" "ask $EX_QA
+<<<UNTRUSTED_WORKER_TEXT>>>
+> Which port?
+> 
+> 1. 5100
+> 2. 5110
+<<<END_UNTRUSTED_WORKER_TEXT>>>"
+ex_lnext
+e2e_expect_equal 0 "$E2E_RC" "a headless pass while held ($E2E_ERR)"
+ex_item_check "a headless pass while held" ""
 fe_session_stub s1 default "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" answer "$EX_QA" --choice 2
 e2e_expect_equal 0 "$E2E_RC" "answer from the session ($E2E_OUT $E2E_ERR)"
 ex_lnext
@@ -2835,4 +2854,288 @@ e2e_expect_equal "answered 5110" "$(ex_sf 7 "$EX_QA" status) $(ex_sf 7 "$EX_QA" 
 e2e_expect_equal "answered 2" "$(ex_rec 7 "$EX_QA" '"\(.hold) \(.answer_event.choice)"')" "the hold record"
 fe_session_stub_end s1
 fe_art_state 7
+fi
+
+# ================================================================ B15
+# Person items from next and the in-session person rule (plan 1c B15; design
+# interactive_executor L5, L8, L45; person_channels L38, L40; decisions O10
+# and "answer --choice from a session").
+#
+# Ways it can be wrong, written down before the code:
+#   EX7   in auto mode next prints a confirm <id> item, or no terminal line
+#         for a confirm item; an in-session confirm is taken in auto mode
+#   EX7b  another session's default heartbeat lets an auto session's pass
+#         print a confirm item
+#   EX8   in default mode the confirm item is missing, its literal or sha256
+#         differ from what status --intent prints, a headless pass prints it,
+#         an in-session confirm without the hook's ask (no command) is taken,
+#         or one the hook asked about is refused
+#   EX1a  answer --choice from an auto-mode session is refused, or its
+#         channel is not the record's session
+#   EX1b  answer --choice from a session with no record is refused, or its
+#         channel is not the claude ancestor's pid form
+#   EX-H5c a reject after the hook rewrote the record to auto is taken, or a
+#         reject the hook asked about in default mode is refused
+#   EX-H9c an asked confirm is refused 15 s after the hook (the 10 s window),
+#         is taken twice, for another id, without a heartbeat, or on a record
+#         without command
+#
+# Inferred (written down here, not in the plan): the confirm item comes from a
+# pending intent, and the only intent 1c's engine builds is prepare's
+# assignment and label (row 40, tiers.issueAssign confirm); a tier_confirm
+# park (row 40b) has no intent (T:41n), so it gives no item. Items are read
+# from the jobs' state at the end of the pass, so a job parked by an earlier
+# pass, or held by a headless pass, still shows its item.
+
+EX_I7=issue-7-j1-40-1
+EX_I8=issue-8-j1-40-1
+EX_W() { printf '%s/bin/flow-factory.sh' "$E2E_ACTIVE_PLUGIN"; }
+# ex_p40 <n> — job n in prepare with a completed stage result (engine-next's
+# NX22 form), so the next pass takes row 40 under tiers.issueAssign confirm.
+ex_p40() {
+  local did="issue-$1-j1-prepare-1" j="$EX_F/jobs/issue-$1"
+  fe_directive "$did" "d['max_budget_usd'] = 0.5"
+  fe_job "$1" prepare "d['vouch_at'] = '2026-11-16T00:00:00Z'; d['directive'] = '$did'; d['holds_slot'] = True"
+  mkdir -p "$j/results" "$j/pending"
+  jq -n --arg d "$did" '{directive: $d, outcome: "completed", written_at: "2026-11-16T00:00:00Z",
+    event: "stage_succeeded", session_id: null, num_turns: null, api_error_status: null, is_error: null,
+    permission_denials: null, terminal_reason: null, charged_usd: null, charge_basis: null,
+    total_cost_usd: null, since_last_usd: null}' > "$j/results/$did.json"
+  jq -n --arg d "$did" '{event: "stage_succeeded", args: {directive: $d}, channel: "launcher",
+    caller: {pid: 4242, start: "Mon Nov 16 00:00:00 2026", ancestry: [4242, 1]}, facts: {},
+    raised_at: "2026-11-16T00:00:00Z"}' > "$j/pending/00000000000000000001-stage_succeeded.json"
+}
+# ex_p40_base — ex_jobs_base with syncIntervalSeconds 0 and
+# tiers.issueAssign confirm.
+ex_p40_base() {
+  ex_jobs_base
+  ex_set '.flow.factory.syncIntervalSeconds = 0 | .tiers.issueAssign = "confirm"'
+}
+# ex_pending <n> <event> — "<channel> <args>" of job n's stored event, or none.
+ex_pending() {
+  local f
+  f=$(find "$EX_F/jobs/issue-$1/pending" -name "*-$2.json" 2>/dev/null | head -n 1)
+  [ -n "$f" ] || { printf none; return; }
+  jq -r '"\(.channel) \(.args | tojson)"' "$f" 2>&1
+}
+# ex_holds <text> <part> — yes when text holds part, else no.
+ex_holds() { case "$1" in *"$2"*) echo yes ;; *) echo no ;; esac; }
+EX_REQ() { printf 'PERSON_CONFIRM_REQUIRED next: run flow-factory.sh %s in a terminal' "$1"; }
+
+# ---------------------------------------------------------------- EX7
+if ex_run 7; then
+_flow_test_begin "person items: in auto mode a confirm item is listed for a terminal and an in-session confirm is refused (EX7, AC9)"
+fe_new ex-7-auto-build
+# Source: plan B15 test plan EX7; T:40b (tier_confirm, no launch); T:41n (a
+# tier_confirm park has no intent); design interactive_executor L45 ("next
+# prints them as terminal commands").
+ex_jobs_base
+ex_build7
+ex_tier '.tiers.push = "confirm"'
+e2e_describe "session s1 in auto mode; job 7 in build, launch due, tiers.push confirm; next --executor interactive below s1"
+ex_e s1 auto interactive
+e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
+e2e_expect_equal "40b waiting_operator null" "$(ex_rows 7) $(ex_job 7 '"\(.state) \(.directive)"')" "rows, state, directive"
+ex_item_check "a tier_confirm park" ""
+fe_session_stub_end s1
+fe_new ex-7-auto-intent
+# Source: T:40 ("emit 'confirm <intent>' only to an interactive executor that
+# can confirm (executor_can_confirm); otherwise list it for a terminal
+# confirm"); T:facts.executor_can_confirm (false in auto mode); plan B15
+# interface contract; person_channels L38 (auto mode: exit 4).
+ex_p40_base
+ex_p40 7
+e2e_describe "session s1 in auto mode; job 7 in prepare with its result, tiers.issueAssign confirm; next --executor interactive below s1; then confirm $EX_I7 in s1, the hook having asked (stub record with command, auto mode)"
+ex_e s1 auto interactive
+e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
+e2e_expect_equal "40 $EX_I7" "$(ex_rows 7) $(ex_job 7 .pending_intent.id)" "row and pending intent"
+ex_item_check "auto mode" "run in a terminal: flow-factory.sh confirm $EX_I7"
+fe_session_stub --asked "confirm $EX_I7" s1 auto "$(EX_W)" confirm "$EX_I7"
+e2e_expect_equal "4 $(EX_REQ "confirm $EX_I7")" "$E2E_RC $E2E_OUT" "in-session confirm in auto mode"
+e2e_expect_equal none "$(ex_pending 7 person_confirm)" "no stored person_confirm"
+fe_art_state 7
+fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- EX7b
+if ex_run 7b; then
+_flow_test_begin "person items: another session's default heartbeat never makes an auto session's pass print a confirm item (EX7b, AC9)"
+fe_new ex-7b-other-session
+# Source: plan B15 EX7b (B12's S5b inputs); T:facts.executor_can_confirm.
+ex_p40_base
+ex_p40 7
+e2e_describe "sessions s1 (default) and s2 (auto); the global lock held; s2's next in the background; once the heartbeat names s2, s1 writes its heartbeat; the lock let go"
+fe_session_stub s1 default true
+fe_session_stub s2 auto true
+ex_anc s1; EX_P1="$EX_PID"
+ex_anc s2; EX_P2="$EX_PID"
+fe_bg lock fe_py "import os, time
+import _flow_factory_jobs as jobs
+p = jobs.resolve(create=False)
+with jobs.global_lock(p, timeout=5):
+    print('held', flush=True)
+    t = time.time()
+    while not os.path.exists('$E2E_DIR/release') and time.time() - t < 30:
+        time.sleep(0.05)"
+fe_wait_for 15 "grep -q held '$E2E_DIR/bg-lock.out'"
+_fe_py_cmd fe_e ordinary.json next --executor interactive
+fe_session_stub --bg s2 auto "${FE_CMD[@]}"
+EX_N2="$FE_SESSION_LAST"
+fe_wait_for 15 "[ \"\$(jq -r .claude_pid '$EX_HB' 2>/dev/null)\" = '$EX_P2' ]"
+ex_live_hb s1
+e2e_expect_equal "$EX_P1|default" "$(ex_hb '"\(.claude_pid)|\(.permission_mode)"')" "the heartbeat s1 wrote while s2 waits"
+: > "$E2E_DIR/release"
+fe_bg_wait lock 15
+fe_session_stub_wait s2 "$EX_N2"
+e2e_expect_equal 0 "$E2E_RC" "s2's next exit status ($E2E_ERR)"
+e2e_expect_equal 40 "$(ex_rows 7)" "rows of s2's pass"
+ex_item_check "s2's pass" "run in a terminal: flow-factory.sh confirm $EX_I7"
+fe_session_stub_end s1
+fe_session_stub_end s2
+fi
+
+# ---------------------------------------------------------------- EX8
+if ex_run 8; then
+_flow_test_begin "person items: in default mode next prints the confirm item with the literal and sha256 status --intent prints, and an in-session confirm counts only after the hook's ask (EX8, AC9)"
+fe_new ex-8-default
+# Source: plan B15 test plan EX8; design interactive_executor L5 and L8 (the
+# item carries the stored literal and its sha256, fenced); person_channels L38
+# and decisions O10 (accepted on channel session:<id> only on a default-mode
+# record whose command is the call, beside a default heartbeat of the same
+# session).
+ex_p40_base
+ex_p40 7
+e2e_describe "session s1 in default mode; job 7 in prepare with its result, tiers.issueAssign confirm; next --executor interactive below s1, twice; a headless pass; status --intent; confirm in s1 without the hook's ask, then with it"
+ex_e s1 default interactive
+e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
+e2e_expect_equal "40 $EX_I7" "$(ex_rows 7) $(ex_job 7 .pending_intent.id)" "row and pending intent"
+EX_ITEMS=$(ex_items)
+e2e_run_bin bin/flow-factory.sh status --intent "$EX_I7"
+e2e_expect_equal 0 "$E2E_RC" "status --intent ($E2E_ERR)"
+EX_SI="$E2E_OUT"
+e2e_expect_equal "confirm $EX_I7" "$(printf '%s\n' "$EX_ITEMS" | head -n 1)" "the item's first line"
+e2e_expect_equal yes "$(ex_holds "$EX_ITEMS" "$EX_SI")" "the item holds the lines status --intent prints"
+e2e_expect_equal 1 "$(printf '%s\n' "$EX_ITEMS" | grep -c "^INTENT id=$EX_I7 job=issue-7-j1 key=issueAssign,issueUpdate sha256=[0-9a-f]\{64\}$")" "the INTENT line with the sha256"
+e2e_expect_equal 0 "$(printf '%s\n' "$EX_ITEMS" | grep -c '^run in a terminal')" "no terminal line in default mode"
+printf 'items of the default-mode pass:\n%s\n' "$EX_ITEMS" | fe_art
+ex_e s1 default interactive
+e2e_expect_equal "confirm $EX_I7" "$(ex_items | head -n 1)" "the item again at the next pass, while the job waits"
+ex_e s1 default headless
+ex_item_check "a headless pass" ""
+fe_session_stub s1 default "$(EX_W)" confirm "$EX_I7"
+e2e_expect_equal "4 $(EX_REQ "confirm $EX_I7")" "$E2E_RC $E2E_OUT" "confirm without the hook's ask"
+e2e_expect_equal none "$(ex_pending 7 person_confirm)" "no stored person_confirm"
+fe_session_stub --asked "confirm $EX_I7" s1 default "$(EX_W)" confirm "$EX_I7"
+e2e_expect_equal "0 RAISED person_confirm job=issue-7-j1" "$E2E_RC $E2E_OUT" "confirm after the hook's ask ($E2E_ERR)"
+e2e_expect_equal "session:s1 {\"intent\":\"$EX_I7\"}" "$(ex_pending 7 person_confirm)" "the stored person_confirm"
+fe_art_state 7
+fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- EX1a EX1b
+if ex_run 1ab; then
+_flow_test_begin "person items: answer --choice from an auto-mode session and from one with no record is the session's answer and takes 67c (EX1a, EX1b, AC7)"
+fe_new ex-1a-auto
+# Source: plan B15 EX1a/EX1b; design person_channels L40 (answer --choice
+# from a session is the person's answer to the session's AskUserQuestion, in
+# every mode); decisions "answer --choice from a session" (no record in the
+# window: channel session:pid-<claude pid>-<k>); T:67c.
+ex_jobs_base
+ex_qjob 7
+ex_ask 7 "$EX_QA"
+ex_hold 7 "$EX_QA" held
+ex_set '.flow.factory.askHoldSeconds = 3600'
+ex_live_hb s1
+e2e_describe "QA held; answer QA --choice 2 from session s2 in auto mode; a headless pass"
+fe_session_stub s2 auto "$(EX_W)" answer "$EX_QA" --choice 2
+e2e_expect_equal "0 RAISED person_answer job=issue-7-j1" "$E2E_RC $E2E_OUT" "answer from the auto-mode session ($E2E_ERR)"
+e2e_expect_equal "session:s2 {\"choice\":2,\"qid\":\"$EX_QA\"}" "$(ex_pending 7 person_answer)" "the stored answer"
+ex_hpass
+e2e_expect_equal 67c "$(ex_last 7 person_answer)" "the person_answer row"
+e2e_expect_equal "answered 5110" "$(ex_sf 7 "$EX_QA" status) $(ex_sf 7 "$EX_QA" answer)" "the store"
+fe_session_stub_end s1
+fe_session_stub_end s2
+fe_new ex-1b-no-record
+e2e_describe "the same, answered from session s3, which has no mode record"
+ex_jobs_base
+ex_qjob 7
+ex_ask 7 "$EX_QA"
+ex_hold 7 "$EX_QA" held
+ex_set '.flow.factory.askHoldSeconds = 3600'
+ex_live_hb s1
+fe_session_stub --no-mode s3 default "$(EX_W)" answer "$EX_QA" --choice 2
+e2e_expect_equal "0 RAISED person_answer job=issue-7-j1" "$E2E_RC $E2E_OUT" "answer from the session with no record ($E2E_ERR)"
+ex_anc s3
+EX_CH="session:pid-$EX_PID-$(printf '%s' "$EX_START" | _e2e_sha256_stdin | cut -c1-12)"
+fe_mask_text "$EX_CH" "session:pid-<s3 pid>-<k>"
+e2e_expect_equal "$EX_CH {\"choice\":2,\"qid\":\"$EX_QA\"}" "$(ex_pending 7 person_answer)" "the stored answer"
+e2e_expect_equal none "$([ -f "$(ex_rec_file s3)" ] && echo present || echo none)" "s3 has no mode record"
+ex_hpass
+e2e_expect_equal 67c "$(ex_last 7 person_answer)" "the person_answer row"
+fe_session_stub_end s1
+fe_session_stub_end s3
+fi
+
+# ---------------------------------------------------------------- EX-H5c
+if ex_run H5c; then
+_flow_test_begin "person items: a reject after the hook rewrote the record to auto is refused; one the hook asked about in default mode is taken (EX-H5c, O10)"
+fe_new ex-h5c-reject
+# Source: plan B15 EX-H5c (B11's EX-H5b inputs); decisions O10; person_channels
+# L38.
+ex_jobs_base
+fe_job 7 needs_human "d['reason'] = 'attempts_exhausted'; d['blocked_stage'] = 'build'"
+e2e_describe "s1: the hook for next in default mode; next; the hook for reject 7 in auto mode; reject 7 (no stub record); then reject 7 with a default record the hook wrote for it"
+fe_session_stub --no-mode s1 default true
+ex_hook s1 default 'flow-factory.sh next --executor interactive'
+ex_next --no-mode s1 default
+e2e_expect_equal "0 s1|default" "$E2E_RC $(ex_hb '"\(.session_id)|\(.permission_mode)"')" "next and its heartbeat ($E2E_ERR)"
+ex_hook s1 auto 'flow-factory.sh reject 7'
+e2e_expect_equal deny "$(ex_decision)" "the hook in auto mode"
+fe_session_stub --no-mode s1 default "$(EX_W)" reject 7
+e2e_expect_equal "4 $(EX_REQ "reject 7")" "$E2E_RC $E2E_OUT" "reject 7 after the auto record"
+e2e_expect_equal none "$(ex_pending 7 person_reject)" "nothing stored"
+fe_session_stub --asked 'reject 7' s1 default "$(EX_W)" reject 7
+e2e_expect_equal "0 RAISED person_reject job=issue-7-j1" "$E2E_RC $E2E_OUT" "reject 7 on the asked default record ($E2E_ERR)"
+e2e_expect_equal "session:s1 {}" "$(ex_pending 7 person_reject)" "the stored reject"
+fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- EX-H9c
+if ex_run H9c; then
+_flow_test_begin "person items: an asked confirm is taken once, 15 s after the hook, for that id only, beside a default heartbeat of the same session (EX-H9c, O10)"
+fe_new ex-h9c-asked-confirm
+# Source: plan B15 EX-H9c (B11's EX-H9 inputs through confirm itself);
+# decisions "Mode records" (asked calls: the record's command must equal the
+# call, for up to 900 s, cleared after one use); T:facts.unvouched_session_action
+# (the session's heartbeat record must show default).
+ex_p40_base
+ex_p40 7
+ex_p40 8
+e2e_describe "jobs 7 and 8 parked by row 40; s1's default interactive pass (heartbeat); variants: no heartbeat; a record without command; the hook's ask then 15 s; a second call; another id"
+ex_e s1 default interactive
+e2e_expect_equal "0 40 40" "$E2E_RC $(ex_rows 7) $(ex_rows 8)" "the parking pass ($E2E_ERR)"
+EX_HBSAVE=$(cat "$EX_HB")
+ex_gone "$EX_HB"
+ex_hook s1 default "flow-factory.sh confirm $EX_I7"
+e2e_expect_equal ask "$(ex_decision)" "the hook asks"
+fe_session_stub --no-mode s1 default "$(EX_W)" confirm "$EX_I7"
+e2e_expect_equal "4 $(EX_REQ "confirm $EX_I7")" "$E2E_RC $E2E_OUT" "no heartbeat"
+printf '%s\n' "$EX_HBSAVE" > "$EX_HB"
+ex_hook s1 default 'flow-factory.sh next --executor interactive'
+fe_session_stub --no-mode s1 default "$(EX_W)" confirm "$EX_I7"
+e2e_expect_equal "4 $(EX_REQ "confirm $EX_I7")" "$E2E_RC $E2E_OUT" "a record without command (the hook's record for next), at once"
+e2e_expect_equal none "$(ex_pending 7 person_confirm)" "nothing stored by the refused calls"
+ex_hook s1 default "flow-factory.sh confirm $EX_I7"
+sleep 15
+fe_session_stub --no-mode s1 default "$(EX_W)" confirm "$EX_I7"
+e2e_expect_equal "0 RAISED person_confirm job=issue-7-j1" "$E2E_RC $E2E_OUT" "the asked confirm, 15 s later ($E2E_ERR)"
+e2e_expect_equal "session:s1 {\"intent\":\"$EX_I7\"}" "$(ex_pending 7 person_confirm)" "the stored person_confirm"
+fe_session_stub --no-mode s1 default "$(EX_W)" confirm "$EX_I7"
+e2e_expect_equal "4 $(EX_REQ "confirm $EX_I7")" "$E2E_RC $E2E_OUT" "a second call"
+ex_hook s1 default "flow-factory.sh confirm $EX_I7"
+fe_session_stub --no-mode s1 default "$(EX_W)" confirm "$EX_I8"
+e2e_expect_equal "4 $(EX_REQ "confirm $EX_I8")" "$E2E_RC $E2E_OUT" "another id"
+e2e_expect_equal none "$(ex_pending 8 person_confirm)" "nothing stored for job 8"
+ex_art_records
+fe_session_stub_end s1
 fi

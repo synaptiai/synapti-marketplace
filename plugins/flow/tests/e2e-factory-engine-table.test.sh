@@ -364,8 +364,9 @@ tb_py "$TB_CODE"
 e2e_expect_line "effects classified: 230 of 230"
 e2e_expect_line "registry size=230 not in table=0"
 e2e_expect_line "kinds=deferred,handled"
-# No text is left in phase 1b (plan B13 step 2).
-e2e_expect_line "phases=1c,1d,1e,1f,1g,2"
+# No text is left in phase 1b (plan B13 step 2), nor in 1c (plan 1c B15:
+# the person item texts were its last).
+e2e_expect_line "phases=1d,1e,1f,1g,2"
 e2e_expect_line "launching rows=66,66b,66bp,66i,66m,66p"
 e2e_expect_line "teleport: FACTORY_REFUSED=table_unreadable"
 e2e_expect_line "problem: row 21 effect not classified: teleport the job"

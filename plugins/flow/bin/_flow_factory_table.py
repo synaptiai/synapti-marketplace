@@ -341,6 +341,16 @@ SEAM_KEYS = ("unbuilt", "default_unbuilt", "derived_inputs", "built_inputs", "bo
 #   blocked_questions rows 43, 43qr: blocked_questions from the park
 #   question_wait     row 44q: a line naming the blocked ids still waiting
 #                     (open_questions_remaining is a 1g fact, from the seam)
+# The 1c person item handlers (plan 1c B15), which next runs too; the items
+# themselves are printed by next --executor interactive after its status
+# lines:
+#   question_ask      row 67: an `ask <qid>` item for the held question
+#   confirm_item      rows 40, 40g: a `confirm <intent>` item for the pending
+#                     intent, or a `run in a terminal:` line when the pass's
+#                     executor cannot confirm
+#   confirm_at_write  rows 66bp, 66p, 41p: nothing at this row; each write the
+#                     launched stage needs is asked through rows 40 and 40g's
+#                     confirm item when it is due
 JOB_HANDLERS = ("reason", "build_started", "counter", "round_limit", "attempt_add", "attempt_reset",
                 "paused_reason", "relaunch_fresh", "relaunch_resume", "records", "noop",
                 "intent_clear", "baseline", "revouch", "pending_keys")
@@ -349,7 +359,7 @@ CALLER_HANDLERS = ("kill", "terminal", "snapshot", "reset", "launch", "no_launch
                    "pr_close", "answer", "notice", "refuse_note", "issue_md", "intake_record", "hold_intent",
                    "write", "replay", "prepare_reuse", "prepared", "rebootstrap",
                    "question_hold", "question_park", "question_answer", "question_refuse", "question_wait",
-                   "blocked_questions")
+                   "blocked_questions", "question_ask", "confirm_item", "confirm_at_write")
 
 _EFFECT_GROUPS = {
     ('handled', 'kill'): [
@@ -586,11 +596,15 @@ _EFFECT_GROUPS = {
     ('handled', 'question_wait'): [
         'wait for the remaining questions',
     ],
-    ('deferred', '1c'): [
+    ('handled', 'confirm_item'): [
         "emit 'confirm <intent>' only to an executor that can confirm (executor_can_confirm)",
         "emit 'confirm <intent>' only to an interactive executor that can confirm (executor_can_confirm); otherwise list it for a terminal confirm",
+    ],
+    ('handled', 'confirm_at_write'): [
         "an interactive executor that can confirm (default permission mode) asks for each confirm-tier write in the session, through tier-gate's always-ask on 'flow-factory.sh confirm <intent>'",
         "the interactive executor that can confirm (default permission mode) asks for each write through tier-gate's always-ask on 'flow-factory.sh confirm <intent>'",
+    ],
+    ('handled', 'question_ask'): [
         "emit 'ask <qid>' to the interactive executor",
     ],
     ('deferred', '1d'): [

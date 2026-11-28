@@ -153,6 +153,32 @@ def hold_of(paths, job_key, qid):
     return rec
 
 
+def held_ids(paths, job):
+    """The ids of job's questions whose hold record is held, with no
+    answer_event, for the job's current directive (the `ask <qid>` items of
+    next --executor interactive, plan 1c B15), in name order. A linked or
+    missing questions folder, or one that cannot be listed, gives none."""
+    key = job.get("key") if isinstance(job, dict) else None
+    m = JOB_KEY.match(key) if isinstance(key, str) else None
+    if not m:
+        return []
+    folder = os.path.join(_jdir(paths, int(m.group(1))), "questions")
+    if os.path.islink(folder) or not os.path.isdir(folder):
+        return []
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return []
+    out = []
+    for name in names:
+        nm = RECORD_NAME.match(name)
+        rec = hold_of(paths, key, nm.group(1)) if nm else None
+        if rec and rec.get("hold") == "held" and rec.get("answer_event") is None \
+                and rec.get("directive") == job.get("directive"):
+            out.append(nm.group(1))
+    return out
+
+
 def blocked_ids(job):
     """The question ids a parked job waits for: its blocked_questions when it
     is in needs_human with reason question, else none. Nothing clears

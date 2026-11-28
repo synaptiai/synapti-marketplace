@@ -35,7 +35,10 @@ row allocates the slot, creates the directive and sets job.directive under
 both locks, so a second `next` sees it; the launcher
 (`flow-factory.sh launch <id>`) is started after the locks are released.
 
-Output: {"status": ...} JSON lines, then one of wait, idle or done. Exit 0,
+Output: {"status": ...} JSON lines, then the person items for the
+interactive executor (plan 1c B15: `ask <qid>` and the fenced question,
+`confirm <intent>` and the confirm-notice block, or `run in a terminal:
+flow-factory.sh confirm <intent>`), then one of wait, idle or done. Exit 0,
 or 3 when the table refused a move in the pass.
 
 The facts 1a computes come from this module (Context.built): probes_stale,
@@ -144,7 +147,7 @@ CALLER_1B = ("pr_close", "answer", "notice", "refuse_note", "issue_md", "intake_
 # The 1c caller handlers (plan 1c B7 step 4; B13, B14 and B15 add theirs).
 CALLER_1C = ("prepare_reuse", "prepared", "rebootstrap",
              "question_hold", "question_park", "question_answer", "question_refuse", "question_wait",
-             "blocked_questions")
+             "blocked_questions", "question_ask", "confirm_item", "confirm_at_write")
 # The pending events that carry a run's result: the stage events, the
 # judges' (judge_*) and a park the launcher decided (plan 1c B13 step 3).
 RESULT_EVENTS = STAGE_EVENTS + ("worker_parked",)
@@ -379,6 +382,11 @@ class Pass:
         # caller's own mode record and whether the interactive group is
         # stale.
         self._exec_reads = {}
+        # The person items the handlers recorded this pass (plan 1c B15):
+        # ("ask", n, qid) for row 67, ("confirm", n, intent id) for rows 40
+        # and 40g. person_items reads them again, with every other item the
+        # jobs' state holds, at the end of the pass.
+        self.items = []
 
     # the interactive executor (plan 1c B12) ----------------------------------
     def _exec_read(self, name, fn):
@@ -996,18 +1004,94 @@ class Pass:
                                      f"keys={','.join(job.get('pending_keys') or [])} next: change the key, or "
                                      f"confirm from an interactive executor in default mode")
 
-    def output(self):
+    # person items (plan 1c B15) ------------------------------------------
+    def person_items(self):
+        """The lines of the person items for the interactive executor, none
+        for the headless one (Inferred). An item is read from the jobs' state
+        as it is at the end of the pass: the ones the handlers recorded first,
+        then each held question (fquestions.held_ids) and each waiting_operator
+        job's pending intent, so an item a headless pass or an earlier pass
+        made is shown too, and one a later step settled is not."""
+        if self.executor != "interactive":
+            return []
+        found = [(n, j) for n, j in jobs.jobs(self.paths) if isinstance(j, dict)
+                 and self.table.kind(j.get("state")) != "terminal"]
+        cands = list(self.items)
+        for n, job in found:
+            cands += [("ask", n, q) for q in fquestions.held_ids(self.paths, job)]
+            pi = job.get("pending_intent")
+            if job.get("state") == "waiting_operator" and isinstance(pi, dict) and isinstance(pi.get("id"), str):
+                cands.append(("confirm", n, pi["id"]))
+        by_n = dict(found)
+        out, seen = [], set()
+        for kind, n, ident in cands:
+            job = by_n.get(n)
+            if (kind, ident) in seen or job is None:
+                continue
+            try:
+                lines = self.ask_lines(job, ident) if kind == "ask" else self.confirm_lines(job, ident)
+            except (OSError, ValueError, Refused):
+                lines = None
+            if lines:
+                seen.add((kind, ident))
+                out += lines
+        return out
+
+    def ask_lines(self, job, qid):
+        """`ask <qid>` and the question as the clone's store holds it, fenced
+        as worker text and capped (fquestions.notice_lines; T:67), while its
+        hold is held for the job's current directive; the hold record's text
+        when the store cannot be read."""
+        if qid not in fquestions.held_ids(self.paths, job):
+            return None
+        stored = fquestions.read_store(self.paths, job, only=qid).records.get(qid)
+        if not isinstance(stored, dict):
+            rec = fquestions.hold_of(self.paths, job["key"], qid) or {}
+            stored = {"situation": rec.get("text") or "", "options": []}
+        return [f"ask {qid}"] + fquestions.notice_lines(stored)
+
+    def confirm_lines(self, job, iid):
+        """For the job's pending intent while it waits in waiting_operator:
+        `confirm <intent>` and the confirm-notice template filled with the
+        intent block status --intent prints (the stored literal and body,
+        fenced, and the recorded sha256), when this pass's executor can
+        confirm (T:40, executor_can_confirm); otherwise one `run in a
+        terminal:` line (design interactive_executor L5, L45). An intent that
+        no longer matches its recorded hash gives no item."""
+        import _flow_factory_person as fperson
+        pi = job.get("pending_intent")
+        if job.get("state") != "waiting_operator" or not isinstance(pi, dict) or pi.get("id") != iid:
+            return None
+        if not self.executor_can_confirm(job.get("state")):
+            return [f"run in a terminal: flow-factory.sh confirm {iid}"]
+        where = fperson._find_intent(self.paths, iid)
+        changed, item, recorded, body, _h = fperson._check_intent(where)
+        if changed is not None:
+            return None
+        block = "\n".join(fperson.intent_block(where, item, recorded, body))
+        values = {"intent": block, "id": iid, "job": job["key"]}
+        text = fintake._PLACEHOLDER.sub(lambda m: values.get(m.group(1), m.group(0)),
+                                        fintake._load_template("confirm-notice"))
+        return [f"confirm {iid}"] + text.rstrip("\n").split("\n")
+
+    # output ----------------------------------------------------------------
+    def result(self):
+        """(final word, status lines, person item lines) of the pass, in the
+        order next prints them (plan 1c B15: B17's run reads them in
+        process)."""
         try:
             self.lines["probe"] = staleness.status_lines(self.paths.fdir, jobs.setting) + self.lines["probe"]
         except Refused as r:
             self.status("probe", f"FACTORY_REFUSED={r}")
         self.orphan_lines()
         word = self.final_word()
-        for g in GROUPS:
-            for line in self.lines[g]:
-                print(json.dumps({"status": line}, separators=(",", ":")))
-        print(word)
-        sys.stdout.flush()
+        items = self.person_items()
+        return word, [line for g in GROUPS for line in self.lines[g]], items
+
+    def output(self):
+        """Print the pass's result; the exit status: 3 when the table refused
+        a move in the pass, else 0."""
+        print_result(self.result())
         return 3 if self.refused else 0
 
 
@@ -1740,8 +1824,17 @@ class JobPass:
                 self.effect_question_refuse(d, ctx)
             elif h == "question_wait":
                 self.effect_question_wait(ctx)
+            elif h == "question_ask":
+                qid = self._qid(ctx)
+                if qid:
+                    self.p.items.append(("ask", self.n, qid))
             elif h == "blocked_questions":
                 self.effect_blocked_questions(ctx, new, fields)
+        if "confirm_item" in names:
+            # After the handlers: row 40's hold_intent records the intent.
+            pi = new.get("pending_intent")
+            if isinstance(pi, dict) and isinstance(pi.get("id"), str):
+                self.p.items.append(("confirm", self.n, pi["id"]))
         if row44:
             fintake.effect_answer(self.paths, new, args["qid"], args["text"])
         if store44:
@@ -3055,24 +3148,24 @@ def _usage(message):
     return 2
 
 
-def cmd_next(argv):
-    executor = None
-    args = list(argv)
-    while args:
-        a = args.pop(0)
-        if a == "--executor":
-            if not args:
-                return _usage("--executor needs interactive or headless")
-            executor = args.pop(0)
-        elif a.startswith("--executor="):
-            executor = a.split("=", 1)[1]
-        else:
-            return _usage(f"unknown argument {a}")
-    if executor is None:
-        return _usage("--executor interactive|headless is required")
-    if executor not in ("interactive", "headless"):
-        return _usage(f"--executor must be interactive or headless, not {executor}")
-    started = time.time()
+def print_result(result):
+    """next's stdout: each status line as {"status": ...} JSON, then the
+    person item lines, then the final word."""
+    word, lines, items = result
+    for line in lines:
+        print(json.dumps({"status": line}, separators=(",", ":")))
+    for line in items:
+        print(line)
+    print(word)
+    sys.stdout.flush()
+
+
+def next_pass(executor, started=None):
+    """One pass of next for the executor, printing nothing; returns the
+    Pass, whose result() gives the final word, the status lines and the
+    person items, and whose refused says whether the table refused a move
+    (plan 1c B15 step 1; B17's run calls it in process)."""
+    started = time.time() if started is None else started
     paths = jobs.resolve()
     if executor == "interactive":
         # The session's presence (design interactive_executor L20): one
@@ -3100,4 +3193,24 @@ def cmd_next(argv):
             jobs.write_state(paths, state)
         p.paused_until = p.pending_pause
     p.phase_c()
-    return p.output()
+    return p
+
+
+def cmd_next(argv):
+    executor = None
+    args = list(argv)
+    while args:
+        a = args.pop(0)
+        if a == "--executor":
+            if not args:
+                return _usage("--executor needs interactive or headless")
+            executor = args.pop(0)
+        elif a.startswith("--executor="):
+            executor = a.split("=", 1)[1]
+        else:
+            return _usage(f"unknown argument {a}")
+    if executor is None:
+        return _usage("--executor interactive|headless is required")
+    if executor not in ("interactive", "headless"):
+        return _usage(f"--executor must be interactive or headless, not {executor}")
+    return next_pass(executor).output()
