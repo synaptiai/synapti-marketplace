@@ -595,13 +595,13 @@ x=""; IFS= read -r x < "\$D/x-pid" 2>/dev/null
 if [ -n "\$pid" ] && [ "\$pid" = "\$y" ]; then
   printf '%s\n' Y >> "\$D/ps-watched.log"
   : > "\$D/go"
-  i=0
-  while [ "\$i" -lt 50 ]; do
+  gone=""
+  while [ "\$SECONDS" -lt 5 ]; do
     s=\$(/bin/ps -o stat= -p "\$x" -p "\$y" 2>/dev/null)
-    [ -z "\$s" ] && break
-    /bin/sleep 0.1; i=\$((i + 1))
+    [ -z "\$s" ] && { gone=1; break; }
+    /bin/sleep 0.1
   done
-  [ "\$i" -lt 50 ] && printf '%s\n' ended >> "\$D/ps-watched.log"
+  [ -n "\$gone" ] && printf '%s\n' ended >> "\$D/ps-watched.log"
 fi
 exec /bin/ps "\$@"
 EOF
@@ -648,7 +648,7 @@ ended" "$(cat "$FR_D/ps-watched.log" 2>/dev/null)" "$FR_MODE: the stand-in was a
     FR_PIDS=" $(cat "$FR_D/child.out" 2>/dev/null) "
     FR_X=absent; case "$FR_PIDS" in *" $(cat "$FR_D/x-pid") "*) FR_X=present ;; esac
     FR_Y=absent; case "$FR_PIDS" in *" $(cat "$FR_D/y-pid") "*) FR_Y=present ;; esac
-    e2e_expect_equal "0 absent absent 1" "$(cat "$FR_D/child.rc") $FR_X $FR_Y $(printf '%s\n' $FR_PIDS | tail -n 1)" \
+    e2e_expect_equal "0 absent absent 1" "$(cat "$FR_D/child.rc") $FR_X $FR_Y $(awk '{print $NF}' "$FR_D/child.out" 2>/dev/null)" \
       "walk: exit status, X in the walk, Y in the walk, and the last pid walked (R's new parent, 1)"
   fi
 done
