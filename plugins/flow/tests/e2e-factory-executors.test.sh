@@ -2636,6 +2636,8 @@ fi
 #         after a store write that was not followed by job.json is refused
 #   RN-44q with questions still open the answer is not stored, or the job
 #         moves on, or the wait effect stays deferred
+#   RN-H  a trusted comment answering a worker stage's held question is
+#         refused because the sync's scan cannot read the hold record
 
 # ex_rn_park <knob jq filter> — job 7 launches, stores the question and
 # awaits at once with no heartbeat: PARK, worker_parked; the next pass takes
@@ -2782,6 +2784,13 @@ fe_new ex-rn44q
 # 1g) and step 3 (record the answer for a q- id writes the clone's store).
 ex_rn_park
 printf '%s\n' '{"default_unbuilt": false, "unbuilt": {"*": {"open_questions_remaining": true}}}' > "$E2E_DIR/remaining.json"
+e2e_describe "QB stored in job 7's clone with a parked hold of build-1 that is not in blocked_questions; a stored answer to QB (written as a pending file, past the caller's check): the pass refuses it and writes nothing"
+ex_ask 7 "$EX_QB"
+ex_hold 7 "$EX_QB" parked
+ex_pend 7 person_answer "{\"qid\": \"$EX_QB\", \"choice\": 1}"
+fe_e "$E2E_DIR/remaining.json" next --executor headless
+e2e_expect_out "ANSWER_REFUSED=question_not_waiting job=issue-7-j1 qid=$EX_QB"
+e2e_expect_equal "open parked" "$(ex_sf 7 "$EX_QB" status) $(ex_rec 7 "$EX_QB" .hold)" "QB's store status and hold"
 e2e_describe "job 7 parked on QA; answer QA --choice 2 from a terminal; a pass whose seam says questions remain"
 fe_person_terminal issue-7-j1 "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" answer "$EX_QA" --choice 2
 e2e_expect_out "RAISED person_answer job=issue-7-j1"
@@ -2794,5 +2803,35 @@ e2e_expect_equal "answered 5110" "$(ex_sf 7 "$EX_QA" status) $(ex_sf 7 "$EX_QA" 
 e2e_expect_equal "answered 2 5110" "$(ex_rec 7 "$EX_QA" '"\(.hold) \(.answer_event.choice) \(.answer_event.answer)"')" "the hold record"
 e2e_expect_equal absent "$([ -e "$EX_F/jobs/issue-7/answers.json" ] && echo present || echo absent)" "J/answers.json (q- answers never go there)"
 e2e_expect_equal 1 "$(jq -r 'select(.type == "transition" and .row == "44q") | .effects_applied | index("wait for the remaining questions") != null' "$EX_F/jobs/issue-7/events.jsonl" | grep -c true)" "the wait effect applied, not deferred"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- RN-H
+if ex_run RNH; then
+_flow_test_begin "headless answer path: a trusted comment answering a held question of a worker stage is raised and takes 67c at the next pass (RN-H, CM-Q3's pass)"
+fe_new ex-rnh-held
+# Source: plan B14 test plan CM-Q3 (job 7 in build holding QA, hold held,
+# blocked_questions null; a trusted /flow-factory answer QA 1: pending
+# person_answer, and the next pass applies T:67c); plan B14 contract (the
+# held case reads the job's own hold record, so the sync's command scan
+# needs the factory's paths); T:67c.
+ex_jobs_base
+ex_qjob 7
+ex_ask 7 "$EX_QA"
+ex_hold 7 "$EX_QA" held
+ex_live_hb s1
+_fe_world "rnh now" '.now = "2026-11-27T00:00:00Z"'
+fe_world_label 7 flow:factory wrt write 2026-11-16T00:00:00Z
+ex_set '.flow.factory.syncIntervalSeconds = 0'
+ex_set '.flow.factory.askHoldSeconds = 3600'
+fe_job 7 build "d['directive'] = 'issue-7-j1-build-1'; d['vouch_at'] = '2026-11-16T00:00:00Z'"
+fe_world_comment 7 9101 wrt write 2026-11-27T01:00:00Z "/flow-factory answer $EX_QA 2"
+e2e_describe "QA held for build-1; a trusted comment answers it with option 2; passes until the answer is applied"
+ex_hpass
+[ -n "$(ex_last 7 person_answer)" ] || ex_hpass
+e2e_expect_equal 67c "$(ex_last 7 person_answer)" "the person_answer row"
+e2e_expect_equal "answered 5110" "$(ex_sf 7 "$EX_QA" status) $(ex_sf 7 "$EX_QA" answer)" "the store's status and answer"
+e2e_expect_equal "answered 2" "$(ex_rec 7 "$EX_QA" '"\(.hold) \(.answer_event.choice)"')" "the hold record"
+fe_session_stub_end s1
 fe_art_state 7
 fi
