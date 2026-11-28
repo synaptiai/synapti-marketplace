@@ -3259,41 +3259,88 @@ fi
 #   EX-W4 refs/remotes/origin/<base> moving does not end wait
 #   EX-W5 a lease whose launcher dies does not end wait
 #   EX-W6 wait runs, and writes a heartbeat, with the factory disabled
+#   EX-W7 a bad --max-seconds (missing, empty, 0, negative, not a number, or
+#         a non-ASCII digit such as "²", which str.isdigit accepts and int()
+#         refuses) gives a traceback or starts waiting instead of a usage
+#         line, exit 2
+#   EX-W8 a GitHub change that lands after wait started but before its first
+#         due sync becomes part of the baseline (the first read taken at the
+#         first due sync), so wait never wakes on it
+#   EX-W8b the start read made before a sync is due wakes on a labelled issue
+#         with no job or a PR change already there, which next acts on only
+#         at its own due sync, so every wait until then returns at once
+#   EX-W9 a PR change next would add to pending_changes does not end wait
+#   EX-W10 an issue newly labelled for the factory does not end wait, or wait
+#         creates its job
+#   EX-W11 a change of a job's pending events (a job change) does not end wait
+#   every wake: wait returns later than one poll after the event (each wake
+#         is timed from the event to wait's last write, against one poll plus
+#         twice this wait's own time from its start to WAIT_STARTED)
 #   EX11  (above) a worker's wait writes a heartbeat
 
+# wait's poll in seconds (WAIT_POLL in bin/_flow_factory_executor.py; the
+# value is Inferred in plan B16, so the test names it once here).
+EX_WPOLL=2
+# ex_now — the clock, in seconds with milliseconds.
+ex_now() { "$(fe_python)" -I -c 'import time; print("%.3f" % time.time())'; }
+# ex_mtime <file> — its modification time, in seconds with milliseconds.
+ex_mtime() { "$(fe_python)" -I -c 'import os, sys; print("%.3f" % os.stat(sys.argv[1]).st_mtime)' "$1" 2>/dev/null || printf none; }
 # ex_wbg <session> <max seconds> — wait through the shipped wrapper below the
-# session's ancestor, in the background; EX_WN is its command number.
+# session's ancestor, in the background; EX_WN is its command number and
+# EX_WC0 the clock just before it was queued.
 ex_wbg() {
+  EX_WC0=$(ex_now)
+  EX_WEV=""
   fe_session_stub --bg "$1" default "$(EX_W)" wait --max-seconds "$2"
   EX_WN="$FE_SESSION_LAST"
   EX_WS="$1"
   EX_WT0=$SECONDS
 }
 # ex_wstarted — wait (up to 240 s) for the background wait's WAIT_STARTED line
-# (or for the command to end without it).
+# (or for the command to end without it). EX_WSPAN is the time from queueing
+# wait to its WAIT_STARTED write (the output file's modification time, read
+# before anything else happens): the start of the process, its heartbeat and
+# one whole round of its reads, GitHub's included.
 ex_wstarted() {
   local q="$E2E_DIR/session-$EX_WS/queue/$EX_WN"
   fe_wait_for 240 "grep -q '^WAIT_STARTED ' '$q.out' 2>/dev/null || [ -f '$q.rc' ]"
+  EX_WST=$(ex_mtime "$q.out")
+  EX_WSPAN=$("$(fe_python)" -I -c 'import sys; print("%.3f" % (float(sys.argv[1]) - float(sys.argv[2])))' "$EX_WST" "$EX_WC0" 2>/dev/null || printf none)
   grep -q '^WAIT_STARTED ' "$q.out" 2>/dev/null \
     || _e2e_result fail "wait printed WAIT_STARTED ($(cat "$E2E_DIR/session-$EX_WS/queue/$EX_WN.out" "$E2E_DIR/session-$EX_WS/queue/$EX_WN.err" 2>/dev/null | tr '\n' ' '))"
 }
+# ex_wevent — the clock just after the scenario made the event wait is to
+# wake on.
+ex_wevent() { EX_WEV=$(ex_now); }
 # ex_wend — wait (up to 300 s) for the background wait to end; E2E_OUT and
-# E2E_RC are its own. EX_WSECS is the time it ran (only for messages).
+# E2E_RC are its own. EX_WSECS is the time it ran (only for messages), and
+# EX_WEND its output file's modification time (its last write).
 ex_wend() {
   FE_SESSION_STUB_BOUND=300 fe_session_stub_wait "$EX_WS" "$EX_WN"
   EX_WSECS=$((SECONDS - EX_WT0))
+  EX_WEND=$(ex_mtime "$E2E_DIR/session-$EX_WS/queue/$EX_WN.out")
 }
-# ex_wwoke <what> <WOKE line> — wait ended with exactly WAIT_STARTED and that
-# line, exit 0, before its max-seconds (the outcome goes to the artifact as
-# returned_before_max=yes; the seconds only into a failing check's message).
+# ex_wwoke <what> <WOKE line> [late] — wait ended with exactly WAIT_STARTED and
+# that line, exit 0. Unless late is given, it also returned within one poll of
+# the event (ex_wevent): from the event to its last write at most EX_WPOLL
+# seconds plus twice EX_WSPAN (a round that began just before the event, and
+# the round after the poll's sleep, each no longer than the start's whole
+# span) plus 1 s. The artifact gets the outcome (woke_within_one_poll=yes);
+# the seconds go only into a failing check's message.
 ex_wwoke() {
+  local within
   e2e_expect_equal 0 "$E2E_RC" "$1: wait's exit status ($E2E_ERR)"
   e2e_expect_equal "$2" "$(printf '%s\n' "$E2E_OUT" | sed -n 2p)" "$1: wait's last line"
   e2e_expect_equal "WAIT_STARTED" "$(printf '%s\n' "$E2E_OUT" | sed -n 1p | cut -d' ' -f1)" "$1: wait's first line"
-  case "$E2E_OUT" in
-    *WOKE*) e2e_expect_equal "returned_before_max=yes" "returned_before_max=yes" "$1" ;;
-    *) e2e_expect_equal "returned_before_max=yes" "returned_before_max=no (after $EX_WSECS s)" "$1" ;;
-  esac
+  [ -n "${3:-}" ] && return 0
+  within=$("$(fe_python)" -I -c 'import sys
+try:
+    ev, end, span, poll = (float(x) for x in sys.argv[1:5])
+except ValueError:
+    print("no (unmeasured: event %r, end %r, span %r)" % tuple(sys.argv[1:4])); sys.exit()
+d, bound = end - ev, poll + 2 * span + 1
+print("yes" if d <= bound else "no (%.2f s after the event, bound %.2f s)" % (d, bound))' "${EX_WEV:-none}" "${EX_WEND:-none}" "${EX_WSPAN:-none}" "$EX_WPOLL")
+  e2e_expect_equal "woke_within_one_poll=yes" "woke_within_one_poll=$within" "$1"
 }
 # ex_w_hb_age <seconds> — the heartbeat record's heartbeat_at that many
 # seconds ago.
@@ -3346,6 +3393,7 @@ ex_wbg s1 120
 ex_wstarted
 e2e_expect_equal yes "$([ "$(jq -r .heartbeat_at "$EX_HB")" != "$EX_OLD_AT" ] && echo yes || echo no)" "wait refreshed the heartbeat at its start"
 ex_ask 7 "$EX_QA"
+ex_wevent
 ex_wend
 ex_wwoke "a stored question" "WOKE question job=issue-7-j1 qid=$EX_QA"
 ex_py s1 "import time
@@ -3400,6 +3448,7 @@ ex_wbg s1 30
 ex_wstarted
 mkdir -p "$EX_F/jobs/issue-7/results"
 printf '{}\n' > "$EX_F/jobs/issue-7/results/issue-7-j1-build-1.json"
+ex_wevent
 ex_wend
 ex_wwoke "a result" "WOKE directive_result job=issue-7-j1 directive=issue-7-j1-build-1"
 fe_session_stub_end s1
@@ -3420,6 +3469,7 @@ e2e_describe "wait --max-seconds 30 in s1; once it started, a trusted account co
 ex_wbg s1 30
 ex_wstarted
 fe_world_comment 7 9201 wrt write 2026-11-27T01:00:00Z "The port should be configurable."
+ex_wevent
 ex_wend
 ex_wwoke "a trusted comment" "WOKE github_change job=issue-7-j1"
 e2e_expect_equal "2026-11-16T00:00:00Z" "$(jq -r .last_sync_at "$EX_F/state.json")" "state.json's last_sync_at after wait"
@@ -3449,6 +3499,7 @@ ex_wbg s1 30
 ex_wstarted
 _fe_world "w3b body" '.issues["7"].body = "The service needs a port setting, 5100 by default."'
 fe_world_edit issue:7 wrt 2026-11-27T01:00:00Z
+ex_wevent
 ex_wend
 ex_wwoke "a body edit" "WOKE github_change job=issue-7-j1"
 e2e_expect_equal same "$(cmp -s "$E2E_DIR/job7-before.json" "$EX_F/jobs/issue-7/job.json" && echo same || echo changed)" "job.json after wait"
@@ -3474,6 +3525,7 @@ ex_wbg s1 30
 ex_wstarted
 _fe_in_scratch sh -c 'c=$(git commit-tree "HEAD^{tree}" -p HEAD -m moved) && git update-ref refs/remotes/origin/main "$c"' \
   || _e2e_result fail "moved refs/remotes/origin/main"
+ex_wevent
 ex_wend
 ex_wwoke "a base move" "WOKE base_moved ref=refs/remotes/origin/main"
 fe_session_stub_end s1
@@ -3500,6 +3552,7 @@ e2e_describe "job 7's lease names a live launcher (a sleep); wait --max-seconds 
 ex_wbg s1 30
 ex_wstarted
 kill "$EX_WL" 2>/dev/null
+ex_wevent
 ex_wend
 ex_wwoke "a stale lease" "WOKE lease_stale directive=issue-7-j1-build-1"
 fe_session_stub_end s1
@@ -3522,5 +3575,177 @@ e2e_expect_equal "5 FACTORY_REFUSED=disabled next: set flow.factory.enabled" "$E
 e2e_expect_equal none "$(ex_hb .claude_pid)" "the heartbeat"
 if [ "$EX_WSECS" -lt 3 ]; then e2e_expect_equal "returned_before_max=yes" "returned_before_max=yes" "disabled"
 else e2e_expect_equal "returned_before_max=yes" "returned_before_max=no (after $EX_WSECS s)" "disabled"; fi
+fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- EX-W7
+if ex_run W7; then
+_flow_test_begin "wait: every bad --max-seconds is a usage line, exit 2, with no heartbeat and no wait (EX-W7)"
+fe_new ex-w7-usage
+# Source: plan B16 interface contract (wait --max-seconds <n>); impl-notes
+# B16 ("--max-seconds is required, a whole number >= 1; otherwise usage,
+# exit 2"); impl-notes "Check of be634b2b..68e8feaa" (str.isdigit is True for
+# "²" and int("²") raises ValueError). Python's str.isdecimal and \d accept
+# other scripts' digits too ("١", ARABIC-INDIC DIGIT ONE, which int() reads
+# as 1), so only ASCII digits are whole numbers here.
+ex_base
+e2e_describe "wait in s1 with no --max-seconds, the flag with no value, an empty value, 0, -1, abc, 1.5, ², --max-seconds=² and ١"
+fe_session_stub s1 default true
+ex_w7() {
+  fe_session_stub s1 default "$(EX_W)" wait "$@"
+  e2e_expect_equal "2|" "$E2E_RC|$E2E_OUT" "wait $*: exit status and output"
+  e2e_expect_equal "flow-factory.sh wait: " "$(printf '%s\n' "$E2E_ERR" | head -n 1 | cut -c1-22)" "wait $*: the usage line"
+  e2e_expect_equal 1 "$(printf '%s\n' "$E2E_ERR" | grep -c .)" "wait $*: one line on stderr"
+  e2e_expect_equal none "$(ex_hb .claude_pid)" "wait $*: the heartbeat"
+}
+ex_w7
+ex_w7 --max-seconds
+ex_w7 --max-seconds=
+ex_w7 --max-seconds 0
+ex_w7 --max-seconds -1
+ex_w7 --max-seconds abc
+ex_w7 --max-seconds 1.5
+ex_w7 --max-seconds '²'
+ex_w7 '--max-seconds=²'
+ex_w7 --max-seconds '١'
+fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- EX-W8
+if ex_run W8; then
+_flow_test_begin "wait: a trusted comment that lands after wait started but before its first due sync ends wait at that sync (EX-W8)"
+fe_new ex-w8-baseline
+# Source: impl-notes "Lead decisions after wave 9" (the baseline gap is a
+# defect: a GitHub change between wait's start and its first due sync must
+# wake it); plan B16 contract (wait reads GitHub when a sync is due, at most
+# once per syncIntervalSeconds, and wakes on the condition next raises
+# github_change on). Nothing here sets last_sync_at back: a real next syncs,
+# and the scenario is valid only while that sync is younger than the
+# interval when the comment lands.
+ex_w_github 7 build
+ex_set '.flow.factory.syncIntervalSeconds = 40'
+e2e_run_bin bin/flow-factory.sh next --executor headless < /dev/null
+e2e_expect_equal 0 "$E2E_RC" "the next that syncs ($E2E_ERR)"
+EX_LS=$(jq -r .last_sync_at "$EX_F/state.json")
+e2e_expect_equal yes "$([ "$EX_LS" != "2026-11-16T00:00:00Z" ] && echo yes || echo no)" "the next synced"
+EX_SEEN=$(ex_job 7 .sync_seen)
+e2e_describe "syncIntervalSeconds 40, a sync just made by next; wait --max-seconds 120 in s1; once it started (the sync not yet due), a trusted account comments on issue 7"
+ex_wbg s1 120
+ex_wstarted
+fe_world_comment 7 9202 wrt write 2026-11-27T01:00:00Z "The port should be configurable."
+EX_AGE=$("$(fe_python)" -I -c 'import sys, time, calendar
+print(int(time.time() - calendar.timegm(time.strptime(sys.argv[1], "%Y-%m-%dT%H:%M:%SZ"))))' "$EX_LS")
+if [ "$EX_AGE" -lt 40 ]; then e2e_expect_equal "comment_before_due=yes" "comment_before_due=yes" "the scenario's order"
+else e2e_expect_equal "comment_before_due=yes" "comment_before_due=no (the sync was $EX_AGE s old; the scenario is invalid)" "the scenario's order"; fi
+ex_wend
+ex_wwoke "a comment before the first due sync" "WOKE github_change job=issue-7-j1" late
+e2e_expect_equal "$EX_LS" "$(jq -r .last_sync_at "$EX_F/state.json")" "state.json's last_sync_at after wait"
+e2e_expect_equal "$EX_SEEN" "$(ex_job 7 .sync_seen)" "job 7's sync_seen after wait"
+e2e_describe "a headless pass after wait (the sync due again): it raises github_change, which stores a new sync_seen"
+e2e_run_bin bin/flow-factory.sh next --executor headless < /dev/null
+e2e_expect_equal 0 "$E2E_RC" "the next after wait ($E2E_ERR)"
+e2e_expect_equal yes "$([ "$(ex_job 7 .sync_seen)" != "$EX_SEEN" ] && echo yes || echo no)" "the next raised github_change (a new sync_seen)"
+fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- EX-W9
+if ex_run W9; then
+_flow_test_begin "wait: a PR change next would add to pending_changes ends wait, which leaves pending_changes alone (EX-W9)"
+fe_new ex-w9-pr
+# Source: plan B16 contract ("It also wakes when a PR read gives a change next
+# would add to pending_changes"); the sync's PR read (Pass.sync: a head sha
+# that differs from job.json's head_sha is foreign_head_change).
+ex_w_github 7 build
+EX_H1=1111111111111111111111111111111111111111
+EX_H2=2222222222222222222222222222222222222222
+jq --arg h "$EX_H1" '.pr = 12 | .head_sha = $h' "$EX_F/jobs/issue-7/job.json" > "$EX_F/jobs/issue-7/job.json.t" \
+  && mv "$EX_F/jobs/issue-7/job.json.t" "$EX_F/jobs/issue-7/job.json"
+fe_world_pull 12 flow-factory/issue-7 flow-e2e-engine write "Closes #7"
+_fe_world "w9 head" --arg h "$EX_H1" '.pulls |= map(if .number == 12 then .head_sha = $h else . end)'
+e2e_describe "job 7 in build with PR 12 at head $EX_H1, the world's PR 12 at the same head; wait --max-seconds 30 in s1; once it started, PR 12's head moves to $EX_H2"
+ex_wbg s1 30
+ex_wstarted
+_fe_world "w9 moved" --arg h "$EX_H2" '.pulls |= map(if .number == 12 then .head_sha = $h else . end)'
+ex_wevent
+ex_wend
+ex_wwoke "a PR head change" "WOKE pr_change job=issue-7-j1 change=foreign_head_change"
+e2e_expect_equal "[]" "$(jq -c '.pending_changes // []' "$EX_F/jobs/issue-7/job.json")" "job 7's pending_changes after wait"
+fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- EX-W10
+if ex_run W10; then
+_flow_test_begin "wait: an issue newly labelled by a trusted account ends wait, which creates no job for it (EX-W10)"
+fe_new ex-w10-labelled
+# Source: plan B16 contract ("or when a labelled open issue has no job");
+# impl-notes B16 (the read-only sync stops at creation row 1's winner and
+# lists the issue in wake_issues: no job, no last_sync_at).
+ex_w_github 7 build
+e2e_describe "job 7 in build; wait --max-seconds 30 in s1; once it started, a trusted account labels issue 8 flow:factory"
+ex_wbg s1 30
+ex_wstarted
+fe_world_label 8 flow:factory wrt write 2026-11-27T01:00:00Z
+ex_wevent
+ex_wend
+ex_wwoke "a newly labelled issue" "WOKE issue_labelled issue=8"
+e2e_expect_equal absent "$([ -e "$EX_F/jobs/issue-8" ] && echo present || echo absent)" "job 8's folder after wait"
+e2e_expect_equal "2026-11-16T00:00:00Z" "$(jq -r .last_sync_at "$EX_F/state.json")" "state.json's last_sync_at after wait"
+fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- EX-W11
+if ex_run W11; then
+_flow_test_begin "wait: a new pending event of a job (a job change) ends wait (EX-W11)"
+fe_new ex-w11-job
+# Source: plan B16 contract (wait exits when next would return something new,
+# compared with a snapshot taken at start); impl-notes B16 (job_changed: the
+# state, directive, pending names or pending-report file changed).
+ex_jobs_base
+ex_qjob 7
+e2e_describe "job 7 in build with build-1 running; wait --max-seconds 30 in s1; once it started, the launcher's question_stored event is stored for job 7"
+ex_wbg s1 30
+ex_wstarted
+ex_question 7
+ex_wevent
+ex_wend
+ex_wwoke "a new pending event" "WOKE job_changed job=issue-7-j1"
+fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- EX-W8b
+if ex_run W8b; then
+_flow_test_begin "wait: a labelled issue with no job and a PR change already there when wait starts before a due sync end it at that sync, not at once (EX-W8b)"
+fe_new ex-w8b-start-read
+# Source: plan B16 contract (wait wakes on a PR change next would add to
+# pending_changes, or a labelled open issue with no job, which next acts on at
+# its due sync only: Pass.sync runs when sync_due); impl-notes "Lead decisions
+# after wave 9" (wait's first GitHub read is taken at start). A start read
+# that woke on these before the sync is due would return at once on every
+# call until then.
+ex_w_github 7 build
+ex_set '.flow.factory.syncIntervalSeconds = 40'
+EX_H1=1111111111111111111111111111111111111111
+jq --arg h "$EX_H1" '.pr = 12 | .head_sha = $h' "$EX_F/jobs/issue-7/job.json" > "$EX_F/jobs/issue-7/job.json.t" \
+  && mv "$EX_F/jobs/issue-7/job.json.t" "$EX_F/jobs/issue-7/job.json"
+fe_world_pull 12 flow-factory/issue-7 flow-e2e-engine write "Closes #7"
+_fe_world "w8b head" --arg h "$EX_H1" '.pulls |= map(if .number == 12 then .head_sha = $h else . end)'
+e2e_run_bin bin/flow-factory.sh next --executor headless < /dev/null
+e2e_expect_equal 0 "$E2E_RC" "the next that syncs ($E2E_ERR)"
+EX_LS=$(jq -r .last_sync_at "$EX_F/state.json")
+_fe_world "w8b moved" '.pulls |= map(if .number == 12 then .head_sha = "2222222222222222222222222222222222222222" else . end)'
+fe_world_label 8 flow:factory wrt write 2026-11-27T01:00:00Z
+e2e_describe "syncIntervalSeconds 40 and a sync just made by next; then PR 12's head moves and a trusted account labels issue 8; wait --max-seconds 120 in s1"
+ex_wbg s1 120
+ex_wstarted
+EX_AGE=$("$(fe_python)" -I -c 'import sys, calendar, time
+print(int(float(sys.argv[2]) - calendar.timegm(time.strptime(sys.argv[1], "%Y-%m-%dT%H:%M:%SZ"))))' "$EX_LS" "$EX_WST")
+if [ "$EX_AGE" -lt 30 ]; then e2e_expect_equal "started_before_due=yes" "started_before_due=yes" "the scenario's order"
+else e2e_expect_equal "started_before_due=yes" "started_before_due=no (the sync was $EX_AGE s old at WAIT_STARTED; the scenario is invalid)" "the scenario's order"; fi
+ex_wend
+ex_wwoke "a labelled issue at the due sync" "WOKE issue_labelled issue=8" late
+EX_GAP=$("$(fe_python)" -I -c 'import sys; print("no" if float(sys.argv[1]) - float(sys.argv[2]) >= 5 else "yes (%.2f s after WAIT_STARTED)" % (float(sys.argv[1]) - float(sys.argv[2])))' "$EX_WEND" "$EX_WST")
+e2e_expect_equal "woke_at_once=no" "woke_at_once=$EX_GAP" "a start read before the due sync"
+e2e_expect_equal absent "$([ -e "$EX_F/jobs/issue-8" ] && echo present || echo absent)" "job 8's folder after wait"
+e2e_expect_equal "[]" "$(jq -c '.pending_changes // []' "$EX_F/jobs/issue-7/job.json")" "job 7's pending_changes after wait"
 fe_session_stub_end s1
 fi

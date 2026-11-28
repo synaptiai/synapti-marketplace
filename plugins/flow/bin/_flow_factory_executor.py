@@ -62,7 +62,13 @@ the snapshot taken at the start:
                     (not from job.json's sync_seen: in 1c github_change is
                     Blocked in waiting_operator and needs_human, so next
                     never writes sync_seen there, and a compare with it
-                    would wake every call)
+                    would wake every call). That first read is made at the
+                    start whether or not a sync is due, so a change that
+                    lands before the first due sync still wakes it; a start
+                    read made before a sync is due only takes the
+                    fingerprints, wakes on nothing and does not count
+                    against the interval, so the first due read is made
+                    when next's own sync would be
   pr_change         a PR read gives a change not yet in the job's
                     pending_changes
   issue_labelled    a labelled open issue for which creation row 1 wins
@@ -85,6 +91,7 @@ sys.path[:] = [p for p in sys.path if p and os.path.isabs(p) and os.path.realpat
 import calendar
 import hashlib
 import json
+import re
 import subprocess
 import time
 
@@ -457,8 +464,12 @@ class _Waiter:
         return None
 
     # GitHub ------------------------------------------------------------------
-    def github(self):
-        """The read-only sync when one is due; a WOKE line or None."""
+    def github(self, start=False):
+        """The read-only sync when one is due; a WOKE line or None. At the
+        start (start) the reads are made even when no sync is due, and then
+        only take each job's first fingerprint: next acts on a PR change or
+        a labelled issue only at its own due sync, so waking on them before
+        it would wake every call until then."""
         now = time.time()
         try:
             state = jobs.read_state(self.paths)
@@ -466,23 +477,25 @@ class _Waiter:
             return None
         interval = _whole(jobs.setting("flow.factory.syncIntervalSeconds", 60), 60, 0)
         last = jobs.epoch(state.get("last_sync_at"))
-        if not (last is None or now - last >= interval):
+        due = last is None or now - last >= interval
+        if not due and not start:
             return None
-        if self.last_read is not None and now - self.last_read < max(interval, WAIT_POLL):
+        if due and self.last_read is not None and now - self.last_read < max(interval, WAIT_POLL):
             return None
-        self.last_read = now
+        if due:
+            self.last_read = now
         p = self.fnext.Pass(self.paths, "interactive", now)
         p.scanned = jobs.jobs(self.paths)
         p.sync_due = True
         p.sync(read_only=True)
-        for n in p.wake_issues:
+        for n in (p.wake_issues if due else ()):
             return f"WOKE issue_labelled issue={n}"
         occurs = self.table.events.get("github_change", {}).get("occurs_in", [])
         for n, job in p.scanned:
             if not isinstance(job, dict) or self.table.kind(job.get("state")) == "terminal":
                 continue
             fresh = [f for f in p.fresh_changes.get(n) or [] if f not in (job.get("pending_changes") or [])]
-            if fresh:
+            if fresh and due:
                 return f"WOKE pr_change job={job.get('key')} change={fresh[0]}"
             if job.get("state") not in occurs:
                 continue
@@ -513,7 +526,10 @@ def cmd_wait(argv):
             value = a.split("=", 1)[1]
         else:
             return _wait_usage(f"unknown argument {a} (takes --max-seconds <n>)")
-        if not value.isdigit() or int(value) < 1:
+        # ASCII digits only: str.isdigit and str.isdecimal also accept
+        # other scripts' digits ("²", which int() refuses; "١", which it
+        # reads as 1).
+        if not re.fullmatch(r"[0-9]+", value) or int(value) < 1:
             return _wait_usage(f"--max-seconds takes a whole number of seconds of at least 1, not {value!r}")
         max_seconds = int(value)
     if max_seconds is None:
@@ -524,7 +540,7 @@ def cmd_wait(argv):
     beat = time.monotonic()
     w = _Waiter(paths)
     start = w.local()
-    line = w.questions() or w.github()
+    line = w.questions() or w.github(start=True)
     print(f"WAIT_STARTED max_seconds={max_seconds}", flush=True)
     while line is None:
         left = max_seconds - (time.monotonic() - begun)
