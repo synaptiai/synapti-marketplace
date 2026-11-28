@@ -1696,7 +1696,9 @@ fi
 #   S3    67c runs for a hold that is parked, answered, another job's or
 #         another directive's (held_question's held check or directive
 #         match missing); 67c writes no store answer, no answer_event or
-#         one await cannot read; an expired hold is still answered
+#         one await cannot read; an expired hold is still answered; a
+#         comment answering another job's qid is stored for this job
+#         instead of being refused with a note (plan B14)
 #   EX-Q5 67c writes the clone's store after its .git/config changed
 #   EX-Q11 67c runs flow-question.sh with a python3 that has no PyYAML
 #   EX1   the answer reaches the worker through a relaunch, or not at all
@@ -1832,7 +1834,7 @@ fi
 
 # ---------------------------------------------------------------- S3
 if ex_run S3; then
-_flow_test_begin "question hold: an answer to a held question of the current directive takes 67c and reaches await; any other takes 67d and changes nothing (S3)"
+_flow_test_begin "question hold: an answer to a held question of the current directive takes 67c and reaches await; a parked, answered, earlier-directive or expired hold takes 67d, and another job's qid is refused before any pending event; none changes the job (S3)"
 fe_new ex-s3-answer
 # Source: T:67c (store the answer with flow-question.sh answer --journal;
 # await prints ANSWERED), T:67d (refuse: no held question with that id),
@@ -3698,7 +3700,7 @@ if [ "$EX_AGE" -lt 40 ]; then e2e_expect_equal "comment_before_due=yes" "comment
 else e2e_expect_equal "comment_before_due=yes" "comment_before_due=no (the sync was $EX_AGE s old; the scenario is invalid)" "the scenario's order"; fi
 ex_wend
 ex_wwoke "a comment before the first due sync" "WOKE github_change job=issue-7-j1" late
-e2e_expect_equal "$EX_LS" "$(jq -r .last_sync_at "$EX_F/state.json")" "state.json's last_sync_at after wait"
+e2e_expect_equal "unchanged=yes" "unchanged=$([ "$(jq -r .last_sync_at "$EX_F/state.json")" = "$EX_LS" ] && echo yes || echo "no ($(jq -r .last_sync_at "$EX_F/state.json"))")" "state.json's last_sync_at after wait"
 e2e_expect_equal "$EX_SEEN" "$(ex_job 7 .sync_seen)" "job 7's sync_seen after wait"
 e2e_describe "a headless pass after wait (the sync due again): it raises github_change, which stores a new sync_seen"
 e2e_run_bin bin/flow-factory.sh next --executor headless < /dev/null
@@ -3866,6 +3868,11 @@ fe_wait_for 240 "[ -f '$EX_F/jobs/issue-7/results/$EX_DP.json' ]"
 EX_LP=$(jq -r '.launcher_pid // empty' "$EX_F/jobs/issue-7/directives/$EX_DP.lease.json" 2>/dev/null)
 [ -z "$EX_LP" ] || fe_wait_for 60 "! kill -0 $EX_LP 2>/dev/null"
 e2e_expect_equal stage_succeeded "$(jq -r .event "$EX_F/jobs/issue-7/results/$EX_DP.json" 2>/dev/null)" "prepare's result"
+# The worker area's folder name carries a hash of the scratch repository's
+# path, so it is masked for a repeatable artifact.
+for EX_AREA in "$E2E_HOME"/.local/state/flow-factory/local_repo-*; do
+  [ -d "$EX_AREA" ] && fe_mask_text "$(basename "$EX_AREA")" "<area>"
+done
 ex_e s1 default interactive
 e2e_expect_equal 0 "$E2E_RC" "the pass after prepare ($E2E_ERR)"
 e2e_expect_equal "40 $EX_I7" "$(ex_last 7 stage_succeeded) $(ex_job 7 .pending_intent.id)" "the stage_succeeded row and the pending intent"
