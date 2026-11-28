@@ -577,17 +577,71 @@ fe_wait_for 10 "[ \"\$(jq -r .heartbeat_at '$NX_L' 2>/dev/null)\" != '$NX_HB' ]"
 NX_TOBS=$(nx_now)
 NX_OLD=$(perl -MPOSIX=strftime -e 'print strftime("%Y-%m-%dT%H:%M:%SZ", gmtime(time - 10))')
 jq --arg t "$NX_OLD" '.heartbeat_at = $t' "$NX_L" > "$NX_L.t" && mv "$NX_L.t" "$NX_L"
+# What the scenario's validity rests on is when each pass reads the lease, not
+# when the pass ends (impl-notes "Lead decisions after wave 9b" item 5). Each
+# pass writes job.json's lease_grace right after its read (pass 1 sets it, as
+# the live launcher's beat is stale; pass 2 clears it, whether the beat is
+# fresh or the lease expires), and nothing else in a pass writes that field.
+# A watcher records when it first sees lease_grace set, then cleared: a time
+# at or after each read, so a limit on it never accepts a later read.
+NX_GW="$E2E_DIR/nx5-grace.log"
+# nx5_read <set|cleared> <start> — seconds from start to the watcher's first
+# line of that kind, or "none" when it wrote none.
+nx5_read() {
+  local at
+  at=$(awk -v k="$1" '$1 == k {print $2; exit}' "$NX_GW" 2>/dev/null)
+  if [ -n "$at" ]; then nx_secs "$2" "$at"; else printf none; fi
+}
+# nx5_within <seconds|none> <limit> — yes when measured and within the limit.
+nx5_within() { if [ "$1" = none ]; then echo "no (no lease read seen)"; else nx_le "$1" "$2"; fi; }
+"$(fe_python)" -I -c 'import json, sys, time
+src, out = sys.argv[1], sys.argv[2]
+seen, end = False, time.time() + 300
+try:
+    if json.load(open(src, encoding="utf-8")).get("lease_grace") is not None:
+        open(out, "a", encoding="utf-8").write("initially_set\n")
+        end = 0
+except (OSError, ValueError):
+    pass
+while time.time() < end:
+    try:
+        g = json.load(open(src, encoding="utf-8")).get("lease_grace")
+    except (OSError, ValueError):
+        g = False
+    if g is not False and (g is not None) != seen:
+        seen = not seen
+        with open(out, "a", encoding="utf-8") as f:
+            f.write("%s %.3f\n" % ("set" if seen else "cleared", time.time()))
+        if not seen:
+            break
+    time.sleep(0.02)' "$NX_J/job.json" "$NX_GW" < /dev/null > /dev/null 2>&1 &
+NX_GWP=$!
+_fe_register "$NX_GWP"
+NX_P1=$(nx_now)
 nx_next
-printf 'NX5 pass 1 elapsed: %s s\n' "$NX_ELAPSED"
-e2e_expect_equal yes "$(nx_le "$NX_ELAPSED" 2.99)" "pass 1 ran within the 3 s margin (else the scenario is invalid)"
+fe_wait_for 10 "grep -q '^set ' '$NX_GW' 2>/dev/null"
+NX_R1=$(nx5_read set "$NX_P1")
+printf 'NX5 pass 1 elapsed: %s s, to its lease read: %s s\n' "$NX_ELAPSED" "$NX_R1"
+# Pass 1 must read the lease before the launcher's next beat (about 4 s after
+# the observed one); the limit stays the 3 s it was for the whole pass.
+e2e_expect_equal yes "$(nx5_within "$NX_R1" 2.99)" "pass 1 read the lease within 3 s of its start (else the scenario is invalid)"
 e2e_expect_equal 0 "$(nx_ev_count 7 '.type == "transition" and .event == "lease_expired"')" "lease_expired after pass 1"
 e2e_expect_equal yes "$([ -n "$(nx_jq "$NX_J/job.json" '.lease_grace // empty')" ] && echo yes || echo no)" "lease_grace set by pass 1"
 # Pass 2 runs 4.5 s after the observed beat: the launcher's next beat
 # (about 4 s after it) has been written, and heartbeat_at is written to the
 # second, so pass 2 sees it at most about 1.5 s old plus its own start-up,
 # under leaseSeconds 3.
+# Measured the same way: the beat written about 4 s after the observed one
+# reads as at most 1 s older (heartbeat_at has whole seconds), so it is
+# younger than leaseSeconds 3 only until about 6 s after the observed beat,
+# 1.5 s after pass 2 starts.
 perl -MTime::HiRes=time,sleep -e 'my $d = $ARGV[0] + 4.5 - time; sleep($d) if $d > 0' "$NX_TOBS"
+NX_P2=$(nx_now)
 nx_next
+fe_wait_for 10 "grep -q '^cleared ' '$NX_GW' 2>/dev/null"
+NX_R2=$(nx5_read cleared "$NX_P2")
+printf 'NX5 pass 2 elapsed: %s s, to its lease read: %s s\n' "$NX_ELAPSED" "$NX_R2"
+e2e_expect_equal yes "$(nx5_within "$NX_R2" 1.49)" "pass 2 read the lease within 1.5 s of its start (else the scenario is invalid)"
 e2e_expect_equal 0 "$(nx_ev_count 7 '.type == "transition" and .event == "lease_expired"')" "lease_expired after pass 2"
 e2e_expect_equal 0 "$(nx_jq "$NX_J/job.json" .attempt)" "attempt"
 e2e_expect_equal 1 "$(nx_launches)" "claude launches"
