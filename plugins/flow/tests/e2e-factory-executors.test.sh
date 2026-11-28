@@ -2702,6 +2702,7 @@ fe_wait_for 240 "[ -f '$E2E_BIN/claude-stdin-2.txt' ]"
 e2e_expect_equal "yes yes" "$(grep -qxF -- --resume "$E2E_BIN/claude-argv-2.txt" 2>/dev/null && echo yes || echo no) $(grep -qxF -- --fork-session "$E2E_BIN/claude-argv-2.txt" 2>/dev/null && echo yes || echo no)" "--resume and --fork-session in the second launch"
 ex_wait_worker issue-7-j1-build-2
 e2e_expect_equal "stored answer $EX_QA: 5100" "$(sed -n 2p "$E2E_BIN/await.log" 2>/dev/null)" "the resumed stand-in found the answer in the store"
+e2e_expect_equal "stage_succeeded null" "$(ex_result issue-7-j1-build-2 '"\(.event) \(.detail)"')" "the resumed run's result"
 fe_art_state 7
 fi
 
@@ -2770,7 +2771,7 @@ e2e_expect_equal "answered 1 5100" "$(ex_rec 7 "$EX_QA" '"\(.hold) \(.answer_eve
 [ -f "$E2E_BIN/claude-stdin-2.txt" ] || fe_e "$E2E_DIR/all-false.json" next --executor headless
 fe_wait_for 240 "[ -f '$E2E_BIN/claude-stdin-2.txt' ]"
 ex_wait_worker issue-7-j1-build-2
-e2e_expect_equal "stage_succeeded stored answer $EX_QA: 5100" "$(ex_result issue-7-j1-build-2 .event) $(sed -n 2p "$E2E_BIN/await.log" 2>/dev/null)" "the resumed run's result and what it found in the store"
+e2e_expect_equal "stage_succeeded null stored answer $EX_QA: 5100" "$(ex_result issue-7-j1-build-2 '"\(.event) \(.detail)"') $(sed -n 2p "$E2E_BIN/await.log" 2>/dev/null)" "the resumed run's result, its detail and what it found in the store"
 fe_art_state 7
 fi
 

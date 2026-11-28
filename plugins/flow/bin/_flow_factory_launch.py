@@ -1477,6 +1477,12 @@ class Launcher:
             if not isinstance(job, dict):
                 raise Refused(f"job_unreadable job=issue-{self.n}")
             qid = fquestions.hint_qid(job)
+            if qid and (fquestions.hold_of(self.paths, job.get("key"), qid) or {}).get("hold") == "answered":
+                # The engine answered it (rows 67c, 44): the PARK line is an
+                # earlier run's, as when a run resumed after a park reads
+                # the answer from the store and never calls await (plan 1c
+                # B14), so it is no hint.
+                qid = None
             if qid:
                 q, why = fquestions.validate_hint(self.paths, job, qid)
                 if q is None:

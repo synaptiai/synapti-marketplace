@@ -1882,6 +1882,7 @@ fe_person_terminal issue-8-j1 "$PS_W" answer "$QB" --choice 1
 e2e_expect_equal 3 "$E2E_RC" "stale list: exit status"
 e2e_expect_line "ANSWER_REFUSED=question_not_waiting job=issue-8-j1 qid=$QB state=needs_human waiting=none"
 e2e_expect_equal 0 "$(ps_pending_count 8)" "stale list: pending files of job 8"
+e2e_expect_no_out "type the job key"
 e2e_expect_equal "$PS_J8" "$(jq -S . "$PS_F/jobs/issue-8/job.json")" "stale list: job 8's job.json unchanged"
 e2e_describe "job 8 parked with reason question and blocked_questions [QB]: the answer is stored; then the same with blocked_questions [] is refused"
 fe_job 8 needs_human "d['vouch_at'] = '$PS_T0'; d['reason'] = 'question'; d['blocked_stage'] = 'build'; d['blocked_questions'] = ['$QB']"
