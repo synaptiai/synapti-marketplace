@@ -1011,17 +1011,26 @@ class Pass:
         as it is at the end of the pass: the ones the handlers recorded first,
         then each held question (fquestions.held_ids) and each waiting_operator
         job's pending intent, so an item a headless pass or an earlier pass
-        made is shown too, and one a later step settled is not."""
+        made is shown too, and one a later step settled is not. The notices a
+        drain parked for a confirm outside waiting_operator are listed as
+        confirm items too. An item that cannot be read is left out, so the
+        pass's lines still print."""
         if self.executor != "interactive":
             return []
         found = [(n, j) for n, j in jobs.jobs(self.paths) if isinstance(j, dict)
                  and self.table.kind(j.get("state")) != "terminal"]
         cands = list(self.items)
         for n, job in found:
-            cands += [("ask", n, q) for q in fquestions.held_ids(self.paths, job)]
-            pi = job.get("pending_intent")
-            if job.get("state") == "waiting_operator" and isinstance(pi, dict) and isinstance(pi.get("id"), str):
-                cands.append(("confirm", n, pi["id"]))
+            try:
+                cands += [("ask", n, q) for q in fquestions.held_ids(self.paths, job)]
+                pi = job.get("pending_intent")
+                if job.get("state") == "waiting_operator" and isinstance(pi, dict) and isinstance(pi.get("id"), str):
+                    cands.append(("confirm", n, pi["id"]))
+                cands += [("confirm", n, i) for i in self.confirm_notice_ids(n, job)]
+            except Exception:
+                # An item that cannot be read is left out; the pass has
+                # already written its state, and its lines must still print.
+                continue
         by_n = dict(found)
         out, seen = [], set()
         for kind, n, ident in cands:
@@ -1030,7 +1039,7 @@ class Pass:
                 continue
             try:
                 lines = self.ask_lines(job, ident) if kind == "ask" else self.confirm_lines(job, ident)
-            except (OSError, ValueError, Refused):
+            except Exception:
                 lines = None
             if lines:
                 seen.add((kind, ident))
@@ -1050,24 +1059,47 @@ class Pass:
             stored = {"situation": rec.get("text") or "", "options": []}
         return [f"ask {qid}"] + fquestions.notice_lines(stored)
 
-    def confirm_lines(self, job, iid):
-        """For the job's pending intent while it waits in waiting_operator:
-        `confirm <intent>` and the confirm-notice template filled with the
-        intent block status --intent prints (the stored literal and body,
-        fenced, and the recorded sha256), when this pass's executor can
-        confirm (T:40, executor_can_confirm); otherwise one `run in a
-        terminal:` line (design interactive_executor L5, L45). An intent that
-        no longer matches its recorded hash gives no item."""
+    def confirm_notice_ids(self, n, job):
+        """The ids of the job's outbox notices that wait for a confirm outside
+        waiting_operator (the person module's "notice" case: a non-blocking
+        item the drain parked, not confirmed, sent or dropped, in a state
+        that is not terminal), in name order. A linked or missing J/outbox
+        gives none."""
         import _flow_factory_person as fperson
-        pi = job.get("pending_intent")
-        if job.get("state") != "waiting_operator" or not isinstance(pi, dict) or pi.get("id") != iid:
+        jdir = jobs.job_dir(self.paths, n)
+        odir = os.path.join(jdir, "outbox")
+        if _linked_dir(odir) or not os.path.isdir(odir):
+            return []
+        out = []
+        for name in sorted(os.listdir(odir)):
+            iid = name[:-len(".json")] if name.endswith(".json") else None
+            if not iid or not fperson.ITEM_ID.match(iid):
+                continue
+            where = fperson._Intent(iid, os.path.join(odir, name), os.path.join(jdir, "events.jsonl"), n, job)
+            changed, item, _rec, _body, h = fperson._check_intent(where)
+            if changed is None and fperson._confirm_case(self.table, job, iid, item, h) == "notice":
+                out.append(iid)
+        return out
+
+    def confirm_lines(self, job, iid):
+        """For an intent the person can confirm now (the person module's
+        _confirm_case gives release, the job's pending intent while it waits
+        in waiting_operator, or notice): `confirm <intent>` and the
+        confirm-notice template filled with the intent block status --intent
+        prints (the stored literal and body, fenced, and the recorded
+        sha256), when this pass's executor can confirm (T:40,
+        executor_can_confirm); otherwise one `run in a terminal:` line
+        (design interactive_executor L5, L45). An intent that no longer
+        matches its recorded hash gives no item."""
+        import _flow_factory_person as fperson
+        where = fperson._find_intent(self.paths, iid)
+        if where.n is None or where.job.get("key") != job.get("key"):
+            return None
+        changed, item, recorded, body, h = fperson._check_intent(where)
+        if changed is not None or fperson._confirm_case(self.table, job, iid, item, h) not in ("release", "notice"):
             return None
         if not self.executor_can_confirm(job.get("state")):
             return [f"run in a terminal: flow-factory.sh confirm {iid}"]
-        where = fperson._find_intent(self.paths, iid)
-        changed, item, recorded, body, _h = fperson._check_intent(where)
-        if changed is not None:
-            return None
         block = "\n".join(fperson.intent_block(where, item, recorded, body))
         values = {"intent": block, "id": iid, "job": job["key"]}
         text = fintake._PLACEHOLDER.sub(lambda m: values.get(m.group(1), m.group(0)),

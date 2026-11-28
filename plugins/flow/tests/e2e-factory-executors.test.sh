@@ -3111,7 +3111,7 @@ fe_new ex-h9c-asked-confirm
 ex_p40_base
 ex_p40 7
 ex_p40 8
-e2e_describe "jobs 7 and 8 parked by row 40; s1's default interactive pass (heartbeat); variants: no heartbeat; a record without command; the hook's ask then 15 s; a second call; another id"
+e2e_describe "jobs 7 and 8 parked by row 40; s1's default interactive pass (heartbeat); variants: no heartbeat; a record without command; a heartbeat in auto mode, of another session id, of another claude pid; the hook's ask then 15 s; a second call; another id"
 ex_e s1 default interactive
 e2e_expect_equal "0 40 40" "$E2E_RC $(ex_rows 7) $(ex_rows 8)" "the parking pass ($E2E_ERR)"
 EX_HBSAVE=$(cat "$EX_HB")
@@ -3125,6 +3125,19 @@ ex_hook s1 default 'flow-factory.sh next --executor interactive'
 fe_session_stub --no-mode s1 default "$(EX_W)" confirm "$EX_I7"
 e2e_expect_equal "4 $(EX_REQ "confirm $EX_I7")" "$E2E_RC $E2E_OUT" "a record without command (the hook's record for next), at once"
 e2e_expect_equal none "$(ex_pending 7 person_confirm)" "nothing stored by the refused calls"
+# ex_hb_variant <what> <jq edit> — the saved heartbeat edited, the hook's ask
+# for confirm $EX_I7, the confirm at once: refused.
+ex_hb_variant() {
+  printf '%s\n' "$EX_HBSAVE" | jq "$2" > "$EX_HB"
+  ex_hook s1 default "flow-factory.sh confirm $EX_I7"
+  fe_session_stub --no-mode s1 default "$(EX_W)" confirm "$EX_I7"
+  e2e_expect_equal "4 $(EX_REQ "confirm $EX_I7")" "$E2E_RC $E2E_OUT" "$1"
+}
+ex_hb_variant "a heartbeat in auto mode" '.permission_mode = "auto"'
+ex_hb_variant "a heartbeat of another session id" '.session_id = "s9"'
+ex_hb_variant "a heartbeat with s1's session id and another claude pid" '.claude_pid = (.claude_pid + 1)'
+e2e_expect_equal none "$(ex_pending 7 person_confirm)" "nothing stored by the heartbeat variants"
+printf '%s\n' "$EX_HBSAVE" > "$EX_HB"
 ex_hook s1 default "flow-factory.sh confirm $EX_I7"
 sleep 15
 fe_session_stub --no-mode s1 default "$(EX_W)" confirm "$EX_I7"
@@ -3138,4 +3151,67 @@ e2e_expect_equal "4 $(EX_REQ "confirm $EX_I8")" "$E2E_RC $E2E_OUT" "another id"
 e2e_expect_equal none "$(ex_pending 8 person_confirm)" "nothing stored for job 8"
 ex_art_records
 fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- EX1i
+if ex_run 1i; then
+_flow_test_begin "person items: an ask item only for a hold that is held, unanswered and of the job's current directive (EX1i)"
+fe_new ex-1i-ask-filter
+# Source: T:67 (the held question is asked), T:facts.held_question (held, for
+# the job's current directive); plan B13 contract (answer_event set once 67c
+# answered it). Each record is written by hand in B12's layout.
+ex_jobs_base
+ex_qjob 7
+ex_ask 7 "$EX_QA"
+e2e_describe "QA's hold record: parked; answered; held for issue-7-j1-spec-1; held with an answer_event; then held for the current directive; an interactive pass of s1 after each"
+for v in "parked|" "answered|" "held|r['directive'] = 'issue-7-j1-spec-1'" "held|r['answer_event'] = {'event': 'person_answer', 'choice': 1, 'answer': '5100', 'at': '2026-11-16T00:00:00Z'}"; do
+  ex_hold 7 "$EX_QA" "${v%%|*}" "${v#*|}"
+  ex_e s1 default interactive "$E2E_DIR/empty.json"
+  e2e_expect_equal 0 "$E2E_RC" "the pass ($v; $E2E_ERR)"
+  ex_item_check "a hold $v" ""
+done
+ex_hold 7 "$EX_QA" held
+ex_e s1 default interactive "$E2E_DIR/empty.json"
+e2e_expect_equal "ask $EX_QA" "$(ex_items | head -n 1)" "the held hold of the current directive"
+fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- EX8n
+if ex_run 8n; then
+_flow_test_begin "person items: a notice the drain parked for a confirm is a confirm item, or a terminal line in auto mode (EX8n)"
+fe_new ex-8n-notice
+# Source: design interactive_executor L5 ("for a confirm, the stored literal
+# command and its sha256"); plan 2.3 confirm case 3 and Q16 (a notice in
+# pending_confirm outside waiting_operator is confirmed by confirm <intent>);
+# T:facts.executor_can_confirm. The notice is stored as engine-person's
+# PS17b stores one.
+ex_jobs_base
+ex_set '.tiers.issueUpdate = "confirm"'
+fe_job 7 needs_human "d['reason'] = 'attempts_exhausted'; d['blocked_stage'] = 'build'"
+fe_py "import json, os, sys
+sys.dont_write_bytecode = True
+import _flow_factory_jobs as jobs
+import _flow_factory_github as G
+P = jobs.resolve()
+with jobs.job_lock(P, 7):
+    j = jobs.read_job(P, 7)
+    i = G.record_job_intent(P, j, '6', 'comment', G.literal_comment('flow-e2e/scratch', 7), 'Please look.', ['issueUpdate'], False, state='needs_human', repo='flow-e2e/scratch')
+    jobs.write_job(P, j)
+    jobs.append_event(P, 7, {'type': 'intent_pending_confirm', 'id': i, 'job': 'issue-7-j1', 'time': '2026-11-16T00:00:00Z'})
+f = os.path.join(P.fdir, 'jobs', 'issue-7', 'outbox', i + '.json')
+it = json.load(open(f, encoding='utf-8'))
+it['status'] = 'pending_confirm'
+json.dump(it, open(f, 'w', encoding='utf-8'))
+print(i)"
+EX_N="$E2E_OUT"
+e2e_expect_equal "0 issue-7-j1-6-1" "$E2E_RC $EX_N" "the notice's id"
+e2e_describe "job 7 in needs_human with notice $EX_N in pending_confirm, tiers.issueUpdate confirm; an interactive pass of s1 in default mode, then of s2 in auto mode"
+ex_e s1 default interactive "$E2E_DIR/empty.json"
+e2e_expect_equal 0 "$E2E_RC" "the default-mode pass ($E2E_ERR)"
+e2e_expect_equal "confirm $EX_N" "$(ex_items | head -n 1)" "the item's first line in default mode"
+e2e_expect_equal 1 "$(ex_items | grep -c "^INTENT id=$EX_N job=issue-7-j1 key=issueUpdate sha256=")" "the INTENT line"
+ex_e s2 auto interactive "$E2E_DIR/empty.json"
+ex_item_check "auto mode" "run in a terminal: flow-factory.sh confirm $EX_N"
+fe_session_stub_end s1
+fe_session_stub_end s2
 fi
