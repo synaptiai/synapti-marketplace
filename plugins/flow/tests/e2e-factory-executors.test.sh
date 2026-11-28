@@ -3205,11 +3205,20 @@ json.dump(it, open(f, 'w', encoding='utf-8'))
 print(i)"
 EX_N="$E2E_OUT"
 e2e_expect_equal "0 issue-7-j1-6-1" "$E2E_RC $EX_N" "the notice's id"
+# The notice's sha256 covers its body file's scratch path, so it is computed
+# here, outside the artifact, as EX-H9 computes it (plan 2.2), and masked.
+EX_NSHA=$("$(fe_python)" -I -c 'import hashlib, json, os, sys
+out = sys.argv[1]
+argv = json.load(open(os.path.join(out, sys.argv[2] + ".json")))["argv"]
+body = open(os.path.join(out, sys.argv[2] + ".body.md"), "rb").read()
+print(hashlib.sha256(b"\0".join(a.encode("utf-8") for a in argv) + b"\0" + body).hexdigest())' \
+  "$EX_F/jobs/issue-7/outbox" "$EX_N")
+[ -n "$EX_NSHA" ] && fe_mask_text "$EX_NSHA" "<notice sha256>"
 e2e_describe "job 7 in needs_human with notice $EX_N in pending_confirm, tiers.issueUpdate confirm; an interactive pass of s1 in default mode, then of s2 in auto mode"
 ex_e s1 default interactive "$E2E_DIR/empty.json"
 e2e_expect_equal 0 "$E2E_RC" "the default-mode pass ($E2E_ERR)"
 e2e_expect_equal "confirm $EX_N" "$(ex_items | head -n 1)" "the item's first line in default mode"
-e2e_expect_equal 1 "$(ex_items | grep -c "^INTENT id=$EX_N job=issue-7-j1 key=issueUpdate sha256=")" "the INTENT line"
+e2e_expect_equal 1 "$(ex_items | grep -c "^INTENT id=$EX_N job=issue-7-j1 key=issueUpdate sha256=$EX_NSHA$")" "the INTENT line with the sha256 computed here"
 ex_e s2 auto interactive "$E2E_DIR/empty.json"
 ex_item_check "auto mode" "run in a terminal: flow-factory.sh confirm $EX_N"
 fe_session_stub_end s1
