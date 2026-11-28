@@ -58,17 +58,24 @@ the snapshot taken at the start:
                     reads made read only (Pass.sync(read_only=True): no job
                     created, nothing written): a job's sync fingerprint,
                     with the issue digest computed in memory from those
-                    reads, differs from the one wait's own first read gave
-                    (not from job.json's sync_seen: in 1c github_change is
-                    Blocked in waiting_operator and needs_human, so next
-                    never writes sync_seen there, and a compare with it
-                    would wake every call). That first read is made at the
-                    start whether or not a sync is due, so a change that
-                    lands before the first due sync still wakes it; a start
-                    read made before a sync is due only takes the
-                    fingerprints, wakes on nothing and does not count
-                    against the interval, so the first due read is made
-                    when next's own sync would be
+                    reads, differs from the job's baseline. The baseline is
+                    job.json's sync_seen where next rewrites it (a string,
+                    and the job's state reads no fact github_change would
+                    be Blocked on), so a change recorded after the
+                    session's last next and before wait started wakes it;
+                    elsewhere (in 1c waiting_operator, needs_human and the
+                    states whose github_change reads a later phase's fact,
+                    where next never writes sync_seen, so a compare with it
+                    would wake every call) it is the fingerprint of wait's
+                    own first read. That first read is made at the start
+                    whether or not a sync is due, so a change that lands
+                    before the first due sync still wakes it; a start read
+                    made before a sync is due only takes the baselines,
+                    wakes on nothing and does not count against the
+                    interval, so the first due read is made when next's own
+                    sync would be (waking before it would wake every call
+                    until then, since next acts only at its due sync). The
+                    start read is one more set of GitHub reads per call
   pr_change         a PR read gives a change not yet in the job's
                     pending_changes
   issue_labelled    a labelled open issue for which creation row 1 wins
@@ -467,9 +474,10 @@ class _Waiter:
     def github(self, start=False):
         """The read-only sync when one is due; a WOKE line or None. At the
         start (start) the reads are made even when no sync is due, and then
-        only take each job's first fingerprint: next acts on a PR change or
-        a labelled issue only at its own due sync, so waking on them before
-        it would wake every call until then."""
+        only take each job's baseline (its sync_seen where next rewrites
+        it, else this read's fingerprint): next acts on a GitHub change, a
+        PR change or a labelled issue only at its own due sync, so waking on
+        them before it would wake every call until then."""
         now = time.time()
         try:
             state = jobs.read_state(self.paths)
@@ -509,10 +517,29 @@ class _Waiter:
                 continue
             if fp is None:
                 continue
-            seen = self.fingerprints.setdefault((n, job.get("key")), fp)
-            if fp != seen:
+            ident = (n, job.get("key"))
+            if ident not in self.fingerprints:
+                base = fp
+                if start and isinstance(job.get("sync_seen"), str) and self._sync_seen_kept(job):
+                    base = job["sync_seen"]
+                self.fingerprints[ident] = base
+            if due and fp != self.fingerprints[ident]:
                 return f"WOKE github_change job={job.get('key')}"
         return None
+
+    def _sync_seen_kept(self, job):
+        """Whether next rewrites the job's sync_seen at its sync: its state's
+        github_change reads no fact it would be Blocked on (an unbuilt fact
+        the seam, when there is one, does not give), so the event is
+        evaluated and sync_seen stored on applied or nomove (the github_change
+        raise rule)."""
+        import _flow_factory_table as ftable
+        seam = ftable.current_seam()
+        for f in ftable.facts_read(self.table, job.get("state"), "github_change"):
+            if ftable.PROVIDERS[f].kind == "unbuilt" and (
+                    seam is None or ftable._seam_unbuilt(seam, job.get("key"), f) is None):
+                return False
+        return True
 
 
 def cmd_wait(argv):

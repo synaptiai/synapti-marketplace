@@ -3362,6 +3362,11 @@ fi
 #   EX-W10 an issue newly labelled for the factory does not end wait, or wait
 #         creates its job
 #   EX-W11 a change of a job's pending events (a job change) does not end wait
+#   EX-W12 a GitHub change recorded after the session's last next and before
+#         wait starts is in wait's own first read, so it never wakes; or wait
+#         compares with sync_seen where next never rewrites it (a Blocked
+#         state), so every call wakes; or it wakes at a not-due start, so every
+#         wait returns at once until the sync is due
 #   every wake: wait returns later than one poll after the event (each wake
 #         is timed from the event to wait's last write, against one poll plus
 #         twice this wait's own time from its start to WAIT_STARTED)
@@ -3836,6 +3841,72 @@ EX_GAP=$("$(fe_python)" -I -c 'import sys; print("no" if float(sys.argv[1]) - fl
 e2e_expect_equal "woke_at_once=no" "woke_at_once=$EX_GAP" "a start read before the due sync"
 e2e_expect_equal absent "$([ -e "$EX_F/jobs/issue-8" ] && echo present || echo absent)" "job 8's folder after wait"
 e2e_expect_equal "[]" "$(jq -c '.pending_changes // []' "$EX_F/jobs/issue-7/job.json")" "job 7's pending_changes after wait"
+fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- EX-W12
+if ex_run W12; then
+_flow_test_begin "wait: a GitHub change recorded after the session's last next and before wait starts wakes wait, compared with job.json's sync_seen; nothing new, or a change next has stored, does not (EX-W12)"
+fe_new ex-w12-since-next
+# Source: impl-notes "Lead decisions after wave 9b" item 4 (wait also compares
+# with job.json's sync_seen at its start, so a change between the session's
+# last next and wait's start wakes it); plan B16 contract (wait wakes on the
+# condition next raises github_change on: the fingerprint differs from the
+# recorded sync_seen; next stores sync_seen when github_change's outcome is
+# applied or nomove, so the next wait does not wake again for the same change;
+# a change seen at a due sync only); T:events.github_change no_move_ok for
+# build (nomove, so next writes sync_seen there).
+ex_w_github 7 build
+EX_SEEN=$(ex_job 7 .sync_seen)
+e2e_expect_equal yes "$([ "$EX_SEEN" != null ] && [ -n "$EX_SEEN" ] && echo yes || echo no)" "job 7 has a sync_seen before wait"
+e2e_describe "the sync due at wait's start and nothing new since the synced next: wait --max-seconds 3 in s1 times out (wait's fingerprint equals next's sync_seen)"
+ex_wbg s1 3
+ex_wend
+e2e_expect_equal "0 WAIT_TIMEOUT max_seconds=3" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | sed -n 2p)" "nothing new: wait's exit status and last line ($E2E_ERR)"
+e2e_describe "a trusted comment on issue 7 after that next and before wait starts, the sync due at the start: wait --max-seconds 30 wakes on it"
+fe_world_comment 7 9204 wrt write 2026-11-27T01:00:00Z "The port should be configurable."
+ex_wbg s1 30
+ex_wend
+ex_wwoke "a comment before wait started" "WOKE github_change job=issue-7-j1" late
+e2e_expect_equal "2026-11-16T00:00:00Z" "$(jq -r .last_sync_at "$EX_F/state.json")" "state.json's last_sync_at after wait"
+e2e_expect_equal "$EX_SEEN" "$(ex_job 7 .sync_seen)" "job 7's sync_seen after wait"
+e2e_describe "a headless next syncs and raises github_change (a new sync_seen); with the sync due again, a second wait --max-seconds 3 times out (no wake again for the same change)"
+e2e_run_bin bin/flow-factory.sh next --executor headless < /dev/null
+e2e_expect_equal 0 "$E2E_RC" "the next after wait ($E2E_ERR)"
+EX_SEEN2=$(ex_job 7 .sync_seen)
+e2e_expect_equal yes "$([ "$EX_SEEN2" != "$EX_SEEN" ] && echo yes || echo no)" "the next raised github_change (a new sync_seen)"
+jq '.last_sync_at = "2026-11-16T00:00:00Z"' "$EX_F/state.json" > "$EX_F/state.json.t" && mv "$EX_F/state.json.t" "$EX_F/state.json"
+ex_wbg s1 3
+ex_wend
+e2e_expect_equal "0 WAIT_TIMEOUT max_seconds=3" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | sed -n 2p)" "the change next stored: wait's exit status and last line ($E2E_ERR)"
+e2e_describe "a headless next syncs (nothing new), syncIntervalSeconds 30; then a trusted comment and wait --max-seconds 120, started before the sync is due: it wakes at the first due read, not at once"
+e2e_run_bin bin/flow-factory.sh next --executor headless < /dev/null
+e2e_expect_equal 0 "$E2E_RC" "the next that syncs ($E2E_ERR)"
+EX_LS=$(jq -r .last_sync_at "$EX_F/state.json")
+e2e_expect_equal yes "$([ "$EX_LS" != "2026-11-16T00:00:00Z" ] && echo yes || echo no)" "the next synced"
+ex_set '.flow.factory.syncIntervalSeconds = 30'
+fe_world_comment 7 9205 wrt write 2026-11-27T02:00:00Z "And the host too."
+ex_wbg s1 120
+ex_wstarted
+EX_AGE=$("$(fe_python)" -I -c 'import sys, calendar, time
+print(int(float(sys.argv[2]) - calendar.timegm(time.strptime(sys.argv[1], "%Y-%m-%dT%H:%M:%SZ"))))' "$EX_LS" "$EX_WST")
+if [ "$EX_AGE" -lt 25 ]; then e2e_expect_equal "started_before_due=yes" "started_before_due=yes" "the scenario's order"
+else e2e_expect_equal "started_before_due=yes" "started_before_due=no (the sync was $EX_AGE s old at WAIT_STARTED; the scenario is invalid)" "the scenario's order"; fi
+ex_wend
+ex_wwoke "a comment before wait started, the sync not due" "WOKE github_change job=issue-7-j1" late
+EX_GAP=$("$(fe_python)" -I -c 'import sys; print("no" if float(sys.argv[1]) - float(sys.argv[2]) >= 3 else "yes (%.2f s after WAIT_STARTED)" % (float(sys.argv[1]) - float(sys.argv[2])))' "$EX_WEND" "$EX_WST")
+e2e_expect_equal "woke_at_once=no" "woke_at_once=$EX_GAP" "a change before a not-due start"
+e2e_expect_equal "$EX_LS" "$(jq -r .last_sync_at "$EX_F/state.json")" "state.json's last_sync_at after wait"
+e2e_expect_equal "$EX_SEEN2" "$(ex_job 7 .sync_seen)" "job 7's sync_seen after wait"
+fe_session_stub_end s1
+fe_new ex-w12-stale-seen
+e2e_describe "job 7 in waiting_operator (github_change Blocked there, so next never rewrites sync_seen) with a non-null sync_seen left from another state; the sync due; wait --max-seconds 3 times out"
+ex_w_github 7 waiting_operator
+jq '.sync_seen = "0000000000000000000000000000000000000000000000000000000000000000"' "$EX_F/jobs/issue-7/job.json" > "$EX_F/jobs/issue-7/job.json.t" \
+  && mv "$EX_F/jobs/issue-7/job.json.t" "$EX_F/jobs/issue-7/job.json"
+ex_wbg s1 3
+ex_wend
+e2e_expect_equal "0 WAIT_TIMEOUT max_seconds=3" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | sed -n 2p)" "a stale sync_seen in waiting_operator: wait's exit status and last line ($E2E_ERR)"
 fe_session_stub_end s1
 fi
 
