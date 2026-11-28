@@ -321,7 +321,7 @@ fi
 
 # ---------------------------------------------------------------- NX1b
 if nx_run NX1b; then
-_flow_test_begin "next: a pass that could not take a job's lock, because another pass holds it, ends with wait, not idle (NX1b)"
+_flow_test_begin "next: a pass that did not reach a job, because another pass holds its lock or the budget ran out, ends with wait, not idle (NX1b)"
 fe_new nx1b-lock-held
 # Source: impl-notes "Lead decisions after wave 9b" item 6 and the kept NX1
 # scratch read there: of two passes started together, the one that lost the
@@ -359,6 +359,16 @@ e2e_expect_equal 0 "$E2E_RC" "the pass after the release: exit status ($E2E_ERR)
 e2e_expect_equal 1 "$(nx_directives)" "the pass after the release: directives"
 e2e_expect_equal wait "$(printf '%s\n' "$E2E_OUT" | tail -n 1)" "the pass after the release: last line"
 nx_finish "$D1"
+fe_new nx1b-budget
+e2e_describe "one job due (build, no directive), nothing holding its lock; nextBudgetSeconds 1, under the pass's 2 s floor for starting a job, so the pass reaches no job: it ends with wait and launches nothing"
+nx_seed
+nx_plugin 'RUN: true'
+nx_settings '.flow.factory.nextBudgetSeconds = 1'
+fe_worker_says "worker-result=$NX_SUCCESS"
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "the pass out of budget: exit status ($E2E_ERR)"
+e2e_expect_equal wait "$(printf '%s\n' "$E2E_OUT" | tail -n 1)" "the pass out of budget: last line"
+e2e_expect_equal 0 "$(nx_directives)" "the pass out of budget: directives"
 fi
 
 # ---------------------------------------------------------------- NX2
