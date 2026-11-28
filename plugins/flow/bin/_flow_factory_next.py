@@ -356,6 +356,9 @@ class Pass:
         self.sync_error = None
         self.moved = set()
         self.skipped = set()
+        # Jobs this pass did not reach: out of budget, or another process
+        # held their lock. They may have work, so the pass is not idle.
+        self.not_reached = set()
         self.fresh_changes = {}
         self.env_failed = False
         self._platform = None
@@ -819,6 +822,7 @@ class Pass:
                 continue
             if not self.enough():
                 self.skipped.add(n)
+                self.not_reached.add(n)
                 continue
             try:
                 with jobs.job_lock(self.paths, n, timeout=self.lock_wait()):
@@ -832,7 +836,9 @@ class Pass:
                         self.moved.add(n)
             except Refused as r:
                 self.skipped.add(n)
-                if not str(r).startswith("lock_timeout"):
+                if str(r).startswith("lock_timeout"):
+                    self.not_reached.add(n)
+                else:
                     self.status("other", f"FACTORY_REFUSED={r} job=issue-{n}")
 
     # phase C ---------------------------------------------------------------
@@ -849,6 +855,7 @@ class Pass:
             if job.get("state") not in due_states:
                 continue
             if not self.enough():
+                self.not_reached.add(n)
                 return
             try:
                 with jobs.global_lock(self.paths, timeout=self.lock_wait()):
@@ -868,7 +875,9 @@ class Pass:
                 if did:
                     self.spawn_launch(n, did)
             except Refused as r:
-                if not str(r).startswith("lock_timeout"):
+                if str(r).startswith("lock_timeout"):
+                    self.not_reached.add(n)
+                else:
                     self.status("other", f"FACTORY_REFUSED={r} job=issue-{n}")
 
     def spawn_launch(self, n, did):
@@ -910,6 +919,10 @@ class Pass:
         if not any(isinstance(j, jobs.Unreadable) or self.table.kind(j.get("state")) != "terminal"
                    for _, j in found):
             return "done"
+        if self.not_reached:
+            # Another pass may hold the job and be launching it: its state
+            # read now is not the state this pass would have left.
+            return "wait"
         if _live_lease_found(self.paths):
             return "wait"
         for n, job in found:

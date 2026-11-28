@@ -319,6 +319,48 @@ printf 'both within budget: %s\n' "$( [ "$NX_W" = yes ] && echo yes || echo no)"
 e2e_expect_equal yes "$NX_W" "both passes ended within 12 s of their start"
 fi
 
+# ---------------------------------------------------------------- NX1b
+if nx_run NX1b; then
+_flow_test_begin "next: a pass that could not take a job's lock, because another pass holds it, ends with wait, not idle (NX1b)"
+fe_new nx1b-lock-held
+# Source: impl-notes "Lead decisions after wave 9b" item 6 and the kept NX1
+# scratch read there: of two passes started together, the one that lost the
+# job lock skipped the job silently and read the job, for its final word,
+# before the other pass had written the directive, so it printed idle while
+# the other was launching. design execution_model step 6 (next ends with
+# wait|idle|done; idle is nothing running or actionable, runner step 4). A
+# job this pass did not reach may have work, so the pass is not idle (wait,
+# as a pass past its budget gives, EX-Q1).
+e2e_describe "one job due (build, no directive); another process holds job 7's lock; a pass with nextBudgetSeconds 4 cannot take it; then the lock is released and a second pass launches"
+nx_seed
+nx_plugin 'RUN: true'
+nx_settings '.flow.factory.nextBudgetSeconds = 4'
+fe_worker_says "worker-result=$NX_SUCCESS"
+fe_bg hold fe_py "import os, time, _flow_factory_jobs as jobs
+p = jobs.resolve()
+d = os.environ['E2E_DIR']
+with jobs.job_lock(p, 7, timeout=5):
+    open(os.path.join(d, 'held'), 'w').close()
+    end = time.time() + 120
+    while os.path.exists(os.path.join(d, 'held')) and time.time() < end:
+        time.sleep(0.05)
+print('released')"
+fe_wait_for 60 "[ -f '$E2E_DIR/held' ]"
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "the pass with the lock held: exit status ($E2E_ERR)"
+e2e_expect_equal wait "$(printf '%s\n' "$E2E_OUT" | tail -n 1)" "the pass with the lock held: last line"
+e2e_expect_equal 0 "$(nx_directives)" "the pass with the lock held: directives"
+rm -f "$E2E_DIR/held"
+fe_bg_wait hold 60
+e2e_expect_equal released "$(cat "$E2E_DIR/bg-hold.out")" "the holder released the lock"
+nx_settings '.flow.factory.nextBudgetSeconds = 60'
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "the pass after the release: exit status ($E2E_ERR)"
+e2e_expect_equal 1 "$(nx_directives)" "the pass after the release: directives"
+e2e_expect_equal wait "$(printf '%s\n' "$E2E_OUT" | tail -n 1)" "the pass after the release: last line"
+nx_finish "$D1"
+fi
+
 # ---------------------------------------------------------------- NX2
 if nx_run NX2; then
 _flow_test_begin "next: a hung gh call is cut at the budget and leaves no process (NX2, AC4)"
@@ -1098,7 +1140,7 @@ e2e_expect_equal "judge null" "$(nx_jq "$NX_J/directives/issue-7-j1-intake-1.jso
 e2e_expect_equal yes "$([ -f "$NX_J/in-copies/issue.md" ] && echo yes || echo no)" "in-copies/issue.md written by row 66i"
 e2e_expect_equal "$(nx_jq "$NX_J/job.json" .issue_digest)" "$(nx_jq "$NX_J/job.json" .baseline_digest)" "baseline_digest equals issue_digest (T:66i)"
 e2e_expect_err_lacks "SEAM_MISSING"
-fe_wait_for 45 "[ -f '$NX_J/results/issue-7-j1-intake-1.json' ]"
+nx_wait_result issue-7-j1-intake-1
 e2e_expect_equal 1 "$(nx_launches)" "claude launches (the judge)"
 e2e_expect_equal ACCEPT "$(nx_jq "$NX_J/results/issue-7-j1-intake-1.json" .judge.decision)" "the result holds the judge reply"
 nx_next
@@ -1231,11 +1273,12 @@ nx_rebuild_compare() {
   printf -- '--- live and rebuilt job.json, normalized, diff\n%s\n' "$(diff "$E2E_DIR/live.norm" "$E2E_DIR/rebuilt.norm")" | _e2e_art
   e2e_expect_equal "" "$(diff "$E2E_DIR/live.norm" "$E2E_DIR/rebuilt.norm" | grep '^[<>]' | tr '\n' ';')" "fields that differ between the live and the rebuilt job ($1)"
 }
-# nx_wait_job_result — wait for the result of job 7's current directive.
+# nx_wait_job_result — wait for the result of job 7's current directive (up
+# to nx_wait_result's 240 s: NX63's spec worker took over 45 s under load).
 nx_wait_job_result() {
   local d
   d=$(nx_jq "$NX_J/job.json" '.directive // empty')
-  [ -n "$d" ] && fe_wait_for 45 "[ -f '$NX_J/results/$d.json' ]"
+  [ -n "$d" ] && nx_wait_result "$d"
   return 0
 }
 # nx_comments_with <text> — comments posted to issue 7 whose body holds text.
@@ -1501,7 +1544,7 @@ nx_settings '.flow.factory.syncIntervalSeconds = 0'
 nx_next
 e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
 e2e_expect_equal 66i "$(nx_rows)" "rows after a synced pass"
-fe_wait_for 45 "[ -f '$NX_J/results/issue-7-j1-intake-1.json' ]"
+nx_wait_result issue-7-j1-intake-1
 e2e_expect_equal 1 "$(nx_launches)" "claude launches"
 fi
 
@@ -2660,7 +2703,7 @@ fe_judge_says "$NX_ACCEPT"
 nx_next
 e2e_expect_equal 66i "$(nx_rows)" "rows after pass 1"
 cp "$NX_J/in-copies/issue.md" "$E2E_DIR/issue-66i.md"
-fe_wait_for 45 "[ -f '$NX_J/results/issue-7-j1-intake-1.json' ]"
+nx_wait_result issue-7-j1-intake-1
 fe_world_comment 7 951 maintainer write 2026-11-16T02:00:00Z "/flow-factory spec Use port 9090."
 for NX_K in 1 2 3 4 5 6; do
   [ "$(nx_jq "$NX_J/job.json" '.directive // ""')" = issue-7-j1-spec-1 ] && break
@@ -2698,7 +2741,7 @@ fe_judge_says "$NX_ACCEPT"
 nx_next
 e2e_expect_equal 66i "$(nx_rows)" "rows after pass 1"
 cp "$NX_J/in-copies/issue.md" "$E2E_DIR/issue-66i.md"
-fe_wait_for 45 "[ -f '$NX_J/results/issue-7-j1-intake-1.json' ]"
+nx_wait_result issue-7-j1-intake-1
 fe_world_comment 7 952 outsider read 2026-11-16T02:00:00Z "I would pick port 9090."
 for NX_K in 1 2 3 4 5 6; do
   [ "$(nx_jq "$NX_J/job.json" '.directive // ""')" = issue-7-j1-spec-1 ] && break
