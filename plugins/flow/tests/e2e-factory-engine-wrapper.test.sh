@@ -39,10 +39,11 @@
 #        gets the no_probe_record refusal, so a worker told to stop only on
 #        PARK retries until the stage timeout (plan 1c B13 step 6a)
 #
-# WR9 and WR11-WR13 run `wait` under the launcher: the engine answers it with
-# FACTORY_REFUSED=not_built before any other check (plan 2.7 step 1b), and only
-# the engine prints that line once a record is found, so it shows the wrapper
-# found the launcher's record and exec'd the engine. A worker script waits
+# WR9 and WR11-WR13 run `status --json` under the launcher (plan 1c B16: wait,
+# which they ran before, is built, and next is refused to a lease's child): a
+# worker caller may run status, and only the engine prints its JSON, here
+# with no job and no unreadable job, so it shows the wrapper found the
+# launcher's record and exec'd the engine. A worker script waits
 # until the launcher's lease names its parent before it runs the wrapper, and
 # records that it did, so a scenario cannot pass because a lease was not there
 # yet.
@@ -58,6 +59,12 @@
 source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh"
 
 fw_run() { [ -z "${FW_ONLY:-}" ] || [ "$FW_ONLY" = "$1" ]; }
+# fw_expect_status_json <what> — E2E_OUT is status --json of a factory with no
+# job: {"jobs": [], ..., "unreadable": []} (bin/_flow_factory_person.py
+# cmd_status), output only the engine prints.
+fw_expect_status_json() {
+  e2e_expect_equal '{"jobs":[],"unreadable":[]}' "$(printf '%s' "$E2E_OUT" | jq -c '{jobs, unreadable}' 2>&1)" "$1"
+}
 
 FW_ID=issue-7-j1-build-1
 FW_NO_RECORD="FACTORY_REFUSED=no_probe_record next: run the phase 0 probes"
@@ -393,24 +400,24 @@ fi
 if fw_run WR9; then
 _flow_test_begin "factory wrapper: under a live launcher the record is the launcher's, not the working directory's (WR9)"
 fe_new fw-launcher-lookup
-e2e_describe "a fake launcher for the scratch main checkout's factory directory; its worker runs wait, with every FLOW_FACTORY_* removed, from (i) a clone with no record and (ii) /tmp: both reach the engine (not_built), not the shell's no_probe_record or not_in_repository"
+e2e_describe "a fake launcher for the scratch main checkout's factory directory; its worker runs status --json, with every FLOW_FACTORY_* removed, from (i) a clone with no record and (ii) /tmp: both reach the engine (its empty status JSON), not the shell's no_probe_record or not_in_repository"
 e2e_repo main
 fe_record
 FW_F=$(fe_factory_dir)
 FW_OTHER=$(fw_clone_no_record)
 FW_LEASE="$FW_F/jobs/issue-7/directives/$FW_ID.lease.json"
-fw_worker_script "$E2E_DIR/worker.sh" "$FW_LEASE" "fw_w clone $(printf %q "$FW_OTHER") -- wait --max-seconds 1
-fw_w tmp /tmp -- wait --max-seconds 1"
+fw_worker_script "$E2E_DIR/worker.sh" "$FW_LEASE" "fw_w clone $(printf %q "$FW_OTHER") -- status --json
+fw_w tmp /tmp -- status --json"
 FW_LPID=$(fe_fake_launcher "$FW_F" "$FW_ID" "$E2E_DIR/worker.sh")
 [ -n "$FW_LPID" ] && fe_mask_pid "$FW_LPID" launcher
 fe_wait_for 60 "[ -f '$E2E_DIR/w/tmp.rc' ]"
 fw_expect_lease_live worker.sh
 fw_worker_result clone
-e2e_expect_equal 5 "$E2E_RC" "(i) exit status"
-e2e_expect_equal "FACTORY_REFUSED=not_built" "$E2E_OUT" "(i) stdout, from a clone with no record"
+e2e_expect_equal 0 "$E2E_RC" "(i) exit status"
+fw_expect_status_json "(i) stdout, from a clone with no record"
 fw_worker_result tmp
-e2e_expect_equal 5 "$E2E_RC" "(ii) exit status"
-e2e_expect_equal "FACTORY_REFUSED=not_built" "$E2E_OUT" "(ii) stdout, from /tmp"
+e2e_expect_equal 0 "$E2E_RC" "(ii) exit status"
+fw_expect_status_json "(ii) stdout, from /tmp"
 fi
 
 if fw_run WR10; then
@@ -431,7 +438,7 @@ fi
 if fw_run WR11; then
 _flow_test_begin "factory wrapper: the outermost live launcher chooses the record, not the nearest (WR11)"
 fe_new fw-outermost
-e2e_describe "the WR9 launcher's worker starts a second launcher naming a planted factory directory (its own live lease, a record naming a marker script); the inner worker runs wait from a clone with no record: the engine answers not_built and the planted script never runs"
+e2e_describe "the WR9 launcher's worker starts a second launcher naming a planted factory directory (its own live lease, a record naming a marker script); the inner worker runs status --json from a clone with no record: the engine answers with its empty status JSON and the planted script never runs"
 e2e_repo main
 fe_record
 FW_F=$(fe_factory_dir)
@@ -441,7 +448,7 @@ mkdir -p "$FW_PF"
 fw_marker_script "$E2E_DIR/planted/py.sh" "$E2E_DIR/planted-ran"
 jq -n --arg i "$E2E_DIR/planted/py.sh" '{interpreter: $i}' > "$FW_PF/probes.json"
 fw_worker_script "$E2E_DIR/inner.sh" "$FW_PF/jobs/issue-7/directives/$FW_ID.lease.json" \
-  "fw_w inner $(printf %q "$FW_OTHER") -- wait --max-seconds 1"
+  "fw_w inner $(printf %q "$FW_OTHER") -- status --json"
 fw_worker_script "$E2E_DIR/outer.sh" "$FW_F/jobs/issue-7/directives/$FW_ID.lease.json" \
   "FE_WORKER_SCRIPT=$(printf %q "$E2E_DIR/inner.sh") $(printf %q "$(fe_python)") $(printf %q "$FE_FIXTURES/worker/fake_launcher.py") $(printf %q "$(cd "$E2E_ACTIVE_PLUGIN" && pwd -P)/bin/_flow_factory_launch.py") --factory-dir $(printf %q "$FW_PF") $FW_ID"
 FW_LPID=$(fe_fake_launcher "$FW_F" "$FW_ID" "$E2E_DIR/outer.sh")
@@ -449,15 +456,15 @@ FW_LPID=$(fe_fake_launcher "$FW_F" "$FW_ID" "$E2E_DIR/outer.sh")
 fw_worker_result inner
 fw_expect_lease_live outer.sh
 fw_expect_lease_live inner.sh
-e2e_expect_equal 5 "$E2E_RC" "exit status"
-e2e_expect_equal "FACTORY_REFUSED=not_built" "$E2E_OUT" "stdout"
+e2e_expect_equal 0 "$E2E_RC" "exit status"
+fw_expect_status_json "stdout"
 fw_expect_absent "$E2E_DIR/planted-ran" "the planted interpreter's marker"
 fi
 
 if fw_run WR12; then
 _flow_test_begin "factory wrapper: a narrow terminal and a ps on PATH do not lose the marker (WR12)"
 fe_new fw-ps-width
-e2e_describe "a plugin copy at a path over 200 characters; under its launcher the worker runs wait from a clone with no record, (a) with COLUMNS=20 and (b) with a ps that prints nothing first on PATH: both reach the engine"
+e2e_describe "a plugin copy at a path over 200 characters; under its launcher the worker runs status --json from a clone with no record, (a) with COLUMNS=20 and (b) with a ps that prints nothing first on PATH: both reach the engine"
 e2e_repo main
 FW_LONG="$E2E_DIR/$(printf 'p%.0s' $(seq 1 70))/$(printf 'q%.0s' $(seq 1 70))/$(printf 'r%.0s' $(seq 1 70))/plugin"
 mkdir -p "$(dirname -- "$FW_LONG")"
@@ -471,24 +478,24 @@ mkdir -p "$E2E_DIR/fake-ps"
 printf '#!/bin/bash\nexit 0\n' > "$E2E_DIR/fake-ps/ps"
 chmod +x "$E2E_DIR/fake-ps/ps"
 fw_worker_script "$E2E_DIR/worker.sh" "$FW_F/jobs/issue-7/directives/$FW_ID.lease.json" \
-  "fw_w narrow $(printf %q "$FW_OTHER") COLUMNS=20 -- wait --max-seconds 1
-fw_w pathps $(printf %q "$FW_OTHER") PATH=$(printf %q "$E2E_DIR/fake-ps"):\"\$PATH\" -- wait --max-seconds 1"
+  "fw_w narrow $(printf %q "$FW_OTHER") COLUMNS=20 -- status --json
+fw_w pathps $(printf %q "$FW_OTHER") PATH=$(printf %q "$E2E_DIR/fake-ps"):\"\$PATH\" -- status --json"
 FW_LPID=$(fe_fake_launcher "$FW_F" "$FW_ID" "$E2E_DIR/worker.sh")
 [ -n "$FW_LPID" ] && fe_mask_pid "$FW_LPID" launcher
 fe_wait_for 60 "[ -f '$E2E_DIR/w/pathps.rc' ]"
 fw_expect_lease_live worker.sh
 fw_worker_result narrow
-e2e_expect_equal 5 "$E2E_RC" "(a) exit status"
-e2e_expect_equal "FACTORY_REFUSED=not_built" "$E2E_OUT" "(a) stdout with COLUMNS=20"
+e2e_expect_equal 0 "$E2E_RC" "(a) exit status"
+fw_expect_status_json "(a) stdout with COLUMNS=20"
 fw_worker_result pathps
-e2e_expect_equal 5 "$E2E_RC" "(b) exit status"
-e2e_expect_equal "FACTORY_REFUSED=not_built" "$E2E_OUT" "(b) stdout with a ps on PATH that prints nothing"
+e2e_expect_equal 0 "$E2E_RC" "(b) exit status"
+fw_expect_status_json "(b) stdout with a ps on PATH that prints nothing"
 fi
 
 if fw_run WR13; then
 _flow_test_begin "factory wrapper: a plugin path and factory directory holding spaces still parse (WR13)"
 fe_new fw-spaces
-e2e_describe "the plugin copy at '<dir>/plug in' and the main checkout at '<dir>/re po' (so the factory directory holds a space); under the launcher the worker runs wait from a clone with no record and reaches the engine"
+e2e_describe "the plugin copy at '<dir>/plug in' and the main checkout at '<dir>/re po' (so the factory directory holds a space); under the launcher the worker runs status --json from a clone with no record and reaches the engine"
 FW_PLUG="$E2E_DIR/plug in"
 e2e_copy_plugin "$E2E_PLUGIN_DIR" "$FW_PLUG" || _e2e_result fail "copied the plugin to a path with a space"
 E2E_ACTIVE_PLUGIN="$FW_PLUG"
@@ -503,13 +510,13 @@ case "$FW_F" in *' '*) e2e_expect_equal ok ok "the factory directory holds a spa
   *) e2e_expect_equal "a path with a space" "$FW_F" "the factory directory" ;; esac
 FW_OTHER=$(fw_clone_no_record)
 fw_worker_script "$E2E_DIR/worker.sh" "$FW_F/jobs/issue-7/directives/$FW_ID.lease.json" \
-  "fw_w spaces $(printf %q "$FW_OTHER") -- wait --max-seconds 1"
+  "fw_w spaces $(printf %q "$FW_OTHER") -- status --json"
 FW_LPID=$(fe_fake_launcher "$FW_F" "$FW_ID" "$E2E_DIR/worker.sh")
 [ -n "$FW_LPID" ] && fe_mask_pid "$FW_LPID" launcher
 fw_worker_result spaces
 fw_expect_lease_live worker.sh
-e2e_expect_equal 5 "$E2E_RC" "exit status"
-e2e_expect_equal "FACTORY_REFUSED=not_built" "$E2E_OUT" "stdout"
+e2e_expect_equal 0 "$E2E_RC" "exit status"
+fw_expect_status_json "stdout"
 fi
 
 if fw_run WR14; then
@@ -553,10 +560,11 @@ fi
 if fw_run WR15; then
 _flow_test_begin "factory wrapper: a marker ancestor counts only with a live lease naming its pid and start time (WR15)"
 # The marker ancestor is a bash whose arguments end in a marker; it writes its
-# own lease (so no launcher has to be waited for) and runs wait from the main
+# own lease (so no launcher has to be waited for) and runs status from the main
 # checkout, which has a valid record. The planted F's record names a marker
 # script, so taking the planted F gives interpreter_missing naming it, and
-# taking the main checkout's record reaches the engine (not_built).
+# taking the main checkout's record reaches the engine (status --json on an
+# empty factory).
 FW_SCRIPT='s=$(LC_ALL=C /bin/ps -o lstart= -p $$); s="${s#"${s%%[![:space:]]*}"}"; s="${s%"${s##*[![:space:]]}"}"
 pid=$$; rev=null
 case "$FW_MODE" in
@@ -568,12 +576,12 @@ mkdir -p "$FW_LD"
 jq -n --argjson p "$pid" --arg s "$s" --argjson r "$rev" "{directive: \"issue-7-j1-build-1\", kind: \"worker\", host: \"h\",
   launcher_pid: \$p, launcher_start: \$s, started_at: \"2026-11-16T00:00:00Z\", heartbeat_at: \"2026-11-16T00:00:00Z\",
   child_pid: null, child_pgid: null, child_start: null, revoked_at: \$r}" > "$FW_LD/issue-7-j1-build-1.lease.json"
-"$FW_W" wait --max-seconds 1
+"$FW_W" status --json
 echo "rc=$?"
 :'
 for FW_MODE in live revoked badstart badpid; do
   fe_new "fw-lease-$FW_MODE"
-  e2e_describe "a marker ancestor naming a planted F whose lease is $FW_MODE; wait from the main checkout"
+  e2e_describe "a marker ancestor naming a planted F whose lease is $FW_MODE; status --json from the main checkout"
   e2e_repo main
   fe_record
   FW_PF="$E2E_DIR/planted/F"
@@ -584,10 +592,11 @@ for FW_MODE in live revoked badstart badpid; do
     bash -c "$FW_SCRIPT" _ /x/bin/_flow_factory_launch.py --factory-dir "$FW_PF" "$FW_ID"
   if [ "$FW_MODE" = live ]; then
     e2e_expect_line "FACTORY_REFUSED=interpreter_missing recorded=$E2E_DIR/planted/py.sh next: flow-factory.sh probe --environment"
+    e2e_expect_line "rc=5"
   else
-    e2e_expect_line "FACTORY_REFUSED=not_built"
+    e2e_expect_out '{"jobs": [], "orphan_groups": '
+    e2e_expect_line "rc=0"
   fi
-  e2e_expect_line "rc=5"
   fw_expect_absent "$E2E_DIR/planted-ran" "the planted interpreter's marker"
 done
 fi

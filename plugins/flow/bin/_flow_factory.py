@@ -8660,15 +8660,16 @@ def main(argv):
     # subcommand runs, so a module not there yet fails only its own
     # subcommands. The checks run in this order, before the module parses
     # its arguments: the subcommands that are not built, the enabled gate
-    # (next and the acting person subcommands), the factory path check
+    # (next, wait and the acting person subcommands; wait refreshes the
+    # heartbeat and makes the sync's GitHub reads), the factory path check
     # (every one but context).
     person = ("answer", "approve-spec", "confirm", "feedback", "rework", "retry", "reject", "cancel")
     engine = {"next": ("_flow_factory_next", "cmd_next"), "status": ("_flow_factory_person", "cmd_status"),
               "context": ("_flow_factory_person", "cmd_context"), "rebuild": ("_flow_factory_person", "cmd_rebuild"),
               "launch": ("_flow_factory_launch", "cmd_launch"), "report": ("_flow_factory_launch", "cmd_report"),
-              "question": ("_flow_factory_questions", "cmd_question")}
+              "question": ("_flow_factory_questions", "cmd_question"), "wait": ("_flow_factory_executor", "cmd_wait")}
     engine.update({p: ("_flow_factory_person", "cmd_person") for p in person})
-    if argv[:1] and argv[0] in ("wait", "run", "runner"):
+    if argv[:1] and argv[0] in ("run", "runner"):
         print("FACTORY_REFUSED=not_built")
         return 5
     if argv[:1] == ["await"]:
@@ -8690,7 +8691,7 @@ def main(argv):
         try:
             import importlib
             import _flow_factory_jobs
-            if sub in person + ("next",) and _flow_factory_jobs.setting("flow.factory.enabled") is not True:
+            if sub in person + ("next", "wait") and _flow_factory_jobs.setting("flow.factory.enabled") is not True:
                 print("FACTORY_REFUSED=disabled next: set flow.factory.enabled")
                 return 5
             if sub != "context":

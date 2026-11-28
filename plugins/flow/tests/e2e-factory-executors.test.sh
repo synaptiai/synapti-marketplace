@@ -208,6 +208,12 @@ ex_py s1 "print(fexec.write_heartbeat(paths))"
 e2e_expect_equal 0 "$E2E_RC" "write_heartbeat: exit status ($E2E_ERR)"
 e2e_expect_line "None"
 e2e_expect_equal none "$(ex_hb .claude_pid)" "the heartbeat after write_heartbeat"
+# wait is not refused to a lease's descendant (it is neither a person nor a
+# guarded subcommand), so it runs, and writes no heartbeat either (plan B16
+# failure modes; map-interactive R6).
+fe_session_stub --no-mode s1 default "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" wait --max-seconds 1
+e2e_expect_equal "0 WAIT_TIMEOUT max_seconds=1" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | sed -n 2p)" "wait below a lease's child: exit status and last line ($E2E_ERR)"
+e2e_expect_equal none "$(ex_hb .claude_pid)" "the heartbeat after wait"
 fe_session_stub_end s1
 fi
 
@@ -3223,4 +3229,298 @@ ex_e s2 auto interactive "$E2E_DIR/empty.json"
 ex_item_check "auto mode" "run in a terminal: flow-factory.sh confirm $EX_N"
 fe_session_stub_end s1
 fe_session_stub_end s2
+fi
+
+# ================================================================ B16
+# wait (plan 1c B16; design interactive_executor L12, L20; map-interactive R6,
+# R7). `wait --max-seconds <n>` refreshes the heartbeat, takes a snapshot,
+# prints WAIT_STARTED, and ends with one WOKE <source> line when something
+# `next` would act on appears, or WAIT_TIMEOUT at max-seconds; exit 0 either
+# way (line names Inferred). Every wait here runs below a session stub's
+# ancestor through the shipped wrapper, in the background, so the scenario
+# can act once the snapshot is taken (the WAIT_STARTED line in the command's
+# output file).
+#
+# Ways it can be wrong, written down before the code:
+#   EX5   a question stored while wait runs does not end it; the 200 s old
+#         heartbeat is not refreshed, so presence fails and the question is
+#         parked instead of held
+#   EX-W1 wait returns at once with nothing new (R7): it compares each job's
+#         fingerprint with job.json's sync_seen, which a waiting_operator job
+#         never gets written in 1c (github_change is Blocked there on the 1g
+#         fact pending_undo_ready), so every call would wake
+#   EX-W2 a directive's result file appearing does not end wait
+#   EX-W3 a new trusted comment does not end wait; or wait writes
+#         last_sync_at or sync_seen, so the next `next` skips its sync and
+#         never raises github_change
+#   EX-W3b an edit of the issue body alone does not end wait (the fingerprint
+#         hashes job.json's issue_digest, which only next refreshes), or wait
+#         writes job.json
+#   EX-W4 refs/remotes/origin/<base> moving does not end wait
+#   EX-W5 a lease whose launcher dies does not end wait
+#   EX-W6 wait runs, and writes a heartbeat, with the factory disabled
+#   EX11  (above) a worker's wait writes a heartbeat
+
+# ex_wbg <session> <max seconds> — wait through the shipped wrapper below the
+# session's ancestor, in the background; EX_WN is its command number.
+ex_wbg() {
+  fe_session_stub --bg "$1" default "$(EX_W)" wait --max-seconds "$2"
+  EX_WN="$FE_SESSION_LAST"
+  EX_WS="$1"
+  EX_WT0=$SECONDS
+}
+# ex_wstarted — wait (up to 240 s) for the background wait's WAIT_STARTED line
+# (or for the command to end without it).
+ex_wstarted() {
+  local q="$E2E_DIR/session-$EX_WS/queue/$EX_WN"
+  fe_wait_for 240 "grep -q '^WAIT_STARTED ' '$q.out' 2>/dev/null || [ -f '$q.rc' ]"
+  grep -q '^WAIT_STARTED ' "$q.out" 2>/dev/null \
+    || _e2e_result fail "wait printed WAIT_STARTED ($(cat "$E2E_DIR/session-$EX_WS/queue/$EX_WN.out" "$E2E_DIR/session-$EX_WS/queue/$EX_WN.err" 2>/dev/null | tr '\n' ' '))"
+}
+# ex_wend — wait (up to 300 s) for the background wait to end; E2E_OUT and
+# E2E_RC are its own. EX_WSECS is the time it ran (only for messages).
+ex_wend() {
+  FE_SESSION_STUB_BOUND=300 fe_session_stub_wait "$EX_WS" "$EX_WN"
+  EX_WSECS=$((SECONDS - EX_WT0))
+}
+# ex_wwoke <what> <WOKE line> — wait ended with exactly WAIT_STARTED and that
+# line, exit 0, before its max-seconds (the outcome goes to the artifact as
+# returned_before_max=yes; the seconds only into a failing check's message).
+ex_wwoke() {
+  e2e_expect_equal 0 "$E2E_RC" "$1: wait's exit status ($E2E_ERR)"
+  e2e_expect_equal "$2" "$(printf '%s\n' "$E2E_OUT" | sed -n 2p)" "$1: wait's last line"
+  e2e_expect_equal "WAIT_STARTED" "$(printf '%s\n' "$E2E_OUT" | sed -n 1p | cut -d' ' -f1)" "$1: wait's first line"
+  case "$E2E_OUT" in
+    *WOKE*) e2e_expect_equal "returned_before_max=yes" "returned_before_max=yes" "$1" ;;
+    *) e2e_expect_equal "returned_before_max=yes" "returned_before_max=no (after $EX_WSECS s)" "$1" ;;
+  esac
+}
+# ex_w_hb_age <seconds> — the heartbeat record's heartbeat_at that many
+# seconds ago.
+ex_w_hb_age() { jq --arg at "$(ex_at "-$1")" '.heartbeat_at = $at' "$EX_HB" > "$EX_HB.t" && mv "$EX_HB.t" "$EX_HB"; }
+# ex_w_github <n> <state> — ex_jobs_base, job n in that state with its clone
+# (in build with build-1 running and leaseSeconds 3600, so no pass launches),
+# its issue labelled by a trusted account, syncIntervalSeconds 1 and the
+# world's clock fixed; then headless passes of the shipped next until one has
+# synced, and state.json's last_sync_at set back to 2026-11-16 (so a sync is
+# due however long a later setting makes the interval).
+ex_w_github() {
+  ex_jobs_base
+  if [ "$2" = build ]; then
+    ex_qjob "$1"
+    fe_job "$1" build "d['vouch_at'] = '2026-11-16T00:00:00Z'; d['directive'] = 'issue-$1-j1-build-1'"
+    ex_set '.flow.factory.leaseSeconds = 3600'
+  else
+    fe_job "$1" "$2" "d['vouch_at'] = '2026-11-16T00:00:00Z'"
+    fe_job_clone "$1"
+  fi
+  _fe_world "w now" '.now = "2026-11-27T00:00:00Z"'
+  fe_world_label "$1" flow:factory wrt write 2026-11-16T00:00:00Z
+  ex_set '.flow.factory.syncIntervalSeconds = 1'
+  e2e_run_bin bin/flow-factory.sh next --executor headless < /dev/null
+  e2e_expect_equal 0 "$E2E_RC" "the first next ($E2E_ERR)"
+  [ "$(jq -r '.last_sync_at // empty' "$EX_F/state.json" 2>/dev/null)" != "" ] || {
+    sleep 1
+    e2e_run_bin bin/flow-factory.sh next --executor headless < /dev/null
+  }
+  e2e_expect_equal yes "$([ -n "$(jq -r '.last_sync_at // empty' "$EX_F/state.json" 2>/dev/null)" ] && echo yes || echo no)" "a next synced"
+  jq '.last_sync_at = "2026-11-16T00:00:00Z"' "$EX_F/state.json" > "$EX_F/state.json.t" && mv "$EX_F/state.json.t" "$EX_F/state.json"
+}
+
+# ---------------------------------------------------------------- EX5
+if ex_run 5; then
+_flow_test_begin "wait: a question stored while wait runs ends it, wait's heartbeat keeps the session present, and the answer then takes 67c (EX5, AC7)"
+fe_new ex-5-wait-question
+# Source: plan B16 test plan EX5; design interactive_executor L12 (wait exits
+# on a new stored question), L20 (every wait call refreshes the heartbeat;
+# presence while heartbeat_at is younger than presenceTimeoutSeconds 300);
+# T:67 (question_stored with interactive_presence), T:67c.
+ex_jobs_base
+ex_qjob 7
+ex_set '.flow.factory.askHoldSeconds = 3600'
+ex_live_hb s1
+ex_w_hb_age 200
+EX_OLD_AT=$(jq -r .heartbeat_at "$EX_HB")
+e2e_describe "job 7 in build with a running directive; session s1's heartbeat 200 s old; wait --max-seconds 120 in s1; once it started, the worker stores QA"
+ex_wbg s1 120
+ex_wstarted
+e2e_expect_equal yes "$([ "$(jq -r .heartbeat_at "$EX_HB")" != "$EX_OLD_AT" ] && echo yes || echo no)" "wait refreshed the heartbeat at its start"
+ex_ask 7 "$EX_QA"
+ex_wend
+ex_wwoke "a stored question" "WOKE question job=issue-7-j1 qid=$EX_QA"
+ex_py s1 "import time
+print('presence', fexec.presence(paths, time.time()) is not None)"
+e2e_expect_line "presence True"
+e2e_describe "a headless pass holds QA (row 67), the session answers it with option 2, and the next pass takes 67c"
+ex_hpass
+e2e_expect_equal 67 "$(ex_last 7 question_stored)" "the question_stored row"
+e2e_expect_equal held "$(ex_rec 7 "$EX_QA" .hold)" "the hold"
+fe_session_stub s1 default "$(EX_W)" answer "$EX_QA" --choice 2
+e2e_expect_equal "0 RAISED person_answer job=issue-7-j1" "$E2E_RC $E2E_OUT" "the session's answer ($E2E_ERR)"
+ex_hpass
+e2e_expect_equal 67c "$(ex_last 7 person_answer)" "the person_answer row"
+e2e_expect_equal "answered 5110" "$(ex_sf 7 "$EX_QA" status) $(ex_sf 7 "$EX_QA" answer)" "the store"
+fe_session_stub_end s1
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- EX-W1
+if ex_run W1; then
+_flow_test_begin "wait: with nothing new, wait returns at max-seconds and not at once, also beside a waiting_operator job whose sync_seen next never writes (EX-W1, R7)"
+fe_new ex-w1-nothing
+# Source: plan B16 test plan EX-W1 and contract ("if any [outcome that leaves
+# sync_seen unwritten] can occur in a state where nothing else moves the job,
+# wait compares with the fingerprints of its own first read"); T:events
+# github_change occurs_in waiting_operator, whose rows read pending_undo_ready
+# (unbuilt, 1g), so the shipped next is Blocked there and leaves sync_seen
+# unwritten (the github_change raise rule, sync_seen stored only on applied
+# or nomove).
+ex_w_github 7 waiting_operator
+e2e_expect_equal null "$(ex_job 7 .sync_seen)" "job 7's sync_seen after the synced next (github_change Blocked)"
+e2e_describe "syncIntervalSeconds 1, the world unchanged; wait --max-seconds 3 in s1"
+ex_wbg s1 3
+ex_wend
+e2e_expect_equal "0 WAIT_TIMEOUT max_seconds=3" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | sed -n 2p)" "wait's exit status and last line ($E2E_ERR)"
+if [ "$EX_WSECS" -ge 3 ]; then e2e_expect_equal "returned_after_max=yes" "returned_after_max=yes" "nothing new"
+else e2e_expect_equal "returned_after_max=yes" "returned_after_max=no (after $EX_WSECS s)" "nothing new"; fi
+e2e_expect_equal "2026-11-16T00:00:00Z" "$(jq -r .last_sync_at "$EX_F/state.json")" "state.json's last_sync_at after wait"
+fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- EX-W2
+if ex_run W2; then
+_flow_test_begin "wait: a directive result file appearing ends wait (EX-W2)"
+fe_new ex-w2-result
+# Source: plan B16 test plan EX-W2; design interactive_executor L12 (a
+# directive finished).
+ex_jobs_base
+ex_qjob 7
+e2e_describe "job 7 in build with build-1 running; wait --max-seconds 30 in s1; once it started, build-1's result file is written"
+ex_wbg s1 30
+ex_wstarted
+mkdir -p "$EX_F/jobs/issue-7/results"
+printf '{}\n' > "$EX_F/jobs/issue-7/results/issue-7-j1-build-1.json"
+ex_wend
+ex_wwoke "a result" "WOKE directive_result job=issue-7-j1 directive=issue-7-j1-build-1"
+fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- EX-W3
+if ex_run W3; then
+_flow_test_begin "wait: a trusted comment seen at a due sync ends wait, which writes nothing, and the next next raises github_change (EX-W3)"
+fe_new ex-w3-comment
+# Source: plan B16 test plan EX-W3 and contract (the read-only sync: no job
+# created, no job.json or last_sync_at write; the next next finds sync_due
+# true, syncs and raises github_change); T:events.github_change no_move_ok
+# for build (nomove), after which next stores sync_seen.
+ex_w_github 7 build
+EX_SEEN=$(ex_job 7 .sync_seen)
+e2e_expect_equal yes "$([ "$EX_SEEN" != null ] && [ -n "$EX_SEEN" ] && echo yes || echo no)" "job 7 has a sync_seen before wait"
+e2e_describe "wait --max-seconds 30 in s1; once it started, a trusted account comments on issue 7"
+ex_wbg s1 30
+ex_wstarted
+fe_world_comment 7 9201 wrt write 2026-11-27T01:00:00Z "The port should be configurable."
+ex_wend
+ex_wwoke "a trusted comment" "WOKE github_change job=issue-7-j1"
+e2e_expect_equal "2026-11-16T00:00:00Z" "$(jq -r .last_sync_at "$EX_F/state.json")" "state.json's last_sync_at after wait"
+e2e_expect_equal "$EX_SEEN" "$(ex_job 7 .sync_seen)" "job 7's sync_seen after wait"
+e2e_describe "syncIntervalSeconds 3600, then a headless pass: it syncs (last_sync_at was 2026-11-16) and raises github_change, which stores a new sync_seen"
+ex_set '.flow.factory.syncIntervalSeconds = 3600'
+e2e_run_bin bin/flow-factory.sh next --executor headless < /dev/null
+e2e_expect_equal 0 "$E2E_RC" "the next after wait ($E2E_ERR)"
+e2e_expect_equal yes "$([ "$(jq -r .last_sync_at "$EX_F/state.json")" != "2026-11-16T00:00:00Z" ] && echo yes || echo no)" "the next moved last_sync_at"
+e2e_expect_equal yes "$([ "$(ex_job 7 .sync_seen)" != "$EX_SEEN" ] && echo yes || echo no)" "the next raised github_change (a new sync_seen)"
+fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- EX-W3b
+if ex_run W3b; then
+_flow_test_begin "wait: an edit of the issue body alone ends wait, which leaves job.json byte-equal, and the next next raises github_change (EX-W3b)"
+fe_new ex-w3b-body
+# Source: plan B16 test plan EX-W3b and contract (the fingerprint includes
+# issue_digest, which only sync_writes refreshes; wait computes the digest in
+# memory from its own reads); design person_channels "Trusted means write
+# access" (wrt has write).
+ex_w_github 7 build
+EX_SEEN=$(ex_job 7 .sync_seen)
+cp "$EX_F/jobs/issue-7/job.json" "$E2E_DIR/job7-before.json"
+e2e_describe "wait --max-seconds 30 in s1; once it started, a trusted account edits issue 7's body (no comment, no event)"
+ex_wbg s1 30
+ex_wstarted
+_fe_world "w3b body" '.issues["7"].body = "The service needs a port setting, 5100 by default."'
+fe_world_edit issue:7 wrt 2026-11-27T01:00:00Z
+ex_wend
+ex_wwoke "a body edit" "WOKE github_change job=issue-7-j1"
+e2e_expect_equal same "$(cmp -s "$E2E_DIR/job7-before.json" "$EX_F/jobs/issue-7/job.json" && echo same || echo changed)" "job.json after wait"
+ex_set '.flow.factory.syncIntervalSeconds = 3600'
+e2e_run_bin bin/flow-factory.sh next --executor headless < /dev/null
+e2e_expect_equal 0 "$E2E_RC" "the next after wait ($E2E_ERR)"
+e2e_expect_equal yes "$([ "$(ex_job 7 .sync_seen)" != "$EX_SEEN" ] && echo yes || echo no)" "the next raised github_change (a new sync_seen)"
+fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- EX-W4
+if ex_run W4; then
+_flow_test_begin "wait: the main checkout's refs/remotes/origin/<base> moving ends wait (EX-W4)"
+fe_new ex-w4-base
+# Source: plan B16 test plan EX-W4 (the ref the engine's fetch updates,
+# moved with git update-ref; wait reads the ref, Inferred); design
+# interactive_executor L12 (a base move).
+ex_jobs_base
+ex_qjob 7
+_fe_in_scratch git update-ref refs/remotes/origin/main HEAD || _e2e_result fail "set refs/remotes/origin/main"
+e2e_describe "job 7 (base main) in build; wait --max-seconds 30 in s1; once it started, refs/remotes/origin/main moves to a new commit"
+ex_wbg s1 30
+ex_wstarted
+_fe_in_scratch sh -c 'c=$(git commit-tree "HEAD^{tree}" -p HEAD -m moved) && git update-ref refs/remotes/origin/main "$c"' \
+  || _e2e_result fail "moved refs/remotes/origin/main"
+ex_wend
+ex_wwoke "a base move" "WOKE base_moved ref=refs/remotes/origin/main"
+fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- EX-W5
+if ex_run W5; then
+_flow_test_begin "wait: a lease whose launcher is killed while wait runs ends it (EX-W5)"
+fe_new ex-w5-lease
+# Source: plan B16 test plan EX-W5; design interactive_executor L12 (a stale
+# lease); the caller module's live-lease rule (not revoked, launcher pid
+# running with its recorded start).
+ex_jobs_base
+ex_qjob 7
+( exec sleep 300 ) < /dev/null > /dev/null 2>&1 &
+EX_WL=$!
+_fe_register "$EX_WL"
+fe_mask_pid "$EX_WL" launcher
+jq -n --argjson lp "$EX_WL" --arg ls "$(_fe_lstart "$EX_WL")" --arg at "$(ex_at 0)" \
+  '{directive: "issue-7-j1-build-1", kind: "worker", host: "h", launcher_pid: $lp, launcher_start: $ls,
+    started_at: $at, heartbeat_at: $at, child_pid: null, child_pgid: null, child_start: null, revoked_at: null}' \
+  > "$EX_F/jobs/issue-7/directives/issue-7-j1-build-1.lease.json"
+e2e_describe "job 7's lease names a live launcher (a sleep); wait --max-seconds 30 in s1; once it started, the launcher is killed"
+ex_wbg s1 30
+ex_wstarted
+kill "$EX_WL" 2>/dev/null
+ex_wend
+ex_wwoke "a stale lease" "WOKE lease_stale directive=issue-7-j1-build-1"
+fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- EX-W6
+if ex_run W6; then
+_flow_test_begin "wait: with the factory disabled wait prints the enabled gate's line at once, exit 5, and writes no heartbeat (EX-W6)"
+fe_new ex-w6-disabled
+# Source: plan B16 test plan EX-W6 and outline (the gate's condition becomes
+# sub in person + ("next", "wait")); the gate's line as next prints it
+# (bin/_flow_factory.py's dispatch).
+ex_base
+ex_set '.flow.factory.enabled = false'
+e2e_describe "flow.factory.enabled false; wait --max-seconds 3 in s1"
+EX_WT0=$SECONDS
+fe_session_stub s1 default "$(EX_W)" wait --max-seconds 3
+EX_WSECS=$((SECONDS - EX_WT0))
+e2e_expect_equal "5 FACTORY_REFUSED=disabled next: set flow.factory.enabled" "$E2E_RC $E2E_OUT" "wait with the factory disabled ($E2E_ERR)"
+e2e_expect_equal none "$(ex_hb .claude_pid)" "the heartbeat"
+if [ "$EX_WSECS" -lt 3 ]; then e2e_expect_equal "returned_before_max=yes" "returned_before_max=yes" "disabled"
+else e2e_expect_equal "returned_before_max=yes" "returned_before_max=no (after $EX_WSECS s)" "disabled"; fi
+fe_session_stub_end s1
 fi

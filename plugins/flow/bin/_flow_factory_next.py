@@ -387,6 +387,9 @@ class Pass:
         # and 40g. person_items reads them again, with every other item the
         # jobs' state holds, at the end of the pass.
         self.items = []
+        # wait's read-only sync (plan 1c B16): the labelled open issues with
+        # no open job for which creation row 1 would win.
+        self.wake_issues = []
 
     # the interactive executor (plan 1c B12) ----------------------------------
     def _exec_read(self, name, fn):
@@ -535,7 +538,11 @@ class Pass:
             self.sync_error = self.sync_error or "gh printed output that is not JSON"
             return False, None
 
-    def sync(self):
+    def sync(self, read_only=False):
+        """The GitHub sync's reads (plan 3.2). read_only (wait, plan 1c B16):
+        the same reads, but no job is created (the issues creation row 1
+        would create go to wake_issues) and last_sync_at is not written, so
+        the next `next` still finds the sync due and raises what it reads."""
         if not self.sync_due or not self.enough():
             return
         repo = self.repo()
@@ -576,7 +583,7 @@ class Pass:
             ok, pages = self.gh(["api", "--paginate", "--slurp",
                                  f"repos/{repo}/issues?labels={label}&state=open&per_page=100"])
             if ok and isinstance(pages, list) and all(isinstance(pg, list) for pg in pages):
-                if not self.create_jobs(repo, [i for pg in pages for i in pg]):
+                if not self.create_jobs(repo, [i for pg in pages for i in pg], read_only=read_only):
                     complete = False
             else:
                 complete = False
@@ -588,7 +595,7 @@ class Pass:
             # refused says why, every pass, until it completes.
             self.status("sync", f"PAUSED sync_failed {self.sync_error} next: check gh auth status in "
                                 f"{self.paths.main}")
-        if complete:
+        if complete and not read_only:
             with jobs.global_lock(self.paths, timeout=self.lock_wait()):
                 state = jobs.read_state(self.paths)
                 state["last_sync_at"] = ff.utc_now()
@@ -620,9 +627,10 @@ class Pass:
         return True
 
     # creation (row 1) ------------------------------------------------------
-    def create_jobs(self, repo, issues):
+    def create_jobs(self, repo, issues, read_only=False):
         """Creation row 1 for each labelled open issue; False when a read
-        it needed did not answer (the issue waits for the next sync)."""
+        it needed did not answer (the issue waits for the next sync).
+        read_only: decide only, and list the winners in wake_issues."""
         complete = True
         for item in issues:
             if not self.enough():
@@ -633,7 +641,7 @@ class Pass:
             if not isinstance(n, int) or isinstance(n, bool) or n < 1:
                 continue
             try:
-                if self.create_one(repo, n, item) is False:
+                if self.create_one(repo, n, item, read_only=read_only) is False:
                     complete = False
             except Refused as r:
                 self.status("other", f"FACTORY_REFUSED={r} job=issue-{n}")
@@ -701,7 +709,7 @@ class Pass:
         except (AttributeError, IndexError, ValueError):
             return 0
 
-    def create_one(self, repo, n, item):
+    def create_one(self, repo, n, item, read_only=False):
         existing = jobs.read_job(self.paths, n)
         if isinstance(existing, jobs.Unreadable):
             return None
@@ -729,6 +737,9 @@ class Pass:
                                    f"phase={d.phase}")
             return None
         if not isinstance(d, ftable.Winner):
+            return None
+        if read_only:
+            self.wake_issues.append(n)
             return None
         base = self.base_branch(repo)
         if base is None:
@@ -2482,13 +2493,7 @@ class JobPass:
             label = jobs.setting("flow.factory.label", "flow:factory")
             for note in fcommands.label_notes(snap, self.job, label):
                 fcommands.store_label_note(self.paths, self.job, note, repo=repo)
-            answers = _read_json(os.path.join(self.jdir, "answers.json")) \
-                if os.path.lexists(os.path.join(self.jdir, "answers.json")) else []
-            if not isinstance(answers, list):
-                raise Refused(f"answers_unreadable {os.path.join(self.jdir, 'answers.json')}")
-            data = ftext.issue_set(dict(snap, answers=[{"qid": a.get("qid"), "text": a.get("text")}
-                                                       for a in answers if isinstance(a, dict)]),
-                                   self.job.get("needs_info"), self.job.get("revouched_replies"))
+            data = self.issue_set_data(snap)
             sdir = os.path.join(self.jdir, "sync")
             jobs._ensure(self.paths, sdir)
             _atomic_write(os.path.join(sdir, "issue-set.json"),
@@ -2501,15 +2506,30 @@ class JobPass:
             self.job = dict(self.job, issue_digest=data["digest"], priority_high=high, updated_at=ff.utc_now())
             jobs.write_job(self.paths, self.job)
 
-    def sync_fingerprint(self):
+    def issue_set_data(self, snap):
+        """ftext.issue_set of the snapshot with the answers file read now
+        (sync_writes; wait computes the digest from it in memory, plan 1c
+        B16). An answers file that is not a list raises Refused."""
+        answers = _read_json(os.path.join(self.jdir, "answers.json")) \
+            if os.path.lexists(os.path.join(self.jdir, "answers.json")) else []
+        if not isinstance(answers, list):
+            raise Refused(f"answers_unreadable {os.path.join(self.jdir, 'answers.json')}")
+        return ftext.issue_set(dict(snap, answers=[{"qid": a.get("qid"), "text": a.get("text")}
+                                                   for a in answers if isinstance(a, dict)]),
+                               self.job.get("needs_info"), self.job.get("revouched_replies"))
+
+    def sync_fingerprint(self, digest=None):
         """sync_seen's value (plan 3.1, the github_change raise rule): a
         sha256 over the job's state, the 1b issue facts, issue_digest and the
-        ids of the comments and events observed; None with no entry."""
+        ids of the comments and events observed; None with no entry. digest
+        replaces job.json's issue_digest (wait's in-memory digest, plan 1c
+        B16; None: job.json's value)."""
         entry = self.p.issue_sync.get(self.n)
         if entry is None:
             return None
         snap = entry["snapshot"]
-        data = {"state": self.job.get("state"), "facts": self.issue_facts(), "issue_digest": self.job.get("issue_digest"),
+        data = {"state": self.job.get("state"), "facts": self.issue_facts(),
+                "issue_digest": self.job.get("issue_digest") if digest is None else digest,
                 "comments": sorted(c.get("id") for c in snap.get("comments") or [] if isinstance(c.get("id"), int)),
                 "events": sorted(e.get("id") for e in snap.get("events") or [] if isinstance(e.get("id"), int))}
         return hashlib.sha256(json.dumps(data, sort_keys=True).encode("utf-8")).hexdigest()

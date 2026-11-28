@@ -155,7 +155,7 @@ e2e_expect_equal "fail 0 lines" "$(se_verdict "$SE_OUT" control-renamed)" "verdi
 _flow_test_begin "factory seam: a fixture naming a built, derived or unknown fact is refused before main runs (E2)"
 fe_new se-provider
 # Source of the expected values: plan 2.11 (tree_dirty is built in 1a; blocking_write_confirm is derived; built_inputs takes only group_gone and unvouched_session_action) and 2.6 (exit 2, SEAM_REFUSED=<fact> provider=<built|derived|unknown_key>).
-e2e_describe "each fixture is run with the subcommand wait, whose not_built line only main prints; stdout is exactly the SEAM_REFUSED line and the exit status 2, so main never ran"
+e2e_describe "each fixture is run with the subcommand wait or next (the factory is not enabled, so main prints the enabled gate's line, which only main prints); stdout is exactly the SEAM_REFUSED line and the exit status 2, so main never ran"
 e2e_repo main
 fe_e "$(se_fixture built '{"unbuilt":{"*":{"tree_dirty":false}}}')" wait
 e2e_expect_equal "2 SEAM_REFUSED=tree_dirty provider=built" "$E2E_RC $E2E_OUT" "a built fact under unbuilt"
@@ -185,11 +185,13 @@ for SE_FACT in interactive_presence held_question executor_can_confirm failure_n
 done
 fe_e "$(se_fixture c1-prepare-body '{"bodies":{"directive:prepare":"succeeded"}}')" wait
 e2e_expect_equal "2 SEAM_REFUSED=bodies:directive:prepare provider=built" "$E2E_RC $E2E_OUT" "a seam body for the prepare directive (B12 S1)"
-fe_e "$(se_fixture prepush '{"derived_inputs":{"prepush_fails":true}}')" wait
-e2e_expect_equal "5 FACTORY_REFUSED=not_built" "$E2E_RC $E2E_OUT" "derived_inputs.prepush_fails stays (1e)"
-# Control: the two built inputs a seam may give are accepted, and main runs.
-fe_e "$(se_fixture allowed '{"built_inputs":{"group_gone":true,"unvouched_session_action":false}}')" wait
-e2e_expect_equal "5 FACTORY_REFUSED=not_built" "$E2E_RC $E2E_OUT" "group_gone and unvouched_session_action under built_inputs"
+fe_e "$(se_fixture prepush '{"derived_inputs":{"prepush_fails":true}}')" next
+e2e_expect_equal "5 FACTORY_REFUSED=disabled next: set flow.factory.enabled" "$E2E_RC $E2E_OUT" "derived_inputs.prepush_fails stays (1e)"
+# Control: the two built inputs a seam may give are accepted, and main runs:
+# next gets the enabled gate's line (plan 1c B16 built wait, whose not_built
+# line these cases read before).
+fe_e "$(se_fixture allowed '{"built_inputs":{"group_gone":true,"unvouched_session_action":false}}')" next
+e2e_expect_equal "5 FACTORY_REFUSED=disabled next: set flow.factory.enabled" "$E2E_RC $E2E_OUT" "group_gone and unvouched_session_action under built_inputs"
 
 _flow_test_begin "factory seam: an unknown top-level key, and a malformed fixture, are refused with exit 2 (E3)"
 fe_new se-keys
@@ -226,11 +228,11 @@ e2e_expect_err "engine_under_test.py: no bin/_flow_factory.py under --plugin "
 
 _flow_test_begin "factory seam: E runs the engine's own main from the --plugin folder, with one _flow_factory (E4)"
 fe_new se-main
-# Source of the expected values: plan 2.7 (wait prints FACTORY_REFUSED=not_built, exit 5; main turns Refused into FACTORY_REFUSED=<r>, exit 5; the module identity rule) and T3b step 1.
-e2e_describe "an empty fixture with wait reaches main's not_built line; on a plugin copy whose next module raises _flow_factory.Refused, E prints FACTORY_REFUSED=from_next_module and exits 5 (a second copy of _flow_factory would escape main as a traceback); the next module sees the copy's _flow_factory and E as the entry script"
+# Source of the expected values: plan 2.7 (the enabled gate's line for next while the factory is not enabled, exit 5; main turns Refused into FACTORY_REFUSED=<r>, exit 5; the module identity rule) and T3b step 1.
+e2e_describe "an empty fixture with next reaches main's enabled gate line; on a plugin copy whose next module raises _flow_factory.Refused, E prints FACTORY_REFUSED=from_next_module and exits 5 (a second copy of _flow_factory would escape main as a traceback); the next module sees the copy's _flow_factory and E as the entry script"
 e2e_repo main
-fe_e "$(se_fixture empty '{}')" wait
-e2e_expect_equal "5 FACTORY_REFUSED=not_built" "$E2E_RC $E2E_OUT" "wait under an empty fixture"
+fe_e "$(se_fixture empty '{}')" next
+e2e_expect_equal "5 FACTORY_REFUSED=disabled next: set flow.factory.enabled" "$E2E_RC $E2E_OUT" "next under an empty fixture"
 se_next_copy
 fe_e "$E2E_DIR/empty.json" next refuse
 e2e_expect_equal "5 FACTORY_REFUSED=from_next_module" "$E2E_RC $E2E_OUT" "Refused raised in the next module"

@@ -30,6 +30,43 @@ API:
   own_session(paths, command=None) -> dict or None
   write_heartbeat(paths) -> dict or None
   presence(paths, now) -> dict or None
+  cmd_wait(argv) -> exit status (`flow-factory.sh wait`, plan 1c B16)
+
+wait --max-seconds <n> (design interactive_executor L12, L20) writes the
+heartbeat, takes a snapshot, prints `WAIT_STARTED max_seconds=<n>`, then
+looks again every WAIT_POLL seconds (and refreshes the heartbeat every
+HEARTBEAT_EVERY seconds) until something `next` would act on appears, which
+it names in one line, `WOKE <source> <name>=<value>...`, or until n seconds
+have passed, `WAIT_TIMEOUT max_seconds=<n>`; exit 0 either way, 2 on a usage
+error (line names and the poll Inferred). The sources, each compared with
+the snapshot taken at the start:
+  directive_result  the current directive of a job gains its result file
+  job_changed       a job appears, or its state, directive, pending events
+                    or pending-report file change (a person's command, or
+                    another executor's pass)
+  question          a blocking open question of the job's issue in a job's
+                    clone store has no hold record yet (the B13 scan, read
+                    only; `next`'s scan writes the record, so a question it
+                    has seen does not wake again; this one is not compared
+                    with the snapshot)
+  lease_stale       a lease that was live and fresh (not revoked, launcher
+                    running, heartbeat younger than leaseSeconds) no longer is
+  base_moved        refs/remotes/origin/<base> of a job's base, in the main
+                    checkout, names another commit
+  github_change     at a due sync (state.json's last_sync_at, and at most
+                    once per syncIntervalSeconds of wait's own), the sync's
+                    reads made read only (Pass.sync(read_only=True): no job
+                    created, nothing written): a job's sync fingerprint,
+                    with the issue digest computed in memory from those
+                    reads, differs from the one wait's own first read gave
+                    (not from job.json's sync_seen: in 1c github_change is
+                    Blocked in waiting_operator and needs_human, so next
+                    never writes sync_seen there, and a compare with it
+                    would wake every call)
+  pr_change         a PR read gives a change not yet in the job's
+                    pending_changes
+  issue_labelled    a labelled open issue for which creation row 1 wins
+wait writes nothing but the heartbeat (and, through the engine's git, F/git).
 """
 
 # The guard below must stay verbatim (tests/syspath-guard.test.sh matches it)
@@ -268,3 +305,236 @@ def presence(paths, now):
     if at is None or now - at >= _presence_timeout():
         return None
     return hb
+
+
+# ---------------------------------------------------------------- wait
+
+# wait's poll and heartbeat intervals (plan 1c B16: the heartbeat every 60 s,
+# design interactive_executor L20; the poll Inferred).
+WAIT_POLL = 2
+HEARTBEAT_EVERY = 60
+
+
+def _wait_usage(message):
+    sys.stderr.write(f"flow-factory.sh wait: {message}\n")
+    return 2
+
+
+def _whole(value, default, minimum):
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        return default
+    return value
+
+
+class _Waiter:
+    """wait's snapshot and its compares (see the module doc)."""
+
+    def __init__(self, paths):
+        import _flow_factory_next as fnext
+        import _flow_factory_questions as fquestions
+        self.paths = paths
+        self.fnext = fnext
+        self.fquestions = fquestions
+        self.pass_ = fnext.Pass(paths, "interactive", time.time())
+        self.table = self.pass_.table
+        self.fingerprints = {}
+        self.last_read = None
+
+    # local state ---------------------------------------------------------
+    def _jobs(self):
+        out = {}
+        for n, job in jobs.jobs(self.paths):
+            if not isinstance(job, dict):
+                out[n] = ("unreadable",)
+                continue
+            jdir = jobs.job_dir(self.paths, n)
+            pdir = os.path.join(jdir, "pending")
+            pending = ()
+            if not self.fnext._linked_dir(pdir) and os.path.isdir(pdir):
+                try:
+                    pending = tuple(sorted(x for x in os.listdir(pdir) if jobs.PENDING_NAME.match(x)))
+                except OSError:
+                    pending = ("unlisted",)
+            did = job.get("directive")
+            result = bool(did) and self.fnext._result_present(self.paths, n, did)
+            ddir = os.path.join(jdir, "directives")
+            report = bool(did) and not self.fnext._linked_dir(ddir) and \
+                os.path.lexists(os.path.join(ddir, f"{did}.pending-report.jsonl"))
+            out[n] = (job.get("key"), job.get("state"), did, result, pending, report)
+        return out
+
+    def _leases(self):
+        """The paths of the live, fresh leases of the factory's own job
+        folders (links are not read through, as _live_lease_found)."""
+        out = set()
+        lease_seconds = _whole(jobs.setting("flow.factory.leaseSeconds", 180), 180, 1)
+        jroot = os.path.join(self.paths.fdir, "jobs")
+        if self.fnext._linked_dir(jroot):
+            return out
+        try:
+            folders = sorted(os.listdir(jroot))
+        except OSError:
+            return out
+        now = time.time()
+        for name in folders:
+            ddir = os.path.join(jroot, name, "directives")
+            if self.fnext._linked_dir(os.path.join(jroot, name)) or self.fnext._linked_dir(ddir):
+                continue
+            try:
+                files = sorted(os.listdir(ddir))
+            except OSError:
+                continue
+            for x in files:
+                if not x.endswith(".lease.json"):
+                    continue
+                path = os.path.join(ddir, x)
+                lease = self.fnext._read_json(path)
+                if not isinstance(lease, dict) or lease.get("revoked_at") is not None:
+                    continue
+                beat = jobs.epoch(lease.get("heartbeat_at"))
+                if beat is None or now - beat >= lease_seconds:
+                    continue
+                if fcaller._alive(lease.get("launcher_pid"), lease.get("launcher_start")):
+                    out.add(path)
+        return out
+
+    def _bases(self, job_list):
+        import _flow_factory_git as fgit
+        out = {}
+        for _n, job in job_list:
+            if not isinstance(job, dict) or self.table.kind(job.get("state")) == "terminal":
+                continue
+            base = job.get("base")
+            if not fgit.branch_ok(base) or base in out:
+                continue
+            ref = f"refs/remotes/origin/{base}"
+            try:
+                rc, out_text, _err = fgit.git(self.paths.fdir, ["rev-parse", "--verify", "-q", ref + "^{commit}"],
+                                              self.paths.main, timeout=30)
+            except fgit.GitFailed:
+                rc, out_text = None, ""
+            out[base] = out_text.strip() if rc == 0 else None
+        return out
+
+    def local(self):
+        job_list = jobs.jobs(self.paths)
+        return {"jobs": self._jobs(), "leases": self._leases(), "bases": self._bases(job_list)}
+
+    def compare_local(self, start, now):
+        for n, rec in sorted(now["jobs"].items()):
+            old = start["jobs"].get(n)
+            if old == rec:
+                continue
+            key = rec[0] if len(rec) > 1 else f"issue-{n}"
+            if old is not None and len(old) > 1 and len(rec) > 1 and old[2] == rec[2] and rec[3] and not old[3]:
+                return f"WOKE directive_result job={key} directive={rec[2]}"
+            return f"WOKE job_changed job={key}"
+        for path in sorted(start["leases"] - now["leases"]):
+            return f"WOKE lease_stale directive={os.path.basename(path)[:-len('.lease.json')]}"
+        for base, sha in sorted(start["bases"].items()):
+            if base in now["bases"] and now["bases"][base] != sha:
+                return f"WOKE base_moved ref=refs/remotes/origin/{base}"
+        return None
+
+    # questions ---------------------------------------------------------------
+    def questions(self):
+        occurs = self.table.events.get("question_stored", {}).get("occurs_in", [])
+        for n, job in jobs.jobs(self.paths):
+            if not isinstance(job, dict) or job.get("state") not in occurs:
+                continue
+            wt = job.get("worktree")
+            if not (isinstance(wt, str) and os.path.isdir(wt) and not os.path.islink(wt)):
+                continue
+            try:
+                found = self.fquestions.scan(self.paths, job).questions
+            except Exception:
+                continue
+            for q in found:
+                qid = q.get("id")
+                if isinstance(qid, str) and not os.path.lexists(
+                        os.path.join(jobs.job_dir(self.paths, n), "questions", qid + ".json")):
+                    return f"WOKE question job={job.get('key')} qid={qid}"
+        return None
+
+    # GitHub ------------------------------------------------------------------
+    def github(self):
+        """The read-only sync when one is due; a WOKE line or None."""
+        now = time.time()
+        try:
+            state = jobs.read_state(self.paths)
+        except ff.Refused:
+            return None
+        interval = _whole(jobs.setting("flow.factory.syncIntervalSeconds", 60), 60, 0)
+        last = jobs.epoch(state.get("last_sync_at"))
+        if not (last is None or now - last >= interval):
+            return None
+        if self.last_read is not None and now - self.last_read < max(interval, WAIT_POLL):
+            return None
+        self.last_read = now
+        p = self.fnext.Pass(self.paths, "interactive", now)
+        p.scanned = jobs.jobs(self.paths)
+        p.sync_due = True
+        p.sync(read_only=True)
+        for n in p.wake_issues:
+            return f"WOKE issue_labelled issue={n}"
+        occurs = self.table.events.get("github_change", {}).get("occurs_in", [])
+        for n, job in p.scanned:
+            if not isinstance(job, dict) or self.table.kind(job.get("state")) == "terminal":
+                continue
+            fresh = [f for f in p.fresh_changes.get(n) or [] if f not in (job.get("pending_changes") or [])]
+            if fresh:
+                return f"WOKE pr_change job={job.get('key')} change={fresh[0]}"
+            if job.get("state") not in occurs:
+                continue
+            jp = self.fnext.JobPass(p, n, job, holds=0, open_jobs=0)
+            entry = p.issue_sync.get(n)
+            if entry is None:
+                continue
+            try:
+                fp = jp.sync_fingerprint(digest=jp.issue_set_data(entry["snapshot"])["digest"])
+            except (ff.Refused, ValueError, KeyError, self.fnext.FactFailed):
+                continue
+            if fp is None:
+                continue
+            seen = self.fingerprints.setdefault((n, job.get("key")), fp)
+            if fp != seen:
+                return f"WOKE github_change job={job.get('key')}"
+        return None
+
+
+def cmd_wait(argv):
+    max_seconds = None
+    args = list(argv)
+    while args:
+        a = args.pop(0)
+        if a == "--max-seconds" and args:
+            value = args.pop(0)
+        elif a.startswith("--max-seconds="):
+            value = a.split("=", 1)[1]
+        else:
+            return _wait_usage(f"unknown argument {a} (takes --max-seconds <n>)")
+        if not value.isdigit() or int(value) < 1:
+            return _wait_usage(f"--max-seconds takes a whole number of seconds of at least 1, not {value!r}")
+        max_seconds = int(value)
+    if max_seconds is None:
+        return _wait_usage("--max-seconds <n> is required")
+    begun = time.monotonic()
+    paths = jobs.resolve()
+    write_heartbeat(paths)
+    beat = time.monotonic()
+    w = _Waiter(paths)
+    start = w.local()
+    line = w.questions() or w.github()
+    print(f"WAIT_STARTED max_seconds={max_seconds}", flush=True)
+    while line is None:
+        left = max_seconds - (time.monotonic() - begun)
+        if left <= 0:
+            print(f"WAIT_TIMEOUT max_seconds={max_seconds}", flush=True)
+            return 0
+        time.sleep(min(WAIT_POLL, left))
+        if time.monotonic() - beat >= HEARTBEAT_EVERY:
+            write_heartbeat(paths)
+            beat = time.monotonic()
+        line = w.compare_local(start, w.local()) or w.questions() or w.github()
+    print(line, flush=True)
+    return 0
