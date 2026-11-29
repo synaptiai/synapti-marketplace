@@ -363,6 +363,25 @@ artifacts:
   - and judge a lease live from its fields; the io-folder probe still picks the job
     and the engine's own checks ignore anything a worker fakes
   question_id: q-20261126T134923Z-99b25f
+- type: escalation-asked
+  captured_at: '2026-11-29T14:09:29Z'
+  question_id: q-20261129T140927Z-1197d6
+  blocking: soft
+  class: decision
+  command: /flow:start 356 wave planning
+  situation:
+  - Phase 1c waves take 8-13 hours each
+  - mostly local test runs (full factory suite about 5 h per wave on one shared machine)
+    and three agents run one after another.
+- type: escalation-resolved
+  captured_at: '2026-11-29T14:15:47Z'
+  escalation_field: options
+  outcome:
+  - Open a draft PR so CI runs the full suite on 7 Linux shards and macOS (about 45
+    min)
+  - and stop running the full suite locally each wave; local runs cover only touched
+    files
+  question_id: q-20261129T140927Z-1197d6
 ---
 
 ## Specification
