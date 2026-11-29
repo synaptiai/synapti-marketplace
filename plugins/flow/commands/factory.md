@@ -109,7 +109,18 @@ printf 'LOOP_FILE=%s\n' .claude/flow-loop-factory.md
 
 ## `/flow:factory runner start`
 
-Starts the headless runner, detached from this session: it runs `next --executor headless` every 15 seconds and parks questions for an answer on GitHub, as a scheduled runner does. Run this as one Bash command on its own, with nothing before or after it, where `<FLOW_FACTORY>` is the path the `next` block prints:
+Starts the headless runner, detached from this session: it runs `next --executor headless` every 15 seconds and parks questions for an answer on GitHub, as a scheduled runner does.
+
+First get the engine's path. If a `next` block ran earlier in this session, use the `FLOW_FACTORY=<path>` line it printed. Otherwise run this block, which finds the plugin the same way the `next` block does and prints only that line:
+
+```bash
+# FACTORY_PATH_BLOCK_BEGIN
+FLOW_ROOT="$(__fr="${CLAUDE_PLUGIN_ROOT:-}";[ -x "$__fr/bin/cascade-resolve.sh" ]||__fr=$({ printf '%s\n' plugins/flow;ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/synapti-marketplace/flow/*/ 2>/dev/null|sort -Vr;printf '%s\n' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/marketplaces/synapti-marketplace/plugins/flow"; }|while read -r __p;do [ -x "${__p%/}/bin/cascade-resolve.sh" ]&&{ printf '%s\n' "${__p%/}";break;};done);printf '%s\n' "$__fr")"
+printf 'FLOW_FACTORY=%s\n' "$FLOW_ROOT/bin/flow-factory.sh"
+# FACTORY_PATH_BLOCK_END
+```
+
+Then run this as one Bash command on its own, with nothing before or after it, where `<FLOW_FACTORY>` is that path:
 
 ```text
 <FLOW_FACTORY> runner start

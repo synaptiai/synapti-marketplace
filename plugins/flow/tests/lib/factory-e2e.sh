@@ -1466,3 +1466,38 @@ fe_digest() {
     done
   } | _e2e_art
 }
+
+# fe_result_set <n> — job issue-<n>'s result set (design interactive_executor
+# L32-L33, plan 1c B19), printed as one line of JSON with sorted keys:
+#   state     job.json's state
+#   branch    job.json's branch
+#   head      the commit the job branch names in the job's clone (job.json's
+#             head_sha is written only by the push, a later phase)
+#   labels    the issue's labels in the gh world, sorted
+#   answered  every record of the clone's question store (.flow/questions),
+#             as {id, status, answer}, sorted by id (the store's times left out)
+#   pr, gate, ledger, spec_hash, decisions  job.json's pr, gate, ledger,
+#             spec_hash and recommended_decisions, null when absent: no 1c
+#             code writes them, so both sides must show null
+# Timestamps, pids, session ids, attempt counts, cost and events.jsonl are
+# not in it (L33). A value that cannot be read prints as the string
+# "unreadable: <why>", so it cannot compare equal to a real one by accident.
+fe_result_set() {
+  local j wt head labels answered
+  j="$(fe_factory_dir)/jobs/issue-$1/job.json"
+  wt=$(jq -r '.worktree // empty' "$j" 2>/dev/null)
+  if [ -n "$wt" ] && head=$(git -C "$wt" rev-parse -q --verify "refs/heads/$(jq -r '.branch // ""' "$j")" 2>&1); then :
+  else head="unreadable: no job branch in ${wt:-no clone}"; fi
+  labels=$(jq -c --arg n "$1" '(.issues[$n].labels // []) | sort' "$FE_WORLD" 2>/dev/null) || labels='"unreadable: world"'
+  answered=$("$(fe_python)" -I -c 'import glob, json, os, sys, yaml
+out = []
+for p in sorted(glob.glob(os.path.join(sys.argv[1], ".flow", "questions", "*.yaml"))):
+    d = yaml.safe_load(open(p, encoding="utf-8")) or {}
+    out.append({"id": d.get("id"), "status": d.get("status"), "answer": d.get("answer")})
+print(json.dumps(sorted(out, key=lambda r: str(r["id"]))))' "${wt:-/nonexistent}" 2>&1) || answered=$(jq -cn --arg e "$answered" '"unreadable: " + $e')
+  jq -cS --arg head "$head" --argjson labels "$labels" --argjson answered "$answered" \
+    '{state, branch, head: $head, labels: $labels, answered: $answered,
+      pr: (.pr // null), gate: (.gate // null), ledger: (.ledger // null), spec_hash: (.spec_hash // null),
+      decisions: (.recommended_decisions // null)}' "$j" 2>/dev/null \
+    || printf '"unreadable: %s"\n' "$j"
+}
