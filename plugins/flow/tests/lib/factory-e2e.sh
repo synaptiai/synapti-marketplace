@@ -477,6 +477,104 @@ fe_record_token_check() {
   fe_record_edit "d['probes']['P3']['facts'] = {'worker_token': {'repo': '${2:-flow-e2e/scratch}', 'api': '$1'}}"
 }
 
+# fe_record_context [--path <PATH>] <launchd|cron> [other] [--tool-changed]
+# — key the scratch record to the launch context a fe_detached call (or a
+# fe_session_stub call) that follows will compute (plan 1c B17 step 7): the
+# environment group's keyed_on and P13's entry, and each of its parts, get
+# the context, the sha256 of the product's plist or cron text
+# (launch_context_texts) and the PATH, with the tool and interpreter keys
+# that call will find (tool_versions, as P13 records them), computed by the
+# plugin under test in the scratch environment (fixture setup, not an
+# expected value). --path gives that call's PATH, when it sets one; P13's
+# result is go. With other the hash is of a different text; with
+# --tool-changed P13's own timeout_path (entry and parts) is another path, so
+# the call re-runs P13 in a context the record already holds.
+fe_record_context() {
+  local path="" ctx other="" tool=""
+  if [ "${1:-}" = --path ]; then path="$2"; shift 2; fi
+  ctx="$1"; shift
+  while [ $# -gt 0 ]; do
+    case "$1" in other) other=1 ;; --tool-changed) tool=1 ;; esac
+    shift
+  done
+  if ! _fe_in_scratch env ${path:+PATH="$path"} "$(fe_python)" -I - "$E2E_ACTIVE_PLUGIN/bin" "$ctx" "$other" "$tool" 2> "$E2E_DIR/fe-record-context.err" <<'PY'
+import hashlib, json, os, sys
+bin_dir, ctx, other, tool = sys.argv[1:5]
+sys.path.insert(0, bin_dir)
+import _flow_factory as ff
+import _flow_factory_jobs as jobs
+paths = jobs.resolve(create=False)
+wanted = dict(ff.tool_versions(ff.find_tools()), interpreter=os.path.realpath(sys.executable))
+wanted.update(ff.launch_context_keys(ctx, paths.main, paths.fdir))
+if other:
+    wanted["launch_context_sha256"] = hashlib.sha256(b"another plist").hexdigest()
+rec_path = os.path.join(paths.fdir, "probes.json")
+with open(rec_path, encoding="utf-8") as f:
+    d = json.load(f)
+d["groups"]["environment"]["keyed_on"].update(wanted)
+own = dict(wanted)
+if tool:
+    own["timeout_path"] = "/elsewhere/bin/timeout"
+p13 = d["probes"]["P13"]
+p13["result"] = "go"
+p13["keyed_on"] = dict(own)
+for part in (p13.get("parts") or {}).values():
+    part["result"] = "go"
+    part["keyed_on"] = dict(own)
+with open(rec_path + ".t", "w", encoding="utf-8") as f:
+    json.dump(d, f, indent=1)
+    f.write("\n")
+os.replace(rec_path + ".t", rec_path)
+PY
+  then
+    _e2e_result fail "fe_record_context $ctx${other:+ other}${tool:+ --tool-changed} keyed the record ($(tail -n 3 "$E2E_DIR/fe-record-context.err" | tr '\n' ' '))"
+    return 1
+  fi
+  printf 'probe record keyed to the %s context%s%s%s\n' "$ctx" "${path:+ (a given PATH)}" "${other:+, another hash}" \
+    "${tool:+, P13 under another timeout path}" | fe_art
+}
+
+# fe_record_approval [--path <PATH>] [other] [--age <s>] — write the record's
+# launch_context_approval for the scratch environment (or the given PATH):
+# launchd_sha256 and cron_sha256 of the product's texts, written_at now (or
+# <s> seconds ago), as the approval step writes it (fixture setup). With
+# other, hashes of a different text.
+fe_record_approval() {
+  local path="" other="" age=""
+  if [ "${1:-}" = --path ]; then path="$2"; shift 2; fi
+  while [ $# -gt 0 ]; do
+    case "$1" in other) other=1 ;; --age) age="$2"; shift ;; esac
+    shift
+  done
+  if ! _fe_in_scratch env ${path:+PATH="$path"} "$(fe_python)" -I - "$E2E_ACTIVE_PLUGIN/bin" "$other" "${age:-0}" 2> "$E2E_DIR/fe-record-approval.err" <<'PY'
+import hashlib, json, os, sys, time
+bin_dir, other, age = sys.argv[1:4]
+sys.path.insert(0, bin_dir)
+import _flow_factory as ff
+import _flow_factory_jobs as jobs
+paths = jobs.resolve(create=False)
+plist, cron = ff.launch_context_texts(paths.main, paths.fdir)
+if other:
+    plist, cron = plist + "other", cron + "other"
+rec_path = os.path.join(paths.fdir, "probes.json")
+with open(rec_path, encoding="utf-8") as f:
+    d = json.load(f)
+d["launch_context_approval"] = {
+    "launchd_sha256": hashlib.sha256(plist.encode()).hexdigest(),
+    "cron_sha256": hashlib.sha256(cron.encode()).hexdigest(),
+    "written_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - int(age)))}
+with open(rec_path + ".t", "w", encoding="utf-8") as f:
+    json.dump(d, f, indent=1)
+    f.write("\n")
+os.replace(rec_path + ".t", rec_path)
+PY
+  then
+    _e2e_result fail "fe_record_approval wrote the approval ($(tail -n 3 "$E2E_DIR/fe-record-approval.err" | tr '\n' ' '))"
+    return 1
+  fi
+  printf 'launch-context approval written%s%s\n' "${other:+ for another text}" "${age:+, $age s old}" | fe_art
+}
+
 _fe_record() {
   local named="$1" edits="$2" fdir gitv common
   _fe_need_repo || return 97

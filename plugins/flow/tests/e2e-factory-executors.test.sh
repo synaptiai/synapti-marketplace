@@ -4278,3 +4278,131 @@ fe_detached env FE_PCT=50%off PATH="$E2E_DIR/shims:$E2E_BIN:$PATH" "$EX_W" runne
 e2e_expect_equal 0 "$E2E_RC" "print-launchd with the factory disabled"
 e2e_expect_equal same "$(printf '%s\n' "$E2E_OUT" | cmp -s - "$E2E_DIR/runner.plist" && echo same || echo differs)" "the plist with the factory disabled"
 fi
+
+# The scheduled context (plan 1c B17 step 3, 3a; decisions O2). Ways it can
+# be wrong, written down before the checks:
+#   RN9   a record keyed to the runner's own plist re-runs P13 or spends
+#   RN-G1 a disabled factory runs a pass, or P13's record is rewritten
+#   RN-F1 a session hides FLOW_FACTORY_LAUNCH_CONTEXT and passes case (2),
+#         or its refusal re-runs P13 and rewrites the record
+#   RN-O2 next or probe claiming an unmatched context runs, or the claim is
+#         checked after the enabled gate; a caller with no claim is refused;
+#         next --scheduled is a usage error
+#   RN10r the printed plist or cron line, run as launchd or cron runs it,
+#         does not pass the check its own record holds
+ex_p13n() { find "$EX_F/evidence" -maxdepth 1 -name 'P13-*' 2>/dev/null | wc -l | tr -d ' '; }
+ex_spent() { jq -r .spend.spent_usd "$EX_F/probes.json"; }
+ex_recsum() { _e2e_sha256 "$EX_F/probes.json"; }
+# ex_sched — ex_base with the probe fixtures' timeout stand-in, which answers
+# --version as coreutils does: P13's tool keys read every tool's version.
+ex_sched() { ex_base; cp "$FE_FIXTURES/bin/timeout" "$E2E_BIN/timeout"; }
+
+if ex_run RN9; then
+_flow_test_begin "runner: run --scheduled with a record keyed to its own plist runs a pass, re-running and spending nothing; with the factory disabled it runs none (RN9, RN-G1)"
+fe_new ex-rn9-scheduled
+# Source: design phasing L31 (run --scheduled re-runs P13 only when the
+# record does not match); plan B17 interface contract (order: argument
+# check, launch-context check, runner.lock, enabled gate, passes).
+e2e_describe "a record keyed to the launchd context fe_detached computes; run --scheduled --once --no-merge with FLOW_FACTORY_LAUNCH_CONTEXT=launchd under fe_detached; then the same with flow.factory.enabled false"
+ex_sched
+fe_record_context launchd
+EX_SPENT0=$(ex_spent)
+fe_detached env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$EX_W" run --scheduled --once --no-merge
+e2e_expect_equal 0 "$E2E_RC" "run --scheduled ($E2E_OUT $E2E_ERR)"
+e2e_expect_out "PASS p1 "
+e2e_expect_equal "1 0 $EX_SPENT0" "$(ex_seq) $(ex_p13n) $(ex_spent)" "pass_seq, P13 evidence folders, spent_usd"
+ex_tier '.flow.factory.enabled = false'
+EX_SUM=$(ex_recsum)
+fe_detached env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$EX_W" run --scheduled --once --no-merge
+e2e_expect_equal 5 "$E2E_RC" "run --scheduled with the factory disabled"
+e2e_expect_equal "FACTORY_REFUSED=disabled next: set flow.factory.enabled" "$(printf '%s\n' "$E2E_OUT" | grep -v '^RUNNER_STARTED')" "stdout but the start line"
+e2e_expect_equal "1 0 $EX_SUM" "$(ex_seq) $(ex_p13n) $(ex_recsum)" "pass_seq, P13 evidence folders, the record's sha256"
+fi
+
+if ex_run RNF1; then
+_flow_test_begin "runner: run --scheduled from a session is refused before P13, whatever the record holds (RN-F1)"
+fe_new ex-rnf1-session
+# Source: plan B17 case (2) (no claude ancestor; a P13 re-run from a process
+# with a claude ancestor is refused before it writes the record).
+e2e_describe "below a claude-named ancestor in auto and in default mode, FLOW_FACTORY_LAUNCH_CONTEXT=launchd run --scheduled --once --no-merge, with a record keyed to the stub's own PATH and cwd, then keyed to another hash"
+ex_sched
+for EX_K in same other; do
+  if [ "$EX_K" = same ]; then fe_record_context launchd; else fe_record_context launchd other; fi
+  EX_SUM=$(ex_recsum)
+  for EX_M in auto default; do
+    fe_session_stub "s-$EX_K-$EX_M" "$EX_M" env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$EX_W" run --scheduled --once --no-merge
+    e2e_expect_equal 5 "$E2E_RC" "$EX_K record, $EX_M mode"
+    e2e_expect_out "FACTORY_REFUSED=launch_context check=claude_session"
+    e2e_expect_equal "0 0 $EX_SUM" "$(ex_seq) $(ex_p13n) $(ex_recsum)" "$EX_K record, $EX_M mode: pass_seq, P13 evidence folders, the record's sha256"
+    fe_session_stub_end "s-$EX_K-$EX_M"
+  done
+done
+fi
+
+if ex_run RNO2; then
+_flow_test_begin "runner: next and probe claiming an unmatched launch context are refused before the enabled gate; with no claim, or a matching one, they run (RN-O2)"
+fe_new ex-rno2-claim
+# Source: decisions O2 (next and probe are refused only when they claim a
+# launch context, --scheduled or FLOW_FACTORY_LAUNCH_CONTEXT, that does not
+# match the record); plan B17 step 3a (next's check before the enabled
+# gate; --scheduled with the variable unset is refused, exit 5).
+e2e_describe "a record keyed to another hash: next and probe --environment with FLOW_FACTORY_LAUNCH_CONTEXT=launchd under fe_detached, next also with the factory disabled; next --scheduled with no variable; controls: next with no claim, and next --scheduled with the variable and a record keyed to that context"
+ex_sched
+mkdir -p "$E2E_REPO/.decisions"
+printf '## Phase 0 decisions\n\n- budget: $25 cap on total model spend\n' > "$E2E_REPO/.decisions/issue-353.md"
+fe_record_context launchd other
+EX_SUM=$(ex_recsum)
+EX_REF="FACTORY_REFUSED=launch_context check=context_mismatch next: start it from the runner's plist (flow-factory.sh runner print-launchd) or without FLOW_FACTORY_LAUNCH_CONTEXT and --scheduled"
+fe_detached env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$EX_W" next --executor headless
+e2e_expect_equal "5 $EX_REF" "$E2E_RC $E2E_OUT" "next claiming launchd"
+fe_detached env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$EX_W" probe --environment
+e2e_expect_equal "5 $EX_REF" "$E2E_RC $E2E_OUT" "probe --environment claiming launchd"
+ex_tier '.flow.factory.enabled = false'
+fe_detached env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$EX_W" next --executor headless
+e2e_expect_equal "5 $EX_REF" "$E2E_RC $E2E_OUT" "next claiming launchd, the factory disabled"
+ex_tier '.flow.factory.enabled = true'
+fe_detached "$EX_W" next --executor headless --scheduled
+e2e_expect_equal "5 FACTORY_REFUSED=launch_context check=context_unset next: --scheduled claims the context FLOW_FACTORY_LAUNCH_CONTEXT names (launchd or cron), which is not set" "$E2E_RC $E2E_OUT" "next --scheduled with no variable"
+e2e_expect_equal "0 $EX_SUM" "$(ex_seq) $(ex_recsum)" "pass_seq and the record's sha256 after the refusals"
+fe_detached "$EX_W" next --executor headless
+e2e_expect_equal 0 "$E2E_RC" "next with no claim ($E2E_OUT)"
+fe_record_context launchd
+fe_detached env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$EX_W" next --executor headless --scheduled
+e2e_expect_equal 0 "$E2E_RC" "next --scheduled claiming the recorded context ($E2E_OUT)"
+e2e_expect_equal 2 "$(ex_seq)" "pass_seq after the two controls"
+fi
+
+if ex_run RN10r; then
+_flow_test_begin "runner: the printed plist and cron line, run as launchd and cron run them, pass their own launch-context check (RN10r)"
+fe_new ex-rn10r-templates
+# Source: design runner L28 (the plist sets PATH, WorkingDirectory and
+# extraEnv explicitly); decisions "One runner plist"; plan B17 RN10r.
+e2e_describe "runner print-launchd: its ProgramArguments with --watch replaced by --once, under fe_detached with its EnvironmentVariables, a record keyed to that plist; then print-cron's command, unescaped, through /bin/sh -c, with a record keyed to the cron line"
+ex_sched
+fe_detached "$EX_W" runner print-launchd
+printf '%s\n' "$E2E_OUT" > "$E2E_DIR/runner.plist"
+"$(fe_python)" -I - "$E2E_DIR/runner.plist" > "$E2E_DIR/plist-run" <<'PY'
+import plistlib, shlex, sys
+p = plistlib.load(open(sys.argv[1], "rb"))
+env = p["EnvironmentVariables"]
+args = ["--once" if a == "--watch" else a for a in p["ProgramArguments"]]
+print(env["PATH"])
+print(" ".join(shlex.quote("%s=%s" % kv) for kv in sorted(env.items())) + " " + " ".join(shlex.quote(a) for a in args))
+PY
+EX_PPATH=$(sed -n 1p "$E2E_DIR/plist-run")
+fe_record_context --path "$EX_PPATH" launchd
+fe_detached /bin/sh -c "env $(sed -n 2p "$E2E_DIR/plist-run")"
+e2e_expect_equal 0 "$E2E_RC" "the plist's command with --once ($E2E_OUT $E2E_ERR)"
+e2e_expect_out "PASS p1 "
+fe_detached "$EX_W" runner print-cron
+EX_CRUN=$(printf '%s' "$E2E_OUT" | sed 's/^[^ ]* [^ ]* [^ ]* [^ ]* [^ ]* //; s/\\%/%/g; s/ run --watch / run --once /')
+EX_CPATH=$("$(fe_python)" -I -c 'import shlex, sys
+for w in shlex.split(sys.argv[1]):
+    if w.startswith("PATH="):
+        print(w[5:]); break' "$EX_CRUN")
+fe_record_context --path "$EX_CPATH" cron
+fe_detached /bin/sh -c "$EX_CRUN"
+e2e_expect_equal 0 "$E2E_RC" "the cron command with --once ($E2E_ERR)"
+e2e_expect_equal 1 "$(grep -c ' PASS p2 ' "$EX_F/runner.log")" "the cron run's pass in runner.log"
+e2e_expect_equal 2 "$(ex_seq)" "pass_seq"
+fi

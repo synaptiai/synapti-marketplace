@@ -1091,6 +1091,15 @@ _fp_env_run() {
     --github-api "$(e2e_stub_url api)" "$@"
 }
 
+# _fp_approve — the approval step from a person's terminal (plan 1c B17 step
+# 3c; decisions O11): a P13 run in a context the record holds no P13 go for
+# spends on its claude -p turn only with an unused approval for this
+# context's hash, and uses it up.
+_fp_approve() {
+  fe_person_terminal x "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" probe --environment --approve-launch-context
+  e2e_expect_equal "0" "$E2E_RC" "the approval step ($E2E_OUT)"
+}
+
 # _fp_env_after — the checks every environment scenario ends with (E4, E10).
 _fp_env_after() {
   e2e_expect_equal "$FP_HEAD_BEFORE" "$(cd "$E2E_REPO" && command git rev-parse HEAD)" "the scratch repository's HEAD"
@@ -1488,8 +1497,9 @@ e2e_expect_equal "no" "$([ -e "$E2E_REPO/$FP_REC" ] && echo yes || echo no)" "a 
 _fp_env_after
 
 _flow_test_begin "environment: --launch-context in a launchd context records P13, deferred to the scheduled runner's phase (E11)"
-_fp_env_scenario fp-env-lc-run "detached from any terminal with FLOW_FACTORY_LAUNCH_CONTEXT=launchd, P13's checks run, a trivial claude -p is charged, and P13 is deferred"
+_fp_env_scenario fp-env-lc-run "detached from any terminal with FLOW_FACTORY_LAUNCH_CONTEXT=launchd, after the approval step, P13's checks run, a trivial claude -p is charged, and P13 is deferred"
 e2e_describe "run through tests/fixtures/factory/detach.py, which starts it in a new session with no controlling terminal"
+_fp_approve
 _e2e_exec env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$FP_DETACH_PY" "$FP_FIXTURES/detach.py" "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" probe --environment \
   --sandbox "$FP_SANDBOX" --github-api "$(e2e_stub_url api)" --launch-context
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
@@ -1501,6 +1511,7 @@ e2e_expect_equal "1" "$(_fp_launches)" "claude -p starts"
 e2e_expect_equal "0.42" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]')" "spent_usd"
 e2e_expect_equal "launchd" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["groups"]["environment"]["keyed_on"]["launch_context"]')" "keyed_on launch_context"
 e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if len(d["groups"]["environment"]["keyed_on"]["launch_context_sha256"]) == 64 else "no"')" "keyed_on holds the plist's hash"
+e2e_expect_equal "absent" "$(_fp_get "$E2E_REPO/$FP_REC" '"present" if "launch_context_approval" in d else "absent"')" "the approval after its use"
 _fp_env_after
 e2e_describe "the same launchd context runs it again, as each load or tick does: P13 is current, so nothing runs and nothing is spent"
 _e2e_exec env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$FP_DETACH_PY" "$FP_FIXTURES/detach.py" "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" probe --environment \
@@ -1514,6 +1525,7 @@ _flow_test_begin "environment: P13's claude_p part is not_run when the API refus
 _fp_env_scenario fp-env-lc-apierror "in a launchd context the trivial claude -p ends as Claude Code ends a \
 run refused for a usage limit: the claude_p part is not_run with the API's answer, never no-go, and nothing is charged"
 printf 'apierror\n' > "$E2E_BIN/claude-behaviour"
+_fp_approve
 _e2e_exec env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$FP_DETACH_PY" "$FP_FIXTURES/detach.py" \
   "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" probe --environment \
   --sandbox "$FP_SANDBOX" --github-api "$(e2e_stub_url api)" --launch-context
@@ -1543,6 +1555,7 @@ FP_CRON=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^CRON_LINE=//p')
 FP_HAS=no
 case "$FP_CRON" in *" --model "*) FP_HAS=yes ;; esac
 e2e_expect_equal "no" "$FP_HAS" "the cron line passes a model ($FP_CRON)"
+_fp_approve
 _e2e_exec env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$FP_DETACH_PY" "$FP_FIXTURES/detach.py" \
   "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" probe --environment \
   --sandbox "$FP_SANDBOX" --github-api "$(e2e_stub_url api)" --launch-context --model claude-sonnet-5-5
@@ -1691,8 +1704,9 @@ _fp_env_after
 FP_P13='(lambda p: "%s %s %s" % (p["parts"]["claude_p"]["result"], ('"$FP_UNSEEN"')(p),
   d["spend"]["spent_usd"]))(d["probes"]["P13"])'
 FP_P13_SAID='d["probes"]["P13"]["parts"]["claude_p"]["reason"]'
-e2e_describe "P13 in a launchd context: claude exits before printing any event (E21)"
+e2e_describe "P13 in a launchd context, after the approval step: claude exits before printing any event (E21)"
 printf 'noevent\n' > "$E2E_BIN/claude-behaviour"
+_fp_approve
 _fp_lc_unanswered
 e2e_expect_equal "no-go ['claude_p', 'fallback', 'result'] 0" "$(_fp_get "$E2E_REPO/$FP_REC" "$FP_P13")" \
   "claude_p, P13's no-go parts and fallback, and spent_usd"
@@ -1700,8 +1714,9 @@ e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '("yes" if "If credentials
   in (d["probes"]["P13"].get("fallback") or "") else d["probes"]["P13"].get("fallback"))')" "P13's fallback"
 e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if "before printing any event: Invalid API key" in '"$FP_P13_SAID"' else '"$FP_P13_SAID")" "claude_p's reason"
 e2e_expect_equal "1" "$(_fp_launches)" "claude -p starts"
-e2e_describe "P13 in a launchd context: the API refuses claude's run"
+e2e_describe "P13 in a launchd context, after a second approval (the no-go entry is no go for the same hash): the API refuses claude's run"
 printf 'apierror\n' > "$E2E_BIN/claude-behaviour"
+_fp_approve
 _fp_lc_unanswered
 e2e_expect_equal "not_run [] 0" "$(_fp_get "$E2E_REPO/$FP_REC" "$FP_P13")" \
   "claude_p, P13's no-go parts and fallback, and spent_usd"
@@ -1746,6 +1761,7 @@ FP_D+=" the parts it saw and a not_run part naming the error, its cost is the ru
 FP_D+=" spend holds that limit once"
 _fp_env_scenario fp-env-lc-run-error "$FP_D"
 _fp_inject 'popen-error --max-budget-usd'
+_fp_approve
 _fp_closed_api
 _fp_lc_unanswered
 e2e_expect_equal "not_run yes 0.5 0.5 go" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda p: "%s %s %s %s %s" % (
@@ -4085,9 +4101,11 @@ for FP_ORDER in "launchd cron" "cron launchd"; do
   FP_D="P13 under $FP_A, then P11, P3, P7 and P15, then P13 under $FP_B with the same tools: only P13's entry"
   FP_D+=" holds a launch context, it holds $FP_B, and nothing is stale"
   _fp_env_scenario "fp-stale-lc-$FP_A-$FP_B" "$FP_D"
+  _fp_approve
   _fp_lc_run "$FP_A"
   _fp_env_run
   e2e_expect_equal "0" "$E2E_RC" "exit status of the environment run ($E2E_OUT $E2E_ERR)"
+  _fp_approve
   _fp_lc_run "$FP_B"
   e2e_expect_equal "$FP_B" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P13"]["keyed_on"]["launch_context"]')" \
     "P13's launch context"
@@ -4132,6 +4150,7 @@ _flow_test_begin "environment: a launchd tick runs P13 again when P13's own keye
 FP_D="P13 under launchd on claude 2.1.322; claude becomes 2.1.330 and probe --environment --only P15 records the group"
 FP_D+=" under it; P13 is stale, and the next tick runs it again although the group's keyed_on matches the tick"
 _fp_env_scenario fp-env-lc-stale-entry "$FP_D"
+_fp_approve
 _fp_lc_run launchd
 printf '2.1.330 (Claude Code)\n' > "$E2E_BIN/claude-version"
 _fp_env_run -- --only P15
@@ -4144,25 +4163,36 @@ _flow_test_begin "environment: a launchd tick runs P13 again when one of its par
 FP_D="P13 under launchd, then its claude_p part's keyed_on is set to claude 2.1.300 while the entry keeps 2.1.322:"
 FP_D+=" the part is stale, and the next tick runs P13 again"
 _fp_env_scenario fp-env-lc-stale-part "$FP_D"
+_fp_approve
 _fp_lc_run launchd
 _fp_record_edit 'd["probes"]["P13"]["parts"]["claude_p"]["keyed_on"]["claude_version"] = "2.1.300 (Claude Code)"'
 _fp_lc_again "PROBES_STALE=P13/claude_p claude_version" 2
 
-_flow_test_begin "environment: a launchd tick runs P13 again when P13 carries no keyed_on of its own (E11)"
+_flow_test_begin "environment: a launchd tick runs P13 again when P13 carries no keyed_on of its own, without its paid turn (E11)"
 FP_D="P13 under launchd, then its entry and parts lose their keyed_on and ran_at, as one written before they"
-FP_D+=" existed: nothing shows it current, so the next tick runs it again and stamps it"
+FP_D+=" existed: nothing shows it current, so the next tick runs it again and stamps it; an entry with no keyed_on"
+FP_D+=" cannot show the same hash and no approval is left, so its claude_p part is not_run approval and claude -p"
+FP_D+=" is not started again (decisions O11)"
 _fp_env_scenario fp-env-lc-unstamped "$FP_D"
+_fp_approve
 _fp_lc_run launchd
 _fp_record_edit '
 for v in [d["probes"]["P13"]] + list(d["probes"]["P13"]["parts"].values()):
     v.pop("keyed_on", None)
     v.pop("ran_at", None)'
-_fp_lc_again none 2
+_fp_lc_run launchd
+e2e_expect_equal "1" "$(_fp_launches)" "claude -p starts after the second tick"
+e2e_expect_out '"current": []'
+e2e_expect_equal "not_run approval" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P13"]["parts"]["claude_p"]["result"], d["probes"]["P13"]["parts"]["claude_p"]["reason"])')" "the claude_p part after the second tick"
+e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda p: "yes" if all(isinstance(v.get("keyed_on"), dict)
+  for v in [p] + list(p["parts"].values())) else p)(d["probes"]["P13"])')" "P13 and each of its parts carry a keyed_on"
+_fp_env_after
 
 _flow_test_begin "environment: a launchd tick after an environment run on the same tools still finds P13 current (E11)"
 FP_D="P13 under launchd, then probe --environment --only P15 on the same tools, which adds sandbox to the group:"
 FP_D+=" the next tick lists P13 as current and spends nothing"
 _fp_env_scenario fp-env-lc-same-tools "$FP_D"
+_fp_approve
 _fp_lc_run launchd
 _fp_env_run -- --only P15
 e2e_expect_equal "0" "$E2E_RC" "exit status of the environment run ($E2E_OUT $E2E_ERR)"
@@ -6592,6 +6622,172 @@ fe_origin_local
 (cd "$E2E_REPO" && git rm -q .claude/settings.flow.json && git -c user.email=e2e@example.invalid -c user.name=e2e commit -q -m local)
 _fp_warn_run FLOW_USER_SETTINGS="$E2E_DIR/user-journal.json"
 e2e_expect_line "$FP_WARN_CONFIRM"
+
+# The scheduled runner's P13 re-check (plan 1c B17 steps 3, 3b, 3c;
+# decisions O6, O11). These scenarios sit here, not in the executors file
+# the plan names, because they need this file's P13 stand-ins (claude, gh,
+# timeout, security, the local origin). Ways it can be wrong, written down
+# before the checks:
+#   RN8   a scheduled runner whose re-checked P13 fails a check starts a pass,
+#         or says nothing in runner.log
+#   RN-P1 the re-run's paid turn starts with no room in the cap
+#   RN-P2 the re-run in a context the record holds go for skips its paid
+#         part, or the "same context" test reads the group's keyed_on
+#   RN-A1 a new context spends without an approval; an approval serves
+#         twice, another hash, or after 3600 s; the approval step runs from
+#         a process with no terminal, a claude ancestor or the variable set
+#   RN-G1b the enabled gate runs before the P13 re-check
+#   RN-P3 P13 runs twice, or a pass runs while P13 checks
+# _fp_rn_base <name> <description> — an environment scenario with the
+# factory enabled, the claude stand-in costing 0.07 and a record holding the
+# environment group with no launch-context keys and no approval.
+_fp_rn_base() {
+  _fp_env_scenario "$1" "$2"
+  e2e_user_settings '{"flow": {"factory": {"enabled": true, "worker": {"ghTokenKeychainService": "flow-factory-gh-token"}}}}'
+  printf 'ok 0.07\n' > "$E2E_BIN/claude-behaviour"
+  _fp_env_run -- --only P15
+  e2e_expect_equal "0" "$E2E_RC" "the environment run that writes the record ($E2E_OUT $E2E_ERR)"
+  FP_F="$E2E_REPO/.flow/factory"
+  FP_W="$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh"
+}
+# _fp_sched [run arguments] — run --scheduled --once --no-merge (or the
+# arguments given) from fe_detached with FLOW_FACTORY_LAUNCH_CONTEXT=launchd.
+_fp_sched() {
+  if [ $# -eq 0 ]; then set -- run --scheduled --once --no-merge; fi
+  fe_detached env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$FP_W" "$@"
+}
+_fp_seq() { jq -r '.pass_seq // 0' "$FP_F/state.json" 2>/dev/null || printf 0; }
+_fp_p13() { _fp_get "$E2E_REPO/$FP_REC" "$1"; }
+_fp_claude_p() { _fp_p13 '"%s %s" % (d["probes"]["P13"]["parts"]["claude_p"]["result"], d["probes"]["P13"]["parts"]["claude_p"]["reason"])'; }
+FP_STOP_APPROVE="RUNNER_STOPPED probes_failed=launch_context check=claude_p next: approve the new launch context from a terminal (flow-factory.sh probe --environment --approve-launch-context) and restart the agent"
+# _fp_other_hash — P13's own entry and parts keyed to another plist hash,
+# the group's keys left as they are (RN-P2's second half, RN-A1 (c), (d)).
+_fp_other_hash() {
+  _fp_record_edit '
+for v in [d["probes"]["P13"]] + list(d["probes"]["P13"]["parts"].values()):
+    v["keyed_on"]["launch_context_sha256"] = "0" * 64'
+}
+# _fp_tool_changed — P13's own timeout_path (entry and parts) another path,
+# so the next scheduled run re-runs P13 in a context the record holds go for.
+_fp_tool_changed() {
+  _fp_record_edit '
+for v in [d["probes"]["P13"]] + list(d["probes"]["P13"]["parts"].values()):
+    v["keyed_on"]["timeout_path"] = "/elsewhere/bin/timeout"'
+}
+
+_flow_test_begin "runner: a new launch context spends only with a one-time approval from a person's terminal (RN-A1, decisions O11)"
+_fp_rn_base fp-rn-a1-approval "FLOW_FACTORY_LAUNCH_CONTEXT=launchd on each fe_detached run, every call with the same PATH and cwd, the cap with room, the claude stand-in costing 0.07"
+e2e_describe "(a) no launch-context keys and no approval: run --scheduled"
+_fp_sched
+e2e_expect_equal "5" "$E2E_RC" "(a) exit status"
+e2e_expect_line "$FP_STOP_APPROVE"
+e2e_expect_equal "not_run approval|0|0|0" "$(_fp_claude_p)|$(_fp_launches)|$(_fp_p13 'd["spend"]["spent_usd"]')|$(_fp_seq)" "(a) claude_p, claude -p starts, spent_usd, pass_seq"
+e2e_expect_equal "no" "$(_fp_p13 '"yes" if d["probes"]["P13"]["result"] in ("go", "deferred") else "no"')" "(a) P13 go or deferred"
+e2e_expect_equal "1" "$(grep -cF "$FP_STOP_APPROVE" "$FP_F/runner.log")" "(a) the line in runner.log"
+e2e_describe "(b) the approval step from a person's terminal, then the same run"
+_fp_approve
+e2e_expect_out "LAUNCH_CONTEXT_APPROVED launchd_sha256="
+_fp_sched
+e2e_expect_out "PASS p1 "
+e2e_expect_equal "go a one-turn|1|0.07|1|absent" "$(_fp_claude_p | cut -d' ' -f1-3)|$(_fp_launches)|$(_fp_p13 'd["spend"]["spent_usd"]')|$(_fp_seq)|$(_fp_p13 '"present" if "launch_context_approval" in d else "absent"')" "(b) claude_p, claude -p starts, spent_usd, pass_seq, the approval"
+e2e_expect_equal "yes" "$(_fp_p13 '"yes" if d["probes"]["P13"]["result"] in ("go", "deferred") else d["probes"]["P13"]["result"]')" "(b) P13 go, or deferred on the part B20 builds"
+e2e_describe "(c) P13's entry keyed to another hash, the same run again: the approval was used once"
+_fp_other_hash
+_fp_sched
+e2e_expect_equal "5 not_run approval 1" "$E2E_RC $(_fp_claude_p) $(_fp_launches)" "(c) exit status, claude_p, claude -p starts"
+e2e_describe "(d) an approval for another hash, then one 3601 s old"
+_fp_other_hash
+fe_record_approval other
+_fp_sched
+e2e_expect_equal "5 not_run approval 1" "$E2E_RC $(_fp_claude_p) $(_fp_launches)" "(d) another hash: exit status, claude_p, claude -p starts"
+_fp_other_hash
+fe_record_approval --age 3601
+_fp_sched
+e2e_expect_equal "5 not_run approval 1 absent" "$E2E_RC $(_fp_claude_p) $(_fp_launches) $(_fp_p13 '"present" if "launch_context_approval" in d else "absent"')" "(d) 3601 s old: exit status, claude_p, claude -p starts, the approval"
+e2e_describe "(e) the approval step from fe_detached, from a default-mode session stub, and from a terminal with FLOW_FACTORY_LAUNCH_CONTEXT=launchd"
+FP_SUM=$(_e2e_sha256 "$E2E_REPO/$FP_REC")
+FP_NEEDS="FACTORY_REFUSED=launch_context check=approval_needs_terminal next: run flow-factory.sh probe --environment --approve-launch-context in a terminal outside Claude Code, without FLOW_FACTORY_LAUNCH_CONTEXT"
+fe_detached "$FP_W" probe --environment --approve-launch-context
+e2e_expect_equal "5 $FP_NEEDS" "$E2E_RC $E2E_OUT" "(e) from fe_detached"
+fe_session_stub s1 default "$FP_W" probe --environment --approve-launch-context
+e2e_expect_equal "5 $FP_NEEDS" "$E2E_RC $E2E_OUT" "(e) from a session stub"
+fe_session_stub_end s1
+fe_person_terminal x env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$FP_W" probe --environment --approve-launch-context
+e2e_expect_equal "5" "$E2E_RC" "(e) from a terminal with the variable: exit status"
+e2e_expect_out "$FP_NEEDS"
+e2e_expect_equal "$FP_SUM" "$(_e2e_sha256 "$E2E_REPO/$FP_REC")" "(e) the record's sha256"
+e2e_describe "(f) probe --environment --launch-context from fe_detached: with no approval, then after the approval step"
+_fp_other_hash
+fe_detached env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$FP_W" probe --environment --launch-context
+e2e_expect_equal "0 not_run approval 1" "$E2E_RC $(_fp_claude_p) $(_fp_launches)" "(f) no approval: exit status, claude_p, claude -p starts"
+_fp_other_hash
+_fp_approve
+fe_detached env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$FP_W" probe --environment --launch-context
+e2e_expect_equal "0 go 2" "$E2E_RC $(_fp_claude_p | cut -d' ' -f1) $(_fp_launches)" "(f) after the approval: exit status, claude_p, claude -p starts"
+_fp_env_after
+
+_flow_test_begin "runner: a re-run in a context the record holds go for spends P13_BUDGET_USD without asking, only while the cap has room (RN-P2, RN-P1, decisions O6, O11)"
+_fp_rn_base fp-rn-p2-same "P13 go for the runner's own plist hash after one approved run; then P13's timeout_path changed"
+_fp_approve
+_fp_sched
+e2e_expect_equal "1 0.07" "$(_fp_launches) $(_fp_p13 'd["spend"]["spent_usd"]')" "after the approved run: claude -p starts, spent_usd"
+e2e_describe "RN-P2: P13's timeout_path changed, no approval in the record: run --scheduled"
+_fp_tool_changed
+_fp_sched
+e2e_expect_equal "2 0.14 go" "$(_fp_launches) $(_fp_p13 'd["spend"]["spent_usd"]') $(_fp_claude_p | cut -d' ' -f1)" "claude -p starts, spent_usd, claude_p"
+e2e_expect_equal "yes" "$(_fp_p13 '"yes" if d["probes"]["P13"]["result"] in ("go", "deferred") else d["probes"]["P13"]["result"]')" "P13 go, or deferred on the part B20 builds"
+e2e_describe "RN-P2's second half: P13's entry keyed to another hash, the group's keys at the runner's: no paid turn"
+_fp_tool_changed
+_fp_other_hash
+_fp_sched
+e2e_expect_equal "5 not_run approval 2" "$E2E_RC $(_fp_claude_p) $(_fp_launches)" "exit status, claude_p, claude -p starts"
+e2e_describe "RN-P1: P13 go for this hash with its timeout_path changed, and the spend with no room for P13_BUDGET_USD"
+_fp_record_edit '
+for v in [d["probes"]["P13"]] + list(d["probes"]["P13"]["parts"].values()):
+    v["keyed_on"]["launch_context_sha256"] = d["groups"]["environment"]["keyed_on"]["launch_context_sha256"]
+    v["keyed_on"]["timeout_path"] = "/elsewhere/bin/timeout"
+d["probes"]["P13"]["result"] = "deferred"
+d["spend"]["spent_usd"] = d["spend"]["cap_usd"] - 0.2'
+FP_SPENT=$(_fp_p13 'd["spend"]["spent_usd"]')
+_fp_sched
+e2e_expect_equal "5 not_run budget 2 $FP_SPENT" "$E2E_RC $(_fp_claude_p) $(_fp_launches) $(_fp_p13 'd["spend"]["spent_usd"]')" "exit status, claude_p, claude -p starts, spent_usd"
+e2e_expect_out "RUNNER_STOPPED probes_failed=launch_context check=claude_p next: fix the plist (flow-factory.sh runner print-launchd) and restart the agent"
+_fp_env_after
+
+_flow_test_begin "runner: a re-checked P13 that fails a check stops the runner before any pass, and says so in runner.log (RN8, AC6)"
+_fp_rn_base fp-rn8-check "P13 go for the runner's own plist after one approved run, then its timeout_path changed and gh auth status failing"
+_fp_approve
+_fp_sched
+FP_SEQ=$(_fp_seq)
+_fp_tool_changed
+printf 'auth status\n' > "$E2E_BIN/gh-fail"
+_fp_sched
+FP_STOP="RUNNER_STOPPED probes_failed=launch_context check=gh_auth_status next: fix the plist (flow-factory.sh runner print-launchd) and restart the agent"
+e2e_expect_equal "5 $FP_STOP" "$E2E_RC $E2E_OUT" "exit status and stdout"
+e2e_expect_equal "1 $FP_SEQ" "$(grep -cF "$FP_STOP" "$FP_F/runner.log") $(_fp_seq)" "the line in runner.log, and pass_seq"
+e2e_expect_equal "0" "$(find "$FP_F/jobs" -name '*.lease.json' 2>/dev/null | wc -l | tr -d ' ')" "leases"
+_fp_env_after
+
+_flow_test_begin "runner: with the factory disabled, run --scheduled still re-runs and records P13 first, then refuses its pass (RN-G1b, RN-P3)"
+_fp_rn_base fp-rn-g1b-gate "P13 go for the runner's own plist after one approved run, then its timeout_path changed and flow.factory.enabled false"
+_fp_approve
+_fp_sched
+FP_SEQ=$(_fp_seq)
+_fp_tool_changed
+e2e_user_settings '{"flow": {"factory": {"enabled": false, "worker": {"ghTokenKeychainService": "flow-factory-gh-token"}}}}'
+FP_EV=$(find "$FP_F/evidence" -maxdepth 1 -name 'P13-*' | wc -l | tr -d ' ')
+_fp_sched
+e2e_expect_equal "5" "$E2E_RC" "exit status"
+e2e_expect_line "FACTORY_REFUSED=disabled next: set flow.factory.enabled"
+e2e_expect_equal "$((FP_EV + 1)) 2 $FP_SEQ" "$(find "$FP_F/evidence" -maxdepth 1 -name 'P13-*' | wc -l | tr -d ' ') $(_fp_launches) $(_fp_seq)" "P13 evidence folders, claude -p starts, pass_seq"
+_fp_env_after
+
+_flow_test_begin "runner: probe --environment --launch-context claiming a context it has not recorded is not refused, and records it without spending (RN-O2, decisions O2, O11)"
+_fp_rn_base fp-rn-o2-record "a record with no launch-context keys; probe --environment --launch-context from fe_detached with FLOW_FACTORY_LAUNCH_CONTEXT=launchd and no approval"
+fe_detached env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$FP_W" probe --environment --launch-context
+e2e_expect_equal "0 not_run approval 0 launchd" "$E2E_RC $(_fp_claude_p) $(_fp_launches) $(_fp_p13 'd["probes"]["P13"]["keyed_on"]["launch_context"]')" "exit status, claude_p, claude -p starts, P13's context"
+e2e_expect_no_out "check=context_mismatch"
+_fp_env_after
 
 _flow_test_begin "platform: the plugin's own hooks are unchanged by every platform scenario (PL11)"
 e2e_new fp-plat-hooks-unchanged

@@ -29,6 +29,17 @@
       "type": "string",
       "pattern": "^/"
     },
+    "launch_context_approval": {
+      "description": "The one-time approval of a new launch context (decisions O11), written by probe --environment --approve-launch-context from a person's terminal: the sha256 of the plist and of the cron line runner print-launchd and print-cron print there, and when. P13's paid part in that context uses it up; one older than 3600 s is ignored and removed. probe --export leaves it out.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["launchd_sha256", "cron_sha256", "written_at"],
+      "properties": {
+        "launchd_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "cron_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "written_at": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$" }
+      }
+    },
     "groups": {
       "description": "Each probe group, with the values its results were keyed on and when it ran. A group whose keyed values change is out of date.",
       "type": "object",

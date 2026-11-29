@@ -55,6 +55,7 @@ except OSError:
     _flow_cwd = None
 sys.path[:] = [p for p in sys.path if p and os.path.isabs(p) and os.path.realpath(p) != _flow_cwd]
 
+import argparse
 import json
 import signal
 import time
@@ -136,8 +137,45 @@ def launch_context_check(opts, paths, via_runner_start=False):
 
 
 def scheduled_check(paths):
-    """Case (2) of the launch-context check (B17 step 3)."""
-    return _context_refused("scheduled_not_checked")
+    """Case (2) of the launch-context check (B17 step 3): the context the
+    variable names, no terminal (the caller has no claude ancestor
+    already), and P13 current for this context or re-run now and go (or
+    deferred only on the part a later task builds). The re-run is P13's own
+    function (p13_in_context), with no --sandbox, the default GitHub API,
+    no --model and the record's cap; its paid part follows the approval rule
+    (decisions O6, O11). A P13 that is not go stops the runner with one
+    RUNNER_STOPPED line, also in runner.log."""
+    context = os.environ.get("FLOW_FACTORY_LAUNCH_CONTEXT", "")
+    if context not in CONTEXTS:
+        return _context_refused("context_unset", "next: " + ff.CONTEXT_UNSET_NEXT)
+    if ff.has_terminal():
+        return _context_refused("has_terminal", "next: --scheduled is for the runner launchd or cron starts, which "
+                                                "has no terminal; run it without --scheduled")
+    args = argparse.Namespace(sandbox=None, github_api=ff.DEFAULT_GITHUB_API, model=None, cap_usd=None,
+                              plant_python_version="0.0.0-flow-factory-planted", plant_pyenv_version="system",
+                              launch_context=True)
+    entries, current, _record = ff.p13_in_context(args, context)
+    if "P13" in current:
+        return None
+    entry = entries.get("P13") or {}
+    if entry.get("result") in ("go", "deferred"):
+        return None
+    parts = entry.get("parts") if isinstance(entry.get("parts"), dict) else {}
+    claude_p = parts.get("claude_p") or {}
+    if claude_p.get("result") == "not_run" and claude_p.get("reason") == "approval":
+        line = ("RUNNER_STOPPED probes_failed=launch_context check=claude_p next: approve the new launch context "
+                f"from a terminal ({ff.APPROVE_STEP}) and restart the agent")
+    else:
+        name = next((k for k, v in sorted(parts.items()) if isinstance(v, dict)
+                     and v.get("result") not in ("go", "deferred")), "P13")
+        line = (f"RUNNER_STOPPED probes_failed=launch_context check={name} next: fix the plist "
+                "(flow-factory.sh runner print-launchd) and restart the agent")
+    try:
+        with open(os.path.join(paths.fdir, "runner.log"), "a", encoding="utf-8") as f:
+            f.write(f"{ff.utc_now()} {line}\n")
+    except OSError:
+        pass
+    return line
 
 
 # ------------------------------------------------------------------- runner

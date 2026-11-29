@@ -3272,6 +3272,10 @@ def cmd_next(argv):
             executor = args.pop(0)
         elif a.startswith("--executor="):
             executor = a.split("=", 1)[1]
+        elif a == "--scheduled":
+            # Claims the launch context FLOW_FACTORY_LAUNCH_CONTEXT names; main
+            # checked the claim before the enabled gate (plan 1c B17 step 3a).
+            pass
         else:
             return _usage(f"unknown argument {a}")
     if executor is None:

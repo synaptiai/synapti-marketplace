@@ -4181,13 +4181,15 @@ RUNNER_TAIL = ("run", "--watch", "--scheduled", "--no-merge")
 # The tools whose directories the scheduled PATH holds, after the recorded
 # interpreter's (design runner L28). security reads the worker token.
 LAUNCH_TOOLS = ("gh", "git", "jq", "claude", "security", "timeout")
+SYSTEM_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 
 
 def launch_context_path(fdir):
     """The scheduled runner's PATH: the recorded interpreter's directory
     (this interpreter's when no record names one), then the directory of
     each of LAUNCH_TOOLS as this process finds it (gh and git outside flow's
-    wrappers, timeout or gtimeout), each once, in that order. A tool that is
+    wrappers, timeout or gtimeout), each once, in that order, then
+    SYSTEM_PATH (Inferred: the wrapper's own commands need it). A tool that is
     not found adds nothing (security is macOS only), and no directory named
     shims is added (a version manager's shims choose another program for
     the scheduled process than for the caller)."""
@@ -4210,7 +4212,12 @@ def launch_context_path(fdir):
         if os.path.basename(d) == "shims" or d in dirs:
             continue
         dirs.append(d)
-    return os.pathsep.join(d for d in dirs if os.path.basename(d) != "shims")
+    # The system folders last: the wrapper and flow's scripts run sed, cat,
+    # dirname and the like, which launchd's PATH would otherwise lack.
+    for d in SYSTEM_PATH:
+        if d not in dirs:
+            dirs.append(d)
+    return os.pathsep.join(dirs)
 
 
 def launch_context_env(fdir, context):
@@ -4289,12 +4296,198 @@ def launch_context_keys(context, main_top, fdir):
             "launch_context_path": os.environ.get("PATH", "") or "(empty)"}
 
 
-def probe_p13(args, context, record, scratch, fdir, main_top, tools, tools_error, spent):
+# The one-time approval of a new launch context (decisions O11; plan 1c B17
+# step 3b): the record's top-level launch_context_approval, written by the
+# approval step from a person's terminal, used once by P13's paid part, and
+# ignored and removed when older than APPROVAL_SECONDS.
+APPROVAL_KEY = "launch_context_approval"
+APPROVAL_SECONDS = 3600
+APPROVE_STEP = "flow-factory.sh probe --environment --approve-launch-context"
+CONTEXT_REFUSED = "launch_context check={check} next: {next}"
+CONTEXT_UNSET_NEXT = ("--scheduled claims the context FLOW_FACTORY_LAUNCH_CONTEXT names (launchd or cron), which is "
+                      "not set")
+CONTEXT_MISMATCH_NEXT = ("start it from the runner's plist (flow-factory.sh runner print-launchd) or without "
+                         "FLOW_FACTORY_LAUNCH_CONTEXT and --scheduled")
+
+
+def _utc_epoch(text):
+    try:
+        return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def p13_paid_basis(record, context, keys, now=None):
+    """Why P13's paid turn may start without asking, or None (decisions O11):
+    "same" when the record's own P13 entry (its result and keyed_on, never
+    the group's) is go, or deferred to the phase that builds its last part,
+    for this context and plist or cron hash, so the re-run comes from a
+    changed interpreter or tool path; "approval" when the record holds an
+    approval for this context's hash written at most APPROVAL_SECONDS ago.
+    An older approval is removed from the dict (the caller writes the
+    record)."""
+    prev = (record.get("probes") or {}).get("P13")
+    keyed = prev.get("keyed_on") if isinstance(prev, dict) else None
+    if isinstance(keyed, dict) and prev.get("result") in ("go", "deferred") \
+            and keyed.get("launch_context") == context \
+            and keyed.get("launch_context_sha256") == keys["launch_context_sha256"]:
+        return "same"
+    appr = record.get(APPROVAL_KEY)
+    if appr is None:
+        return None
+    at = _utc_epoch(appr.get("written_at")) if isinstance(appr, dict) else None
+    now = time.time() if now is None else now
+    if at is None or now - at > APPROVAL_SECONDS:
+        record.pop(APPROVAL_KEY, None)
+        return None
+    if appr.get(f"{context}_sha256") == keys["launch_context_sha256"]:
+        return "approval"
+    return None
+
+
+def claimed_context_refusal(scheduled):
+    """None when the caller claims no launch context (decisions O2: neither
+    --scheduled nor FLOW_FACTORY_LAUNCH_CONTEXT) or claims the one P13's
+    entry is recorded under (its launch_context and hash); else the
+    refusal, without FACTORY_REFUSED=. next and probe call it; neither
+    re-runs P13."""
+    context = os.environ.get("FLOW_FACTORY_LAUNCH_CONTEXT", "")
+    if not scheduled and not context:
+        return None
+    if context not in ("launchd", "cron"):
+        return CONTEXT_REFUSED.format(check="context_unset", next=CONTEXT_UNSET_NEXT)
+    import _flow_factory_jobs as jobs
+    paths = jobs.resolve(create=False)
+    keys = launch_context_keys(context, paths.main, paths.fdir)
+    prev = (read_record(os.path.join(paths.fdir, "probes.json")).get("probes") or {}).get("P13")
+    keyed = prev.get("keyed_on") if isinstance(prev, dict) else None
+    if isinstance(keyed, dict) and keyed.get("launch_context") == context \
+            and keyed.get("launch_context_sha256") == keys["launch_context_sha256"]:
+        return None
+    return CONTEXT_REFUSED.format(check="context_mismatch", next=CONTEXT_MISMATCH_NEXT)
+
+
+def approval_caller_check():
+    """Refused unless the caller is a person's terminal: a controlling
+    terminal, no claude ancestor (or an ancestry that cannot be read) and
+    FLOW_FACTORY_LAUNCH_CONTEXT unset (decisions O11)."""
+    import _flow_factory_caller as fcaller
+    try:
+        session = fcaller.in_session()
+    except fcaller.AncestryUnreadable:
+        session = True
+    if session or not has_terminal() or os.environ.get("FLOW_FACTORY_LAUNCH_CONTEXT"):
+        raise Refused(CONTEXT_REFUSED.format(
+            check="approval_needs_terminal",
+            next=f"run {APPROVE_STEP} in a terminal outside Claude Code, without FLOW_FACTORY_LAUNCH_CONTEXT"))
+
+
+def approve_launch_context(args):
+    """probe --environment --approve-launch-context (decisions O11): from a
+    person's terminal only (a controlling terminal, no claude ancestor,
+    FLOW_FACTORY_LAUNCH_CONTEXT unset), write the record's
+    launch_context_approval for the plist and cron texts this terminal
+    prints, replacing an unused one, under the factory lock. No model call,
+    no spend."""
+    approval_caller_check()
+    fdir = factory_dir()
+    main_top = os.getcwd()
+    plist, cron = launch_context_texts(main_top, fdir)
+    approval = {"launchd_sha256": hashlib.sha256(plist.encode()).hexdigest(),
+                "cron_sha256": hashlib.sha256(cron.encode()).hexdigest(), "written_at": utc_now()}
+    with factory_lock(fdir):
+        record_path = os.path.join(fdir, "probes.json")
+        record = read_record(record_path)
+        check_schema(record)
+        record[APPROVAL_KEY] = approval
+        write_record(record_path, record)
+    target = os.path.join("~", "Library", "LaunchAgents", LAUNCH_LABEL + ".plist")
+    print(f"LAUNCH_CONTEXT_APPROVED launchd_sha256={approval['launchd_sha256']} cron_sha256={approval['cron_sha256']}")
+    print(f"next: within {APPROVAL_SECONDS} s, write flow-factory.sh runner print-launchd to {target} and run "
+          f"launchctl bootstrap gui/{os.getuid()} {target}, or add flow-factory.sh runner print-cron to crontab -e")
+    return 0
+
+
+def p13_in_context(args, context):
+    """P13 in the launch context FLOW_FACTORY_LAUNCH_CONTEXT names, under the
+    factory lock: skipped (and its name returned in current) when its own
+    entry is current for this context, interpreter and tools, else run and
+    recorded, its paid part under p13_paid_basis. Returns (entries, current,
+    record). The two callers: probe --environment --launch-context and
+    run --scheduled (plan 1c B17 step 3)."""
+    fdir = factory_dir()
+    main_top = os.getcwd()
+    interpreter = os.path.realpath(sys.executable)
+    confirmed = confirm_interpreter(read_record(os.path.join(fdir, "probes.json")).get("interpreter"), interpreter)
+    entries, current, cost = {}, [], 0
+    with factory_lock(fdir):
+        scratch = os.path.realpath(tempfile.mkdtemp(prefix="flow-factory-probe-"))
+        try:
+            record_path = os.path.join(fdir, "probes.json")
+            record = read_record(record_path)
+            check_schema(record)
+            recorded = record.get("interpreter")
+            if recorded and not same_interpreter(recorded, interpreter) and recorded != confirmed:
+                raise Refused(RERECORD_NEEDS_TERMINAL)
+            bind_cap(args, record)
+            old = ((record.get("groups") or {}).get("environment") or {}).get("keyed_on") or {}
+            try:
+                tools = find_tools()
+                versions = tool_versions(tools)
+                tools_error = None
+            except Refused as r:
+                tools, versions, tools_error = None, {}, str(r)
+            wanted = dict(versions, interpreter=os.path.realpath(sys.executable))
+            lc_keys = launch_context_keys(context, main_top, fdir)
+            wanted.update(lc_keys)
+            prev = (record.get("probes") or {}).get("P13")
+            # Each launchd load and cron tick runs this again; a P13 whose
+            # own keyed_on, and each of its parts', holds the same context,
+            # interpreter and tools is not run, or paid for, again. The
+            # group's keyed_on is no guide: an environment run without P13
+            # moves it on and leaves P13 stale.
+            if tools and isinstance(prev, dict) and prev.get("result") in ("go", "deferred") \
+                    and recorded_under("P13", prev, wanted):
+                current.append("P13")
+            else:
+                paid = p13_paid_basis(record, context, lc_keys)
+                spent = {}
+                try:
+                    entries["P13"], cost = probe_p13(args, context, record, scratch, fdir, main_top, tools,
+                                                     tools_error, spent, paid=paid)
+                except Exception as e:
+                    # Recorded with the parts it had seen and a not_run
+                    # part naming why it stopped, and with what its run
+                    # cost: a budget limit already added to the spend is
+                    # the entry's cost but is not added again.
+                    seen = dict(spent.get("parts") or {})
+                    seen["stopped"] = part("not_run", stopped_reason("P13", e))
+                    cost = spent.get("usd", 0)
+                    ev_rel = spent.get("evidence", "")
+                    writes = evidence_writes(os.path.join(fdir, ev_rel)) if ev_rel else []
+                    entries["P13"] = p13_entry(context, seen, ev_rel, spent.get("usd", spent.get("charged", 0)),
+                                               writes)
+            if entries:
+                keyed = dict(old)
+                keyed.update(wanted)
+                record["factory_path"] = fdir
+                entries.update(record_probes(record, record_path, "environment", keyed, entries, cost, args.cap_usd))
+                write_factory_pointer(main_top, fdir)
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+    return entries, current, record
+
+
+def probe_p13(args, context, record, scratch, fdir, main_top, tools, tools_error, spent, paid=None):
     """P13's checks in the launch context. Returns (entry, cost of the claude
     -p run). spent is given the evidence folder, the parts as they are seen,
     and the run's cost once it is known (or the budget limit already added
     to the spend when the run was stopped part way), so a P13 that raises
-    keeps what it saw and what its run cost."""
+    keeps what it saw and what its run cost. paid (p13_paid_basis) says why
+    the paid claude -p turn may start without asking (decisions O6, O11):
+    None gives the claude_p part not_run `approval`, checked before the cap;
+    "approval" uses the record's approval up, in a record write before the
+    turn starts."""
     ev_rel = new_evidence_dir(fdir, "P13")
     spent["evidence"] = ev_rel
     ev = os.path.join(fdir, ev_rel)
@@ -4322,9 +4515,15 @@ def probe_p13(args, context, record, scratch, fdir, main_top, tools, tools_error
         os.makedirs(work)
         got, _, _ = auth_parts(git, "gh", env, work, main_top, facts, with_api_user=False)
         parts.update(got)
-        if would_pass_cap(record["spend"]["spent_usd"], P13_BUDGET_USD, args.cap_usd):
+        if paid is None:
+            parts["claude_p"] = part("not_run", "approval")
+        elif would_pass_cap(record["spend"]["spent_usd"], P13_BUDGET_USD, args.cap_usd):
             parts["claude_p"] = part("not_run", "budget")
         else:
+            if paid == "approval":
+                # Used once, whatever P13 then records.
+                record.pop(APPROVAL_KEY, None)
+                write_record(os.path.join(fdir, "probes.json"), record)
             started = {}
             facts["model"] = args.model or PROBE_MODEL
             try:
@@ -4455,25 +4654,34 @@ def write_factory_pointer(main_top, fdir):
 
 def environment_probes(args):
     """probe --environment: P11, P3, P7 and P15 (or those --only names), or
-    with --launch-context, P13. Holds the factory lock throughout."""
+    with --launch-context, P13 (p13_in_context), or with
+    --approve-launch-context, the approval step. Holds the factory lock
+    throughout."""
     context = os.environ.get("FLOW_FACTORY_LAUNCH_CONTEXT", "")
     # The worker token goes to this address, so another host than GitHub's
     # must be one the person approved.
     if args.github_api != DEFAULT_GITHUB_API:
         require_approved_api(main_checkout(), args.github_api)
+    if args.approve_launch_context:
+        return approve_launch_context(args)
     if args.launch_context:
         if context not in ("launchd", "cron"):
             return print_launch_context(args)
         if has_terminal():
             raise Refused("launch_context_has_terminal (FLOW_FACTORY_LAUNCH_CONTEXT is set but this process has "
                           "a controlling terminal)")
-        tools = None
-    else:
-        # Without --sandbox the token check goes to the main checkout's
-        # origin (plan 1c B9), and no sandbox is approved or keyed.
-        if args.sandbox:
-            require_approved_sandbox(main_checkout(), args.sandbox)
-        tools = find_tools()
+        entries, current, record = p13_in_context(args, context)
+        print("PROBE_ENV=" + json.dumps({
+            "probes": {pid: e["result"] for pid, e in entries.items()},
+            "evidence": {pid: e["evidence"] for pid, e in entries.items()},
+            "current": current,
+            "spent_usd": record["spend"]["spent_usd"], "cap_usd": record["spend"]["cap_usd"]}))
+        return 0
+    # Without --sandbox the token check goes to the main checkout's
+    # origin (plan 1c B9), and no sandbox is approved or keyed.
+    if args.sandbox:
+        require_approved_sandbox(main_checkout(), args.sandbox)
+    tools = find_tools()
     fdir = factory_dir()
     main_top = os.getcwd()
     interpreter = os.path.realpath(sys.executable)
@@ -4494,82 +4702,44 @@ def environment_probes(args):
             current = []
             cost = 0
             old = ((record.get("groups") or {}).get("environment") or {}).get("keyed_on") or {}
-            if args.launch_context:
-                try:
-                    tools = find_tools()
-                    versions = tool_versions(tools)
-                    tools_error = None
-                except Refused as r:
-                    tools, versions, tools_error = None, {}, str(r)
-                wanted = dict(versions, interpreter=os.path.realpath(sys.executable))
-                wanted.update(launch_context_keys(context, main_top, fdir))
-                prev = (record.get("probes") or {}).get("P13")
-                # Each launchd load and cron tick runs this again; a P13 whose
-                # own keyed_on, and each of its parts', holds the same context,
-                # interpreter and tools is not run, or paid for, again. The
-                # group's keyed_on is no guide: an environment run without P13
-                # moves it on and leaves P13 stale.
-                if tools and isinstance(prev, dict) and prev.get("result") in ("go", "deferred") \
-                        and recorded_under("P13", prev, wanted):
-                    current.append("P13")
-                else:
-                    spent = {}
-                    try:
-                        entries["P13"], cost = probe_p13(args, context, record, scratch, fdir, main_top, tools,
-                                                         tools_error, spent)
-                    except Exception as e:
-                        # Recorded with the parts it had seen and a not_run
-                        # part naming why it stopped, and with what its run
-                        # cost: a budget limit already added to the spend is
-                        # the entry's cost but is not added again.
-                        seen = dict(spent.get("parts") or {})
-                        seen["stopped"] = part("not_run", stopped_reason("P13", e))
-                        cost = spent.get("usd", 0)
-                        ev_rel = spent.get("evidence", "")
-                        writes = evidence_writes(os.path.join(fdir, ev_rel)) if ev_rel else []
-                        entries["P13"] = p13_entry(context, seen, ev_rel, spent.get("usd", spent.get("charged", 0)),
-                                                   writes)
-                keyed = dict(old)
-                keyed.update(wanted)
+            keyed = tool_versions(tools)
+            if args.sandbox:
+                keyed["sandbox"] = args.sandbox
+            keyed.update({k: v for k, v in old.items() if k.startswith("launch_context")})
+            git = tools["git"]
+            only = args.only or ENV_PROBES
+            old3 = (record.get("probes") or {}).get("P3")
+            runs = {"P11": lambda: probe_p11(args, git, tools, scratch, fdir),
+                    "P7": lambda: probe_p7(git, scratch, fdir),
+                    "P15": lambda: probe_p15(git, scratch, fdir)}
+            if "P11" in only:
+                entries["P11"] = env_probe("P11", runs["P11"])
+                p11 = entries["P11"]
             else:
-                keyed = tool_versions(tools)
-                if args.sandbox:
-                    keyed["sandbox"] = args.sandbox
-                keyed.update({k: v for k, v in old.items() if k.startswith("launch_context")})
-                git = tools["git"]
-                only = args.only or ENV_PROBES
-                old3 = (record.get("probes") or {}).get("P3")
-                runs = {"P11": lambda: probe_p11(args, git, tools, scratch, fdir),
-                        "P7": lambda: probe_p7(git, scratch, fdir),
-                        "P15": lambda: probe_p15(git, scratch, fdir)}
-                if "P11" in only:
-                    entries["P11"] = env_probe("P11", runs["P11"])
-                    p11 = entries["P11"]
+                p11 = (record.get("probes") or {}).get("P11")
+            if isinstance(p11, dict) and p11.get("result") == "no-go":
+                blocked = "prerequisite P11 is no-go" + ("" if "P11" in only else " in the record")
+            else:
+                blocked = None
+            token_out = {}
+            for pid in ("P3", "P7", "P15"):
+                if pid not in only:
+                    continue
+                if pid == "P3":
+                    entries[pid] = env_p3(args, git, tools, scratch, fdir, main_top, old3, blocked, token_out)
+                elif blocked:
+                    entries[pid] = probe_entry("environment", "not_run", blocked, "", 0, [])
                 else:
-                    p11 = (record.get("probes") or {}).get("P11")
-                if isinstance(p11, dict) and p11.get("result") == "no-go":
-                    blocked = "prerequisite P11 is no-go" + ("" if "P11" in only else " in the record")
-                else:
-                    blocked = None
-                token_out = {}
-                for pid in ("P3", "P7", "P15"):
-                    if pid not in only:
-                        continue
-                    if pid == "P3":
-                        entries[pid] = env_p3(args, git, tools, scratch, fdir, main_top, old3, blocked, token_out)
-                    elif blocked:
-                        entries[pid] = probe_entry("environment", "not_run", blocked, "", 0, [])
-                    else:
-                        entries[pid] = env_probe(pid, runs[pid])
-                # The token P3 checked (plan 1c B9): this run's when P3 ran
-                # and read one, none when P3 ran and read none, and the old
-                # record's when P3 is not in this run, since merge_group
-                # replaces the group's keyed_on with this run's.
-                if "P3" in only:
-                    if token_out.get("sha256"):
-                        keyed[WORKER_TOKEN_KEY] = token_out["sha256"]
-                elif isinstance(old.get(WORKER_TOKEN_KEY), str) and old[WORKER_TOKEN_KEY]:
-                    keyed[WORKER_TOKEN_KEY] = old[WORKER_TOKEN_KEY]
+                    entries[pid] = env_probe(pid, runs[pid])
+            # The token P3 checked (plan 1c B9): this run's when P3 ran
+            # and read one, none when P3 ran and read none, and the old
+            # record's when P3 is not in this run, since merge_group
+            # replaces the group's keyed_on with this run's.
+            if "P3" in only:
+                if token_out.get("sha256"):
+                    keyed[WORKER_TOKEN_KEY] = token_out["sha256"]
+            elif isinstance(old.get(WORKER_TOKEN_KEY), str) and old[WORKER_TOKEN_KEY]:
+                keyed[WORKER_TOKEN_KEY] = old[WORKER_TOKEN_KEY]
             if entries:
                 record["factory_path"] = fdir
                 entries.update(record_probes(record, record_path, "environment", keyed, entries, cost, args.cap_usd))
@@ -8488,6 +8658,8 @@ def export_probes(args):
         # The mode records' root names a folder in the person's home, and
         # nothing reads it from the exported copy.
         out.pop("sessions_root", None)
+        # A one-time approval of this machine's launch context.
+        out.pop(APPROVAL_KEY, None)
         skipped, copied = [], []
 
         def copied_path(pid, ev):
@@ -8759,6 +8931,13 @@ def main(argv):
         try:
             import importlib
             import _flow_factory_jobs
+            if sub == "next":
+                # Before the enabled gate (decisions O2; plan 1c B17 step 3a),
+                # so a claimed context is checked whatever the gate says.
+                line = claimed_context_refusal("--scheduled" in argv[1:])
+                if line:
+                    print(f"FACTORY_REFUSED={line}")
+                    return 5
             if sub in person + ("next", "wait") and _flow_factory_jobs.setting("flow.factory.enabled") is not True:
                 print("FACTORY_REFUSED=disabled next: set flow.factory.enabled")
                 return 5
@@ -8819,6 +8998,10 @@ def main(argv):
     probe.add_argument("--github-api", type=github_api_url, default=DEFAULT_GITHUB_API)
     probe.add_argument("--only", type=probe_list)
     probe.add_argument("--launch-context", action="store_true")
+    probe.add_argument("--approve-launch-context", action="store_true")
+    # Claims the launch context FLOW_FACTORY_LAUNCH_CONTEXT names (decisions
+    # O2); it changes nothing else.
+    probe.add_argument("--scheduled", action="store_true")
     probe.add_argument("--plant-python-version", default="0.0.0-flow-factory-planted")
     probe.add_argument("--plant-pyenv-version", default="system")
     probe.add_argument("--call-timeout-seconds", type=positive_int)
@@ -8827,6 +9010,29 @@ def main(argv):
     except SystemExit as e:
         return 2 if e.code else 0
     CALL_TIMEOUT["seconds"] = args.call_timeout_seconds
+    if args.approve_launch_context and (args.launch_context or not args.environment):
+        print("flow-factory.sh: --approve-launch-context goes with probe --environment, without --launch-context",
+              file=sys.stderr)
+        return 2
+    if args.approve_launch_context:
+        # The approval step's own check comes first, before the claim check
+        # and the epic journal (plan 1c B17 step 3c).
+        try:
+            approval_caller_check()
+        except Refused as r:
+            print(f"FACTORY_REFUSED={r}")
+            return 5
+    # A probe call that claims a launch context is checked before any probe
+    # runs (decisions O2), except the P13 run that records the context and
+    # the approval step, which checks its caller itself.
+    if not (args.launch_context or args.approve_launch_context):
+        try:
+            line = claimed_context_refusal(args.scheduled)
+        except Refused as r:
+            line = str(r)
+        if line:
+            print(f"FACTORY_REFUSED={line}")
+            return 5
     if args.verify_record:
         return verify_record(args.verify_record, args.dispositions, args.writes_only_to)
     if args.github_write and not args.sandbox:
