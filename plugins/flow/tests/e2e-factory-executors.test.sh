@@ -4125,13 +4125,18 @@ e2e_expect_equal "2 flow-factory.sh run: unknown argument --bogus" "$E2E_RC $E2E
 fi
 
 if ex_run RN14; then
-_flow_test_begin "runner: --watch sleeps 15 s between passes and logs the probe group's line once per sync (RN14)"
+_flow_test_begin "runner: --watch sleeps 15 s between passes, logs the probe group's line once per sync, and runs an engine directive while the platform is stale (RN14)"
 fe_new ex-rn14-watch
 # Source: design runner L5 (15 s between passes); map-runner RN14 (a paused
 # group keeps running, logs PAUSED probes_stale=platform once per sync);
-# settings.json syncIntervalSeconds 60.
-e2e_describe "a platform record stale on claude's version; timeout --foreground -s TERM 25 E's run --watch --no-merge (no timeouts.pass_seconds) from a person's terminal"
-ex_base
+# settings.json syncIntervalSeconds 60; design e2e_tests L44 (with a stale
+# platform record, next runs prepare and starts no worker, row 66c, and no
+# attempt is counted); T:66 (prepare's launch_due launches the engine
+# directive; 66c's from list has no prepare).
+e2e_describe "a platform record stale on claude's version; job 7 in prepare, launch due, and the worker stand-in in place of claude; timeout --foreground -s TERM 25 E's run --watch --no-merge (no timeouts.pass_seconds) from a person's terminal; then prepare's result"
+ex_jobs_base
+fe_job 7 prepare "d['vouch_at'] = '2026-11-16T00:00:00Z'"
+fe_worker_says 'worker-result={"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0.05}'
 fe_record_edit "d['groups']['platform']['keyed_on']['claude_version'] = '2.1.1 (Claude Code)'"
 _fe_py_cmd fe_e ordinary.json run --watch --no-merge
 # coreutils timeout(1) itself: the scratch bin holds a stand-in of that name.
@@ -4143,6 +4148,14 @@ e2e_expect_equal 2 "$(grep -c ' PASS p[0-9]* ' "$EX_F/runner.log")" "pass lines 
 e2e_expect_equal 1 "$(grep -c 'PAUSED probes_stale=platform' "$EX_F/runner.log")" "PAUSED probes_stale=platform lines in runner.log"
 e2e_expect_equal absent "$([ -e "$EX_F/runner.pid" ] && echo present || echo absent)" "runner.pid after the TERM"
 ex_rlog | sed 's/^[^ ]* //' | fe_art
+e2e_expect_equal "66 present" "$(ex_last 7 launch_due) $([ -f "$EX_F/jobs/issue-7/directives/issue-7-j1-prepare-1.json" ] && echo present || echo absent)" "the launch_due row and prepare's directive"
+ex_wait_worker issue-7-j1-prepare-1
+e2e_expect_equal stage_succeeded "$(jq -r .event "$EX_F/jobs/issue-7/results/issue-7-j1-prepare-1.json" 2>/dev/null)" "prepare's result"
+e2e_expect_equal absent "$([ -e "$E2E_BIN/claude-launches.log" ] && echo present || echo absent)" "a worker or judge start (the stand-in's launch log)"
+e2e_expect_equal 0 "$(ex_job 7 .attempt)" "job 7's attempt"
+for EX_AREA in "$E2E_HOME"/.local/state/flow-factory/local_repo-*; do
+  [ -d "$EX_AREA" ] && fe_mask_text "$(basename "$EX_AREA")" "<area>"
+done
 fi
 
 if ex_run RNS1; then
@@ -4428,4 +4441,137 @@ printf '%s\n' '{"timeouts": {"pass_seconds": 0}}' > "$E2E_DIR/pass0.json"
 fe_e "$E2E_DIR/pass0.json" run --until-idle --no-merge
 e2e_expect_equal 2 "$E2E_RC" "pass_seconds 0"
 e2e_expect_err "timeouts.pass_seconds is not a number above 0"
+fi
+
+# Gaps of B17 built after the check of 17ea2ec1..e0c461fd (impl-notes "Lead
+# decisions after wave 10" item 5). Ways it can be wrong, written down before
+# the checks:
+#   RN2b  a runner killed while its worker runs leaves a run that launches
+#         the job again, or applies the worker's result twice, or never
+#   RN6   a scheduled runner launches a confirm-tier push, spends, or parks
+#         without saying so in runner.log
+#   RN-AE an empty FLOW_FACTORY_LAUNCH_CONTEXT refuses the approval step or
+#         a next with no claim, as if a context were claimed
+#   RN-AX an approval older than an hour stays in the record after a probe
+#         writes it while P13 is current, or a fresh one is dropped
+# ex_pass02 — E's ordinary fixture with timeouts.pass_seconds 0.2, so a
+# runner under E does not sleep 15 s between passes.
+ex_pass02() { jq -c '. + {"timeouts": {"pass_seconds": 0.2}}' "$FE_FIXTURES/seam/ordinary.json" > "$E2E_DIR/pass02o.json"; }
+ex_ev_count() { jq -c "select($2)" "$EX_F/jobs/issue-$1/events.jsonl" 2>/dev/null | wc -l | tr -d ' '; }
+ex_launches() { if [ -f "$E2E_BIN/claude-launches.log" ]; then wc -l < "$E2E_BIN/claude-launches.log" | tr -d ' '; else printf 0; fi; }
+
+if ex_run RN2b; then
+_flow_test_begin "runner: a runner killed while its worker runs; a new run finds the live lease, launches nothing, and applies the result once (RN2b)"
+fe_new ex-rn2b-kill-resume
+# Source: design e2e_tests L92 ("kill and resume"); spec Failure modes (the
+# runner killed with SIGKILL: the lock is free and a new runner starts at
+# once); plan B17 RN2b. The launcher runs in a session of its own
+# (spawn_launch), so it outlives the runner, and its live lease keeps a later
+# pass from launching the job again (lease liveness, plan 1a T11).
+e2e_describe "job 7 in build, launch due, a worker stand-in that waits for a file; E's run --watch --detach --no-merge (pass_seconds 0.2) from a person's terminal; once the worker runs, kill -9 the runner; E's run --once --no-merge; then the worker ends, and two more run --once passes"
+ex_jobs_base
+ex_build7
+fe_worker_says 'worker-result={"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0.05}' \
+  "worker-script=: > '$E2E_DIR/worker-started'; for i in \$(seq 1 1200); do [ -f '$E2E_DIR/worker-go' ] && exit 0; sleep 0.1; done; exit 0"
+ex_pass02
+_fe_py_cmd fe_e "$E2E_DIR/pass02o.json" run --watch --detach --no-merge
+fe_person_terminal x "${FE_CMD[@]}"
+e2e_expect_equal 0 "$E2E_RC" "the detaching run"
+EX_RP=$(fe_runner_pid)
+fe_wait_for 240 "[ -f '$E2E_DIR/worker-started' ]"
+e2e_expect_equal yes "$([ -f "$E2E_DIR/worker-started" ] && echo yes || echo no)" "the worker started under the runner's launch"
+kill -KILL "$EX_RP"
+fe_wait_for 10 "! kill -0 $EX_RP 2>/dev/null"
+EX_D=$(ex_job 7 .directive)
+e2e_expect_equal issue-7-j1-build-1 "$EX_D" "job 7's directive"
+_fe_py_cmd fe_e "$E2E_DIR/pass02o.json" run --once --no-merge
+fe_person_terminal x "${FE_CMD[@]}"
+e2e_expect_equal 0 "$E2E_RC" "run --once while the worker runs"
+e2e_expect_no_out "RUNNER_ALREADY_RUNNING"
+e2e_expect_equal "issue-7-j1-build-1 1 1 0" "$(ex_job 7 .directive) $(find "$EX_F/jobs/issue-7/directives" -name '*.json' ! -name '*.lease.json' | wc -l | tr -d ' ') $(ex_launches) $(ex_ev_count 7 '.type == "transition" and .event == "stage_succeeded"')" "directive, directives, worker starts, stage_succeeded transitions"
+: > "$E2E_DIR/worker-go"
+ex_wait_worker "$EX_D"
+for EX_I in 1 2; do
+  _fe_py_cmd fe_e "$E2E_DIR/pass02o.json" run --once --no-merge
+  fe_person_terminal x "${FE_CMD[@]}"
+  e2e_expect_equal 0 "$E2E_RC" "run --once $EX_I after the worker ended"
+done
+e2e_expect_equal "1 1" "$(ex_launches) $(ex_ev_count 7 '.type == "transition" and .event == "stage_succeeded"')" "worker starts, stage_succeeded transitions"
+EX_D2=$(ex_job 7 .directive)
+[ "$EX_D2" != null ] && [ "$EX_D2" != "$EX_D" ] && ex_wait_worker "$EX_D2"
+fe_art_state 7
+fi
+
+if ex_run RN6; then
+_flow_test_begin "runner: a scheduled runner parks a confirm-tier push with no launch and no spend, and says so in runner.log (RN6)"
+fe_new ex-rn6-scheduled-confirm
+# Source: plan B17 RN6; T:40b (launch_due with tier_confirm_blocking and
+# executor_can_confirm false: waiting_operator, reason tier_confirm, nothing
+# is spent); T:facts.executor_can_confirm (false for the headless runner);
+# plan 2.3's park lines (WAITING_OPERATOR), printed by the drain, which runs
+# before phase C, so the pass after the park prints it. The plan names
+# --once; --until-idle runs that second pass (Inferred).
+e2e_describe "job 7 in build, launch due, tiers.push confirm; a record keyed to the launchd context; E's run --until-idle --scheduled --no-merge (pass_seconds 0.2) under fe_detached with FLOW_FACTORY_LAUNCH_CONTEXT=launchd"
+ex_jobs_base
+cp "$FE_FIXTURES/bin/timeout" "$E2E_BIN/timeout"
+ex_build7
+ex_tier '.tiers.push = "confirm"'
+fe_record_context launchd
+EX_SPENT0=$(ex_spent)
+ex_pass02
+_fe_py_cmd fe_e "$E2E_DIR/pass02o.json" run --until-idle --scheduled --no-merge
+fe_detached env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "${FE_CMD[@]}"
+e2e_expect_equal 0 "$E2E_RC" "run --until-idle --scheduled ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal 40b "$(ex_rows 7)" "job 7's rows"
+e2e_expect_equal "waiting_operator tier_confirm null 0" "$(ex_job 7 '"\(.state) \(.reason) \(.directive) \(.cost.usd_total)"')" "state, reason, directive, cost"
+e2e_expect_equal "0 0 $EX_SPENT0" "$(ex_launches) $(ex_p13n) $(ex_spent)" "worker starts, P13 evidence folders, spent_usd"
+# Each pass after the park prints the line again (the drain's park lines).
+e2e_expect_equal yes "$([ "$(grep -c ' WAITING_OPERATOR job=issue-7-j1 reason=tier_confirm keys=push ' "$EX_F/runner.log")" -ge 1 ] && echo yes || echo no)" "the park line in runner.log"
+ex_rlog | sed 's/^[^ ]* //' | fe_art
+fi
+
+if ex_run RNAE; then
+_flow_test_begin "runner: an empty FLOW_FACTORY_LAUNCH_CONTEXT counts as unset for the approval step and for next (RN-AE)"
+fe_new ex-rnae-empty-context
+# Source: impl-notes "Lead decisions after wave 10" item 5 (an empty
+# FLOW_FACTORY_LAUNCH_CONTEXT is treated as unset: accepted, with a
+# scenario); decisions O2 (a caller that claims no context is never
+# refused); decisions O11 (the approval step from a person's terminal with
+# the variable unset).
+e2e_describe "FLOW_FACTORY_LAUNCH_CONTEXT set to the empty string: the approval step from a person's terminal, and next --executor headless from fe_detached with a record keyed to another hash"
+ex_sched
+fe_record_context launchd other
+fe_person_terminal x env FLOW_FACTORY_LAUNCH_CONTEXT= "$EX_W" probe --environment --approve-launch-context
+e2e_expect_equal 0 "$E2E_RC" "the approval step"
+e2e_expect_out "LAUNCH_CONTEXT_APPROVED launchd_sha256="
+e2e_expect_equal present "$(jq -r 'if has("launch_context_approval") then "present" else "absent" end' "$EX_F/probes.json")" "the approval in the record"
+fe_detached env FLOW_FACTORY_LAUNCH_CONTEXT= "$EX_W" next --executor headless
+e2e_expect_equal 0 "$E2E_RC" "next with the empty variable ($E2E_OUT)"
+e2e_expect_no_out "check=context"
+e2e_expect_equal 1 "$(ex_seq)" "pass_seq"
+fi
+
+if ex_run RNAX; then
+_flow_test_begin "runner: an approval older than an hour is removed by the next probe write while P13 is current; a fresh one is kept (RN-AX)"
+fe_new ex-rnax-expired
+# Source: impl-notes "Lead decisions after wave 10" item 5 (an expired
+# approval left in the record while P13 is current is removed on the next
+# probe write); decisions O11 (an approval is good for 3600 s). While P13 is
+# current the scheduled run does not write the record, so the approval
+# stays until a probe writes it; probe --environment --reset-worker-area is
+# such a write.
+e2e_describe "a record keyed to the launchd context and an approval 3601 s old: run --scheduled --once --no-merge under fe_detached, then probe --environment --reset-worker-area from a person's terminal; then a fresh approval and the same write"
+ex_sched
+fe_record_context launchd
+fe_record_approval --age 3601
+fe_detached env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$EX_W" run --scheduled --once --no-merge
+e2e_expect_equal 0 "$E2E_RC" "run --scheduled ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "1 0" "$(ex_seq) $(ex_p13n)" "pass_seq, P13 evidence folders"
+fe_person_terminal x "$EX_W" probe --environment --reset-worker-area
+e2e_expect_equal 0 "$E2E_RC" "the reset ($E2E_OUT)"
+e2e_expect_equal absent "$(jq -r 'if has("launch_context_approval") then "present" else "absent" end' "$EX_F/probes.json")" "the old approval after the write"
+fe_record_approval
+fe_person_terminal x "$EX_W" probe --environment --reset-worker-area
+e2e_expect_equal 0 "$E2E_RC" "the second reset ($E2E_OUT)"
+e2e_expect_equal present "$(jq -r 'if has("launch_context_approval") then "present" else "absent" end' "$EX_F/probes.json")" "a fresh approval after the write"
 fi

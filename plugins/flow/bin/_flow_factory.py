@@ -1076,7 +1076,12 @@ def check_schema(record):
 
 def write_record(path, record):
     """Validate, then replace the record atomically. A record that would not
-    validate is refused and the file on disk is left as it was."""
+    validate is refused and the file on disk is left as it was. A launch
+    context approval older than APPROVAL_SECONDS (or with no readable time)
+    is dropped from every write, so one left while P13 stays current does
+    not outlive the next probe write (impl-notes, lead decisions after wave
+    10, item 5)."""
+    drop_expired_approval(record)
     check_schema(record)
     from _journal_atomic import JournalAtomicError, _atomic_write
     try:
@@ -4332,17 +4337,26 @@ def p13_paid_basis(record, context, keys, now=None):
             and keyed.get("launch_context") == context \
             and keyed.get("launch_context_sha256") == keys["launch_context_sha256"]:
         return "same"
+    drop_expired_approval(record, now)
     appr = record.get(APPROVAL_KEY)
-    if appr is None:
-        return None
-    at = _utc_epoch(appr.get("written_at")) if isinstance(appr, dict) else None
-    now = time.time() if now is None else now
-    if at is None or now - at > APPROVAL_SECONDS:
-        record.pop(APPROVAL_KEY, None)
+    if not isinstance(appr, dict):
         return None
     if appr.get(f"{context}_sha256") == keys["launch_context_sha256"]:
         return "approval"
     return None
+
+
+def drop_expired_approval(record, now=None):
+    """Remove the record's launch_context_approval when it was written more
+    than APPROVAL_SECONDS ago or its written_at cannot be read, as
+    p13_paid_basis does before it reads one."""
+    appr = record.get(APPROVAL_KEY) if isinstance(record, dict) else None
+    if appr is None:
+        return
+    at = _utc_epoch(appr.get("written_at")) if isinstance(appr, dict) else None
+    now = time.time() if now is None else now
+    if at is None or now - at > APPROVAL_SECONDS:
+        record.pop(APPROVAL_KEY, None)
 
 
 def claimed_context_refusal(scheduled):
