@@ -1535,7 +1535,7 @@ _e2e_exec env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$FP_DETACH_PY" "$FP_FIXTURES/
   --sandbox "$FP_SANDBOX" --github-api "$(e2e_stub_url api)" --launch-context
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 e2e_expect_equal "go False none" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s %s" % (d["probes"]["P13"]["result"], d["probes"]["P13"]["stand_in"], d["probes"]["P13"].get("deferred_to") or "none")')" "P13 result, stand_in, deferred_to"
-e2e_expect_equal '{"claude_p": "go", "gh_auth_status": "go", "git_fetch": "go", "git_ls_remote": "go", "git_push_dry_run": "go", "interpreter": "go", "signing": "go", "tools": "go", "unmatched_context_refused": "go"}' \
+e2e_expect_equal '{"claude_p": "go", "engine_fetch": "go", "gh_auth_status": "go", "git_fetch": "go", "git_ls_remote": "go", "git_push_dry_run": "go", "interpreter": "go", "keychain_read": "go", "signing": "go", "tools": "go", "unmatched_context_refused": "go"}' \
   "$(_fp_get "$E2E_REPO/$FP_REC" '{k: v["result"] for k, v in sorted(d["probes"]["P13"]["parts"].items())}')" "every P13 part"
 e2e_expect_equal "1" "$(_fp_launches)" "claude -p starts"
 e2e_expect_equal "0.42" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]')" "spent_usd"
@@ -6918,6 +6918,49 @@ fe_detached --timeout 300 env -u SSH_AUTH_SOCK FLOW_FACTORY_LAUNCH_CONTEXT=launc
 e2e_expect_equal "5 RUNNER_STOPPED probes_failed=launch_context check=signing next: fix the plist (flow-factory.sh runner print-launchd) and restart the agent" "$E2E_RC $E2E_OUT" "the run after the second upgrade: exit status and stdout"
 e2e_expect_equal "$FP_SEQ no-go" "$(_fp_seq) $(_fp_p13 'd["probes"]["P13"]["parts"]["signing"]["result"]')" "pass_seq, P13's signing part"
 rm -f "$E2E_BIN/signer-needs-agent" "$E2E_HOME/.gitconfig"
+_fp_env_after
+
+_flow_test_begin "environment: P13's keychain_read reads the worker token in the launch context, records its length and never its value (fp-env-p13-keychain)"
+_fp_rn_base fp-env-p13-keychain "the security stand-in answers with the fixture token; then it exits 44 as for a missing item; then the setting is unset; each time probe --environment --launch-context from fe_detached with FLOW_FACTORY_LAUNCH_CONTEXT=launchd"
+# Source: plan 1c B20 interface contract (P13 keychain_read: the exit
+# status and byte count, never the value; go, no-go, not_run when the
+# setting is unset); read_keychain_token's reasons (plan 1c B9).
+fe_detached --timeout 300 env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$FP_W" probe --environment --launch-context
+e2e_expect_equal "0" "$E2E_RC" "the token answers: exit status ($E2E_OUT $E2E_ERR)"
+FP_EV=$(_fp_p13 'd["probes"]["P13"]["evidence"]')
+e2e_expect_equal "go ${#FP_KEYCHAIN_VALUE} True" "$(_fp_p13 'd["probes"]["P13"]["parts"]["keychain_read"]["result"]') $(_fp_get "$E2E_REPO/.flow/factory/$FP_EV/facts.json" '"%s %s" % (d["keychain_read"]["bytes"], d["keychain_read"]["read"])')" "the token answers: the part, the byte count, read"
+e2e_expect_equal "" "$(grep -rlF "$FP_KEYCHAIN_VALUE" "$E2E_REPO/.flow" 2>/dev/null)" "files under .flow holding the token"
+printf 'missing\n' > "$E2E_BIN/security-behaviour"
+fe_detached --timeout 300 env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$FP_W" probe --environment --launch-context
+e2e_expect_equal "0 no-go yes" "$E2E_RC $(_fp_p13 '"%s %s" % (d["probes"]["P13"]["parts"]["keychain_read"]["result"], "yes" if "token-missing" in d["probes"]["P13"]["parts"]["keychain_read"]["reason"] else d["probes"]["P13"]["parts"]["keychain_read"]["reason"])')" "security exits 44: exit status, the part, its reason"
+rm -f "$E2E_BIN/security-behaviour"
+e2e_user_settings '{"flow": {"factory": {"enabled": true}}}'
+fe_detached --timeout 300 env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$FP_W" probe --environment --launch-context
+e2e_expect_equal "0 not_run" "$E2E_RC $(_fp_p13 'd["probes"]["P13"]["parts"]["keychain_read"]["result"]')" "the setting unset: exit status and the part"
+_fp_env_after
+
+_flow_test_begin "environment: P13's engine_fetch runs the engine's fetch with the gh credential helper in the launch context (fp-env-p13-engine-fetch)"
+_fp_rn_base fp-env-p13-engine-fetch "a git that logs each call's arguments in front of the real git; the local bare origin, then the origin set to a plain HTTP stub that answers 401 with gh auth git-credential failing"
+# Source: plan 1c B20 (fp-env-p13-engine-fetch); the expected argument
+# list is B4's fetch_origin argv (GT1: git_argv's two pairs, the empty
+# helper reset and the gh helper, fetch_base's flags, one refspec per
+# branch).
+FP_GITLOG="$E2E_DIR/git-argv.log"
+printf '#!/bin/bash\nprintf "%%s\\x1f" "$@" >> %q\nprintf "\\n" >> %q\nexec %q "$@"\n' "$FP_GITLOG" "$FP_GITLOG" "$FP_REAL_GIT" > "$E2E_BIN/git"
+chmod +x "$E2E_BIN/git"
+fe_detached --timeout 300 env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$FP_W" probe --environment --launch-context
+e2e_expect_equal "0 go" "$E2E_RC $(_fp_p13 'd["probes"]["P13"]["parts"]["engine_fetch"]["result"]')" "the local origin: exit status and the part ($E2E_OUT $E2E_ERR)"
+FP_FETCH=$(tr '\037' ' ' < "$FP_GITLOG" | grep -F -- '-c credential.helper= -c credential.helper=!gh auth git-credential fetch -q --no-write-fetch-head --no-tags --no-recurse-submodules --no-auto-gc origin +refs/heads/main:refs/remotes/origin/main' | wc -l | tr -d ' ')
+e2e_expect_equal "1" "$FP_FETCH" "logged fetches with the helper pair, fetch_base's flags and the refspec"
+e2e_describe "the origin set to the HTTP stub, which answers 401 and serves no repository, and gh auth git-credential failing"
+e2e_stub_start web '{"status": 401, "body": {"message": "Requires authentication"}}'
+FP_CONFIG_SAVED=$(cat "$E2E_REPO/.git/config")
+(cd "$E2E_REPO" && command git remote set-url origin "$(e2e_stub_url web)/origin.git")
+printf 'auth git-credential get\n' > "$E2E_BIN/gh-fail"
+fe_detached --timeout 300 env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$FP_W" probe --environment --launch-context
+printf '%s\n' "$FP_CONFIG_SAVED" > "$E2E_REPO/.git/config"
+rm -f "$E2E_BIN/gh-fail"
+e2e_expect_equal "0 no-go yes" "$E2E_RC $(_fp_p13 '"%s %s" % (d["probes"]["P13"]["parts"]["engine_fetch"]["result"], "yes" if "fetch_failed git fetch exited" in d["probes"]["P13"]["parts"]["engine_fetch"]["reason"] else d["probes"]["P13"]["parts"]["engine_fetch"]["reason"])')" "the stub: exit status, the part, its reason naming git's exit"
 _fp_env_after
 
 _flow_test_begin "runner: P13's signing check stops a signer that has not returned within 10 s and records it as no-go signer_timeout (RN-ST)"

@@ -3632,6 +3632,8 @@ def origin_parts(git, env, repo, origin, facts):
     parts["git_ls_remote"] = command_part(rc, f"git ls-remote origin {exit_text(rc, err)}")
     heads = [ln.split()[1] for ln in out.splitlines() if len(ln.split()) == 2] if rc == 0 else []
     head = next((h for h in heads if h in ("refs/heads/main", "refs/heads/master")), heads[0] if heads else None)
+    if head:
+        facts["origin_head"] = head
     source = "HEAD"
     if rc != 0:
         parts["git_fetch"] = part("not_run", f"git ls-remote origin {exit_text(rc)}, so no branch was fetched")
@@ -4622,6 +4624,8 @@ def probe_p13(args, context, record, scratch, fdir, main_top, tools, tools_error
         got, _, _ = auth_parts(git, "gh", env, work, main_top, facts, with_api_user=False,
                                signer_limit=SIGNER_LIMIT_SECONDS)
         parts.update(got)
+        parts["keychain_read"] = keychain_read_part(facts)
+        parts["engine_fetch"] = engine_fetch_part(git, work, main_top, facts)
         if paid is None:
             parts["claude_p"] = part("not_run", "approval")
         elif would_pass_cap(record["spend"]["spent_usd"], P13_BUDGET_USD, args.cap_usd):
@@ -4661,11 +4665,71 @@ def probe_p13(args, context, record, scratch, fdir, main_top, tools, tools_error
                                                   f"exit {run['exit_code']}, result "
                                                   f"{ev_result.get('subtype') or 'none'})")
     else:
-        for name in ("gh_auth_status", "git_ls_remote", "git_fetch", "git_push_dry_run", "signing", "claude_p"):
+        for name in ("gh_auth_status", "git_ls_remote", "git_fetch", "git_push_dry_run", "signing", "keychain_read",
+                     "engine_fetch", "claude_p"):
             parts[name] = part("not_run", "a tool is missing")
     parts["unmatched_context_refused"] = context_checks_part(git, scratch, main_top, record, context, ev, facts)
     write_json(os.path.join(ev, "facts.json"), facts)
     return p13_entry(context, parts, ev_rel, cost, github_writes(os.path.join(ev, "calls.jsonl"))), cost
+
+
+def keychain_read_part(facts):
+    """P13's keychain_read (plan 1c B20 interface contract): the worker
+    token read in this launch context as the launcher reads it
+    (read_keychain_token of worker.ghTokenKeychainService, with security as
+    this context's PATH finds it). The facts hold how the read ended and the
+    token's length in bytes, never the token. not_run when the setting is
+    unset."""
+    import _flow_factory_jobs as fjobs
+    service = token_service(fjobs.setting)
+    if service is None:
+        return part("not_run", "flow.factory.worker.ghTokenKeychainService is not set")
+    token, why = read_keychain_token(service)
+    facts["keychain_read"] = {"service": service, "security": shutil.which("security"),
+                              "read": token is not None, "bytes": len(token.encode("utf-8")) if token else 0,
+                              "why": why}
+    if token is None:
+        return part("no-go", f"the worker token could not be read from the Keychain item {service} in this "
+                             f"context: {why}")
+    return part("go", f"read the worker token ({len(token.encode('utf-8'))} bytes) from the Keychain item "
+                      f"{service} with no terminal")
+
+
+def engine_fetch_part(git, work, main_top, facts):
+    """P13's engine_fetch (plan 1c B20 interface contract; decisions Q4):
+    the engine's own fetch, fgit.fetch_origin with its per-call gh
+    credential helper, run in this launch context from a scratch repository
+    whose origin is the main checkout's origin URL, for the branch the
+    ls-remote check found (main, master or the first). go when it succeeds;
+    no-go naming git's exit and first line of stderr otherwise."""
+    import _flow_factory_git as fgit
+    head = facts.get("origin_head")
+    if head:
+        base = head[len("refs/heads/"):]
+    else:
+        # ls-remote listed nothing (origin did not answer it): the branch
+        # origin's HEAD names in the main checkout, else main, so the fetch
+        # is still tried and its own failure is what the part shows.
+        rc, out, _ = run_cmd([git, "-C", main_top, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"],
+                             work, isolated_git_env())
+        named = out.strip()[len("origin/"):] if rc == 0 and out.strip().startswith("origin/") else ""
+        base = named or "main"
+    facts.setdefault("engine_fetch", {})["branch"] = base
+    rc, out, err = run_cmd([git, "-C", main_top, "remote", "get-url", "origin"], work, isolated_git_env())
+    if rc != 0 or not out.strip():
+        return part("not_run", f"git remote get-url origin in the main checkout {exit_text(rc, err)}")
+    clone = os.path.join(work, "engine-fetch")
+    sfdir = os.path.join(work, "engine-fetch-factory")
+    os.makedirs(sfdir)
+    scratch_repo(git, clone, isolated_git_env())
+    rc, _, err = run_cmd([git, "remote", "add", "origin", out.strip()], clone, isolated_git_env())
+    if rc != 0:
+        return part("not_run", f"git remote add origin in the scratch repository {exit_text(rc, err)}")
+    ok, why = fgit.fetch_origin(clone, [base], sfdir)
+    facts["engine_fetch"] = {"branch": base, "ok": ok, "why": why or None}
+    if not ok:
+        return part("no-go", f"the engine's fetch of origin's {base} with the gh credential helper: {why}")
+    return part("go", f"the engine's fetch of origin's {base} with the gh credential helper succeeded")
 
 
 # P13's refusal checks (decisions O2; plan 1c B20 step 3): run, next and
