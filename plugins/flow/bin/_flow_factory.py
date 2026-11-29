@@ -4698,8 +4698,9 @@ def keychain_read_part(facts):
 def engine_fetch_part(git, work, main_top, facts):
     """P13's engine_fetch (plan 1c B20 interface contract; decisions Q4):
     the engine's own fetch, fgit.fetch_origin with its per-call gh
-    credential helper, run in this launch context from a scratch repository
-    whose origin is the main checkout's origin URL, for the branch the
+    credential helper, run in this launch context from a scratch clone of
+    the main checkout (sharing its objects) whose origin is the main
+    checkout's origin URL, for the branch the
     ls-remote check found (main, master or the first). go when it succeeds;
     no-go naming git's exit and first line of stderr otherwise."""
     import _flow_factory_git as fgit
@@ -4721,10 +4722,14 @@ def engine_fetch_part(git, work, main_top, facts):
     clone = os.path.join(work, "engine-fetch")
     sfdir = os.path.join(work, "engine-fetch-factory")
     os.makedirs(sfdir)
-    scratch_repo(git, clone, isolated_git_env())
-    rc, _, err = run_cmd([git, "remote", "add", "origin", out.strip()], clone, isolated_git_env())
-    if rc != 0:
-        return part("not_run", f"git remote add origin in the scratch repository {exit_text(rc, err)}")
+    # A clone of the main checkout that borrows its objects (--shared), so
+    # the fetch brings only what origin has that the main checkout lacks,
+    # then pointed at the main checkout's origin URL.
+    for cmd, cwd in (([git, "clone", "-q", "--shared", "--no-checkout", main_top, clone], work),
+                     ([git, "remote", "set-url", "origin", out.strip()], clone)):
+        rc, _, err = run_cmd(cmd, cwd, isolated_git_env())
+        if rc != 0:
+            return part("not_run", f"{' '.join(cmd[1:3])} for the scratch clone {exit_text(rc, err)}")
     ok, why = fgit.fetch_origin(clone, [base], sfdir)
     facts["engine_fetch"] = {"branch": base, "ok": ok, "why": why or None}
     if not ok and "did not answer" in why:
@@ -4753,15 +4758,22 @@ if os.fork():
 os.setsid()
 if os.fork():
     os._exit(0)
-with open(pid_path + ".tmp", "w") as f:
-    f.write(str(os.getpid()))
-os.replace(pid_path + ".tmp", pid_path)
+
+
+def groups(*extra):
+    with open(pid_path + ".tmp", "w") as f:
+        f.write(" ".join(str(g) for g in (os.getpgid(0),) + extra))
+    os.replace(pid_path + ".tmp", pid_path)
+
+
+groups()
 fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 null = os.open(os.devnull, os.O_RDWR)
 if use_pty:
     child, master = pty.fork()
     if child == 0:
         os.execvp(argv[0], argv)
+    groups(child)
     while True:
         try:
             data = os.read(master, 65536)
@@ -4856,11 +4868,18 @@ def context_child(wrapper, args, cwd, env, folder, name, use_pty):
     while not os.path.exists(rc_path) and time.monotonic() < deadline:
         time.sleep(0.1)
     if not os.path.exists(rc_path):
+        # Each process group the starter recorded: the reader's, which holds
+        # a plain child, and a pty child's own.
         try:
             with open(pid_path, encoding="utf-8") as f:
-                os.killpg(int(f.read().strip()), signal.SIGKILL)
+                pgids = [int(x) for x in f.read().split()]
         except (OSError, ValueError):
-            pass
+            pgids = []
+        for pgid in pgids:
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except OSError:
+                pass
         return None, f"{TIMED_OUT} {limit} s"
     with open(rc_path, encoding="utf-8") as f:
         code = int(f.read().strip())
@@ -4941,22 +4960,27 @@ def context_checks_part(git, scratch, main_top, record, context, ev, facts):
         ("run_terminal", ["run", "--once", "--no-merge"], env, True, "allowed"),
     )
     wrapper = os.path.join(BIN_DIR, "flow-factory.sh")
-    failed = []
+    failed, unanswered = [], []
     log = os.path.join(ev, CONTEXT_CHECKS)
     for name, args, cenv, use_pty, expect in checks:
         rc, text = context_child(wrapper, args, main, cenv, folder, name, use_pty)
         why = context_check_verdict(expect, rc, text)
+        if rc is None:
+            # A child that got no answer showed nothing (E17's rule).
+            unanswered.append(f"{name} ({' '.join(args)}): {why}")
         row = {"check": name, "argv": ["flow-factory.sh"] + args, "expect": expect,
                "claims": cenv.get("FLOW_FACTORY_LAUNCH_CONTEXT") or None, "terminal": use_pty,
                "rc": rc, "lines": text.splitlines()[:20], "ok": why is None}
         if why:
             row["why"] = why
         append_jsonl(log, row)
-        if why:
+        if why and rc is not None:
             failed.append(f"{name} ({' '.join(args)}): {why}")
-    facts["context_checks"] = {"checks": len(checks), "failed": len(failed)}
+    facts["context_checks"] = {"checks": len(checks), "failed": len(failed), "unanswered": len(unanswered)}
     if failed:
-        return part("no-go", "; ".join(failed))
+        return part("no-go", "; ".join(failed + unanswered))
+    if unanswered:
+        return part("not_run", "; ".join(unanswered))
     return part("go", f"{len(checks)} checks against a scratch factory: run without --scheduled from a detached "
                       "process and next and probe claiming another context were refused; the controls were not")
 

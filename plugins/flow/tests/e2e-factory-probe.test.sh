@@ -7101,6 +7101,20 @@ e2e_expect_equal "0 no-go" "$E2E_RC $(_fp_p13 'd["probes"]["P13"]["parts"]["unma
 e2e_expect_equal "next_own_context 2" "$(_fp_checks '" ".join("%s %s" % (x["check"], x["rc"]) for x in r if not x["ok"])')" "the failed check and its exit status (a usage error)"
 _fp_env_after
 
+_flow_test_begin "runner: a P13 check child that gets no answer within the call limit is stopped, and the part is not_run, never no-go (LC6, E17)"
+_fp_rn_base fp-env-lc-child-hangs "a plugin copy whose next sleeps 600 s before doing anything; probe --environment --launch-context --call-timeout-seconds 20 from fe_detached with FLOW_FACTORY_LAUNCH_CONTEXT=launchd"
+# Source: E17's rule (a check whose call got no answer is not_run); plan 1c
+# B20 step 3 (each check starts the real command as a process). next's
+# refusal of a claimed other context is made before next's own code, so
+# only the children that reach cmd_next hang.
+_fp_copy_edit bin/_flow_factory_next.py 'def cmd_next(argv):' $'def cmd_next(argv):\n    time.sleep(600)'
+FP_W="$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh"
+fe_detached --timeout 300 env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$FP_W" probe --environment --launch-context --call-timeout-seconds 20
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "not_run yes yes" "$(_fp_p13 '(lambda p: "%s %s %s" % (p["result"], "yes" if "next_no_claim (next --executor headless): no answer (timed out after 20 s)" in p["reason"] else p["reason"], "yes" if "next_own_context" in p["reason"] else "no"))(d["probes"]["P13"]["parts"]["unmatched_context_refused"])')" "the part, and its reason naming the two next children that got no answer"
+e2e_expect_equal "" "$(pgrep -f 'fp-env-lc-child-hangs/plugin/bin/_flow_factory' 2>/dev/null)" "processes of the plugin copy left running after the probe"
+_fp_env_after
+
 _flow_test_begin "runner: run --scheduled re-runs P13 once, runs no pass while P13 checks, and P13's checks start no run --scheduled (RN-P3)"
 _fp_rn_base fp-rn-p3-once "a plugin copy that logs every flow-factory.sh call; the record keyed to the runner's own plist with P13's timeout_path changed, the cap with room, the claude stand-in"
 # Source: plan 1c B17 RN-P3; plan 1c B20 step 3 (no child runs run
