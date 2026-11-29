@@ -21,6 +21,10 @@
 #      test edited
 #   H7 fe_detached keeps a terminal or an ancestor of the test, so a test of
 #      the detached path depends on where the suite runs
+#   H-D1 fe_detached ignores --timeout, so a scenario that bounds a runner
+#      waits 60 s, or a command past the bound records something other than 124
+#   H-R1 fe_runner_pid does not register the runner it reads, so a runner the
+#      product double-forked outlives the scenario
 #   H8 a helper runs its process in the worktree or with the person's HOME,
 #      settings, gh or claude, so the engine resolves the real main checkout
 #      and writes into its live .flow/factory; or a helper with no scratch
@@ -1056,6 +1060,63 @@ fe_worker_says "worker-question={\"situation\":\"s\",\"tried\":\"t\",\"options\"
 fh_stand_in c7 issue-7-j1 issue-7-j1-build-1 "$E2E_DIR/io7"
 e2e_expect_equal 0 "$E2E_RC" "exit status (worker-on-answer continue, with a result)"
 e2e_expect_equal absent "$([ -e "$E2E_BIN/await.log" ] && echo present || echo absent)" "await.log after a script exit 99"
+fi
+
+if fh_run hd1; then
+_flow_test_begin "factory helpers: fe_detached --timeout bounds the command and records 124 (H-D1)"
+fe_new fh-detached-timeout
+# Source: plan 1c B17 step 7 (fe_detached gains --timeout <s>, default 60; a
+# command that reaches the bound still records rc 124).
+e2e_describe "fe_detached --timeout 2 sleep 5 records exit status 124 and returns within 10 s; fe_detached sleep 1 records 0"
+e2e_repo main
+FH_T0=$SECONDS
+fe_detached --timeout 2 sleep 5
+FH_TOOK=$((SECONDS - FH_T0))
+e2e_expect_equal 124 "$E2E_RC" "exit status of sleep 5 under --timeout 2"
+e2e_expect_equal yes "$([ "$FH_TOOK" -le 10 ] && echo yes || echo "no ($FH_TOOK s)")" "fe_detached --timeout 2 returned within 10 s"
+fe_detached sleep 1
+e2e_expect_equal 0 "$E2E_RC" "exit status of sleep 1 with the default bound"
+fi
+
+if fh_run hr1; then
+_flow_test_begin "factory helpers: fe_runner_pid registers a double-forked runner so the cleanup kills it (H-R1)"
+fe_new fh-runner-pid
+# Source: plan 1c B17 step 7 (fe_runner_pid waits for F/runner.pid, prints
+# its pid and appends <pid>\t<start> to FE_PROCS, so _fe_cleanup kills a
+# runner the product double-forked away from every helper).
+e2e_describe "a sleep 300 double-forked by a fe_py snippet that writes its pid and start into the scratch F/runner.pid: fe_runner_pid prints that pid, and after _fe_cleanup no process with that pid and start is alive"
+e2e_repo main
+FH_F=$(fe_factory_dir)
+mkdir -p "$FH_F"
+fe_py "import json, os, subprocess, time
+f = '$FH_F/runner.pid'
+r, w = os.pipe()
+if os.fork() == 0:
+    os.setsid()
+    if os.fork() == 0:
+        os.close(r)
+        fd = os.open(os.devnull, os.O_RDWR)
+        for k in (0, 1, 2):
+            os.dup2(fd, k)
+        os.write(w, str(os.getpid()).encode())
+        os.close(w)
+        os.execvp('sleep', ['sleep', '300'])
+    os._exit(0)
+os.close(w)
+pid = int(os.read(r, 32))
+os.wait()
+start = subprocess.run(['/bin/ps', '-o', 'lstart=', '-p', str(pid)], capture_output=True, text=True, env={'LC_ALL': 'C'}).stdout.strip()
+with open(f + '.t', 'w') as o:
+    json.dump({'pid': pid, 'start': start}, o)
+os.replace(f + '.t', f)
+print('started')"
+e2e_expect_equal 0 "$E2E_RC" "the snippet ($E2E_ERR)"
+FH_RPID=$(jq -r .pid "$FH_F/runner.pid")
+FH_RSTART=$(jq -r .start "$FH_F/runner.pid")
+e2e_expect_equal "$FH_RPID" "$(fe_runner_pid)" "the pid fe_runner_pid prints"
+e2e_expect_equal "$FH_RSTART" "$(_fe_lstart "$FH_RPID")" "the runner runs before the cleanup"
+_fe_cleanup
+e2e_expect_equal "" "$(_fe_lstart "$FH_RPID" | grep -xF "$FH_RSTART")" "a process with the runner's pid and start after _fe_cleanup"
 fi
 
 if fh_run h8; then

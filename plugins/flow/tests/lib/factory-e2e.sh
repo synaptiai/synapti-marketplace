@@ -1061,18 +1061,24 @@ _fe_record_outcome() {
   } | fe_art
 }
 
-# fe_detached <command...> — run the command with no controlling terminal and
-# no ancestor of the test (double fork with setsid; its parent is pid 1 on
-# macOS), with CLAUDECODE unset, in the scratch environment. Waits up to 60 s
-# for it. Its stdout, stderr and exit status are in $E2E_DIR/detached-<n>/
-# and in E2E_OUT, E2E_ERR and E2E_RC.
+# fe_detached [--timeout <s>] <command...> — run the command with no
+# controlling terminal and no ancestor of the test (double fork with setsid;
+# its parent is pid 1 on macOS), with CLAUDECODE unset, in the scratch
+# environment. Waits up to <s> seconds (default 60) for it; a command still
+# running then has its group killed and records 124. Its stdout, stderr and
+# exit status are in $E2E_DIR/detached-<n>/ and in E2E_OUT, E2E_ERR and
+# E2E_RC.
 fe_detached() {
-  local n d
+  local n d bound=60
+  if [ "${1:-}" = --timeout ]; then
+    case "${2:-}" in ''|*[!0-9]*) _e2e_result fail "fe_detached: --timeout takes a whole number of seconds: '${2:-}'"; return 1 ;; esac
+    bound="$2"; shift 2
+  fi
   _fe_need_repo || return 97
   n=$(_fe_next detached); d="$E2E_DIR/detached-$n"
   mkdir -p "$d"
   ( _fe_scratch_env || exit 97
-    exec "$(fe_python)" -I "$FE_FIXTURES/worker/fe_spawn.py" detached "$d" 60 "$FE_PROCS" -- "$@" ) < /dev/null > "$d/spawn.log" 2>&1
+    exec "$(fe_python)" -I "$FE_FIXTURES/worker/fe_spawn.py" detached "$d" "$bound" "$FE_PROCS" -- "$@" ) < /dev/null > "$d/spawn.log" 2>&1
   E2E_RC=$(cat "$d/rc" 2>/dev/null || printf 'none')
   E2E_OUT=$(cat "$d/out" 2>/dev/null)
   E2E_ERR=$(cat "$d/err" 2>/dev/null)
@@ -1252,6 +1258,43 @@ fe_person_terminal() {
   E2E_OUT=$(tr -d '\r' < "$out")
   E2E_ERR=""
   _fe_record_outcome "fe_person_terminal (typing '$word') $*"
+}
+
+# fe_runner_pid — wait up to 10 s for F/runner.pid (the runner writes it once
+# it holds runner.lock, plan 1c B17), print its pid, and register the pid with
+# the start the file records, so _fe_cleanup kills a runner the product
+# double-forked away from every helper. The pid is masked in the artifact.
+fe_runner_pid() {
+  local f pid start i
+  f="$(fe_factory_dir)/runner.pid" || return 1
+  for i in $(seq 1 100); do
+    [ -s "$f" ] && break
+    sleep 0.1
+  done
+  pid=$(jq -r '.pid // empty | tostring' "$f" 2>/dev/null) || pid=""
+  start=$(jq -r '.start // empty' "$f" 2>/dev/null) || start=""
+  case "$pid" in ''|*[!0-9]*)
+    printf 'factory-e2e: fe_runner_pid: no runner.pid with a pid at %s within 10 s\n' "$f" >&2
+    return 1 ;;
+  esac
+  printf '%s\t%s\n' "$pid" "$start" >> "$FE_PROCS"
+  fe_mask_pid "$pid" runner
+  printf '%s\n' "$pid"
+}
+
+# fe_runner_stop <pid> — kill the runner's tree (only while the pid runs with
+# the start time fe_runner_pid registered) and wait up to 5 s for it to be
+# gone.
+fe_runner_stop() {
+  local pid="$1" start i
+  start=$(awk -F'\t' -v p="$pid" '$1 == p { s = $2 } END { print s }' "$FE_PROCS" 2>/dev/null)
+  [ -n "$start" ] || { printf 'factory-e2e: fe_runner_stop: pid %s was not registered by fe_runner_pid\n' "$pid" >&2; return 1; }
+  _fe_kill_tree "$pid" "$start"
+  for i in $(seq 1 50); do
+    case "$(/bin/ps -o stat= -p "$pid" 2>/dev/null)" in ''|Z*) return 0 ;; esac
+    sleep 0.1
+  done
+  return 1
 }
 
 # fe_fake_launcher <F> <directive-id> <worker script> — start
