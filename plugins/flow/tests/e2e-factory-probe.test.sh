@@ -228,6 +228,20 @@ _flow_test_begin "probe record: a stand-in is never go (R2)"
 _fp_verify_case fp-verify-standin-go "P2 run against a stand-in and recorded go fails" \
   'd["probes"]["P2"].update(result="go"); d["probes"]["P2"].pop("deferred_to")' 1 "PROBES_CHECK_FAIL=stand_in_go P2"
 
+_flow_test_begin "probe record: the six probes 1c builds go with stand_in false pass; a stand-in P7 recorded go fails (fp-record-1c-all-go, R2)"
+# Source: plan 1c B20 scenario 16. The 1c parts: P7 launcher_state_dir, P2
+# session_end_writes, P13 unmatched_context_refused, P14 real_await, P9
+# executor and P16 unavailable_refused, each go, every entry stand_in false.
+FP_1C_GO='
+for pid, name in (("P7", "launcher_state_dir"), ("P2", "session_end_writes"), ("P13", "unmatched_context_refused"),
+                  ("P14", "real_await"), ("P9", "executor"), ("P16", "unavailable_refused")):
+    d["probes"][pid].update(result="go", stand_in=False, parts={name: {"result": "go", "reason": "checked"}})
+    d["probes"][pid].pop("deferred_to", None)
+'
+_fp_verify_case fp-record-1c-all-go "P2, P7, P9, P13, P14 and P16 go with their 1c parts go and stand_in false: --dispositions passes" "$FP_1C_GO" 0 "PROBES_RECORD=ok" --dispositions
+_fp_verify_case fp-record-1c-p7-stand-in "the same record with P7 stand_in true fails stand_in_go" "$FP_1C_GO"'
+d["probes"]["P7"]["stand_in"] = True' 1 "PROBES_CHECK_FAIL=stand_in_go P7" --dispositions
+
 _flow_test_begin "probe record: dispositions name a phase, a fallback or a reason (R3)"
 _fp_verify_case fp-disp-ok "a deferred probe with a phase issue and a not_run with a reason pass" "" 0 "PROBES_RECORD=ok" --dispositions
 _fp_verify_case fp-disp-deferred "a deferred probe with no phase issue fails" 'd["probes"]["P2"].pop("deferred_to")' 1 "PROBES_CHECK_FAIL=deferred_without_phase P2" --dispositions
@@ -7110,6 +7124,11 @@ e2e_expect_equal "1" "$(awk -F '\t' '$2 ~ /^run / && $2 ~ / --scheduled( |$)/' "
 FP_PASS_AT=$(sed -n "s/^\([^ ]*\) PASS p$((FP_SEQ + 1)) .*/\1/p" "$FP_F/runner.log" | head -1)
 FP_P13_AT=$(_fp_p13 'd["groups"]["environment"]["ran_at"]')
 e2e_expect_equal "yes" "$([ -n "$FP_PASS_AT" ] && [[ ! "$FP_PASS_AT" < "$FP_P13_AT" ]] && echo yes || echo "no (pass $FP_PASS_AT, P13 $FP_P13_AT)")" "the pass started no earlier than P13 recorded"
+# fp-runner-print-launchd-hash (plan 1c B20 scenario 9): the hash P13
+# recorded is the sha256 of the plist runner print-launchd prints for the
+# same PATH and folder.
+fe_detached env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$FP_W" runner print-launchd
+e2e_expect_equal "0 $(_fp_p13 'd["probes"]["P13"]["keyed_on"]["launch_context_sha256"]')" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | shasum -a 256 | cut -d' ' -f1)" "runner print-launchd: exit status and the sha256 of its plist"
 _fp_env_after
 
 _flow_test_begin "platform: the plugin's own hooks are unchanged by every platform scenario (PL11)"

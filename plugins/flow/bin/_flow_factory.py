@@ -4727,6 +4727,10 @@ def engine_fetch_part(git, work, main_top, facts):
         return part("not_run", f"git remote add origin in the scratch repository {exit_text(rc, err)}")
     ok, why = fgit.fetch_origin(clone, [base], sfdir)
     facts["engine_fetch"] = {"branch": base, "ok": ok, "why": why or None}
+    if not ok and "did not answer" in why:
+        # A fetch that got no answer showed nothing about the credential
+        # read (E17: a check whose call got no answer is not_run).
+        return part("not_run", f"the engine's fetch of origin's {base}: {why}")
     if not ok:
         return part("no-go", f"the engine's fetch of origin's {base} with the gh credential helper: {why}")
     return part("go", f"the engine's fetch of origin's {base} with the gh credential helper succeeded")
