@@ -4293,6 +4293,9 @@ fi
 ex_p13n() { find "$EX_F/evidence" -maxdepth 1 -name 'P13-*' 2>/dev/null | wc -l | tr -d ' '; }
 ex_spent() { jq -r .spend.spent_usd "$EX_F/probes.json"; }
 ex_recsum() { _e2e_sha256 "$EX_F/probes.json"; }
+# ex_same <sum> — unchanged when the record's sha256 is that sum (compared
+# here, so the path-dependent hash stays out of the artifact).
+ex_same() { [ "$(ex_recsum)" = "$1" ] && printf unchanged || printf changed; }
 # ex_sched — ex_base with the probe fixtures' timeout stand-in, which answers
 # --version as coreutils does: P13's tool keys read every tool's version.
 ex_sched() { ex_base; cp "$FE_FIXTURES/bin/timeout" "$E2E_BIN/timeout"; }
@@ -4316,7 +4319,7 @@ EX_SUM=$(ex_recsum)
 fe_detached env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$EX_W" run --scheduled --once --no-merge
 e2e_expect_equal 5 "$E2E_RC" "run --scheduled with the factory disabled"
 e2e_expect_equal "FACTORY_REFUSED=disabled next: set flow.factory.enabled" "$(printf '%s\n' "$E2E_OUT" | grep -v '^RUNNER_STARTED')" "stdout but the start line"
-e2e_expect_equal "1 0 $EX_SUM" "$(ex_seq) $(ex_p13n) $(ex_recsum)" "pass_seq, P13 evidence folders, the record's sha256"
+e2e_expect_equal "1 0 unchanged" "$(ex_seq) $(ex_p13n) $(ex_same "$EX_SUM")" "pass_seq, P13 evidence folders, the record"
 fi
 
 if ex_run RNF1; then
@@ -4333,7 +4336,7 @@ for EX_K in same other; do
     fe_session_stub "s-$EX_K-$EX_M" "$EX_M" env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$EX_W" run --scheduled --once --no-merge
     e2e_expect_equal 5 "$E2E_RC" "$EX_K record, $EX_M mode"
     e2e_expect_out "FACTORY_REFUSED=launch_context check=claude_session"
-    e2e_expect_equal "0 0 $EX_SUM" "$(ex_seq) $(ex_p13n) $(ex_recsum)" "$EX_K record, $EX_M mode: pass_seq, P13 evidence folders, the record's sha256"
+    e2e_expect_equal "0 0 unchanged" "$(ex_seq) $(ex_p13n) $(ex_same "$EX_SUM")" "$EX_K record, $EX_M mode: pass_seq, P13 evidence folders, the record"
     fe_session_stub_end "s-$EX_K-$EX_M"
   done
 done
@@ -4363,7 +4366,7 @@ e2e_expect_equal "5 $EX_REF" "$E2E_RC $E2E_OUT" "next claiming launchd, the fact
 ex_tier '.flow.factory.enabled = true'
 fe_detached "$EX_W" next --executor headless --scheduled
 e2e_expect_equal "5 FACTORY_REFUSED=launch_context check=context_unset next: --scheduled claims the context FLOW_FACTORY_LAUNCH_CONTEXT names (launchd or cron), which is not set" "$E2E_RC $E2E_OUT" "next --scheduled with no variable"
-e2e_expect_equal "0 $EX_SUM" "$(ex_seq) $(ex_recsum)" "pass_seq and the record's sha256 after the refusals"
+e2e_expect_equal "0 unchanged" "$(ex_seq) $(ex_same "$EX_SUM")" "pass_seq and the record after the refusals"
 fe_detached "$EX_W" next --executor headless
 e2e_expect_equal 0 "$E2E_RC" "next with no claim ($E2E_OUT)"
 fe_record_context launchd
@@ -4405,4 +4408,24 @@ fe_detached /bin/sh -c "$EX_CRUN"
 e2e_expect_equal 0 "$E2E_RC" "the cron command with --once ($E2E_ERR)"
 e2e_expect_equal 1 "$(grep -c ' PASS p2 ' "$EX_F/runner.log")" "the cron run's pass in runner.log"
 e2e_expect_equal 2 "$(ex_seq)" "pass_seq"
+fi
+
+if ex_run RNI1; then
+_flow_test_begin "runner: --until-idle under E with timeouts.pass_seconds ends at the first idle or done pass that changed nothing (RN-I1, AC5's command)"
+fe_new ex-rni1-until-idle
+# Source: plan B17 interface contract (--until-idle exits 0 once a pass ends
+# idle or done having made no transition and created no job; the fixture key
+# timeouts.pass_seconds sets the sleep in E's process).
+e2e_describe "no labelled issue: E's run --until-idle --no-merge with timeouts.pass_seconds 0.2 from a person's terminal; the same fixture with pass_seconds 0"
+ex_base
+printf '%s\n' '{"default_unbuilt": false, "timeouts": {"pass_seconds": 0.2}}' > "$E2E_DIR/pass02.json"
+_fe_py_cmd fe_e "$E2E_DIR/pass02.json" run --until-idle --no-merge
+fe_person_terminal x "${FE_CMD[@]}"
+e2e_expect_equal 0 "$E2E_RC" "run --until-idle"
+e2e_expect_equal 1 "$(ex_seq)" "pass_seq"
+e2e_expect_equal 1 "$(grep -c ' PASS p1 done$' "$EX_F/runner.log")" "the pass that ended done (no job) in runner.log"
+printf '%s\n' '{"timeouts": {"pass_seconds": 0}}' > "$E2E_DIR/pass0.json"
+fe_e "$E2E_DIR/pass0.json" run --until-idle --no-merge
+e2e_expect_equal 2 "$E2E_RC" "pass_seconds 0"
+e2e_expect_err "timeouts.pass_seconds is not a number above 0"
 fi

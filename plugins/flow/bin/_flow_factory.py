@@ -9059,7 +9059,9 @@ def main(argv):
     # --step await is the stand-in worker's call, made from the worker's own
     # scratch repository; it writes only its --state file and, beside it,
     # <state>.tmp and polls.jsonl, and reads answer.json there.
-    if not args.export and not (args.interactive and args.step == "await"):
+    # The approval step (plan 1c B17 step 3c) serves the runner of any
+    # repository, as the reset step does, so it skips the epic journal.
+    if not args.export and not (args.interactive and args.step == "await") and not args.approve_launch_context:
         try:
             require_epic_journal()
         except Refused as r:

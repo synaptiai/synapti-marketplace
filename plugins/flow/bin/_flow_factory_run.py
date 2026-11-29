@@ -154,6 +154,9 @@ def scheduled_check(paths):
     args = argparse.Namespace(sandbox=None, github_api=ff.DEFAULT_GITHUB_API, model=None, cap_usd=None,
                               plant_python_version="0.0.0-flow-factory-planted", plant_pyenv_version="system",
                               launch_context=True)
+    # A TERM while P13 runs (launchd's unload) releases the factory lock and
+    # stops and charges a claude -p run already started, as for a probe.
+    ff.stop_on_signals()
     entries, current, _record = ff.p13_in_context(args, context)
     if "P13" in current:
         return None
@@ -238,21 +241,25 @@ class Runner:
 
     def one_pass(self):
         """Run one pass; (exit status, final word, whether it changed the
-        jobs)."""
+        jobs, whether the runner must stop). The factory path check and the
+        enabled gate stop every runner; a pass refused for another reason
+        (a lock another process held past its wait, a record being
+        rewritten) stops only --once, and a --watch or --until-idle runner
+        tries again after its sleep."""
         import _flow_factory_next as fnext
         line = jobs.factory_path_check(self.paths)
         if line:
             self.emit(line)
-            return 5, None, False
+            return 5, None, False, True
         if jobs.setting("flow.factory.enabled") is not True:
             self.emit("FACTORY_REFUSED=disabled next: set flow.factory.enabled")
-            return 5, None, False
+            return 5, None, False, True
         before = self.fingerprint()
         try:
             p = fnext.next_pass("headless")
         except Refused as r:
             self.emit(f"FACTORY_REFUSED={r}")
-            return 5, None, False
+            return 5, None, False, False
         word, lines, _items = p.result()
         first = self.passes == 0
         self.passes += 1
@@ -262,16 +269,14 @@ class Runner:
                 continue
             self.emit(ln)
         self.emit(f"PASS {p.pass_id} {word}")
-        return (3 if p.refused else 0), word, self.fingerprint() != before
+        return (3 if p.refused else 0), word, self.fingerprint() != before, False
 
     def loop(self):
         mode = self.opts["mode"]
         while True:
-            rc, word, changed = self.one_pass()
-            if mode == "once":
+            rc, word, changed, stop = self.one_pass()
+            if mode == "once" or stop:
                 return rc
-            if rc == 5 and word is None:
-                return 5
             if mode == "until-idle" and word in ("idle", "done") and not changed:
                 return 0
             time.sleep(PASS_SLEEP_SECONDS)

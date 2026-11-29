@@ -6715,7 +6715,7 @@ fe_session_stub_end s1
 fe_person_terminal x env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$FP_W" probe --environment --approve-launch-context
 e2e_expect_equal "5" "$E2E_RC" "(e) from a terminal with the variable: exit status"
 e2e_expect_out "$FP_NEEDS"
-e2e_expect_equal "$FP_SUM" "$(_e2e_sha256 "$E2E_REPO/$FP_REC")" "(e) the record's sha256"
+e2e_expect_equal unchanged "$([ "$(_e2e_sha256 "$E2E_REPO/$FP_REC")" = "$FP_SUM" ] && echo unchanged || echo changed)" "(e) the record"
 e2e_describe "(f) probe --environment --launch-context from fe_detached: with no approval, then after the approval step"
 _fp_other_hash
 fe_detached env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$FP_W" probe --environment --launch-context
