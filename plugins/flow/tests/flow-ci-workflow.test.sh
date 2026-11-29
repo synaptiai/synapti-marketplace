@@ -58,7 +58,7 @@ fi
 _flow_test_begin "the Linux command alone sets FLOW_TEST_OWN_PARTS=1"
 # The checker compares the step exactly; these copies show it notices the
 # variable moved to the step's environment (macOS would then honour the
-# marker, and each marked file would take one of its three parts) or dropped
+# marker, and each marked file would take one of its seven parts) or dropped
 # from the Linux line (the long files would fall together again).
 if [ "$WF_HAVE_YAML" = 0 ]; then
   _flow_assert_pass "SKIP: PyYAML not installed"

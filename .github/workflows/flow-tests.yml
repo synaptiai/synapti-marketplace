@@ -63,12 +63,13 @@ jobs:
     # Planned time of each Linux part, from the slower of each file's times in
     # runs 45352943133 (a3fed669) and 45347434358 (5c8215f4), and part 4 of
     # 45280564231 (cc2018a0) for the engine and probe files (the executors
-    # file from one local run, 55 s, on 2026-11-25); 60 s of setup per job,
+    # file from run 46272164722); 60 s of setup per job,
     # and for a shared part 2 minutes more: four files run at a time, and the
     # longest file, or the sum divided by four, plus the files marked
     # `# flow-test: alone`, which run one at a time after the rest.
     #   part 1  e2e-factory-engine.test.sh (551 s)        10.2 minutes
-    #   part 2  e2e-factory-executors.test.sh (55 s)        2.0 minutes
+    #   part 2  e2e-factory-executors.test.sh (1282 s in    22.4 minutes
+    #           run 46272164722, 2d1f7db2)
     #   part 3  e2e-factory-probe.test.sh (1709 s)         29.5 minutes
     #   part 4  40 shared files                            12.0 minutes
     #   part 5  40 shared files, e2e-factory-engine-next.test.sh
@@ -77,17 +78,29 @@ jobs:
     #   part 7  40 shared files                             9.1 minutes
     # Each part keeps the 45-minute limit.
     #
-    # macOS skips the System One suites and runs in three parts over the
-    # files it keeps, every third file, with no part of its own for any file. In one job it took 28 to 34 minutes in
-    # the passing runs of 2026-11-16 (run 43880304255: 123 files, 5487 s of
-    # tests on three CPUs) against a 45-minute limit, before the factory
-    # engine's fifteen suites. Estimated from local runs, those add about 19
-    # minutes of tests that share the CPUs, and 29 minutes in the two files
-    # marked `# flow-test: alone` (about 18 for e2e-factory-engine.test.sh
-    # and 12 for e2e-factory-engine-next.test.sh), which run one at a time
-    # after the rest of their part. In two parts both of those files fall in
-    # the same part, about 49 minutes; in three they fall in different parts,
-    # and the longest part comes to about 29 minutes of tests.
+    # macOS skips the System One suites and runs in seven parts over the 146
+    # files it keeps, every seventh file, with no part of its own for any
+    # file; the files marked `# flow-test: alone` run one at a time after the
+    # rest of their part. In three parts every part was cancelled at its
+    # 45-minute limit (run 46272164722, 2d1f7db2, 2026-11-29). Output is
+    # printed in file order, so those logs give lower bounds only:
+    #   part 1  the shared files up to e2e-factory-commands.test.sh were done
+    #           after 2 minutes; e2e-factory-engine-next.test.sh (alone) and
+    #           the files after it were not done at 45 minutes
+    #   part 2  the shared files and block-unchecked-merge.test.sh (alone)
+    #           were done after 27 minutes; e2e-factory-engine.test.sh
+    #           (alone) was not done 17.6 minutes later
+    #   part 3  the shared files up to e2e-factory-engine-table.test.sh were
+    #           done after 25 minutes; e2e-factory-executors.test.sh (alone,
+    #           1282 s on Linux in the same run) was not done at 45 minutes
+    # Seven is the fewest parts that put each alone file and
+    # e2e-factory-engine-launch.test.sh in a part of its own (with N parts a
+    # file's part is its position among the kept files mod N, so adding a file
+    # can move them together again: recheck when a part runs long). A part
+    # holds about 21 files, three sevenths of a part above, plus at most one
+    # alone file; the limit is 60 minutes because no macOS time of an alone
+    # file is known yet, only that e2e-factory-engine.test.sh takes over 17.6
+    # minutes.
     strategy:
       fail-fast: false
       matrix:
@@ -99,9 +112,13 @@ jobs:
           - { os: ubuntu-latest, shard: 5, shards: 7, timeout: 45 }
           - { os: ubuntu-latest, shard: 6, shards: 7, timeout: 45 }
           - { os: ubuntu-latest, shard: 7, shards: 7, timeout: 45 }
-          - { os: macos-latest, shard: 1, shards: 3, timeout: 45 }
-          - { os: macos-latest, shard: 2, shards: 3, timeout: 45 }
-          - { os: macos-latest, shard: 3, shards: 3, timeout: 45 }
+          - { os: macos-latest, shard: 1, shards: 7, timeout: 60 }
+          - { os: macos-latest, shard: 2, shards: 7, timeout: 60 }
+          - { os: macos-latest, shard: 3, shards: 7, timeout: 60 }
+          - { os: macos-latest, shard: 4, shards: 7, timeout: 60 }
+          - { os: macos-latest, shard: 5, shards: 7, timeout: 60 }
+          - { os: macos-latest, shard: 6, shards: 7, timeout: 60 }
+          - { os: macos-latest, shard: 7, shards: 7, timeout: 60 }
     name: test (${{ matrix.os }}, ${{ matrix.shard }} of ${{ matrix.shards }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.timeout }}
