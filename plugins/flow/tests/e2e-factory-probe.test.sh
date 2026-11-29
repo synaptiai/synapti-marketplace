@@ -1732,7 +1732,9 @@ _fp_env_scenario fp-env-lc-planted "$FP_D"
 cp "$FP_FIXTURES/bin/git" "$E2E_BIN/"
 printf 'planted-worktree init\n' > "$E2E_BIN/git-no-answer-in"
 _fp_closed_api
+_fp_approve
 _fp_lc_unanswered
+e2e_expect_equal "go 1" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P13"]["parts"]["claude_p"]["result"]') $(_fp_launches)" "the claude_p part after the approval step, and claude -p starts"
 e2e_expect_equal "not_run yes present" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda p: "%s %s %s" % (
   p["parts"]["interpreter"]["result"], "yes" if "the planted worktree could not be made" in
   p["parts"]["interpreter"]["reason"] else p["parts"]["interpreter"]["reason"],
@@ -1746,6 +1748,7 @@ _fp_env_scenario fp-env-lc-raises "$FP_D"
 cp "$FP_FIXTURES/bin/git" "$E2E_BIN/"
 printf 'push-source init\n' > "$E2E_BIN/git-no-answer-in"
 _fp_closed_api
+_fp_approve
 _fp_lc_unanswered
 e2e_expect_equal "not_run yes" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda p: "%s %s" % (p["result"],
   "yes" if "the probe stopped with Refused: scratch_repo_failed git init did not answer" in p["reason"]
@@ -6804,7 +6807,7 @@ e2e_expect_no_out "check=context"
 e2e_expect_equal changed "$([ "$(_e2e_sha256 "$E2E_REPO/$FP_REC")" = "$FP_SUM" ] && echo unchanged || echo changed)" "the record after the call with no claim (P15 recorded)"
 _fp_env_after
 
-_flow_test_begin "runner: after a gh upgrade a scheduled runner re-runs P13 and its pass's environment re-run passes; with a signer that needs a person the re-run pauses launches with its status line (RN16)"
+_flow_test_begin "runner: after a gh upgrade a scheduled runner re-runs P13 and its pass's environment re-run passes; with a signer that a runner with no terminal or agent cannot use, the re-run pauses launches with its status line, and a P13 re-run stops the runner (RN16)"
 _fp_rn_base fp-rn16-gh "P13 go for the runner's own plist after one approved run; syncIntervalSeconds 0, so each pass runs the environment re-run"
 # Source: design e2e_tests L49 (with a changed gh version under a scheduled
 # runner with no terminal, the automatic environment re-run passes when
@@ -6813,11 +6816,15 @@ _fp_rn_base fp-rn16-gh "P13 go for the runner's own plist after one approved run
 # the re-run); plan B17 interface contract (P13's own keyed_on holds the tool
 # versions, so a gh upgrade re-runs P13 in a context the record holds go
 # for, spending without asking; a P13 that is not go stops the runner with
-# RUNNER_STOPPED). Observed, for the lead: with gh changed, the scheduled
-# check's P13 re-run comes before the pass's environment re-run; P13's own
-# signing part stays go with the person-waiting signer (its reason is in the
-# artifact), so the runner goes on and the environment re-run's PAUSED line
-# pauses launches, both with the tools unchanged and after the upgrade.
+# RUNNER_STOPPED). The signer that needs what a scheduled runner lacks is
+# the fixture's signer-needs-agent (it fails with no SSH_AUTH_SOCK), not
+# signer-hangs: that one signs after 60 s, which the environment re-run's
+# 10 s call limit cuts off but P13, with no call limit, waits out. Inferred:
+# with gh changed, the scheduled check's P13 re-run comes before the pass's
+# environment re-run, and P13 has a signing part of its own, so after an
+# upgrade the runner stops there (RUNNER_STOPPED check=signing); the
+# environment re-run's PAUSED line is what pauses launches when signing
+# breaks with the tools unchanged.
 e2e_user_settings '{"flow": {"factory": {"enabled": true, "syncIntervalSeconds": 0, "worker": {"ghTokenKeychainService": "flow-factory-gh-token"}}}}'
 cp "$FP_FIXTURES/bin/signer" "$E2E_BIN/"
 _fp_approve
@@ -6835,25 +6842,22 @@ e2e_expect_out "PASS p$((FP_SEQ + 1)) "
 e2e_expect_no_out "PAUSED probes_failed"
 e2e_expect_equal "2 gh version 2.81.0 (2026-10-01) null" "$(_fp_launches) $(_fp_p13 'd["probes"]["P13"]["keyed_on"]["gh_version"]') $(jq -r '.env_failed_check' "$FP_F/state.json")" "claude -p starts, P13's gh_version, env_failed_check"
 e2e_expect_equal "gh version 2.81.0 (2026-10-01)" "$(_fp_p13 'd["groups"]["environment"]["keyed_on"]["gh_version"]')" "the environment group's gh_version"
-e2e_describe "the same tools, the signer now waiting for a person: run --scheduled; P13 is current, and the pass's environment re-run fails on signing"
-: > "$E2E_BIN/signer-hangs"
+e2e_describe "the same tools, the signer now needing an SSH agent the runner does not have: run --scheduled; P13 is current, and the pass's environment re-run fails on signing"
+: > "$E2E_BIN/signer-needs-agent"
 FP_SEQ=$(_fp_seq)
 fe_detached --timeout 180 env -u SSH_AUTH_SOCK FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$FP_W" run --scheduled --once --no-merge
-e2e_expect_equal "0" "$E2E_RC" "the run with a signer that waits: exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "0" "$E2E_RC" "the run with a signer that needs an agent: exit status ($E2E_OUT $E2E_ERR)"
 e2e_expect_out "PASS p$((FP_SEQ + 1)) "
 e2e_expect_line "PAUSED probes_failed=environment check=signing next: flow-factory.sh probe --environment (from a terminal when check=signing)"
 e2e_expect_equal "2 signing" "$(_fp_launches) $(jq -r '.env_failed_check' "$FP_F/state.json")" "claude -p starts (P13 not re-run), env_failed_check"
 e2e_expect_equal 1 "$(grep -c ' PAUSED probes_failed=environment check=signing ' "$FP_F/runner.log")" "the PAUSED line in runner.log"
-e2e_describe "gh upgraded again to 2.82.0 with the signer still waiting: run --scheduled re-runs P13 (spending without asking), then the pass's environment re-run fails on signing and pauses launches"
+e2e_describe "gh upgraded again to 2.82.0 with the signer still needing an agent: run --scheduled re-runs P13, whose signing part is no-go, so the runner stops before any pass"
 sed -i.bak 's/2\.81\.0/2.82.0/g' "$E2E_BIN/gh" && rm -f "$E2E_BIN/gh.bak"
 FP_SEQ=$(_fp_seq)
 fe_detached --timeout 180 env -u SSH_AUTH_SOCK FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$FP_W" run --scheduled --once --no-merge
-e2e_expect_equal "0" "$E2E_RC" "the run after the second upgrade: exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_out "PASS p$((FP_SEQ + 1)) "
-e2e_expect_line "PAUSED probes_failed=environment check=signing next: flow-factory.sh probe --environment (from a terminal when check=signing)"
-e2e_expect_equal "3 gh version 2.82.0 (2026-10-01) signing" "$(_fp_launches) $(_fp_p13 'd["probes"]["P13"]["keyed_on"]["gh_version"]') $(jq -r '.env_failed_check' "$FP_F/state.json")" "claude -p starts, P13's gh_version, env_failed_check"
-printf "P13's signing part after the second upgrade: %s\n" "$(_fp_p13 '"%s: %s" % (d["probes"]["P13"]["parts"]["signing"]["result"], d["probes"]["P13"]["parts"]["signing"]["reason"])')" | fe_art
-rm -f "$E2E_BIN/signer-hangs" "$E2E_HOME/.gitconfig"
+e2e_expect_equal "5 RUNNER_STOPPED probes_failed=launch_context check=signing next: fix the plist (flow-factory.sh runner print-launchd) and restart the agent" "$E2E_RC $E2E_OUT" "the run after the second upgrade: exit status and stdout"
+e2e_expect_equal "$FP_SEQ no-go" "$(_fp_seq) $(_fp_p13 'd["probes"]["P13"]["parts"]["signing"]["result"]')" "pass_seq, P13's signing part"
+rm -f "$E2E_BIN/signer-needs-agent" "$E2E_HOME/.gitconfig"
 _fp_env_after
 
 _flow_test_begin "platform: the plugin's own hooks are unchanged by every platform scenario (PL11)"

@@ -4520,7 +4520,7 @@ fe_record_context launchd
 EX_SPENT0=$(ex_spent)
 ex_pass02
 _fe_py_cmd fe_e "$E2E_DIR/pass02o.json" run --until-idle --scheduled --no-merge
-fe_detached env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "${FE_CMD[@]}"
+fe_detached --timeout 180 env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "${FE_CMD[@]}"
 e2e_expect_equal 0 "$E2E_RC" "run --until-idle --scheduled ($E2E_OUT $E2E_ERR)"
 e2e_expect_equal 40b "$(ex_rows 7)" "job 7's rows"
 e2e_expect_equal "waiting_operator tier_confirm null 0" "$(ex_job 7 '"\(.state) \(.reason) \(.directive) \(.cost.usd_total)"')" "state, reason, directive, cost"
