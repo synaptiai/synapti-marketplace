@@ -4173,27 +4173,94 @@ def has_terminal():
     return True
 
 
-def launch_context_texts(args, main_top, fdir):
-    """(plist, cron line): each runs this probe again, from the main checkout,
-    with the context named in FLOW_FACTORY_LAUNCH_CONTEXT and this PATH."""
+# The scheduled runner's argument tail (plan 1c B17; decisions "The plist's
+# argument tail is fixed"): the plist and the cron line run exactly this,
+# whatever options the probe that prints them was given, so P13 and the
+# runner hash the same text.
+RUNNER_TAIL = ("run", "--watch", "--scheduled", "--no-merge")
+# The tools whose directories the scheduled PATH holds, after the recorded
+# interpreter's (design runner L28). security reads the worker token.
+LAUNCH_TOOLS = ("gh", "git", "jq", "claude", "security", "timeout")
+
+
+def launch_context_path(fdir):
+    """The scheduled runner's PATH: the recorded interpreter's directory
+    (this interpreter's when no record names one), then the directory of
+    each of LAUNCH_TOOLS as this process finds it (gh and git outside flow's
+    wrappers, timeout or gtimeout), each once, in that order. A tool that is
+    not found adds nothing (security is macOS only), and no directory named
+    shims is added (a version manager's shims choose another program for
+    the scheduled process than for the caller)."""
+    try:
+        recorded = read_record(os.path.join(fdir, "probes.json")).get("interpreter")
+    except Refused:
+        recorded = None
+    interp = expand_home(recorded) if isinstance(recorded, str) and recorded else os.path.realpath(sys.executable)
+    dirs = [os.path.dirname(interp)]
+    for name in LAUNCH_TOOLS:
+        if name in ("gh", "git"):
+            found = which_real(name)
+        elif name == "timeout":
+            found = shutil.which("timeout") or shutil.which("gtimeout")
+        else:
+            found = shutil.which(name)
+        if not found:
+            continue
+        d = os.path.dirname(os.path.abspath(found))
+        if os.path.basename(d) == "shims" or d in dirs:
+            continue
+        dirs.append(d)
+    return os.pathsep.join(d for d in dirs if os.path.basename(d) != "shims")
+
+
+def launch_context_env(fdir, context):
+    """[(name, value)] the scheduled runner is started with: PATH, the
+    context, then each flow.factory.worker.extraEnv name this process has a
+    value for (design runner L30), in the setting's order."""
+    import _flow_factory_jobs as jobs
+    env = [("PATH", launch_context_path(fdir)), ("FLOW_FACTORY_LAUNCH_CONTEXT", context)]
+    try:
+        extra = jobs.setting("flow.factory.worker.extraEnv") or []
+    except Refused:
+        extra = []
+    names = [x for x in extra if isinstance(x, str) and re.match(r"^[A-Z_][A-Z0-9_]*$", x)] \
+        if isinstance(extra, list) else []
+    for name in names:
+        if name not in dict(env) and name in os.environ:
+            env.append((name, os.environ[name]))
+    return env
+
+
+def _launch_template(name):
+    path = os.path.join(PLUGIN_ROOT, "templates", "factory", name)
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except (OSError, UnicodeDecodeError):
+        raise Refused(f"template_unreadable {name}")
+
+
+def launch_context_texts(main_top, fdir):
+    """(plist, cron line), filled from templates/factory/launchd.plist.tmpl
+    and cron.tmpl: each runs the scheduled runner (RUNNER_TAIL) through this
+    plugin's wrapper, from the main checkout, with launch_context_env. P13
+    and the runner hash these texts (launch_context_keys)."""
+    from xml.sax.saxutils import escape
     wrapper = os.path.join(BIN_DIR, "flow-factory.sh")
-    tail = ["probe", "--environment", "--launch-context"]
-    if args.sandbox:
-        tail += ["--sandbox", args.sandbox]
-    if args.github_api != DEFAULT_GITHUB_API:
-        tail += ["--github-api", args.github_api]
-    # Only when given, so a context loaded without --model keeps its hash.
-    if args.model:
-        tail += ["--model", args.model]
-    path = os.environ.get("PATH", "")
+    argv = ["/bin/bash", wrapper] + list(RUNNER_TAIL)
     log = os.path.join(fdir, "launch-context.log")
-    plist = plistlib.dumps({
-        "Label": LAUNCH_LABEL, "ProgramArguments": ["/bin/bash", wrapper] + tail, "WorkingDirectory": main_top,
-        "EnvironmentVariables": {"PATH": path, "FLOW_FACTORY_LAUNCH_CONTEXT": "launchd"},
-        "RunAtLoad": True, "StandardOutPath": log, "StandardErrorPath": log}).decode("utf-8")
+    main_top = os.path.realpath(main_top)
+    env = launch_context_env(fdir, "launchd")
+    values = {"label": escape(LAUNCH_LABEL), "log": escape(log), "working_directory": escape(main_top),
+              "arguments": "".join(f"\t\t<string>{escape(a)}</string>\n" for a in argv),
+              "environment": "".join(f"\t\t<key>{escape(k)}</key>\n\t\t<string>{escape(v)}</string>\n"
+                                     for k, v in sorted(env))}
+    plist = re.sub(r"\{([a-z_]+)\}", lambda m: values[m.group(1)], _launch_template("launchd.plist.tmpl"))
     q = shlex.quote
-    cron = (f"*/30 * * * * cd {q(main_top)} && PATH={q(path)} FLOW_FACTORY_LAUNCH_CONTEXT=cron /bin/bash "
-            f"{q(wrapper)} {' '.join(q(a) for a in tail)} >> {q(log)} 2>&1")
+    cenv = launch_context_env(fdir, "cron")
+    cvalues = {"working_directory": q(main_top), "log": q(log), "arguments": " ".join(q(a) for a in argv),
+               "environment": " ".join(f"{k}={q(v)}" for k, v in cenv)}
+    cron = re.sub(r"\{([a-z_]+)\}", lambda m: cvalues[m.group(1)], _launch_template("cron.tmpl")).rstrip("\n")
     # cron reads an unescaped % as the end of the command.
     return plist, cron.replace("%", "\\%")
 
@@ -4201,7 +4268,7 @@ def launch_context_texts(args, main_top, fdir):
 def print_launch_context(args):
     fdir = factory_dir()
     main_top = os.getcwd()
-    plist, cron = launch_context_texts(args, main_top, fdir)
+    plist, cron = launch_context_texts(main_top, fdir)
     target = os.path.join("~", "Library", "LaunchAgents", LAUNCH_LABEL + ".plist")
     print("LAUNCH_CONTEXT=none")
     print(f"LAUNCHD_PLIST_PATH={target}")
@@ -4213,10 +4280,10 @@ def print_launch_context(args):
     return 0
 
 
-def launch_context_keys(args, context, main_top, fdir):
+def launch_context_keys(context, main_top, fdir):
     """The keyed_on values of a launch context: its name, the sha256 of the
     plist or cron line that starts it, and its PATH."""
-    plist, cron = launch_context_texts(args, main_top, fdir)
+    plist, cron = launch_context_texts(main_top, fdir)
     text = plist if context == "launchd" else cron
     return {"launch_context": context, "launch_context_sha256": hashlib.sha256(text.encode()).hexdigest(),
             "launch_context_path": os.environ.get("PATH", "") or "(empty)"}
@@ -4435,7 +4502,7 @@ def environment_probes(args):
                 except Refused as r:
                     tools, versions, tools_error = None, {}, str(r)
                 wanted = dict(versions, interpreter=os.path.realpath(sys.executable))
-                wanted.update(launch_context_keys(args, context, main_top, fdir))
+                wanted.update(launch_context_keys(context, main_top, fdir))
                 prev = (record.get("probes") or {}).get("P13")
                 # Each launchd load and cron tick runs this again; a P13 whose
                 # own keyed_on, and each of its parts', holds the same context,

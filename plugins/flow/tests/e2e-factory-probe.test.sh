@@ -1468,22 +1468,22 @@ e2e_expect_equal "not_run yes" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda o: "%s %s
 _fp_env_after
 
 _flow_test_begin "environment: --launch-context from an ordinary shell prints what to load and records nothing (E11)"
-_fp_env_scenario fp-env-lc-print "with no launch context, --launch-context prints a launchd plist and a cron line that run it with the context set, and writes no record"
+_fp_env_scenario fp-env-lc-print "with no launch context, --launch-context prints a launchd plist and a cron line that run the scheduled runner (run --watch --scheduled --no-merge, plan 1c B17) with the context set, and writes no record"
 _fp_env_run -- --launch-context
 e2e_expect_equal "0" "$E2E_RC" "exit status"
 e2e_expect_line "LAUNCH_CONTEXT=none"
 printf '%s\n' "$E2E_OUT" | sed -n '/^LAUNCHD_PLIST_BEGIN$/,/^LAUNCHD_PLIST_END$/p' | sed '1d;$d' > "$E2E_DIR/agent.plist"
 FP_MAIN_REAL=$(cd "$E2E_REPO" && pwd -P)
-e2e_expect_equal "launchd --launch-context $FP_MAIN_REAL" "$(python3 - "$E2E_DIR/agent.plist" <<'PY'
+e2e_expect_equal "launchd run --watch --scheduled --no-merge $FP_MAIN_REAL" "$(python3 - "$E2E_DIR/agent.plist" <<'PY'
 import plistlib, sys
 p = plistlib.load(open(sys.argv[1], "rb"))
-print(p["EnvironmentVariables"]["FLOW_FACTORY_LAUNCH_CONTEXT"], "--launch-context" if "--launch-context" in p["ProgramArguments"] else "-", p["WorkingDirectory"])
+print(p["EnvironmentVariables"]["FLOW_FACTORY_LAUNCH_CONTEXT"], " ".join(p["ProgramArguments"][2:]), p["WorkingDirectory"])
 PY
-)" "the plist sets the context, runs --launch-context, in the main checkout"
+)" "the plist sets the context, runs the scheduled runner, in the main checkout"
 FP_CRON=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^CRON_LINE=//p')
 FP_HAS=no
-case "$FP_CRON" in *FLOW_FACTORY_LAUNCH_CONTEXT=cron*--launch-context*) FP_HAS=yes ;; esac
-e2e_expect_equal "yes" "$FP_HAS" "the cron line sets the context and runs --launch-context ($FP_CRON)"
+case "$FP_CRON" in *FLOW_FACTORY_LAUNCH_CONTEXT=cron*" run --watch --scheduled --no-merge "*) FP_HAS=yes ;; esac
+e2e_expect_equal "yes" "$FP_HAS" "the cron line sets the context and runs the scheduled runner ($FP_CRON)"
 e2e_expect_equal "no" "$([ -e "$E2E_REPO/$FP_REC" ] && echo yes || echo no)" "a record was written"
 _fp_env_after
 
@@ -1525,15 +1525,15 @@ e2e_expect_equal "not_run yes" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda p: "%s %s
 e2e_expect_equal "0" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]')" "spent_usd"
 _fp_env_after
 
-_flow_test_begin "environment: P13's claude -p is on the model --model names, and the plist and cron line carry it (E20)"
-FP_D="--launch-context --model claude-sonnet-5-5 from an ordinary shell prints a plist and a cron line that both"
-FP_D+=" pass --model claude-sonnet-5-5; run so in a launchd context, P13's claude -p names that model and not"
-FP_D+=" claude-opus-5-5"
+_flow_test_begin "environment: P13's claude -p is on the model --model names, and the plist and cron line do not carry it (E20)"
+FP_D="--launch-context --model claude-sonnet-5-5 from an ordinary shell prints a plist and a cron line that"
+FP_D+=" pass no --model (their tail is fixed, plan 1c B17); run so in a launchd context, P13's claude -p names that"
+FP_D+=" model and not claude-opus-5-5"
 _fp_env_scenario fp-env-lc-model "$FP_D"
 _fp_env_run -- --launch-context --model claude-sonnet-5-5
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 printf '%s\n' "$E2E_OUT" | sed -n '/^LAUNCHD_PLIST_BEGIN$/,/^LAUNCHD_PLIST_END$/p' | sed '1d;$d' > "$E2E_DIR/agent.plist"
-e2e_expect_equal "claude-sonnet-5-5" "$(python3 - "$E2E_DIR/agent.plist" <<'PY'
+e2e_expect_equal "none" "$(python3 - "$E2E_DIR/agent.plist" <<'PY'
 import plistlib, sys
 a = plistlib.load(open(sys.argv[1], "rb"))["ProgramArguments"]
 print(a[a.index("--model") + 1] if "--model" in a else "none")
@@ -1541,8 +1541,8 @@ PY
 )" "the model the plist passes"
 FP_CRON=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^CRON_LINE=//p')
 FP_HAS=no
-case "$FP_CRON" in *" --model claude-sonnet-5-5"*) FP_HAS=yes ;; esac
-e2e_expect_equal "yes" "$FP_HAS" "the cron line passes the model ($FP_CRON)"
+case "$FP_CRON" in *" --model "*) FP_HAS=yes ;; esac
+e2e_expect_equal "no" "$FP_HAS" "the cron line passes a model ($FP_CRON)"
 _e2e_exec env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$FP_DETACH_PY" "$FP_FIXTURES/detach.py" \
   "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" probe --environment \
   --sandbox "$FP_SANDBOX" --github-api "$(e2e_stub_url api)" --launch-context --model claude-sonnet-5-5
@@ -6066,7 +6066,7 @@ _fp_env_after
 e2e_describe "--launch-context from an ordinary shell without --sandbox prints a plist and cron line with no --sandbox"
 e2e_run_bin bin/flow-factory.sh probe --environment --launch-context
 e2e_expect_equal "0" "$E2E_RC" "exit status of the printing call ($E2E_OUT $E2E_ERR)"
-e2e_expect_out "--launch-context"
+e2e_expect_out "run --watch --scheduled --no-merge"
 e2e_expect_no_out "None"
 e2e_expect_no_out "--sandbox"
 

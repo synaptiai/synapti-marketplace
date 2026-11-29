@@ -4004,6 +4004,8 @@ fi
 #         events.jsonl lines or apply a transition twice
 ex_seq() { jq -r '.pass_seq // 0' "$EX_F/state.json" 2>/dev/null || printf 0; }
 ex_rlog() { cat "$EX_F/runner.log" 2>/dev/null; }
+# ex_has <text> <needle> — yes when the text holds the needle, else no.
+ex_has() { case "$1" in *"$2"*) printf yes ;; *) printf no ;; esac; }
 
 if ex_run RN7; then
 _flow_test_begin "runner: an interactive next with no terminal runs; run --once from a detached process with no scheduled record is refused (RN7, risk row)"
@@ -4213,4 +4215,66 @@ for EX_N in 7 8; do
   e2e_expect_equal 1 "$(jq -c 'select(.type == "created")' "$EX_F/jobs/issue-$EX_N/events.jsonl" 2>/dev/null | wc -l | tr -d ' ')" "issue $EX_N's creation events"
 done
 fe_session_stub_end s1
+fi
+
+if ex_run RN10; then
+_flow_test_begin "runner: print-launchd and print-cron print working templates with a fixed tail, the probe prints the same plist, and neither reads the enabled gate (RN10, RN-G2, AC6)"
+fe_new ex-rn10-templates
+# Source: design runner L27-L30 (PATH of the recorded interpreter's
+# directory and the gh, git, jq, claude, security and timeout directories, no
+# shims; WorkingDirectory the main checkout; extraEnv); decisions "One runner
+# plist", "The plist's argument tail is fixed at run --watch --scheduled
+# --no-merge"; plan B17 interface contract; cron reads an unescaped % as the
+# end of the command (crontab(5)).
+e2e_describe "flow.factory.worker.extraEnv [\"FE_PCT\"] with FE_PCT=50%off and a shims folder first on PATH holding a security; runner print-launchd, runner print-cron and probe --environment --launch-context --model x; then with the factory disabled, runner print-launchd again"
+ex_base
+ex_tier '.flow.factory.worker.extraEnv = ["FE_PCT"]'
+mkdir -p "$E2E_DIR/shims"
+printf '#!/bin/sh\nexit 0\n' > "$E2E_DIR/shims/security"; chmod +x "$E2E_DIR/shims/security"
+# The probe records only where the factory epic's journal is.
+mkdir -p "$E2E_REPO/.decisions"
+printf '## Phase 0 decisions\n\n- budget: $25 cap on total model spend\n' > "$E2E_REPO/.decisions/issue-353.md"
+EX_MAIN=$(cd "$E2E_REPO" && pwd -P)
+EX_PYDIR=$(dirname "$(jq -r .interpreter "$EX_F/probes.json")")
+fe_detached env FE_PCT=50%off PATH="$E2E_DIR/shims:$E2E_BIN:$PATH" "$EX_W" runner print-launchd
+e2e_expect_equal 0 "$E2E_RC" "print-launchd ($E2E_ERR)"
+printf '%s\n' "$E2E_OUT" > "$E2E_DIR/runner.plist"
+"$(fe_python)" -I - "$E2E_DIR/runner.plist" "$EX_W" "$EX_MAIN" "$EX_PYDIR" > "$E2E_DIR/plist-checks" <<'PY'
+import os, plistlib, sys
+path, wrapper, main, pydir = sys.argv[1:5]
+p = plistlib.load(open(path, "rb"))
+print("args", p["ProgramArguments"] == ["/bin/bash", wrapper, "run", "--watch", "--scheduled", "--no-merge"])
+env = p["EnvironmentVariables"]
+print("context", env.get("FLOW_FACTORY_LAUNCH_CONTEXT"))
+dirs = env["PATH"].split(":")
+print("first", dirs[0] == pydir)
+print("shims", any(os.path.basename(d) == "shims" for d in dirs))
+print("extra", env.get("FE_PCT"))
+print("wd", p["WorkingDirectory"] == main)
+print("label", p["Label"])
+PY
+e2e_expect_equal "args True
+context launchd
+first True
+shims False
+extra 50%off
+wd True
+label flow.factory.launch-context" "$(cat "$E2E_DIR/plist-checks")" "the plist's checks"
+fe_detached env FE_PCT=50%off PATH="$E2E_DIR/shims:$E2E_BIN:$PATH" "$EX_W" runner print-cron
+e2e_expect_equal 0 "$E2E_RC" "print-cron ($E2E_ERR)"
+EX_CRON=$E2E_OUT
+e2e_expect_equal 1 "$(printf '%s\n' "$EX_CRON" | wc -l | tr -d ' ')" "print-cron's lines"
+e2e_expect_equal yes "$(ex_has "$EX_CRON" " FLOW_FACTORY_LAUNCH_CONTEXT=cron ")" "the cron line sets the context"
+e2e_expect_equal yes "$(ex_has "$EX_CRON" "FE_PCT=50\\%off")" "the cron line escapes %"
+e2e_expect_equal yes "$(ex_has "$EX_CRON" " run --watch --scheduled --no-merge >> ")" "the cron line's tail"
+e2e_expect_equal no "$(ex_has "$EX_CRON" shims)" "a shims folder in the cron line"
+fe_detached env FE_PCT=50%off PATH="$E2E_DIR/shims:$E2E_BIN:$PATH" "$EX_W" probe --environment --launch-context --model x
+e2e_expect_equal 0 "$E2E_RC" "probe --environment --launch-context --model x ($E2E_ERR)"
+printf '%s\n' "$E2E_OUT" | sed -n '/^LAUNCHD_PLIST_BEGIN$/,/^LAUNCHD_PLIST_END$/p' | sed '1d;$d' > "$E2E_DIR/probe.plist"
+e2e_expect_equal same "$(cmp -s "$E2E_DIR/runner.plist" "$E2E_DIR/probe.plist" && echo same || echo differs)" "the probe's plist against print-launchd's"
+e2e_expect_equal "CRON_LINE=$EX_CRON" "$(printf '%s\n' "$E2E_OUT" | grep '^CRON_LINE=')" "the probe's cron line against print-cron's"
+ex_tier '.flow.factory.enabled = false'
+fe_detached env FE_PCT=50%off PATH="$E2E_DIR/shims:$E2E_BIN:$PATH" "$EX_W" runner print-launchd
+e2e_expect_equal 0 "$E2E_RC" "print-launchd with the factory disabled"
+e2e_expect_equal same "$(printf '%s\n' "$E2E_OUT" | cmp -s - "$E2E_DIR/runner.plist" && echo same || echo differs)" "the plist with the factory disabled"
 fi

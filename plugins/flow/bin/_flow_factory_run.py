@@ -339,4 +339,12 @@ def cmd_runner(argv):
     prog = "flow-factory.sh runner"
     if argv == ["start"]:
         return run({"mode": "watch", "detach": True, "no_merge": True, "scheduled": False}, via_runner_start=True)
+    if argv in (["print-launchd"], ["print-cron"]):
+        # A template, printed without P13 (one plist serves both, so P13
+        # cannot pass in a context before the template exists) and without
+        # reading flow.factory.enabled: it starts nothing.
+        paths = jobs.resolve(create=False)
+        plist, cron = ff.launch_context_texts(paths.main, paths.fdir)
+        print(plist.rstrip("\n") if argv[0] == "print-launchd" else cron)
+        return 0
     return _usage("start, print-launchd or print-cron is required", prog)
