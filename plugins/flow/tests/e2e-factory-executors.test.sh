@@ -4571,6 +4571,10 @@ fe_record_approval --age 3601
 fe_detached env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$EX_W" run --scheduled --once --no-merge
 e2e_expect_equal 0 "$E2E_RC" "run --scheduled ($E2E_OUT $E2E_ERR)"
 e2e_expect_equal "1 0" "$(ex_seq) $(ex_p13n)" "pass_seq, P13 evidence folders"
+# impl-notes "Lead decisions after wave 11" item 3: the scheduled run with
+# P13 current leaves the old approval in place; only the probe write below
+# removes it.
+e2e_expect_equal present "$(jq -r 'if has("launch_context_approval") then "present" else "absent" end' "$EX_F/probes.json")" "the old approval right after the scheduled run, before the probe write"
 fe_person_terminal x "$EX_W" probe --environment --reset-worker-area
 e2e_expect_equal 0 "$E2E_RC" "the reset ($E2E_OUT)"
 e2e_expect_equal absent "$(jq -r 'if has("launch_context_approval") then "present" else "absent" end' "$EX_F/probes.json")" "the old approval after the write"
