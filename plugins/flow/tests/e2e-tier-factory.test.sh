@@ -1580,3 +1580,57 @@ for TF21_J in jq nojq; do
   e2e_expect_equal "$(tf_terminal "$C")" "$(tf_reason)" "the deny text, $TF21_J: $C"
 done
 fi
+
+# ---------------------------------------------------------------- TF-RN13
+if tf_want TFRN13; then
+_flow_test_begin "tier-factory: runner start asks in default mode and is denied in auto, run is denied in every mode, and runner print-launchd is untiered, in a factory and from no factory (RN13, plan 1c B17 step 5)"
+tf_factory tf-rn13-runner
+tf_other
+# Source: decisions "runner start from a Claude session needs default mode and
+# tier-gate's ask"; plan B17 step 5 (flow-factory.sh run in any form is
+# denied in a non-worker session in every mode; runner print-launchd and
+# print-cron stay untiered; both rules run before the in-a-factory check).
+# Ways it can be wrong, written down before the checks: run passes untiered;
+# runner start is allowed in auto mode or with no ask; a chained runner start
+# is asked about; print-launchd is asked about; the rules hold only inside a
+# factory.
+e2e_describe "payload cwd the factory checkout, then a repository with no factory folder: runner start, run --scheduled --once --no-merge with and without FLOW_FACTORY_LAUNCH_CONTEXT=launchd before it, cd <factory checkout> && run --once --no-merge, runner print-launchd; in default and auto mode; then without jq"
+TF_RUN_DENY="Flow factory: the headless runner is not started with flow-factory.sh run from a Claude session, in any mode. Start it with flow-factory.sh runner start (asked in default mode), or run it in a terminal outside Claude Code:"
+fe_session_stub --no-mode s1 default true
+TF_REC=$(tf_rec_file s1)
+for TF_CWD in "$E2E_REPO" "$TF_OTHER"; do
+  TF_WHERE=$([ "$TF_CWD" = "$E2E_REPO" ] && echo "in the factory" || echo "from no factory")
+  tf_session_hook s1 default 'flow-factory.sh runner start' "$TF_CWD"
+  tf_expect ask "runner start in default mode, $TF_WHERE"
+  e2e_expect_equal "default|runner start" "$(tf_rec "$TF_REC" | cut -d'|' -f4-)" "the record of the asked runner start, $TF_WHERE"
+  tf_session_hook s1 auto 'flow-factory.sh runner start' "$TF_CWD"
+  tf_expect deny "runner start in auto mode, $TF_WHERE"
+  e2e_expect_equal "$(tf_terminal 'flow-factory.sh runner start')" "$(tf_reason)" "the deny text of runner start in auto mode"
+  tf_session_hook s1 default "cd $E2E_REPO && flow-factory.sh runner start" "$TF_CWD"
+  tf_expect deny "cd <factory checkout> && runner start in default mode, $TF_WHERE"
+  for TF_M in default auto; do
+    for TF_C in 'flow-factory.sh run --scheduled --once --no-merge' \
+        'FLOW_FACTORY_LAUNCH_CONTEXT=launchd flow-factory.sh run --scheduled --once --no-merge' \
+        "cd $E2E_REPO && flow-factory.sh run --once --no-merge" "bash -c 'flow-factory.sh run --once --no-merge'"; do
+      tf_session_hook s1 "$TF_M" "$TF_C" "$TF_CWD"
+      tf_expect deny "$TF_C in $TF_M mode, $TF_WHERE"
+      e2e_expect_equal "$TF_RUN_DENY $TF_C" "$(tf_reason)" "the deny text of $TF_C in $TF_M mode, $TF_WHERE"
+    done
+    for TF_C in 'flow-factory.sh runner print-launchd' 'flow-factory.sh runner print-cron'; do
+      tf_session_hook s1 "$TF_M" "$TF_C" "$TF_CWD"
+      tf_expect none "$TF_C in $TF_M mode, $TF_WHERE"
+    done
+  done
+done
+fe_session_stub_end s1
+e2e_describe "without jq (a PATH with no jq): run is denied and runner print-launchd is let through, in a factory"
+TF_NOJQ=$(e2e_path_without jq)
+for C in 'flow-factory.sh run --once --no-merge' 'flow-factory.sh runner start'; do
+  tf_run "PATH=$TF_NOJQ" default "$C"
+  tf_expect deny "no jq: $C"
+done
+for C in 'flow-factory.sh runner print-launchd' 'flow-factory.sh runner print-cron'; do
+  tf_run "PATH=$TF_NOJQ" default "$C"
+  tf_expect none "no jq, untiered: $C"
+done
+fi

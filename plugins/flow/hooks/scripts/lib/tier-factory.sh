@@ -159,6 +159,11 @@
 #      for answer, the text. In any other mode, or with no mode, it denies
 #      with `run it in a terminal outside Claude Code: <command>`; so does a
 #      confirm whose lookup fails, and a subcommand word that is a variable.
+#      `flow-factory.sh run`, found the same way, is denied in every mode
+#      (the headless runner starts from a session only as `runner start`);
+#      `runner start` is asked about and denied as a person subcommand is,
+#      its record's command `runner start`; `runner print-launchd` and
+#      `print-cron` start nothing and are untiered (plan 1c B17 step 5).
 #   Without jq, or with a payload jq cannot parse, the command is its JSON
 #   string, read up to its closing quote with the escapes \", \\, \/, \n,
 #   \t, \r, \b and \f read back. When it cannot be read that way (two command
@@ -168,7 +173,7 @@
 #   command naming either file is denied with the terminal text unless the
 #   whole command is `[<plain path>/]flow-factory.sh` and an untiered
 #   subcommand (status, next, wait, question, probe, answer with no word
-#   starting --t) followed by plain words, with no quote, backslash, $ or
+#   starting --t, runner print-launchd or print-cron) followed by plain words, with no quote, backslash, $ or
 #   pattern character anywhere; a command where only a pattern could match
 #   either file is read by program words and denied when a program or
 #   script word is such a pattern. Rule 3 then counts the factory as
@@ -177,6 +182,9 @@
 # The person subcommands, in the order `flow-factory.sh usage` prints its
 # Person group. answer is asked about only with --text.
 _TF_PERSON="answer approve-spec confirm feedback rework retry reject cancel rebuild"
+
+# The deny text for `flow-factory.sh run` in a session (plan 1c B17 step 5).
+_TF_RUN_DENY="Flow factory: the headless runner is not started with flow-factory.sh run from a Claude session, in any mode. Start it with flow-factory.sh runner start (asked in default mode), or run it in a terminal outside Claude Code:"
 
 # The deny text for a person subcommand outside default mode (design
 # person_channels L31).
@@ -454,8 +462,11 @@ _tf_worker_form() {
 _tf_untiered_form() {
   local nl=$'\n' tab=$'\t' cr=$'\r'
   local bad="][ ${tab}${nl}${cr};&|\$'\"\`<>(){}\\\\*?#~!"
-  local re="^[ ${tab}]*([^${bad}]*/)?flow-factory\\.sh[ ${tab}]+(status|next|wait|question|probe|answer)(([ ${tab}]+[^${bad}]+)*)[ ${tab}]*\$"
+  local re="^[ ${tab}]*([^${bad}]*/)?flow-factory\\.sh[ ${tab}]+(status|next|wait|question|probe|answer|runner)(([ ${tab}]+[^${bad}]+)*)[ ${tab}]*\$"
   [[ $1 =~ $re ]] || return 1
+  if [ "${BASH_REMATCH[2]}" = runner ]; then
+    case "${BASH_REMATCH[3]//$tab/ }" in " print-launchd"|" print-cron") return 0 ;; *) return 1 ;; esac
+  fi
   if [ "${BASH_REMATCH[2]}" = answer ]; then
     local args=" ${BASH_REMATCH[3]//$tab/ }"
     case "$args" in *" --t"*) return 1 ;; esac
@@ -571,7 +582,7 @@ TF_DIRS_EOF
 # split: a person subcommand word, and for answer also --text.
 _tf_text_person() {
   local w re words=""
-  for w in $_TF_PERSON; do [ "$w" = answer ] || words="$words${words:+|}$w"; done
+  for w in $_TF_PERSON run runner; do [ "$w" = answer ] || words="$words${words:+|}$w"; done
   re="(^|[^A-Za-z0-9_-])($words)([^A-Za-z0-9_-]|\$)"
   [[ $1 =~ $re ]] && return 0
   re='(^|[^A-Za-z0-9_-])answer([^A-Za-z0-9_-]|$)'
@@ -831,7 +842,29 @@ _tf_call_add() {
   fi
   case "$s" in
     next|wait) TF_MODE_CALL=1 ;;
-    runner) [ "${TOK[j+1]:-}" = start ] && TF_MODE_CALL=1 ;;
+    run)
+      # The headless runner is never started from a session in this form
+      # (plan 1c B17 step 5): denied in every mode, whatever follows.
+      TF_CALLS+=("run	"); return 0 ;;
+    runner)
+      # runner start asks as a person subcommand does; print-launchd and
+      # print-cron start nothing and stay untiered; any other word, or an
+      # expansion, cannot be read.
+      case "${TOK[j+1]:-}" in
+        print-launchd|print-cron) [ "$((j + 2))" -ge "${#TOK[@]}" ] && return 0 ;;
+      esac
+      if _tf_unread_word "$((j + 1))" || [[ "${TOK[j+1]:-}" == *'$'* ]] || [ "${TOK[j+1]:-}" != start ]; then
+        TF_CALLS+=("unread	"); return 0
+      fi
+      TF_MODE_CALL=1
+      for ((k = j + 2; k < ${#TOK[@]}; k++)); do
+        if _tf_unread_word "$k" || [[ "${TOK[k]}" == *'$'* ]]; then TF_CALLS+=("unread	"); return 0; fi
+      done
+      if [ -z "$TF_ASKED" ]; then
+        for ((k = j; k < ${#TOK[@]}; k++)); do TF_ASKED="$TF_ASKED${TF_ASKED:+ }${TOK[k]}"; done
+      fi
+      TF_CALLS+=("runner start	")
+      return 0 ;;
   esac
   case " $_TF_PERSON " in *" $s "*) ;; *) return 0 ;; esac
   TF_MODE_CALL=1
@@ -1594,6 +1627,10 @@ _tf_person_rule() {
     _tg_deny "$(_tf_terminal "$TF_CMD")"
   fi
   [ "${#TF_CALLS[@]}" -gt 0 ] || return 0
+  local c
+  for c in "${TF_CALLS[@]}"; do
+    case "$c" in "run	"*) _tg_deny "$_TF_RUN_DENY $TF_CMD" ;; esac
+  done
   # Asked about only as the whole command: in a chain, beside another
   # command, or after a change of directory or environment, what the ask
   # shows could differ from what runs.
