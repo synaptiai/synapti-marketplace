@@ -371,6 +371,93 @@ e2e_expect_equal wait "$(printf '%s\n' "$E2E_OUT" | tail -n 1)" "the pass out of
 e2e_expect_equal 0 "$(nx_directives)" "the pass out of budget: directives"
 fi
 
+# ---------------------------------------------------------------- NX1c
+if nx_run NX1c; then
+_flow_test_begin "next: a job phase B reached but phase C did not, for the global lock or for the budget, ends the pass with wait (NX1c)"
+fe_new nx1c-phase-c-lock
+# Source: impl-notes "Lead decisions after wave 10" item 2 (the phase C
+# lock-timeout and budget additions of wave 9b item 6 need scenarios, a
+# mutant each). Phase B takes job 7's lock only; phase C takes F/.lock first,
+# then the job lock (bin/_flow_factory_next.py phase_c). So a holder keeps job
+# 7's lock until the pass has written last_sync_at (the pass's last F/.lock
+# use before phase B), then takes F/.lock and lets job 7's lock go: phase B
+# gets job 7 and leaves it unmoved, and phase C cannot take F/.lock. Phase B
+# itself never adds job 7 to the jobs not reached, so only phase C's
+# lock-timeout branch makes the word wait (with no directive, no lease and
+# nothing pending, the word is otherwise idle).
+e2e_describe "one job due (build, no directive); a holder keeps job 7's lock, then once the pass's sync is written takes F/.lock and releases job 7's; nextBudgetSeconds 30: the pass ends wait and launches nothing"
+nx_seed
+nx_plugin 'RUN: true'
+nx_settings '.flow.factory.nextBudgetSeconds = 30'
+fe_worker_says "worker-result=$NX_SUCCESS"
+fe_bg hold fe_py "import json, os, time, _flow_factory_jobs as jobs
+from _journal_atomic import acquire_lock
+p = jobs.resolve()
+d = os.environ['E2E_DIR']
+st = os.path.join(p.fdir, 'state.json')
+def synced():
+    try:
+        with open(st) as f:
+            return json.load(f).get('last_sync_at') is not None
+    except (OSError, ValueError):
+        return False
+end = time.time() + 120
+with jobs.job_lock(p, 7, timeout=5):
+    open(os.path.join(d, 'held7'), 'w').close()
+    while not synced() and time.time() < end:
+        time.sleep(0.02)
+    fd = acquire_lock(os.path.join(p.fdir, '.lock'), timeout=30)
+    open(os.path.join(d, 'heldF'), 'w').close()
+while os.path.exists(os.path.join(d, 'heldF')) and time.time() < end:
+    time.sleep(0.05)
+os.close(fd)
+print('released')"
+fe_wait_for 60 "[ -f '$E2E_DIR/held7' ]"
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "the pass: exit status ($E2E_ERR)"
+e2e_expect_equal yes "$([ -f "$E2E_DIR/heldF" ] && echo yes || echo no)" "the holder took F/.lock during the pass"
+e2e_expect_equal wait "$(nx_last)" "the pass: last line"
+e2e_expect_equal 0 "$(nx_directives)" "the pass: directives"
+e2e_expect_equal build "$(nx_jq "$NX_J/job.json" .state)" "job 7's state"
+rm -f "$E2E_DIR/heldF"
+fe_bg_wait hold 60
+e2e_expect_equal released "$(cat "$E2E_DIR/bg-hold.out")" "the holder released F/.lock"
+fe_new nx1c-phase-c-budget
+# Phase B does not reach a terminal job, so it leaves job 8 alone; the drain
+# between phase B and phase C waits for the lock of each job with an outbox
+# item, terminal jobs included, for min(10, left - 1) seconds, and a lock it
+# cannot take is skipped without a line. With nextBudgetSeconds 12 the drain's
+# wait on job 8 ends with about 1 s left, under the 2 s floor, so phase C's
+# budget check stops before job 7, which phase B reached unmoved.
+e2e_describe "job 7 due (build, no directive), job 8 cancelled with one outbox item; a holder keeps job 8's lock for the whole pass; nextBudgetSeconds 12: the pass ends wait and launches nothing"
+nx_seed
+fe_job 8 cancelled
+mkdir -p "$NX_F/jobs/issue-8/outbox"
+printf '%s\n' '{"id": "00000000000000000001-11-x", "status": "pending"}' > "$NX_F/jobs/issue-8/outbox/00000000000000000001-11-x.json"
+nx_plugin 'RUN: true'
+nx_settings '.flow.factory.nextBudgetSeconds = 12'
+fe_worker_says "worker-result=$NX_SUCCESS"
+fe_bg hold8 fe_py "import os, time, _flow_factory_jobs as jobs
+p = jobs.resolve()
+d = os.environ['E2E_DIR']
+with jobs.job_lock(p, 8, timeout=5):
+    open(os.path.join(d, 'held8'), 'w').close()
+    end = time.time() + 120
+    while os.path.exists(os.path.join(d, 'held8')) and time.time() < end:
+        time.sleep(0.05)
+print('released')"
+fe_wait_for 60 "[ -f '$E2E_DIR/held8' ]"
+nx_next
+printf 'NX1c budget elapsed: %s s\n' "$NX_ELAPSED"
+e2e_expect_equal 0 "$E2E_RC" "the pass: exit status ($E2E_ERR)"
+e2e_expect_equal wait "$(nx_last)" "the pass: last line"
+e2e_expect_equal 0 "$(nx_directives)" "the pass: directives"
+e2e_expect_equal 1 "$(find "$NX_F/jobs/issue-8/outbox" -name '*.json' | grep -c .)" "job 8's outbox item, not drained"
+rm -f "$E2E_DIR/held8"
+fe_bg_wait hold8 60
+e2e_expect_equal released "$(cat "$E2E_DIR/bg-hold8.out")" "the holder released job 8's lock"
+fi
+
 # ---------------------------------------------------------------- NX2
 if nx_run NX2; then
 _flow_test_begin "next: a hung gh call is cut at the budget and leaves no process (NX2, AC4)"
