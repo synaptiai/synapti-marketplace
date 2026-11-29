@@ -4926,10 +4926,12 @@ EX_FIXED_AT=2026-01-01T00:00:00Z
 # and sync directives (1e, 1g). askHoldPolls 300 (default 18, about 36 s of
 # the stand-in's one-second await calls), so a session answering under a
 # loaded machine reaches the held question before it parks on its poll
-# count; a headless run parks at once (no heartbeat) either way. Concurrency
-# stays 1: with two live workers both io folders are writable outside a real
-# sandbox, so await could not tell its job and would print PARK. The record
-# is keyed to the launchd context.
+# count (Inferred: no run at concurrency 1 used the default); a headless
+# run parks at once (no heartbeat) either way. Concurrency stays 1: a run at
+# 2 parked the interactive half, and await prints PARK when more than one
+# live lease's io folder is writable, which outside a real sandbox both are
+# (Inferred from _flow_factory_questions._await, not isolated in a run).
+# The record is keyed to the launchd context.
 # EX_BASE_SHA is origin/main's SHA.
 ex_drain_base() {
   local i acc=()
@@ -5112,8 +5114,11 @@ ex_rs_check interactive "$EX_RS7I" 7
 ex_rs_check interactive "$EX_RS8I" 8
 e2e_expect_equal same "$(ex_rs_same "$EX_RS7H" "$EX_RS7I")" "job 7's result set, headless against interactive (headless $EX_RS7H, interactive $EX_RS7I)"
 e2e_expect_equal same "$(ex_rs_same "$EX_RS8H" "$EX_RS8I")" "job 8's result set, headless against interactive (headless $EX_RS8H, interactive $EX_RS8I)"
-e2e_describe "EX9-M: the interactive result set of job 7 with one label added compares different"
-e2e_expect_equal differ "$(ex_rs_same "$EX_RS7H" "$(printf '%s' "$EX_RS7I" | jq -c '.labels += ["flow:mutated"]')")" "EX9-M: a changed labels field"
+e2e_describe "EX9-M: after the interactive run, issue 7 gets one more label in the world; job 7's result set read again compares different"
+fe_world_label 7 flow:mutated wrt write 2026-11-27T02:00:00Z
+EX_RS7M=$(fe_result_set 7)
+printf 'EX9-M: job 7 %s\n' "$EX_RS7M" | fe_art
+e2e_expect_equal differ "$(ex_rs_same "$EX_RS7H" "$EX_RS7M")" "EX9-M: a changed labels field"
 ex_clone_log 7
 ex_clone_log 8
 ex_drain_art 7
