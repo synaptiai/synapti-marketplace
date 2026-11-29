@@ -4785,3 +4785,70 @@ ex_wait_worker "$EX_D7"
 fe_session_stub_end s1
 fe_art_state 7
 fi
+
+if ex_run 13p; then
+_flow_test_begin "manual: with ps unavailable, as in the macOS sandbox, the shipped wrapper's next and wait in a sandboxed Bash still print the session_sandboxed line, exit 5; without the sign next is refused ancestry_unreadable (EX13s-ps, blocked hosts)"
+fe_new ex-13p-no-ps
+# Source: impl-notes "B13 step 0": /bin/ps cannot run in a sandboxed Bash on
+# macOS ("Operation not permitted", exit 126), the stand-in EX-A4 uses;
+# decisions O5 (one refusal line naming the fix); plan 1a T9 (the engine's
+# early worker check walks the ancestry for next and fails closed,
+# PERSON_ONLY_REFUSED=ancestry_unreadable, exit 4). The shipped wrapper runs
+# the engine as a process, so its early check runs (E calls main and skips
+# it).
+e2e_describe "job 7 in build, launch due; a plugin copy whose wrapper and caller module run a ps that is refused; the manual's next and wait blocks with SANDBOX_RUNTIME=1 below a session; then the next block without it"
+ex_jobs_base
+ex_build7
+EX_PS="$E2E_DIR/ps-denied"
+printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> %q\nprintf "%%s\\n" "/bin/bash: /bin/ps: Operation not permitted" >&2\nexit 126\n' "$E2E_DIR/ps-calls.log" > "$EX_PS"
+chmod +x "$EX_PS"
+sed -i.bak "s|/bin/ps|$EX_PS|g" "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh"
+sed -i.bak "s|^PS = \"/bin/ps\"$|PS = \"$EX_PS\"|" "$E2E_ACTIVE_PLUGIN/bin/_flow_factory_caller.py"
+ex_gone "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh.bak"
+ex_gone "$E2E_ACTIVE_PLUGIN/bin/_flow_factory_caller.py.bak"
+e2e_expect_equal 1 "$(grep -c "^PS = \"$EX_PS\"\$" "$E2E_ACTIVE_PLUGIN/bin/_flow_factory_caller.py")" "the copy's caller names the refused ps"
+EX_FIX="next: this Bash call runs inside the session's Bash sandbox, where next and wait cannot reach GitHub or start a worker outside it; run the call with the Bash sandbox off, or run the headless runner from a terminal outside Claude Code (flow-factory.sh run --watch --no-merge)"
+EX_GH0=$(ex_gh_n)
+ex_block s1 FACTORY_NEXT_BLOCK -- SANDBOX_RUNTIME=1
+e2e_expect_equal "5|FLOW_FACTORY=$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh|FACTORY_REFUSED=session_sandboxed sign=SANDBOX_RUNTIME $EX_FIX" \
+  "$E2E_RC|$(printf '%s' "$E2E_OUT" | tr '\n' '|')" "the next block with SANDBOX_RUNTIME and ps refused ($E2E_ERR)"
+FE_SESSION_STUB_BOUND=20 ex_block s1 FACTORY_WAIT_BLOCK -- SANDBOX_RUNTIME=1
+e2e_expect_equal "5|FACTORY_REFUSED=session_sandboxed sign=SANDBOX_RUNTIME $EX_FIX" \
+  "$E2E_RC|$(printf '%s' "$E2E_OUT" | tr '\n' '|')" "the wait block with SANDBOX_RUNTIME and ps refused ($E2E_ERR)"
+e2e_expect_equal "0 absent null 0" "$(($(ex_gh_n) - EX_GH0)) $([ -f "$EX_HB" ] && echo present || echo absent) $(ex_job 7 .directive) $(ex_launches)" "new gh calls, heartbeat, job 7's directive, worker starts"
+ex_block s1 FACTORY_NEXT_BLOCK
+e2e_expect_equal "4|FLOW_FACTORY=$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh|PERSON_ONLY_REFUSED=ancestry_unreadable" \
+  "$E2E_RC|$(printf '%s' "$E2E_OUT" | tr '\n' '|')" "the next block without the sign, ps refused ($E2E_ERR)"
+fe_session_stub_end s1
+fe_art_state 7
+fi
+
+if ex_run MH; then
+_flow_test_begin "manual: tier-gate is silent on the manual's next, question, answer, wait and status blocks and, for next, wait and answer, writes the session's mode record (EX-MH)"
+fe_new ex-mh-hook-blocks
+# Source: design new_files L2 (allow rules for next, wait, question and
+# answer) and interactive_executor L20 (the mode is the one a PreToolUse hook
+# recorded on the session's latest next, wait or person subcommand call);
+# tier-factory rule 4 (answer is asked about only with --text). A block the
+# hook is silent on but writes no record for would leave the session's mode
+# unknown, which next reads as auto.
+e2e_describe "a factory; each block of commands/factory.md, its tokens replaced, through tier-gate.sh as a default-mode PreToolUse payload below one session; the mode records the hook leaves"
+ex_base
+fe_session_stub --no-mode s1 default true
+for EX_B in FACTORY_NEXT_BLOCK FACTORY_QUESTION_BLOCK FACTORY_ANSWER_BLOCK FACTORY_WAIT_BLOCK FACTORY_STATUS_BLOCK; do
+  find "$EX_MODES" -name '*.json' -delete 2>/dev/null
+  EX_T=$( (cd "$E2E_ACTIVE_PLUGIN" && flow_block commands/factory.md "$EX_B") | sed "s/QUESTION_ID/$EX_QA/g; s/OPTION_NUMBER/2/g")
+  ex_hook s1 default "$EX_T"
+  e2e_expect_equal 0 "$E2E_RC" "tier-gate's exit status on $EX_B"
+  e2e_expect_equal "" "$E2E_OUT" "tier-gate's output (no decision) on $EX_B"
+  case "$EX_B" in
+    FACTORY_QUESTION_BLOCK|FACTORY_STATUS_BLOCK) EX_WANT=absent ;;
+    *) EX_WANT="default no command" ;;
+  esac
+  EX_RF=$(ex_rec_file s1)
+  EX_GOT=absent
+  [ -f "$EX_RF" ] && EX_GOT=$(jq -r '"\(.permission_mode) \(if .command then "command" else "no command" end)"' "$EX_RF")
+  e2e_expect_equal "$EX_WANT" "$EX_GOT" "the mode record after $EX_B"
+done
+fe_session_stub_end s1
+fi

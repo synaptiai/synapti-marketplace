@@ -419,8 +419,21 @@ def check(subcommand, env=None):
 def early_exit(argv):
     """Called from _flow_factory.py before its other imports, only when it runs
     as __main__: on a refusal print PERSON_ONLY_REFUSED=<reason>, flush stdout
-    and leave with status 4 at once; otherwise return."""
-    reason = check(argv[0] if argv else None)
+    and leave with status 4 at once; otherwise return. Before that walk, a
+    `next` that is not a worker's (no worker variable set) inside a sandboxed
+    Bash prints FACTORY_REFUSED=<sandboxed_refusal> and leaves with status 5
+    (decisions O5; plan 1c B18): /bin/ps cannot run in the macOS sandbox, so
+    the walk would refuse it as ancestry_unreadable, a line that names no
+    fix. `wait` reads no ancestry here; its own check runs first in
+    cmd_wait, as next's does in cmd_next for a caller of main."""
+    sub = argv[0] if argv else None
+    if sub == "next" and not any(os.environ.get(name) for name in WORKER_VARS):
+        line = sandboxed_refusal()
+        if line:
+            sys.stdout.write("FACTORY_REFUSED=%s\n" % line)
+            sys.stdout.flush()
+            os._exit(5)
+    reason = check(sub)
     if reason is None:
         return
     sys.stdout.write("PERSON_ONLY_REFUSED=%s\n" % reason)
