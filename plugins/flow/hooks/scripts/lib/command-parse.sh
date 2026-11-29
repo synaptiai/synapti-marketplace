@@ -1332,7 +1332,14 @@ _BD_SEG_AWK='
       for (j = i - 2; j >= 1 && substr(s, j, 1) == "\\"; j--) b++
       return (b % 2) == 0
     }
-    BEGIN { SQ = sprintf("%c", 39); DQ = "$" SQ; depth = 0; unbal = 0 }
+    # Each slot of the outer level is set before it is read, and trimmed() is
+    # given a copy of buf[depth], not the element. With buf[0] never assigned
+    # and passed to trimmed(), which changes its parameter with sub(), gawk
+    # 5.2.1 stopped with "internal error ... Node_illegal" on three blank
+    # lines in case mode; either change alone prevents it. The command then
+    # could not be read, and the factory rules denied it.
+    BEGIN { SQ = sprintf("%c", 39); DQ = "$" SQ; depth = 0; unbal = 0
+            buf[0] = ""; q[0] = ""; tick[0] = 0; pipe[0] = 0; cs[0] = "" }
     # One simple command, and with alt=1, when a substitution marker in it is
     # glued to other text, its reading with those markers removed (see
     # _bd_segments). A marker that is a whole word, or the whole of a
@@ -1380,7 +1387,7 @@ _BD_SEG_AWK='
     # word just ended may be case, the in of a head, or esac.
     function casekw(   t, top, nw, w) {
       if (!casemode) return
-      top = ctop(); t = trimmed(buf[depth])
+      top = ctop(); t = trimmed(buf[depth] "")
       if (top == "H") {
         nw = split(t, w, /[ \t]+/)
         if (nw >= 3 && w[nw] == "in") { cemit(); cset("P") }
@@ -1455,7 +1462,7 @@ _BD_SEG_AWK='
             # A pattern list: | joins alternatives, an opening ( is
             # optional, and ) ends it.
             if (c == ")") { cemit(); cset("B"); continue }
-            if (c == "(" && trimmed(buf[depth]) == "") continue
+            if (c == "(" && trimmed(buf[depth] "") == "") continue
             if (c == ";" || c == "&" || c == "<" || c == ">" || c == "(") cpop()
             else { buf[depth] = buf[depth] c; continue }
           }
