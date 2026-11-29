@@ -6860,6 +6860,26 @@ e2e_expect_equal "$FP_SEQ no-go" "$(_fp_seq) $(_fp_p13 'd["probes"]["P13"]["part
 rm -f "$E2E_BIN/signer-needs-agent" "$E2E_HOME/.gitconfig"
 _fp_env_after
 
+_flow_test_begin "runner: P13's signing check stops a signer that has not returned within 10 s and records it as no-go signer_timeout (RN-ST)"
+_fp_rn_base fp-rn-st-signer "signing set up with the fixture's signer-hangs, which waits 60 s before it signs; probe --environment --launch-context from fe_detached with FLOW_FACTORY_LAUNCH_CONTEXT=launchd"
+# Source: impl-notes "Lead decisions after wave 11" item 2 (P13's signing
+# check gets the environment re-run's call limit, 10 s; a signer that has not
+# returned by then is killed and recorded as signing no-go with reason
+# signer_timeout). The signer signs after 60 s, so a check with no limit
+# would wait it out and record go (the RN16 note above).
+cp "$FP_FIXTURES/bin/signer" "$E2E_BIN/"
+: > "$E2E_BIN/signer-hangs"
+printf '[commit]\n\tgpgsign = true\n[user]\n\tsigningkey = 0123456789ABCDEF\n[gpg]\n\tprogram = %s\n' "$E2E_BIN/signer" > "$E2E_HOME/.gitconfig"
+FP_T0=$(date +%s)
+fe_detached --timeout 180 env -u SSH_AUTH_SOCK FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$FP_W" probe --environment --launch-context
+FP_T1=$(date +%s)
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "no-go signer_timeout" "$(_fp_p13 '"%s %s" % (d["probes"]["P13"]["parts"]["signing"]["result"], d["probes"]["P13"]["parts"]["signing"]["reason"].split(":")[0])')" "P13's signing part and the start of its reason"
+e2e_expect_equal "no-go" "$(_fp_p13 'd["probes"]["P13"]["result"]')" "P13's result"
+e2e_expect_equal "yes" "$([ $((FP_T1 - FP_T0)) -lt 55 ] && echo yes || echo "no ($((FP_T1 - FP_T0)) s)")" "the probe ended before the signer's 60 s wait"
+rm -f "$E2E_BIN/signer-hangs" "$E2E_HOME/.gitconfig"
+_fp_env_after
+
 _flow_test_begin "platform: the plugin's own hooks are unchanged by every platform scenario (PL11)"
 e2e_new fp-plat-hooks-unchanged
 e2e_describe "the checksum of plugins/flow/hooks after the platform scenarios equals the one before"

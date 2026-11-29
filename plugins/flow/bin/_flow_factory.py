@@ -2999,6 +2999,11 @@ TRUST_RECORD_SECONDS = 600
 # which cost $0.15 under launchd on 2026-11-12; a lower limit stops the run
 # before it can show that claude works there.
 P13_BUDGET_USD = 0.5
+# P13's signing check runs under the environment re-run's call limit
+# (_flow_factory_staleness._signing_check; impl-notes "Lead decisions after
+# wave 11" item 2): a launch context with no one to give a signer its input
+# is told so in 10 s, and a signer that waits is stopped.
+SIGNER_LIMIT_SECONDS = 10
 LAUNCH_LABEL = "flow.factory.launch-context"
 PROBE_IDENTITY = ["-c", "user.name=flow-factory-probe", "-c", "user.email=probe@flow-factory.invalid"]
 # Variables that would point a git command at another repository than the
@@ -3452,13 +3457,29 @@ def worker_token_part(args, facts, writes, target, out):
                          f"shows the token cannot write")
 
 
-def signing_part(git, env, scratch, main_top, facts):
+def signing_part(git, env, scratch, main_top, facts, limit=None):
     """Whether a worker can sign a commit: with no SSH agent and no terminal,
     and if not, whether the agent is what it needs. The settings are read,
     and the commit tried, in a throwaway linked worktree of the main
     checkout, as git applies them where a worker commits: every config file,
     with the files they include, and the includeIf gitdir: and hasconfig:
-    conditions that hold there. The worktree is removed afterwards."""
+    conditions that hold there. The worktree is removed afterwards.
+
+    limit (P13, impl-notes "Lead decisions after wave 11" item 2): every
+    command of the check runs under at most that many seconds, as the
+    environment re-run's does, and a signer that has not returned by then is
+    killed and the part is no-go signer_timeout, with no try with the agent."""
+    if limit is None:
+        return _signing_part(git, env, scratch, main_top, facts, None)
+    saved = CALL_TIMEOUT["seconds"]
+    CALL_TIMEOUT["seconds"] = min(limit, saved) if saved else limit
+    try:
+        return _signing_part(git, env, scratch, main_top, facts, CALL_TIMEOUT["seconds"])
+    finally:
+        CALL_TIMEOUT["seconds"] = saved
+
+
+def _signing_part(git, env, scratch, main_top, facts, limit):
     repo = os.path.join(scratch, "signing")
     rc, _, err = run_cmd([git, "-C", main_top, "worktree", "add", "-q", "--detach", "--no-checkout", repo], scratch,
                          env)
@@ -3467,7 +3488,7 @@ def signing_part(git, env, scratch, main_top, facts):
         return part("not_run", f"git worktree add of a throwaway worktree of the main checkout {exit_text(rc)}"
                                + (f": {first}" if first else ""))
     try:
-        return signing_in(git, env, scratch, repo, facts)
+        return signing_in(git, env, scratch, repo, facts, limit)
     finally:
         run_cmd([git, "-C", main_top, "worktree", "remove", "--force", repo], scratch, env)
         # The worktree's HEAD may name a commit only the scratch object store
@@ -3478,7 +3499,7 @@ def signing_part(git, env, scratch, main_top, facts):
         run_cmd([git, "-C", main_top, "worktree", "prune"], scratch, env)
 
 
-def signing_in(git, env, scratch, repo, facts):
+def signing_in(git, env, scratch, repo, facts, limit=None):
     """signing_part's checks in the worktree repo. Its commits go to an
     object store in the scratch area, so none is added to the main
     checkout's, and no hook of the main checkout runs."""
@@ -3540,6 +3561,10 @@ def signing_in(git, env, scratch, repo, facts):
 
     bare = {k: v for k, v in env.items() if k not in ("SSH_AUTH_SOCK", "GPG_TTY")}
     unanswered, signed, how, hung = signed_commit(bare)
+    if hung and limit:
+        facts["signing"]["needs"] = "a terminal or a working signer"
+        return part("no-go", f"signer_timeout: git commit -S did not return within {limit:g} s with no "
+                             "terminal and no SSH agent; the signer was stopped")
     if signed:
         facts["signing"]["needs"] = "nothing"
         return part("go", f"signed a commit ({fmt}) with no SSH agent and no terminal")
@@ -3557,10 +3582,11 @@ def signing_in(git, env, scratch, repo, facts):
     return part("no-go", f"git commit -S {how} with no terminal and no SSH agent{waits}")
 
 
-def auth_parts(git, gh, env, scratch, main_top, facts, with_api_user=True):
+def auth_parts(git, gh, env, scratch, main_top, facts, with_api_user=True, signer_limit=None):
     """The command checks P3 and P13 share, run in env (the engine's cleaned
     environment). The scratch repositories are made first: making one can
-    raise Refused, which would drop any part already seen."""
+    raise Refused, which would drop any part already seen. signer_limit:
+    signing_part's limit (P13 gives SIGNER_LIMIT_SECONDS)."""
     parts = {}
     repo = scratch_repo(git, os.path.join(scratch, "push-source"), env)
     bare = bare_repo(git, os.path.join(scratch, "push-target.git"), env)
@@ -3582,7 +3608,7 @@ def auth_parts(git, gh, env, scratch, main_top, facts, with_api_user=True):
             parts[name] = part("no-go", "the main checkout has no origin remote")
     else:
         parts.update(origin_parts(git, env, repo, origin, facts))
-    parts["signing"] = signing_part(git, env, scratch, main_top, facts)
+    parts["signing"] = signing_part(git, env, scratch, main_top, facts, limit=signer_limit)
     return parts, repo, bare
 
 
@@ -4527,7 +4553,8 @@ def probe_p13(args, context, record, scratch, fdir, main_top, tools, tools_error
         write_shims(shim_dir, os.path.join(ev, "calls.jsonl"), tools)
         work = os.path.join(scratch, "p13")
         os.makedirs(work)
-        got, _, _ = auth_parts(git, "gh", env, work, main_top, facts, with_api_user=False)
+        got, _, _ = auth_parts(git, "gh", env, work, main_top, facts, with_api_user=False,
+                               signer_limit=SIGNER_LIMIT_SECONDS)
         parts.update(got)
         if paid is None:
             parts["claude_p"] = part("not_run", "approval")
