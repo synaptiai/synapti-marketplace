@@ -852,12 +852,19 @@ WORKER_SETTINGS_KEY = "worker_settings_sha256"
 WORKER_TOKEN_KEY = "worker_token_sha256"
 
 
+# The environment group compares claude's version for P13 only, the one
+# probe of the group that starts claude -p (decisions "The environment group
+# leaves claude's version out of its compared keys"; design phasing L29).
+CLAUDE_VERSION_KEY = "claude_version"
+
+
 def probe_keys(pid, keyed_on):
     """The keyed_on values a probe's result depends on: its group's, without
     the launch context unless the probe is P13, without the model for a
     probe that starts no claude -p run of its own, without the worker
-    settings fingerprint unless the probe is P16, and without the worker
-    token's prefix unless the probe is P3."""
+    settings fingerprint unless the probe is P16, without the worker
+    token's prefix unless the probe is P3, and without claude's version for
+    the environment probes other than P13 (ENV_PROBES)."""
     keys = dict(keyed_on) if pid == "P13" else \
         {k: v for k, v in keyed_on.items() if not k.startswith(LAUNCH_CONTEXT_PREFIX)}
     if pid in UNMODELLED_PROBES:
@@ -866,6 +873,8 @@ def probe_keys(pid, keyed_on):
         keys.pop(WORKER_SETTINGS_KEY, None)
     if pid != "P3":
         keys.pop(WORKER_TOKEN_KEY, None)
+    if pid in ENV_PROBES:
+        keys.pop(CLAUDE_VERSION_KEY, None)
     return keys
 
 
@@ -4597,11 +4606,234 @@ def probe_p13(args, context, record, scratch, fdir, main_top, tools, tools_error
     else:
         for name in ("gh_auth_status", "git_ls_remote", "git_fetch", "git_push_dry_run", "signing", "claude_p"):
             parts[name] = part("not_run", "a tool is missing")
-    parts["unmatched_context_refused"] = part(
-        "deferred", "refusing run, next and probe from an unmatched context needs the scheduled runner, built in "
-                    "phase 1c", deferred_to=ISSUE_1C)
+    parts["unmatched_context_refused"] = context_checks_part(git, scratch, main_top, record, context, ev, facts)
     write_json(os.path.join(ev, "facts.json"), facts)
     return p13_entry(context, parts, ev_rel, cost, github_writes(os.path.join(ev, "calls.jsonl"))), cost
+
+
+# P13's refusal checks (decisions O2; plan 1c B20 step 3): run, next and
+# probe started as real processes against a scratch factory, never the
+# person's F. Each child is double-forked by CONTEXT_CHILD, so its ancestry
+# ends at the reader that holds its output (no claude ancestor, whatever
+# started P13); a pty child gets a controlling terminal of its own.
+CONTEXT_CHECKS = "context-checks.jsonl"
+CONTEXT_RECORD = "context-record.json"
+CONTEXT_CHILD_SECONDS = 120
+CONTEXT_CHILD = r"""
+import os, pty, sys
+out, rc_path, pid_path, use_pty = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == "pty"
+argv = sys.argv[5:]
+if os.fork():
+    os._exit(0)
+os.setsid()
+if os.fork():
+    os._exit(0)
+with open(pid_path + ".tmp", "w") as f:
+    f.write(str(os.getpid()))
+os.replace(pid_path + ".tmp", pid_path)
+fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+null = os.open(os.devnull, os.O_RDWR)
+if use_pty:
+    child, master = pty.fork()
+    if child == 0:
+        os.execvp(argv[0], argv)
+    while True:
+        try:
+            data = os.read(master, 65536)
+        except OSError:
+            break
+        if not data:
+            break
+        os.write(fd, data)
+else:
+    child = os.fork()
+    if child == 0:
+        os.dup2(null, 0)
+        os.dup2(fd, 1)
+        os.dup2(fd, 2)
+        os.execvp(argv[0], argv)
+_, status = os.waitpid(child, 0)
+os.close(fd)
+with open(rc_path + ".tmp", "w") as f:
+    f.write(str(os.waitstatus_to_exitcode(status)))
+os.replace(rc_path + ".tmp", rc_path)
+"""
+
+
+def context_scratch_factory(git, scratch, main_top, record, context, env):
+    """(scratch main checkout, its F) for P13's refusal checks: a new
+    repository with one commit and a local bare origin (no GitHub origin, so
+    the children's sync names no repository and reads nothing), the epic's
+    decision journal copied in, and its own F holding a copy of the record
+    whose spend has no room (cap_usd equal to spent_usd), whose P13 entry is
+    keyed to this checkout's own launch context, and from which P3's
+    facts.worker_token (so the environment re-run sends no write-check
+    request), the worker area, the sessions root and any approval are
+    removed. Refused when the scratch repository cannot be made."""
+    root = os.path.join(scratch, "context-checks")
+    os.makedirs(root)
+    bare = bare_repo(git, os.path.join(root, "origin.git"), env)
+    main = scratch_repo(git, os.path.join(root, "main"), env)
+    for cmd in ([git, "remote", "add", "origin", bare], [git, "push", "-q", "origin", "HEAD"]):
+        rc, _, err = run_cmd(cmd, main, env)
+        if rc != 0:
+            raise scratch_failed(cmd, rc, err)
+    path, rel = epic_journal(main_top)
+    if path and os.path.isfile(path):
+        os.makedirs(os.path.dirname(os.path.join(main, rel)), exist_ok=True)
+        shutil.copyfile(path, os.path.join(main, rel))
+    fdir = os.path.join(main, factory_rel(main))
+    os.makedirs(fdir)
+    with open(os.path.join(fdir, ".gitignore"), "w", encoding="utf-8") as f:
+        f.write("*\n")
+    scratch_record = copy.deepcopy(record)
+    scratch_record["factory_path"] = fdir
+    # A first environment run writes the interpreter only with its entries;
+    # the children need it now, and it is the one this run records.
+    scratch_record.setdefault("interpreter", os.path.realpath(sys.executable))
+    for key in ("worker_area", "sessions_root", APPROVAL_KEY):
+        scratch_record.pop(key, None)
+    spend = scratch_record.setdefault("spend", {"cap_usd": DEFAULT_CAP_USD, "spent_usd": 0})
+    spend["cap_usd"] = spend.get("spent_usd", 0)
+    probes = scratch_record.setdefault("probes", {})
+    p3 = probes.get("P3")
+    if isinstance(p3, dict) and isinstance(p3.get("facts"), dict):
+        p3["facts"].pop("worker_token", None)
+        if not p3["facts"]:
+            p3.pop("facts")
+    probes.pop("P13", None)
+    record_path = os.path.join(fdir, "probes.json")
+    # Written once before the keys are computed: the launch PATH starts
+    # with the record's interpreter's folder.
+    write_record(record_path, scratch_record)
+    keys = launch_context_keys(context, main, fdir)
+    group = ((scratch_record.get("groups") or {}).get("environment") or {}).get("keyed_on") or {}
+    probes["P13"] = probe_entry(
+        "environment", "deferred", "the scratch copy P13's refusal checks run against", "", 0, [],
+        stand_in=True, deferred_to=ISSUE_1C, keyed_on=dict(group, **keys))
+    write_record(record_path, scratch_record)
+    return main, fdir
+
+
+def context_child(wrapper, args, cwd, env, folder, name, use_pty):
+    """(exit status or None, output) of one check's child, started through
+    CONTEXT_CHILD and waited for up to CONTEXT_CHILD_SECONDS
+    (--call-timeout-seconds when given); a child still running then is
+    killed with its session."""
+    out, rc_path, pid_path = (os.path.join(folder, f"{name}.{x}") for x in ("out", "rc", "pid"))
+    starter = [os.path.realpath(sys.executable), "-I", "-c", CONTEXT_CHILD, out, rc_path, pid_path,
+               "pty" if use_pty else "plain", "/bin/bash", wrapper] + list(args)
+    rc, _, err = run_cmd(starter, cwd, env, timeout=30)
+    if rc != 0:
+        return None, f"the child could not start ({exit_text(rc, err)})"
+    limit = CALL_TIMEOUT["seconds"] or CONTEXT_CHILD_SECONDS
+    deadline = time.monotonic() + limit
+    while not os.path.exists(rc_path) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    if not os.path.exists(rc_path):
+        try:
+            with open(pid_path, encoding="utf-8") as f:
+                os.killpg(int(f.read().strip()), signal.SIGKILL)
+        except (OSError, ValueError):
+            pass
+        return None, f"{TIMED_OUT} {limit} s"
+    with open(rc_path, encoding="utf-8") as f:
+        code = int(f.read().strip())
+    try:
+        with open(out, encoding="utf-8", errors="replace") as f:
+            text = f.read().replace("\r\n", "\n")
+    except OSError:
+        text = ""
+    return code, text
+
+
+def context_check_verdict(expect, rc, text):
+    """Why a check's child did not do what it should, or None. A refusal
+    check passes on a FACTORY_REFUSED=launch_context line (check=<expect>
+    when expect names one) and exit 5. A control passes with no such line and
+    exit 0, or exit 5 with the enabled gate's line; never 2, a usage error."""
+    if rc is None:
+        return f"no answer ({text})"
+    lines = text.splitlines()
+    refused = [ln for ln in lines if ln.startswith("FACTORY_REFUSED=launch_context ")]
+    if expect != "allowed":
+        want = "FACTORY_REFUSED=launch_context" + (f" check={expect}" if expect != "refused" else "")
+        if rc == 5 and any(ln.startswith(want + " ") for ln in refused):
+            return None
+        return f"not refused as expected (exit {rc}, wanted {want}): {first_text(text)[:200]}"
+    if refused:
+        return f"refused: {refused[0][:200]}"
+    if rc == 0 or (rc == 5 and any(ln.startswith("FACTORY_REFUSED=disabled ") for ln in lines)):
+        return None
+    return f"exit {rc}: {first_text(text)[:200]}"
+
+
+def context_checks_part(git, scratch, main_top, record, context, ev, facts):
+    """P13's unmatched_context_refused part (decisions O2; plan 1c B20 step
+    3): go when, against a scratch factory (context_scratch_factory), run
+    --once --no-merge without --scheduled from a detached process is refused
+    (check=no_terminal);
+    next --executor headless --scheduled and probe --environment --only P7
+    --scheduled claiming a context whose hash differs from the scratch
+    record's (another folder for one tool on PATH) are refused; the same two
+    claiming no context, and claiming the scratch record's own context, are
+    not; and run --once --no-merge under a terminal of its own is not. No
+    child runs run --scheduled, the only caller that re-runs P13. Each
+    child's argument list, exit status and first lines go to
+    context-checks.jsonl in the evidence folder, and the scratch record they
+    start from to context-record.json."""
+    # The children stand for callers outside any Claude session (a person's
+    # terminal, a detached process, the scheduled runner): CLAUDECODE is
+    # dropped, as their double fork drops any claude ancestor, so the run
+    # refusal is checked for its own reason (no_terminal), not the session's.
+    env = {k: v for k, v in os.environ.items() if k not in ("GH_REPO", "FLOW_FACTORY_LAUNCH_CONTEXT", "CLAUDECODE")}
+    try:
+        main, sfdir = context_scratch_factory(git, scratch, main_top, record, context, isolated_git_env())
+    except Refused as r:
+        return part("not_run", f"the scratch factory could not be made: {r}")
+    # The record the children start from, as written, for the evidence.
+    shutil.copyfile(os.path.join(sfdir, "probes.json"), os.path.join(ev, CONTEXT_RECORD))
+    folder = os.path.join(scratch, "context-children")
+    os.makedirs(folder)
+    other = os.path.join(scratch, "context-other-path")
+    os.makedirs(other)
+    tool = next((n for n in ("jq", "timeout", "claude", "security") if shutil.which(n)), None)
+    if tool is None:
+        return part("not_run", "no tool of the launch PATH to move, so no other context can be claimed")
+    os.symlink(shutil.which(tool), os.path.join(other, tool))
+    claim = dict(env, FLOW_FACTORY_LAUNCH_CONTEXT=context)
+    mismatch = dict(claim, PATH=other + os.pathsep + env.get("PATH", ""))
+    checks = (
+        ("run_detached", ["run", "--once", "--no-merge"], claim, False, "no_terminal"),
+        ("next_other_context", ["next", "--executor", "headless", "--scheduled"], mismatch, False,
+         "context_mismatch"),
+        ("probe_other_context", ["probe", "--environment", "--only", "P7", "--scheduled"], mismatch, False,
+         "context_mismatch"),
+        ("next_no_claim", ["next", "--executor", "headless"], env, False, "allowed"),
+        ("probe_no_claim", ["probe", "--environment", "--only", "P7"], env, False, "allowed"),
+        ("next_own_context", ["next", "--executor", "headless", "--scheduled"], claim, False, "allowed"),
+        ("probe_own_context", ["probe", "--environment", "--only", "P7", "--scheduled"], claim, False, "allowed"),
+        ("run_terminal", ["run", "--once", "--no-merge"], env, True, "allowed"),
+    )
+    wrapper = os.path.join(BIN_DIR, "flow-factory.sh")
+    failed = []
+    log = os.path.join(ev, CONTEXT_CHECKS)
+    for name, args, cenv, use_pty, expect in checks:
+        rc, text = context_child(wrapper, args, main, cenv, folder, name, use_pty)
+        why = context_check_verdict(expect, rc, text)
+        row = {"check": name, "argv": ["flow-factory.sh"] + args, "expect": expect,
+               "claims": cenv.get("FLOW_FACTORY_LAUNCH_CONTEXT") or None, "terminal": use_pty,
+               "rc": rc, "lines": text.splitlines()[:20], "ok": why is None}
+        if why:
+            row["why"] = why
+        append_jsonl(log, row)
+        if why:
+            failed.append(f"{name} ({' '.join(args)}): {why}")
+    facts["context_checks"] = {"checks": len(checks), "failed": len(failed)}
+    if failed:
+        return part("no-go", "; ".join(failed))
+    return part("go", f"{len(checks)} checks against a scratch factory: run without --scheduled from a detached "
+                      "process and next and probe claiming another context were refused; the controls were not")
 
 
 def p13_entry(context, parts, ev_rel, cost, writes):
@@ -4609,7 +4841,7 @@ def p13_entry(context, parts, ev_rel, cost, writes):
     result = aggregate(parts)
     reason = "; ".join(f"{k}: {v['reason']}" for k, v in sorted(parts.items()) if v["result"] != "go")
     return probe_entry("environment", result, f"in a {context} context: {reason}", ev_rel, cost, writes,
-                       stand_in=True, parts=parts, deferred_to=ISSUE_1C if result == "deferred" else None,
+                       stand_in=False, parts=parts, deferred_to=ISSUE_1C if result == "deferred" else None,
                        fallback=P13_FALLBACK if result == "no-go" else None)
 
 
