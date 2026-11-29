@@ -2486,7 +2486,7 @@ if cmp -s "$EX_S/$EX_QB.yaml" "$EX_FIN/$EX_QB.yaml"; then EX_X=same; else EX_X=d
 e2e_expect_equal same "$EX_X" "QB's copy against the store file"
 e2e_expect_equal "0 0 0" "$(grep -rlF "$FE_TOKEN" "$EX_F/jobs/issue-7" | wc -l | tr -d ' ') $(grep -rlF "$EX_GHP" "$EX_F/jobs/issue-7" | wc -l | tr -d ' ') $(grep -rlF canary "$EX_F/jobs/issue-7" | wc -l | tr -d ' ')" \
   "files under J holding the token, the ghp_ string or the canary"
-e2e_expect_equal 700 "$(stat -f %Lp "$EX_FIN" 2>/dev/null || stat -c %a "$EX_FIN")" "J/questions-final's mode"
+e2e_expect_equal 700 "$(stat -c %a "$EX_FIN" 2>/dev/null || stat -f %Lp "$EX_FIN")" "J/questions-final's mode"
 e2e_describe "after the cancel, the clone's QA rewritten: question QA --prompt reads the copy (<token>, the old situation)"
 sed 's/^situation: .*/situation: rewritten after the end/' "$EX_S/$EX_QA.yaml" > "$E2E_DIR/qa-rewritten.yaml"
 mv "$E2E_DIR/qa-rewritten.yaml" "$EX_S/$EX_QA.yaml"
@@ -4080,7 +4080,11 @@ fe_person_terminal x "$EX_W" run --watch --detach --no-merge
 e2e_expect_equal 0 "$E2E_RC" "the detaching run"
 e2e_expect_out "RUNNER_DETACHED log=$EX_F/runner.log"
 EX_RP=$(fe_runner_pid)
-e2e_expect_equal "??" "$(/bin/ps -o tty= -p "$EX_RP" 2>/dev/null | tr -d ' ')" "the runner's terminal"
+# ps prints '??' for a process with no terminal on macOS and '?' on Linux
+# (procps); a process that has gone prints nothing.
+EX_TTY=$(/bin/ps -o tty= -p "$EX_RP" 2>/dev/null | tr -d ' ')
+case "$EX_TTY" in '??'|'?') EX_TTY=none ;; esac
+e2e_expect_equal none "$EX_TTY" "the runner's terminal"
 fe_py "from _journal_atomic import acquire_lock, JournalAtomicError
 try:
     acquire_lock('$EX_F/runner.lock', timeout=0)

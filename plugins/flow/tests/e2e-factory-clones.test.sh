@@ -499,7 +499,7 @@ e2e_expect_equal "no" "$([ -e "$CL_STATE" ] && echo yes || echo no)" "a state fo
 e2e_run_bin bin/flow-factory.sh launch "$CL_ID"
 e2e_expect_line "LAUNCHED directive=$CL_ID"
 fe_wait_for 60 "[ -f '$CL_J/results/$CL_ID.json' ]"
-e2e_expect_equal "700 directory" "$(stat -f '%Lp' "$CL_STATE" 2>/dev/null || stat -c '%a' "$CL_STATE") $([ -d "$CL_STATE" ] && ! [ -L "$CL_STATE" ] && echo directory)" "the state folder after the launch"
+e2e_expect_equal "700 directory" "$(stat -c '%a' "$CL_STATE" 2>/dev/null || stat -f '%Lp' "$CL_STATE") $([ -d "$CL_STATE" ] && ! [ -L "$CL_STATE" ] && echo directory)" "the state folder after the launch"
 e2e_expect_equal "$CL_STATE" "$(sed -n 's/^FLOW_STATE_DIR=//p' "$E2E_BIN/claude-env-1.txt" 2>/dev/null | head -n 1)" "FLOW_STATE_DIR"
 CL_ID8=issue-8-j1-build-1
 fe_job 8 build "d['directive'] = '$CL_ID8'"
@@ -1101,7 +1101,7 @@ e2e_expect_equal "66 11" "$(cl_rows 7 | cut -d' ' -f1-2)" "rows after pass 2"
 e2e_expect_equal "$(cl_res "$CL_D" '"\(.prepared.branch) \(.prepared.goal_id) \(.prepared.worktree) \(.prepared.io_dir)"')" "$(cl_jq 7 '"\(.branch) \(.goal_id) \(.worktree) \(.io_dir)"')" "job.json after row 11"
 e2e_expect_equal "$CL_WT $CL_IO" "$(cl_jq 7 '"\(.worktree) \(.io_dir)"')" "worktree and io_dir"
 for CL_D2 in "$CL_IO/in" "$CL_IO/out" "$CL_AREA/jobs/issue-7/state"; do
-  e2e_expect_equal "700 folder" "$(stat -f '%Lp' "$CL_D2" 2>/dev/null || stat -c '%a' "$CL_D2") $([ -d "$CL_D2" ] && ! [ -L "$CL_D2" ] && echo folder)" "mode of ${CL_D2#"$CL_AREA"/}"
+  e2e_expect_equal "700 folder" "$(stat -c '%a' "$CL_D2" 2>/dev/null || stat -f '%Lp' "$CL_D2") $([ -d "$CL_D2" ] && ! [ -L "$CL_D2" ] && echo folder)" "mode of ${CL_D2#"$CL_AREA"/}"
 done
 e2e_expect_equal "$(cl_jq 7 '"FLOW_FACTORY_JOB_KEY=\(.key)|FLOW_FACTORY_ISSUE=\(.issue)|FLOW_FACTORY_BRANCH=\(.branch)|FLOW_FACTORY_GOAL_ID=\(.goal_id)"')" "$(tr '\n' '|' < "$CL_IO/in/job.env" | sed 's/|$//')" "in/job.env"
 e2e_expect_equal '[["flow-e2e-engine"],["flow:in-progress"]]' "$(fe_world_posts | jq -c 'select(.path == "repos/flow-e2e/scratch/issues/7") | .fields | [.["add-assignee"], .["add-label"]]')" "the assignment and label written after row 11"

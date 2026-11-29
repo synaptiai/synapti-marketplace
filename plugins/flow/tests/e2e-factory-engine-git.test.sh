@@ -656,7 +656,7 @@ e2e_expect_line "nested=['nocommit', 'src/vendored', 'withcommit']"
 fg_fetch_setup() {
   fg_setup "$1"
   fe_origin_local
-  _fe_in_scratch sh -c 'o="$1/origin.git" && c=$(git --git-dir="$o" commit-tree -p main -m moved "main^{tree}") \
+  _fe_in_scratch sh -c 'o="$1/origin.git" && c=$(git --git-dir="$o" -c user.name=e2e -c user.email=e2e@example.invalid commit-tree -p main -m moved "main^{tree}") \
       && git --git-dir="$o" update-ref refs/heads/main "$c" && printf "%s\n" "$c" > "$1/moved-sha" \
       && git --git-dir="$o" update-ref refs/heads/dev "$c"' _ "$E2E_DIR" \
     || _e2e_result fail "fg_fetch_setup: origin's main moved one commit ahead, and a dev branch"
