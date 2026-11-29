@@ -1395,18 +1395,34 @@ e2e_expect_equal "0" "$(e2e_stub_requests api)" "requests to the stub API"
 e2e_expect_equal "no-go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P11"]["result"]')" "the recorded P11 is kept"
 _fp_env_after
 
-_flow_test_begin "environment: P7 keeps two jobs' trust ledgers apart under 50 concurrent appends each (E8)"
-_fp_env_scenario fp-env-p7 "two fake jobs, each with its own FLOW_STATE_DIR, record a goal 50 times at once: each ledger holds its own 50 entries, the default ledger none, and P7 is deferred to the launcher's phase"
+_flow_test_begin "environment: P7 takes each job's FLOW_STATE_DIR from the launcher's worker_env and keeps two jobs' trust ledgers apart under 50 concurrent appends each (E8, fp-env-p7-launcher)"
+_fp_env_scenario fp-env-p7 "two scratch jobs of a scratch factory, each with the folders job_folders makes and the environment worker_env gives, record a goal 50 times at once: each ledger holds its own 50 entries, the default ledger none, launcher_state_dir and P7 are go with stand_in false"
+# Source: plan 1c B20 step 1 and scenario 1 (fp-env-p7-launcher); the
+# folder shape <area>/jobs/issue-N/state is B3's (job_folders).
 _fp_env_run -- --only P7
 e2e_expect_equal "0" "$E2E_RC" "exit status"
-e2e_expect_equal "deferred" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P7"]["result"]')" "P7 result"
-e2e_expect_equal "synaptiai/synapti-marketplace#356" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P7"]["deferred_to"]')" "P7 deferred_to"
-e2e_expect_equal "true" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P7"]["stand_in"]')" "P7 stand_in"
-e2e_expect_equal "go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P7"]["parts"]["isolation"]["result"]')" "isolation part"
+e2e_expect_equal "go go go False none" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s %s %s %s" % (d["probes"]["P7"]["result"], d["probes"]["P7"]["parts"]["launcher_state_dir"]["result"], d["probes"]["P7"]["parts"]["isolation"]["result"], d["probes"]["P7"]["stand_in"], d["probes"]["P7"].get("deferred_to") or "none")')" "P7, launcher_state_dir, isolation, stand_in, deferred_to"
 FP_EV=$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P7"]["evidence"]')
 e2e_expect_equal "50 50" "$(_fp_get "$E2E_REPO/.flow/factory/$FP_EV/facts.json" '"%d %d" % (d["jobs"]["a"]["own_entries"], d["jobs"]["b"]["own_entries"])')" "entries each job's ledger holds for its own goal"
 e2e_expect_equal "0 0" "$(_fp_get "$E2E_REPO/.flow/factory/$FP_EV/facts.json" '"%d %d" % (d["jobs"]["a"]["other_entries"], d["jobs"]["b"]["other_entries"])')" "entries for the other job's goal"
-e2e_expect_equal "no" "$([ -e "$E2E_HOME/.claude/flow-state/goal-trust.jsonl" ] && echo yes || echo no)" "a default ledger in the scratch HOME"
+e2e_expect_equal "jobs/issue-1/state jobs/issue-2/state same same" "$(_fp_get "$E2E_REPO/.flow/factory/$FP_EV/facts.json" '" ".join("/".join(d["state_dirs"][j]["worker_env"].split("/")[-3:]) for j in "ab") + " " + " ".join("same" if d["state_dirs"][j]["worker_env"] == d["state_dirs"][j]["job_folders"] else "differ" for j in "ab")')" "each job's FLOW_STATE_DIR from worker_env, and whether it is job_folders' state folder"
+e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/.flow/factory/$FP_EV/facts.json" '"yes" if all("/flow-factory/local_main-" in d["state_dirs"][j]["worker_env"] for j in "ab") else d["state_dirs"]')" "the state folders lie in the scratch checkout's worker area (local_main-<hash>)"
+e2e_expect_equal "no 0" "$([ -e "$E2E_HOME/.claude/flow-state/goal-trust.jsonl" ] && echo yes || echo no) $(_fp_get "$E2E_REPO/.flow/factory/$FP_EV/facts.json" 'd["default_ledger_new_entries"]')" "a default ledger in the scratch HOME, and new entries in the default ledger"
+e2e_expect_equal "" "$(find "$E2E_HOME" -name 'local_main-*' 2>/dev/null)" "the scratch checkout's worker area after the probe"
+_fp_env_after
+
+_flow_test_begin "environment: P7's launcher_state_dir is no-go when worker_env gives no FLOW_STATE_DIR or one folder to both jobs (fp-env-p7-launcher-no-state)"
+_fp_env_scenario fp-env-p7-no-state "a plugin copy whose worker_env drops FLOW_STATE_DIR; then one whose worker_env gives every job one folder"
+# Source: plan 1c B20 scenario 2; the mutant changes worker_env itself, the
+# function P7 calls.
+_fp_copy_edit bin/_flow_factory_launch.py '        "FLOW_STATE_DIR": os.path.join(os.path.dirname(io_dir), "state"),' ''
+_fp_env_run -- --only P7
+e2e_expect_equal "0" "$E2E_RC" "no FLOW_STATE_DIR: exit status"
+e2e_expect_equal "no-go yes yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s %s" % (d["probes"]["P7"]["parts"]["launcher_state_dir"]["result"], "yes" if "worker_env gave no FLOW_STATE_DIR" in d["probes"]["P7"]["parts"]["launcher_state_dir"]["reason"] else d["probes"]["P7"]["parts"]["launcher_state_dir"]["reason"], "yes" if "No shared dir above concurrency 1" in d["probes"]["P7"].get("fallback", "") else d["probes"]["P7"].get("fallback"))')" "no FLOW_STATE_DIR: the part, its reason, P7's fallback"
+_fp_copy_edit bin/_flow_factory_launch.py '        "FLOW_STATE_DIR": os.path.join(os.path.dirname(io_dir), "state"),' '        "FLOW_STATE_DIR": os.path.join(os.path.dirname(os.path.dirname(io_dir)), "state"),'
+_fp_env_run -- --only P7
+e2e_expect_equal "0" "$E2E_RC" "one folder: exit status"
+e2e_expect_equal "no-go yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P7"]["parts"]["launcher_state_dir"]["result"], "yes" if "both jobs got one FLOW_STATE_DIR" in d["probes"]["P7"]["parts"]["launcher_state_dir"]["reason"] else d["probes"]["P7"]["parts"]["launcher_state_dir"]["reason"])')" "one folder: the part and its reason"
 _fp_env_after
 
 _flow_test_begin "environment: P7 is no-go when the ledger ignores the job's state directory (E8)"
@@ -1613,7 +1629,7 @@ _fp_env_scenario fp-env-full "probe --environment with no --only: the four probe
 _fp_env_run
 e2e_expect_equal "0" "$E2E_RC" "exit status"
 e2e_expect_out "PROBE_ENV="
-e2e_expect_equal '{"P11": "go", "P15": "deferred", "P3": "go", "P7": "deferred"}' \
+e2e_expect_equal '{"P11": "go", "P15": "deferred", "P3": "go", "P7": "go"}' \
   "$(_fp_get "$E2E_REPO/$FP_REC" '{k: v["result"] for k, v in sorted(d["probes"].items())}')" "the recorded probes"
 e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
 e2e_expect_equal "$FP_SANDBOX" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["groups"]["environment"]["keyed_on"]["sandbox"]')" "keyed_on sandbox"

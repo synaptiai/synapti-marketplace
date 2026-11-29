@@ -3811,9 +3811,32 @@ def ledger_entries(path):
     return entries, bad
 
 
+P7_JOBS = (("a", 1), ("b", 2))
+
+
+def p7_scratch_factory(git, work):
+    """Paths of a scratch factory for P7 (plan 1c B20 step 1): a new
+    repository with one commit and its own F, so the worker area job_folders
+    makes is this checkout's own, never the person's repository's."""
+    import _flow_factory_jobs as fjobs
+    main = scratch_repo(git, os.path.join(work, "main"), isolated_git_env())
+    fdir = os.path.join(main, factory_rel(main))
+    os.makedirs(fdir)
+    with open(os.path.join(fdir, ".gitignore"), "w", encoding="utf-8") as f:
+        f.write("*\n")
+    return fjobs.Paths(main, fdir, PLUGIN_ROOT)
+
+
 def probe_p7(git, scratch, fdir):
-    """Two stand-in jobs, each with its own FLOW_STATE_DIR, record a goal in
-    the trust ledger TRUST_APPENDS times each, all at once."""
+    """Two scratch jobs of a scratch factory, each with the folders the
+    launcher's setup makes (job_folders) and the environment the launcher
+    gives a worker (worker_env), with no directive, claim or launch, record
+    a goal in the trust ledger TRUST_APPENDS times each, all at once (plan
+    1c B20 step 1). worker_env writes no file, and no gh config is written,
+    so no token reaches the probe area. The scratch checkout's worker area
+    is removed afterwards."""
+    import _flow_factory_jobs as fjobs
+    import _flow_factory_launch as flaunch
     ev_rel = new_evidence_dir(fdir, "P7")
     trust = os.path.join(BIN_DIR, "flow-goal-trust.sh")
     work = os.path.join(scratch, "p7")
@@ -3821,23 +3844,39 @@ def probe_p7(git, scratch, fdir):
     base = without_git_location(dict(os.environ))
     for name in ("FLOW_STATE_DIR", "CLAUDE_PROJECT_DIR", "CLAUDE_SESSION_ID"):
         base.pop(name, None)
+    paths = p7_scratch_factory(git, work)
+    area_dir = fjobs.current_area(paths)
+    made_area = not os.path.lexists(area_dir)
+    try:
+        return _probe_p7(git, work, fdir, ev_rel, trust, base, paths, fjobs, flaunch)
+    finally:
+        if made_area and os.path.isdir(area_dir) and not os.path.islink(area_dir):
+            shutil.rmtree(area_dir, ignore_errors=True)
+
+
+def _probe_p7(git, work, fdir, ev_rel, trust, base, paths, fjobs, flaunch):
     jobs = {}
-    for j in ("a", "b"):
-        clone = os.path.join(work, f"job-{j}")
-        os.makedirs(clone)
+    for j, n in P7_JOBS:
+        folders = fjobs.job_folders(paths, n)
+        clone = folders["worktree"]
+        os.makedirs(clone, mode=0o700)
         rc, _, err = run_cmd([git, "init", "-q"], clone, isolated_git_env())
         if rc != 0:
             # Without a repository the trust records fail for that reason,
             # which would read as the ledger refusing them.
             raise scratch_failed([git, "init", "-q"], rc, err)
-        state = os.path.join(work, f"state-{j}")
-        os.makedirs(state, mode=0o700)
         goal_id = f"factory-probe-p7-job-{j}"
         goal = os.path.join(work, f"goal-{j}.yaml")
         write_json(goal, {"metadata": {"id": goal_id},
                           "objective": {"acceptance_criteria": [{"id": "AC1", "verification_command": "true"}]}})
-        jobs[j] = {"clone": clone, "state": state, "goal_id": goal_id, "goal": goal,
-                   "env": dict(base, FLOW_STATE_DIR=state)}
+        key = f"issue-{n}-j1"
+        job = {"key": key, "issue": n, "io_dir": folders["io_dir"], "worktree": clone, "branch": "",
+               "goal_id": goal_id}
+        env = flaunch.worker_env(base, record_interpreter=os.path.realpath(sys.executable), install=PLUGIN_ROOT,
+                                 job=job, directive={"id": f"{key}-build-1"}, paths=paths, extra_names=(),
+                                 gh_repo=None)
+        jobs[j] = {"clone": clone, "state": folders["state"], "goal_id": goal_id, "goal": goal, "env": env,
+                   "env_state": env.get("FLOW_STATE_DIR")}
     ids = {jobs[j]["goal_id"] for j in jobs}
     default_dir, unanswered_default = default_state_dir(base, work)
     default_ledger = os.path.join(default_dir, "goal-trust.jsonl") if default_dir else ""
@@ -3876,6 +3915,7 @@ def probe_p7(git, scratch, fdir):
     facts = {"appends_per_job": TRUST_APPENDS, "jobs": {}}
     problems, unanswered = [], []
     for j, other in (("a", "b"), ("b", "a")):
+        facts.setdefault("state_dirs", {})[j] = {"worker_env": jobs[j]["env_state"], "job_folders": jobs[j]["state"]}
         entries, bad = ledger_entries(os.path.join(jobs[j]["state"], "goal-trust.jsonl"))
         own = sum(1 for e in entries if e.get("goal_id") == jobs[j]["goal_id"])
         foreign = sum(1 for e in entries if e.get("goal_id") == jobs[other]["goal_id"])
@@ -3919,14 +3959,31 @@ def probe_p7(git, scratch, fdir):
     else:
         parts["isolation"] = part("go", f"two jobs each recorded {TRUST_APPENDS} entries at once; each ledger holds "
                                         f"exactly its own, and the default ledger none")
-    parts["launcher_state_dir"] = part("deferred", "each job's FLOW_STATE_DIR is set here by the probe; the "
-                                                   "launcher that sets it per job is built in phase 1c",
-                                       deferred_to=ISSUE_1C)
+    parts["launcher_state_dir"] = p7_state_dir_part(jobs)
     result = aggregate(parts)
     reason = "; ".join(f"{k}: {v['reason']}" for k, v in parts.items())
-    return probe_entry("environment", result, reason, ev_rel, 0, [], stand_in=True, parts=parts,
+    return probe_entry("environment", result, reason, ev_rel, 0, [], stand_in=False, parts=parts,
                        deferred_to=ISSUE_1C if result == "deferred" else None,
                        fallback=P7_FALLBACK if result == "no-go" else None)
+
+
+def p7_state_dir_part(jobs):
+    """launcher_state_dir: go when worker_env gave each job FLOW_STATE_DIR
+    equal to that job's own <area>/jobs/issue-N/state, as job_folders made
+    it, and no two jobs the same folder."""
+    problems = []
+    for j, _ in P7_JOBS:
+        got, want = jobs[j]["env_state"], jobs[j]["state"]
+        if not got:
+            problems.append(f"job {j}: worker_env gave no FLOW_STATE_DIR")
+        elif os.path.realpath(got) != os.path.realpath(want):
+            problems.append(f"job {j}: worker_env gave FLOW_STATE_DIR {got}, not the job's {want}")
+    states = [os.path.realpath(jobs[j]["env_state"]) for j, _ in P7_JOBS if jobs[j]["env_state"]]
+    if len(states) != len(set(states)):
+        problems.append("both jobs got one FLOW_STATE_DIR")
+    if problems:
+        return part("no-go", "; ".join(problems))
+    return part("go", "worker_env gave each job its own <area>/jobs/issue-N/state as FLOW_STATE_DIR")
 
 
 # P15
