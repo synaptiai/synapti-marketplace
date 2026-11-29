@@ -37,6 +37,8 @@ API:
   live_leases(factory_dir) -> [lease dict]
   find_factory_dir(cwd=None) -> (abs F, "launcher" | "cwd") or (None, None)
   in_session(env=None) -> bool
+  sandbox_sign(env=None) -> None or the name of the variable that shows it
+  sandboxed_refusal(env=None) -> None or the refusal for next and wait
   check(subcommand, env=None) -> None or "worker_env" | "lease_ancestor" | "ancestry_unreadable"
   early_exit(argv)    prints PERSON_ONLY_REFUSED=<reason> and exits 4 on a refusal
 """
@@ -317,6 +319,55 @@ def in_session(env=None):
         if os.path.basename(program) == "claude":
             return True
     return False
+
+
+# The sandboxed-Bash sign (plan 1c B18 step 0; decisions "Sandboxed-Bash
+# sign"): srt, the sandbox Claude Code's Bash tool runs commands in, sets
+# SANDBOX_RUNTIME=1 (seen in srt's source and the claude binary, not
+# documented), and points the proxy variables at its own proxy on this
+# machine with the user name srt or one starting "srt." (documented: Claude
+# Code sandboxing, usernames and passwords in proxy variables). Checked in
+# this order; the first variable that shows it is named.
+SANDBOX_PROXY_VARS = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
+SANDBOX_PROXY_HOSTS = ("127.0.0.1", "localhost")
+SANDBOXED_FIX = ("this Bash call runs inside the session's Bash sandbox, where next and wait cannot reach "
+                 "GitHub or start a worker outside it; run the call with the Bash sandbox off, or run the "
+                 "headless runner from a terminal outside Claude Code (flow-factory.sh run --watch --no-merge)")
+
+
+def sandbox_sign(env=None):
+    """None, or the name of the first variable that shows this process runs
+    inside the sandbox of a Claude session's Bash: SANDBOX_RUNTIME equal to
+    1, or a proxy variable whose URL has the host 127.0.0.1 or localhost and
+    the user srt or one starting "srt.". A value that does not parse as a
+    URL shows nothing."""
+    from urllib.parse import urlsplit
+    env = os.environ if env is None else env
+    if env.get("SANDBOX_RUNTIME") == "1":
+        return "SANDBOX_RUNTIME"
+    for name in SANDBOX_PROXY_VARS:
+        value = env.get(name)
+        if not value:
+            continue
+        try:
+            u = urlsplit(value.strip())
+            host, user = u.hostname, u.username
+        except ValueError:
+            continue
+        if host in SANDBOX_PROXY_HOSTS and user is not None and (user == "srt" or user.startswith("srt.")):
+            return name
+    return None
+
+
+def sandboxed_refusal(env=None):
+    """None, or the refusal `next` and `wait` print in a sandboxed Bash
+    (decisions O5): session_sandboxed sign=<variable> next: <the fix>. The
+    variable's value is never shown: a proxy URL holds the sandbox's
+    password."""
+    sign = sandbox_sign(env)
+    if sign is None:
+        return None
+    return f"session_sandboxed sign={sign} next: {SANDBOXED_FIX}"
 
 
 def check(subcommand, env=None):

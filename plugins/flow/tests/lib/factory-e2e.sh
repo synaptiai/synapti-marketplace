@@ -85,6 +85,7 @@ _fe_scratch_env() {
   # scenario that wants its own state folder sets it in the command it runs.
   unset CLAUDE_CONFIG_DIR FLOW_USER_SETTINGS FLOW_STATE_DIR CLAUDE_HOOK_GOAL_JUDGE_MODE XDG_STATE_HOME
   unset HTTP_PROXY http_proxy HTTPS_PROXY https_proxy ALL_PROXY all_proxy NO_PROXY no_proxy
+  unset SANDBOX_RUNTIME
   unset TYPESAFE_API_KEY
   export CLAUDE_PLUGIN_ROOT="$E2E_ACTIVE_PLUGIN" PATH="$E2E_BIN:$PATH"
   export E2E_GH E2E_DIR

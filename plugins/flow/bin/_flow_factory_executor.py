@@ -80,6 +80,9 @@ the snapshot taken at the start:
                     pending_changes
   issue_labelled    a labelled open issue for which creation row 1 wins
 wait writes nothing but the heartbeat (and, through the engine's git, F/git).
+Inside a sandboxed Bash (_flow_factory_caller.sandbox_sign) wait, like next,
+prints FACTORY_REFUSED=session_sandboxed sign=<variable> next: <the fix>,
+exit 5, before the heartbeat and any GitHub read (decisions O5; plan 1c B18).
 """
 
 # The guard below must stay verbatim (tests/syspath-guard.test.sh matches it)
@@ -543,6 +546,11 @@ class _Waiter:
 
 
 def cmd_wait(argv):
+    # Inside a sandboxed Bash, before the heartbeat and the sync's GitHub
+    # reads, the same line as next's (decisions O5; plan 1c B18 step 1).
+    line = fcaller.sandboxed_refusal()
+    if line:
+        raise ff.Refused(line)
     max_seconds = None
     args = list(argv)
     while args:

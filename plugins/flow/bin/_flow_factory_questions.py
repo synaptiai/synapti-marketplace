@@ -1150,7 +1150,8 @@ def notice_lines(stored):
 
 def cmd_question(argv):
     """question <qid> [--prompt]: one line QUESTION=<qid> job=<key>
-    hold=<hold> status=<the store's status>, or with --prompt the stored
+    hold=<hold> status=<the store's status> class=<the stored class: decision,
+    permission or default, else ->, or with --prompt the stored
     question fenced (prompt_lines). Only reads."""
     args = list(argv)
     prompt = "--prompt" in args
@@ -1169,7 +1170,13 @@ def cmd_question(argv):
     if not prompt:
         status = stored.get("status") if stored else "unreadable"
         hold = rec.get("hold") if rec.get("hold") is not None else "null"
-        print(f"QUESTION={qid} job={job['key']} hold={hold} status={status}")
+        # The stored class, which the session sets AskUserQuestion's
+        # metadata.source from (design interactive_executor L6; plan 1c B18):
+        # one of the store's three classes, else "-". The store is the
+        # worker's, so no other value is printed.
+        qclass = stored.get("class") if stored else None
+        qclass = qclass if qclass in ("decision", "permission", "default") else "-"
+        print(f"QUESTION={qid} job={job['key']} hold={hold} status={status} class={qclass}")
         return 0
     if not stored:
         raise Refused(f"question_store_unreadable qid={qid}")

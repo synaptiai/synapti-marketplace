@@ -39,7 +39,10 @@ Output: {"status": ...} JSON lines, then the person items for the
 interactive executor (plan 1c B15: `ask <qid>` and the fenced question,
 `confirm <intent>` and the confirm-notice block, or `run in a terminal:
 flow-factory.sh confirm <intent>`), then one of wait, idle or done. Exit 0,
-or 3 when the table refused a move in the pass.
+or 3 when the table refused a move in the pass. Inside a sandboxed Bash
+(_flow_factory_caller.sandbox_sign) next prints only
+FACTORY_REFUSED=session_sandboxed sign=<variable> next: <the fix>, exit 5,
+before any GitHub call or launch (decisions O5; plan 1c B18).
 
 The facts 1a computes come from this module (Context.built): probes_stale,
 clone_config_changed and tree_dirty (in that order: tree_dirty is not run
@@ -3262,6 +3265,12 @@ def next_pass(executor, started=None):
 
 
 def cmd_next(argv):
+    # Inside a sandboxed Bash, before any GitHub call or launch (decisions
+    # O5; plan 1c B18 step 1): the launcher it would start could stay in the
+    # session's sandbox.
+    line = fcaller.sandboxed_refusal()
+    if line:
+        raise Refused(line)
     executor = None
     args = list(argv)
     while args:

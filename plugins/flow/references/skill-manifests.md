@@ -17,6 +17,7 @@ Commands cannot preload skills from frontmatter, so each command with Required S
 | `/flow:debug` | debugging-patterns, change-classification, goal-contract-capture, goal-evaluator, goal-lifecycle, run-state-management | 0 | 6 | 631 |
 | `/flow:design` | architecture-patterns, capability-discovery, specification-capture | 0 | 3 | 297 |
 | `/flow:explain` | (none) | 0 | 0 | 0 |
+| `/flow:factory` | (none) | 0 | 0 | 0 |
 | `/flow:flow` | (none) | 0 | 0 | 0 |
 | `/flow:goal` | goal-contract-capture, goal-evaluator, goal-lifecycle, goal-evidence-ledger | 0 | 4 | 400 |
 | `/flow:issue` | issue-crafting | 0 | 1 | 110 |

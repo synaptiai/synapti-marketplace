@@ -615,6 +615,7 @@ Any key set at a higher layer overrides lower layers. See [`references/gate-conf
 | `/flow:trigger` | Manage FlowTriggers |
 | `/flow:run trigger <id>` | Run one FlowTrigger's target once |
 | `/flow:watch` | Generate a `/loop` prompt for hands-off iteration |
+| `/flow:factory run` | Drive the flow factory from this session (also `loop`, `runner start`) |
 
 ### Next Steps
 - Assign an issue and run `/flow:start <number>`

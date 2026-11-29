@@ -1600,7 +1600,7 @@ e2e_expect_equal yes "$([ "$(printf '%s' "$EX_BODY" | wc -m | tr -d ' ')" -le 40
 e2e_expect_equal "1 1 1" "$(printf '%s\n' "$EX_BODY" | grep -c '^> 1\. 5100$') $(printf '%s\n' "$EX_BODY" | grep -c '^> 2\. 5110$') $(printf '%s\n' "$EX_BODY" | grep -c '^> 3\. .*opt .*ooo')" "options 1, 2 and 3 are shown"
 e2e_describe "question QA without --prompt: one summary line; question for an unknown id: refused"
 e2e_run_bin bin/flow-factory.sh question "$EX_QA" < /dev/null
-e2e_expect_equal "0 QUESTION=$EX_QA job=issue-7-j1 hold=held status=open" "$E2E_RC $E2E_OUT" "question QA ($E2E_ERR)"
+e2e_expect_equal "0 QUESTION=$EX_QA job=issue-7-j1 hold=held status=open class=decision" "$E2E_RC $E2E_OUT" "question QA ($E2E_ERR)"
 e2e_run_bin bin/flow-factory.sh question "$EX_QB" < /dev/null
 e2e_expect_equal "5 FACTORY_REFUSED=question_unknown qid=$EX_QB" "$E2E_RC $E2E_OUT" "question QB"
 EX_GHP="ghp_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ"
@@ -1626,7 +1626,7 @@ mkdir -p "$EX_F/jobs/issue-7/questions-final"
 sed 's/^situation: .*/situation: the final copy/; s/^status: open/status: answered/' "$(ex_wt 7)/.flow/questions/$EX_QA.yaml" > "$EX_F/jobs/issue-7/questions-final/$EX_QA.yaml"
 ex_gone "$(ex_wt 7)/.flow/questions/$EX_QA.yaml"
 e2e_run_bin bin/flow-factory.sh question "$EX_QA" < /dev/null
-e2e_expect_equal "0 QUESTION=$EX_QA job=issue-7-j1 hold=held status=answered" "$E2E_RC $E2E_OUT" "question QA after the job merged ($E2E_ERR)"
+e2e_expect_equal "0 QUESTION=$EX_QA job=issue-7-j1 hold=held status=answered class=decision" "$E2E_RC $E2E_OUT" "question QA after the job merged ($E2E_ERR)"
 e2e_run_bin bin/flow-factory.sh question "$EX_QA" --prompt < /dev/null
 e2e_expect_line "> the final copy"
 fi
@@ -2472,7 +2472,7 @@ mkfifo "$EX_S/q-20261126T100000Z-00000e.yaml"
 EX_FIN="$EX_F/jobs/issue-7/questions-final"
 e2e_describe "job 7's store: QA (blocking, the token and a ghp_ string in its situation), QB (soft), an issue 8 question, a link to a canary, 100 KiB and a FIFO; question QA before the end; a cancel"
 e2e_run_bin bin/flow-factory.sh question "$EX_QA"
-e2e_expect_equal "QUESTION=$EX_QA job=issue-7-j1 hold=parked status=open" "$E2E_OUT" "question QA while the job runs ($E2E_ERR)"
+e2e_expect_equal "QUESTION=$EX_QA job=issue-7-j1 hold=parked status=open class=decision" "$E2E_OUT" "question QA while the job runs ($E2E_ERR)"
 ex_cancel 7
 e2e_expect_out "QUESTION_STORE_REFUSED job=issue-7-j1 file=q-20261126T100000Z-00000a.yaml reason=link at=terminal"
 e2e_expect_out "QUESTION_STORE_REFUSED job=issue-7-j1 file=q-20261126T100000Z-00000b.yaml reason=too_large at=terminal"
@@ -4574,4 +4574,214 @@ fe_record_approval
 fe_person_terminal x "$EX_W" probe --environment --reset-worker-area
 e2e_expect_equal 0 "$E2E_RC" "the second reset ($E2E_OUT)"
 e2e_expect_equal present "$(jq -r 'if has("launch_context_approval") then "present" else "absent" end' "$EX_F/probes.json")" "a fresh approval after the write"
+fi
+
+# ================================================================ manual (B18)
+# commands/factory.md (plan 1c B18): the manual's marked blocks, extracted
+# with flow_block and run below the session stub's claude ancestor, as the
+# session's Bash tool runs them, on a plugin copy whose flow-factory.sh sends
+# `next` to the test entry point E (map-seams risk 6: the shipped next
+# launches nothing in 1c) and every other subcommand to the shipped wrapper.
+# Blocks run once, not under each shell in E2E_FENCE_SHELLS: next and answer
+# are not repeatable.
+#
+# Ways it can be wrong, written down before the checks:
+#   EX-M1  the run block's next, the question block and the answer block do
+#          not reach next, question, answer and next in that order, the
+#          answer does not reach the held question (67c), or the question
+#          line gives the session no class to set metadata.source from
+#   EX13   a worker launched from the session lacks -p or
+#          --permission-prompts none, or its launcher is in the session
+#          command's process group or below the session's claude
+#   EX13s  next or wait inside a sandboxed Bash (SANDBOX_RUNTIME=1, or a
+#          proxy variable at localhost with an srt user) makes a GitHub
+#          call, writes the heartbeat, starts a launcher or waits; or a
+#          localhost proxy with no srt user, a remote proxy with one, or
+#          SANDBOX_RUNTIME=0 is refused
+#
+# ex_mcopy <fixture> — the plugin copy (made now, or the one the scenario
+# made already) with bin/flow-factory.sh replaced: it appends its arguments
+# to $E2E_DIR/wrapper.log, sends next to E with the fixture and every other
+# subcommand to the shipped wrapper, copied as bin/flow-factory.real.sh. Call
+# it before the scenario's first session stub call: the stub's ancestor
+# keeps the CLAUDE_PLUGIN_ROOT of its start.
+ex_mcopy() {
+  e2e_plugin_copy bin/flow-factory.sh "#!/bin/sh
+printf '%s\n' \"\$*\" >> $(printf '%q' "$E2E_DIR/wrapper.log")
+case \"\$1\" in
+  next) exec $(printf '%q' "$(fe_python)") -E $(printf '%q' "$FE_FIXTURES/engine_under_test.py") --plugin $(printf '%q' "$E2E_DIR/plugin") --fixtures $(printf '%q' "$1") \"\$@\" ;;
+esac
+exec \"\$(dirname -- \"\$0\")/flow-factory.real.sh\" \"\$@\""
+  cp "$E2E_PLUGIN_DIR/bin/flow-factory.sh" "$E2E_ACTIVE_PLUGIN/bin/flow-factory.real.sh" \
+    || _e2e_result fail "copied the shipped wrapper as bin/flow-factory.real.sh"
+}
+# ex_block <session> <BLOCK> [TOKEN=value ...] [-- NAME=value ...] — the
+# manual's block, with each TOKEN (QUESTION_ID, OPTION_NUMBER) replaced by
+# its value as the session replaces it, run with bash below the session's
+# ancestor (a default-mode record written first), the NAME=value settings in
+# its environment. The block's text and sha256 go into the artifact.
+ex_block() {
+  local id="$1" blk="$2" f subs=() envs=()
+  shift 2
+  while [ $# -gt 0 ]; do
+    case "$1" in --) shift; envs=("$@"); break ;; *) subs+=("$1"); shift ;; esac
+  done
+  EX_BN=$((${EX_BN:-0} + 1))
+  f="$E2E_DIR/block-$EX_BN.sh"
+  if ! (cd "$E2E_ACTIVE_PLUGIN" && flow_block commands/factory.md "$blk") > "$f.raw" 2> "$f.err" || [ ! -s "$f.raw" ]; then
+    _e2e_result fail "commands/factory.md has one non-empty block between # ${blk}_BEGIN and # ${blk}_END ($(tr '\n' ' ' < "$f.err"))"
+    E2E_RC=127; E2E_OUT=""; E2E_ERR=""
+    return 0
+  fi
+  "$(fe_python)" -I -c 'import sys
+t = open(sys.argv[1], encoding="utf-8").read()
+for s in sys.argv[3:]:
+    k, v = s.split("=", 1)
+    t = t.replace(k, v)
+open(sys.argv[2], "w", encoding="utf-8").write(t)' "$f.raw" "$f" ${subs[@]+"${subs[@]}"}
+  {
+    printf 'manual block %s of commands/factory.md (sha256 %s), tokens: %s\n' "$blk" "$(_e2e_sha256 "$f.raw")" "${subs[*]:-none}"
+    sed 's/^/  | /' "$f"
+  } | fe_art
+  fe_session_stub "$id" default env ${envs[@]+"${envs[@]}"} bash "$f"
+}
+# ex_wlog — the copy's wrapper log, its lines joined by |.
+ex_wlog() { tr '\n' '|' < "$E2E_DIR/wrapper.log" 2>/dev/null | sed 's/|$//'; }
+# ex_gh_n — the number of gh calls the world has answered.
+ex_gh_n() { if [ -f "$E2E_BIN/fe-gh-calls.log" ]; then wc -l < "$E2E_BIN/fe-gh-calls.log" | tr -d ' '; else printf 0; fi; }
+
+if ex_run M1; then
+_flow_test_begin "manual: the run block's next, the question block and the answer block reach next, question, answer and next in that order; the answer takes 67c (EX-M1, AC7)"
+fe_new ex-m1-manual-order
+# Source: plan B18 interface contract and test plan (EX-M1); design
+# interactive_executor L4-L6 (next --executor interactive; question <qid>
+# --prompt; AskUserQuestion with metadata.source from the stored class;
+# answer <qid> --choice <n> and next at once); T:67 (held), T:67c (an answer
+# to a held question of the current directive).
+e2e_describe "job 7 in build with a live lease and blocking QA (class decision) in its store; a default-mode heartbeat; the manual's next block, its question block for QA, its answer block for QA with option 2"
+ex_jobs_base
+ex_qjob 7
+ex_ask 7 "$EX_QA"
+ex_mcopy "$E2E_DIR/empty.json"
+ex_live_hb s1
+ex_block s1 FACTORY_NEXT_BLOCK
+e2e_expect_equal 0 "$E2E_RC" "the next block ($E2E_ERR)"
+e2e_expect_line "FLOW_FACTORY=$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh"
+e2e_expect_line "ask $EX_QA"
+e2e_expect_equal 67 "$(ex_last 7 question_stored)" "the question_stored row"
+ex_block s1 FACTORY_QUESTION_BLOCK "QUESTION_ID=$EX_QA"
+e2e_expect_equal 0 "$E2E_RC" "the question block ($E2E_ERR)"
+e2e_expect_equal "QUESTION=$EX_QA job=issue-7-j1 hold=held status=open class=decision" "$(printf '%s\n' "$E2E_OUT" | sed -n 1p)" "the question line"
+e2e_expect_equal "<<<UNTRUSTED_WORKER_TEXT>>>|> Which port?|> |> 1. 5100|> 2. 5110|<<<END_UNTRUSTED_WORKER_TEXT>>>" "$(printf '%s\n' "$E2E_OUT" | sed -n '2,7p' | tr '\n' '|' | sed 's/|$//')" "the fenced question"
+ex_block s1 FACTORY_ANSWER_BLOCK "QUESTION_ID=$EX_QA" OPTION_NUMBER=2
+e2e_expect_equal 0 "$E2E_RC" "the answer block ($E2E_ERR)"
+e2e_expect_equal 67c "$(ex_last 7 person_answer)" "the person_answer row"
+e2e_expect_equal "next --executor interactive|question $EX_QA|question $EX_QA --prompt|answer $EX_QA --choice 2|next --executor interactive" "$(ex_wlog)" "the engine calls, in order"
+e2e_expect_equal "answered 5110" "$(ex_sf 7 "$EX_QA" status) $(ex_sf 7 "$EX_QA" answer)" "the clone store's status and answer"
+fe_session_stub_end s1
+fe_art_state 7
+fe_new ex-m1-class
+e2e_describe "the question line's class= is the stored class when it is decision, permission or default, and - for any other value: QA's store record with class permission, then with class 'x hold=answered', then with no class"
+ex_jobs_base
+ex_qjob 7
+ex_ask 7 "$EX_QA"
+ex_hold 7 "$EX_QA" held
+EX_QY="$(ex_wt 7)/.flow/questions/$EX_QA.yaml"
+for EX_C in "permission permission" "default default" "'x hold=answered' -" "none -"; do
+  EX_CV=${EX_C% *}; EX_CW=${EX_C##* }
+  "$(fe_python)" -I -c 'import sys, yaml
+p, v = sys.argv[1], sys.argv[2]
+d = yaml.safe_load(open(p, encoding="utf-8"))
+if v == "none":
+    d.pop("class", None)
+else:
+    d["class"] = yaml.safe_load(v)
+open(p, "w", encoding="utf-8").write(yaml.safe_dump(d, sort_keys=False))' "$EX_QY" "$EX_CV"
+  printf 'store record class set to: %s\n' "$EX_CV" | fe_art
+  e2e_run_bin bin/flow-factory.sh question "$EX_QA"
+  e2e_expect_equal "0 QUESTION=$EX_QA job=issue-7-j1 hold=held status=open class=$EX_CW" "$E2E_RC $E2E_OUT" "question with class $EX_CV ($E2E_ERR)"
+done
+fi
+
+if ex_run 13; then
+_flow_test_begin "manual: a worker launched by the session's next block runs claude -p with --permission-prompts none, and its launcher outlives the call outside the session's process group (EX13, blocked hosts)"
+fe_new ex-13-session-launch
+# Source: plan B18 test plan (EX13, a regression pin of the launcher's argv,
+# bin/_flow_factory_launch.py worker_command, and its double fork, _spawn);
+# design interactive_executor L36 (stage work stays in worker processes);
+# P9 executor ("the launcher pid from the directive's lease alive after the
+# Bash call returned").
+e2e_describe "job 7 in build, launch due, a worker stand-in that waits for a file; a default-mode heartbeat; the manual's next block with next sent to E (ordinary seam)"
+ex_jobs_base
+ex_build7
+fe_worker_says "$EX_OK" "worker-script=: > '$E2E_DIR/worker-started'; for i in \$(seq 1 1200); do [ -f '$E2E_DIR/worker-go' ] && exit 0; sleep 0.1; done; exit 0"
+ex_mcopy "$FE_FIXTURES/seam/ordinary.json"
+ex_live_hb s1
+ex_block s1 FACTORY_NEXT_BLOCK
+e2e_expect_equal 0 "$E2E_RC" "the next block ($E2E_ERR)"
+EX_CMDG=$(cat "$E2E_DIR/session-s1/queue/$FE_SESSION_LAST.pid" 2>/dev/null)
+ex_anc s1
+fe_wait_for 240 "[ -f '$E2E_DIR/worker-started' ]"
+EX_D=$(ex_job 7 .directive)
+e2e_expect_equal "$EX_D7" "$EX_D" "job 7's directive"
+EX_LP=$(jq -r '.launcher_pid // empty' "$EX_F/jobs/issue-7/directives/$EX_D.lease.json" 2>/dev/null)
+e2e_expect_equal yes "$([ -n "$EX_LP" ] && kill -0 "$EX_LP" 2>/dev/null && echo yes || echo no)" "the lease's launcher is alive after the block returned"
+EX_LG=$(ps -o pgid= -p "$EX_LP" 2>/dev/null | tr -d ' ')
+e2e_expect_equal yes "$([ -n "$EX_LG" ] && [ -n "$EX_CMDG" ] && [ "$EX_LG" != "$EX_CMDG" ] && echo yes || echo no)" "the launcher's process group is not the block's"
+EX_UP=""; EX_P="$EX_LP"
+while [ -n "$EX_P" ] && [ "$EX_P" -gt 1 ]; do
+  EX_P=$(ps -o ppid= -p "$EX_P" 2>/dev/null | tr -d ' ')
+  EX_UP="$EX_UP $EX_P"
+done
+EX_IN=no
+case " $EX_UP " in *" $EX_PID "*) EX_IN=yes ;; esac
+e2e_expect_equal no "$EX_IN" "the session's claude among the launcher's ancestors"
+e2e_expect_equal "1 1" "$(grep -cx -- '-p' "$E2E_BIN/claude-argv-1.txt" 2>/dev/null) $(grep -A1 -x -- '--permission-prompts' "$E2E_BIN/claude-argv-1.txt" 2>/dev/null | grep -cx none)" "-p and --permission-prompts none in the worker's argv"
+: > "$E2E_DIR/worker-go"
+ex_wait_worker "$EX_D"
+fe_session_stub_end s1
+fe_art_state 7
+fi
+
+if ex_run 13s; then
+_flow_test_begin "manual: inside a sandboxed Bash the next and wait blocks print one refusal line, exit 5, with no GitHub call, heartbeat or launcher; without the sign both run (EX13s, blocked hosts)"
+fe_new ex-13s-sandboxed
+# Source: decisions O5 and "Sandboxed-Bash sign (B18 step 0)": the sign is
+# SANDBOX_RUNTIME=1, or a proxy variable at 127.0.0.1 or localhost with the
+# user srt or one starting srt. (Claude Code's sandboxing docs, usernames and
+# passwords in proxy variables); plan B18 failure modes: one refusal line
+# naming the fix, exit 5, no pass, no launcher, no GitHub call. The line's
+# text is the plan's FACTORY_REFUSED=session_sandboxed next: <the fix>, with
+# the sign named.
+e2e_describe "job 7 in build, launch due, a worker stand-in that succeeds; no heartbeat; the manual's next block and wait block below a session whose command carries each sign; then without one"
+ex_jobs_base
+ex_build7
+ex_mcopy "$FE_FIXTURES/seam/ordinary.json"
+EX_FIX="next: this Bash call runs inside the session's Bash sandbox, where next and wait cannot reach GitHub or start a worker outside it; run the call with the Bash sandbox off, or run the headless runner from a terminal outside Claude Code (flow-factory.sh run --watch --no-merge)"
+EX_GH0=$(ex_gh_n)
+for EX_S in "SANDBOX_RUNTIME SANDBOX_RUNTIME=1" "HTTPS_PROXY HTTPS_PROXY=http://srt:tok@localhost:41234" \
+            "http_proxy http_proxy=http://srt.ab12:tok@127.0.0.1:41234" "ALL_PROXY ALL_PROXY=socks5h://srt@localhost:41080"; do
+  EX_SN=${EX_S%% *}; EX_SV=${EX_S#* }
+  ex_block s1 FACTORY_NEXT_BLOCK -- "$EX_SV"
+  e2e_expect_equal "5|FLOW_FACTORY=$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh|FACTORY_REFUSED=session_sandboxed sign=$EX_SN $EX_FIX" \
+    "$E2E_RC|$(printf '%s' "$E2E_OUT" | tr '\n' '|')" "the next block with $EX_SN ($E2E_ERR)"
+  FE_SESSION_STUB_BOUND=20 ex_block s1 FACTORY_WAIT_BLOCK -- "$EX_SV"
+  e2e_expect_equal "5|FACTORY_REFUSED=session_sandboxed sign=$EX_SN $EX_FIX" \
+    "$E2E_RC|$(printf '%s' "$E2E_OUT" | tr '\n' '|')" "the wait block with $EX_SN, at once ($E2E_ERR)"
+done
+e2e_expect_equal "0 absent null 0 0" "$(($(ex_gh_n) - EX_GH0)) $([ -f "$EX_HB" ] && echo present || echo absent) $(ex_job 7 .directive) $(ex_launches) $(find "$EX_F/jobs/issue-7" -name '*.launch*' | wc -l | tr -d ' ')" "new gh calls, heartbeat, job 7's directive, worker starts, launch records after the refusals"
+e2e_expect_equal "" "$(grep -vxE 'next --executor interactive|wait --max-seconds 1800' "$E2E_DIR/wrapper.log" 2>/dev/null)" "engine calls other than the blocks' next and wait"
+for EX_SV in HTTPS_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://alice:tok@localhost:41234 \
+             HTTPS_PROXY=http://srt:tok@proxy.example:3128 SANDBOX_RUNTIME=0; do
+  FE_SESSION_STUB_BOUND=20 fe_session_stub s1 default env "$EX_SV" "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" wait --max-seconds 2
+  e2e_expect_equal "0 WAIT_STARTED max_seconds=2|WAIT_TIMEOUT max_seconds=2" "$E2E_RC $(printf '%s' "$E2E_OUT" | tr '\n' '|')" "wait with $EX_SV ($E2E_ERR)"
+done
+e2e_expect_equal present "$([ -f "$EX_HB" ] && echo present || echo absent)" "the heartbeat after an unsandboxed wait"
+ex_block s1 FACTORY_NEXT_BLOCK -- HTTPS_PROXY=http://srt:tok@proxy.example:3128
+e2e_expect_equal 0 "$E2E_RC" "the next block with an srt user at a remote proxy ($E2E_ERR)"
+e2e_expect_no_out "FACTORY_REFUSED"
+e2e_expect_equal "$EX_D7" "$(ex_job 7 .directive)" "job 7's directive after the unsandboxed next"
+ex_wait_worker "$EX_D7"
+fe_session_stub_end s1
+fe_art_state 7
 fi
