@@ -4143,9 +4143,10 @@ fe_job 7 prepare "d['vouch_at'] = '2026-11-16T00:00:00Z'"
 fe_worker_says 'worker-result={"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0.05}'
 fe_record_edit "d['groups']['platform']['keyed_on']['claude_version'] = '2.1.1 (Claude Code)'"
 _fe_py_cmd fe_e ordinary.json run --watch --no-merge
-# coreutils timeout(1) itself: the scratch bin holds a stand-in of that name.
-EX_TMO=$(command -v gtimeout || command -v timeout)
-fe_person_terminal x "$EX_TMO" --foreground -s TERM 25 "${FE_CMD[@]}"
+# The fixture timeout(1) (TERM after the duration, exit 124), not a lookup on
+# PATH: the scratch bin holds a pass-through stand-in named timeout, and a
+# machine without coreutils (the macOS CI runner) finds only that one.
+fe_person_terminal x "$FE_FIXTURES/bin/timeout" 25 "${FE_CMD[@]}"
 e2e_expect_equal 124 "$E2E_RC" "the timeout's stop"
 e2e_expect_equal 2 "$(ex_seq)" "passes in 25 s"
 e2e_expect_equal 2 "$(grep -c ' PASS p[0-9]* ' "$EX_F/runner.log")" "pass lines in runner.log"
