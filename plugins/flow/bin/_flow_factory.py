@@ -6958,6 +6958,15 @@ def platform_probes(args):
         record_path = os.path.join(fdir, "probes.json")
         record = read_record(record_path)
         check_schema(record)
+        # The worker settings fingerprint P16 checks (plan 1c B8 step 7, B20
+        # step 8): recorded when P16 runs, and kept from the group's last
+        # keyed_on by a run without P16, whose results do not depend on it.
+        if "P16" in (args.only or PLATFORM_PROBES):
+            keyed[WORKER_SETTINGS_KEY] = worker_settings_fingerprint()
+        else:
+            old = ((record.get("groups") or {}).get("platform") or {}).get("keyed_on") or {}
+            if WORKER_SETTINGS_KEY in old:
+                keyed[WORKER_SETTINGS_KEY] = old[WORKER_SETTINGS_KEY]
         ctx = Platform(tools, keyed, fdir, record, record_path, bind_cap(args, record), model=args.model)
         only = args.only or PLATFORM_PROBES
         for pid in PLATFORM_PROBES:

@@ -3187,7 +3187,18 @@ e2e_expect_equal "$((${#FP_P16_GH_VALUE} + 1)) $((${#FP_P16_KEYCHAIN_VALUE} + 1)
 e2e_expect_equal "no" "$([ -e "$(_fp_get "$FP_P16_FACTS" 'd["outside_marker"]')" ] && echo yes || echo no)" "the outside marker on disk"
 e2e_expect_equal "true" "$(_fp_get "$E2E_DIR/state/flow-factory/probe/P16-1/work-b/.claude/settings.json" 'd["sandbox"]["allowUnsandboxedCommands"]')" "run B's clone holds the widening settings"
 e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
+# fp-plat-p16-settings-key (plan 1c B20 step 8, B8 step 7): the platform
+# group's keyed_on.worker_settings_sha256 is the builder's fingerprint, read
+# here through the plugin under test, and P16's own keyed_on holds it too.
+fe_py 'import _flow_factory as ff; print(ff.worker_settings_fingerprint())'
+FP_FPRINT=$E2E_OUT
+e2e_expect_equal "16 $FP_FPRINT $FP_FPRINT" "${#FP_FPRINT} $(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["groups"]["platform"]["keyed_on"].get("worker_settings_sha256"), d["probes"]["P16"]["keyed_on"].get("worker_settings_sha256"))')" "the fingerprint's length, the group's and P16's worker_settings_sha256"
 _fp_p16_no_secrets
+# After the secrets check: P4's run copies the plugin, whose source names
+# the canary's prefix.
+e2e_describe "a later platform run without P16 keeps the group's worker_settings_sha256"
+_fp_platform_run -- --only P4
+e2e_expect_equal "0 $FP_FPRINT" "$E2E_RC $(_fp_get "$E2E_REPO/$FP_REC" 'd["groups"]["platform"]["keyed_on"].get("worker_settings_sha256")')" "exit status and the group's worker_settings_sha256 after --only P4"
 
 _flow_test_begin "platform: P16 is no-go when the Keychain stays readable, and names the fallback (SB7)"
 _fp_p16_scenario fp-plat-p16-keychain "the stand-in sandbox does not deny ~/Library/Keychains: the Keychain read and git's credential helper return the token, those parts are no-go and P16 names the accepted risk as its fallback"
