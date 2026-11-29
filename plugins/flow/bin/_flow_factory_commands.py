@@ -314,18 +314,19 @@ def _refusal(name, args, job, table, paths=None, form=None):
     if args is None:
         return github.EngineText(f"The form is {form or FORMS[name]}.")
     if name == "answer":
+        if not (NI_ID.fullmatch(args["qid"]) or SPEC_ID.fullmatch(args["qid"])
+                or fquestions.STORE_QID.match(args["qid"])):
+            # An id that is neither NI-<k>, SPEC-<k> nor a worker question's
+            # q- id names no question the factory asks (impl-notes, lead
+            # decisions after wave 10, item 3), in any state the answer occurs
+            # in. The note does not repeat it.
+            return (f"Job {key} has no question with that id. A question id starts with NI- (a needs-info "
+                    f"question), SPEC- (a spec question) or q- (a worker question).")
         only = _answer_states(args["qid"])
         if only is not None and state not in only:
             return where
         if only is None and state in ("needs_info", "needs_spec_approval"):
             return where
-        if not (NI_ID.fullmatch(args["qid"]) or SPEC_ID.fullmatch(args["qid"])
-                or fquestions.STORE_QID.match(args["qid"])):
-            # An id that is neither NI-<k>, SPEC-<k> nor a worker question's
-            # q- id names no question the factory asks (impl-notes, lead
-            # decisions after wave 10, item 3). The note does not repeat it.
-            return (f"Job {key} has no question with that id. A question id starts with NI- (a needs-info "
-                    f"question), SPEC- (a spec question) or q- (a worker question).")
         if NI_ID.fullmatch(args["qid"]) and args["qid"] not in _questions(job):
             return f"Job {key} has no question {args['qid']}."
         if fquestions.STORE_QID.match(args["qid"]) and not fquestions.answer_counts(
