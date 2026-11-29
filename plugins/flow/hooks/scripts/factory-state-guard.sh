@@ -131,17 +131,14 @@ physical() {
 # any case, is denied, and so is one into this hook's own
 # <state root>/flow-factory/sessions by identity (a link to it, another
 # case). <state root> is $XDG_STATE_HOME when it is absolute, else
-# <home>/.local/state, from this hook's environment. The check runs before
-# the factory directory is resolved, so it holds in every repository. A
-# worker (FLOW_FACTORY_JOB or FLOW_FACTORY_DIRECTIVE set) is kept out of the
-# folder by its sandbox settings, not here. Without jq the payload text is
-# matched in one case for flow-factory/sessions or sessions/modes followed
-# by /, a quote or a backslash.
-SESS_OWN=""
-case "${XDG_STATE_HOME:-}" in
-  /*) SESS_OWN="$XDG_STATE_HOME/flow-factory/sessions" ;;
-  *) case "${HOME:-}" in /*) SESS_OWN="${HOME%/}/.local/state/flow-factory/sessions" ;; esac ;;
-esac
+# <home>/.local/state, from this hook's environment, with <home> the one
+# cascade-resolve.sh --user-home gives (as the tier gate and the engine find
+# it, so a HOME the repository's settings set does not move the folder). The
+# check runs before the factory directory is resolved, so it holds in every
+# repository. A worker (FLOW_FACTORY_JOB or FLOW_FACTORY_DIRECTIVE set) is
+# kept out of the folder by its sandbox settings, not here. Without jq the
+# payload text is matched in one case for flow-factory/sessions or
+# sessions/modes followed by /, a quote or a backslash.
 SESS_TAIL="is in a session folder of the flow factory (a path holding flow-factory/sessions or sessions/modes), where only flow's hook and the factory's engine write each session's permission mode."
 if [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}" ]; then
   if [ "$HAVE_JQ" = 0 ]; then
@@ -161,6 +158,12 @@ if [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}" ]; then
   else
     STARGET=$(printf '%s' "$INPUT" | jq -r '.tool_input.file_path // .tool_input.notebook_path // empty | strings' 2>/dev/null) || STARGET=""
     if [ -n "$STARGET" ]; then
+      SESS_OWN=""
+      case "${XDG_STATE_HOME:-}" in
+        /*) SESS_OWN="$XDG_STATE_HOME/flow-factory/sessions" ;;
+        *) S_HOME=$("${BASH:-bash}" "$PLUGIN_ROOT/bin/cascade-resolve.sh" --user-home 2>/dev/null) || S_HOME=""
+           case "$S_HOME" in /*) SESS_OWN="${S_HOME%/}/.local/state/flow-factory/sessions" ;; esac ;;
+      esac
       SSHOWN="$STARGET"
       case "$STARGET" in /*) ;; *) STARGET="$CWD/$STARGET" ;; esac
       S_NORM=$(norm "$STARGET")

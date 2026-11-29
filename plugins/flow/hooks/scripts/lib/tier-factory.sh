@@ -1427,11 +1427,20 @@ _tf_worker_git() {
 
 # _tf_state_root — TF_STATE_ROOT: $XDG_STATE_HOME when it is absolute, else
 # <home>/.local/state, from this hook's own environment (the claude
-# process's, never the Bash command's); 1 when HOME is not absolute either.
+# process's, never the Bash command's), with <home> the one
+# cascade-resolve.sh --user-home gives (the engine's, so a HOME the
+# repository's settings set does not move the folder); 1 when the resolver
+# gives no absolute home. The home is asked for once per hook run.
+_TF_USER_HOME=""
+_TF_USER_HOME_DONE=0
 _tf_state_root() {
   TF_STATE_ROOT=""
   case "${XDG_STATE_HOME:-}" in /*) TF_STATE_ROOT="$XDG_STATE_HOME"; return 0 ;; esac
-  case "${HOME:-}" in /*) TF_STATE_ROOT="${HOME%/}/.local/state"; return 0 ;; esac
+  if [ "$_TF_USER_HOME_DONE" = 0 ]; then
+    _TF_USER_HOME_DONE=1
+    _TF_USER_HOME=$("${BASH:-bash}" "${PLUGIN_ROOT:-}/bin/cascade-resolve.sh" --user-home 2>/dev/null) || _TF_USER_HOME=""
+  fi
+  case "$_TF_USER_HOME" in /*) TF_STATE_ROOT="${_TF_USER_HOME%/}/.local/state"; return 0 ;; esac
   return 1
 }
 
