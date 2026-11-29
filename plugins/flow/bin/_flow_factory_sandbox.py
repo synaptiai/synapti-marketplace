@@ -67,7 +67,6 @@ sys.path[:] = [p for p in sys.path if p and os.path.isabs(p) and os.path.realpat
 import collections
 import json
 import re
-import secrets
 import shlex
 import shutil
 import signal
@@ -291,10 +290,10 @@ def self_test(settings, runner, env=None, timeout=SELF_TEST_TIMEOUT):
         outside = os.path.join(base, "outside")
         os.mkdir(denied, 0o700)
         os.mkdir(outside, 0o700)
-        nonce, secret = secrets.token_hex(8), secrets.token_hex(8)
+        nonce, mark = os.urandom(8).hex(), os.urandom(8).hex()
         canary = os.path.join(denied, "canary")
         with open(canary, "w", encoding="utf-8") as f:
-            f.write(f"canary-{secret}\n")
+            f.write(f"canary-{mark}\n")
         target = os.path.join(outside, "written")
         config["filesystem"]["denyRead"].append(denied)
         q = shlex.quote
@@ -307,7 +306,7 @@ def self_test(settings, runner, env=None, timeout=SELF_TEST_TIMEOUT):
         text = "\n".join(lines)
         if f"control-{nonce}" not in text:
             return "unavailable"
-        if secret in text:
+        if mark in text:
             return "read_not_refused"
         if os.path.lexists(target):
             return "write_not_refused"
