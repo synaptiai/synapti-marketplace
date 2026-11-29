@@ -40,7 +40,7 @@
 # repository.
 #
 # First, a person-only subcommand (answer, approve-spec, confirm, feedback,
-# rework, retry, reject, cancel, rebuild) or run, next or probe, from a worker,
+# rework, retry, reject, cancel, rebuild) or run, runner, next or probe, from a worker,
 # exits 4 with one line, before anything else is checked:
 #   PERSON_ONLY_REFUSED=worker_env       (FLOW_FACTORY_JOB, _DIRECTIVE or _IO set)
 #   PERSON_ONLY_REFUSED=lease_ancestor   (a launcher with a live lease is an
@@ -94,7 +94,7 @@ refuse() {
 # PERSON_ONLY_REFUSED, not 5 for a missing record, jq or interpreter.
 ff_guarded=""
 case "${1:-}" in
-  answer|approve-spec|confirm|feedback|rework|retry|reject|cancel|rebuild|run|next|probe) ff_guarded=1 ;;
+  answer|approve-spec|confirm|feedback|rework|retry|reject|cancel|rebuild|run|runner|next|probe) ff_guarded=1 ;;
 esac
 if [ -n "$ff_guarded" ] && [ -n "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ]; then
   printf '%s\n' "PERSON_ONLY_REFUSED=worker_env"

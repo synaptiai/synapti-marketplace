@@ -63,7 +63,7 @@ PS = "/bin/ps"
 BIN_DIR = os.path.dirname(os.path.realpath(__file__))
 WORKER_VARS = ("FLOW_FACTORY_JOB", "FLOW_FACTORY_DIRECTIVE", "FLOW_FACTORY_IO")  # design person_channels L19
 PERSON = ("answer", "approve-spec", "confirm", "feedback", "rework", "retry", "reject", "cancel", "rebuild")
-ENGINE_GUARDED = ("run", "next", "probe")  # refused like the person subcommands
+ENGINE_GUARDED = ("run", "runner", "next", "probe")  # refused like the person subcommands
 INTERNAL = ("launch", "report")  # refused on a live lease's launcher or claude ancestor only
 DIRECTIVE_ID = re.compile(r"^issue-[1-9][0-9]*-j[1-9][0-9]*-(intake|prepare|spec|build|open_pr|gate|review|rework"
                           r"|sync|resolve|approve|merging)-[1-9][0-9]*$")
@@ -321,14 +321,14 @@ def in_session(env=None):
 
 def check(subcommand, env=None):
     """None, or why the caller is refused:
-    - "worker_env": the subcommand is a person subcommand, run, next or probe,
-      and a worker variable is set and not empty;
+    - "worker_env": the subcommand is a person subcommand, run, runner, next
+      or probe, and a worker variable is set and not empty;
     - "lease_ancestor": the subcommand is one of those, or launch or report,
       and an ancestor (pid and start time) is a live lease's launcher or claude
       process, in the factory directory a marker ancestor names or in the
       cwd's;
     - "ancestry_unreadable": the ancestry walk failed (fail closed).
-    Every other subcommand (context, status, wait, question, runner, await)
+    Every other subcommand (context, status, wait, question, await)
     is never refused here and reads no ancestry. The variables are read
     first, then the ancestry, and only then the repository."""
     env = os.environ if env is None else env

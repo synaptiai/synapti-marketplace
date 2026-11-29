@@ -76,6 +76,7 @@ ex_base() {
   EX_F=$(fe_factory_dir)
   EX_HB="$EX_F/executors/interactive.json"
   EX_MODES="$E2E_HOME/.local/state/flow-factory/sessions/modes"
+  EX_W="$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh"
 }
 # ex_anc <session> — EX_PID and EX_START of the session's ancestor.
 ex_anc() { IFS='	' read -r EX_PID EX_START < "$E2E_DIR/session-$1.pid"; }
@@ -3977,5 +3978,239 @@ e2e_expect_equal 0 "$E2E_RC" "the pass after prepare ($E2E_ERR)"
 e2e_expect_equal "40 $EX_I7" "$(ex_last 7 stage_succeeded) $(ex_job 7 .pending_intent.id)" "the stage_succeeded row and the pending intent"
 e2e_expect_equal "confirm $EX_I7" "$(ex_items | head -n 1)" "the confirm item, from row 40"
 fe_art_state 7
+fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- B17 run
+# The headless runner (plan 1c B17): run's argument check, launch-context
+# check, runner.lock, runner.pid and loop. Ways it can be wrong, written down
+# before the checks:
+#   RN7   every caller without a terminal is refused, next included; or run
+#         from a detached process with no scheduled record runs a pass
+#   RN1   a second run waits for the lock instead of printing one line, or
+#         runs a pass
+#   RN2   a runner killed with SIGKILL keeps the lock, or a runner's normal
+#         exit leaves F/runner.pid behind
+#   RN12  --detach keeps the terminal, does not return, or the child does not
+#         hold the lock or write runner.log; from a detached process it starts
+#   RN-M1 run without --no-merge runs, or is refused only after the
+#         launch-context check
+#   RN-U1 run with no mode flag, or two, runs
+#   RN14  the runner does not sleep between passes, or logs the probe group's
+#         lines every pass instead of once per sync
+#   RN-S1 runner start from a session runs without its own default-mode
+#         record naming the call, or run --once from a session runs
+#   RN-C1 a headless run and an interactive next at once interleave
+#         events.jsonl lines or apply a transition twice
+ex_seq() { jq -r '.pass_seq // 0' "$EX_F/state.json" 2>/dev/null || printf 0; }
+ex_rlog() { cat "$EX_F/runner.log" 2>/dev/null; }
+
+if ex_run RN7; then
+_flow_test_begin "runner: an interactive next with no terminal runs; run --once from a detached process with no scheduled record is refused (RN7, risk row)"
+fe_new ex-rn7-context
+# Source: plan B17 risk row and interface contract (case (1) a terminal and no
+# claude ancestor, (2) --scheduled, (3) runner start from a session; every
+# other caller refused, exit 5, pass_seq unchanged); decisions "Launch-context
+# check" and O2 (next is not checked unless it claims a context); design
+# runner L3.
+e2e_describe "next --executor interactive below a claude-named ancestor with no terminal; then run --once --no-merge under fe_detached with no scheduled record"
+ex_base
+ex_next s1 default
+e2e_expect_equal 0 "$E2E_RC" "next from the session ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal 1 "$(ex_seq)" "pass_seq after next"
+fe_detached "$EX_W" run --once --no-merge
+e2e_expect_equal 5 "$E2E_RC" "run from a detached process"
+e2e_expect_line "FACTORY_REFUSED=launch_context check=no_terminal next: run it from a terminal, or load the runner's plist (flow-factory.sh runner print-launchd) and start the agent"
+e2e_expect_equal 1 "$(ex_seq)" "pass_seq after the refused run"
+fe_session_stub_end s1
+fi
+
+if ex_run RN1; then
+_flow_test_begin "runner: a second run while runner.lock is held prints one line, exits 0 and runs no pass (RN1)"
+fe_new ex-rn1-lock
+# Source: design runner L3 and spec Failure modes (a second run while one
+# holds runner.lock: one line, exit 0, no pass).
+e2e_describe "a background process holds F/runner.lock for 30 s; run --once --no-merge from a person's terminal"
+ex_base
+mkdir -p "$EX_F"
+fe_bg lock fe_py "import time
+from _journal_atomic import acquire_lock
+fd = acquire_lock('$EX_F/runner.lock')
+open('$E2E_DIR/locked', 'w').close()
+time.sleep(30)"
+fe_wait_for 30 "[ -f '$E2E_DIR/locked' ]"
+fe_person_terminal x "$EX_W" run --once --no-merge
+e2e_expect_equal 0 "$E2E_RC" "exit status"
+e2e_expect_equal "RUNNER_ALREADY_RUNNING next: flow-factory.sh status" "$(printf '%s\n' "$E2E_OUT" | grep -v '^$')" "the whole output"
+e2e_expect_equal 0 "$(ex_seq)" "pass_seq"
+fi
+
+if ex_run RN2; then
+_flow_test_begin "runner: a runner killed with SIGKILL frees the lock, and a runner's normal exit removes runner.pid (RN2)"
+fe_new ex-rn2-kill
+# Source: spec Failure modes (the runner killed with SIGKILL: the lock is
+# free and a new runner starts at once); plan B17 step 1 (runner.pid removed
+# on a normal exit).
+e2e_describe "run --watch --detach --no-merge from a person's terminal; kill -9 the runner; run --once --no-merge"
+ex_base
+fe_person_terminal x "$EX_W" run --watch --detach --no-merge
+e2e_expect_equal 0 "$E2E_RC" "the detaching run"
+EX_RP=$(fe_runner_pid)
+e2e_expect_equal yes "$([ -n "$EX_RP" ] && kill -0 "$EX_RP" 2>/dev/null && echo yes || echo no)" "the runner runs"
+kill -KILL "$EX_RP"
+fe_wait_for 10 "! kill -0 $EX_RP 2>/dev/null"
+EX_SEQ0=$(ex_seq)
+fe_person_terminal x "$EX_W" run --once --no-merge
+e2e_expect_equal 0 "$E2E_RC" "run --once after the kill"
+e2e_expect_out "PASS p$((EX_SEQ0 + 1)) "
+e2e_expect_no_out "RUNNER_ALREADY_RUNNING"
+e2e_expect_equal absent "$([ -e "$EX_F/runner.pid" ] && echo present || echo absent)" "runner.pid after run --once ended"
+fi
+
+if ex_run RN12; then
+_flow_test_begin "runner: --detach returns at once and leaves a runner with no terminal holding the lock; from a detached process it is refused (RN12)"
+fe_new ex-rn12-detach
+# Source: plan B17 step 1 (--detach checks first, then double-forks and
+# continues in process with output to runner.log); design runner L26.
+e2e_describe "run --watch --detach --no-merge from a pty; the runner fe_runner_pid names; fe_runner_stop; then the same from fe_detached"
+ex_base
+fe_person_terminal x "$EX_W" run --watch --detach --no-merge
+e2e_expect_equal 0 "$E2E_RC" "the detaching run"
+e2e_expect_out "RUNNER_DETACHED log=$EX_F/runner.log"
+EX_RP=$(fe_runner_pid)
+e2e_expect_equal "??" "$(/bin/ps -o tty= -p "$EX_RP" 2>/dev/null | tr -d ' ')" "the runner's terminal"
+fe_py "from _journal_atomic import acquire_lock, JournalAtomicError
+try:
+    acquire_lock('$EX_F/runner.lock', timeout=0)
+    print('free')
+except JournalAtomicError as e:
+    print('held' if 'timed out' in str(e) else e)"
+e2e_expect_equal held "$E2E_OUT" "runner.lock while the runner runs"
+fe_wait_for 30 "grep -q RUNNER_STARTED '$EX_F/runner.log'"
+e2e_expect_equal 1 "$(grep -c 'RUNNER_STARTED mode=watch$' "$EX_F/runner.log")" "runner.log's start line"
+EX_RS=$(_fe_lstart "$EX_RP")
+fe_runner_stop "$EX_RP"
+e2e_expect_equal "" "$(_fe_lstart "$EX_RP" | grep -xF "$EX_RS")" "a process with the runner's pid and start after fe_runner_stop"
+rm -f "$EX_F/runner.pid"
+fe_detached "$EX_W" run --watch --detach --no-merge
+e2e_expect_equal 5 "$E2E_RC" "the same from a detached process"
+e2e_expect_out "FACTORY_REFUSED=launch_context check=no_terminal"
+e2e_expect_equal absent "$([ -e "$EX_F/runner.pid" ] && echo present || echo absent)" "runner.pid after the refusal"
+fi
+
+if ex_run RNM1; then
+_flow_test_begin "runner: run without --no-merge is refused naming phase 2, before the launch-context check; a bad mode is a usage error (RN-M1, RN-U1)"
+fe_new ex-rnm1-merge
+# Source: decisions ("run without --no-merge is refused in phase 1"); spec
+# Failure modes (the --no-merge refusal is part of the argument check, before
+# the launch-context check; none or two mode flags: exit 2, a usage line).
+e2e_describe "run --once from a person's terminal and from fe_detached, without --no-merge; run with no mode flag and with two"
+ex_base
+fe_person_terminal x "$EX_W" run --once
+e2e_expect_equal 5 "$E2E_RC" "run --once without --no-merge from a terminal"
+e2e_expect_line "FACTORY_REFUSED=merge_not_built next: run it with --no-merge (merging is phase 2)"
+fe_detached "$EX_W" run --once
+e2e_expect_equal 5 "$E2E_RC" "run --once without --no-merge from a detached process"
+e2e_expect_equal "FACTORY_REFUSED=merge_not_built next: run it with --no-merge (merging is phase 2)" "$E2E_OUT" "the whole of stdout (not the launch-context line)"
+e2e_expect_equal 0 "$(ex_seq)" "pass_seq"
+for EX_ARGS in "--no-merge" "--once --watch --no-merge" "--until-idle --once --no-merge"; do
+  # shellcheck disable=SC2086
+  fe_detached "$EX_W" run $EX_ARGS
+  e2e_expect_equal "2 flow-factory.sh run: exactly one of --once, --until-idle and --watch is required" "$E2E_RC $E2E_ERR" "run $EX_ARGS"
+done
+fe_detached "$EX_W" run --once --no-merge --bogus
+e2e_expect_equal "2 flow-factory.sh run: unknown argument --bogus" "$E2E_RC $E2E_ERR" "run with an unknown argument"
+fi
+
+if ex_run RN14; then
+_flow_test_begin "runner: --watch sleeps 15 s between passes and logs the probe group's line once per sync (RN14)"
+fe_new ex-rn14-watch
+# Source: design runner L5 (15 s between passes); map-runner RN14 (a paused
+# group keeps running, logs PAUSED probes_stale=platform once per sync);
+# settings.json syncIntervalSeconds 60.
+e2e_describe "a platform record stale on claude's version; timeout --foreground -s TERM 25 E's run --watch --no-merge (no timeouts.pass_seconds) from a person's terminal"
+ex_base
+fe_record_edit "d['groups']['platform']['keyed_on']['claude_version'] = '2.1.1 (Claude Code)'"
+_fe_py_cmd fe_e ordinary.json run --watch --no-merge
+# coreutils timeout(1) itself: the scratch bin holds a stand-in of that name.
+EX_TMO=$(command -v gtimeout || command -v timeout)
+fe_person_terminal x "$EX_TMO" --foreground -s TERM 25 "${FE_CMD[@]}"
+e2e_expect_equal 124 "$E2E_RC" "the timeout's stop"
+e2e_expect_equal 2 "$(ex_seq)" "passes in 25 s"
+e2e_expect_equal 2 "$(grep -c ' PASS p[0-9]* ' "$EX_F/runner.log")" "pass lines in runner.log"
+e2e_expect_equal 1 "$(grep -c 'PAUSED probes_stale=platform' "$EX_F/runner.log")" "PAUSED probes_stale=platform lines in runner.log"
+e2e_expect_equal absent "$([ -e "$EX_F/runner.pid" ] && echo present || echo absent)" "runner.pid after the TERM"
+ex_rlog | sed 's/^[^ ]* //' | fe_art
+fi
+
+if ex_run RNS1; then
+_flow_test_begin "runner: runner start from a session needs its own default-mode record naming the call (RN-S1)"
+fe_new ex-rns1-session
+# Source: decisions "runner start from a Claude session" (default mode and
+# tier-gate's ask); plan B17 case (3) (runner start only, own_session with
+# command runner start); B11 own_session (an asked record serves one call,
+# for up to 900 s).
+e2e_describe "runner start below a claude-named ancestor: with a default record asked 'runner start' (started, then stopped); with a default record without command, an auto record asked 'runner start', no record, a record asked 1000 s ago, and a default record the real hook rewrote for an auto payload: refused; run --once --no-merge from a default session: refused"
+ex_base
+fe_session_stub --asked 'runner start' s1 default "$EX_W" runner start
+e2e_expect_equal 0 "$E2E_RC" "runner start with the asked default record ($E2E_OUT $E2E_ERR)"
+EX_RP=$(fe_runner_pid)
+fe_wait_for 30 "grep -q RUNNER_STARTED '$EX_F/runner.log'"
+e2e_expect_equal 1 "$(grep -c 'RUNNER_STARTED mode=watch$' "$EX_F/runner.log")" "runner.log's start line"
+e2e_expect_equal yes "$([ -n "$EX_RP" ] && kill -0 "$EX_RP" 2>/dev/null && echo yes || echo no)" "the runner runs"
+EX_RS=$(_fe_lstart "$EX_RP")
+fe_runner_stop "$EX_RP"
+e2e_expect_equal "" "$(_fe_lstart "$EX_RP" | grep -xF "$EX_RS")" "the runner after fe_runner_stop"
+rm -f "$EX_F/runner.pid"
+EX_SEQ0=$(ex_seq)
+ex_rn_refused() {
+  e2e_expect_equal 5 "$E2E_RC" "$1"
+  e2e_expect_out "FACTORY_REFUSED=launch_context check=$2"
+  e2e_expect_equal "$EX_SEQ0" "$(ex_seq)" "pass_seq after $1"
+  e2e_expect_equal absent "$([ -e "$EX_F/runner.pid" ] && echo present || echo absent)" "runner.pid after $1"
+}
+fe_session_stub s2 default "$EX_W" runner start
+ex_rn_refused "a default record without command" session_mode
+fe_session_stub --asked 'runner start' s3 auto "$EX_W" runner start
+ex_rn_refused "an auto record asked runner start" session_mode
+fe_session_stub --no-mode s4 default "$EX_W" runner start
+ex_rn_refused "no record" session_mode
+fe_session_stub --asked 'runner start' s5 default "$EX_W" run --once --no-merge
+ex_rn_refused "run --once from a default session" claude_session
+fe_session_stub --no-mode s6 default true
+ex_seed s6 default -1000 'runner start'
+fe_session_stub --no-mode s6 default "$EX_W" runner start
+ex_rn_refused "a record asked 1000 s before the call" session_mode
+fe_session_stub --asked 'runner start' s7 default true
+ex_hook s7 auto "$EX_W runner start"
+e2e_expect_equal auto "$(jq -r .permission_mode "$(ex_rec_file s7)")" "s7's record after the hook's auto payload"
+fe_session_stub --no-mode s7 default "$EX_W" runner start
+ex_rn_refused "a default record the hook rewrote for an auto payload" session_mode
+for EX_S in s1 s2 s3 s4 s5 s6 s7; do fe_session_stub_end "$EX_S"; done
+fi
+
+if ex_run RNC1; then
+_flow_test_begin "runner: a headless run --once and an interactive next at once both finish, and each job is created once (RN-C1)"
+fe_new ex-rnc1-together
+# Source: spec Failure modes (a headless and an interactive next at once:
+# both run, the locks keep them apart); decisions "Headless and interactive
+# next may run together".
+e2e_describe "issues 7 and 8 labelled by a write-access account; E's run --once --no-merge from a person's terminal and E's interactive next from a session stub, started together"
+ex_jobs_base
+fe_world_label 7 flow:factory wrt write 2026-11-16T00:00:00Z
+fe_world_label 8 flow:factory wrt write 2026-11-16T00:00:00Z
+_fe_py_cmd fe_e ordinary.json next --executor interactive
+fe_session_stub --bg s1 default "${FE_CMD[@]}"
+EX_N1="$FE_SESSION_LAST"
+_fe_py_cmd fe_e ordinary.json run --once --no-merge
+fe_person_terminal x "${FE_CMD[@]}"
+EX_TRC=$E2E_RC
+fe_session_stub_wait s1 "$EX_N1"
+e2e_expect_equal "0 0" "$EX_TRC $E2E_RC" "the run's and the next's exit status"
+e2e_expect_equal 2 "$(ex_seq)" "pass_seq"
+for EX_N in 7 8; do
+  e2e_expect_equal ok "$(jq -c . "$EX_F/jobs/issue-$EX_N/events.jsonl" > /dev/null 2>&1 && echo ok || echo 'a line that is not JSON')" "issue $EX_N's events.jsonl"
+  e2e_expect_equal 1 "$(jq -c 'select(.type == "created")' "$EX_F/jobs/issue-$EX_N/events.jsonl" 2>/dev/null | wc -l | tr -d ' ')" "issue $EX_N's creation events"
+done
 fe_session_stub_end s1
 fi

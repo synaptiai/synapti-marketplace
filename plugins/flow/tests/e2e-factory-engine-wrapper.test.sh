@@ -243,7 +243,7 @@ fw_wr2() {
 fw_each_sub fw_wr2
 # A worker's person-only (and engine-guarded) subcommand is refused with exit
 # 4 before the shell's own refusals, as the engine refuses it first.
-for FW_SUB in answer approve-spec confirm feedback rework retry reject cancel rebuild run next probe; do
+for FW_SUB in answer approve-spec confirm feedback rework retry reject cancel rebuild run runner next probe; do
   e2e_run_bin PATH="$FW_FAKE:$E2E_BIN:$PATH" FLOW_FACTORY_JOB=x bin/flow-factory.sh "$FW_SUB" < /dev/null
   e2e_expect_equal 4 "$E2E_RC" "exit status of $FW_SUB from a worker"
   e2e_expect_equal "PERSON_ONLY_REFUSED=worker_env" "$E2E_OUT" "stdout of $FW_SUB from a worker"

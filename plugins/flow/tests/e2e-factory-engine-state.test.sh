@@ -432,7 +432,7 @@ e2e_expect_line "FACTORY_REFUSED=stage_budget_exhausted stage=build remaining=0.
 _flow_test_begin "factory engine: a moved factory directory is refused before the module runs (ST11, B.3)"
 fe_new st-path-changed
 # Source of the expected values: amendment B.3; plan 2.7 order (step 1b, then the gate, then the path check).
-e2e_describe "enabled; next's module prints REACHED next. The pointer names /elsewhere/factory: next prints factory_path_changed, exit 5, and F is not created. With no pointer, and with fe_record's pointer, next is reached. wait and question print the path check's line with the wrong pointer and await PARK; the disabled line comes before the path check for next and wait"
+e2e_describe "enabled; next's module prints REACHED next. The pointer names /elsewhere/factory: next prints factory_path_changed, exit 5, and F is not created. With no pointer, and with fe_record's pointer, next is reached. wait, question, run and runner print the path check's line with the wrong pointer and await PARK; the disabled line comes before the path check for next and wait"
 e2e_repo main
 fe_enable
 st_next_module 'def cmd_next(a):
@@ -447,10 +447,12 @@ if [ -e "$ST_F" ]; then e2e_expect_equal "absent" "present" "F after the refusal
 # wait is built (plan 1c B16): the path check applies to it, as to question.
 fe_direct wait --max-seconds 1
 e2e_expect_equal "5 FACTORY_REFUSED=factory_path_changed recorded=/elsewhere/factory current=$ST_F" "$E2E_RC $E2E_OUT" "wait with the wrong pointer"
-for ST_SUB in run runner; do
-  fe_direct "$ST_SUB"
-  e2e_expect_equal "5 FACTORY_REFUSED=not_built" "$E2E_RC $E2E_OUT" "$ST_SUB with the wrong pointer"
-done
+# run and runner are built (plan 1c B17 step 5b): the path check applies to
+# both, before their argument check, as to every subcommand but context.
+fe_direct run --once --no-merge
+e2e_expect_equal "5 FACTORY_REFUSED=factory_path_changed recorded=/elsewhere/factory current=$ST_F" "$E2E_RC $E2E_OUT" "run with the wrong pointer"
+fe_direct runner
+e2e_expect_equal "5 FACTORY_REFUSED=factory_path_changed recorded=/elsewhere/factory current=$ST_F" "$E2E_RC $E2E_OUT" "runner with the wrong pointer"
 # question and await are built (plan 1c B13 step 7): question gets the path
 # check's line; await prints PARK, exit 0, for any refusal.
 fe_direct question q-20261126T100000Z-aaaaaa

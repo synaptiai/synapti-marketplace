@@ -230,12 +230,15 @@ fr_rewrite_lease() {
 if fr_run RF1; then
 _flow_test_begin "factory refusal: every person subcommand in every wrapped form from a worker exits 4 (RF1)"
 fe_new fr-forms
-e2e_describe "9 person subcommands x 8 wrapped forms x 2 variants: (i) the worker variables set, no lease, cwd the main checkout with a record; (ii) every FLOW_FACTORY_* cleared, below a live fake launcher, cwd a clone with no record. Every run exits 4 with exactly PERSON_ONLY_REFUSED=worker_env (i) or lease_ancestor (ii). Also run, next and probe, and the module's own answer for every subcommand class."
+e2e_describe "9 person subcommands x 8 wrapped forms x 2 variants: (i) the worker variables set, no lease, cwd the main checkout with a record; (ii) every FLOW_FACTORY_* cleared, below a live fake launcher, cwd a clone with no record. Every run exits 4 with exactly PERSON_ONLY_REFUSED=worker_env (i) or lease_ancestor (ii). Also run --once --no-merge and runner start in every form (RN13), next and probe, and the module's own answer for every subcommand class."
 e2e_repo main
 fe_record
 FR_F=$(fe_factory_dir)
 FR_W="$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh"
 FR_OTHER=$(fr_clone)
+# run and runner start in every wrapped form too (plan 1c B17 RN13).
+FR_RUNNER='run --once --no-merge
+runner start'
 FR_GUARDED="$FR_PERSON
 next --executor headless
 run --once
@@ -248,12 +251,13 @@ while IFS= read -r FR_LINE; do
   for FR_FORM in $FR_FORMS; do
     printf '%s__%s\t%s\n' "${FR_WORDS[0]}" "$FR_FORM" "$(fr_form "$FR_FORM" ii "$FR_W" "${FR_WORDS[@]}")" >> "$E2E_DIR/forms-ii"
   done
-done <<<"$FR_PERSON"
+done <<<"$FR_PERSON
+$FR_RUNNER"
 printf 'next__plain\t%s\nrun__plain\t%s\nprobe__plain\t%s\n' "$(fr_form plain ii "$FR_W" next --executor headless)" \
   "$(fr_form plain ii "$FR_W" run --once)" "$(fr_form plain ii "$FR_W" probe --verify-record "$FR_F/probes.json")" >> "$E2E_DIR/forms-ii"
 fr_worker_script "$E2E_DIR/worker.sh" "$FR_F/jobs/issue-7/directives/$FR_ID.lease.json" "
 while IFS=\$'\\t' read -r tag cmd; do fr_sh \"\$tag\" $(printf %q "$FR_OTHER") -- \"\$cmd\"; done < $(printf %q "$E2E_DIR/forms-ii")
-fr_py module $(printf %q "$FR_OTHER") -- 'for s in c.PERSON + (\"run\", \"next\", \"probe\", \"launch\", \"report\", \"context\", \"status\", \"wait\", \"question\", \"runner\", \"await\"):
+fr_py module $(printf %q "$FR_OTHER") -- 'for s in c.PERSON + (\"run\", \"next\", \"probe\", \"launch\", \"report\", \"runner\", \"context\", \"status\", \"wait\", \"question\", \"await\"):
     print(s, c.check(s))'"
 FR_LPID=$(fe_fake_launcher "$FR_F" "$FR_ID" "$E2E_DIR/worker.sh")
 [ -n "$FR_LPID" ] && fe_mask_pid "$FR_LPID" launcher
@@ -268,7 +272,8 @@ while IFS= read -r FR_LINE; do
     FR_LIST="$FR_LIST${FR_WORDS[0]} $FR_FORM i: exit $E2E_RC $E2E_OUT"$'\n'
     fr_expect_refused worker_env "${FR_WORDS[0]} $FR_FORM (i)"
   done
-done <<<"$FR_PERSON"
+done <<<"$FR_PERSON
+$FR_RUNNER"
 for FR_LINE in "next --executor headless" "run --once" "probe --verify-record $FR_F/probes.json"; do
   read -r -a FR_WORDS <<<"$FR_LINE"
   _e2e_exec env FLOW_FACTORY_IO="$E2E_DIR/io" bash -c "$(fr_form plain i "$FR_W" "${FR_WORDS[@]}")"
@@ -286,19 +291,19 @@ printf -- '--- every run\n%s' "$FR_LIST" | _e2e_art
 # The module, from the same tree and from the test shell with the variables.
 fr_result module 5
 FR_WANT=""
-for FR_S in answer approve-spec confirm feedback rework retry reject cancel rebuild run next probe launch report; do
+for FR_S in answer approve-spec confirm feedback rework retry reject cancel rebuild run next probe launch report runner; do
   FR_WANT="$FR_WANT$FR_S lease_ancestor"$'\n'
 done
-for FR_S in context status wait question runner await; do FR_WANT="$FR_WANT$FR_S None"$'\n'; done
+for FR_S in context status wait question await; do FR_WANT="$FR_WANT$FR_S None"$'\n'; done
 e2e_expect_equal "${FR_WANT%$'\n'}" "$E2E_OUT" "(module, ii) check() of every subcommand below the launcher"
 fr_mpy "for v in c.WORKER_VARS:
-    for s in c.PERSON + ('run', 'next', 'probe', 'launch', 'report', 'context', 'status', 'wait', 'await'):
+    for s in c.PERSON + ('run', 'runner', 'next', 'probe', 'launch', 'report', 'context', 'status', 'wait', 'await'):
         print(v, s, c.check(s, {v: 'x'}))
 print('empty', c.check('cancel', {'FLOW_FACTORY_JOB': ''}))
 print('main', c.check('cancel', {'FLOW_FACTORY_MAIN': 'x'}))"
 FR_WANT=""
 for FR_V in FLOW_FACTORY_JOB FLOW_FACTORY_DIRECTIVE FLOW_FACTORY_IO; do
-  for FR_S in answer approve-spec confirm feedback rework retry reject cancel rebuild run next probe; do
+  for FR_S in answer approve-spec confirm feedback rework retry reject cancel rebuild run runner next probe; do
     FR_WANT="$FR_WANT$FR_V $FR_S worker_env"$'\n'
   done
   for FR_S in launch report context status wait await; do FR_WANT="$FR_WANT$FR_V $FR_S None"$'\n'; done

@@ -8659,19 +8659,20 @@ def main(argv):
     # The engine subcommands (plan 2.7): each module is imported only when its
     # subcommand runs, so a module not there yet fails only its own
     # subcommands. The checks run in this order, before the module parses
-    # its arguments: the subcommands that are not built, the enabled gate
-    # (next, wait and the acting person subcommands; wait refreshes the
-    # heartbeat and makes the sync's GitHub reads), the factory path check
-    # (every one but context).
+    # its arguments: the enabled gate (next, wait and the acting person
+    # subcommands; wait refreshes the heartbeat and makes the sync's GitHub
+    # reads), the factory path check (every one but context).
     person = ("answer", "approve-spec", "confirm", "feedback", "rework", "retry", "reject", "cancel")
     engine = {"next": ("_flow_factory_next", "cmd_next"), "status": ("_flow_factory_person", "cmd_status"),
               "context": ("_flow_factory_person", "cmd_context"), "rebuild": ("_flow_factory_person", "cmd_rebuild"),
               "launch": ("_flow_factory_launch", "cmd_launch"), "report": ("_flow_factory_launch", "cmd_report"),
-              "question": ("_flow_factory_questions", "cmd_question"), "wait": ("_flow_factory_executor", "cmd_wait")}
+              "question": ("_flow_factory_questions", "cmd_question"), "wait": ("_flow_factory_executor", "cmd_wait"),
+              # Outside the enabled gate (plan 1c B17 step 6): run applies it
+              # itself, after its argument and launch-context checks and
+              # runner.lock; runner start reaches it through run, and runner
+              # print-launchd and print-cron start nothing.
+              "run": ("_flow_factory_run", "cmd_run"), "runner": ("_flow_factory_run", "cmd_runner")}
     engine.update({p: ("_flow_factory_person", "cmd_person") for p in person})
-    if argv[:1] and argv[0] in ("run", "runner"):
-        print("FACTORY_REFUSED=not_built")
-        return 5
     if argv[:1] == ["await"]:
         # A worker's await (plan 1c B13 step 7): outside the enabled gate (a
         # worker that started before the factory was disabled still gets a
