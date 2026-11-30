@@ -5076,6 +5076,9 @@ _fp_scratch() {
   FP_SF="$FP_SM/.flow/factory"
   FP_CW="$(dirname "$FP_SM")/plugin/bin/flow-factory.sh"
   FP_IO=$(_fp_sjob .io_dir)
+  # The job's temp folder, removed at the scenario's end if a failure left
+  # it (fe_job lists its own the same way).
+  [ -n "$FP_IO" ] && printf '%s\n' "$(fe_job_tmp "$FP_IO")" >> "$E2E_ROOT/fe-tmp-seeded"
   return 0
 }
 
@@ -5192,7 +5195,7 @@ FP_TAB=$(printf '\t')
 _flow_test_begin "interactive: P14 holds its question through the real await and continues, with the stage timeout suspended (10, IS1, IS2, IS8)"
 FP_D10="a scratch factory's build directive launched by the plugin copy: its worker (the stand-in running the probe"
 FP_D10+=" prompt's RUN: lines) stores the question and calls the shipped await every 2 s; the session's next holds it"
-FP_D10+=" (row 67) and its answer comes after the 20 s stage timeout would have fired: await prints ANSWERED in the"
+FP_D10+=" (row 67) and its answer comes after the 40 s stage timeout would have fired: await prints ANSWERED in the"
 FP_D10+=" same run, no row 43, the stage timeout did not fire, the hold ends answered, real_await and P14 go,"
 FP_D10+=" stand_in false, polls in the entry's facts; the record step removes the scratch checkout, its worker area"
 FP_D10+=" and the job's temp folder"
@@ -5200,17 +5203,17 @@ _fp_scratch_scenario fp-int-p14-real-await "$FP_D10"
 printf 'claude-opus-5-5\n' > "$E2E_BIN/claude-model"
 printf 'continued\n' > "$E2E_BIN/claude-final-text"
 printf '%s\n' "0.0795564$FP_TAB$FP_U1" "0.0062482$FP_TAB$FP_U2" > "$E2E_BIN/claude-turn-usage"
-_fp_sset '.flow.factory.worker.stages.build.timeoutSeconds = 20 | .flow.factory.askHoldPolls = 500'
+_fp_sset '.flow.factory.worker.stages.build.timeoutSeconds = 40 | .flow.factory.askHoldPolls = 500'
 _fp_sint --mode default
 e2e_expect_out "--step scratch"
 _fp_scratch --poll-seconds 2
 e2e_expect_equal 0 "$E2E_RC" "the scratch step ($E2E_OUT $E2E_ERR)"
 _fp_p14_drive --no-answer
 e2e_expect_equal held "$(jq -r .hold "$FP_SF/jobs/issue-1/questions/$FP_Q.json" 2>/dev/null)" "the hold after the holding next"
-# The hold must start before the stage timeout (20 s after the launch) and
+# The hold must start before the stage timeout (40 s after the launch) and
 # last past it, or the scenario does not test the suspension.
-e2e_expect_equal yes "$([ $((SECONDS - FP_TL)) -lt 18 ] && echo yes || echo "no: $((SECONDS - FP_TL)) s")" "the question was held within 18 s of the launch"
-fe_wait_for 90 "[ \$((SECONDS - FP_TL)) -ge 28 ]"
+e2e_expect_equal yes "$([ $((SECONDS - FP_TL)) -lt 35 ] && echo yes || echo "no: $((SECONDS - FP_TL)) s")" "the question was held within 35 s of the launch"
+fe_wait_for 120 "[ \$((SECONDS - FP_TL)) -ge 50 ]"
 _fp_answer_scratch
 FP_ROOT=$(dirname "$FP_SM")
 FP_AREA=$(dirname "$(dirname "$(dirname "$FP_IO")")")
@@ -5556,6 +5559,68 @@ _fp_sresult
 e2e_expect_equal "1 0" "$(grep -c -- '--model claude-sonnet-5-5\( \|$\)' "$E2E_BIN/claude-launches.log") $(grep -c -- \
   '--model claude-opus-5-5' "$E2E_BIN/claude-launches.log")" "the worker's launches naming claude-sonnet-5-5, and claude-opus-5-5"
 _fp_sint --step record
+e2e_expect_equal "claude-sonnet-5-5" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["keyed_on"].get("model")')" "the model P14 is keyed on"
+
+_flow_test_begin "interactive: a launch the launcher refuses leaves P14 not_run with the refusal, and gives the reservation back (IS4, IS8)"
+FP_D="P16 is no-go in the record, so the scratch copy's launch is refused (sandbox_unchecked, exit 5) before claude"
+FP_D+=" starts: --step record writes P14 not_run naming the refusal, spent_usd is back where it started, no claude"
+FP_D+=" ran, and the scratch's folders are removed"
+_fp_scratch_scenario fp-int-p14-launch-refused "$FP_D"
+fe_record_edit 'd["probes"]["P16"].update(result="no-go", fallback="workers stay refused")'
+FP_S0=$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]')
+_fp_sint --mode default
+_fp_scratch --poll-seconds 2
+FP_ROOT=$(dirname "$FP_SM")
+_fp_ss "$FP_W" next --executor interactive
+_fp_ss "$FP_CW" launch "$FP_D"
+e2e_expect_equal 5 "$E2E_RC" "the launch step's exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_out "FACTORY_REFUSED=sandbox_unchecked directive=$FP_D"
+_fp_sint --step record
+e2e_expect_equal 0 "$E2E_RC" "the record step ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "not_run yes $FP_S0 0 absent" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s %s" % (d["probes"]["P14"]["result"], "yes" if all("sandbox_unchecked" in v["reason"] for v in d["probes"]["P14"]["parts"].values()) else d["probes"]["P14"]["parts"], d["spend"]["spent_usd"])') $( [ -f "$E2E_BIN/claude-launches.log" ] && wc -l < "$E2E_BIN/claude-launches.log" | tr -d ' ' || echo 0) $([ -e "$FP_ROOT" ] && echo present || echo absent)" "P14, every part naming the refusal, spent_usd, claude starts, the scratch root"
+
+_flow_test_begin "interactive: tier-gate lets every printed scratch step through in both modes, and the subcommands run from an auto-mode session (IS7)"
+FP_D="the real tier-gate hook, given each SCRATCH_STEP line as printed as a default-mode and as an auto-mode"
+FP_D+=" PreToolUse input from the person's repository: no ask and no deny for any; then an auto-mode scratch's"
+FP_D+=" next, question, answer --choice 1, wait and status, run below an auto-mode session: each exits 0, and"
+FP_D+=" answer raises person_answer"
+_fp_scratch_scenario fp-int-scratch-tier-gate "$FP_D"
+_fp_tg() {   # <mode> <command> — tier-gate's decision for a Bash PreToolUse input, or none
+  local pl="$E2E_DIR/payload.json"
+  jq -cn --arg m "$1" --arg c "$2" --arg cwd "$E2E_REPO" \
+    '{session_id:"s1",cwd:$cwd,permission_mode:$m,hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:$c}}' > "$pl"
+  local d
+  fe_session_stub --no-mode s1 default /bin/bash -c '"$1" < "$2"' fp-tg "$E2E_ACTIVE_PLUGIN/hooks/scripts/tier-gate.sh" "$pl" >/dev/null
+  [ "$E2E_RC" = 0 ] || { printf 'exit-%s' "$E2E_RC"; return; }
+  d=$(printf '%s' "$E2E_OUT" | jq -r '.hookSpecificOutput.permissionDecision // "none"' 2>/dev/null)
+  printf '%s' "${d:-none}"
+}
+for FP_MODE in default auto; do
+  _fp_sint --mode "$FP_MODE"
+  _fp_scratch --poll-seconds 2
+  FP_LINES=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^SCRATCH_STEP=[0-9]* //p')
+  e2e_expect_equal "$([ "$FP_MODE" = default ] && echo 9 || echo 8)" "$(printf '%s\n' "$FP_LINES" | grep -c .)" "SCRATCH_STEP lines in $FP_MODE mode"
+  FP_GOT=""
+  while IFS= read -r FP_LINE; do
+    FP_GOT+="$(_fp_tg "$FP_MODE" "$FP_LINE") "
+  done <<< "$FP_LINES"
+  e2e_expect_equal "$(printf 'none %.0s' $(printf '%s\n' "$FP_LINES" | sed 's/.*/x/'))" "$FP_GOT" "tier-gate's decisions on the $FP_MODE mode's lines"
+  # The control: answer with --text is a person call, asked in default mode
+  # and denied in auto mode (tier-factory.sh rule 4).
+  e2e_expect_equal "$([ "$FP_MODE" = default ] && echo ask || echo deny)" "$(_fp_tg "$FP_MODE" "$FP_W answer $FP_Q --text yes")" "tier-gate on answer --text in $FP_MODE mode (the control)"
+done
+e2e_describe "the auto scratch's subcommands, run below an auto-mode session"
+FP_MODE=auto
+_fp_ss "$FP_W" next --executor interactive
+e2e_expect_equal 0 "$E2E_RC" "next ($E2E_ERR)"
+_fp_ss "$FP_W" question "$FP_Q"
+e2e_expect_equal 0 "$E2E_RC" "question ($E2E_OUT $E2E_ERR)"
+_fp_ss "$FP_W" answer "$FP_Q" --choice 1
+e2e_expect_equal "0 RAISED person_answer job=issue-1-j1" "$E2E_RC $E2E_OUT" "answer ($E2E_ERR)"
+_fp_ss "$FP_W" wait --max-seconds 1
+e2e_expect_equal 0 "$E2E_RC" "wait ($E2E_OUT $E2E_ERR)"
+_fp_ss "$FP_W" status
+e2e_expect_equal 0 "$E2E_RC" "status ($E2E_OUT $E2E_ERR)"
 
 # _fp_cap <event> <command> — the capture plugin FP_COPY's hook, given a Bash
 # hook input for the command in mode FP_MODE (PostToolUse gets an answer

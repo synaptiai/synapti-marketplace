@@ -8839,6 +8839,10 @@ def interactive_record(args):
         check_schema(record)
         bind_cap(args, record)
         now = interactive_state(fdir, required=False)
+        # A run another record step settled while this one read it is left
+        # to that step.
+        done_now = {s.get("root") for s in now.get(SCRATCHES) or [] if isinstance(s, dict) and s.get("settled")}
+        looked = [(s, st) for s, st in looked if s.get("root") not in done_now]
         # Each session keeps its own mode's finding beside the other mode's,
         # in the interactive state, with the claude version it was made on: a
         # part holds only a result and a reason.
@@ -8888,6 +8892,12 @@ def interactive_record(args):
         old = ((record.get("groups") or {}).get("interactive") or {}).get("keyed_on") or {}
         keyed = dict(old, **keyed)
         keyed["permission_modes"] = ",".join(sorted(k[len("hook_mode_"):] for k in parts if k.startswith("hook_mode_")))
+        if "P14" in extra:
+            # P14 is keyed on the model its run was on, as the scratch step
+            # was given it; the group keeps P9's keys below.
+            model = next((s.get("model") for s, _ in reversed(settled) if s.get("mode") == "default"), None)
+            record_probes(record, record_path, "interactive", dict(keyed, **({MODEL_KEY: model} if model else {})),
+                          {"P14": extra.pop("P14")}, 0, args.cap_usd)
         entry = record_probes(record, record_path, "interactive", keyed, dict({"P9": entry}, **extra), added,
                               args.cap_usd)["P9"]
         done = {s.get("root") for s, _ in settled}
@@ -9308,17 +9318,19 @@ def scratch_steps(info, ff):
     cd = f"cd {q(info['main'])} && "
     copy_ff = q(os.path.join(info["plugin"], "bin", "flow-factory.sh"))
     qid = info["qid"]
-    asked = "answer yes when tier-gate asks" if info["mode"] == "default" else "tier-gate decides; answer nothing"
+    # In auto mode the question is stored and held before the launch, and
+    # wait does not wake on a question that has a hold record, so the first
+    # wait is left out there.
+    first_wait = (f"{cd}{ff} wait --max-seconds 600",) if info["mode"] == "default" else ()
     return (
         f"{cd}{ff} next --executor interactive",
         f"{cd}{copy_ff} launch {info['directive']}",
-        f"{cd}{ff} wait --max-seconds 600" + (" (it wakes when the worker has stored its question)"
-                                              if info["mode"] == "default" else ""),
+    ) + first_wait + (
         f"{cd}{ff} next --executor interactive",
         f"{cd}{ff} question {qid}",
-        f"{cd}{ff} answer {qid} --choice 1 ({asked})",
+        f"{cd}{ff} answer {qid} --choice 1",
         f"{cd}{ff} next --executor interactive",
-        f"{cd}{ff} wait --max-seconds 600 (it wakes when the launched directive's result is written)",
+        f"{cd}{ff} wait --max-seconds 600",
         f"{cd}{ff} status",
     )
 
@@ -9369,7 +9381,8 @@ def interactive_scratch(args):
         write_record(record_path, record)
         live = copy.deepcopy(record)
     info = {"mode": mode, "root": None, "area": None, "directive": SCRATCH_DIRECTIVE, "issue": SCRATCH_ISSUE,
-            "reserved": as_number(money(P14_BUDGET_USD)), "settled": False, "poll_seconds": args.poll_seconds}
+            "reserved": as_number(money(P14_BUDGET_USD)), "settled": False, "poll_seconds": args.poll_seconds,
+            "model": args.model or PROBE_MODEL}
     try:
         # A name of its own, never one an earlier scratch had: a launch step
         # printed for a scratch that was given up must not find another's.
@@ -9396,6 +9409,9 @@ def interactive_scratch(args):
     print(f"INTERACTIVE_QUESTION={info['qid']}")
     print(f"INTERACTIVE_SPEND reserved_usd={info['reserved']} spent_usd={record['spend']['spent_usd']} "
           f"cap_usd={record['spend']['cap_usd']}")
+    print("SCRATCH_NOTE=Claude runs each SCRATCH_STEP line with the Bash tool, as the whole command, in order, with "
+          "the session's Bash sandbox off. In default mode the first wait wakes once the worker has stored its "
+          "question; the last wait wakes once the launched directive's result is written.")
     for i, text in enumerate(scratch_steps(info, ff), 1):
         print(f"SCRATCH_STEP={i} {text}")
     return 0
