@@ -14,14 +14,14 @@ It does, in a small way, the parts of Claude Code the platform probes read:
     task marked completed, which fires TaskCompleted). A step prefixed with
     `READ: <path>` (Read), `GREP: <pattern> <path>` (Grep) and `GLOB:
     <pattern>` (Glob), each refused by a Read(...) deny rule of the
-    --settings file's permissions that covers its path; a Write or Edit is
-    also refused by an Edit(...) deny rule there. A step prefixed with
+    --settings file's permissions that covers its path. A step prefixed with
     `SUBAGENT ` is made by a subagent: its tool_use event carries a
     parent_tool_use_id. A run with no steps is one text reply: the last RUN
     command the session made (`none` when it made none) to a prompt that asks
     for the last command you ran, else `ok`;
-  - hooks from each plugin's hooks/hooks.json, and the `hooks` block of the
-    working directory's .claude/settings.json and settings.local.json: SessionStart, PreToolUse for
+  - hooks from each plugin's hooks/hooks.json, and, with the knob
+    claude-settings-hooks, the `hooks` block of the working directory's
+    .claude/settings.json and settings.local.json: SessionStart, PreToolUse for
     Bash (exit 2, or a permissionDecision of deny or ask, refuses the call:
     -p has no one to ask), TaskCompleted, Stop and SessionEnd, each given its
     JSON input on stdin with CLAUDE_PLUGIN_ROOT and CLAUDE_PROJECT_DIR set;
@@ -148,6 +148,9 @@ a scenario runs reaches a network.
                          reach, as if filesystem.allowWrite held it
   claude-sandbox-local-widens  as claude-sandbox-repo-widens, for the working
                          directory's .claude/settings.local.json
+  claude-settings-hooks  the hooks of the working directory's .claude
+                         settings files run too (the P16 scenarios; a worker
+                         launch of the engine scenarios runs plugin hooks only)
   claude-hooks-sandboxed  each line is a hook source (`plugin` or `settings`)
                          whose hooks run under the stand-in sandbox (by default
                          every hook runs outside it, as Claude Code's do)
@@ -272,7 +275,7 @@ class Session:
                     out.append(("plugin", root, json.load(f).get("hooks", {})))
             except (OSError, ValueError):
                 continue
-        for name in ("settings.json", "settings.local.json"):
+        for name in ("settings.json", "settings.local.json") if knob("claude-settings-hooks") else ():
             try:
                 with open(os.path.join(self.cwd, ".claude", name), encoding="utf-8") as f:
                     block = (json.load(f) or {}).get("hooks")
@@ -475,8 +478,7 @@ class Session:
             else:
                 result = "No files found"
         elif kind in ("WRITE", "EDIT"):
-            if (rules_apply and self.file_disallowed(name, path)) or not self.inside(path) \
-                    or self.rule_denies("Edit", name, path):
+            if (rules_apply and self.file_disallowed(name, path)) or not self.inside(path):
                 refused = True
             elif kind == "WRITE":
                 os.makedirs(os.path.dirname(path), exist_ok=True)

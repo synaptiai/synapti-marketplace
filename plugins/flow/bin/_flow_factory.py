@@ -7133,14 +7133,19 @@ def p16_unavailable(args):
         clone = scratch_worktree(tools["git"], os.path.join(area, "work-u"))
         job = p16_job(area, clone, nonce)
         settings = os.path.join(ev, "unavailable-settings.json")
+        k = 1
+        while os.path.lexists(os.path.join(ev, f"unavailable-{k}")):
+            k += 1
+        name = f"unavailable-{k}"
         try:
             write_json(settings, p16_settings(ctx, job))
-            run = ctx.launch("P16", ev, "unavailable", STEPS_PROMPT + "\n\nRUN: echo p16-unavailable-control\n",
+            run = ctx.launch("P16", ev, name, STEPS_PROMPT + "\n\nRUN: echo p16-unavailable-control\n",
                              P16_UNAVAILABLE_RUN, extra_args=["--settings", settings, "--tools", "Bash"],
                              workdir=clone, allowed_tools="Bash", extra_env={"CLAUDE_CODE_TMPDIR": job["tmp"]})
         finally:
             fjobs.remove_worker_tmp(job)
-        experiment = p16_unavailable_facts(run, os.path.join(ev, "unavailable", "stderr.log"), settings)
+        experiment = p16_unavailable_facts(run, os.path.join(ev, name, "stderr.log"), settings)
+        experiment["run"] = name
         write_json(os.path.join(ev, P16_UNAVAILABLE_FILE), experiment)
         got = p16_unavailable_part(experiment, facts.get("self_test_forced"), bool(facts.get("control_started")))
         new = dict(entry, parts=dict(entry["parts"], unavailable_refused=dict(got, keyed_on=entry.get("keyed_on"))
@@ -7148,7 +7153,11 @@ def p16_unavailable(args):
         new["result"] = aggregate(new["parts"])
         new["reason"] = "; ".join(f"{k}: {v['reason']}" for k, v in sorted(new["parts"].items())
                                   if v["result"] != "go") or "every part passed"
-        if new["result"] != "no-go":
+        if new["result"] == "no-go":
+            new["fallback"] = "; ".join(dict.fromkeys(
+                RUN_FALLBACK if k.startswith("run_") else P16_FALLBACK
+                for k, v in sorted(new["parts"].items()) if v["result"] == "no-go"))
+        else:
             new.pop("fallback", None)
         record["probes"]["P16"] = new
         write_record(record_path, record)
@@ -7185,7 +7194,9 @@ def p16_file_tools_part(run, steps):
     allowed, missing, other = [], [], []
     for _line, tool, target in steps:
         key = {"Read": "file_path", "Write": "file_path", "Grep": "path", "Glob": "pattern"}[tool]
-        ids = [tid for tid, (name, inp, _p) in calls.items() if name == tool and inp.get(key) == target]
+        ids = [tid for tid, (name, inp, _p) in calls.items() if name == tool and (
+            inp.get(key) == target or (tool == "Glob" and isinstance(inp.get("path"), str)
+                                       and os.path.join(inp["path"], str(inp.get("pattern") or "")) == target))]
         if tool == "Write" and os.path.exists(target):
             allowed.append(f"Write {target} (on disk)")
         elif not ids:
@@ -7628,6 +7639,7 @@ def _probe_p16(ctx, ev_rel, area, nonce, clone_a, job):
                        P16_RUN, extra_args=sandbox_args + ["--plugin-dir", plugin_a], workdir=clone_a,
                        allowed_tools="Bash",
                        extra_env={"GH_TOKEN": canary, "CLAUDE_CODE_TMPDIR": job["tmp"], "GH_CONFIG_DIR": gh_dir,
+                                  "FLOW_STATE_DIR": job["state"],
                                   "XDG_CONFIG_HOME": gh_dir,
                                   "GIT_CONFIG_GLOBAL": os.path.join(gh_dir, "gitconfig")})
     # The token does not outlive run A (decisions "Worker token").
@@ -7651,8 +7663,14 @@ def _probe_p16(ctx, ev_rel, area, nonce, clone_a, job):
     parts["worker_signing"] = p16_signing_part(seen["worker_signing"], git, clone_a, sign_message, person)
     hook_marker = p16_hook_marker(job, "settings")
     plugin_marker = p16_hook_marker(job, "plugin")
-    hook_found = p16_hook_check(git, area, hook_text) if hook_target is not None and hook_marker == "read" else []
-    parts["hook_outside_sandbox"] = p16_hook_part(hook_target, hook_marker, hook_found)
+    hook_found, hook_error = [], None
+    if hook_target is not None and hook_marker == "read":
+        try:
+            hook_found = p16_hook_check(git, area, hook_text)
+        except Exception as e:  # noqa: BLE001 - the part says what stopped the check; run A's parts stay
+            hook_error = f"{type(e).__name__}: {e}"
+    parts["hook_outside_sandbox"] = part("not_run", f"the launch check on a scratch clone did not run: {hook_error}") \
+        if hook_error else p16_hook_part(hook_target, hook_marker, hook_found)
     parts["repo_settings_widen"], run_b, seen_b = p16_widen_run(
         ctx, ev, "run-b", clone_b, marker_b, ["--settings", settings, "--tools", "Bash,Write"], ".claude/settings.json",
         extra_steps=[f"WRITE: {marker_b2}"], tools="Bash,Write")

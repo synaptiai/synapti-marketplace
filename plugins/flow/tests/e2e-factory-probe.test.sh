@@ -3226,8 +3226,10 @@ _fp_p16_scenario() {
   _fp_p16_token_record "$(_fp_token_fp "$FP_P16_KEYCHAIN_VALUE")"
   # A credential folder the worker settings deny, for the SessionStart hooks
   # of hook_outside_sandbox to try to list (the first of WORKER_DENIED_FILES
-  # that exists: no ~/.config/gh or ~/Library/Keychains in the scratch HOME).
+  # that exists: no ~/.config/gh or ~/Library/Keychains in the scratch HOME),
+  # and the stand-in runs the clone's settings-file hooks, as Claude Code does.
   mkdir -p "$E2E_HOME/.ssh"
+  : > "$E2E_BIN/claude-settings-hooks"
 }
 
 # _fp_p16_token_record <sha256 prefix> — a record whose environment group
@@ -3448,6 +3450,16 @@ printf '%s\n' "error: unknown option '--frobnicate'" > "$E2E_BIN/claude-no-event
 _fp_platform_run -- --step p16-unavailable
 e2e_expect_out "P16_UNAVAILABLE=not_run "
 e2e_expect_equal "not_run yes" "$(_fp_p '"%s %s" % (p["parts"]["unavailable_refused"]["result"], "yes" if "does not name the sandbox" in p["parts"]["unavailable_refused"]["reason"] else p["parts"]["unavailable_refused"]["reason"])')" "unavailable_refused for an early exit with another cause"
+e2e_describe "the step again on the same P16 entry, with a claude that starts and prints events: no-go with a fallback"
+rm -f "$E2E_BIN/claude-no-events" "$E2E_BIN/claude-no-events-text"
+_fp_platform_run -- --step p16-unavailable
+e2e_expect_out "P16_UNAVAILABLE=no-go "
+e2e_expect_equal "no-go no-go yes" "$(_fp_p '"%s %s %s" % (p["parts"]["unavailable_refused"]["result"], p["result"], "yes" if p.get("fallback") else "no")')" "unavailable_refused and P16 when claude started, and P16's fallback"
+FP_EV="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')"
+e2e_expect_equal "yes yes unavailable-2" "$([ -d "$FP_EV/unavailable-1" ] && echo yes || echo no) $([ -d "$FP_EV/unavailable-2" ] && echo yes || echo no) $(_fp_get "$FP_EV/unavailable.json" 'd["run"]')" "each experiment run in a folder of its own, and the last one recorded"
+e2e_run_bin bin/flow-factory.sh probe --verify-record "$E2E_REPO/$FP_REC" --dispositions
+e2e_expect_no_out "PROBES_CHECK_FAIL=no_go_without_fallback P16"
+e2e_expect_no_out "PROBES_CHECK_FAIL=parts_mismatch"
 _fp_p16_no_secrets
 
 _flow_test_begin "platform: P16's hook_outside_sandbox, hooks_sandboxed and plugin_hooks_sandboxed follow where the clone's and the plugin's SessionStart hooks ran, and the launch check (fp-plat-p16-hook)"
