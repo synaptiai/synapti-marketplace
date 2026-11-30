@@ -4982,11 +4982,12 @@ ex_drain() {
 # ex_rs_same <set a> <set b> — same when the two result sets are equal JSON.
 ex_rs_same() { if [ "$(printf '%s' "$1" | jq -cS . 2>&1)" = "$(printf '%s' "$2" | jq -cS . 2>&1)" ]; then printf same; else printf differ; fi; }
 # ex_rs_check <what> <set> <n> — the set is not vacuous: in ready, a branch,
-# a head that is a commit other than the base, at least one label, and a pr
-# null (no 1c code writes one).
+# a head that is a commit other than the base, a list of at least one label
+# (fe_result_set's "unreadable: world" string is not one), and a pr null (no
+# 1c code writes one).
 ex_rs_check() {
   e2e_expect_equal "ready yes yes yes null" \
-    "$(printf '%s' "$2" | jq -r --arg b "$EX_BASE_SHA" '"\(.state) \(.branch | type == "string" and length > 0 | if . then "yes" else "no" end) \(.head | test("^[0-9a-f]{40}$") and . != $b | if . then "yes" else "no" end) \(.labels | length > 0 | if . then "yes" else "no" end) \(.pr)"' 2>&1)" \
+    "$(printf '%s' "$2" | jq -r --arg b "$EX_BASE_SHA" '"\(.state) \(.branch | type == "string" and length > 0 | if . then "yes" else "no" end) \(.head | test("^[0-9a-f]{40}$") and . != $b | if . then "yes" else "no" end) \(.labels | type == "array" and length > 0 | if . then "yes" else "no" end) \(.pr)"' 2>&1)" \
     "$1: job $3's result set: state, a branch, a head other than the base, labels, then pr"
 }
 # ex_drain_art <n> — a short record of job n into the artifact: its job.json
