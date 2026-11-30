@@ -5373,6 +5373,12 @@ _fp_p14_run
 e2e_expect_equal "go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["parts"]["cost_per_30_minutes"]["result"]')" "cost part ($(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["parts"]["cost_per_30_minutes"]["reason"]'))"
 e2e_expect_equal "claude-opus-5-5 [0.079556, 0.006248, 0.006248] 0.092053 0.099613 0.006248 0.00756 0.010028 0.180508" "$(_fp_facts '"%s %s %s %s %s %s %s %s" % (d["pricing"]["model"], json.dumps(d["pricing"]["turn_costs_usd"]), d["pricing"]["priced_usd"], d["pricing"]["total_cost_usd"], d["pricing"]["dearest_turn_usd"], d["pricing"]["unpriced_usd"], d["pricing"]["per_poll_usd"], d["pricing"]["per_30_minutes_usd"])')" "the pricing facts: per turn, their sum, the run's total, the dearest turn after the first, the bill the turns do not price, per poll and per 30 minutes"
 e2e_expect_equal "go false" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P14"]["result"], str(d["probes"]["P14"]["stand_in"]).lower())')" "P14 result and stand_in"
+# The hold reserve's per-poll cost (lead decision after B20s): the run's
+# charged cost (cost_usd, kept to the millionth) over its turns, rounded up
+# to the millionth: three turns (the add, one await call, the reply) and
+# $0.0996128 (0.0795564 + 2 x 0.0100282, cost_usd 0.099613) give
+# 0.099613 / 3 = 0.0332043, so 0.033205.
+e2e_expect_equal "1 3 0.099613 0.033205" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s %s %s" % (d["probes"]["P14"]["facts"].get("polls"), '"$(_fp_facts 'd["num_turns"]')"', d["probes"]["P14"]["cost_usd"], d["probes"]["P14"]["facts"].get("per_poll_usd"))')" "P14's facts: polls, the run's turns, its cost and per_poll_usd"
 
 _flow_test_begin "interactive: cache writes the usage does not split are priced as 5-minute writes (I13)"
 _fp_p14_priced fp-int-p14-5m "Sonnet 5.5, and usage with no cache_creation split: the await call's and the reply's 1000 written tokens price at \$2.50 per million, so each costs \$0.004604" claude-sonnet-5-5 "0.021404$FP_TAB{\"input_tokens\": 2, \"cache_creation_input_tokens\": 8000, \"cache_read_input_tokens\": 12000, \"output_tokens\": 20}" "0.004604$FP_TAB{\"input_tokens\": 2, \"cache_creation_input_tokens\": 1000, \"cache_read_input_tokens\": 20000, \"output_tokens\": 10}"

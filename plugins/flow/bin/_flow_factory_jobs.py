@@ -33,7 +33,7 @@ Every engine module reads and writes job state through this module:
                                               P16, the settings fingerprint, allowedHosts and
                                               mcpConfig, read before any worker launch
   charge_run, launch_limit, turn_allowance, dearest_turn, usd_arg, stage_budget_line
-  hold_reserve(record) -> Decimal             askHoldPolls x P14's per-poll cost, 0 without a go P14
+  hold_reserve(record) -> Decimal             askHoldPolls x P14's per_poll_usd, 0 without a go P14 or it
   ask_hold_polls(), ask_hold_seconds()        the two hold settings, defaults 18 and 1800
 
 Every amount this module returns is a Decimal. Values written to job.json and
@@ -1180,23 +1180,21 @@ def ask_hold_seconds():
 
 
 def hold_reserve(record):
-    """The hold reserve of a worker run (plan 1c B13 step 3): askHoldPolls
-    times the per-poll cost, the per-poll cost being P14's cost_usd over the
-    await calls P14's facts record as polls, rounded up to the cent. 0 when
-    the record is not a mapping, P14's result is not go, or its entry has no
-    whole polls of at least 1 or no cost_usd of at least 0. The launcher's
-    claim, next's worker_precheck and status all call this one function."""
+    """The hold reserve of a worker run (plan 1c B13 step 3, lead decision
+    after B20s): askHoldPolls times the per-poll cost P14's facts record as
+    per_poll_usd (P14's run's cost over its turns), rounded up to the cent.
+    0 when the record is not a mapping, P14's result is not go, or its facts
+    have no per_poll_usd of at least 0. The launcher's claim, next's
+    worker_precheck and status all call this one function."""
     probes = record.get("probes") if isinstance(record, dict) else None
     entry = probes.get("P14") if isinstance(probes, dict) else None
     if not isinstance(entry, dict) or entry.get("result") != "go":
         return Decimal(0)
     facts = entry.get("facts") if isinstance(entry.get("facts"), dict) else {}
-    polls, cost = facts.get("polls"), entry.get("cost_usd")
-    if isinstance(polls, bool) or not isinstance(polls, int) or polls < 1:
+    per_poll = facts.get("per_poll_usd")
+    if isinstance(per_poll, bool) or not isinstance(per_poll, (int, float)) or per_poll < 0:
         return Decimal(0)
-    if isinstance(cost, bool) or not isinstance(cost, (int, float)) or cost < 0:
-        return Decimal(0)
-    return (usd(cost) / polls * ask_hold_polls()).quantize(CENT, rounding=ROUND_UP)
+    return (usd(per_poll) * ask_hold_polls()).quantize(CENT, rounding=ROUND_UP)
 
 
 def clone_changed_line(key, worktree, jdir, f, k):

@@ -2373,14 +2373,16 @@ la_wait
 fi
 
 # ---------------------------------------------------------------- LA-R1, LA-R2
-# The hold reserve (plan 1c B13 step 3): askHoldPolls x the per-poll cost,
-# P14's cost_usd over the await calls its facts record (polls), taken from the
-# run's share of the stage budget. Expected values by hand from A.10's
-# formula: per-poll 0.40 / 4 = 0.10, reserve 18 x 0.10 = 1.80, allowance 0.50.
-LA_P14_GO="d['probes']['P14'].update(result='go', cost_usd=0.40, facts={'polls': 4})"
+# The hold reserve (plan 1c B13 step 3, lead decision after B20s): askHoldPolls
+# x the per-poll cost P14's facts record as per_poll_usd (the run's cost over
+# its turns), taken from the run's share of the stage budget. Expected values
+# by hand from A.10's formula: per-poll 0.10, reserve 18 x 0.10 = 1.80,
+# allowance 0.50. The fixture's cost_usd 0.40 over its polls 1 would give a
+# reserve of 7.20, so a reserve read from cost and polls fails these cases.
+LA_P14_GO="d['probes']['P14'].update(result='go', cost_usd=0.40, facts={'polls': 1, 'per_poll_usd': 0.10})"
 if la_run LA-R1; then
 fe_new la-r1-reserve-launch
-e2e_describe "P14 go with cost_usd 0.40 and polls 4 (reserve 1.80), build budget 9.00, nothing spent: third 3.00, limit 3.00 - 0.50 - 1.80 = 0.70, so --max-budget-usd 2.5 (limit + reserve) and the directive's max_budget_usd 2.5"
+e2e_describe "P14 go with per_poll_usd 0.10 (reserve 1.80; cost_usd 0.40 and polls 1 are not read), build budget 9.00, nothing spent: third 3.00, limit 3.00 - 0.50 - 1.80 = 0.70, so --max-budget-usd 2.5 (limit + reserve) and the directive's max_budget_usd 2.5"
 LA_RECORD_EDITS="$LA_P14_GO" la_seed
 la_settings '.flow.factory.worker.stages.build.maxBudgetUsd = 9'
 la_plugin 'RUN: true'
@@ -2425,12 +2427,24 @@ e2e_expect_equal 0 "$E2E_RC" "status exit status ($E2E_ERR)"
 e2e_expect_line "PAUSED stage_budget_exhausted job=issue-7-j1 stage=build next: raise flow.factory.worker.stages.build.maxBudgetUsd or cancel the job"
 
 fe_new la-r1-p14-not-go
-e2e_describe "P14 no-go with the same cost_usd and polls (reserve 0), build budget 3.00: the launch goes ahead with --max-budget-usd 0.5 (min(1.00, 3.00) - 0.50)"
-LA_RECORD_EDITS="d['probes']['P14'].update(result='no-go', cost_usd=0.40, facts={'polls': 4})" la_seed
+e2e_describe "P14 no-go with the same facts (reserve 0), build budget 3.00: the launch goes ahead with --max-budget-usd 0.5 (min(1.00, 3.00) - 0.50)"
+LA_RECORD_EDITS="d['probes']['P14'].update(result='no-go', cost_usd=0.40, facts={'polls': 1, 'per_poll_usd': 0.10})" la_seed
 la_settings '.flow.factory.worker.stages.build.maxBudgetUsd = 3'
 la_plugin 'RUN: true'
 fe_worker_says "worker-result=$LA_SUCCESS"
 la_launch
+la_wait
+e2e_expect_equal 0.5 "$(la_arg_after 1 --max-budget-usd)" "--max-budget-usd"
+e2e_expect_equal 50 "$(la_cents "$LA_J/directives/$LA_ID.json" .max_budget_usd)" "the directive's max_budget_usd in cents"
+
+fe_new la-r1-no-per-poll
+e2e_describe "P14 go with cost_usd 0.40 and polls 4 but no per_poll_usd (a record written before P14 recorded it): reserve 0, build budget 3.00: the launch goes ahead with --max-budget-usd 0.5 (min(1.00, 3.00) - 0.50)"
+LA_RECORD_EDITS="d['probes']['P14'].update(result='go', cost_usd=0.40, facts={'polls': 4})" la_seed
+la_settings '.flow.factory.worker.stages.build.maxBudgetUsd = 3'
+la_plugin 'RUN: true'
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch
+e2e_expect_equal "0 LAUNCHED directive=$LA_ID" "$E2E_RC $E2E_OUT" "the launch ($E2E_ERR)"
 la_wait
 e2e_expect_equal 0.5 "$(la_arg_after 1 --max-budget-usd)" "--max-budget-usd"
 e2e_expect_equal 50 "$(la_cents "$LA_J/directives/$LA_ID.json" .max_budget_usd)" "the directive's max_budget_usd in cents"

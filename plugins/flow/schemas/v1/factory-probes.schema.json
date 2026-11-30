@@ -116,7 +116,7 @@
         },
         "evidence": { "type": "string" },
         "facts": {
-          "description": "What a run saw that the engine reads back, never a token: P3's worker_token (the repository and API base a go token check sent its writes to, for the automatic environment re-run's write check), P16's hooks_sandboxed, and P14's polls (the await calls its run made, for the hold reserve).",
+          "description": "What a run saw that the engine reads back, never a token: P3's worker_token (the repository and API base a go token check sent its writes to, for the automatic environment re-run's write check), P16's hooks_sandboxed, and P14's polls (the await calls its run made, for polls_within_limit) and per_poll_usd (the run's cost_usd over its num_turns, rounded up to the millionth, which the hold reserve reads).",
           "type": "object",
           "properties": {
             "worker_token": {
@@ -128,7 +128,8 @@
                 "api": { "type": "string", "pattern": "^https?://" }
               }
             },
-            "polls": { "type": "integer", "minimum": 1 }
+            "polls": { "type": "integer", "minimum": 1 },
+            "per_poll_usd": { "type": "number", "minimum": 0 }
           }
         },
         "evidence_history": {
