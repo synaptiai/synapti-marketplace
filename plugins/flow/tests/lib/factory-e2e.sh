@@ -1476,9 +1476,13 @@ fe_digest() {
 #   labels    the issue's labels in the gh world, sorted
 #   answered  every record of the clone's question store (.flow/questions),
 #             as {id, status, answer}, sorted by id (the store's times left out)
-#   pr, gate, ledger, spec_hash, decisions  job.json's pr, gate, ledger,
-#             spec_hash and recommended_decisions, null when absent: no 1c
-#             code writes them, so both sides must show null
+#   pr        job.json's pr, null when absent: no 1c code writes it, so both
+#             sides must show null
+# The other fields design L32 names (gate record, ledger, spec_hash, decisions
+# taken on a recommendation) have no key in the job schema
+# (schemas/v1/factory-job.schema.json, additionalProperties false), so a
+# check on them could not fail; they join the set with the phase that adds
+# their key.
 # Timestamps, pids, session ids, attempt counts, cost and events.jsonl are
 # not in it (L33). A value that cannot be read prints as the string
 # "unreadable: <why>", so it cannot compare equal to a real one by accident.
@@ -1497,7 +1501,6 @@ for p in sorted(glob.glob(os.path.join(sys.argv[1], ".flow", "questions", "*.yam
 print(json.dumps(sorted(out, key=lambda r: str(r["id"]))))' "${wt:-/nonexistent}" 2>&1) || answered=$(jq -cn --arg e "$answered" '"unreadable: " + $e')
   jq -cS --arg head "$head" --argjson labels "$labels" --argjson answered "$answered" \
     '{state, branch, head: $head, labels: $labels, answered: $answered,
-      pr: (.pr // null), gate: (.gate // null), ledger: (.ledger // null), spec_hash: (.spec_hash // null),
-      decisions: (.recommended_decisions // null)}' "$j" 2>/dev/null \
+      pr: (.pr // null)}' "$j" 2>/dev/null \
     || printf '"unreadable: %s"\n' "$j"
 }

@@ -4911,8 +4911,8 @@ fi
 #   RN3   run --until-idle --scheduled stops before both labelled issues are
 #         in ready, takes a person's input, or ends with an exit other than 0
 #   EX9   the comparison passes vacuously (both heads the base because
-#         nothing was committed, no labels, no answered question, a field
-#         null on one side only); the two executors leave different result
+#         nothing was committed, no labels, no answered question, a pr on
+#         one side only); the two executors leave different result
 #         sets; the headless history lacks T:43 then T:44, or the
 #         interactive one has either
 #   EX9-M a result set with one label changed still compares equal
@@ -4982,12 +4982,12 @@ ex_drain() {
 # ex_rs_same <set a> <set b> — same when the two result sets are equal JSON.
 ex_rs_same() { if [ "$(printf '%s' "$1" | jq -cS . 2>&1)" = "$(printf '%s' "$2" | jq -cS . 2>&1)" ]; then printf same; else printf differ; fi; }
 # ex_rs_check <what> <set> <n> — the set is not vacuous: in ready, a branch,
-# a head that is a commit other than the base, at least one label, and the
-# fields no 1c code writes null.
+# a head that is a commit other than the base, at least one label, and a pr
+# null (no 1c code writes one).
 ex_rs_check() {
-  e2e_expect_equal "ready yes yes yes null null null null null" \
-    "$(printf '%s' "$2" | jq -r --arg b "$EX_BASE_SHA" '"\(.state) \(.branch | type == "string" and length > 0 | if . then "yes" else "no" end) \(.head | test("^[0-9a-f]{40}$") and . != $b | if . then "yes" else "no" end) \(.labels | length > 0 | if . then "yes" else "no" end) \(.pr) \(.gate) \(.ledger) \(.spec_hash) \(.decisions)"' 2>&1)" \
-    "$1: job $3's result set: state, a branch, a head other than the base, labels, then pr, gate, ledger, spec_hash and decisions"
+  e2e_expect_equal "ready yes yes yes null" \
+    "$(printf '%s' "$2" | jq -r --arg b "$EX_BASE_SHA" '"\(.state) \(.branch | type == "string" and length > 0 | if . then "yes" else "no" end) \(.head | test("^[0-9a-f]{40}$") and . != $b | if . then "yes" else "no" end) \(.labels | length > 0 | if . then "yes" else "no" end) \(.pr)"' 2>&1)" \
+    "$1: job $3's result set: state, a branch, a head other than the base, labels, then pr"
 }
 # ex_drain_art <n> — a short record of job n into the artifact: its job.json
 # fields that are not times, and one line per transition (row, event, from,
@@ -5043,8 +5043,9 @@ fe_new ex-9h-headless
 # Source: plan B19 EX9 and AC8; design interactive_executor L32 (the result
 # set), L33 (what is removed before comparing), L34 (headless history 43
 # then 44, interactive neither); decisions "AC8's result set" (the fields
-# that exist in 1c; PR number 1e, gate record 1e, ledger 1f, spec_hash 1d and
-# decisions on a recommendation are null on both sides); T:67b, T:43 (no
+# that exist in 1c; the PR number (1e) is null on both sides; the gate record
+# (1e), ledger (1f), spec_hash (1d) and decisions on a recommendation have no
+# key in the job schema yet, so they are not in the set); T:67b, T:43 (no
 # presence: await parks), T:44 (a trusted comment answer), T:67, T:67c (held,
 # answered in the session); B10a's once-per-question rule and worker-commit
 # (fixed identity and dates, so equal bases and equal stages give equal
