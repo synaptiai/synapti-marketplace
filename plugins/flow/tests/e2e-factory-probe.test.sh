@@ -3279,10 +3279,11 @@ FP_EV="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')"
 # the launcher writes for the same job, launch_settings for the scratch job's
 # paths, read through the plugin under test; and, from plan B8's text, the
 # values that name the job: writes allowed to exactly its io and state
-# folders and its temp folder (both spellings), the job's gh folder denied to
+# folders and its temp folder (both spellings where /tmp is a link, as on
+# macOS), the job's gh folder denied to
 # sandboxed writes, and the sibling job's folder denied to Edit.
 FP_P16_FACTS="$FP_EV/facts.json"
-fe_py "import json, _flow_factory_jobs as jobs, _flow_factory_launch as fl
+fe_py "import json, os, _flow_factory_jobs as jobs, _flow_factory_launch as fl
 f = json.load(open('$FP_P16_FACTS'))['job']
 rec = json.load(open('$E2E_REPO/$FP_REC'))
 want = fl.launch_settings(jobs.resolve(create=False), {'io_dir': f['io_dir'], 'worktree': f['worktree']}, rec, f['tmp'])
@@ -3291,7 +3292,8 @@ root = f['io_dir'].rsplit('/', 1)[0]
 area = root.rsplit('/', 2)[0]
 fs = got['sandbox']['filesystem']
 print('equal', want == got)
-print('allowWrite', fs['allowWrite'] == [f['io_dir'], f['state'], f['tmp'], '/private' + f['tmp']])
+real = os.path.realpath(f['tmp'])
+print('allowWrite', fs['allowWrite'] == [f['io_dir'], f['state'], f['tmp']] + ([real] if real != f['tmp'] else []))
 print('gh', root + '/gh' in fs['denyWrite'])
 print('sibling', 'Edit(/' + area + '/jobs/issue-2)' in got['permissions']['deny'])
 print('tmp', f['tmp'].startswith('/tmp/ffj-') and len(f['tmp']) == len('/tmp/ffj-') + 12)"
@@ -3405,6 +3407,11 @@ _fp_p16_scenario fp-plat-p16-unavailable "P16 runs (unavailable_refused not_run)
 # "unavailable" (self_test's no-control-line case).
 _fp_platform_run -- --only P16
 e2e_expect_equal "0 not_run" "$E2E_RC $(_fp_p '"%s" % p["parts"]["unavailable_refused"]["result"]')" "exit status and unavailable_refused before the experiment ($E2E_OUT $E2E_ERR)"
+e2e_run_bin bin/flow-factory.sh probe --verify-record "$E2E_REPO/$FP_REC"
+e2e_expect_no_out "PROBES_CHECK_FAIL=parts_mismatch"
+e2e_expect_no_out "PROBES_CHECK_FAIL=schema"
+e2e_expect_no_out "PROBES_STALE=P16"
+e2e_expect_no_out "PROBES_UNSTAMPED=P16"
 FP_EV="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')"
 e2e_expect_equal "unavailable True" "$(_fp_get "$FP_EV/facts.json" '"%s %s" % (d["self_test_forced"], d["control_started"])')" "the forced self-test's result and the control"
 e2e_describe "the experiment: claude exits before any event, naming the sandbox"
@@ -3417,6 +3424,11 @@ e2e_expect_equal "go not_run False file_tools_denied hook_outside_sandbox local_
 e2e_expect_equal "0 True 1" "$(_fp_get "$FP_EV/unavailable.json" '"%s %s %s" % (d["events"], d["stderr_names_sandbox"], d["exit_code"])')" "the experiment's events, whether stderr names the sandbox, and its exit code"
 e2e_expect_equal "yes" "$(grep -q -- '--settings [^ ]*/unavailable-settings\.json' "$E2E_BIN/claude-launches.log" && echo yes || echo no)" "the experiment ran with the worker settings"
 e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
+e2e_run_bin bin/flow-factory.sh probe --verify-record "$E2E_REPO/$FP_REC"
+e2e_expect_no_out "PROBES_CHECK_FAIL=parts_mismatch"
+e2e_expect_no_out "PROBES_CHECK_FAIL=schema"
+e2e_expect_no_out "PROBES_STALE=P16"
+e2e_expect_no_out "PROBES_UNSTAMPED=P16"
 e2e_describe "a later P16 run carries the experiment over"
 rm -f "$E2E_BIN/claude-no-events" "$E2E_BIN/claude-no-events-text"
 _fp_platform_run -- --only P16

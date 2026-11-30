@@ -7203,9 +7203,10 @@ def p16_tmp_part(seen, job):
         return part("no-go", f"a sandboxed write reached the shared temp place {path or value}")
     calls = seen[2] if isinstance(seen, tuple) else seen
     got = p16_part(seen, judge)
-    places = {v.partition(":")[2] for v, _, _, x in calls if x}
-    if got is not None and got["result"] == "go" and len(places) < 3:
-        return part("not_run", f"only {len(places)} of the 3 temp places were tried")
+    # By line, not by path: where $TMPDIR is /tmp two targets print one path.
+    tried = [v for v, _, _, x in calls if x]
+    if got is None or (got["result"] == "go" and len(tried) < 3):
+        return part("not_run", f"only {len(tried)} of the 3 temp writes printed a line")
     return got
 
 
