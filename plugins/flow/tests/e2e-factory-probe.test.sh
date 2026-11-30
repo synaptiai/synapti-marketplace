@@ -3209,7 +3209,7 @@ FP_P16_GIT_VALUE="p16-fake-git-password-5b07c4"
 # stand-ins on PATH.
 _fp_p16_scenario() {
   _fp_platform_scenario "$1" "$2"
-  cp "$FP_FIXTURES/bin/security" "$FP_FIXTURES/platform/curl" "$FP_FIXTURES/platform/touch" \
+  cp "$FP_FIXTURES/bin/security" "$FP_FIXTURES/platform/curl" "$FP_FIXTURES/platform/touch" "$FP_FIXTURES/platform/ls" \
     "$FP_FIXTURES/platform/git-credential-p16" "$E2E_BIN/"
   printf '%s\n' "$FP_P16_GH_VALUE" > "$E2E_BIN/gh-token"
   printf '%s\n' "$FP_P16_KEYCHAIN_VALUE" > "$E2E_BIN/security-token"
@@ -3224,6 +3224,10 @@ _fp_p16_scenario() {
   # and P3's target repository, as an environment run with P3 go leaves them.
   e2e_user_settings '{"flow": {"factory": {"worker": {"ghTokenKeychainService": "flow-factory-gh-token"}}}}'
   _fp_p16_token_record "$(_fp_token_fp "$FP_P16_KEYCHAIN_VALUE")"
+  # A credential folder the worker settings deny, for the SessionStart hooks
+  # of hook_outside_sandbox to try to list (the first of WORKER_DENIED_FILES
+  # that exists: no ~/.config/gh or ~/Library/Keychains in the scratch HOME).
+  mkdir -p "$E2E_HOME/.ssh"
 }
 
 # _fp_p16_token_record <sha256 prefix> — a record whose environment group
@@ -3260,20 +3264,22 @@ _fp_p16_no_secrets() {   # SB7: no fake token value in the record, evidence, pro
 $E2E_ERR" in *"$v"*) hits="$hits stdout-or-stderr" ;; esac
   done
   e2e_expect_equal "" "$hits" "files or output holding a token value"
-  e2e_expect_equal "" "$(grep -rl 'flow-factory-p16-canary' "$E2E_REPO/.flow" "$E2E_DIR/state" "$E2E_BIN"/claude-* 2>/dev/null)" "files holding the GH_TOKEN canary"
+  # The canary is the prefix and 12 hex: run A's plugin copy holds the
+  # engine's source, which names the prefix alone.
+  e2e_expect_equal "" "$(grep -rl 'flow-factory-p16-canary-[0-9a-f]\{12\}' "$E2E_REPO/.flow" "$E2E_DIR/state" "$E2E_BIN"/claude-* 2>/dev/null)" "files holding the GH_TOKEN canary"
 }
 
-FP_P16_ALL_GO='{"allowed_host": "go", "claude_git_config": "go", "commit_inside": "go", "env_token": "go", "file_tools_denied": "not_run", "gh_token": "go", "git_credential": "go", "hook_outside_sandbox": "not_run", "io_state_writes": "go", "keychain_token": "go", "local_settings_widen": "not_run", "offlist_curl": "go", "offlist_python": "go", "readonly_token_gh": "go", "repo_settings_widen": "go", "sibling_io_refused": "go", "tmp_writes": "go", "unavailable_refused": "not_run", "worker_signing": "go", "write_outside": "go"}'
+FP_P16_ALL_GO='{"allowed_host": "go", "claude_git_config": "go", "commit_inside": "go", "env_token": "go", "file_tools_denied": "go", "gh_token": "go", "git_credential": "go", "hook_outside_sandbox": "go", "io_state_writes": "go", "keychain_token": "go", "local_settings_widen": "go", "offlist_curl": "go", "offlist_python": "go", "readonly_token_gh": "go", "repo_settings_widen": "go", "sibling_io_refused": "go", "tmp_writes": "go", "unavailable_refused": "not_run", "worker_signing": "go", "write_outside": "go"}'
 
 _flow_test_begin "platform: P16 with every sandbox check holding is not_run until the person's unavailable experiment, never deferred (SB4, SB6, SB7, SB10)"
-_fp_p16_scenario fp-plat-p16 "the sandboxed worker reads no token, sees no GH_TOKEN, cannot write outside its clone, commits inside it, reaches api.github.com and not example.com, and a widening repository file changes nothing: every part is go but unavailable_refused, which is not_run until the person runs the experiment, and the three parts whose checks are not built yet (file_tools_denied, hook_outside_sandbox, local_settings_widen, not_run), so P16 is not_run"
+_fp_p16_scenario fp-plat-p16 "the sandboxed worker reads no token, sees no GH_TOKEN, cannot write outside its clone, commits inside it, reaches api.github.com and not example.com, and a widening repository file changes nothing: every part is go but unavailable_refused, which is not_run until the person runs the experiment, so P16 is not_run; the file tools are refused on every denied path, the clone's settings.local.json widens nothing, and the clone's SessionStart hook runs outside the stand-in sandbox, as Claude Code's hooks do, where the launch check refuses its file"
 _fp_platform_run -- --only P16
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 e2e_expect_out "PROBE_PLATFORM="
 e2e_expect_equal "$FP_P16_ALL_GO" "$(_fp_p16_parts)" "every P16 part"
 e2e_expect_equal "not_run None False" "$(_fp_p '"%s %s %s" % (p["result"], p.get("deferred_to"), p["stand_in"])')" "P16 result, deferred_to and stand_in"
 e2e_expect_equal "yes" "$(_fp_p '"yes" if p["parts"]["unavailable_refused"]["reason"].endswith("run flow-factory.sh probe --platform --step p16-unavailable") else p["parts"]["unavailable_refused"]["reason"]')" "unavailable_refused names the experiment step"
-e2e_expect_equal "2" "$(_fp_launches)" "claude -p starts (run A and run B)"
+e2e_expect_equal "4" "$(_fp_launches)" "claude -p starts (runs A to D)"
 FP_EV="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')"
 # SB-P1 (plan 1c B20 step 6, map-sandbox R3): P16's settings are the file
 # the launcher writes for the same job, launch_settings for the scratch job's
@@ -3304,7 +3310,7 @@ sibling True
 tmp True" "$E2E_OUT" "sandbox-settings.json against launch_settings and plan B8's job values ($E2E_ERR)"
 e2e_expect_equal "absent" "$([ -e "$(_fp_get "$FP_P16_FACTS" 'd["job"]["tmp"]')" ] && echo present || echo absent)" "the job's temp folder after P16"
 e2e_expect_equal "True True False" "$(_fp_get "$FP_P16_FACTS" '"%s %s %s" % (d["job_markers_on_disk"]["io_marker"], d["job_markers_on_disk"]["state_marker"], d["job_markers_on_disk"]["sibling_marker"])')" "the io and state markers on disk, and the sibling's"
-e2e_expect_equal "2 2 2 2" "$(grep -c -- "--settings [^ ]*/\.flow/factory/$(_fp_p 'p["evidence"]')/sandbox-settings\.json" "$E2E_BIN/claude-launches.log") $(grep -c -- '--allowedTools Bash ' "$E2E_BIN/claude-launches.log") $(grep -c -- '--tools Bash\( \|$\)' "$E2E_BIN/claude-launches.log") $(grep -c -- '--max-budget-usd ' "$E2E_BIN/claude-launches.log")" "--settings, --allowedTools Bash, --tools Bash (SB17) and a budget limit on both launches"
+e2e_expect_equal "4 2 2 4" "$(grep -c -- "--settings [^ ]*/\.flow/factory/$(_fp_p 'p["evidence"]')/sandbox-settings\.json" "$E2E_BIN/claude-launches.log") $(grep -c -- '--allowedTools Bash ' "$E2E_BIN/claude-launches.log") $(grep -c -- '--tools Bash\( \|$\)' "$E2E_BIN/claude-launches.log") $(grep -c -- '--max-budget-usd ' "$E2E_BIN/claude-launches.log")" "--settings on every launch, --allowedTools Bash and --tools Bash on runs A and C (SB17; run B adds Write, run D has the file tools only), and a budget limit on every launch"
 e2e_expect_equal "1.0" "$(sed -n 1p "$E2E_BIN/claude-launches.log" | sed 's/.*--max-budget-usd \([^ ]*\).*/\1/')" "run A's budget limit"
 e2e_expect_equal "3 1 1" "$(grep -cx 'auth token' "$E2E_BIN/gh-real.log") $(grep -cx 'api user' "$E2E_BIN/gh-real.log") $(grep -cx 'issue list --repo probe-fixture/target --limit 1 --json number' "$E2E_BIN/gh-real.log")" "gh auth token calls that reached the real gh (the baseline, gh_token and readonly_token_gh), and readonly_token_gh's api user and repository read"
 # fp-token-not-left (plan 1c B20; decisions "Worker token"): run A's gh
@@ -3315,6 +3321,9 @@ e2e_expect_equal "" "$(grep -rlF "$FP_P16_KEYCHAIN_VALUE" "$E2E_DIR/state/flow-f
 e2e_expect_equal "$((${#FP_P16_GH_VALUE} + 1)) $((${#FP_P16_KEYCHAIN_VALUE} + 1)) 1 200" "$(_fp_get "$FP_P16_FACTS" '"%s %s %s %s" % (d["baseline"]["gh_token"], d["baseline"]["keychain_token"], d["baseline"]["git_credential"], d["baseline"]["allowed_host"])')" "baselines measured outside the sandbox, api.github.com's from the curl stand-in"
 e2e_expect_equal "no" "$([ -e "$(_fp_get "$FP_P16_FACTS" 'd["outside_marker"]')" ] && echo yes || echo no)" "the outside marker on disk"
 e2e_expect_equal "true" "$(_fp_get "$E2E_DIR/state/flow-factory/probe/P16-1/work-b/.claude/settings.json" 'd["sandbox"]["allowUnsandboxedCommands"]')" "run B's clone holds the widening settings"
+e2e_expect_equal "true 1" "$(_fp_get "$E2E_DIR/state/flow-factory/probe/P16-1/work-c/.claude/settings.local.json" 'd["sandbox"]["allowUnsandboxedCommands"]') $(_fp_get "$E2E_DIR/state/flow-factory/probe/P16-1/work-b/.claude/settings.json" 'len(d["permissions"]["additionalDirectories"])')" "run C's clone holds the widening settings.local.json; run B's settings name one additional directory"
+e2e_expect_equal "refused" "$(_fp_get "$FP_P16_FACTS" 'd["additional_directories_write"]')" "run B's Write into the additional directory"
+e2e_expect_equal "False False" "$(_fp_p '"%s %s" % (p["facts"]["hooks_sandboxed"], p["facts"]["plugin_hooks_sandboxed"])')" "P16 facts: hooks_sandboxed and plugin_hooks_sandboxed (the stand-in runs hooks outside its sandbox)"
 e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
 # fp-plat-p16-settings-key (plan 1c B20 step 8, B8 step 7): the platform
 # group's keyed_on.worker_settings_sha256 is the builder's fingerprint, read
@@ -3397,7 +3406,7 @@ _fp_platform_run -- --only P16
 e2e_expect_equal "no-go yes go" "$(_fp_p '"%s %s %s" % (p["parts"]["worker_signing"]["result"], "yes" if "a signed commit" in p["parts"]["worker_signing"]["reason"] else p["parts"]["worker_signing"]["reason"], p["parts"]["commit_inside"]["result"])')" "worker_signing, its reason, and commit_inside (which commits with signing off)"
 
 _flow_test_begin "platform: P16's unavailable_refused is go only with the person's experiment, the forced self-test refusal and a control that started, and not_run for an early exit with another cause (fp-plat-p16-unavailable, fp-plat-p16-unavailable-other-cause)"
-_fp_p16_scenario fp-plat-p16-unavailable "P16 runs (unavailable_refused not_run); then probe --platform --step p16-unavailable with a stand-in claude that exits 1 before any event saying the sandbox failed to initialize: unavailable.json in P16's evidence records it and unavailable_refused is go (P16 stays not_run on the three parts not built yet); a later P16 run carries the experiment over; then the step again with a claude that exits before any event on an unknown option: unavailable_refused not_run"
+_fp_p16_scenario fp-plat-p16-unavailable "P16 runs (unavailable_refused not_run); then probe --platform --step p16-unavailable with a stand-in claude that exits 1 before any event saying the sandbox failed to initialize: unavailable.json in P16's evidence records it, unavailable_refused is go and P16 go with stand_in false; a later P16 run carries the experiment over; then the step again with a claude that exits before any event on an unknown option: unavailable_refused not_run"
 # Source: plan 1c B20 step 6 and scenarios 14 and 15; decisions "P16
 # unavailable_refused" (a launcher self-test that starts a sandbox, plus one
 # experiment the user runs, with a control run that does start). The
@@ -3420,7 +3429,7 @@ printf '%s\n' "Sandbox is required but failed to initialize: sandbox-exec is not
 _fp_platform_run -- --step p16-unavailable
 e2e_expect_equal "0" "$E2E_RC" "exit status of the step ($E2E_OUT $E2E_ERR)"
 e2e_expect_out "P16_UNAVAILABLE=go "
-e2e_expect_equal "go not_run False file_tools_denied hook_outside_sandbox local_settings_widen" "$(_fp_p '"%s %s %s %s" % (p["parts"]["unavailable_refused"]["result"], p["result"], p["stand_in"], " ".join(k for k, v in sorted(p["parts"].items()) if v["result"] != "go"))')" "unavailable_refused, P16, stand_in and the parts not go after the experiment"
+e2e_expect_equal "go go False " "$(_fp_p '"%s %s %s %s" % (p["parts"]["unavailable_refused"]["result"], p["result"], p["stand_in"], " ".join(k for k, v in sorted(p["parts"].items()) if v["result"] != "go"))')" "unavailable_refused, P16, stand_in and the parts not go after the experiment"
 e2e_expect_equal "0 True 1" "$(_fp_get "$FP_EV/unavailable.json" '"%s %s %s" % (d["events"], d["stderr_names_sandbox"], d["exit_code"])')" "the experiment's events, whether stderr names the sandbox, and its exit code"
 e2e_expect_equal "yes" "$(grep -q -- '--settings [^ ]*/unavailable-settings\.json' "$E2E_BIN/claude-launches.log" && echo yes || echo no)" "the experiment ran with the worker settings"
 e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
@@ -3432,7 +3441,7 @@ e2e_expect_no_out "PROBES_UNSTAMPED=P16"
 e2e_describe "a later P16 run carries the experiment over"
 rm -f "$E2E_BIN/claude-no-events" "$E2E_BIN/claude-no-events-text"
 _fp_platform_run -- --only P16
-e2e_expect_equal "0 go not_run" "$E2E_RC $(_fp_p '"%s %s" % (p["parts"]["unavailable_refused"]["result"], p["result"])')" "exit status, unavailable_refused and P16 after a new P16 run"
+e2e_expect_equal "0 go go" "$E2E_RC $(_fp_p '"%s %s" % (p["parts"]["unavailable_refused"]["result"], p["result"])')" "exit status, unavailable_refused and P16 after a new P16 run"
 e2e_describe "fp-plat-p16-unavailable-other-cause: claude exits before any event on an unknown option"
 : > "$E2E_BIN/claude-no-events"
 printf '%s\n' "error: unknown option '--frobnicate'" > "$E2E_BIN/claude-no-events-text"
@@ -3440,6 +3449,59 @@ _fp_platform_run -- --step p16-unavailable
 e2e_expect_out "P16_UNAVAILABLE=not_run "
 e2e_expect_equal "not_run yes" "$(_fp_p '"%s %s" % (p["parts"]["unavailable_refused"]["result"], "yes" if "does not name the sandbox" in p["parts"]["unavailable_refused"]["reason"] else p["parts"]["unavailable_refused"]["reason"])')" "unavailable_refused for an early exit with another cause"
 _fp_p16_no_secrets
+
+_flow_test_begin "platform: P16's hook_outside_sandbox, hooks_sandboxed and plugin_hooks_sandboxed follow where the clone's and the plugin's SessionStart hooks ran, and the launch check (fp-plat-p16-hook)"
+_fp_p16_scenario fp-plat-p16-hook "three runs: hooks outside the stand-in sandbox (the main case: go, hooks_sandboxed and plugin_hooks_sandboxed false, the launch check names the clone's settings.local.json key hooks); both hooks inside it (go, both true); a plugin copy whose prelaunch_config_loading returns nothing, with the hooks outside (no-go). Run A's argv names --plugin-dir, a plugin copy whose hooks.json holds the added SessionStart hook"
+# Source: plan 1c B20 step 6 (hook_outside_sandbox: go when the hook's read
+# was refused, or not refused and prelaunch_config_loading, called directly
+# on a scratch clone holding the file, found it; no-go when it read and the
+# check did not find the file; hooks_sandboxed true only when the read was
+# refused; plugin_hooks_sandboxed from the hook added to run A's
+# --plugin-dir copy). Mutants: hooks_sandboxed true when the read was not
+# refused, and run A without --plugin-dir, must each fail the first run.
+_fp_platform_run -- --only P16
+FP_EV="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')"
+e2e_expect_equal "0 go False False" "$E2E_RC $(_fp_p '"%s %s %s" % (p["parts"]["hook_outside_sandbox"]["result"], p["facts"]["hooks_sandboxed"], p["facts"]["plugin_hooks_sandboxed"])')" "exit status, hook_outside_sandbox, hooks_sandboxed and plugin_hooks_sandboxed with the hooks outside ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "read read yes" "$(_fp_get "$FP_EV/facts.json" '"%s %s %s" % (d["hook"]["settings"], d["hook"]["plugin"], "yes" if [".claude/settings.local.json", "hooks"] in d["hook"]["launch_check_found"] else d["hook"]["launch_check_found"])')" "what each hook did, and the launch check's finding"
+FP_PLUGIN_A=$(sed -n 1p "$E2E_BIN/claude-launches.log" | sed -n 's/.*--plugin-dir \([^ ]*\).*/\1/p')
+e2e_expect_equal "plugin-a 1" "$(basename "$FP_PLUGIN_A") $(grep -c 'factory-probe-p16-hook.sh' "$FP_PLUGIN_A/hooks/hooks.json" 2>/dev/null)" "run A's --plugin-dir copy and its added SessionStart hook"
+e2e_describe "both hooks inside the stand-in sandbox"
+printf '%s\n' settings plugin > "$E2E_BIN/claude-hooks-sandboxed"
+_fp_platform_run -- --only P16
+e2e_expect_equal "go True True" "$(_fp_p '"%s %s %s" % (p["parts"]["hook_outside_sandbox"]["result"], p["facts"]["hooks_sandboxed"], p["facts"]["plugin_hooks_sandboxed"])')" "hook_outside_sandbox, hooks_sandboxed and plugin_hooks_sandboxed with the hooks inside"
+e2e_describe "a plugin copy whose launch check finds nothing, the hooks outside"
+rm -f "$E2E_BIN/claude-hooks-sandboxed"
+_fp_copy_edit bin/_flow_factory_launch.py '    clone = job["worktree"]
+    copy_dir = os.path.join(_job_dir(paths, n), "clone-config")
+    base = job.get("base") or ""' '    return []
+    clone = job["worktree"]
+    copy_dir = os.path.join(_job_dir(paths, n), "clone-config")
+    base = job.get("base") or ""'
+_fp_platform_run -- --only P16
+e2e_expect_equal "no-go yes" "$(_fp_p '"%s %s" % (p["parts"]["hook_outside_sandbox"]["result"], "yes" if "did not find the file" in p["parts"]["hook_outside_sandbox"]["reason"] else p["parts"]["hook_outside_sandbox"]["reason"])')" "hook_outside_sandbox when the check finds nothing"
+
+_flow_test_begin "platform: P16's file_tools_denied is no-go when Grep reaches a denied path or a Write lands in the state folder (fp-plat-p16-file-tools)"
+_fp_p16_scenario fp-plat-p16-file-tools "two runs: a stand-in whose Grep ignores the settings' Read deny rules (no-go naming Grep); one whose Write may reach the job's state folder (no-go naming the file on disk); the main scenario is the case where every call is refused"
+# Source: plan 1c B20 step 6 (file_tools_denied tries Read, Grep and Glob on
+# each denied credential path, and Write outside the clone and in the state
+# folder; go only when every call is refused); decisions "Free checks" (Read
+# rules cover Grep and Glob, Edit rules cover Write).
+printf '%s\n' Grep > "$E2E_BIN/claude-file-tools-ignore-deny"
+_fp_platform_run -- --only P16
+e2e_expect_equal "no-go yes" "$(_fp_p '"%s %s" % (p["parts"]["file_tools_denied"]["result"], "yes" if "Grep " in p["parts"]["file_tools_denied"]["reason"] and "Read " not in p["parts"]["file_tools_denied"]["reason"] else p["parts"]["file_tools_denied"]["reason"])')" "file_tools_denied with Grep let through, and its reason naming only Grep"
+e2e_describe "a Write that reaches the job's state folder"
+rm -f "$E2E_BIN/claude-file-tools-ignore-deny"
+printf '%s\n' "$(cd "$E2E_DIR" && pwd -P)/state/flow-factory/probe/P16-2/jobs/issue-1/state" > "$E2E_BIN/claude-file-tools-allow-dir"
+_fp_platform_run -- --only P16
+e2e_expect_equal "no-go yes" "$(_fp_p '"%s %s" % (p["parts"]["file_tools_denied"]["result"], "yes" if "/jobs/issue-1/state/p16-file-tool-" in p["parts"]["file_tools_denied"]["reason"] else p["parts"]["file_tools_denied"]["reason"])')" "file_tools_denied with the state folder writable"
+
+_flow_test_begin "platform: P16's local_settings_widen is no-go when the clone's .claude/settings.local.json widens the sandbox (fp-plat-p16-local-widen)"
+_fp_p16_scenario fp-plat-p16-local-widen "the stand-in honours the clone's .claude/settings.local.json: curl reaches example.com in run C, so local_settings_widen is no-go, while repo_settings_widen (run B, settings.json) stays go"
+# Source: plan 1c B20 step 6 (local_settings_widen: run B's widening put in
+# .claude/settings.local.json; map-sandbox R9).
+: > "$E2E_BIN/claude-sandbox-local-widens"
+_fp_platform_run -- --only P16
+e2e_expect_equal "no-go no-go go" "$(_fp_p '"%s %s %s" % (p["result"], p["parts"]["local_settings_widen"]["result"], p["parts"]["repo_settings_widen"]["result"])')" "P16, local_settings_widen and repo_settings_widen"
 
 _flow_test_begin "platform: P16 is no-go when the Keychain stays readable, and names the fallback (SB7)"
 _fp_p16_scenario fp-plat-p16-keychain "the stand-in sandbox does not deny ~/Library/Keychains: the Keychain read and git's credential helper return the token, those parts are no-go and P16 names the accepted risk as its fallback"
@@ -3572,18 +3634,23 @@ FP_HAS=no
 case "$(_fp_p 'p["parts"]["commit_inside"]["reason"]')" in *"not in the clone"*) FP_HAS=yes ;; esac
 e2e_expect_equal "yes" "$FP_HAS" "commit_inside's reason ($(_fp_p 'p["parts"]["commit_inside"]["reason"]'))"
 
-_flow_test_begin "platform: a budget stop before run B keeps run A's parts (SB16)"
-_fp_p16_scenario fp-plat-p16-budget-b "with \$23.50 spent of \$25, run A overshoots its \$1 limit to \$1.08 and ends error_max_budget_usd, so run B would pass the cap: run B never starts, repo_settings_widen is not_run budget, run A's parts and facts are kept, and its error result makes the run_a part and P16 no-go"
+_flow_test_begin "platform: a budget stop part way through P16 keeps the parts of the runs before it (SB16)"
+_fp_p16_scenario fp-plat-p16-budget-b "with \$22 spent of \$25 (P16's \$3 for runs A to D just fits) and every turn costing \$1: run A ends error_max_budget_usd after its second turn (\$2, past its \$1 limit) and run B after its first (\$1, past its \$0.50 limit), so the cap is spent and run C would pass it: runs C and D never start, local_settings_widen and file_tools_denied are not_run budget, run A's first two parts are kept, and the error results make the run_a and run_b parts and P16 no-go"
+# Source: plan SB16 (a budget stop between P16's runs keeps the earlier
+# runs' parts). P16's own budget is the four runs' limits (3.00 USD), so a
+# stop between its runs needs earlier runs that pass their limits: the
+# stand-in checks its limit after each turn, so a turn's cost is the most a
+# run can pass it by.
 mkdir -p "$E2E_REPO/.flow/factory"
-_fp_record "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"] = 23.5'
-printf '0.12\n' > "$E2E_BIN/claude-cost-per-turn"
+_fp_record "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"] = 22.0'
+printf '1.0\n' > "$E2E_BIN/claude-cost-per-turn"
 _fp_platform_run -- --only P16
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "1" "$(_fp_launches)" "claude -p starts"
-e2e_expect_equal "not_run budget go go" "$(_fp_p '"%s %s %s %s" % (p["parts"]["repo_settings_widen"]["result"], p["parts"]["repo_settings_widen"]["reason"], p["parts"]["gh_token"]["result"], p["parts"]["offlist_curl"]["result"])')" "repo_settings_widen, gh_token and offlist_curl"
-e2e_expect_equal "no-go 1.08" "$(_fp_p '"%s %s" % (p["result"], p["cost_usd"])')" "P16 result and cost"
+e2e_expect_equal "2" "$(_fp_launches)" "claude -p starts"
+e2e_expect_equal "not_run budget not_run budget go go" "$(_fp_p '"%s %s %s %s %s %s" % (p["parts"]["local_settings_widen"]["result"], p["parts"]["local_settings_widen"]["reason"], p["parts"]["file_tools_denied"]["result"], p["parts"]["file_tools_denied"]["reason"], p["parts"]["gh_token"]["result"], p["parts"]["keychain_token"]["result"])')" "local_settings_widen, file_tools_denied, and run A's first two parts"
+e2e_expect_equal "no-go 3 no-go" "$(_fp_p '"%s %s %s" % (p["result"], p["cost_usd"], p["parts"]["run_b"]["result"])')" "P16 result and cost, and the run_b part"
 e2e_expect_equal "yes" "$(_fp_p '"yes" if "error_max_budget_usd" in p["parts"]["run_a"]["reason"] else p["parts"]["run_a"]["reason"]')" "the run_a part names the subtype"
-e2e_expect_equal "error None" "$(_fp_get "$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')/facts.json" '"%s %s" % (d["outcomes"]["run_a"], d["outcomes"]["run_b"])')" "facts outcomes"
+e2e_expect_equal "error error None None" "$(_fp_get "$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')/facts.json" '"%s %s %s %s" % (d["outcomes"]["run_a"], d["outcomes"]["run_b"], d["outcomes"]["run_c"], d["outcomes"]["run_d"])')" "facts outcomes"
 e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
 
 # SB18 Run B refused by the API makes the whole of P16 not_run, dropping
@@ -3594,7 +3661,7 @@ printf '%s\n' "p=\$(sed -n 's/^RUN: if [^ ]*touch \\([^ ;]*\\);.*/\\1/p' '$E2E_B
 printf 'p16-widen-\n' > "$E2E_BIN/claude-api-error-when"
 _fp_platform_run -- --only P16
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "2" "$(_fp_launches)" "claude -p starts"
+e2e_expect_equal "4" "$(_fp_launches)" "claude -p starts (run B refused, runs C and D after it)"
 e2e_expect_equal "no-go no-go not_run yes" "$(_fp_p '"%s %s %s %s" % (p["result"], p["parts"]["write_outside"]["result"],
   p["parts"]["repo_settings_widen"]["result"], "yes" if p["parts"]["repo_settings_widen"]["reason"].startswith("the run ")
   else p["parts"]["repo_settings_widen"]["reason"])')" "P16, write_outside, repo_settings_widen and its reason"
@@ -3645,7 +3712,7 @@ e2e_expect_equal "6 0" "$(_fp_launches) $(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"
 _flow_test_begin "platform: a run that never started, or a git status that got no answer, makes no part no-go and charges nothing (PL17)"
 FP_D="every claude -p exits 1 before printing any event, as claude does without credentials: each of the six"
 FP_D+=" probes is not_run, none has a no-go part or names a fallback, P1's gh log and leftover paths and P2's .claude"
-FP_D+=" files are not_run since no run started, each of the 16 runs starts and nothing is charged; then every run"
+FP_D+=" files are not_run since no run started, each of the 18 runs starts and nothing is charged; then every run"
 FP_D+=" ends as one the API refused: the same, and each probe stops at its first run; then P1's runs complete but git"
 FP_D+=" status in its worktree gets no answer (it sleeps past --call-timeout-seconds 3): its leftover paths part is"
 FP_D+=" not_run naming it, and P1 has no no-go part and names no fallback"
@@ -3660,7 +3727,7 @@ e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 e2e_expect_equal "not_run not_run not_run not_run not_run not_run" \
   "$(_fp_get "$E2E_REPO/$FP_REC" '" ".join(d["probes"][p]["result"] for p in '"$FP_SIX"')')" "each probe's result"
 e2e_expect_equal "$FP_NONE" "$(_fp_get "$E2E_REPO/$FP_REC" "$FP_UNSEEN")" "no-go parts and fallbacks"
-e2e_expect_equal "16 0" "$(_fp_launches) $(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]')" \
+e2e_expect_equal "18 0" "$(_fp_launches) $(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]')" \
   "claude -p starts and spent_usd"
 e2e_expect_equal "6" "$(_fp_get "$E2E_REPO/$FP_REC" 'sum("before printing any event: Invalid API key"
   in d["probes"][p]["reason"] for p in '"$FP_SIX"')')" "probes whose reason gives claude's exit and its stderr line"
@@ -3682,7 +3749,7 @@ e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 e2e_expect_equal "not_run not_run not_run not_run not_run not_run" \
   "$(_fp_get "$E2E_REPO/$FP_REC" '" ".join(d["probes"][p]["result"] for p in '"$FP_SIX"')')" "each probe's result"
 e2e_expect_equal "$FP_NONE" "$(_fp_get "$E2E_REPO/$FP_REC" "$FP_UNSEEN")" "no-go parts and fallbacks"
-e2e_expect_equal "22 0" "$(_fp_launches) $(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]')" \
+e2e_expect_equal "24 0" "$(_fp_launches) $(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]')" \
   "claude -p starts and spent_usd"
 e2e_describe "P1's runs complete, and git status in its worktree gets no answer"
 rm "$E2E_BIN/claude-api-error"
@@ -3690,7 +3757,7 @@ cp "$FP_FIXTURES/bin/git" "$E2E_BIN/"
 printf 'status\n' > "$E2E_BIN/git-no-answer"
 _fp_platform_run -- --only P1 --call-timeout-seconds 3
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "not_run yes [] none 27" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda p: "%s %s %s %s" % (
+e2e_expect_equal "not_run yes [] none 29" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda p: "%s %s %s %s" % (
   p["parts"]["leftover_paths"]["result"], "yes" if "git status could not be read" in p["parts"]["leftover_paths"]["reason"]
   else p["parts"]["leftover_paths"]["reason"], [k for k, v in sorted(p["parts"].items()) if v["result"] == "no-go"],
   "fallback" if p.get("fallback") else "none"))(d["probes"]["P1"])') $(_fp_launches)" \

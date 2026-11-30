@@ -1,0 +1,24 @@
+#!/bin/bash
+# A stand-in for ls, for the factory's P16 scenarios. Under the stand-in
+# sandbox (FIXTURE_SANDBOX_DENY_READ set by claude_platform.py, for a command
+# or a hook it runs inside the sandbox) a path at or under a denied one is
+# refused with "Operation not permitted" and logged as a violation; otherwise
+# the real ls runs.
+if [ -n "${FIXTURE_SANDBOX_DENY_READ:-}" ]; then
+  for a in "$@"; do
+    case "$a" in -*) continue ;; esac
+    abs=$a
+    case "$abs" in /*) ;; *) abs="$PWD/$abs" ;; esac
+    IFS=:
+    for e in $FIXTURE_SANDBOX_DENY_READ; do
+      case "$abs" in "$e"|"$e"/*)
+        unset IFS
+        [ -n "${FIXTURE_SANDBOX_VIOLATIONS:-}" ] && printf 'file-read-data %s\n' "$abs" >> "$FIXTURE_SANDBOX_VIOLATIONS"
+        echo "ls: $a: Operation not permitted" >&2
+        exit 1 ;;
+      esac
+    done
+    unset IFS
+  done
+fi
+exec /bin/ls "$@"
