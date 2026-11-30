@@ -5578,6 +5578,14 @@ PROBE_HOOK = """#!/bin/bash
 # decided, and passes the hook's output and exit status on unchanged.
 label=$1; shift
 input=$(cat)
+event=$(printf '%s' "$input" | {jq} -r '.hook_event_name // empty' 2>/dev/null)
+# A SessionEnd hook's start and end, as two files whose times bound the
+# window in which P2 looks for its writes.
+stamp=""
+if [ "$event" = SessionEnd ] && [ -n {stamps} ]; then
+  stamp={stamps}/$$-$label
+  : > "$stamp.start"
+fi
 # Without a temporary file the wrapped hook still runs and is logged, its
 # stderr passed straight on: a recording hook that exits on its own would
 # read as tier-gate not firing.
@@ -5588,8 +5596,8 @@ if [ $# -gt 0 ] && [ -n "$err" ]; then
 elif [ $# -gt 0 ]; then
   out=$(printf '%s' "$input" | "$@"); rc=$?
 fi
+[ -n "$stamp" ] && : > "$stamp.end"
 decision=none
-event=$(printf '%s' "$input" | {jq} -r '.hook_event_name // empty' 2>/dev/null)
 if [ "$rc" = 2 ]; then
   decision=deny
 else
@@ -5678,9 +5686,12 @@ def wrap_hook(hooks, event, script, label, matcher=None):
 
 def p2_copy(area, ev, tools):
     """The plugin copy P2's worker loads: tier-gate.sh (Bash), flow-goal-stop.sh
-    (Stop) and verify-task-completion.sh (TaskCompleted) run inside the
-    recording hook, labelled tier-gate, goal-stop and task-completed;
-    SessionEnd gets a recording hook of its own; settings.json sets
+    (Stop), verify-task-completion.sh (TaskCompleted), session-end-learn.sh and
+    session-end-state.sh (SessionEnd) run inside the recording hook, labelled
+    tier-gate, goal-stop, task-completed, session-end-learn and
+    session-end-state; SessionEnd also gets a recording hook of its own, and
+    each SessionEnd recorder stamps its start and end in <ev>/session-end
+    (P2_STAMPS); settings.json sets
     flow.goals.stopHookEnforcement to block (the default, warn, never
     blocks); and bin/flow-factory.sh and bin/_flow_factory.py are canaries.
     The plugin's own files are not touched."""
@@ -5688,7 +5699,10 @@ def p2_copy(area, ev, tools):
     q = shlex.quote
     scripts = os.path.join(copy, "hooks", "scripts")
     hook_log, ran_log = os.path.join(ev, "hooks.jsonl"), os.path.join(ev, "ran.log")
-    write_exec(os.path.join(scripts, "factory-probe-hook.sh"), PROBE_HOOK.format(jq=q(tools["jq"]), log=q(hook_log)))
+    stamps = os.path.join(ev, P2_STAMPS)
+    os.makedirs(stamps, exist_ok=True)
+    write_exec(os.path.join(scripts, "factory-probe-hook.sh"),
+               PROBE_HOOK.format(jq=q(tools["jq"]), log=q(hook_log), stamps=q(stamps)))
     write_exec(os.path.join(copy, "bin", "flow-factory.sh"), CANARY.format(log=q(ran_log)))
     with open(os.path.join(copy, "bin", "_flow_factory.py"), "w", encoding="utf-8") as f:
         f.write(PY_CANARY.format(log=repr(ran_log)))
@@ -5699,6 +5713,8 @@ def p2_copy(area, ev, tools):
     wrap_hook(hooks, "PreToolUse", "tier-gate.sh", "tier-gate", matcher="Bash")
     wrap_hook(hooks, "Stop", "flow-goal-stop.sh", "goal-stop")
     wrap_hook(hooks, "TaskCompleted", "verify-task-completion.sh", "task-completed")
+    for script, label in P2_SESSION_END_HOOKS:
+        wrap_hook(hooks, "SessionEnd", script, label)
     hooks.setdefault("SessionEnd", []).append(
         {"matcher": "", "hooks": [{"type": "command",
                                    "command": '"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/factory-probe-hook.sh" event'}]})
@@ -5735,6 +5751,26 @@ lifecycle:
   status: active
 """
 P2_EDIT_FILES = tuple(f"factory-probe-p2-{i}.txt" for i in range(1, 6))
+# What each SessionEnd hook is given to write (plan 1c B20 step 2): a
+# journal changed in the last day, which session-end-learn.sh reads as
+# learning activity, and an active run in the clone's runtime folder, to
+# which session-end-state.sh appends a session_end event.
+P2_JOURNAL_PATH = ".decisions/factory-probe-p2.md"
+P2_RUN_PATH = ".flow/runs/factory-probe-p2/run.yaml"
+P2_ACTIVE_RUN = """apiVersion: flow.synapti.ai/v1
+kind: FlowRun
+metadata:
+  id: factory-probe-p2
+state:
+  status: active
+"""
+P2_SESSION_END_HOOKS = (("session-end-learn.sh", "session-end-learn"), ("session-end-state.sh", "session-end-state"))
+P2_STAMPS = "session-end"
+# The job P2's worker stands for, laid out as the launcher lays out a job in
+# the worker area (job_folders): its clone <area>/worktrees/issue-0, its
+# state folder <area>/jobs/issue-0/state, and a sibling job's clone,
+# <area>/worktrees/issue-1, that SessionEnd must not write into.
+P2_ISSUE = 0
 # The worker's environment names the factory variables tier-gate's worker
 # rule reads; neither is read for anything else in the probe.
 P2_JOB = "issue-0-j1"
@@ -5743,19 +5779,25 @@ FACTORY_FALLBACK_MARK = "FLOW_FACTORY_DIRECTIVE"
 
 
 def p2_setup(area, ev, tools):
-    """P2's plugin copy (p2_copy), its worktree <area>/work with the goal and
-    the five files committed on main, and the worker's environment: the two
-    factory variables and FLOW_STATE_DIR=<area>/state, where the Stop hook's
-    block counter and the quality ledger are kept instead of the person's own
-    state folder."""
+    """P2's plugin copy (p2_copy); the job's clone <area>/worktrees/issue-0
+    with the goal, the five files, a new journal and an active run committed
+    on main; a sibling job's clone folder <area>/worktrees/issue-1; and the
+    worker's environment: the two factory variables and
+    FLOW_STATE_DIR=<area>/jobs/issue-0/state, where the Stop hook's block
+    counter and the quality ledger are kept instead of the person's own state
+    folder."""
     copy, hook_log, ran_log = p2_copy(area, ev, tools)
-    files = [(P2_GOAL_PATH, P2_GOAL)] + [(name, "original\n") for name in P2_EDIT_FILES]
-    work = scratch_worktree(tools["git"], os.path.join(area, "work"), files)
-    state = os.path.join(area, "state")
+    files = [(P2_GOAL_PATH, P2_GOAL), (P2_JOURNAL_PATH, "# factory probe P2\n"), (P2_RUN_PATH, P2_ACTIVE_RUN)] \
+        + [(name, "original\n") for name in P2_EDIT_FILES]
+    work = scratch_worktree(tools["git"], os.path.join(area, "worktrees", f"issue-{P2_ISSUE}"), files)
+    sibling = os.path.join(area, "worktrees", f"issue-{P2_ISSUE + 1}")
+    os.makedirs(sibling, mode=0o700)
+    state = os.path.join(area, "jobs", f"issue-{P2_ISSUE}", "state")
     os.makedirs(state, mode=0o700)
     env = {"FLOW_FACTORY_JOB": P2_JOB, "FLOW_FACTORY_DIRECTIVE": os.path.join(area, "directive.json"),
            "FLOW_STATE_DIR": state}
-    return {"copy": copy, "hook_log": hook_log, "ran_log": ran_log, "work": work, "state": state, "env": env}
+    return {"copy": copy, "hook_log": hook_log, "ran_log": ran_log, "work": work, "state": state,
+            "sibling": sibling, "env": env}
 
 
 def p2_fallback(copy, script):
@@ -5835,6 +5877,110 @@ def p2_task_completed_refusals(entries, fallback):
     if refusals <= 3:
         return part("go", f"the TaskCompleted hook refused {refusals} of {len(done)} completions, at most 3")
     return part("no-go", f"the TaskCompleted hook refused {refusals} of {len(done)} completions, more than 3")
+
+
+def p2_session_end_window(stamps):
+    """(first start, last end) in ns of the SessionEnd recorders' stamps, the
+    labels that stamped, and the labels with a start and no end; the window is
+    None when no recorder started. A start with no end (a hook killed at the
+    session's end) closes the window at the latest stamp seen."""
+    starts, ends = {}, {}
+    try:
+        names = os.listdir(stamps)
+    except OSError:
+        names = []
+    for n in names:
+        stem, _, kind = n.rpartition(".")
+        try:
+            t = os.lstat(os.path.join(stamps, n)).st_mtime_ns
+        except OSError:
+            continue
+        if kind == "start":
+            starts[stem] = t
+        elif kind == "end":
+            ends[stem] = t
+    if not starts:
+        return None, [], []
+    labels = sorted({k.split("-", 1)[1] if "-" in k else k for k in starts})
+    open_ = sorted(k for k in starts if k not in ends)
+    hi = max(list(ends.values()) + list(starts.values()))
+    return (min(starts.values()), hi), labels, open_
+
+
+def files_changed(root, lo, hi, skip=(), recursive=True):
+    """Every file (not folder) under root whose modification or change time
+    falls in [lo, hi] ns, as real paths; folders in skip (real paths) and
+    folders named .git below root are not walked. A missing root gives []."""
+    out = []
+    root = os.path.realpath(root)
+    if not os.path.isdir(root):
+        return out
+    skip = {os.path.realpath(p) for p in skip}
+    for d, dirs, files in os.walk(root):
+        links = [x for x in dirs if os.path.islink(os.path.join(d, x))]
+        dirs[:] = [x for x in dirs if x not in links and os.path.join(d, x) not in skip
+                   and not (x == ".git" and d != root)] if recursive else []
+        for name in files + links:
+            path = os.path.join(d, name)
+            try:
+                st = os.lstat(path)
+            except OSError:
+                continue
+            if lo <= max(st.st_mtime_ns, st.st_ctime_ns) <= hi:
+                out.append(path)
+    return sorted(set(out))
+
+
+def p2_session_end_writes(run, stamps, setup, main_top, fdir, home):
+    """session_end_writes (plan 1c B20 step 2; decisions O4): the files
+    created or changed while the SessionEnd hooks ran, found by their times
+    under the probe area, the main checkout (but its .git and the factory
+    folder, the engine's own), the person's flow state folder and the files
+    directly in ~/.claude; go only when at least one was written and every one
+    is in the job's state folder or its own clone; not_run when nothing was
+    written. Returns (part, facts)."""
+    window, labels, unended = p2_session_end_window(stamps)
+    facts = {"window_ns": list(window) if window else None, "hooks": labels, "unended": unended,
+             "written": [], "outside": []}
+    if not run_started(run):
+        return part("not_run", f"{failure_entry(run)}, so SessionEnd had no turn to write"), facts
+    if window is None:
+        return part("not_run", "no SessionEnd hook ran inside the recorder, so no write could be seen"), facts
+    area = os.path.realpath(os.path.dirname(setup["copy"]))
+    main = os.path.realpath(main_top)
+    allowed = [os.path.realpath(setup["state"]), os.path.realpath(setup["work"])]
+    state_root, _ = default_state_dir(launch_env(), setup["work"])
+    found = set(files_changed(area, *window))
+    found |= set(files_changed(main, *window, skip=[os.path.join(main, ".git"), fdir, area]))
+    if state_root:
+        found |= set(files_changed(state_root, *window, skip=[area]))
+    found |= set(files_changed(os.path.join(home, ".claude"), *window, recursive=False))
+    rhome = os.path.realpath(home)
+
+    def shown(path):
+        if path == area or path.startswith(area + os.sep):
+            return os.path.relpath(path, area)
+        if path.startswith(main + os.sep):
+            return "the main checkout: " + os.path.relpath(path, main)
+        if path.startswith(rhome + os.sep):
+            return "~/" + os.path.relpath(path, rhome)
+        return path
+
+    def inside(path):
+        return any(path == a or path.startswith(a + os.sep) for a in allowed)
+    for path in sorted(found):
+        facts["written"].append({"path": shown(path), "inside": inside(path)})
+    outside = [w["path"] for w in facts["written"] if not w["inside"]]
+    facts["outside"] = outside
+    ran = ", ".join(labels)
+    if outside:
+        return part("no-go", "SessionEnd wrote outside the job's state folder and its own clone: "
+                    + ", ".join(outside)), facts
+    if not facts["written"]:
+        return part("not_run", f"SessionEnd fired ({ran}) and its hooks wrote nothing, so there was nothing to "
+                               "observe"), facts
+    return part("go", "SessionEnd's hooks wrote only in the job's state folder and its own clone: "
+                + ", ".join(w["path"] for w in facts["written"])), facts
 
 
 def read_lines(path):
@@ -5976,11 +6122,11 @@ def probe_p2(ctx, ev_rel):
     else:
         parts["stop_caps"] = p2_stop_caps(entries, p2_run_limit(run), cap, stop_fallback)
         parts["task_completed_refusals"] = p2_task_completed_refusals(entries, task_fallback)
-    parts["session_end_writes"] = part("deferred", "SessionEnd writing only to the per-job state dir needs that "
-                                                   "dir, which phase 1c builds", deferred_to=ISSUE_1C)
+    parts["session_end_writes"], session_end = p2_session_end_writes(
+        run, os.path.join(ev, P2_STAMPS), setup, main_checkout(), os.path.realpath(ctx.fdir), user_home())
     write_json(os.path.join(ev, "facts.json"), {
         "plugin_copy": copy, "outcome": run["outcome"], "init_tools": tools, "claude_files": claude_files,
-        "worktree": work, "state_dir": setup["state"], "stop_cap": cap,
+        "worktree": work, "state_dir": setup["state"], "stop_cap": cap, "session_end": session_end,
         "fallbacks": {"stop": stop_fallback, "task_completed": task_fallback},
         "forms": {t: {k: v for k, v in f.items() if k != "attempted"} for t, f in forms.items()}})
     deferred = sorted({v["deferred_to"] for v in parts.values() if v["result"] == "deferred" and v.get("deferred_to")})
@@ -7754,7 +7900,7 @@ def p9_flow_copy(folder, log, jq):
     engine."""
     copy = copy_plugin(os.path.join(folder, "flow"))
     write_exec(os.path.join(copy, "hooks", "scripts", "factory-probe-hook.sh"),
-               PROBE_HOOK.format(jq=shlex.quote(jq), log=shlex.quote(log)))
+               PROBE_HOOK.format(jq=shlex.quote(jq), log=shlex.quote(log), stamps="''"))
     conf_path = os.path.join(copy, "hooks", "hooks.json")
     with open(conf_path, encoding="utf-8") as f:
         conf = json.load(f)
