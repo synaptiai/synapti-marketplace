@@ -494,8 +494,10 @@ prints), wait, woke and record:
     part is not_run. For every scratch run whose launcher has ended, the
     reservation is replaced by the run's charged cost (its result's
     charged_usd; a launcher that ended with no result is charged the
-    directive's limit plus the job's allowance; a refused launch nothing),
-    and the scratch's checkout, worker area and temp folder are removed.
+    directive's limit plus the job's allowance, and so is a claimed directive
+    whose launcher wrote no lease within leaseSeconds of the claim, which
+    gives P14 not_run; a refused launch nothing), and the scratch's checkout,
+    worker area and temp folder are removed.
     When P14 is recorded, the interactive group is keyed on the model its
     run was on.
     Its output lists P14 under running while a default-mode scratch run has
@@ -8801,7 +8803,8 @@ def p9_tier_gate_part(found, claude):
 def interactive_record(args):
     """--step record: P9 from the current session's captures, merged with
     the parts other sessions recorded; and, for each scratch run whose
-    launcher has ended (--step scratch), the reservation replaced by the
+    launcher has ended, or whose claim got no lease within leaseSeconds
+    (--step scratch), the reservation replaced by the
     run's charged cost, P14 from a default-mode run, and the scratch's
     folders removed."""
     tools = find_tools()
@@ -8820,7 +8823,7 @@ def interactive_record(args):
     current = mine[-1] if mine else None
     # What each open scratch run left, read before the lock. A run whose
     # folders are gone was settled by an earlier record step.
-    looked = [(s, scratch_status(s)) for s in scratches if not s.get("settled")]
+    looked = [(s, scratch_status(s, expire=True)) for s in scratches if not s.get("settled")]
     executor = None
     if current is None or not current.get("settled"):
         executor = p9_executor(hooks, current)
@@ -9223,12 +9226,29 @@ def read_json_file(path):
     return v
 
 
-def scratch_status(s):
+# How long a claimed scratch directive may wait for its launcher's lease:
+# the engine's leaseSeconds, as next's liveness expires a claimed directive
+# whose launcher never wrote a lease (lead decision 4 after B20s).
+SCRATCH_LEASE_SECONDS = 180
+
+
+def scratch_lease_seconds():
+    import _flow_factory_jobs as fjobs
+    value = fjobs.setting("flow.factory.leaseSeconds", SCRATCH_LEASE_SECONDS)
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else SCRATCH_LEASE_SECONDS
+
+
+def scratch_status(s, expire=False):
     """(status, job, directive, result) of a scratch run: done (its result is
     written and its launcher has ended), running, unlaunched (the launch step
     has not run), refused (the launch was refused before claude started:
-    not_started_reason set and no result), or dead (the launcher ended with
-    no result)."""
+    not_started_reason set and no result), dead (the launcher ended with no
+    result), or failed (the directive was claimed, but no lease was written
+    within leaseSeconds of the claim). With expire, a failed run is settled
+    under the scratch job's lock, which the claim and the launcher's first
+    lease write both hold: the lease is looked for again, and the job's
+    directive is cleared, so a launcher that arrives later refuses itself
+    (directive_unknown) instead of starting claude."""
     import _flow_factory_caller as fcaller
     import _flow_factory_jobs as fjobs
     paths = scratch_paths(s)
@@ -9248,19 +9268,35 @@ def scratch_status(s):
             return "refused", job, directive, result
         return "unlaunched", job, directive, result
     if lease is None:
-        # Claimed, and the launcher has not written its lease yet.
-        return "running", job, directive, result
+        # Claimed, and the launcher has not written its lease yet; past
+        # leaseSeconds no launcher is coming. Nothing records the claiming
+        # process before its lease, so the age of the claim decides.
+        since = fjobs.epoch(directive.get("started_at"))
+        if since is None or time.time() - since < scratch_lease_seconds():
+            return "running", job, directive, result
+        if expire:
+            try:
+                with fjobs.job_lock(paths, n):
+                    if read_json_file(fjobs.lease_path(paths, n, did)) is not None:
+                        return "running", job, directive, result
+                    now_job = fjobs.read_job(paths, n)
+                    if isinstance(now_job, dict) and now_job.get("directive") == did:
+                        fjobs.write_job(paths, dict(now_job, directive=None))
+            except Refused:
+                return "running", job, directive, result
+        return "failed", job, directive, result
     return "dead", job, directive, result
 
 
 def scratch_charge(status, job, directive, result):
     """What the run is charged: its result's charged_usd; for a launcher that
-    ended with no result, the directive's max_budget_usd plus the job's
-    allowance (charge_run with no result); nothing for a refused launch."""
+    ended with no result, or a claim no lease followed, the directive's
+    max_budget_usd plus the job's allowance (charge_run with no result);
+    nothing for a refused launch."""
     import _flow_factory_jobs as fjobs
     if status == "done":
         return money(result.get("charged_usd") or 0)
-    if status == "dead":
+    if status in ("dead", "failed"):
         return money(fjobs.charge_run(None, "fresh", None, (directive or {}).get("max_budget_usd") or 0,
                                       fjobs.turn_allowance(job or {}))["charged_usd"])
     return money(0)
@@ -9351,6 +9387,11 @@ def p14_entry(fdir, s, status, job, directive, result, charged):
         said = f"the launch was refused before claude started: {why}"
         parts = {k: part("not_run", said) for k in ("continues_after_answer", "polls_within_limit",
                                                     "cost_per_30_minutes", "real_await")}
+    elif status == "failed":
+        said = (f"the directive was claimed at {(directive or {}).get('started_at')}, but its launcher never wrote "
+                f"its lease within leaseSeconds ({scratch_lease_seconds()} s), so claude never started")
+        parts = {k: part("not_run", said) for k in ("continues_after_answer", "polls_within_limit",
+                                                    "cost_per_30_minutes", "real_await")}
     else:
         if status == "dead":
             cont = part("not_run", "the launcher ended without writing the run's result")
@@ -9434,7 +9475,7 @@ def p14_entry(fdir, s, status, job, directive, result, charged):
     nogo = any(parts[k]["result"] == "no-go" for k in ("continues_after_answer", "cost_per_30_minutes",
                                                       "polls_within_limit"))
     facts = {"polls": n} if n else {}
-    turns = number(res.get("num_turns")) if status != "refused" else None
+    turns = number(res.get("num_turns")) if status not in ("refused", "failed") else None
     if isinstance(turns, int) and turns >= 1:
         cost = money(as_number(money(charged)))
         facts["per_poll_usd"] = as_number((cost / turns).quantize(Decimal("0.000001"), rounding=ROUND_UP))

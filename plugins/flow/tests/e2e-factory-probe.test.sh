@@ -5463,6 +5463,40 @@ e2e_expect_equal "yes $(python3 -c "print(round($FP_S0 + 1.5, 6))")" "$(_fp_get 
 _fp_sint --step record
 e2e_expect_equal "not_run $(python3 -c "print(round($FP_S0 + 1.5, 6))")" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P14"]["result"], d["spend"]["spent_usd"])')" "a second record: P14 and spent_usd unchanged"
 
+_flow_test_begin "interactive: --step record fails a claimed scratch directive whose launcher never wrote a lease, once leaseSeconds have passed (I10)"
+FP_D="the scratch directive is claimed (started_at, max_budget_usd 1.0 and the model written, as the launcher's claim"
+FP_D+=" writes them) and no lease is ever written: while the claim is younger than leaseSeconds (180) record names P14"
+FP_D+=" running and keeps the 1.00 reservation; once the claim is 200 s old, record writes P14 not_run naming the"
+FP_D+=" missing lease, charges the directive's 1.00 limit plus the 0.50 allowance (charge_run with no result), names"
+FP_D+=" nothing running and removes the scratch; a second record changes nothing"
+_fp_scratch_scenario fp-int-record-unleased "$FP_D"
+FP_S0=$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]')
+_fp_sint --mode default
+_fp_scratch --poll-seconds 2
+FP_ROOT=$(dirname "$FP_SM")
+FP_DF="$FP_SF/jobs/issue-1/directives/$FP_D.json"
+# _fp_claim <seconds ago> — write what the launcher's claim writes, with
+# started_at that many seconds before now.
+_fp_claim() {
+  jq --arg at "$("$(fe_python)" -I -c "import time; print(time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - $1)))")" \
+    '.started_at = $at | .max_budget_usd = 1.0 | .model = "claude-opus-5-5"' "$FP_DF" > "$FP_DF.t" && mv "$FP_DF.t" "$FP_DF"
+}
+_fp_claim 0
+_fp_sint --step record
+e2e_expect_equal 0 "$E2E_RC" "the record step inside leaseSeconds ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "[\"P14\"] no yes present" "$(printf '%s\n' "$E2E_OUT" | sed -n 's/^PROBE_INTERACTIVE=//p' | python3 -c 'import json, sys
+d = json.load(sys.stdin)
+print(json.dumps(d.get("running")), "yes" if "P14" in d["probes"] else "no", "yes" if abs(d["spent_usd"] - ('"$FP_S0"' + 1.0)) < 1e-9 else d["spent_usd"])') $([ -e "$FP_ROOT" ] && echo present || echo absent)" "record while the claim is fresh: P14 running, no P14 result, the reservation kept, the scratch kept"
+_fp_claim 200
+_fp_sint --step record
+e2e_expect_equal 0 "$E2E_RC" "the record step past leaseSeconds ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "[] not_run evidence/P14-1 absent" "$(printf '%s\n' "$E2E_OUT" | sed -n 's/^PROBE_INTERACTIVE=//p' | python3 -c 'import json, sys
+d = json.load(sys.stdin)
+print(json.dumps(d.get("running")), d["probes"].get("P14"), d["evidence"].get("P14"))') $([ -e "$FP_ROOT" ] && echo present || echo absent)" "record past leaseSeconds: nothing running, P14 not_run, the scratch removed"
+e2e_expect_equal "yes $(python3 -c "print(round($FP_S0 + 1.5, 6))")" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % ("yes" if "never wrote its lease" in d["probes"]["P14"]["parts"]["real_await"]["reason"] else d["probes"]["P14"], d["spend"]["spent_usd"])')" "the reason, and spent_usd (1.00 limit + 0.50 allowance in place of the 1.00 reservation)"
+_fp_sint --step record
+e2e_expect_equal "not_run $(python3 -c "print(round($FP_S0 + 1.5, 6))")" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P14"]["result"], d["spend"]["spent_usd"])')" "a second record: P14 and spent_usd unchanged"
+
 _flow_test_begin "interactive: P14 polls that would pass \$1 per 30 minutes are no-go (I6)"
 FP_UX='{"input_tokens": 0, "cache_creation_input_tokens": 10000, "cache_read_input_tokens": 1000, "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 10000}, "output_tokens": 0}'
 _fp_p14_priced fp-int-p14-cost "every turn after the first writes 10000 tokens to the 1-hour cache, \$0.0802 a poll and \$1.44 per 30 minutes: the cost part and P14 are no-go, and the fallback turns holding off" claude-opus-5-5 "0.0795564$FP_TAB$FP_U1" "0.0802$FP_TAB$FP_UX"
