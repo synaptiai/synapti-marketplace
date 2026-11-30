@@ -448,10 +448,15 @@ prints), wait, woke and record:
     prompt: in default mode P14's (store a blocking question with
     flow-question.sh add, then call the shipped await until it prints
     ANSWERED or PARK), in auto mode one word, with a question stored and its
-    hold record held so question and answer have something to read. It
-    prints the session's steps against that factory: next (the heartbeat),
-    the launch step (the copy's flow-factory.sh launch <directive>), wait,
-    next, question, answer, next, wait and status.
+    hold record held so question and answer have something to read. In
+    default mode the record copy is kept as the P14 evidence folder's
+    scratch-record.json. It prints a SCRATCH_NOTE line and the session's
+    steps against that factory, each a whole command run from the scratch
+    checkout (SCRATCH_STEP=<n>): next (the heartbeat, so the worker's first
+    await finds a present executor), the launch step (the copy's
+    flow-factory.sh launch <directive>), wait (default mode only: wait does
+    not wake on a question that already has a hold record), next, question,
+    answer --choice 1, next, wait and status.
   - P9 (--step record), per permission mode: whether every PreToolUse input
     carries permission_mode, and whether the background wait woke the
     session: the session reached --step woke after the wait ended with no
@@ -504,6 +509,8 @@ prints), wait, woke and record:
     charged_usd; a launcher that ended with no result is charged the
     directive's limit plus the job's allowance; a refused launch nothing),
     and the scratch's checkout, worker area and temp folder are removed.
+    When P14 is recorded, the interactive group is keyed on the model its
+    run was on.
     Its output lists P14 under running while a default-mode scratch run has
     not ended or not been launched.
   --step scratch, wait, woke and record need a session --interactive set
@@ -8893,11 +8900,12 @@ def interactive_record(args):
         keyed = dict(old, **keyed)
         keyed["permission_modes"] = ",".join(sorted(k[len("hook_mode_"):] for k in parts if k.startswith("hook_mode_")))
         if "P14" in extra:
-            # P14 is keyed on the model its run was on, as the scratch step
-            # was given it; the group keeps P9's keys below.
+            # The group, and so P14, is keyed on the model P14's run was on,
+            # as the scratch step was given it (phase 0's p14 step keyed the
+            # group the same way); P9 does not depend on the model.
             model = next((s.get("model") for s, _ in reversed(settled) if s.get("mode") == "default"), None)
-            record_probes(record, record_path, "interactive", dict(keyed, **({MODEL_KEY: model} if model else {})),
-                          {"P14": extra.pop("P14")}, 0, args.cap_usd)
+            if model:
+                keyed[MODEL_KEY] = model
         entry = record_probes(record, record_path, "interactive", keyed, dict({"P9": entry}, **extra), added,
                               args.cap_usd)["P9"]
         done = {s.get("root") for s, _ in settled}
@@ -9398,6 +9406,11 @@ def interactive_scratch(args):
         raise
     info["session_evidence"] = state["evidence"]
     info["evidence"] = new_evidence_dir(fdir, "P14") if mode == "default" else None
+    if info["evidence"]:
+        # The record the scratch run launches with, kept with P14's evidence:
+        # its P14 is go in the copy only, and its reason says so.
+        shutil.copyfile(os.path.join(info["fdir"], "probes.json"),
+                        os.path.join(fdir, info["evidence"], "scratch-record.json"))
     # The record step writes the same file under the probe lock.
     with factory_lock(fdir, timeout=P14_RECORD_LOCK_SECONDS):
         now = interactive_state(fdir, required=False)
