@@ -4419,15 +4419,15 @@ def _utc_epoch(text):
 def p13_paid_basis(record, context, keys, now=None):
     """Why P13's paid turn may start without asking, or None (decisions O11):
     "same" when the record's own P13 entry (its result and keyed_on, never
-    the group's) is go, or deferred to the phase that builds its last part,
-    for this context and plist or cron hash, so the re-run comes from a
-    changed interpreter or tool path; "approval" when the record holds an
+    the group's) is go for this context and plist or cron hash (a P13
+    recorded deferred, before plan 1c B20, is not go), so the re-run comes
+    from a changed interpreter or tool path; "approval" when the record holds an
     approval for this context's hash written at most APPROVAL_SECONDS ago.
     An older approval is removed from the dict (the caller writes the
     record)."""
     prev = (record.get("probes") or {}).get("P13")
     keyed = prev.get("keyed_on") if isinstance(prev, dict) else None
-    if isinstance(keyed, dict) and prev.get("result") in ("go", "deferred") \
+    if isinstance(keyed, dict) and prev.get("result") == "go" \
             and keyed.get("launch_context") == context \
             and keyed.get("launch_context_sha256") == keys["launch_context_sha256"]:
         return "same"
@@ -4553,8 +4553,10 @@ def p13_in_context(args, context):
             # own keyed_on, and each of its parts', holds the same context,
             # interpreter and tools is not run, or paid for, again. The
             # group's keyed_on is no guide: an environment run without P13
-            # moves it on and leaves P13 stale.
-            if tools and isinstance(prev, dict) and prev.get("result") in ("go", "deferred") \
+            # moves it on and leaves P13 stale. Only a go P13 is current: one
+            # recorded deferred, before plan 1c B20 built its last parts,
+            # never ran the refusal checks, keychain_read or engine_fetch.
+            if tools and isinstance(prev, dict) and prev.get("result") == "go" \
                     and recorded_under("P13", prev, wanted):
                 current.append("P13")
             else:

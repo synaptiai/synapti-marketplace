@@ -139,8 +139,9 @@ def launch_context_check(opts, paths, via_runner_start=False):
 def scheduled_check(paths):
     """Case (2) of the launch-context check (B17 step 3): the context the
     variable names, no terminal (the caller has no claude ancestor
-    already), and P13 current for this context or re-run now and go (or
-    deferred only on the part a later task builds). The re-run is P13's own
+    already), and P13 go and current for this context, or re-run now and
+    go. A P13 recorded deferred, as it was before plan 1c B20 built its last
+    parts, is not current and is re-run. The re-run is P13's own
     function (p13_in_context), with no --sandbox, the default GitHub API,
     no --model and the record's cap; its paid part follows the approval rule
     (decisions O6, O11). A P13 that is not go stops the runner with one
@@ -161,7 +162,7 @@ def scheduled_check(paths):
     if "P13" in current:
         return None
     entry = entries.get("P13") or {}
-    if entry.get("result") in ("go", "deferred"):
+    if entry.get("result") == "go":
         return None
     parts = entry.get("parts") if isinstance(entry.get("parts"), dict) else {}
     claude_p = parts.get("claude_p") or {}
@@ -170,7 +171,7 @@ def scheduled_check(paths):
                 f"from a terminal ({ff.APPROVE_STEP}) and restart the agent")
     else:
         name = next((k for k, v in sorted(parts.items()) if isinstance(v, dict)
-                     and v.get("result") not in ("go", "deferred")), "P13")
+                     and v.get("result") != "go"), "P13")
         line = (f"RUNNER_STOPPED probes_failed=launch_context check={name} next: fix the plist "
                 "(flow-factory.sh runner print-launchd) and restart the agent")
     try:
