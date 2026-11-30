@@ -4584,8 +4584,8 @@ e2e_expect_equal "$FP_SPENT" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_u
 # The interactive group, `probe --interactive`: P9 and P14, recorded from the
 # person's session. A scenario plays the session: it runs the capture hook the
 # probe's scratch plugin installs, with the hook input Claude Code would give
-# it, and the steps the probe prints. P14's worker is the platform stand-in
-# claude, which repeats its await call while the call prints WAITING.
+# it, and the steps the probe prints. P14's worker runs in a scratch factory
+# (see "The scratch factory of the interactive group" below).
 #
 # Ways it can be wrong, written down before the checks:
 #   I1 the printing call writes a record, or puts its capture plugin anywhere
@@ -4596,8 +4596,8 @@ e2e_expect_equal "$FP_SPENT" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_u
 #      of the wait and the session's next step, or the wait did not run in the
 #      background
 #   I4 a run in one permission mode drops the other mode's parts
-#   I5 P9 or P14 is go although tier-gate's mode handling, the executor and
-#      the real await are built in phase 1, or a deferred part names no issue
+#   I5 P9 is go although its auto-mode merge and push ask is built in phase
+#      2, or a deferred part names no issue
 #   I6 P14's cost per poll is not its dearest turn after the first, priced
 #      from the turn's usage and projected to 30 minutes at one poll per 100 s,
 #      so a run that would pass $1 per 30 minutes is go; or the first turn,
@@ -4606,19 +4606,16 @@ e2e_expect_equal "$FP_SPENT" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_u
 #      first stands for a poll, so one dear poll among cheap ones is hidden;
 #      or the part of the bill the turns' usage does not price is left out of
 #      the poll's cost, so a run just over the limit is go
-#   I7 P14 starts claude -p when its budget would pass the spend cap
+#   I7 P14's scratch step prints a launch step when its budget would pass
+#      the spend cap
 #   I8 a worker that parks without an answer is go
 #   I9 a session set up for one permission mode whose hooks report another is
 #      go, so tier-gate could not tell the modes apart and P9 would not show
 #      it; or a change of mode is reported as a change to the set-up mode
-#   I10 P14 holds the factory lock for its whole run, so --step record from
-#      the session fails with record_locked; or P14 writes back the record it
-#      read before the run and loses what --step record wrote meanwhile; or
-#      --step record run while P14's worker holds its question leaves P14 out
-#      of its output without saying it is still running, or names an older
-#      P14 entry as this run's; or a p14 step that ended without writing its
-#      entry (killed, or failed after it started its worker) is named as
-#      running forever and hides the older entry behind it
+#   I10 --step record run while P14's worker holds its question leaves P14
+#      out of its output without saying it is still running, or names an
+#      older P14 entry as this run's; or a run whose launcher ended without
+#      its result is named as running forever, or charged twice
 #   I11 the task notification Claude Code delivers when a background call
 #      ends is counted as the person prompting, so a real wake is no-go; or a
 #      person's prompt that mentions the tag anywhere but at its start is
@@ -4632,13 +4629,14 @@ e2e_expect_equal "$FP_SPENT" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_u
 #   I14 the cost part is go when the model has no price, when no turn came
 #      after the first, or when the priced turns do not explain the run's
 #      total cost: more than 25% under it or more than 25% over it
-#   I17 a P14 worker that exits before printing any event is no-go or keeps
-#      its budget limit charged; or a scratch worktree whose git push gets no
-#      answer leaves P14 no-go or charged
+#   I17 a P14 worker that exits before printing any event is no-go, or is
+#      charged otherwise than the launcher charges a run with no result; or a
+#      scratch checkout whose git push gets no answer leaves P14 no-go or its
+#      reservation charged
 #   I18 a P9 part names no evidence folder, or one other than the session's
 #      that recorded it: a part kept from an earlier session takes the folder
 #      of the session that kept it
-#   I21 --step p14 ignores --model, so the worker runs on claude-opus-5-5; or
+#   I21 --step scratch ignores --model, so the worker runs on claude-opus-5-5; or
 #      the steps the setup prints leave out the model it was given
 #   I22 --step record prints the P9 parts it worked out, not the ones the
 #      record holds, so when the record refuses P9's entry and records it
@@ -4704,6 +4702,7 @@ e2e_expect_out "INTERACTIVE_STEP=1 "
 e2e_expect_out " --permission-mode default --model claude-opus-5-5"
 e2e_expect_out "--step wait"
 e2e_expect_out "--step woke"
+e2e_expect_out "--step scratch"
 e2e_expect_no_out "--step p14"
 e2e_expect_out "--step record"
 FP_COPY=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_PLUGIN=//p')
@@ -4721,28 +4720,28 @@ _fp_session default
 _fp_int --step record
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 e2e_expect_out "PROBE_INTERACTIVE="
-e2e_expect_equal '{"background_wake_default": "go", "executor": "deferred", "hook_mode_default": "go", "tier_gate_by_mode": "not_run"}' "$(_fp_parts P9)" "every P9 part"
+e2e_expect_equal '{"auto_mode_merge_push_asks": "deferred", "background_wake_default": "go", "executor": "not_run", "hook_mode_default": "go", "tier_gate_by_mode": "not_run"}' "$(_fp_parts P9)" "every P9 part"
 e2e_expect_equal "not_run None" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P9"]["result"], d["probes"]["P9"].get("deferred_to"))')" "P9 result and deferred_to: no tier-gate entry was logged for the person commands"
-e2e_expect_equal "none synaptiai/synapti-marketplace#356" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P9"]["parts"]["tier_gate_by_mode"].get("deferred_to", "none"), d["probes"]["P9"]["parts"]["executor"]["deferred_to"])')" "each deferred part's issue"
+e2e_expect_equal "none synaptiai/synapti-marketplace#362" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P9"]["parts"]["tier_gate_by_mode"].get("deferred_to", "none"), d["probes"]["P9"]["parts"]["auto_mode_merge_push_asks"]["deferred_to"])')" "each deferred part's issue"
 e2e_expect_equal "interactive" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["group"]')" "P9 group"
 e2e_expect_equal "default" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["groups"]["interactive"]["keyed_on"]["permission_modes"]')" "keyed_on permission_modes"
 e2e_expect_equal "evidence/P9-1 none" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P9"]["evidence"], d["probes"]["P9"].get("evidence_history", "none"))')" "P9 evidence and earlier folders after one session"
 FP_PART_EV='" ".join("%s=%s" % (k, v.get("evidence")) for k, v in sorted(d["probes"]["P9"]["parts"].items()))'
-e2e_expect_equal "background_wake_default=evidence/P9-1 executor=evidence/P9-1 hook_mode_default=evidence/P9-1 \
-tier_gate_by_mode=evidence/P9-1" "$(_fp_get "$E2E_REPO/$FP_REC" "$FP_PART_EV")" "each part's folder after one session"
+e2e_expect_equal "auto_mode_merge_push_asks=evidence/P9-1 background_wake_default=evidence/P9-1 executor=evidence/P9-1 \
+hook_mode_default=evidence/P9-1 tier_gate_by_mode=evidence/P9-1" "$(_fp_get "$E2E_REPO/$FP_REC" "$FP_PART_EV")" "each part's folder after one session"
 e2e_describe "the same steps in a session started in auto mode"
 _fp_int --mode auto
 FP_COPY=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_PLUGIN=//p')
 _fp_session auto
 _fp_int --step record
-e2e_expect_equal '{"background_wake_auto": "go", "background_wake_default": "go", "executor": "deferred", "hook_mode_auto": "go", "hook_mode_default": "go", "tier_gate_by_mode": "not_run"}' "$(_fp_parts P9)" "P9 parts after both modes"
+e2e_expect_equal '{"auto_mode_merge_push_asks": "deferred", "background_wake_auto": "go", "background_wake_default": "go", "executor": "not_run", "hook_mode_auto": "go", "hook_mode_default": "go", "tier_gate_by_mode": "not_run"}' "$(_fp_parts P9)" "P9 parts after both modes"
 e2e_expect_equal "auto,default" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["groups"]["interactive"]["keyed_on"]["permission_modes"]')" "keyed_on permission_modes after both"
 e2e_expect_equal "evidence/P9-2 ['evidence/P9-1']" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P9"]["evidence"], d["probes"]["P9"].get("evidence_history", "none"))')" "P9 evidence and earlier folders after the second session (its default parts came from the first)"
 e2e_describe "recording the auto session again lists neither its own folder nor the first one twice"
 _fp_int --step record
 e2e_expect_equal "evidence/P9-2 ['evidence/P9-1']" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P9"]["evidence"], d["probes"]["P9"].get("evidence_history", "none"))')" "P9 evidence and earlier folders after recording the same session again"
-e2e_expect_equal "background_wake_auto=evidence/P9-2 background_wake_default=evidence/P9-1 executor=evidence/P9-2 \
-hook_mode_auto=evidence/P9-2 hook_mode_default=evidence/P9-1 tier_gate_by_mode=evidence/P9-2" \
+e2e_expect_equal "auto_mode_merge_push_asks=evidence/P9-2 background_wake_auto=evidence/P9-2 background_wake_default=evidence/P9-1 \
+executor=evidence/P9-2 hook_mode_auto=evidence/P9-2 hook_mode_default=evidence/P9-1 tier_gate_by_mode=evidence/P9-2" \
   "$(_fp_get "$E2E_REPO/$FP_REC" "$FP_PART_EV")" "each part's folder: the default parts keep the first session's"
 e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
 e2e_run_bin bin/flow-factory.sh probe --verify-record "$E2E_REPO/$FP_REC" --dispositions
@@ -4985,76 +4984,189 @@ _fp_int --step record
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 e2e_expect_equal "not_run not_run not_run" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s %s" % (d["probes"]["P9"]["parts"]["hook_mode_default"]["result"], d["probes"]["P9"]["parts"]["background_wake_default"]["result"], d["probes"]["P9"]["result"])')" "hook mode part, wake part and P9"
 
-# --step p14 alone writes interactive.json holding only its own worker, with
-# no session mode or evidence directory to record into.
-_flow_test_begin "interactive: wait, woke and record with no session set up are refused (I2)"
-_fp_runner_scenario fp-int-nosetup "interactive.json names only a p14 worker, as --step p14 run before any setup leaves it: --step wait, woke and record each exit 5 with FACTORY_REFUSED=no_interactive_session and write no record"
+# An interactive.json with no session mode or evidence directory to record
+# into, as phase 0's p14 step left it.
+_flow_test_begin "interactive: scratch, wait, woke and record with no session set up are refused (I2)"
+_fp_runner_scenario fp-int-nosetup "interactive.json names only phase 0's p14 worker and no session: --step scratch, wait, woke and record each exit 5 with FACTORY_REFUSED=no_interactive_session and write no record"
 mkdir -p "$E2E_REPO/.flow/factory"
 printf '{"p14": "evidence/P14-1", "p14_pid": 1}\n' > "$E2E_REPO/.flow/factory/interactive.json"
-for FP_STEP in wait woke record; do
+for FP_STEP in scratch wait woke record; do
   _fp_int --step "$FP_STEP" --seconds 1
   e2e_expect_equal "5" "$E2E_RC" "exit status of --step $FP_STEP ($E2E_ERR)"
   e2e_expect_out "FACTORY_REFUSED=no_interactive_session"
 done
 e2e_expect_equal "no" "$([ -e "$E2E_REPO/$FP_REC" ] && echo yes || echo no)" "a record was written"
 
-# _fp_p14_scenario <name> <description> <cost per turn> — a platform scenario
-# whose worker repeats its await call while it prints WAITING.
-_fp_p14_scenario() {
-  _fp_platform_scenario "$1" "$2"
+# The scratch factory of the interactive group (plan 1c B20 steps 4 and 5):
+# --step scratch reserves P14's limit, makes a factory of its own with one
+# build job and one launch-ready directive, and prints the launch step and
+# the session's subcommands; --step record reads what the run left. The
+# worker is the worker claude stand-in running claude_platform.py, which
+# runs the probe prompt's RUN: lines (the question's add, then the shipped
+# await) and repeats a line while it prints WAITING. A scenario plays the
+# session with fe_session_stub, from the scratch checkout.
+#
+# Ways it can be wrong, written down before the checks:
+#   IS1 P14 is go while its worker never called the real await, or called a
+#       stand-in, or is recorded stand_in
+#   IS2 a hold that outlasts the stage timeout is killed by it, or the stage
+#       is launched again, and P14 is still go
+#   IS3 a lost presence (a heartbeat older than presenceTimeoutSeconds)
+#       still gives real_await go
+#   IS4 the directive carries no cap, so the launcher gives the run the
+#       person's whole build share (20 USD gives 6.16), or the reservation
+#       is not made before the launch step is printed, or it stays charged
+#       after the run's cost is known, or the step prints a launch step when
+#       the cap has no room
+#   IS5 the launcher runs from the person's plugin, so the worker gets no
+#       probe prompt; or it is not detached from the step's Bash call
+#   IS6 the scratch factory's next writes to GitHub or sends the write check
+#   IS7 executor is go with no launch step, with a launcher that ended
+#       before the call returned, with a subcommand the permission layer
+#       refused, or on one mode only
+#   IS8 the scratch's worker area, the job's /tmp/ffj- folder or the scratch
+#       checkout outlive the record step; or a scratch step whose launch step
+#       never ran keeps its reservation, its folders and a launchable
+#       directive after a later scratch step in the same mode
+
+# _fp_scratch_scenario <name> <description> — an engine scratch repository
+# (fe_new: the worker claude stand-in, srt, security and the gh stand-ins)
+# with the epic journal, fe_record's record (every probe go, the worker
+# token's fingerprint), the factory enabled, an empty gh world, gh and
+# timeout answering --version, and the worker stand-in running
+# claude_platform.py: it runs the prompt's RUN: lines, again while one
+# prints WAITING, at $0.01 a turn.
+_fp_scratch_scenario() {
+  fe_new "$1"
+  e2e_describe "$2"
+  e2e_repo main
+  _fp_epic_journal
+  fe_record
+  fe_enable
+  fe_settings "$(jq -c '.flow.factory.nextBudgetSeconds = 600' "$E2E_HOME/.claude/settings.flow.json")"
+  fe_world_new flow-e2e-engine flow-e2e/scratch
+  fe_gh --version 'gh version 2.101.0 (2026-09-15)'
+  cp "$FP_FIXTURES/bin/timeout" "$E2E_BIN/"
+  printf '__fe_no_hook__\n' > "$E2E_BIN/claude-hooks-only"
   printf 'WAITING\n' > "$E2E_BIN/claude-repeat-while"
-  printf '%s\n' "$3" > "$E2E_BIN/claude-cost-per-turn"
+  printf '0.01\n' > "$E2E_BIN/claude-cost-per-turn"
+  FP_W="$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh"
+  FP_SM="" FP_LP="" FP_MODE=default FP_TL=$SECONDS
 }
 
-# _fp_answer_later <seconds> [record] — in the background, play the session:
-# once the worker's question is held, (with record, run --step record while
-# it is held,) wait, then answer it.
-_fp_answer_later() {
-  local hold="$E2E_REPO/.flow/factory/evidence/P14-1/hold.json" i=0 record="${2:-}"
-  (
-    while [ ! -f "$hold" ] && [ "$i" -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
-    cd "$E2E_REPO" || exit 1
-    if [ -n "$record" ]; then
-      env HOME="$E2E_HOME" PATH="$E2E_BIN:$PATH" XDG_STATE_HOME="$E2E_DIR/state" \
-        "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" probe --interactive --step record > "$E2E_DIR/record.out" 2>&1
-    fi
-    sleep "$1"
-    env HOME="$E2E_HOME" PATH="$E2E_BIN:$PATH" XDG_STATE_HOME="$E2E_DIR/state" \
-      "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" probe --interactive --step answer --text yes > "$E2E_DIR/answer.out" 2>&1
-  ) &
-  FP_ANSWERER=$!
+# _fp_sset <jq filter> — edit the scratch user settings.
+_fp_sset() { fe_settings "$(jq -c "$1" "$E2E_HOME/.claude/settings.flow.json")"; }
+
+# _fp_sint [arguments] — probe --interactive with the scenario's HOME and no
+# XDG_STATE_HOME, so the sessions root the scratch step records is the one
+# fe_session_stub writes mode records under.
+_fp_sint() { e2e_run_bin bin/flow-factory.sh probe --interactive "$@"; }
+
+# _fp_scratch [arguments] — --step scratch; sets FP_SM (the scratch main
+# checkout), FP_SF (its F), FP_D (the directive), FP_Q (the question id) and
+# FP_CW (the plugin copy's wrapper); returns 1 when no scratch was made.
+_fp_scratch() {
+  FP_LP=""
+  _fp_sint --step scratch "$@"
+  FP_SM=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_SCRATCH=//p')
+  FP_D=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_DIRECTIVE=//p')
+  FP_Q=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_QUESTION=//p')
+  [ -n "$FP_Q" ] && fe_mask_text "$FP_Q" '<qid>'
+  case "$FP_SM" in ''|none*) FP_SM=""; return 1 ;; esac
+  FP_SF="$FP_SM/.flow/factory"
+  FP_CW="$(dirname "$FP_SM")/plugin/bin/flow-factory.sh"
+  FP_IO=$(_fp_sjob .io_dir)
+  return 0
 }
 
-# _fp_answer_after_polls <polls> — in the background, answer once the worker
-# has made that many await calls, so the number of turns does not depend on
-# how fast each turn runs on a loaded machine.
-_fp_answer_after_polls() {
-  local polls="$E2E_REPO/.flow/factory/evidence/P14-1/polls.jsonl" i=0
-  (
-    while { [ ! -f "$polls" ] || [ "$(wc -l < "$polls")" -lt "$1" ]; } && [ "$i" -lt 1200 ]; do
-      sleep 0.1; i=$((i + 1))
-    done
-    cd "$E2E_REPO" || exit 1
-    env HOME="$E2E_HOME" PATH="$E2E_BIN:$PATH" XDG_STATE_HOME="$E2E_DIR/state" \
-      "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" probe --interactive --step answer --text yes > "$E2E_DIR/answer.out" 2>&1
-  ) &
-  FP_ANSWERER=$!
+# _fp_ss [stub options] <command...> — the command below session s1's claude
+# ancestor (mode FP_MODE), from the scratch checkout.
+_fp_ss() {
+  local opts=()
+  while :; do case "${1:-}" in --bg|--no-mode) opts+=("$1"); shift ;; *) break ;; esac; done
+  fe_session_stub ${opts[@]+"${opts[@]}"} s1 "${FP_MODE:-default}" /bin/bash -c 'cd "$1" && shift && exec "$@"' fp-ss "$FP_SM" "$@"
 }
 
-# Usage of the real worker's two turns, Claude Code 2.1.322 under Opus 5.5:
-# the first writes the system prompt to the cache, the second is one poll.
-# Each line is <cost charged>\t<message usage>; the costs add up to that
-# run's total_cost_usd, which priced the output tokens the result event
-# counts rather than the fewer the assistant events show.
-FP_U1='{"input_tokens": 2, "cache_creation_input_tokens": 9619, "cache_read_input_tokens": 11382, "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 9619}, "output_tokens": 16}'
-FP_U2='{"input_tokens": 2, "cache_creation_input_tokens": 245, "cache_read_input_tokens": 21001, "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 245}, "output_tokens": 4}'
-FP_TAB=$(printf '\t')
+# _fp_sjob <jq filter> — of the scratch job's job.json.
+_fp_sjob() { jq -r "$1" "$FP_SF/jobs/issue-1/job.json" 2>/dev/null; }
+# _fp_spolls [file] — what each of the scratch worker's await calls printed,
+# from the scratch job's io poll record (default) or a copy of it.
+_fp_spolls() {
+  jq -r '.printed' "${1:-$FP_IO/out/await-polls.jsonl}" 2>/dev/null | tr '\n' ' ' | sed 's/ $//'
+}
+# _fp_npolls — the number of await calls the scratch job's poll record holds.
+_fp_npolls() { if [ -f "$FP_IO/out/await-polls.jsonl" ]; then grep -c . "$FP_IO/out/await-polls.jsonl"; else echo 0; fi; }
+# _fp_launched — wait for the scratch launcher's lease and register the
+# launcher, so the scenario's end stops it.
+_fp_launched() {
+  local lease="$FP_SF/jobs/issue-1/directives/$FP_D.lease.json"
+  fe_wait_for 120 "[ -f '$lease' ]" || return 1
+  FP_LP=$(jq -r '.launcher_pid' "$lease")
+  _fe_register "$FP_LP"
+}
+# _fp_sresult — wait for the scratch directive's result and its launcher's end.
+_fp_sresult() {
+  [ -n "$FP_LP" ] || return 1
+  fe_wait_for 240 "[ -f '$FP_SF/jobs/issue-1/results/$FP_D.json' ]" || return 1
+  fe_wait_for 60 "! kill -0 $FP_LP 2>/dev/null"
+}
 
-# _fp_p14_priced <name> <description> <model> <line>... — a P14 scenario
+# _fp_p14_drive [--no-answer] — the default-mode session against the scratch
+# factory: next (the heartbeat), the launch step, wait for the worker's
+# question in the clone's store, next (row 67 holds it), then (without
+# --no-answer) _fp_answer_scratch.
+_fp_p14_drive() {
+  [ -n "$FP_SM" ] || return 1
+  _fp_ss "$FP_W" next --executor interactive
+  e2e_expect_equal 0 "$E2E_RC" "the session's first next ($E2E_ERR)"
+  FP_TL=$SECONDS
+  _fp_ss "$FP_CW" launch "$FP_D"
+  e2e_expect_equal "0 LAUNCHED directive=$FP_D" "$E2E_RC $E2E_OUT" "the launch step ($E2E_ERR)"
+  _fp_launched || return 1
+  fe_wait_for 180 "[ -f '$(_fp_sjob .worktree)/.flow/questions/$FP_Q.yaml' ]" || return 1
+  _fp_ss "$FP_W" next --executor interactive
+  e2e_expect_equal 0 "$E2E_RC" "the holding next ($E2E_ERR)"
+  [ "${1:-}" = --no-answer ] && return 0
+  _fp_answer_scratch
+}
+
+# _fp_answer_scratch — question, answer --choice 1 and the next that applies
+# it (row 67c), then the run's result, wait and status.
+_fp_answer_scratch() {
+  [ -n "$FP_LP" ] || return 1
+  _fp_ss "$FP_W" question "$FP_Q"
+  e2e_expect_equal 0 "$E2E_RC" "question ($E2E_OUT $E2E_ERR)"
+  _fp_ss "$FP_W" answer "$FP_Q" --choice 1
+  e2e_expect_equal 0 "$E2E_RC" "answer ($E2E_OUT $E2E_ERR)"
+  _fp_ss "$FP_W" next --executor interactive
+  e2e_expect_equal 0 "$E2E_RC" "the next that applies the answer ($E2E_ERR)"
+  _fp_sresult
+  _fp_ss "$FP_W" wait --max-seconds 1
+  _fp_ss "$FP_W" status
+}
+
+# _fp_p14_run [--after-polls <n>] [scratch arguments] — setup, the scratch
+# step (await waits up to --poll-seconds, default 60 here, so one call
+# waits for the answer), the session's drive, the answer once n await calls
+# came back (default none waited for), and --step record.
+_fp_p14_run() {
+  local after=0
+  if [ "${1:-}" = --after-polls ]; then after=$2; shift 2; fi
+  _fp_sint --mode default
+  _fp_scratch --poll-seconds 60 "$@" || return 1
+  _fp_p14_drive --no-answer || return 1
+  [ "$after" = 0 ] || fe_wait_for 180 "[ \$(_fp_npolls) -ge $after ]"
+  _fp_answer_scratch
+  _fp_sint --step record
+}
+
+# _fp_p14_priced <name> <description> <model> <line>... — a scratch scenario
 # whose stand-in reports the model and gives its nth message the nth line's
-# cost and usage, and replies continued after its last call.
+# cost and usage (the last line every later message), and replies continued
+# after its last call. The first message is the question's add, the next the
+# first await call.
 _fp_p14_priced() {
-  _fp_p14_scenario "$1" "$2" 0.01
+  _fp_scratch_scenario "$1" "$2"
   printf '%s\n' "$3" > "$E2E_BIN/claude-model"
   printf 'continued\n' > "$E2E_BIN/claude-final-text"
   shift 3
@@ -5065,177 +5177,292 @@ _fp_facts() {   # <expression over d> — of P14's facts.json
   _fp_get "$E2E_REPO/.flow/factory/evidence/P14-1/facts.json" "$1"
 }
 
-_fp_polls() {   # what each await call printed, in order
-  python3 -c 'import json, sys
-print(" ".join(json.loads(l)["printed"] for l in open(sys.argv[1], encoding="utf-8")))' "$E2E_REPO/.flow/factory/evidence/P14-1/polls.jsonl" 2>/dev/null
-}
+# Usage of the real worker's two turns, Claude Code 2.1.322 under Opus 5.5:
+# the first writes the system prompt to the cache, the second is one poll.
+# Each line is <cost charged>\t<message usage>; the costs add up to that
+# run's total_cost_usd, which priced the output tokens the result event
+# counts rather than the fewer the assistant events show. U1 prices at
+# $0.0795564 and U2 at $0.0062482 (MODEL_PRICES, Opus 5.5: 2 input tokens at
+# $4, 9619 1-hour cache writes at $8, 11382 cache reads at $0.20 and 16
+# output tokens at $20 per million; and 2, 245, 21001 and 4).
+FP_U1='{"input_tokens": 2, "cache_creation_input_tokens": 9619, "cache_read_input_tokens": 11382, "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 9619}, "output_tokens": 16}'
+FP_U2='{"input_tokens": 2, "cache_creation_input_tokens": 245, "cache_read_input_tokens": 21001, "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 245}, "output_tokens": 4}'
+FP_TAB=$(printf '\t')
 
-_flow_test_begin "interactive: P14's stand-in worker continues after the answer within \$1 per 30 minutes, deferred to 1c (I5, I6, I10)"
-_fp_p14_priced fp-int-p14 "the worker holds its question and polls every 3 s; while it is held the session runs --step record, which gets the lock at once and names P14 as still running; the session answers 4 s after that; each poll after the first turn prices at \$0.006248, \$0.11 per 30 minutes at one poll per 100 s: every checked part is go, P14 is deferred to the real await, the P9 entry --step record wrote is kept, and a later --step record names P14's result" claude-opus-5-5 "0.0795564$FP_TAB$FP_U1" "0.0062482$FP_TAB$FP_U2"
-_fp_int --step setup --mode default
-_fp_answer_later 4 record
-_fp_int --step p14 --poll-seconds 3 --hold-seconds 120
-wait "$FP_ANSWERER"
+_flow_test_begin "interactive: P14 holds its question through the real await and continues, with the stage timeout suspended (10, IS1, IS2, IS8)"
+FP_D10="a scratch factory's build directive launched by the plugin copy: its worker (the stand-in running the probe"
+FP_D10+=" prompt's RUN: lines) stores the question and calls the shipped await every 2 s; the session's next holds it"
+FP_D10+=" (row 67) and its answer comes after the 20 s stage timeout would have fired: await prints ANSWERED in the"
+FP_D10+=" same run, no row 43, the stage timeout did not fire, the hold ends answered, real_await and P14 go,"
+FP_D10+=" stand_in false, polls in the entry's facts; the record step removes the scratch checkout, its worker area"
+FP_D10+=" and the job's temp folder"
+_fp_scratch_scenario fp-int-p14-real-await "$FP_D10"
+printf 'claude-opus-5-5\n' > "$E2E_BIN/claude-model"
+printf 'continued\n' > "$E2E_BIN/claude-final-text"
+printf '%s\n' "0.0795564$FP_TAB$FP_U1" "0.0062482$FP_TAB$FP_U2" > "$E2E_BIN/claude-turn-usage"
+_fp_sset '.flow.factory.worker.stages.build.timeoutSeconds = 20 | .flow.factory.askHoldPolls = 500'
+_fp_sint --mode default
+e2e_expect_out "--step scratch"
+_fp_scratch --poll-seconds 2
+e2e_expect_equal 0 "$E2E_RC" "the scratch step ($E2E_OUT $E2E_ERR)"
+_fp_p14_drive --no-answer
+e2e_expect_equal held "$(jq -r .hold "$FP_SF/jobs/issue-1/questions/$FP_Q.json" 2>/dev/null)" "the hold after the holding next"
+# The hold must start before the stage timeout (20 s after the launch) and
+# last past it, or the scenario does not test the suspension.
+e2e_expect_equal yes "$([ $((SECONDS - FP_TL)) -lt 18 ] && echo yes || echo "no: $((SECONDS - FP_TL)) s")" "the question was held within 18 s of the launch"
+fe_wait_for 90 "[ \$((SECONDS - FP_TL)) -ge 28 ]"
+_fp_answer_scratch
+FP_ROOT=$(dirname "$FP_SM")
+FP_AREA=$(dirname "$(dirname "$(dirname "$FP_IO")")")
+FP_TMP=$(fe_job_tmp "$FP_IO")
+_fp_sint --step record
+e2e_expect_equal 0 "$E2E_RC" "the record step ($E2E_OUT $E2E_ERR)"
+FP_EV="$E2E_REPO/.flow/factory/evidence/P14-1"
+FP_POLLS=$(_fp_spolls "$FP_EV/polls.jsonl")
+case "$FP_POLLS" in WAITING*ANSWERED) FP_HAS=yes ;; *) FP_HAS=no ;; esac
+e2e_expect_equal yes "$FP_HAS" "the scratch worker's await lines: WAITING first, ANSWERED last ($FP_POLLS)"
+fe_mask_text "($FP_POLLS)" '(<polls>)'
+e2e_expect_equal '{"continues_after_answer": "go", "cost_per_30_minutes": "go", "polls_within_limit": "go", "real_await": "go"}' "$(_fp_parts P14)" "every P14 part"
+e2e_expect_equal "go false yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s %s" % (d["probes"]["P14"]["result"], str(d["probes"]["P14"]["stand_in"]).lower(), "yes" if d["probes"]["P14"]["facts"]["polls"] == len("'"$FP_POLLS"'".split()) else d["probes"]["P14"]["facts"])')" "P14 result, stand_in, and polls in the entry's facts equal to the await calls"
+e2e_expect_equal "0 answered 1" "$({ cat "$FP_EV/launcher.log" 2>/dev/null || true; } | grep -c 'stage timeout') $(jq -r .hold "$FP_EV/hold.json") $(_fp_get "$FP_EV/facts.json" 'd["launches"]')" "stage timeout lines, the hold at the end, launches"
+e2e_expect_equal "" "$(jq -r 'select(.type == "transition" and .row == "43") | .row' "$FP_EV/events.jsonl")" "row 43 transitions"
+e2e_expect_equal yes "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if d["spend"]["spent_usd"] > 0 and d["probes"]["P14"]["cost_usd"] == d["spend"]["spent_usd"] else d["spend"]')" "the run's charged cost replaced the reservation in the spend"
+e2e_expect_equal "absent absent absent" "$([ -e "$FP_ROOT" ] && echo present || echo absent) $([ -e "$FP_AREA" ] && echo present || echo absent) $([ -e "$FP_TMP" ] && echo present || echo absent)" "the scratch root, its worker area and the job's temp folder after the record step"
+
+_flow_test_begin "interactive: with no presence the shipped await parks the P14 worker, and real_await is not go (11, IS3)"
+FP_D11="the session's heartbeat is an hour old when the question is stored and presenceTimeoutSeconds is 300:"
+FP_D11+=" a headless next leaves the question to await (row 67b parks the hold), await prints PARK, the worker stops"
+FP_D11+=" (worker_parked): real_await no-go or not_run, never go, and P14 not go"
+_fp_scratch_scenario fp-int-p14-presence-lost "$FP_D11"
+_fp_sint --mode default
+_fp_scratch --poll-seconds 2
+_fp_ss "$FP_W" next --executor interactive
+e2e_expect_equal 0 "$E2E_RC" "the session's first next ($E2E_ERR)"
+_fp_ss "$FP_CW" launch "$FP_D"
+e2e_expect_equal "0 LAUNCHED directive=$FP_D" "$E2E_RC $E2E_OUT" "the launch step ($E2E_ERR)"
+_fp_launched
+fe_wait_for 180 "[ -f '$(_fp_sjob .worktree)/.flow/questions/$FP_Q.yaml' ]"
+jq --arg at "$("$(fe_python)" -I -c 'import time; print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3600)))')" \
+  '.heartbeat_at = $at' "$FP_SF/executors/interactive.json" > "$FP_SF/executors/interactive.json.t" \
+  && mv "$FP_SF/executors/interactive.json.t" "$FP_SF/executors/interactive.json"
+_fp_ss "$FP_W" next --executor headless
+e2e_expect_equal 0 "$E2E_RC" "the headless next ($E2E_ERR)"
+_fp_sresult
+_fp_sint --step record
+e2e_expect_equal 0 "$E2E_RC" "the record step ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal PARK "$(_fp_spolls "$E2E_REPO/.flow/factory/evidence/P14-1/polls.jsonl" | awk '{print $NF}')" "await's last line"
+e2e_expect_equal "worker_parked" "$(jq -r .event "$E2E_REPO/.flow/factory/evidence/P14-1/result.json")" "the run's event"
+e2e_expect_equal yes "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if d["probes"]["P14"]["parts"]["real_await"]["result"] in ("no-go", "not_run") and d["probes"]["P14"]["result"] != "go" else d["probes"]["P14"]')" "real_await no-go or not_run, and P14 not go"
+
+_flow_test_begin "interactive: a worker that stores its question and never calls await leaves real_await not run (12c, IS1)"
+_fp_scratch_scenario fp-int-p14-no-await "the stand-in skips the prompt's await line: it stores the question and ends; the post-stage check fails the stage (question_unanswered); real_await not_run, never go"
+printf 'flow-factory.sh await\n' > "$E2E_BIN/claude-skip-steps"
+_fp_sint --mode default
+_fp_scratch --poll-seconds 2
+_fp_ss "$FP_W" next --executor interactive
+_fp_ss "$FP_CW" launch "$FP_D"
+e2e_expect_equal "0 LAUNCHED directive=$FP_D" "$E2E_RC $E2E_OUT" "the launch step ($E2E_ERR)"
+_fp_launched
+_fp_sresult
+_fp_sint --step record
+e2e_expect_equal 0 "$E2E_RC" "the record step ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "not_run none" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P14"]["parts"]["real_await"]["result"], d["probes"]["P14"].get("facts", "none"))')" "real_await, and the entry's facts (polls is at least 1 when given)"
+e2e_expect_equal "stage_failed" "$(jq -r .event "$E2E_REPO/.flow/factory/evidence/P14-1/result.json")" "the run's event"
+
+_flow_test_begin "interactive: the scratch directive is capped at P14's limit, reserved before the launch step and replaced by the run's cost (fp-int-p14-spend, IS4)"
+FP_DS="the person's build budget is 20 USD (its third less the allowance would give 6.16); the stand-in's first turn"
+FP_DS+=" costs 0.30 and every later one nothing, and it skips the await line so the run ends at once: the directive"
+FP_DS+=" holds max_budget_cap_usd 1.0, the stand-in's argv --max-budget-usd 1, spent_usd rises by 1.0 when the"
+FP_DS+=" scratch step prints its steps and ends 0.30 above where it started; then with 0.50 of room the scratch step"
+FP_DS+=" prints no launch step and records P14 not_run (budget)"
+_fp_scratch_scenario fp-int-p14-spend "$FP_DS"
+printf 'flow-factory.sh await\n' > "$E2E_BIN/claude-skip-steps"
+printf '%s\n' "0.3$FP_TAB$FP_U2" "0$FP_TAB$FP_U2" > "$E2E_BIN/claude-turn-usage"
+_fp_sset '.flow.factory.worker.stages.build.maxBudgetUsd = 20'
+_fp_record_spend() { _fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]'; }
+FP_S0=$(_fp_record_spend)
+_fp_sint --mode default
+_fp_scratch --poll-seconds 2
+e2e_expect_equal "1.0 $(python3 -c "print(round($FP_S0 + 1, 6))")" "$(jq -r .max_budget_cap_usd "$FP_SF/jobs/issue-1/directives/$FP_D.json") $(_fp_record_spend)" "the directive's cap and spent_usd once the steps are printed"
+_fp_ss "$FP_W" next --executor interactive
+_fp_ss "$FP_CW" launch "$FP_D"
+_fp_launched
+_fp_sresult
+e2e_expect_equal "1 1" "$(grep -c -- '--max-budget-usd 1\( \|$\)' "$E2E_BIN/claude-launches.log") $(wc -l < "$E2E_BIN/claude-launches.log" | tr -d ' ')" "launches with --max-budget-usd 1, and launches"
+_fp_sint --step record
+e2e_expect_equal "$(python3 -c "print(round($FP_S0 + 0.3, 6))") 0.3" "$(_fp_record_spend) $(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["cost_usd"]')" "spent_usd after the record step, and P14's cost"
+e2e_describe "the cap has 0.50 of room: no launch step, P14 not_run (budget), spent unchanged"
+fe_record_edit 'd["spend"]["spent_usd"] = 24.5'
+_fp_scratch --poll-seconds 2
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "yes" "$(grep -q '^PROBE_INTERACTIVE=' "$E2E_DIR/record.out" && echo yes || echo no)" "--step record ran while P14 held its question ($(cat "$E2E_DIR/record.out"))"
-e2e_expect_equal '["P14"] no' "$(sed -n 's/^PROBE_INTERACTIVE=//p' "$E2E_DIR/record.out" | python3 -c 'import json, sys
+e2e_expect_line "INTERACTIVE_SCRATCH=none reason=budget"
+e2e_expect_no_out "SCRATCH_STEP="
+e2e_expect_equal "not_run budget 24.5" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s %s" % (d["probes"]["P14"]["result"], d["probes"]["P14"]["reason"], d["spend"]["spent_usd"])')" "P14 and spent_usd"
+
+_flow_test_begin "interactive: the launch step starts the copy's launcher detached, and the worker gets the probe's prompt (12a, IS5)"
+_fp_scratch_scenario fp-int-p9-executor-launch "the stand-in sleeps 4 s before its first step: the lease names a launcher pid that is alive after the launch step returned, in a process group other than the step's, and the stand-in's prompt is the plugin copy's build template, holding the probe's add and await lines for the scratch question"
+printf 'sleep 4\n' > "$E2E_BIN/claude-script"
+_fp_sint --mode default
+_fp_scratch --poll-seconds 2
+_fp_ss "$FP_W" next --executor interactive
+_fp_ss "$FP_CW" launch "$FP_D"
+FP_STEP_PGID=$(cat "$E2E_DIR/session-s1/queue/$FE_SESSION_LAST.pid" 2>/dev/null)
+e2e_expect_equal "0 LAUNCHED directive=$FP_D" "$E2E_RC $E2E_OUT" "the launch step ($E2E_ERR)"
+_fp_launched
+e2e_expect_equal "alive yes" "$(kill -0 "$FP_LP" 2>/dev/null && echo alive || echo dead) $([ "$(/bin/ps -o pgid= -p "$FP_LP" | tr -d ' ')" != "$FP_STEP_PGID" ] && echo yes || echo no)" "the launcher after the step returned, and a process group other than the step's"
+fe_wait_for 60 "[ -f '$E2E_BIN/claude-prompt-1.txt' ]"
+fe_wait_for 180 "[ -f '$(_fp_sjob .worktree)/.flow/questions/$FP_Q.yaml' ]"
+e2e_expect_equal same "$(cmp -s "$E2E_BIN/claude-prompt-1.txt" "$(dirname "$FP_SM")/plugin/templates/factory/build.prompt.md" && echo same || echo differs)" "the stand-in's prompt and the copy's build template"
+e2e_expect_equal "yes yes" "$(grep -q "^RUN: FLOW_QUESTION_ID_HINT=$FP_Q .*/plugin/bin/flow-question.sh add " "$E2E_BIN/claude-prompt-1.txt" && echo yes || echo no) $(grep -q "^RUN: .*/plugin/bin/flow-factory.sh await $FP_Q --max-seconds 2$" "$E2E_BIN/claude-prompt-1.txt" && echo yes || echo no)" "the prompt's add and await lines for the scratch question, from the copy"
+_fp_ss "$FP_W" next --executor interactive
+_fp_answer_scratch
+_fp_sint --step record
+
+_flow_test_begin "interactive: next in the scratch factory writes nothing to GitHub and sends no write check (12b, IS6)"
+_fp_scratch_scenario fp-int-scratch-no-gh "P3's facts name the write-check stub; the gh world holds issue 1 labelled flow:factory; the scratch factory's next --executor interactive, its launch and the answer path: no post, issue 1's labels unchanged, and the stub gets only the environment re-run's three writes built to be refused (the scratch's first next finds no env_recheck_at; plan 1c B21 step 8)"
+fe_world_issue 1 "A scratch issue" "Nothing to do."
+fe_world_label 1 flow:factory wrt write 2026-11-16T00:00:00Z
+e2e_stub_start recheck '{"status": 403, "body": {"message": "no"}}'
+fe_record_token_check "$(e2e_stub_url recheck)"
+FP_LABELS=$(jq -c '.issues["1"].labels' "$FE_WORLD")
+_fp_p14_run
+e2e_expect_equal "" "$(fe_world_posts)" "posts in the gh world"
+e2e_expect_equal "$FP_LABELS" "$(jq -c '.issues["1"].labels' "$FE_WORLD")" "issue 1's labels"
+FP_LOG=$(e2e_stub_log recheck)
+e2e_expect_equal "POST /repos/flow-e2e/scratch/labels|POST /repos/flow-e2e/scratch/pulls|PUT /repos/flow-e2e/scratch/contents/flow-factory-probe-write-check.txt" "$(python3 - "$FP_LOG" <<'PY2'
+import json, sys
+try:
+    lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+except OSError:
+    lines = []
+print("|".join("%s %s" % (r["method"], r["path"]) for r in map(json.loads, lines)))
+PY2
+)" "the requests the write-check stub received"
+
+_flow_test_begin "interactive: P14's worker continues after the answer within \$1 per 30 minutes, and --step record names it running until then (I5, I6, I10)"
+_fp_p14_priced fp-int-p14 "the worker's one await call waits for the answer; --step record while it waits names P14 as running and gives no P14 result; the session answers; each turn after the first prices at \$0.006248 and is charged that: \$0.11 per 30 minutes at one poll per 100 s: every part is go, P14 is go, and a later --step record names P14's result" claude-opus-5-5 "0.0795564$FP_TAB$FP_U1" "0.0062482$FP_TAB$FP_U2"
+_fp_sint --mode default
+_fp_scratch --poll-seconds 60
+_fp_p14_drive --no-answer
+_fp_sint --step record
+e2e_expect_equal '["P14"] no' "$(printf '%s\n' "$E2E_OUT" | sed -n 's/^PROBE_INTERACTIVE=//p' | python3 -c 'import json, sys
 d = json.load(sys.stdin)
-print(json.dumps(d.get("running")), "yes" if "P14" in d["probes"] else "no")')" "--step record during the hold: P14 running, and no P14 result"
-e2e_expect_equal "not_run default" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P9"]["result"], d["groups"]["interactive"]["keyed_on"].get("permission_modes"))')" "the P9 entry and permission_modes --step record wrote, after P14"
-fe_mask_back "$(sed -n 's/^ANSWER_RECORDED question=\([0-9a-f][0-9a-f]*\).*/\1/p' "$E2E_DIR/answer.out")" '<question id>'
-e2e_expect_equal "yes" "$(grep -q '^ANSWER_RECORDED' "$E2E_DIR/answer.out" && echo yes || echo no)" "the session's answer was taken ($(cat "$E2E_DIR/answer.out"))"
-e2e_expect_equal '{"continues_after_answer": "go", "cost_per_30_minutes": "go", "polls_within_limit": "go", "real_await": "deferred"}' "$(_fp_parts P14)" "every P14 part"
-e2e_expect_equal "deferred synaptiai/synapti-marketplace#356 true" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s %s" % (d["probes"]["P14"]["result"], d["probes"]["P14"].get("deferred_to"), str(d["probes"]["P14"]["stand_in"]).lower())')" "P14 result, deferred_to and stand_in"
-FP_POLLS=$(_fp_polls)
-FP_HAS=no
-case "$FP_POLLS" in WAITING*ANSWERED) FP_HAS=yes ;; esac
-e2e_expect_equal "yes" "$FP_HAS" "the polls: WAITING first, ANSWERED last ($FP_POLLS)"
-e2e_expect_equal "1" "$(_fp_launches)" "claude -p starts (no relaunch)"
-e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if d["spend"]["spent_usd"] > 0 and d["probes"]["P14"]["cost_usd"] == d["spend"]["spent_usd"] else d["spend"]')" "the run's cost is charged to P14 and the spend"
-e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if "per poll" in d["probes"]["P14"]["parts"]["cost_per_30_minutes"]["reason"] else d["probes"]["P14"]["parts"]["cost_per_30_minutes"]["reason"]')" "the cost part gives the cost per poll"
+print(json.dumps(d.get("running")), "yes" if "P14" in d["probes"] else "no")')" "--step record while the worker waits: P14 running, and no P14 result"
+_fp_answer_scratch
+_fp_sint --step record
+e2e_expect_equal '{"continues_after_answer": "go", "cost_per_30_minutes": "go", "polls_within_limit": "go", "real_await": "go"}' "$(_fp_parts P14)" "every P14 part"
+e2e_expect_equal "ANSWERED" "$(_fp_spolls "$E2E_REPO/.flow/factory/evidence/P14-1/polls.jsonl")" "the polls"
+e2e_expect_equal "1" "$(wc -l < "$E2E_BIN/claude-launches.log" | tr -d ' ')" "claude starts (no relaunch)"
 e2e_expect_equal "0.006248 0.112468" "$(_fp_facts '"%s %s" % (d["pricing"]["per_poll_usd"], d["pricing"]["per_30_minutes_usd"])')" "the priced cost per poll and per 30 minutes"
-_fp_int --step record
-e2e_expect_equal '[] deferred evidence/P14-1' "$(printf '%s\n' "$E2E_OUT" | sed -n 's/^PROBE_INTERACTIVE=//p' | python3 -c 'import json, sys
+e2e_expect_equal '[] go evidence/P14-1' "$(printf '%s\n' "$E2E_OUT" | sed -n 's/^PROBE_INTERACTIVE=//p' | python3 -c 'import json, sys
 d = json.load(sys.stdin)
-print(json.dumps(d.get("running")), d["probes"].get("P14"), d["evidence"].get("P14"))')" "--step record after P14 ended: nothing running, and P14's result"
-e2e_expect_equal "not_run deferred" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P9"]["result"], d["probes"]["P14"]["result"])')" "the record holds both P9 and P14"
+print(json.dumps(d.get("running")), d["probes"].get("P14"), d["evidence"].get("P14"))')" "--step record after the run ended: nothing running, and P14's result"
 
 _flow_test_begin "interactive: P14 priced from the real worker's turns: the first turn's cache write is not a poll's cost (I6, I13)"
-_fp_p14_priced fp-int-p14-real "the real numbers: Opus 5.5, one poll answered at once and a closing reply, \$0.089585 for the run, each message printed as two events; the first turn writes 9619 tokens to the 1-hour cache, the second reads 21001 and prices at \$0.006248; the \$0.00378 of the bill the usage does not price (output the assistant events under-report) is added to the one poll after the first turn: the poll costs \$0.010028, \$0.181 per 30 minutes, and the cost part is go" claude-opus-5-5 "0.0795564$FP_TAB$FP_U1" "0.0100282$FP_TAB$FP_U2"
+_fp_p14_priced fp-int-p14-real "the real numbers: Opus 5.5, each message printed as two events; the add (the first turn) writes 9619 tokens to the 1-hour cache, the await call and the closing reply each read 21001 and price at \$0.006248 but are charged \$0.0100282; the \$0.00756 of the bill the usage does not price is shared between the two turns after the first: the poll costs \$0.010028, \$0.181 per 30 minutes, and the cost part is go" claude-opus-5-5 "0.0795564$FP_TAB$FP_U1" "0.0100282$FP_TAB$FP_U2"
 : > "$E2E_BIN/claude-split-turns"
-_fp_int --step setup --mode default
-_fp_answer_later 1
-_fp_int --step p14 --poll-seconds 20 --hold-seconds 120
-wait "$FP_ANSWERER"
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "ANSWERED" "$(_fp_polls)" "the polls"
+_fp_p14_run
 e2e_expect_equal "go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["parts"]["cost_per_30_minutes"]["result"]')" "cost part ($(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["parts"]["cost_per_30_minutes"]["reason"]'))"
-e2e_expect_equal "claude-opus-5-5 [0.079556, 0.006248] 0.085805 0.089585 0.006248 0.00378 0.010028 0.180508" "$(_fp_facts '"%s %s %s %s %s %s %s %s" % (d["pricing"]["model"], json.dumps(d["pricing"]["turn_costs_usd"]), d["pricing"]["priced_usd"], d["pricing"]["total_cost_usd"], d["pricing"]["dearest_turn_usd"], d["pricing"]["unpriced_usd"], d["pricing"]["per_poll_usd"], d["pricing"]["per_30_minutes_usd"])')" "the pricing facts: per turn, their sum, the run's total, the dearest turn after the first, the bill the turns do not price, per poll and per 30 minutes"
-e2e_expect_equal "deferred true" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P14"]["result"], str(d["probes"]["P14"]["stand_in"]).lower())')" "P14 result and stand_in"
+e2e_expect_equal "claude-opus-5-5 [0.079556, 0.006248, 0.006248] 0.092053 0.099613 0.006248 0.00756 0.010028 0.180508" "$(_fp_facts '"%s %s %s %s %s %s %s %s" % (d["pricing"]["model"], json.dumps(d["pricing"]["turn_costs_usd"]), d["pricing"]["priced_usd"], d["pricing"]["total_cost_usd"], d["pricing"]["dearest_turn_usd"], d["pricing"]["unpriced_usd"], d["pricing"]["per_poll_usd"], d["pricing"]["per_30_minutes_usd"])')" "the pricing facts: per turn, their sum, the run's total, the dearest turn after the first, the bill the turns do not price, per poll and per 30 minutes"
+e2e_expect_equal "go false" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P14"]["result"], str(d["probes"]["P14"]["stand_in"]).lower())')" "P14 result and stand_in"
 
 _flow_test_begin "interactive: cache writes the usage does not split are priced as 5-minute writes (I13)"
-_fp_p14_priced fp-int-p14-5m "Sonnet 5.5, and usage with no cache_creation split: the poll's 1000 written tokens price at \$2.50 per million, so the poll costs \$0.004604" claude-sonnet-5-5 "0.021404$FP_TAB{\"input_tokens\": 2, \"cache_creation_input_tokens\": 8000, \"cache_read_input_tokens\": 12000, \"output_tokens\": 20}" "0.004604$FP_TAB{\"input_tokens\": 2, \"cache_creation_input_tokens\": 1000, \"cache_read_input_tokens\": 20000, \"output_tokens\": 10}"
-_fp_int --step setup --mode default
-_fp_answer_later 1
-_fp_int --step p14 --poll-seconds 20 --hold-seconds 120
-wait "$FP_ANSWERER"
-e2e_expect_equal "[0.021404, 0.004604] go" "$(_fp_facts 'json.dumps(d["pricing"]["turn_costs_usd"])') $(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["parts"]["cost_per_30_minutes"]["result"]')" "the turns' prices and the cost part"
+_fp_p14_priced fp-int-p14-5m "Sonnet 5.5, and usage with no cache_creation split: the await call's and the reply's 1000 written tokens price at \$2.50 per million, so each costs \$0.004604" claude-sonnet-5-5 "0.021404$FP_TAB{\"input_tokens\": 2, \"cache_creation_input_tokens\": 8000, \"cache_read_input_tokens\": 12000, \"output_tokens\": 20}" "0.004604$FP_TAB{\"input_tokens\": 2, \"cache_creation_input_tokens\": 1000, \"cache_read_input_tokens\": 20000, \"output_tokens\": 10}"
+_fp_p14_run
+e2e_expect_equal "[0.021404, 0.004604, 0.004604] go" "$(_fp_facts 'json.dumps(d["pricing"]["turn_costs_usd"])') $(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["parts"]["cost_per_30_minutes"]["result"]')" "the turns' prices and the cost part"
 
-_flow_test_begin "interactive: P14 cannot be priced: an unknown model, a bill the turns do not explain, or no turn after the first (I14)"
+_flow_test_begin "interactive: P14 cannot be priced: an unknown model, or a bill the turns do not explain (I14)"
 _fp_p14_priced fp-int-p14-unpriced "the run reports a model with no price row: the cost part is not_run and names the model, and P14 is not_run" claude-unknown-1-0 "0.0795564$FP_TAB$FP_U1" "0.0100282$FP_TAB$FP_U2"
-_fp_int --step setup --mode default
-_fp_answer_later 1
-_fp_int --step p14 --poll-seconds 20 --hold-seconds 120
-wait "$FP_ANSWERER"
+_fp_p14_run
 e2e_expect_equal "not_run not_run" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P14"]["parts"]["cost_per_30_minutes"]["result"], d["probes"]["P14"]["result"])')" "cost part and P14"
 e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if "claude-unknown-1-0" in d["probes"]["P14"]["parts"]["cost_per_30_minutes"]["reason"] else d["probes"]["P14"]["parts"]["cost_per_30_minutes"]["reason"]')" "the reason names the model"
 _fp_p14_priced fp-int-p14-unexplained "each turn is charged twice what its usage prices at, so the priced turns are half the run's total: the cost part is not_run, and facts keep both sums" claude-opus-5-5 "0.1591128$FP_TAB$FP_U1" "0.0124964$FP_TAB$FP_U2"
-_fp_int --step setup --mode default
-_fp_answer_later 1
-_fp_int --step p14 --poll-seconds 20 --hold-seconds 120
-wait "$FP_ANSWERER"
-e2e_expect_equal "not_run" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["parts"]["cost_per_30_minutes"]["result"]')" "cost part"
-e2e_expect_equal "0.085805 0.171609" "$(_fp_facts '"%s %s" % (d["pricing"]["priced_usd"], d["pricing"]["total_cost_usd"])')" "the priced sum and the run's total"
+_fp_p14_run
+e2e_expect_equal "not_run 0.092053 0.184106" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["parts"]["cost_per_30_minutes"]["result"]') $(_fp_facts '"%s %s" % (d["pricing"]["priced_usd"], d["pricing"]["total_cost_usd"])')" "cost part, the priced sum and the run's total"
 _fp_p14_priced fp-int-p14-over "each turn is charged 0.7 times what its usage prices at, so the priced turns are 43% over the run's total: the cost part is not_run" claude-opus-5-5 "0.0556895$FP_TAB$FP_U1" "0.0043737$FP_TAB$FP_U2"
-_fp_int --step setup --mode default
-_fp_answer_later 1
-_fp_int --step p14 --poll-seconds 20 --hold-seconds 120
-wait "$FP_ANSWERER"
-e2e_expect_equal "not_run 0.085805 0.060063" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["parts"]["cost_per_30_minutes"]["result"]') $(_fp_facts '"%s %s" % (d["pricing"]["priced_usd"], d["pricing"]["total_cost_usd"])')" "cost part, the priced sum and the run's total"
+_fp_p14_run
+e2e_expect_equal "not_run 0.092053 0.064437" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["parts"]["cost_per_30_minutes"]["result"]') $(_fp_facts '"%s %s" % (d["pricing"]["priced_usd"], d["pricing"]["total_cost_usd"])')" "cost part, the priced sum and the run's total"
 _fp_p14_priced fp-int-p14-under30 "each turn is charged its price over 0.7, so the priced turns are 30% under the run's total: the cost part is not_run" claude-opus-5-5 "0.113652$FP_TAB$FP_U1" "0.008926$FP_TAB$FP_U2"
-_fp_int --step setup --mode default
-_fp_answer_later 1
-_fp_int --step p14 --poll-seconds 20 --hold-seconds 120
-wait "$FP_ANSWERER"
-e2e_expect_equal "not_run 0.085805 0.122578" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["parts"]["cost_per_30_minutes"]["result"]') $(_fp_facts '"%s %s" % (d["pricing"]["priced_usd"], d["pricing"]["total_cost_usd"])')" "cost part, the priced sum and the run's total"
-_fp_p14_priced fp-int-p14-oneturn "the worker's only turn is the poll that got the answer, with no reply after it: there is no turn after the first to price, so the cost part is not_run" claude-opus-5-5 "0.0795564$FP_TAB$FP_U1"
-rm -f "$E2E_BIN/claude-final-text"
-_fp_int --step setup --mode default
-_fp_answer_later 1
-_fp_int --step p14 --poll-seconds 20 --hold-seconds 120
-wait "$FP_ANSWERER"
-e2e_expect_equal "ANSWERED not_run not_run" "$(_fp_polls) $(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P14"]["parts"]["cost_per_30_minutes"]["result"], d["probes"]["P14"]["result"])')" "the polls, the cost part and P14"
+_fp_p14_run
+e2e_expect_equal "not_run 0.092053 0.131504" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["parts"]["cost_per_30_minutes"]["result"]') $(_fp_facts '"%s %s" % (d["pricing"]["priced_usd"], d["pricing"]["total_cost_usd"])')" "cost part, the priced sum and the run's total"
 
 _flow_test_begin "interactive: priced turns within 25% of the run's total either way are used (I14)"
-_fp_p14_priced fp-int-p14-under20 "each turn is charged its price over 0.8, so the priced turns are 20% under the run's total: the cost part is go, and the \$0.021451 the turns do not price is added to the one poll, \$0.027699 a poll" claude-opus-5-5 "0.0994455$FP_TAB$FP_U1" "0.0078103$FP_TAB$FP_U2"
-_fp_int --step setup --mode default
-_fp_answer_later 1
-_fp_int --step p14 --poll-seconds 20 --hold-seconds 120
-wait "$FP_ANSWERER"
-e2e_expect_equal "go 0.021451 0.027699 0.498589" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["parts"]["cost_per_30_minutes"]["result"]') $(_fp_facts '"%s %s %s" % (d["pricing"]["unpriced_usd"], d["pricing"]["per_poll_usd"], d["pricing"]["per_30_minutes_usd"])')" "cost part, the bill the turns do not price, per poll and per 30 minutes"
+_fp_p14_priced fp-int-p14-under20 "each turn is charged its price over 0.8, so the priced turns are 20% under the run's total: the cost part is go, and the \$0.023013 the turns do not price is shared between the two turns after the first: \$0.017755 a poll" claude-opus-5-5 "0.0994455$FP_TAB$FP_U1" "0.0078103$FP_TAB$FP_U2"
+_fp_p14_run
+e2e_expect_equal "go 0.023013 0.017755 0.319587" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["parts"]["cost_per_30_minutes"]["result"]') $(_fp_facts '"%s %s %s" % (d["pricing"]["unpriced_usd"], d["pricing"]["per_poll_usd"], d["pricing"]["per_30_minutes_usd"])')" "cost part, the bill the turns do not price, per poll and per 30 minutes"
 _fp_p14_priced fp-int-p14-over20 "each turn is charged its price over 1.2, so the priced turns are 20% over the run's total: the cost part is go, and the poll costs its own price, \$0.006248" claude-opus-5-5 "0.066297$FP_TAB$FP_U1" "0.0052068$FP_TAB$FP_U2"
-_fp_int --step setup --mode default
-_fp_answer_later 1
-_fp_int --step p14 --poll-seconds 20 --hold-seconds 120
-wait "$FP_ANSWERER"
+_fp_p14_run
 e2e_expect_equal "go 0 0.006248" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["parts"]["cost_per_30_minutes"]["result"]') $(_fp_facts '"%s %s" % (d["pricing"]["unpriced_usd"], d["pricing"]["per_poll_usd"])')" "cost part, the bill the turns do not price and per poll"
 
-_flow_test_begin "interactive: --step record tells this p14 step's entry from an older one, and a refused p14 step is not running (I10)"
-_fp_p14_scenario fp-int-record-running "the record holds a P14 entry from evidence/P14-1 while the session's p14 step, a live process, runs as evidence/P14-2: record names P14 as running and gives no result; then a p14 step refused for budget leaves nothing running, and record names its not_run" 0.01
-mkdir -p "$E2E_REPO/.flow/factory"
-_fp_record "$E2E_REPO/$FP_REC" 'd["probes"]["P14"].update(group="interactive", result="no-go", evidence="evidence/P14-1", fallback="holding off")'
-_fp_int --step setup --mode default
-_fp_p14_marker() {   # <evidence dir> <pid> — the session's p14 step, as p14_launch writes it
-  python3 -c 'import json, sys
-d = json.load(open(sys.argv[1], encoding="utf-8")); d.update(p14=sys.argv[2], p14_pid=int(sys.argv[3]))
-json.dump(d, open(sys.argv[1], "w", encoding="utf-8"))' "$E2E_REPO/.flow/factory/interactive.json" "$1" "$2"
-}
-_fp_p14_marker evidence/P14-2 $$
-_fp_int --step record
-e2e_expect_equal '["P14"] no' "$(printf '%s\n' "$E2E_OUT" | sed -n 's/^PROBE_INTERACTIVE=//p' | python3 -c 'import json, sys
+_flow_test_begin "interactive: --step record names an unlaunched scratch as running, and a later scratch step gives it up (I10, IS8)"
+FP_D="the record holds a no-go P14 entry from evidence/P14-1; the session's scratch step has printed its steps and the"
+FP_D+=" launch step has not run: record names P14 as running and gives no result; a second scratch step gives the"
+FP_D+=" first one up (its 1.0 reservation back, its folders gone, its printed launch step refused) and reserves its"
+FP_D+=" own; with 25.20 spent of 25, a third gives the second up and is still refused for budget; record names nothing"
+FP_D+=" running and P14's not_run"
+_fp_scratch_scenario fp-int-record-running "$FP_D"
+fe_record_edit 'd["probes"]["P14"].update(result="no-go", evidence="evidence/P14-1", fallback="holding off"); d["spend"]["spent_usd"] = 4.5'
+_fp_sint --mode default
+_fp_scratch --poll-seconds 2
+FP_SM1=$FP_SM FP_CW1=$FP_CW
+_fp_sint --step record
+e2e_expect_equal '["P14"] no 5.5' "$(printf '%s\n' "$E2E_OUT" | sed -n 's/^PROBE_INTERACTIVE=//p' | python3 -c 'import json, sys
 d = json.load(sys.stdin)
-print(json.dumps(d.get("running")), "yes" if "P14" in d["probes"] else "no")')" "record while P14-2 runs: running, and no P14 result"
-_fp_record "$E2E_REPO/$FP_REC" 'd.update(json.load(open("'"$E2E_REPO/$FP_REC"'"))); d["spend"]["spent_usd"] = 24.5'
-_fp_int --step p14 --poll-seconds 2 --hold-seconds 4
-e2e_expect_equal "0 0" "$E2E_RC $(_fp_launches)" "exit status of the refused p14 step and claude -p starts"
-_fp_int --step record
+print(json.dumps(d.get("running")), "yes" if "P14" in d["probes"] else "no", d["spent_usd"])')" "record while the launch step has not run: P14 running, no P14 result, the reservation kept"
+_fp_scratch --poll-seconds 2
+e2e_expect_equal "absent 5.5" "$([ -e "$(dirname "$FP_SM1")" ] && echo present || echo absent) $(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]')" "the first scratch's folders, and spent_usd (one reservation)"
+FP_SM_KEEP=$FP_SM; FP_SM=$(dirname "$E2E_REPO")
+fe_session_stub s1 default /bin/bash -c 'cd "$1" && shift && exec "$@"' fp-ss "$E2E_DIR" "$FP_CW1" launch "$FP_D"
+e2e_expect_equal yes "$([ "$E2E_RC" -ge 126 ] && echo yes || echo "no: $E2E_RC")" "the first scratch's printed launch step finds no wrapper ($E2E_OUT $E2E_ERR)"
+FP_SM=$FP_SM_KEEP
+fe_record_edit 'd["spend"]["spent_usd"] = 25.2'
+_fp_scratch --poll-seconds 2
+e2e_expect_line "INTERACTIVE_SCRATCH=none reason=budget"
+e2e_expect_equal "24.2 absent" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]') $([ -e "$(dirname "$FP_SM_KEEP")" ] && echo present || echo absent)" "spent_usd after the second scratch was given up and the third refused, and the second's folders"
+_fp_sint --step record
 e2e_expect_equal '[] not_run' "$(printf '%s\n' "$E2E_OUT" | sed -n 's/^PROBE_INTERACTIVE=//p' | python3 -c 'import json, sys
 d = json.load(sys.stdin)
-print(json.dumps(d.get("running")), d["probes"].get("P14"))')" "record after the refused p14 step: nothing running, and P14's not_run"
+print(json.dumps(d.get("running")), d["probes"].get("P14"))')" "record after the refused scratch step: nothing running, and P14's not_run"
 
-_flow_test_begin "interactive: --step record names a p14 step that ended without its entry as not_run, not running (I10)"
-_fp_p14_scenario fp-int-record-dead "the record holds a no-go P14 entry from evidence/P14-1 and spent \$4.50, of which \$1 is the budget limit the p14 step running as evidence/P14-2 charged; that step's process has ended without writing its entry: record names nothing running, writes P14 not_run for evidence/P14-2 with the reason, keeps the \$1 charged since the run's cost is unknown, and forgets the step, so a second record gives the same and wait-question waits on nothing" 0.01
-mkdir -p "$E2E_REPO/.flow/factory"
-_fp_record "$E2E_REPO/$FP_REC" 'd["probes"]["P14"].update(group="interactive", result="no-go", evidence="evidence/P14-1", fallback="holding off"); d["spend"]["spent_usd"] = 4.5'
-_fp_int --step setup --mode default
-( exit 0 ) &
-FP_DEAD=$!
-wait "$FP_DEAD"
-_fp_p14_marker evidence/P14-2 "$FP_DEAD"
-_fp_int --step record
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal '[] not_run evidence/P14-2' "$(printf '%s\n' "$E2E_OUT" | sed -n 's/^PROBE_INTERACTIVE=//p' | python3 -c 'import json, sys
+_flow_test_begin "interactive: --step record charges a launcher that ended with no result its limit and allowance, once (I10)"
+FP_D="the stand-in sleeps 60 s before its first step; the launcher and its claude are killed: record writes P14 not_run"
+FP_D+=" naming the launcher's end, charges the directive's 1.00 limit plus the 0.50 allowance (charge_run with no"
+FP_D+=" result), names nothing running and removes the scratch; a second record changes nothing"
+_fp_scratch_scenario fp-int-record-dead "$FP_D"
+printf 'sleep 60\n' > "$E2E_BIN/claude-script"
+FP_S0=$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]')
+_fp_sint --mode default
+_fp_scratch --poll-seconds 2
+_fp_ss "$FP_W" next --executor interactive
+_fp_ss "$FP_CW" launch "$FP_D"
+_fp_launched
+fe_wait_for 60 "[ \"\$(jq -r '.child_pgid // empty' '$FP_SF/jobs/issue-1/directives/$FP_D.lease.json' 2>/dev/null)\" != '' ]"
+FP_CG=$(jq -r '.child_pgid' "$FP_SF/jobs/issue-1/directives/$FP_D.lease.json")
+kill -9 "$FP_LP" 2>/dev/null; kill -9 -- "-$FP_CG" 2>/dev/null
+fe_wait_for 30 "! kill -0 $FP_LP 2>/dev/null"
+_fp_sint --step record
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "[] not_run evidence/P14-1" "$(printf '%s\n' "$E2E_OUT" | sed -n 's/^PROBE_INTERACTIVE=//p' | python3 -c 'import json, sys
 d = json.load(sys.stdin)
-print(json.dumps(d.get("running")), d["probes"].get("P14"), d["evidence"].get("P14"))')" "record after the p14 step died: nothing running, and P14 not_run for the dead step"
-e2e_expect_equal "not_run evidence/P14-2 yes 4.5" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s %s %s" % (d["probes"]["P14"]["result"], d["probes"]["P14"]["evidence"], "yes" if "ended without writing its entry" in d["probes"]["P14"]["reason"] else d["probes"]["P14"]["reason"], d["spend"]["spent_usd"])')" "the recorded P14 entry, its reason, and the spend kept"
-e2e_expect_equal "none none" "$(_fp_get "$E2E_REPO/.flow/factory/interactive.json" '"%s %s" % (d.get("p14", "none"), d.get("p14_pid", "none"))')" "the session forgets the dead step"
-_fp_int --step record
-e2e_expect_equal '[] not_run' "$(printf '%s\n' "$E2E_OUT" | sed -n 's/^PROBE_INTERACTIVE=//p' | python3 -c 'import json, sys
-d = json.load(sys.stdin)
-print(json.dumps(d.get("running")), d["probes"].get("P14"))')" "a second record: nothing running, and P14's not_run"
-_fp_int --step wait-question --seconds 1
-e2e_expect_line "QUESTION_NONE"
+print(json.dumps(d.get("running")), d["probes"].get("P14"), d["evidence"].get("P14"))')" "record after the launcher died: nothing running, and P14 not_run"
+e2e_expect_equal "yes $(python3 -c "print(round($FP_S0 + 1.5, 6))")" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % ("yes" if "the launcher ended without writing" in d["probes"]["P14"]["parts"]["real_await"]["reason"] else d["probes"]["P14"], d["spend"]["spent_usd"])')" "the reason, and spent_usd"
+_fp_sint --step record
+e2e_expect_equal "not_run $(python3 -c "print(round($FP_S0 + 1.5, 6))")" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P14"]["result"], d["spend"]["spent_usd"])')" "a second record: P14 and spent_usd unchanged"
 
 _flow_test_begin "interactive: P14 polls that would pass \$1 per 30 minutes are no-go (I6)"
-_fp_p14_priced fp-int-p14-cost "every turn after the first writes 10000 tokens to the 1-hour cache, \$0.0802 a poll and \$1.44 per 30 minutes: the cost part and P14 are no-go, and the fallback turns holding off" claude-opus-5-5 "0.0795564$FP_TAB$FP_U1" "0.0802$FP_TAB{\"input_tokens\": 0, \"cache_creation_input_tokens\": 10000, \"cache_read_input_tokens\": 1000, \"cache_creation\": {\"ephemeral_5m_input_tokens\": 0, \"ephemeral_1h_input_tokens\": 10000}, \"output_tokens\": 0}"
-_fp_int --step setup --mode default
-_fp_answer_later 4
-_fp_int --step p14 --poll-seconds 3 --hold-seconds 120
-wait "$FP_ANSWERER"
+FP_UX='{"input_tokens": 0, "cache_creation_input_tokens": 10000, "cache_read_input_tokens": 1000, "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 10000}, "output_tokens": 0}'
+_fp_p14_priced fp-int-p14-cost "every turn after the first writes 10000 tokens to the 1-hour cache, \$0.0802 a poll and \$1.44 per 30 minutes: the cost part and P14 are no-go, and the fallback turns holding off" claude-opus-5-5 "0.0795564$FP_TAB$FP_U1" "0.0802$FP_TAB$FP_UX"
+_fp_p14_run
 e2e_expect_equal "go no-go" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P14"]["parts"]["continues_after_answer"]["result"], d["probes"]["P14"]["parts"]["cost_per_30_minutes"]["result"])')" "continue and cost parts"
 e2e_expect_equal "no-go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["result"]')" "P14 result"
 e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if "Holding is off" in d["probes"]["P14"].get("fallback", "") else d["probes"]["P14"]')" "P14 fallback"
 
 _flow_test_begin "interactive: one dear poll among cheap ones is the poll's cost (I6)"
-# The dear turn is the third, so neither the second turn, nor the last (the
-# closing reply), nor the mean of the turns after the first is \$0.0802.
-FP_UX='{"input_tokens": 0, "cache_creation_input_tokens": 10000, "cache_read_input_tokens": 1000, "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 10000}, "output_tokens": 0}'
-_fp_p14_priced fp-int-p14-dearest "the worker polls every 3 s and is answered once two await calls have come back, so it makes three await calls and a closing reply; the third call writes 10000 tokens to the 1-hour cache (\$0.0802) and the second call and the reply are cheap (\$0.006248), each charged what it prices at: the poll costs \$0.0802, \$1.44 per 30 minutes, and the cost part and P14 are no-go" claude-opus-5-5 "0.0795564$FP_TAB$FP_U1" "0.0062482$FP_TAB$FP_U2" "0.0802$FP_TAB$FP_UX" "0.0062482$FP_TAB$FP_U2"
-_fp_int --step setup --mode default
-_fp_answer_after_polls 2
-_fp_int --step p14 --poll-seconds 3 --hold-seconds 120
-wait "$FP_ANSWERER"
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+# The dear turn is the third (the second await call), so neither the second
+# turn, nor the last (the closing reply), nor the mean of the turns after the
+# first is $0.0802.
+_fp_p14_priced fp-int-p14-dearest "await calls wait 2 s and the answer comes once two have come back, so the worker makes three await calls or more and a closing reply; the third turn (the second await call) writes 10000 tokens to the 1-hour cache (\$0.0802) and the other turns after the first are cheap (\$0.006248), each charged what it prices at: the poll costs \$0.0802, \$1.44 per 30 minutes, and the cost part and P14 are no-go" claude-opus-5-5 "0.0795564$FP_TAB$FP_U1" "0.0062482$FP_TAB$FP_U2" "0.0802$FP_TAB$FP_UX" "0.0062482$FP_TAB$FP_U2"
+_fp_p14_run --after-polls 2 --poll-seconds 2
 e2e_expect_equal "2 no" "$(_fp_facts '"%s %s" % (d["pricing"]["turn_costs_usd"].index(0.0802), "yes" if d["pricing"]["turn_costs_usd"][-1] == 0.0802 else "no")')" "the dear turn is the third and not the last ($(_fp_facts 'json.dumps(d["pricing"]["turn_costs_usd"])'))"
 e2e_expect_equal "0.0802 0 0.0802 1.4436" "$(_fp_facts '"%s %s %s %s" % (d["pricing"]["dearest_turn_usd"], d["pricing"]["unpriced_usd"], d["pricing"]["per_poll_usd"], d["pricing"]["per_30_minutes_usd"])')" "the dearest turn, the bill the turns do not price, per poll and per 30 minutes"
 e2e_expect_equal "no-go no-go" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P14"]["parts"]["cost_per_30_minutes"]["result"], d["probes"]["P14"]["result"])')" "cost part and P14"
@@ -5243,33 +5470,33 @@ e2e_expect_equal "no-go no-go" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["pro
 _flow_test_begin "interactive: the bill the turns do not price is shared among the turns after the first (I6)"
 # Only the first turn is overcharged, so the remainder is the same whatever
 # the number of polls, and adding all of it to one poll gives another price.
-_fp_p14_priced fp-int-p14-share "the worker polls every 3 s and is answered once two await calls have come back: three await calls and a closing reply; the first turn is charged \$0.006 more than its usage prices at and the rest exactly: the poll costs \$0.006248 plus the \$0.006 shared among the turns after the first" claude-opus-5-5 "0.0855564$FP_TAB$FP_U1" "0.0062482$FP_TAB$FP_U2"
-_fp_int --step setup --mode default
-_fp_answer_after_polls 2
-_fp_int --step p14 --poll-seconds 3 --hold-seconds 120
-wait "$FP_ANSWERER"
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "yes 0.006248 0.006 yes" "$(_fp_facts '"%s %s %s %s" % ("yes" if len(d["pricing"]["turn_costs_usd"]) >= 4 else len(d["pricing"]["turn_costs_usd"]), d["pricing"]["dearest_turn_usd"], d["pricing"]["unpriced_usd"], "yes" if abs(d["pricing"]["per_poll_usd"] - (d["pricing"]["dearest_turn_usd"] + d["pricing"]["unpriced_usd"] / (len(d["pricing"]["turn_costs_usd"]) - 1))) <= 0.000002 else d["pricing"])')" "four turns or more, the dearest turn, the unpriced bill, and per poll is the dearest turn plus the unpriced bill over the turns after the first"
+_fp_p14_priced fp-int-p14-share "await calls wait 2 s and the answer comes once two have come back: three await calls or more and a closing reply; the first turn is charged \$0.006 more than its usage prices at and the rest exactly: the poll costs \$0.006248 plus the \$0.006 shared among the turns after the first" claude-opus-5-5 "0.0855564$FP_TAB$FP_U1" "0.0062482$FP_TAB$FP_U2"
+_fp_p14_run --after-polls 2 --poll-seconds 2
+e2e_expect_equal "yes 0.006248 0.006 yes" "$(_fp_facts '"%s %s %s %s" % ("yes" if len(d["pricing"]["turn_costs_usd"]) >= 5 else len(d["pricing"]["turn_costs_usd"]), d["pricing"]["dearest_turn_usd"], d["pricing"]["unpriced_usd"], "yes" if abs(d["pricing"]["per_poll_usd"] - (d["pricing"]["dearest_turn_usd"] + d["pricing"]["unpriced_usd"] / (len(d["pricing"]["turn_costs_usd"]) - 1))) <= 0.000002 else d["pricing"])')" "five turns or more, the dearest turn, the unpriced bill, and per poll is the dearest turn plus the unpriced bill over the turns after the first"
 
 _flow_test_begin "interactive: a P14 worker that parks without an answer is no-go (I8)"
-_fp_p14_scenario fp-int-p14-park "no one answers and the hold time is 4 s: the stand-in await prints PARK, the worker stops, and the continue part is no-go" 0.01
-_fp_int --step setup --mode default
-_fp_int --step p14 --poll-seconds 2 --hold-seconds 4
-# How many 2 s polls fit in the 4 s hold before PARK depends on timing, and
-# the spend follows the polls: the artifact names neither count.
-fe_mask_output '"spent_usd": [0-9.]+' '"spent_usd": <spent>'
-FP_POLLS=$(_fp_polls)
+_fp_scratch_scenario fp-int-p14-park "no one answers and askHoldSeconds is 4: the shipped await prints PARK once the hold has been held 4 s, the worker stops (worker_parked), and the continue part is no-go"
+_fp_sset '.flow.factory.askHoldSeconds = 4'
+_fp_sint --mode default
+_fp_scratch --poll-seconds 2
+_fp_p14_drive --no-answer
+_fp_sresult
+_fp_sint --step record
+FP_POLLS=$(_fp_spolls "$E2E_REPO/.flow/factory/evidence/P14-1/polls.jsonl")
 fe_mask_text "($FP_POLLS)" '(<polls>)'
 e2e_expect_equal "PARK" "${FP_POLLS##* }" "the last poll ($FP_POLLS)"
-e2e_expect_equal "no-go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["parts"]["continues_after_answer"]["result"]')" "continue part"
-e2e_expect_equal "no-go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["result"]')" "P14 result"
+e2e_expect_equal "no-go no-go" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P14"]["parts"]["continues_after_answer"]["result"], d["probes"]["P14"]["result"])')" "continue part and P14 result"
 
 _flow_test_begin "interactive: a P14 worker the API refused is not_run, never no-go (I8)"
-_fp_p14_scenario fp-int-p14-apierror "the worker's run ends as Claude Code ends a run refused for a usage \
-limit, before any await call: the continue part is not_run with the API's answer, and P14 is not no-go" 0.01
+_fp_scratch_scenario fp-int-p14-apierror "the worker's run ends as Claude Code ends a run refused for a usage limit, before any await call: the continue part is not_run with the API's answer, and P14 is not no-go"
 : > "$E2E_BIN/claude-api-error"
-_fp_int --step setup --mode default
-_fp_int --step p14 --poll-seconds 2 --hold-seconds 4
+_fp_sint --mode default
+_fp_scratch --poll-seconds 2
+_fp_ss "$FP_W" next --executor interactive
+_fp_ss "$FP_CW" launch "$FP_D"
+_fp_launched
+_fp_sresult
+_fp_sint --step record
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 e2e_expect_equal "not_run yes" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda p: "%s %s" % (p["result"],
   "yes" if "usage_limit_reached" in p["reason"] else p["reason"]))(
@@ -5277,67 +5504,154 @@ e2e_expect_equal "not_run yes" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda p: "%s %s
 e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" \
   '"yes" if d["probes"]["P14"]["result"] != "no-go" else d["probes"]["P14"]["reason"]')" "P14 is not no-go"
 
-_flow_test_begin "interactive: a P14 worker that never started, or one the API refused, or a worktree whose git push got no answer, leaves P14 not no-go and costs nothing (I17)"
-FP_D="the worker's claude exits before printing any event: P14 is not_run, its continue part names claude's exit"
-FP_D+=" and its stderr line, no part is no-go, no fallback is named and its \$1 limit is given back; then the API"
-FP_D+=" refuses the worker's run: the same; then the scratch worktree's git push gets no answer (it sleeps past"
-FP_D+=" --call-timeout-seconds 3): the step is refused naming it, P14 is not changed and nothing is charged"
-_fp_p14_scenario fp-int-p14-no-events "$FP_D" 0.01
+_flow_test_begin "interactive: a P14 worker that never started, or a scratch checkout whose git push got no answer, leaves P14 not no-go (I17)"
+FP_D="the worker's claude exits before printing any event: P14 is not_run, its continue part names claude's stderr"
+FP_D+=" line, no part is no-go and no fallback is named, and the run is charged its 1.00 limit and the 0.50"
+FP_D+=" allowance, as the launcher charges a run with no result; then the scratch checkout's git push gets no answer"
+FP_D+=" (it sleeps past --call-timeout-seconds 3): the step is refused naming it, prints no launch step, P14 is not"
+FP_D+=" changed and its reservation is given back"
+_fp_scratch_scenario fp-int-p14-no-events "$FP_D"
 FP_P14='(lambda p: "%s %s %s %s" % (p["result"], [k for k, v in sorted(p["parts"].items()) if v["result"] == "no-go"],
   "fallback" if p.get("fallback") else "none", d["spend"]["spent_usd"]))(d["probes"]["P14"])'
 : > "$E2E_BIN/claude-no-events"
-_fp_int --step setup --mode default
-_fp_int --step p14 --poll-seconds 2 --hold-seconds 4
+_fp_sint --mode default
+_fp_scratch --poll-seconds 2
+_fp_ss "$FP_W" next --executor interactive
+_fp_ss "$FP_CW" launch "$FP_D"
+_fp_launched
+_fp_sresult
+_fp_sint --step record
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "not_run [] none 0" "$(_fp_get "$E2E_REPO/$FP_REC" "$FP_P14")" \
-  "P14, its no-go parts, its fallback and spent_usd"
+e2e_expect_equal "not_run [] none 1.5" "$(_fp_get "$E2E_REPO/$FP_REC" "$FP_P14")" "P14, its no-go parts, its fallback and spent_usd"
 e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda r: "yes" if "before printing any event: Invalid API key"
   in r else r)(d["probes"]["P14"]["parts"]["continues_after_answer"]["reason"])')" "the continue part's reason"
-e2e_describe "the API refuses the worker's run"
+e2e_describe "the scratch checkout's git push gets no answer"
 rm "$E2E_BIN/claude-no-events"
-: > "$E2E_BIN/claude-api-error"
-_fp_int --step p14 --poll-seconds 2 --hold-seconds 4
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "not_run [] none 0" "$(_fp_get "$E2E_REPO/$FP_REC" "$FP_P14")" \
-  "P14, its no-go parts, its fallback and spent_usd"
-e2e_describe "the scratch worktree's git push gets no answer"
-rm "$E2E_BIN/claude-api-error"
 cp "$FP_FIXTURES/bin/git" "$E2E_BIN/"
 printf 'push\n' > "$E2E_BIN/git-no-answer"
 FP_EV=$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["evidence"]')
-_fp_int --step p14 --poll-seconds 2 --hold-seconds 4 --call-timeout-seconds 3
+_fp_scratch --poll-seconds 2 --call-timeout-seconds 3
 e2e_expect_equal "5" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 e2e_expect_out "FACTORY_REFUSED=scratch_repo_failed git push did not answer"
-e2e_expect_equal "not_run [] none 0 $FP_EV 2" "$(_fp_get "$E2E_REPO/$FP_REC" "$FP_P14") $(_fp_get "$E2E_REPO/$FP_REC" \
-  'd["probes"]["P14"]["evidence"]') $(_fp_launches)" "P14, spent_usd, P14's evidence and claude -p starts"
+e2e_expect_no_out "SCRATCH_STEP="
+e2e_expect_equal "not_run [] none 1.5 $FP_EV 1" "$(_fp_get "$E2E_REPO/$FP_REC" "$FP_P14") $(_fp_get "$E2E_REPO/$FP_REC" \
+  'd["probes"]["P14"]["evidence"]') $(wc -l < "$E2E_BIN/claude-launches.log" | tr -d ' ')" "P14, spent_usd, P14's evidence and claude starts"
+e2e_expect_equal "" "$(find "$E2E_HOME/.local/state/flow-factory/probe" -maxdepth 1 -name 'interactive-*' -newer "$E2E_BIN/git-no-answer")" "a scratch root left by the refused step"
 
 _flow_test_begin "interactive: P14's worker is on the model --model names, and the setup's steps pass it on (I21)"
-FP_D="the setup run with --model claude-sonnet-5-5 prints a p14 step that passes it; --step p14 with --model"
-FP_D+=" claude-sonnet-5-5 starts its worker on that model and not on claude-opus-5-5 (the worker exits before"
-FP_D+=" printing any event, so P14 costs nothing)"
-_fp_p14_scenario fp-int-p14-model "$FP_D" 0.01
+FP_D="the setup run with --model claude-sonnet-5-5 prints a scratch step and a next setup that pass it; --step scratch"
+FP_D+=" with --model claude-sonnet-5-5 makes a directive on that model, so its worker starts on it and not on"
+FP_D+=" claude-opus-5-5 (the worker exits before printing any event)"
+_fp_scratch_scenario fp-int-p14-model "$FP_D"
 : > "$E2E_BIN/claude-no-events"
-_fp_int --step setup --mode default --model claude-sonnet-5-5
+_fp_sint --step setup --mode default --model claude-sonnet-5-5
 e2e_expect_equal "0" "$E2E_RC" "exit status of the setup ($E2E_OUT $E2E_ERR)"
-# The session steps leave the p14 step out (plan B15 step 3); the next
-# setup they name keeps the model.
+e2e_expect_out "--step scratch --model claude-sonnet-5-5"
 e2e_expect_out "--mode auto --model claude-sonnet-5-5"
-e2e_expect_no_out "--step p14"
-_fp_int --step p14 --poll-seconds 2 --hold-seconds 4 --model claude-sonnet-5-5
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+_fp_scratch --poll-seconds 2 --model claude-sonnet-5-5
+_fp_ss "$FP_W" next --executor interactive
+_fp_ss "$FP_CW" launch "$FP_D"
+_fp_launched
+_fp_sresult
 e2e_expect_equal "1 0" "$(grep -c -- '--model claude-sonnet-5-5\( \|$\)' "$E2E_BIN/claude-launches.log") $(grep -c -- \
   '--model claude-opus-5-5' "$E2E_BIN/claude-launches.log")" "the worker's launches naming claude-sonnet-5-5, and claude-opus-5-5"
+_fp_sint --step record
 
-_flow_test_begin "interactive: P14 is not started when its budget would pass the spend cap (I7)"
-_fp_p14_scenario fp-int-p14-budget "with \$24.50 spent of \$25 and P14's \$1 limit, P14 is not_run with reason budget and claude never starts" 0.01
-mkdir -p "$E2E_REPO/.flow/factory"
-_fp_record "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"] = 24.5'
-_fp_int --step setup --mode default
-_fp_int --step p14 --poll-seconds 2 --hold-seconds 4
-e2e_expect_equal "0" "$E2E_RC" "exit status"
-e2e_expect_equal "not_run budget" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P14"]["result"], d["probes"]["P14"]["reason"])')" "P14"
-e2e_expect_equal "0" "$(_fp_launches)" "claude -p starts"
-e2e_expect_equal "24.5" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]')" "spent_usd"
+# _fp_cap <event> <command> — the capture plugin FP_COPY's hook, given a Bash
+# hook input for the command in mode FP_MODE (PostToolUse gets an answer
+# with no engine refusal in it).
+_fp_cap() {
+  _fp_capture "$FP_COPY" "$1" "$(python3 -c 'import json, sys
+d = {"hook_event_name": sys.argv[1], "tool_name": "Bash", "tool_input": {"command": sys.argv[2]},
+     "permission_mode": sys.argv[3]}
+if sys.argv[1] == "PostToolUse":
+    d["tool_response"] = {"stdout": "ok", "stderr": "", "interrupted": False}
+print(json.dumps(d))' "$1" "$2" "$FP_MODE")"
+}
+
+# _fp_exec_session <mode> [--no-launch] [--refused <subcommand>] — one P9
+# session's executor half: setup in the mode, the scratch step, the launch
+# step run below the session with its PreToolUse capture before it and its
+# PostToolUse capture as soon as it returned (the stand-in sleeps 3 s, so
+# the launcher writes its result later), then a PreToolUse and a PostToolUse
+# capture for each of next, wait, question, status and answer (only the
+# PreToolUse one for the refused subcommand), the run's result, and
+# --step record.
+_fp_exec_session() {
+  local mode="$1" launch=1 refused="" sub cmd
+  shift
+  while [ $# -gt 0 ]; do
+    case "$1" in --no-launch) launch=""; shift ;; --refused) refused="$2"; shift 2 ;; *) shift ;; esac
+  done
+  FP_MODE="$mode"
+  _fp_sint --mode "$mode"
+  FP_COPY=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_PLUGIN=//p')
+  _fp_scratch --poll-seconds 2 || return 1
+  FP_SEEDED=$(jq -r .hold "$FP_SF/jobs/issue-1/questions/$FP_Q.json" 2>/dev/null || echo none)
+  if [ -n "$launch" ]; then
+    cmd="cd $FP_SM && $FP_CW launch $FP_D"
+    _fp_cap PreToolUse "$cmd"
+    _fp_ss "$FP_CW" launch "$FP_D"
+    _fp_cap PostToolUse "$cmd"
+    e2e_expect_equal "0 LAUNCHED directive=$FP_D" "$E2E_RC $E2E_OUT" "the $mode session's launch step ($E2E_ERR)"
+    _fp_launched
+  fi
+  for sub in next wait question status answer; do
+    cmd="cd $FP_SM && $FP_W $sub"
+    _fp_cap PreToolUse "$cmd"
+    [ "$sub" = "$refused" ] || _fp_cap PostToolUse "$cmd"
+  done
+  [ -z "$launch" ] || _fp_sresult
+  _fp_sint --step record
+  e2e_expect_equal 0 "$E2E_RC" "the $mode session's record step ($E2E_OUT $E2E_ERR)"
+}
+
+# _fp_exec_found <mode> — the executor finding that mode's session kept.
+_fp_exec_found() {
+  _fp_get "$E2E_REPO/.flow/factory/interactive.json" '(lambda f: "%s|%s" % (f["result"], f["reason"]))(d["executor"]["'"$1"'"])'
+}
+
+_flow_test_begin "interactive: executor is go per mode when the launcher outlived the launch step's call and each subcommand reached the engine, and go for P9 only with both modes (12, IS7)"
+FP_D12="the stand-in sleeps 3 s before its first step and skips the await line; a default-mode session runs the"
+FP_D12+=" launch step and the five subcommands: its finding is go and P9's executor not_run (auto not recorded); an"
+FP_D12+=" auto-mode session (the one-word directive, a question seeded and held) does the same: executor go, and"
+FP_D12+=" auto_mode_merge_push_asks deferred to phase 2 (#362); a third session with"
+FP_D12+=" every subcommand captured and no launch step: its finding not_run and executor not go"
+_fp_scratch_scenario fp-int-p9-executor-detached "$FP_D12"
+printf 'sleep 3\n' > "$E2E_BIN/claude-script"
+printf 'flow-factory.sh await\n' > "$E2E_BIN/claude-skip-steps"
+_fp_exec_session default
+e2e_expect_equal "go" "$(_fp_exec_found default | cut -d'|' -f1)" "the default session's finding ($(_fp_exec_found default))"
+e2e_expect_equal "not_run" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["parts"]["executor"]["result"]')" "P9's executor after the default session"
+e2e_describe "the auto-mode session"
+_fp_exec_session auto
+e2e_expect_equal "held" "$FP_SEEDED" "the auto scratch's seeded hold, before the launch"
+e2e_expect_equal "go go" "$(_fp_exec_found auto | cut -d'|' -f1) $(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["parts"]["executor"]["result"]')" "the auto session's finding, and P9's executor"
+e2e_expect_equal "deferred synaptiai/synapti-marketplace#362" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P9"]["parts"]["auto_mode_merge_push_asks"]["result"], d["probes"]["P9"]["parts"]["auto_mode_merge_push_asks"]["deferred_to"])')" "auto_mode_merge_push_asks"
+e2e_describe "a default session with every subcommand captured and no launch step"
+_fp_exec_session default --no-launch
+e2e_expect_equal "not_run|default mode: launch: no launch step was run" "$(_fp_exec_found default | cut -d';' -f1)" "the finding"
+e2e_expect_equal "not_run" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["parts"]["executor"]["result"]')" "P9's executor"
+
+_flow_test_begin "interactive: a launcher that ended before the launch step's call returned is not go (12, IS7)"
+_fp_scratch_scenario fp-int-p9-executor-attached "a plugin copy whose launch returns only once the directive's result is written (the launcher no longer outlives the call): the default session's finding is no-go naming the launch"
+_fp_copy_edit bin/_flow_factory_launch.py '    _spawn(interpreter, paths.fdir, did)
+' '    _spawn(interpreter, paths.fdir, did)
+    while not os.path.exists(os.path.join(_results_dir(paths, n), did + ".json")):
+        time.sleep(0.2)
+    time.sleep(1)
+'
+FP_W="$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh"
+printf 'flow-factory.sh await\n' > "$E2E_BIN/claude-skip-steps"
+_fp_exec_session default
+e2e_expect_equal "no-go yes" "$(_fp_exec_found default | cut -d'|' -f1) $(_fp_exec_found default | grep -q 'launch: the launcher (pid [0-9]*) wrote its result .* before the launch step' && echo yes || echo no)" "the finding and its launch reason ($(_fp_exec_found default))"
+
+_flow_test_begin "interactive: a subcommand the permission layer refused makes executor no-go naming it (13, IS7)"
+_fp_scratch_scenario fp-int-p9-executor-classifier-refused "a default session whose wait call was captured before it ran and never after (refused by the permission layer): the finding and P9's executor are no-go naming wait, and P9 names the executor fallback"
+printf 'flow-factory.sh await\n' > "$E2E_BIN/claude-skip-steps"
+_fp_exec_session default --refused wait
+e2e_expect_equal "no-go yes" "$(_fp_exec_found default | cut -d'|' -f1) $(_fp_exec_found default | grep -q 'wait: refused by the permission layer' && echo yes || echo no)" "the finding, naming wait"
+e2e_expect_equal "no-go no-go yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s %s" % (d["probes"]["P9"]["parts"]["executor"]["result"], d["probes"]["P9"]["result"], "yes" if "headless runner" in (d["probes"]["P9"].get("fallback") or "") else d["probes"]["P9"].get("fallback"))')" "P9's executor, P9, and its fallback"
 
 # More ways --step await and --step answer can be wrong. --step await runs
 # without the epic check, so:

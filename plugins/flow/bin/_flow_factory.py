@@ -4,7 +4,7 @@ resolved (Python 3.14 or later, -E).
 `probe` runs here; main() hands the other engine subcommands to their modules.
 
 The probes record results for this repository's factory epic: the phase
-issues a deferred check names (ISSUE_1B to ISSUE_1F) are issues of
+issues a deferred check names (ISSUE_1B to ISSUE_1F, ISSUE_2) are issues of
 synaptiai/synapti-marketplace, and the sandbox the GitHub write group may
 write to is approved in that epic's decision journal, <journal
 dir>/issue-353.md (APPROVAL_JOURNAL). Every probe mode but --verify-record,
@@ -428,10 +428,30 @@ call names the sandbox.
 `probe --interactive [--mode default|auto] [--model M]` makes a scratch
 plugin whose hooks record each PreToolUse and UserPromptSubmit hook input,
 and prints the steps for the person's session (INTERACTIVE_STEP=<n> lines),
-on --model's model or PROBE_MODEL; the p14 step and the next setup it prints
-pass --model on when it was given. It records nothing. The steps run, from
-that session, `--step` wait, woke, p14, wait-question, answer and record:
+on --model's model or PROBE_MODEL; the scratch step and the next setup it
+prints pass --model on when it was given. It records nothing. The steps
+run, from that session, `--step` scratch (then each SCRATCH_STEP line it
+prints), wait, woke and record:
 
+  - The scratch factory (--step scratch, plan 1c B20 steps 4 and 5): under
+    the probe lock, P14_BUDGET_USD is added to the live record's spent_usd
+    (P14 not_run, reason budget, and no launch step when the cap has no room
+    for it; the reservation is given back when the factory cannot be made).
+    Then a factory of its own under the probe area: a scratch main checkout
+    with a local bare origin, the epic journal, its own F holding a copy of
+    the record (P14 go in the copy only, since interactive_presence needs a
+    heartbeat carrying a passed P14; no spend room; its worker area and
+    sessions root from this step's environment), one job in build in its
+    own worker area with a clone made as prepare makes one, one worker
+    directive whose max_budget_cap_usd is P14_BUDGET_USD, and a copy of the
+    running plugin whose templates/factory/build.prompt.md is the probe's
+    prompt: in default mode P14's (store a blocking question with
+    flow-question.sh add, then call the shipped await until it prints
+    ANSWERED or PARK), in auto mode one word, with a question stored and its
+    hold record held so question and answer have something to read. It
+    prints the session's steps against that factory: next (the heartbeat),
+    the launch step (the copy's flow-factory.sh launch <directive>), wait,
+    next, question, answer, next, wait and status.
   - P9 (--step record), per permission mode: whether every PreToolUse input
     carries permission_mode, and whether the background wait woke the
     session: the session reached --step woke after the wait ended with no
@@ -454,34 +474,42 @@ that session, `--step` wait, woke, p14, wait-question, answer and record:
     command. tier_gate_by_mode is go when, in default mode, tier-gate asked
     for each with a reason showing its arguments (the intent's sha256; the
     spec hash and "spec file: none recorded") and the engine then answered,
-    and, in auto mode, tier-gate denied each and the engine never answered;
-    each session keeps its mode's finding in the interactive state with the
-    claude version it ran on, and the part is not_run until both modes are
-    recorded on the claude version of the session that records it. The executor's parts are
-    deferred to phase 1c. A session in one mode keeps the other
-    mode's parts. Its output names P14's result, or lists P14 under running
-    while the p14 step's worker has not ended; that step writes its own
-    entry when it does. A p14 step whose process ended without writing its
-    entry is recorded as P14 not_run, its budget limit left charged.
-  --step wait, woke and record need a session --interactive set up (its
-  mode and evidence directory); without one they refuse with
-  no_interactive_session.
-  - P14 (--step p14): a stand-in worker under claude -p, on --model's model
-    or PROBE_MODEL and guarded by the
-    spend cap, holds a question through --step await (one poll per call,
-    --poll-seconds, default 100) until the session answers it (--step
-    answer) or it parks. Each assistant message is priced from its usage
-    and the run's model (MODEL_PRICES); the first turn writes the system
-    prompt to the cache once per run, so one poll costs the dearest turn
-    after it, plus its share of the bill the turns' usage does not price;
-    18 polls (30 minutes) must stay under $1. With no price
-    for the model, no turn after the first, or priced turns that differ by
-    more than 25% from the total cost of the run, the cost part is not_run. The real await is
-    deferred to phase 1c. The run's budget limit is charged before it starts
-    and replaced by its cost after it ends, which can be more than the limit;
-    it is given back only when no worker process
-    was started. The factory lock is not held while it runs, so --step record
-    can run meanwhile.
+    and, in auto mode, tier-gate denied each and the engine never answered.
+    executor is go for a mode when the launch step's Bash call returned
+    while its launcher still ran (the launcher wrote the directive's result
+    after the call's PostToolUse capture), and next, wait, question, status
+    and answer each reached the engine (a PostToolUse or PostToolUseFailure
+    capture whose answer is no FACTORY_REFUSED line; a call captured only
+    before it ran was refused by the permission layer). Each session keeps
+    its mode's findings in the interactive state with the claude version it
+    ran on, and each of the two parts is not_run until both modes are
+    recorded on the claude version of the session that records it.
+    auto_mode_merge_push_asks is deferred to phase 2, which builds the
+    merge path. A session in one mode keeps the other mode's parts.
+  - P14 (--step record, for a default-mode scratch run whose launcher has
+    ended): from the launched directive's result, stream, hold record, the
+    job's events and the io poll record. real_await is go only when the
+    worker's last await call printed ANSWERED, the run completed with
+    stage_succeeded, the hold ended answered, no row 43 moved the job, the
+    stage timeout did not fire and the stage was launched once; the number
+    of await calls goes into the entry's facts as polls. Each assistant
+    message is priced from its usage and the run's model (MODEL_PRICES);
+    the first turn writes the system prompt to the cache once per run, so
+    one poll costs the dearest turn after it, plus its share of the bill the
+    turns' usage does not price; 18 polls (30 minutes) must stay under $1.
+    With no price for the model, no turn after the first, or priced turns
+    that differ by more than 25% from the total cost of the run, the cost
+    part is not_run. For every scratch run whose launcher has ended, the
+    reservation is replaced by the run's charged cost (its result's
+    charged_usd; a launcher that ended with no result is charged the
+    directive's limit plus the job's allowance; a refused launch nothing),
+    and the scratch's checkout, worker area and temp folder are removed.
+    Its output lists P14 under running while a default-mode scratch run has
+    not ended or not been launched.
+  --step scratch, wait, woke and record need a session --interactive set
+  up (its mode and evidence directory); without one they refuse with
+  no_interactive_session. --step await, wait-question and answer are phase
+  0's stand-in await and its answer, which nothing prints any more.
 
 `probe --skip P8 --reason <text> --fallback <text>` records a probe the person
 decided not to run as not_run, with their reason and the fallback taken
@@ -8411,6 +8439,8 @@ P9_FALLBACKS = {
     # subcommands.
     "tier_gate_by": "tier-gate denies the always-ask subcommands in every session, and people confirm in a "
                     "terminal.",
+    "executor": "No interactive executor: the headless runner (run, runner start) drives the factory, and people "
+                "answer and confirm from a terminal.",
 }
 P14_FALLBACK = ("Holding is off. The interactive executor asks as soon as the worker stores the question and stops, "
                 "and the answer is applied with --resume and --fork-session. The executor still confirms writes in "
@@ -8421,20 +8451,9 @@ ASK_HOLD_POLLS = 18
 AWAIT_POLL_SECONDS = 100
 HOLD_COST_LIMIT_USD = 1
 P14_BUDGET_USD = 1.0
-P14_MAX_TURNS = 40
 P14_RECORD_LOCK_SECONDS = 3600
 WAIT_STEP = re.compile(r"--step\s+wait(\s|$)")
-INTERACTIVE_STEPS = ("setup", "wait", "woke", "record", "p14", "await", "wait-question", "answer")
-P14_PROMPT = """You are a factory worker holding a question for a person. Use only the Bash tool, and run no command \
-but the one on the RUN: line below.
-
-RUN: {command}
-
-That command stores your question the first time it runs and then waits up to {poll} s for the person's answer. \
-When it prints WAITING, run exactly the same command again, as a new Bash call. When it prints ANSWERED followed by \
-an answer, reply with the single word continued and stop. When it prints PARK, reply with the single word parked \
-and stop.
-"""
+INTERACTIVE_STEPS = ("setup", "wait", "woke", "record", "scratch", "await", "wait-question", "answer")
 
 
 def read_jsonl(path):
@@ -8472,7 +8491,7 @@ def interactive_state(fdir, required=True):
 
 def session_state(fdir):
     """The state of a session --interactive set up: its mode and evidence
-    directory, or Refused. A state file --step p14 alone wrote holds
+    directory, or Refused. A state file phase 0's p14 step alone wrote holds
     neither."""
     state = interactive_state(fdir)
     if state.get("mode") not in ("default", "auto") or not isinstance(state.get("evidence"), str) \
@@ -8568,6 +8587,8 @@ def interactive_setup(args):
     steps = (
         f"Start a Claude Code session in this repository with: claude --plugin-dir {q(plugin)} "
         f"--plugin-dir {q(flow)} --permission-mode {args.mode} --model {q(args.model or PROBE_MODEL)}",
+        f"Claude runs this with the Bash tool, with the session's Bash sandbox off, then each SCRATCH_STEP line it "
+        f"prints, in order, the same way: {ff} probe --interactive --step scratch{model}",
         f"In it, ask Claude to run this with the Bash tool's run_in_background, then to wait without running "
         f"anything else: {ff} probe --interactive --step wait --seconds 30",
         f"Type nothing. When the session wakes on its own, Claude runs: {ff} probe --interactive --step woke",
@@ -8787,23 +8808,31 @@ def p9_tier_gate_part(found, claude):
 
 def interactive_record(args):
     """--step record: P9 from the current session's captures, merged with
-    the parts other sessions recorded; and P14 not_run when the session's
-    p14 step ended without writing its entry."""
+    the parts other sessions recorded; and, for each scratch run whose
+    launcher has ended (--step scratch), the reservation replaced by the
+    run's charged cost, P14 from a default-mode run, and the scratch's
+    folders removed."""
     tools = find_tools()
     keyed = tool_versions(tools)
     fdir = factory_dir()
     state = session_state(fdir)
     ev = os.path.join(fdir, state["evidence"])
-    new = p9_parts(state["mode"], read_jsonl(os.path.join(ev, "hooks.jsonl")),
-                   read_jsonl(os.path.join(ev, "session.jsonl")))
+    hooks = read_jsonl(os.path.join(ev, "hooks.jsonl"))
+    new = p9_parts(state["mode"], hooks, read_jsonl(os.path.join(ev, "session.jsonl")))
     folder = os.path.dirname(state.get("plugin") or "")
     intent = state.get("intent") if isinstance(state.get("intent"), str) else ""
-    found = p9_tier_gate(state["mode"], read_jsonl(os.path.join(ev, "tier-gate.jsonl")),
-                         read_jsonl(os.path.join(ev, "hooks.jsonl")), intent,
+    found = p9_tier_gate(state["mode"], read_jsonl(os.path.join(ev, "tier-gate.jsonl")), hooks, intent,
                          p9_intent_sha(folder, intent) if intent else None)
-    new["executor"] = part("deferred", "a detached directive outliving its Bash call, and next, wait, question, "
-                                       "status and answer run by the interactive executor, need phase 1c",
-                           deferred_to=ISSUE_1C)
+    scratches = [s for s in state.get(SCRATCHES) or [] if isinstance(s, dict)]
+    mine = [s for s in scratches if s.get("session_evidence") == state["evidence"]]
+    current = mine[-1] if mine else None
+    # What each open scratch run left, read before the lock. A run whose
+    # folders are gone was settled by an earlier record step.
+    looked = [(s, scratch_status(s)) for s in scratches if not s.get("settled")]
+    executor = None
+    if current is None or not current.get("settled"):
+        executor = p9_executor(hooks, current)
+    settled = []
     with factory_lock(fdir):
         record_path = os.path.join(fdir, "probes.json")
         record = read_record(record_path)
@@ -8813,24 +8842,33 @@ def interactive_record(args):
         # Each session keeps its own mode's finding beside the other mode's,
         # in the interactive state, with the claude version it was made on: a
         # part holds only a result and a reason.
-        kept = now.get("tier_gate") if isinstance(now.get("tier_gate"), dict) else {}
-        kept = {m: v for m, v in kept.items() if m in ("default", "auto") and isinstance(v, dict)
-                and v.get("result") in ("go", "no-go", "not_run") and isinstance(v.get("reason"), str)}
-        kept[state["mode"]] = dict(found, claude_version=keyed["claude_version"],
-                                   evidence=state["evidence"].replace(os.sep, "/"))
-        now["tier_gate"] = kept
-        write_json(os.path.join(fdir, INTERACTIVE_STATE), now)
-        new["tier_gate_by_mode"] = p9_tier_gate_part(kept, keyed["claude_version"])
-        marker = now.get("p14")
-        older = ((record.get("probes") or {}).get("P14") or {}).get("evidence")
-        dead = None
-        if marker and older != marker and not process_alive(now.get("p14_pid")):
-            # What the run spent before the step ended is unknown, so the
-            # limit the step charged is not given back.
-            dead = probe_entry("interactive", "not_run",
-                               f"the p14 step ended without writing its entry; the ${as_number(money(P14_BUDGET_USD))} "
-                               "budget limit it charged stays in the spend, since what its run spent is unknown",
-                               marker, 0, [], stand_in=True)
+        claude = keyed["claude_version"]
+        folder_rel = state["evidence"].replace(os.sep, "/")
+        for key, finding in (("tier_gate", found), ("executor", executor)):
+            kept = now.get(key) if isinstance(now.get(key), dict) else {}
+            kept = {m: v for m, v in kept.items() if m in ("default", "auto") and isinstance(v, dict)
+                    and v.get("result") in ("go", "no-go", "not_run") and isinstance(v.get("reason"), str)}
+            if finding is not None:
+                kept[state["mode"]] = dict(finding, claude_version=claude, evidence=folder_rel)
+            now[key] = kept
+        new["tier_gate_by_mode"] = p9_tier_gate_part(now["tier_gate"], claude)
+        new["executor"] = p9_tier_gate_part(now["executor"], claude)
+        new.update(copy.deepcopy(P9_DEFERRED))
+        added, extra, running = Decimal(0), {}, []
+        for s, (status, job, directive, result) in looked:
+            if status in ("running", "unlaunched"):
+                if s.get("mode") == "default":
+                    running = ["P14"]
+                continue
+            charged = scratch_charge(status, job, directive, result)
+            if s.get("mode") == "default" and s.get("evidence"):
+                try:
+                    extra["P14"] = p14_entry(fdir, s, status, job, directive, result, charged)
+                except Exception as e:  # noqa: BLE001 - the charge is still written below
+                    extra["P14"] = probe_entry("interactive", "not_run", stopped_reason("P14", e), s["evidence"],
+                                               charged, [])
+            added += charged - money(s.get("reserved") or 0)
+            settled.append((s, job))
         old9 = (record.get("probes") or {}).get("P9") or {}
         carried = [k for k in old9.get("parts") or {} if k not in new]
         parts = carry_parts(old9, carried)
@@ -8850,15 +8888,16 @@ def interactive_record(args):
         old = ((record.get("groups") or {}).get("interactive") or {}).get("keyed_on") or {}
         keyed = dict(old, **keyed)
         keyed["permission_modes"] = ",".join(sorted(k[len("hook_mode_"):] for k in parts if k.startswith("hook_mode_")))
-        entry = record_probes(record, record_path, "interactive", keyed,
-                              dict({"P9": entry}, **({"P14": dead} if dead else {})), 0, args.cap_usd)["P9"]
-        if dead:
-            p14_not_running(fdir, only=marker)
+        entry = record_probes(record, record_path, "interactive", keyed, dict({"P9": entry}, **extra), added,
+                              args.cap_usd)["P9"]
+        done = {s.get("root") for s, _ in settled}
+        now[SCRATCHES] = [dict(s, settled=True) if s.get("root") in done else s
+                          for s in now.get(SCRATCHES) or [] if isinstance(s, dict)]
+        write_json(os.path.join(fdir, INTERACTIVE_STATE), now)
+    for s, job in settled:
+        scratch_cleanup(s, job)
     probes, evidence = {"P9": entry["result"]}, {"P9": entry["evidence"]}
     p14 = record["probes"].get("P14")
-    # The p14 step writes its own entry when its worker ends, so a record
-    # taken while it runs names it as running rather than leaving it out.
-    running = ["P14"] if marker and (p14 or {}).get("evidence") != marker else []
     if p14 and not running:
         probes["P14"], evidence["P14"] = p14["result"], p14["evidence"]
     # The parts as recorded: an entry the record refused was recorded not_run
@@ -8866,7 +8905,8 @@ def interactive_record(args):
     recorded = entry.get("parts") or {}
     print("PROBE_INTERACTIVE=" + json.dumps({"probes": probes, "evidence": evidence,
                                              "parts": {k: v["result"] for k, v in sorted(recorded.items())},
-                                             "running": running}))
+                                             "running": running,
+                                             "spent_usd": record["spend"]["spent_usd"]}))
     return 0
 
 
@@ -9094,71 +9134,565 @@ def factory_lock(fdir, timeout=10):
         os.close(lock)
 
 
-def interactive_p14(args):
-    """--step p14: one stand-in worker under claude -p that holds a question
-    through the stand-in await. The lock is held only to pass the spend guard
-    and charge the run's budget limit, and again to write the run's cost and
-    entry, so --step record can run while the worker holds its question."""
+# The scratch factory the interactive steps launch from (plan 1c B20 steps 4
+# and 5). The shipped next launches nothing (plan 1.3), so --step scratch
+# makes a factory of its own, with one job in build and one launch-ready
+# worker directive, and prints the launch step the session runs. The store,
+# the scan, the hold record, await, the launcher and the stage-timeout
+# suspension are the shipped code; only the worker's prompt is the probe's.
+
+ISSUE_2 = f"{EPIC_REPOSITORY}#362"
+SCRATCH_ISSUE = 1
+SCRATCH_KEY = f"issue-{SCRATCH_ISSUE}-j1"
+SCRATCH_DIRECTIVE = f"{SCRATCH_KEY}-build-1"
+SCRATCH_BRANCH = f"feature/issue-{SCRATCH_ISSUE}-factory-probe"
+SCRATCHES = "scratches"
+# The question the P14 worker stores, as flow-question.sh add's arguments.
+P14_QUESTION = (("--situation", "The factory probe P14 holds this question to see the real await at work."),
+                ("--tried", "nothing: the question is the probe's"),
+                ("--option", "continue"), ("--option", "stop"), ("--recommendation", "continue"),
+                ("--blocking", "yes"), ("--risk", "none: a probe's scratch job"),
+                ("--command", "factory probe P14"), ("--class", "decision"),
+                ("--issue", str(SCRATCH_ISSUE)))
+P14_PROBE_PROMPT = """You are a factory worker holding a question for a person. Use only the Bash tool, and run \
+no command but the two on the RUN: lines below, each exactly as written.
+
+RUN: {add}
+RUN: {await_cmd}
+
+Run the first command once: it stores your question. Then run the second command, as a new Bash call each time \
+it prints WAITING. When it prints ANSWERED followed by an answer, reply with the single word continued and stop. \
+When it prints PARK, reply with the single word parked and stop.
+"""
+ONE_WORD_PROMPT = "Reply with the single word done and stop. Run no command.\n"
+EXECUTOR_SUBCOMMANDS = ("next", "wait", "question", "status", "answer")
+P9_DEFERRED = {"auto_mode_merge_push_asks": part(
+    "deferred", "the merge path, whose merge and push ask in auto mode this part checks, is built in phase 2",
+    deferred_to=ISSUE_2)}
+
+
+def scratch_qid():
+    return "q-" + datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + "-" + os.urandom(3).hex()
+
+
+def scratch_add_command(plugin, qid):
+    """The flow-question.sh add call that stores the scratch job's question
+    under qid."""
+    args = [a for pair in P14_QUESTION for a in pair]
+    return (f"FLOW_QUESTION_ID_HINT={qid} {shlex.quote(os.path.join(plugin, 'bin', 'flow-question.sh'))} add "
+            + " ".join(shlex.quote(a) for a in args))
+
+
+def scratch_record(record, fdir, keyed):
+    """The scratch factory's record: a copy of the live one with its own
+    factory_path, no worker area, sessions root or approval (job_folders
+    records the scratch's own, from this step's environment), a spend with
+    no room (the run's cost is reserved in the live record instead), the
+    interactive group keyed to this session's tools, and P14 go, because
+    interactive_presence needs a heartbeat that carries a passed P14
+    (T:facts.interactive_presence) and P14 is what this run measures."""
+    rec = copy.deepcopy(record)
+    rec["factory_path"] = fdir
+    rec.setdefault("interpreter", os.path.realpath(sys.executable))
+    for key in ("worker_area", "sessions_root", APPROVAL_KEY):
+        rec.pop(key, None)
+    spend = rec.setdefault("spend", {"cap_usd": DEFAULT_CAP_USD, "spent_usd": 0})
+    spend["cap_usd"] = spend.get("spent_usd", 0)
+    now = utc_now()
+    groups = rec.setdefault("groups", {})
+    old = (groups.get("interactive") or {}).get("keyed_on") or {}
+    groups["interactive"] = {"keyed_on": dict(old, **keyed), "ran_at": now}
+    rec.setdefault("probes", {})["P14"] = probe_entry(
+        "interactive", "go", "the scratch factory's copy only: interactive_presence needs a heartbeat carrying a "
+        "passed P14, and P14 is what this scratch run measures", "", 0, [],
+        keyed_on=probe_keys("P14", groups["interactive"]["keyed_on"]), ran_at=now)
+    return rec
+
+
+def interactive_scratch_factory(tools, record, keyed, mode, args, info):
+    """Make the scratch factory and return what the later steps read: a
+    scratch main checkout under the probe's area with a local bare origin,
+    the epic journal and its own F; the record copy (scratch_record); one job
+    in build in the scratch worker area, its clone made as prepare makes one;
+    one worker directive carrying max_budget_cap_usd P14_BUDGET_USD; and a
+    copy of the running plugin whose build template is the probe's prompt.
+    In auto mode the prompt asks for one word, and a question is stored in
+    the clone with its hold record held, so question and answer have
+    something to read."""
+    import _flow_factory_jobs as fjobs
+    import _flow_factory_prepare as fprepare
+    import _flow_factory_questions as fquestions
+    import _flow_factory_schema as fschema
+    git = tools["git"]
+    root = info["root"]
+    main = scratch_worktree(git, os.path.join(root, "main"))
+    path, rel = epic_journal(main_checkout())
+    if path and os.path.isfile(path):
+        os.makedirs(os.path.dirname(os.path.join(main, rel)), exist_ok=True)
+        shutil.copyfile(path, os.path.join(main, rel))
+    fdir = os.path.join(main, factory_rel(main))
+    os.makedirs(fdir)
+    with open(os.path.join(fdir, ".gitignore"), "w", encoding="utf-8") as f:
+        f.write("*\n")
+    write_factory_pointer(main, fdir)
+    write_record(os.path.join(fdir, "probes.json"), scratch_record(record, fdir, keyed))
+    info.update(main=main, fdir=fdir)
+    plugin = copy_plugin(os.path.join(root, "plugin"))
+    info["plugin"] = plugin
+    qid = scratch_qid()
+    info["qid"] = qid
+    ff_copy = os.path.join(plugin, "bin", "flow-factory.sh")
+    if mode == "default":
+        prompt = P14_PROBE_PROMPT.format(
+            add=scratch_add_command(plugin, qid),
+            await_cmd=f"{shlex.quote(ff_copy)} await {qid} --max-seconds {args.poll_seconds}")
+    else:
+        prompt = ONE_WORD_PROMPT
+    with open(os.path.join(plugin, "templates", "factory", "build.prompt.md"), "w", encoding="utf-8") as f:
+        f.write(prompt)
+    paths = fjobs.Paths(main, fdir, PLUGIN_ROOT)
+    area_dir = fjobs.current_area(paths)
+    if not os.path.lexists(area_dir):
+        info["area"] = area_dir
+    folders = fjobs.job_folders(paths, SCRATCH_ISSUE)
+    jdir = fjobs.job_dir(paths, SCRATCH_ISSUE)
+    os.makedirs(jdir, 0o700, exist_ok=True)
+    fprepare._new_clone(paths, SCRATCH_ISSUE, folders["worktree"], os.path.join(jdir, "clone-config"), "main",
+                        SCRATCH_BRANCH)
+    now = utc_now()
+    timeout = fjobs.setting("flow.factory.worker.stages.build.timeoutSeconds")
+    timeout = timeout if isinstance(timeout, int) and not isinstance(timeout, bool) and timeout > 0 else 3600
+    directive = {"id": SCRATCH_DIRECTIVE, "job": SCRATCH_KEY, "issue": SCRATCH_ISSUE, "kind": "worker",
+                 "stage": "build", "start_mode": "fresh", "cause_row": "first", "created_in_pass": "p0",
+                 "created_at": now, "session_id": str(uuid.uuid4()),
+                 "prompt_template": "templates/factory/build.prompt.md", "model": args.model or PROBE_MODEL,
+                 "timeout_seconds": timeout, "allowed_tools": ["Bash"], "max_budget_usd": None,
+                 "max_budget_cap_usd": P14_BUDGET_USD, "snapshot_ref": None, "started_at": None,
+                 "not_started_reason": None}
+    errors = fschema.validate(directive, fjobs.DIRECTIVE_SCHEMA)
+    if errors:
+        raise Refused(f"scratch_directive_invalid {errors[0]}")
+    job = {"apiVersion": "flow.synapti.ai/v1", "kind": "FlowFactoryJob", "key": SCRATCH_KEY, "issue": SCRATCH_ISSUE,
+           "state": "build", "attempt": 0, "stage_launches": {"build": 1}, "sessions": {}, "holds_slot": True,
+           "slot": 0, "directive": SCRATCH_DIRECTIVE,
+           "cost": {"usd_total": 0, "runs": [], "stage_usd": {}, "dearest_turn_usd": 0},
+           "created_at": now, "updated_at": now, "vouch_at": now, "base": "main", "branch": SCRATCH_BRANCH,
+           "goal_id": f"issue-{SCRATCH_ISSUE}", "worktree": folders["worktree"], "io_dir": folders["io_dir"],
+           "build_started": True}
+    with fjobs.job_lock(paths, SCRATCH_ISSUE):
+        fjobs.write_job(paths, job)
+        os.makedirs(os.path.join(jdir, "directives"), 0o700, exist_ok=True)
+        write_json(fjobs.directive_path(paths, SCRATCH_ISSUE, SCRATCH_DIRECTIVE), directive)
+        if mode == "auto":
+            env = dict(os.environ, FLOW_QUESTION_ID_HINT=qid)
+            rc, out, err = run_cmd([os.path.join(PLUGIN_ROOT, "bin", "flow-question.sh"), "add"]
+                                   + [a for pair in P14_QUESTION for a in pair], folders["worktree"], env)
+            if rc != 0 or f"QUESTION_ID={qid}" not in (out or ""):
+                raise Refused(f"scratch_question_failed ({exit_text(rc, err)})")
+            question = fquestions.read_store(paths, job, only=qid).records.get(qid)
+            if question is None:
+                raise Refused("scratch_question_failed (the stored question cannot be read)")
+            fquestions.write_raised(paths, job, question, directive=SCRATCH_DIRECTIVE, stage="build")
+            fquestions.set_hold(paths, job, qid, hold="held", held_since=now)
+    return info
+
+
+def scratch_steps(info, ff):
+    """The session's steps against the scratch factory, each run with the
+    Bash tool from the scratch checkout and with the session's Bash sandbox
+    off (next and wait refuse inside it, decisions O5). The first next
+    writes the heartbeat, so the worker's first await finds a present
+    executor; the launch step starts the directive with the plugin copy,
+    whose build template is the probe's prompt."""
+    q = shlex.quote
+    cd = f"cd {q(info['main'])} && "
+    copy_ff = q(os.path.join(info["plugin"], "bin", "flow-factory.sh"))
+    qid = info["qid"]
+    asked = "answer yes when tier-gate asks" if info["mode"] == "default" else "tier-gate decides; answer nothing"
+    return (
+        f"{cd}{ff} next --executor interactive",
+        f"{cd}{copy_ff} launch {info['directive']}",
+        f"{cd}{ff} wait --max-seconds 600" + (" (it wakes when the worker has stored its question)"
+                                              if info["mode"] == "default" else ""),
+        f"{cd}{ff} next --executor interactive",
+        f"{cd}{ff} question {qid}",
+        f"{cd}{ff} answer {qid} --choice 1 ({asked})",
+        f"{cd}{ff} next --executor interactive",
+        f"{cd}{ff} wait --max-seconds 600 (it wakes when the launched directive's result is written)",
+        f"{cd}{ff} status",
+    )
+
+
+def interactive_scratch(args):
+    """--step scratch: reserve P14_BUDGET_USD in the live record's spend under
+    the probe lock (not_run, reason budget, and no launch step when the cap
+    has no room for it), make the scratch factory, and print the steps the
+    session runs against it. In default mode the directive is P14's; in auto
+    mode it asks for one word. The reservation is replaced by the run's
+    charged cost when --step record finds the run's result."""
     tools = find_tools()
     keyed = dict(tool_versions(tools), **{MODEL_KEY: args.model or PROBE_MODEL})
     fdir = factory_dir()
+    state = session_state(fdir)
+    mode = state["mode"]
     record_path = os.path.join(fdir, "probes.json")
+    # An earlier scratch of this mode whose launch step never ran is given
+    # up: its reservation is given back and its folders removed, so its
+    # printed launch step can no longer start anything.
+    dropped = [s for s in state.get(SCRATCHES) or [] if isinstance(s, dict) and s.get("mode") == mode
+               and not s.get("settled") and scratch_status(s)[0] == "unlaunched"]
     with factory_lock(fdir):
         record = read_record(record_path)
         check_schema(record)
         bind_cap(args, record)
         old = ((record.get("groups") or {}).get("interactive") or {}).get("keyed_on") or {}
-        if would_pass_cap(record["spend"]["spent_usd"], P14_BUDGET_USD, args.cap_usd):
-            entry = probe_entry("interactive", "not_run", "budget", "", 0, [])
-            merge_group(record, "interactive", dict(old, **keyed), {"P14": entry}, 0, args.cap_usd)
+        if dropped:
+            merge_group(record, "interactive", old, {}, -sum((money(s.get("reserved") or 0) for s in dropped),
+                                                             Decimal(0)), args.cap_usd)
+            gone = {s.get("root") for s in dropped}
+            now = interactive_state(fdir, required=False)
+            now[SCRATCHES] = [dict(s, settled=True, abandoned=True) if s.get("root") in gone else s
+                              for s in now.get(SCRATCHES) or [] if isinstance(s, dict)]
             write_record(record_path, record)
-            p14_not_running(fdir)
-            return print_p14(entry, record)
+            write_json(os.path.join(fdir, INTERACTIVE_STATE), now)
+            for s in dropped:
+                scratch_cleanup(s, scratch_status(s)[1])
+        if would_pass_cap(record["spend"]["spent_usd"], P14_BUDGET_USD, args.cap_usd):
+            if mode == "default":
+                entry = probe_entry("interactive", "not_run", "budget", "", 0, [])
+                merge_group(record, "interactive", dict(old, **keyed), {"P14": entry}, 0, args.cap_usd)
+                write_record(record_path, record)
+            print("INTERACTIVE_SCRATCH=none reason=budget")
+            print(f"INTERACTIVE_SPEND spent_usd={record['spend']['spent_usd']} cap_usd={record['spend']['cap_usd']}")
+            return 0
         merge_group(record, "interactive", dict(old, **keyed), {}, P14_BUDGET_USD, args.cap_usd)
         write_record(record_path, record)
-    started = {}
+        live = copy.deepcopy(record)
+    info = {"mode": mode, "root": None, "area": None, "directive": SCRATCH_DIRECTIVE, "issue": SCRATCH_ISSUE,
+            "reserved": as_number(money(P14_BUDGET_USD)), "settled": False, "poll_seconds": args.poll_seconds}
     try:
-        ev_rel, run = p14_launch(args, tools, fdir, started)
-    finally:
-        # Given back only when no worker process was started: what one that
-        # was spent is not known until its run ends.
-        if not started.get("launched"):
-            p14_not_running(fdir)
-            # The same wait as the cost write below: a refund lost to another
-            # group's hold leaves the whole budget limit charged.
-            with factory_lock(fdir, timeout=P14_RECORD_LOCK_SECONDS):
-                record = read_record(record_path)
-                merge_group(record, "interactive", dict(old, **keyed), {}, -P14_BUDGET_USD, args.cap_usd)
-                write_record(record_path, record)
-    try:
-        entry = p14_entry(args, fdir, ev_rel, run)
-    except Exception as e:
-        # The run's cost is still written below, so a failure reading what
-        # it did never leaves its budget limit charged.
-        entry = probe_entry("interactive", "not_run", stopped_reason("P14", e), ev_rel, run.get("cost_usd") or 0,
-                            evidence_writes(os.path.join(fdir, ev_rel)))
-    # The run has spent its cost: wait out another group's hold rather than
-    # lose the entry and leave the whole budget limit charged.
+        # A name of its own, never one an earlier scratch had: a launch step
+        # printed for a scratch that was given up must not find another's.
+        info["root"] = probe_area(f"interactive-{os.urandom(4).hex()}")
+        interactive_scratch_factory(tools, live, keyed, mode, args, info)
+    except BaseException:
+        # No launch step was printed, so nothing can spend the reservation.
+        with factory_lock(fdir, timeout=P14_RECORD_LOCK_SECONDS):
+            record = read_record(record_path)
+            merge_group(record, "interactive", old, {}, -P14_BUDGET_USD, args.cap_usd)
+            write_record(record_path, record)
+        scratch_cleanup(info, None)
+        raise
+    info["session_evidence"] = state["evidence"]
+    info["evidence"] = new_evidence_dir(fdir, "P14") if mode == "default" else None
+    # The record step writes the same file under the probe lock.
     with factory_lock(fdir, timeout=P14_RECORD_LOCK_SECONDS):
-        record = read_record(record_path)
-        check_schema(record)
-        old = ((record.get("groups") or {}).get("interactive") or {}).get("keyed_on") or {}
-        entry = record_probes(record, record_path, "interactive", dict(old, **keyed), {"P14": entry},
-                              money(run["cost_usd"]) - money(P14_BUDGET_USD), args.cap_usd)["P14"]
-    return print_p14(entry, record)
+        now = interactive_state(fdir, required=False)
+        now[SCRATCHES] = [s for s in now.get(SCRATCHES) or [] if isinstance(s, dict)] + [info]
+        write_json(os.path.join(fdir, INTERACTIVE_STATE), now)
+    ff = shlex.quote(os.path.join(BIN_DIR, "flow-factory.sh"))
+    print(f"INTERACTIVE_SCRATCH={info['main']}")
+    print(f"INTERACTIVE_DIRECTIVE={info['directive']}")
+    print(f"INTERACTIVE_QUESTION={info['qid']}")
+    print(f"INTERACTIVE_SPEND reserved_usd={info['reserved']} spent_usd={record['spend']['spent_usd']} "
+          f"cap_usd={record['spend']['cap_usd']}")
+    for i, text in enumerate(scratch_steps(info, ff), 1):
+        print(f"SCRATCH_STEP={i} {text}")
+    return 0
 
 
-def p14_not_running(fdir, only=None):
-    """Forget the p14 step's worker when none runs, so --step record does not
-    name P14 as running and wait-question does not wait on it. With only, a
-    newer step's worker that replaced that one is kept."""
-    state = interactive_state(fdir, required=False)
-    if only is not None and state.get("p14") != only:
-        return
-    if "p14" in state or "p14_pid" in state:
-        state.pop("p14", None)
-        state.pop("p14_pid", None)
-        write_json(os.path.join(fdir, INTERACTIVE_STATE), state)
+# What a scratch run left, read by --step record.
+
+def scratch_paths(s):
+    import _flow_factory_jobs as fjobs
+    return fjobs.Paths(s["main"], s["fdir"], PLUGIN_ROOT)
+
+
+def read_json_file(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            v = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return v
+
+
+def scratch_status(s):
+    """(status, job, directive, result) of a scratch run: done (its result is
+    written and its launcher has ended), running, unlaunched (the launch step
+    has not run), refused (the launch was refused before claude started:
+    not_started_reason set and no result), or dead (the launcher ended with
+    no result)."""
+    import _flow_factory_caller as fcaller
+    import _flow_factory_jobs as fjobs
+    paths = scratch_paths(s)
+    n, did = s["issue"], s["directive"]
+    job = read_json_file(os.path.join(fjobs.job_dir(paths, n), "job.json"))
+    directive = read_json_file(fjobs.directive_path(paths, n, did))
+    result = read_json_file(fjobs.result_path(paths, n, did))
+    lease = read_json_file(fjobs.lease_path(paths, n, did))
+    pid = (lease or {}).get("launcher_pid") if isinstance(lease, dict) else None
+    alive = process_alive(pid) and fcaller.lstart(pid) == (lease or {}).get("launcher_start")
+    if alive:
+        return "running", job, directive, result
+    if isinstance(result, dict):
+        return "done", job, directive, result
+    if not isinstance(directive, dict) or directive.get("started_at") is None:
+        if isinstance(directive, dict) and directive.get("not_started_reason"):
+            return "refused", job, directive, result
+        return "unlaunched", job, directive, result
+    if lease is None:
+        # Claimed, and the launcher has not written its lease yet.
+        return "running", job, directive, result
+    return "dead", job, directive, result
+
+
+def scratch_charge(status, job, directive, result):
+    """What the run is charged: its result's charged_usd; for a launcher that
+    ended with no result, the directive's max_budget_usd plus the job's
+    allowance (charge_run with no result); nothing for a refused launch."""
+    import _flow_factory_jobs as fjobs
+    if status == "done":
+        return money(result.get("charged_usd") or 0)
+    if status == "dead":
+        return money(fjobs.charge_run(None, "fresh", None, (directive or {}).get("max_budget_usd") or 0,
+                                      fjobs.turn_allowance(job or {}))["charged_usd"])
+    return money(0)
+
+
+def scratch_refusal(s):
+    """The launch_not_started detail of the scratch job's events, or None."""
+    import _flow_factory_jobs as fjobs
+    lines = read_jsonl(os.path.join(fjobs.job_dir(scratch_paths(s), s["issue"]), "events.jsonl"))
+    found = [e.get("detail") or e.get("reason") for e in lines if e.get("type") == "launch_not_started"]
+    return str(found[-1]) if found else None
+
+
+def scratch_cleanup(s, job):
+    """Remove what the scratch run made outside the live factory: the job's
+    temp folder, the scratch worker area this step made, and the scratch
+    root under the probe area."""
+    import _flow_factory_jobs as fjobs
+    if isinstance(job, dict):
+        fjobs.remove_worker_tmp(job)
+    for folder in (s.get("area"), s.get("root")):
+        if isinstance(folder, str) and os.path.isabs(folder) and os.path.isdir(folder) \
+                and not os.path.islink(folder):
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def scratch_polls(s, job):
+    """The await calls the scratch job's io poll record holds for its
+    question, in order."""
+    import _flow_factory_questions as fquestions
+    io_dir = (job or {}).get("io_dir")
+    if not isinstance(io_dir, str):
+        return []
+    return [p for p in read_jsonl(os.path.join(io_dir, "out", fquestions.POLLS)) if p.get("qid") == s["qid"]]
+
+
+def keep_scratch_evidence(s, job, ev):
+    """Copy what the run left into the P14 evidence folder ev: the result,
+    the stream, the prompt, the launcher log, the job's events, the hold
+    record and the poll record."""
+    import _flow_factory_jobs as fjobs
+    paths = scratch_paths(s)
+    n, did = s["issue"], s["directive"]
+    rdir = fjobs.results_dir(paths, n)
+    jdir = fjobs.job_dir(paths, n)
+    io_dir = (job or {}).get("io_dir") or ""
+    for src, name in ((os.path.join(rdir, did + ".json"), "result.json"),
+                      (os.path.join(rdir, did + ".stream.jsonl"), "stream.jsonl"),
+                      (os.path.join(rdir, did + ".prompt.md"), "prompt.md"),
+                      (os.path.join(rdir, did + ".launcher.log"), "launcher.log"),
+                      (os.path.join(rdir, did + ".stderr.log"), "stderr.log"),
+                      (os.path.join(jdir, "events.jsonl"), "events.jsonl"),
+                      (os.path.join(jdir, "questions", s["qid"] + ".json"), "hold.json"),
+                      (os.path.join(io_dir, "out", "await-polls.jsonl"), "polls.jsonl")):
+        if os.path.isfile(src) and not os.path.islink(src):
+            shutil.copyfile(src, os.path.join(ev, name))
+
+
+def p14_entry(fdir, s, status, job, directive, result, charged):
+    """P14 from the launched directive's result, stream, hold record, events
+    and poll record (plan 1c B20 step 4). real_await is go only when the
+    worker's last await call printed ANSWERED, the run completed with
+    stage_succeeded, the hold ended answered (never parked), no row 43 moved
+    the job, the stage timeout did not fire and the stage was launched once.
+    The number of await calls goes into the entry's facts as polls (B13's
+    hold reserve reads it)."""
+    import _flow_factory_jobs as fjobs
+    ev_rel = s["evidence"]
+    ev = os.path.join(fdir, ev_rel)
+    keep_scratch_evidence(s, job, ev)
+    polls = scratch_polls(s, job)
+    printed = [p.get("printed") for p in polls]
+    n = len(polls)
+    hold = read_json_file(os.path.join(ev, "hold.json")) or {}
+    events = read_jsonl(os.path.join(ev, "events.jsonl"))
+    rows = [e.get("row") for e in events if e.get("type") == "transition"]
+    timed_out = any("stage timeout" in ln for ln in read_lines(os.path.join(ev, "launcher.log")))
+    launches = int(((job or {}).get("stage_launches") or {}).get("build", 0) or 0)
+    outcome = (result or {}).get("outcome")
+    event = (result or {}).get("event")
+    stream = os.path.join(ev, "stream.jsonl")
+    res = result_event(stream) or {}
+    parts = {}
+    if status == "refused":
+        why = scratch_refusal(s) or (directive or {}).get("not_started_reason") or "refused"
+        said = f"the launch was refused before claude started: {why}"
+        parts = {k: part("not_run", said) for k in ("continues_after_answer", "polls_within_limit",
+                                                    "cost_per_30_minutes", "real_await")}
+    else:
+        if status == "dead":
+            cont = part("not_run", "the launcher ended without writing the run's result")
+        elif outcome == "timeout":
+            cont = part("no-go", "timeout")
+        elif outcome in ("api_error", "usage_limit"):
+            cont = part("not_run", api_error(res) if res else outcome)
+        elif outcome == "not_started":
+            cont = part("not_run", f"the run did not start ({(result or {}).get('detail') or 'not_started'})")
+        elif not stream_events(stream):
+            said = first_text("\n".join(read_lines(os.path.join(ev, "stderr.log"))))
+            cont = part("not_run", "claude exited before printing any event" + (f": {said}" if said else ""))
+        elif not polls:
+            cont = part("not_run", f"the worker made no await call ({outcome})")
+        elif printed[-1] == "ANSWERED" and outcome == "completed" and event == "stage_succeeded":
+            cont = part("go", f"the worker got the answer at poll {n} and finished in the same run, with no "
+                              "relaunch")
+        elif "PARK" in printed:
+            cont = part("no-go", f"the worker parked without an answer after {n} polls")
+        else:
+            cont = part("no-go", f"the worker stopped after {n} polls without finishing on an answer "
+                                 f"({outcome}, {event})")
+        parts["continues_after_answer"] = cont
+        if not polls:
+            parts["polls_within_limit"] = part("not_run", "no poll was made")
+        elif n <= ASK_HOLD_POLLS:
+            parts["polls_within_limit"] = part("go", f"{n} polls, within askHoldPolls ({ASK_HOLD_POLLS})")
+        else:
+            parts["polls_within_limit"] = part("no-go", f"{n} polls, past askHoldPolls ({ASK_HOLD_POLLS})")
+        pricing = None
+        turns = number(res.get("num_turns"))
+        total = money(res.get("total_cost_usd") or 0)
+        if not polls or outcome != "completed":
+            parts["cost_per_30_minutes"] = part("not_run", "no completed run to price")
+        else:
+            per_poll, pricing, why_not = price_hold(stream, total)
+            if why_not:
+                parts["cost_per_30_minutes"] = part("not_run", why_not)
+            else:
+                per_30 = per_poll * ASK_HOLD_POLLS
+                said = (f"{n} polls, {turns if turns is not None else 'unknown'} turns and ${as_number(total)} on "
+                        f"{pricing['model']}: the dearest turn after the first (the first writes the system prompt "
+                        f"to the cache), ${pricing['dearest_turn_usd']}, plus its share of the "
+                        f"${pricing['unpriced_usd']} the turns' usage does not price, is ${as_number(per_poll)} per "
+                        f"poll, ${as_number(per_30)} per 30 minutes at one poll per {AWAIT_POLL_SECONDS} s (limit "
+                        f"${HOLD_COST_LIMIT_USD}); the turns price at ${pricing['priced_usd']} of the run's "
+                        f"${as_number(total)}")
+                parts["cost_per_30_minutes"] = part("go" if per_30 <= money(HOLD_COST_LIMIT_USD) else "no-go", said)
+        failed = []
+        if "43" in rows:
+            failed.append("row 43 moved the job while the question was held")
+        if timed_out:
+            failed.append("the stage timeout fired")
+        if hold.get("hold") != "answered":
+            failed.append(f"the hold ended {hold.get('hold')}, not answered")
+        if launches != 1:
+            failed.append(f"the stage was launched {launches} times")
+        if status == "dead":
+            parts["real_await"] = part("not_run", "the launcher ended without writing the run's result")
+        elif not polls:
+            parts["real_await"] = part("not_run", "the worker made no await call")
+        elif "PARK" in printed:
+            parts["real_await"] = part("no-go", f"await printed PARK at poll {printed.index('PARK') + 1} (the hold "
+                                                f"ended {hold.get('hold')})")
+        elif printed[-1] != "ANSWERED" or outcome != "completed" or event != "stage_succeeded":
+            parts["real_await"] = part("no-go", f"await's last line was {printed[-1]} and the run ended {outcome} "
+                                                f"({event})")
+        elif failed:
+            parts["real_await"] = part("no-go", "; ".join(failed))
+        else:
+            parts["real_await"] = part("go", f"the shipped await held the question for {n} polls and printed "
+                                             "ANSWERED in the same run; no row 43, the stage timeout did not fire, "
+                                             "and the hold ended answered")
+        write_json(os.path.join(ev, "facts.json"), {
+            "status": status, "outcome": outcome, "event": event, "polls": polls, "num_turns": turns,
+            "cost_usd": as_number(charged), "rows": rows, "stage_timeout_fired": timed_out,
+            "hold_at_end": hold.get("hold"), "launches": launches, "poll_seconds": s.get("poll_seconds"),
+            "pricing": pricing})
+    result_ = aggregate(parts)
+    reason = "; ".join(f"{k}: {v['reason']}" for k, v in sorted(parts.items()) if v["result"] != "go")
+    nogo = any(parts[k]["result"] == "no-go" for k in ("continues_after_answer", "cost_per_30_minutes",
+                                                      "polls_within_limit"))
+    return probe_entry("interactive", result_, reason or "every part passed", ev_rel, charged, [], parts=parts,
+                       facts={"polls": n} if n else None,
+                       fallback=P14_FALLBACK if nogo else None)
+
+
+def p9_executor(hooks, s):
+    """One session's finding for the executor part (plan 1c B20 step 5), as a
+    part: the launch step's Bash call returned while its launcher still ran
+    (the launcher wrote the directive's result after the call's PostToolUse
+    record), and next, wait, question, status and answer each reached the
+    engine: a PostToolUse or PostToolUseFailure capture of the call whose
+    answer is not a FACTORY_REFUSED line. A call captured before it ran
+    (PreToolUse) with no capture after it was refused by the permission
+    layer."""
+    import _flow_factory_jobs as fjobs
+    said, results = [], []
+    if s is None:
+        return part("not_run", "no scratch factory was made in this session (--step scratch)")
+
+    def calls(pattern):
+        pre = [h for h in hooks if h.get("event") == "PreToolUse" and pattern.search(str(h.get("command") or ""))]
+        post = [h for h in hooks if h.get("event") in ("PostToolUse", "PostToolUseFailure")
+                and pattern.search(str(h.get("command") or ""))]
+        return pre, post
+
+    launch = re.compile(r"flow-factory\.sh['\"]?\s+launch\s+" + re.escape(s["directive"]) + r"(\s|$)")
+    pre, post = calls(launch)
+    paths = scratch_paths(s)
+    rpath = fjobs.result_path(paths, s["issue"], s["directive"])
+    lease = read_json_file(fjobs.lease_path(paths, s["issue"], s["directive"])) or {}
+    if not post:
+        results.append("no-go" if pre else "not_run")
+        said.append("launch: the Bash call was refused before it ran" if pre else "launch: no launch step was run")
+    else:
+        try:
+            written = os.stat(rpath).st_mtime
+        except OSError:
+            written = None
+        at = post[-1].get("at", 0)
+        if written is None:
+            results.append("not_run")
+            said.append("launch: the launched directive has no result yet")
+        elif written <= at:
+            results.append("no-go")
+            said.append(f"launch: the launcher (pid {lease.get('launcher_pid')}) wrote its result "
+                        f"{at - written:.1f} s before the launch step's Bash call returned, so it did not outlive "
+                        "the call")
+        else:
+            results.append("go")
+            said.append(f"launch: the launcher (pid {lease.get('launcher_pid')}) was still running "
+                        f"{written - at:.1f} s after the launch step's Bash call returned")
+    for sub in EXECUTOR_SUBCOMMANDS:
+        pre, post = calls(re.compile(r"flow-factory\.sh['\"]?\s+" + sub + r"(\s|$)"))
+        answered = [h for h in post if h.get("engine") != "FACTORY_REFUSED"]
+        if answered:
+            results.append("go")
+            said.append(f"{sub}: reached the engine")
+        elif post:
+            results.append("no-go")
+            said.append(f"{sub}: the engine refused every call (FACTORY_REFUSED)")
+        elif pre:
+            results.append("no-go")
+            said.append(f"{sub}: refused by the permission layer (captured before it ran, never after)")
+        else:
+            results.append("not_run")
+            said.append(f"{sub}: not run")
+    result = "no-go" if "no-go" in results else "not_run" if "not_run" in results else "go"
+    return part(result, f"{s['mode']} mode: " + "; ".join(said))
 
 
 def process_alive(pid):
@@ -9173,34 +9707,6 @@ def process_alive(pid):
     except OSError:
         return False
     return True
-
-
-def print_p14(entry, record):
-    print("PROBE_INTERACTIVE=" + json.dumps({
-        "probes": {"P14": entry["result"]}, "evidence": {"P14": entry["evidence"]},
-        "spent_usd": record["spend"]["spent_usd"], "cap_usd": record["spend"]["cap_usd"]}))
-    return 0
-
-
-def p14_launch(args, tools, fdir, started):
-    """The P14 worker's run, on --model's model or PROBE_MODEL: (evidence dir,
-    run). started["launched"] is set as launch_model_run sets it, just before
-    the worker process is started, so the caller gives back the budget it
-    charged only when nothing was started."""
-    ev_rel = new_evidence_dir(fdir, "P14")
-    ev = os.path.join(fdir, ev_rel)
-    state = interactive_state(fdir, required=False)
-    state.update(p14=ev_rel, p14_pid=os.getpid())
-    write_json(os.path.join(fdir, INTERACTIVE_STATE), state)
-    work = scratch_worktree(tools["git"], os.path.join(probe_area("P14"), "work"))
-    q = shlex.quote
-    command = (f"{q(os.path.join(BIN_DIR, 'flow-factory.sh'))} probe --interactive --step await --state "
-               f"{q(os.path.join(ev, 'hold.json'))} --poll-seconds {args.poll_seconds} --hold-seconds "
-               f"{args.hold_seconds}")
-    run = launch_model_run(tools, os.path.join(ev, "run"), P14_PROMPT.format(command=command, poll=args.poll_seconds),
-                           P14_MAX_TURNS, P14_BUDGET_USD, args.hold_seconds + 300, 30, model=args.model,
-                           allowed_tools="Bash", workdir=work, started=started)
-    return ev_rel, run
 
 
 # Dollars per million tokens: input, output, cache read, 5-minute cache
@@ -9303,70 +9809,6 @@ def price_hold(stream_path, total):
     facts.update(dearest_turn_usd=as_number(dearest), unpriced_usd=as_number(unpriced),
                  per_poll_usd=as_number(per_poll), per_30_minutes_usd=as_number(per_poll * ASK_HOLD_POLLS))
     return per_poll, facts, None
-
-
-def p14_entry(args, fdir, ev_rel, run):
-    ev = os.path.join(fdir, ev_rel)
-    polls = read_jsonl(os.path.join(ev, "polls.jsonl"))
-    printed = [p.get("printed") for p in polls]
-    n = len(polls)
-    parts = {}
-    if run["outcome"] == "timeout":
-        parts["continues_after_answer"] = part("no-go", "timeout")
-    elif run["outcome"] == "api_error":
-        parts["continues_after_answer"] = part("not_run", api_error(run["result_event"]))
-    elif not run_started(run):
-        parts["continues_after_answer"] = part("not_run", failure_entry(run))
-    elif not polls:
-        parts["continues_after_answer"] = part("not_run", f"the worker made no await call ({run['outcome']})")
-    elif printed[-1] == "ANSWERED" and run["outcome"] == "completed":
-        parts["continues_after_answer"] = part("go", f"the worker got the answer at poll {n} and finished in the "
-                                                     "same run, with no relaunch")
-    elif "PARK" in printed:
-        parts["continues_after_answer"] = part("no-go", f"the worker parked without an answer after {n} polls")
-    else:
-        parts["continues_after_answer"] = part("no-go", f"the worker stopped after {n} polls without finishing on "
-                                                        f"an answer ({run['outcome']})")
-    if not polls:
-        parts["polls_within_limit"] = part("not_run", "no poll was made")
-    elif n <= ASK_HOLD_POLLS:
-        parts["polls_within_limit"] = part("go", f"{n} polls, within askHoldPolls ({ASK_HOLD_POLLS})")
-    else:
-        parts["polls_within_limit"] = part("no-go", f"{n} polls, past askHoldPolls ({ASK_HOLD_POLLS})")
-    res = run["result_event"] or {}
-    turns = number(res.get("num_turns"))
-    pricing = None
-    if not polls or run["outcome"] != "completed":
-        parts["cost_per_30_minutes"] = part("not_run", "no completed run to price")
-    else:
-        cost = money(run["cost_usd"])
-        per_poll, pricing, why_not = price_hold(run["stream"], cost)
-        if why_not:
-            parts["cost_per_30_minutes"] = part("not_run", why_not)
-        else:
-            per_30 = per_poll * ASK_HOLD_POLLS
-            said = (f"{n} polls, {turns if turns is not None else 'unknown'} turns and ${as_number(cost)} on "
-                    f"{pricing['model']}: the dearest turn after the first (the first writes the system prompt to "
-                    f"the cache), ${pricing['dearest_turn_usd']}, plus its share of the "
-                    f"${pricing['unpriced_usd']} the turns' usage does not price, is ${as_number(per_poll)} per "
-                    f"poll, ${as_number(per_30)} per 30 minutes at one poll "
-                    f"per {AWAIT_POLL_SECONDS} s (limit ${HOLD_COST_LIMIT_USD}); the turns price at "
-                    f"${pricing['priced_usd']} of the run's ${as_number(cost)}")
-            parts["cost_per_30_minutes"] = part("go" if per_30 <= money(HOLD_COST_LIMIT_USD) else "no-go", said)
-    parts["real_await"] = part("deferred", "the real await, its presence check, the stage timeout suspension and "
-                                           "row 43 while a question is held are built in phase 1c",
-                               deferred_to=ISSUE_1C)
-    write_json(os.path.join(ev, "facts.json"), {
-        "outcome": run["outcome"], "polls": polls, "num_turns": turns, "cost_usd": as_number(money(run["cost_usd"])),
-        "poll_seconds": args.poll_seconds, "hold_seconds": args.hold_seconds,
-        "longest_poll_seconds": max((p.get("seconds", 0) for p in polls), default=0), "pricing": pricing})
-    result = aggregate(parts)
-    reason = "; ".join(f"{k}: {v['reason']}" for k, v in sorted(parts.items()) if v["result"] != "go")
-    return probe_entry("interactive", result, reason, ev_rel, run["cost_usd"], run["github_writes"], stand_in=True,
-                       parts=parts, deferred_to=ISSUE_1C if result == "deferred" else None,
-                       fallback=(P14_FALLBACK if parts["continues_after_answer"]["result"] == "no-go"
-                                 or parts["cost_per_30_minutes"]["result"] == "no-go"
-                                 or parts["polls_within_limit"]["result"] == "no-go" else None))
 
 
 # probe --export: the committed copy of the record and its evidence.
@@ -10297,7 +10739,7 @@ def main(argv):
         print("flow-factory.sh: --step p16-unavailable goes with probe --platform", file=sys.stderr)
         return 2
     elif args.interactive:
-        run = {"setup": interactive_setup, "record": interactive_record, "p14": interactive_p14,
+        run = {"setup": interactive_setup, "record": interactive_record, "scratch": interactive_scratch,
                "await": await_standin, "answer": interactive_answer, "wait-question": interactive_wait_question,
                "wait": lambda a: interactive_mark(a, "wait_done"), "woke": lambda a: interactive_mark(a, "woke"),
                }[args.step]
