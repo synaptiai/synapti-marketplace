@@ -382,6 +382,23 @@ artifacts:
   - and stop running the full suite locally each wave; local runs cover only touched
     files
   question_id: q-20261129T140927Z-1197d6
+- type: escalation-asked
+  captured_at: '2026-11-30T03:29:24Z'
+  question_id: q-20261130T032923Z-420e73
+  blocking: soft
+  class: decision
+  command: /flow:start 356 wave 12 review
+  situation:
+  - The plan has P16 check that a sandboxed Bash can walk its parent processes with
+    ps up to claude (ancestry_readable). The free checks showed ps cannot run inside
+    the macOS sandbox
+  - and you chose the io
+- type: escalation-resolved
+  captured_at: '2026-11-30T08:23:10Z'
+  escalation_field: options
+  outcome: Drop the ancestry_readable part; sibling_io_refused already checks the
+    job source await uses
+  question_id: q-20261130T032923Z-420e73
 ---
 
 ## Specification
