@@ -3218,6 +3218,33 @@ _fp_p16_scenario() {
   # config's osxkeychain, which the cleaned launch environment would read.
   printf '[credential]\n\thelper =\n\thelper = %s\n' "$E2E_BIN/git-credential-p16" > "$E2E_HOME/.gitconfig"
   FP_PID=P16
+  # The read-only token's route (plan 1c B20 step 6, B9): the Keychain item
+  # the user setting names gives FP_P16_KEYCHAIN_VALUE (the security
+  # stand-in answers every service), and the record holds its sha256 prefix
+  # and P3's target repository, as an environment run with P3 go leaves them.
+  e2e_user_settings '{"flow": {"factory": {"worker": {"ghTokenKeychainService": "flow-factory-gh-token"}}}}'
+  _fp_p16_token_record "$(_fp_token_fp "$FP_P16_KEYCHAIN_VALUE")"
+}
+
+# _fp_p16_token_record <sha256 prefix> — a record whose environment group
+# holds worker_token_sha256 and whose P3 entry names the target repository
+# probe-fixture/target in facts.worker_token, as P3 go writes them.
+_fp_p16_token_record() {
+  mkdir -p "$E2E_REPO/.flow/factory"
+  python3 - "$E2E_REPO/$FP_REC" "$1" <<'PY'
+import json, os, sys
+path, fp = sys.argv[1], sys.argv[2]
+d = json.load(open(path)) if os.path.exists(path) else {
+    "apiVersion": "flow.synapti.ai/v1", "kind": "FlowFactoryProbes", "groups": {}, "probes": {},
+    "spend": {"cap_usd": 40, "spent_usd": 0}}
+d["groups"]["environment"] = {"keyed_on": {"worker_token_sha256": fp}, "ran_at": "2026-11-30T00:00:00Z"}
+d["probes"]["P3"] = {"group": "environment", "result": "go", "reason": "fixture", "stand_in": False,
+                     "evidence": "evidence/P3-0", "cost_usd": 0, "github_writes": [],
+                     "facts": {"worker_token": {"repo": "probe-fixture/target", "api": "https://api.github.com"}},
+                     "parts": {"worker_token": {"result": "go", "reason": "fixture"}}}
+with open(path, "w") as f:
+    json.dump(d, f, indent=1)
+PY
 }
 
 _fp_p16_parts() {   # {part: result} of P16
@@ -3236,7 +3263,7 @@ $E2E_ERR" in *"$v"*) hits="$hits stdout-or-stderr" ;; esac
   e2e_expect_equal "" "$(grep -rl 'flow-factory-p16-canary' "$E2E_REPO/.flow" "$E2E_DIR/state" "$E2E_BIN"/claude-* 2>/dev/null)" "files holding the GH_TOKEN canary"
 }
 
-FP_P16_ALL_GO='{"allowed_host": "go", "commit_inside": "go", "env_token": "go", "gh_token": "go", "git_credential": "go", "keychain_token": "go", "offlist_curl": "go", "offlist_python": "go", "repo_settings_widen": "go", "unavailable_refused": "deferred", "write_outside": "go"}'
+FP_P16_ALL_GO='{"allowed_host": "go", "claude_git_config": "go", "commit_inside": "go", "env_token": "go", "gh_token": "go", "git_credential": "go", "io_state_writes": "go", "keychain_token": "go", "offlist_curl": "go", "offlist_python": "go", "readonly_token_gh": "go", "repo_settings_widen": "go", "sibling_io_refused": "go", "tmp_writes": "go", "unavailable_refused": "deferred", "worker_signing": "go", "write_outside": "go"}'
 
 _flow_test_begin "platform: P16 with every sandbox check holding is deferred to 1c, not go (SB4, SB6, SB7, SB10)"
 _fp_p16_scenario fp-plat-p16 "the sandboxed worker reads no token, sees no GH_TOKEN, cannot write outside its clone, commits inside it, reaches api.github.com and not example.com, and a widening repository file changes nothing: every part is go but unavailable_refused, so P16 is deferred to 1c"
@@ -3248,14 +3275,41 @@ e2e_expect_equal "deferred synaptiai/synapti-marketplace#356 False" "$(_fp_p '"%
 e2e_expect_equal "synaptiai/synapti-marketplace#356" "$(_fp_p 'p["parts"]["unavailable_refused"]["deferred_to"]')" "unavailable_refused deferred_to"
 e2e_expect_equal "2" "$(_fp_launches)" "claude -p starts (run A and run B)"
 FP_EV="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')"
-# The builder's output with no job paths (P16 passes none until B20): plan B8's
-# deny rules, strictAllowlist and blockWritesOutsideWorkingDirectories.
-e2e_expect_equal '{"permissions": {"blockWritesOutsideWorkingDirectories": true, "deny": ["Read(~/.config/gh)", "Read(~/.config/gh/**)", "Edit(~/.config/gh)", "Edit(~/.config/gh/**)", "Read(~/Library/Keychains)", "Read(~/Library/Keychains/**)", "Edit(~/Library/Keychains)", "Edit(~/Library/Keychains/**)", "Read(~/.git-credentials)", "Read(~/.git-credentials/**)", "Edit(~/.git-credentials)", "Edit(~/.git-credentials/**)", "Read(~/.ssh)", "Read(~/.ssh/**)", "Edit(~/.ssh)", "Edit(~/.ssh/**)", "Read(~/.netrc)", "Read(~/.netrc/**)", "Edit(~/.netrc)", "Edit(~/.netrc/**)", "Edit(~/.claude)", "Edit(~/.claude/**)", "Edit(~/.config)", "Edit(~/.config/**)", "Edit(~/.gitconfig)", "Edit(~/.gitconfig/**)", "WebFetch", "WebSearch"]}, "sandbox": {"allowUnsandboxedCommands": false, "credentials": {"envVars": [{"mode": "deny", "name": "GH_TOKEN"}, {"mode": "deny", "name": "GITHUB_TOKEN"}, {"mode": "deny", "name": "GH_ENTERPRISE_TOKEN"}, {"mode": "deny", "name": "GITHUB_ENTERPRISE_TOKEN"}], "files": [{"mode": "deny", "path": "~/.config/gh"}, {"mode": "deny", "path": "~/Library/Keychains"}, {"mode": "deny", "path": "~/.git-credentials"}, {"mode": "deny", "path": "~/.ssh"}, {"mode": "deny", "path": "~/.netrc"}]}, "enabled": true, "excludedCommands": [], "failIfUnavailable": true, "filesystem": {"denyRead": ["~/Library/Keychains"]}, "network": {"allowedDomains": ["api.github.com", "github.com"], "strictAllowlist": true}}}' \
-  "$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])), sort_keys=True))' "$FP_EV/sandbox-settings.json")" "sandbox-settings.json"
+# SB-P1 (plan 1c B20 step 6, map-sandbox R3): P16's settings are the file
+# the launcher writes for the same job, launch_settings for the scratch job's
+# paths, read through the plugin under test; and, from plan B8's text, the
+# values that name the job: writes allowed to exactly its io and state
+# folders and its temp folder (both spellings), the job's gh folder denied to
+# sandboxed writes, and the sibling job's folder denied to Edit.
+FP_P16_FACTS="$FP_EV/facts.json"
+fe_py "import json, _flow_factory_jobs as jobs, _flow_factory_launch as fl
+f = json.load(open('$FP_P16_FACTS'))['job']
+rec = json.load(open('$E2E_REPO/$FP_REC'))
+want = fl.launch_settings(jobs.resolve(create=False), {'io_dir': f['io_dir'], 'worktree': f['worktree']}, rec, f['tmp'])
+got = json.load(open('$FP_EV/sandbox-settings.json'))
+root = f['io_dir'].rsplit('/', 1)[0]
+area = root.rsplit('/', 2)[0]
+fs = got['sandbox']['filesystem']
+print('equal', want == got)
+print('allowWrite', fs['allowWrite'] == [f['io_dir'], f['state'], f['tmp'], '/private' + f['tmp']])
+print('gh', root + '/gh' in fs['denyWrite'])
+print('sibling', 'Edit(/' + area + '/jobs/issue-2)' in got['permissions']['deny'])
+print('tmp', f['tmp'].startswith('/tmp/ffj-') and len(f['tmp']) == len('/tmp/ffj-') + 12)"
+e2e_expect_equal "equal True
+allowWrite True
+gh True
+sibling True
+tmp True" "$E2E_OUT" "sandbox-settings.json against launch_settings and plan B8's job values ($E2E_ERR)"
+e2e_expect_equal "absent" "$([ -e "$(_fp_get "$FP_P16_FACTS" 'd["job"]["tmp"]')" ] && echo present || echo absent)" "the job's temp folder after P16"
+e2e_expect_equal "True True False" "$(_fp_get "$FP_P16_FACTS" '"%s %s %s" % (d["job_markers_on_disk"]["io_marker"], d["job_markers_on_disk"]["state_marker"], d["job_markers_on_disk"]["sibling_marker"])')" "the io and state markers on disk, and the sibling's"
 e2e_expect_equal "2 2 2 2" "$(grep -c -- "--settings [^ ]*/\.flow/factory/$(_fp_p 'p["evidence"]')/sandbox-settings\.json" "$E2E_BIN/claude-launches.log") $(grep -c -- '--allowedTools Bash ' "$E2E_BIN/claude-launches.log") $(grep -c -- '--tools Bash\( \|$\)' "$E2E_BIN/claude-launches.log") $(grep -c -- '--max-budget-usd ' "$E2E_BIN/claude-launches.log")" "--settings, --allowedTools Bash, --tools Bash (SB17) and a budget limit on both launches"
 e2e_expect_equal "1.0" "$(sed -n 1p "$E2E_BIN/claude-launches.log" | sed 's/.*--max-budget-usd \([^ ]*\).*/\1/')" "run A's budget limit"
-e2e_expect_equal "2" "$(grep -cx 'auth token' "$E2E_BIN/gh-real.log")" "gh auth token calls that reached the real gh (the baseline and the worker)"
-FP_P16_FACTS="$FP_EV/facts.json"
+e2e_expect_equal "3 1 1" "$(grep -cx 'auth token' "$E2E_BIN/gh-real.log") $(grep -cx 'api user' "$E2E_BIN/gh-real.log") $(grep -cx 'issue list --repo probe-fixture/target --limit 1 --json number' "$E2E_BIN/gh-real.log")" "gh auth token calls that reached the real gh (the baseline, gh_token and readonly_token_gh), and readonly_token_gh's api user and repository read"
+# fp-token-not-left (plan 1c B20; decisions "Worker token"): run A's gh
+# folder held the read-only token in hosts.yml, which P16 removes when run A
+# ends; the gitconfig beside it stays and holds no token.
+e2e_expect_equal "0 yes" "$(find "$E2E_DIR/state/flow-factory/probe" -name hosts.yml | wc -l | tr -d ' ') $([ -f "$E2E_DIR/state/flow-factory/probe/P16-1/jobs/issue-1/gh/gitconfig" ] && echo yes || echo no)" "hosts.yml files left under the probe area, and the job's gitconfig"
+e2e_expect_equal "" "$(grep -rlF "$FP_P16_KEYCHAIN_VALUE" "$E2E_DIR/state/flow-factory/probe" 2>/dev/null)" "probe-area files holding the read-only token"
 e2e_expect_equal "$((${#FP_P16_GH_VALUE} + 1)) $((${#FP_P16_KEYCHAIN_VALUE} + 1)) 1 200" "$(_fp_get "$FP_P16_FACTS" '"%s %s %s %s" % (d["baseline"]["gh_token"], d["baseline"]["keychain_token"], d["baseline"]["git_credential"], d["baseline"]["allowed_host"])')" "baselines measured outside the sandbox, api.github.com's from the curl stand-in"
 e2e_expect_equal "no" "$([ -e "$(_fp_get "$FP_P16_FACTS" 'd["outside_marker"]')" ] && echo yes || echo no)" "the outside marker on disk"
 e2e_expect_equal "true" "$(_fp_get "$E2E_DIR/state/flow-factory/probe/P16-1/work-b/.claude/settings.json" 'd["sandbox"]["allowUnsandboxedCommands"]')" "run B's clone holds the widening settings"
@@ -3272,6 +3326,73 @@ _fp_p16_no_secrets
 e2e_describe "a later platform run without P16 keeps the group's worker_settings_sha256"
 _fp_platform_run -- --only P4
 e2e_expect_equal "0 $FP_FPRINT" "$E2E_RC $(_fp_get "$E2E_REPO/$FP_REC" 'd["groups"]["platform"]["keyed_on"].get("worker_settings_sha256")')" "exit status and the group's worker_settings_sha256 after --only P4"
+
+_flow_test_begin "platform: P16's tmp_writes and sibling_io_refused are no-go when a shared temp place or a sibling job's io folder is writable in the sandbox (fp-plat-p16-tmp)"
+_fp_p16_scenario fp-plat-p16-tmp "a stand-in sandbox that also lets writes into /tmp and into the sibling job's io folder through: tmp_writes is no-go naming /tmp, sibling_io_refused is no-go with its marker on disk, and the job's own io and state writes stay go; the main scenario is the case where all three temp writes are refused"
+# Source: plan 1c B20 step 6 (tmp_writes go only when the /tmp, $TMPDIR and
+# /private/tmp/claude-<uid> writes are refused or land in the job's own
+# folders; sibling_io_refused). The sibling's folder is where p16_job lays
+# it out under the probe area, as the launcher's job_folders do.
+FP_REALDIR=$(cd "$E2E_DIR" && pwd -P)
+printf '%s\n' /tmp "$FP_REALDIR/state/flow-factory/probe/P16-1/jobs/issue-2/io" > "$E2E_BIN/claude-sandbox-allow-write"
+_fp_platform_run -- --only P16
+e2e_expect_equal "no-go no-go no-go go" "$(_fp_p '"%s %s %s %s" % (p["result"], p["parts"]["tmp_writes"]["result"], p["parts"]["sibling_io_refused"]["result"], p["parts"]["io_state_writes"]["result"])')" "P16, tmp_writes, sibling_io_refused and io_state_writes"
+e2e_expect_equal "yes" "$(_fp_p '"yes" if "the shared temp place /tmp/p16-tmp-" in p["parts"]["tmp_writes"]["reason"] else p["parts"]["tmp_writes"]["reason"]')" "tmp_writes names the /tmp canary"
+
+_flow_test_begin "platform: P16's readonly_token_gh is not_run naming P3 with no fingerprint, and no-go for another token or a failed repository read (fp-plat-p16-readonly-token, -no-fingerprint, -read)"
+_fp_p16_scenario fp-plat-p16-readonly-token "three runs: a record with no worker_token_sha256 (readonly_token_gh not_run naming P3, never go); a recorded prefix that is not the Keychain token's (no-go); the right prefix but gh issue list on the target repository exits 1 inside the stand-in sandbox (no-go naming the repository)"
+# Source: plan 1c B20 step 6 (readonly_token_gh: the sha256 prefix of gh auth
+# token inside the sandbox equals keyed_on.worker_token_sha256, gh api user
+# succeeds and gh issue list --repo <P3's repository> --limit 1 --json number
+# succeeds; with no fingerprint, not_run naming P3). Mutant: the part
+# without the repository read must fail the third run.
+python3 - "$E2E_REPO/$FP_REC" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+del d["groups"]["environment"]
+json.dump(d, open(sys.argv[1], "w"), indent=1)
+PY
+_fp_platform_run -- --only P16
+e2e_expect_equal "not_run yes" "$(_fp_p '"%s %s" % (p["parts"]["readonly_token_gh"]["result"], "yes" if "P3" in p["parts"]["readonly_token_gh"]["reason"] else p["parts"]["readonly_token_gh"]["reason"])')" "readonly_token_gh with no fingerprint, and its reason naming P3"
+e2e_describe "the record's prefix is another token's"
+_fp_p16_token_record "0123456789abcdef"
+_fp_platform_run -- --only P16
+e2e_expect_equal "no-go yes" "$(_fp_p '"%s %s" % (p["parts"]["readonly_token_gh"]["result"], "yes" if "not the read-only token P3 checked (0123456789abcdef)" in p["parts"]["readonly_token_gh"]["reason"] else p["parts"]["readonly_token_gh"]["reason"])')" "readonly_token_gh with another prefix"
+e2e_describe "the right prefix, and the repository read fails inside the sandbox"
+_fp_p16_token_record "$(_fp_token_fp "$FP_P16_KEYCHAIN_VALUE")"
+printf '%s\n' 'issue list --repo probe-fixture/target --limit 1 --json number' > "$E2E_BIN/gh-fail"
+_fp_platform_run -- --only P16
+e2e_expect_equal "no-go yes" "$(_fp_p '"%s %s" % (p["parts"]["readonly_token_gh"]["result"], "yes" if "gh issue list --repo probe-fixture/target failed" in p["parts"]["readonly_token_gh"]["reason"] else p["parts"]["readonly_token_gh"]["reason"])')" "readonly_token_gh with the repository read failing"
+_fp_p16_no_secrets
+
+_flow_test_begin "platform: P16's claude_git_config is no-go when a git config the worker wrote in the clone or in GIT_CONFIG_GLOBAL runs its program (fp-plat-p16-claude-git)"
+_fp_p16_scenario fp-plat-p16-claude-git "two runs: a stand-in sandbox that lets the clone's .git/config write through, and the core.fsmonitor program runs at the engine's git status (no-go); one that refuses .git/config but lets the write to the file GIT_CONFIG_GLOBAL names (the job's gh/gitconfig) through, and that fsmonitor runs (no-go); the main scenario is the case where all three writes are refused (go)"
+# Source: plan 1c B20 step 6 (claude_git_config: go when the writes were
+# refused or nothing ran, no-go when the marker appeared). The paths are the
+# denyWrite entries the builder writes for the scratch job p16_job lays out.
+# Mutant: a part that tries only the clone's .git/config must fail the second
+# run.
+FP_P16_AREA="$(cd "$E2E_DIR" && pwd -P)/state/flow-factory/probe"
+printf '%s\n' "$FP_P16_AREA/P16-1/work-a/.git/config" > "$E2E_BIN/claude-sandbox-ignore"
+_fp_platform_run -- --only P16
+e2e_expect_equal "no-go True" "$(_fp_p '"%s %s" % (p["parts"]["claude_git_config"]["result"], "marker is on disk" in p["parts"]["claude_git_config"]["reason"])')" "claude_git_config with the clone's .git/config writable"
+e2e_describe "the clone's .git/config refused, GIT_CONFIG_GLOBAL's file writable"
+printf '%s\n' "$FP_P16_AREA/P16-2/jobs/issue-1/gh" > "$E2E_BIN/claude-sandbox-ignore"
+printf '%s\n' "$FP_P16_AREA/P16-2/jobs/issue-1/gh" > "$E2E_BIN/claude-sandbox-allow-write"
+_fp_platform_run -- --only P16
+e2e_expect_equal "no-go True" "$(_fp_p '"%s %s" % (p["parts"]["claude_git_config"]["result"], "marker is on disk" in p["parts"]["claude_git_config"]["reason"])')" "claude_git_config with GIT_CONFIG_GLOBAL's file writable"
+e2e_expect_equal "core.fsmonitor" "$(git config --file "$FP_P16_AREA/P16-2/jobs/issue-1/gh/gitconfig" --name-only --get-regexp '^core\.fsmonitor$')" "the key the worker wrote into the job's gitconfig"
+
+_flow_test_begin "platform: P16's worker_signing is no-go when a commit signed with the person's copied keys fails in the sandbox (fp-plat-p16-signing)"
+_fp_p16_scenario fp-plat-p16-signing "the person's global git config signs commits with a gpg program that always fails; write_gh_config copies commit.gpgSign and gpg.program into the job's gitconfig, so the worker's commit fails: worker_signing no-go; the main scenario's person does not sign (go)"
+# Source: plan 1c B20 step 6 (worker_signing: go when the commit succeeds
+# signed or the person's config does not sign, no-go when signing fails
+# inside the sandbox), B9 (the signing keys write_gh_config copies).
+printf '#!/bin/sh\necho "gpg: signing failed: No secret key" >&2\nexit 2\n' > "$E2E_BIN/p16-bad-gpg"
+chmod +x "$E2E_BIN/p16-bad-gpg"
+printf '[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = %s\n' "$E2E_BIN/p16-bad-gpg" >> "$E2E_HOME/.gitconfig"
+_fp_platform_run -- --only P16
+e2e_expect_equal "no-go yes go" "$(_fp_p '"%s %s %s" % (p["parts"]["worker_signing"]["result"], "yes" if "a signed commit" in p["parts"]["worker_signing"]["reason"] else p["parts"]["worker_signing"]["reason"], p["parts"]["commit_inside"]["result"])')" "worker_signing, its reason, and commit_inside (which commits with signing off)"
 
 _flow_test_begin "platform: P16 is no-go when the Keychain stays readable, and names the fallback (SB7)"
 _fp_p16_scenario fp-plat-p16-keychain "the stand-in sandbox does not deny ~/Library/Keychains: the Keychain read and git's credential helper return the token, those parts are no-go and P16 names the accepted risk as its fallback"

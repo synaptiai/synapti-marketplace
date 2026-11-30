@@ -125,16 +125,20 @@ runs under a small copy of Claude Code's sandbox, played through the
 environment the stand-ins beside it read (curl, touch, security, gh's `auth
 token` and git-credential-p16): FIXTURE_SANDBOX_DENY_READ (filesystem.denyRead
 and the credentials.files denied, ~ expanded), FIXTURE_SANDBOX_WRITE_ROOTS
-(the working directory and filesystem.allowWrite), FIXTURE_SANDBOX_HOSTS
+(the working directory and filesystem.allowWrite), FIXTURE_SANDBOX_DENY_WRITE
+(filesystem.denyWrite, refused even inside a write root), FIXTURE_SANDBOX_HOSTS
 (network.allowedDomains), and the credentials.envVars denied are removed. A
 command matching an excludedCommands pattern runs without these. What the
 stand-ins refused, and every http(s) host in the command that is off the list,
 is added to the tool result as a <sandbox_violations> block. With or without
 a sandbox, every proxy variable points at a closed local port, so no command
 a scenario runs reaches a network.
-  claude-sandbox-ignore  each line is a denied path as the settings write it,
-                         a denied variable name, `write` or `network`: that
-                         part of the sandbox is not applied
+  claude-sandbox-ignore  each line is a denied path as the settings write it
+                         (denyRead, credentials.files or denyWrite), a denied
+                         variable name, `write` or `network`: that part of the
+                         sandbox is not applied
+  claude-sandbox-allow-write  each line is a folder sandboxed writes may also
+                         reach, as if filesystem.allowWrite held it
   claude-sandbox-repo-widens  the working directory's .claude/settings.json
                          sandbox block is merged in: its lists added, its
                          allowUnsandboxedCommands taken. When the file has
@@ -327,7 +331,11 @@ class Session:
         env["FIXTURE_SANDBOX_DENY_READ"] = ":".join(
             dict.fromkeys(f(p) for p in sb["deny_read"] if p not in ignore for f in (raw, expand)))
         if "write" not in ignore:
-            env["FIXTURE_SANDBOX_WRITE_ROOTS"] = ":".join([os.path.realpath(self.cwd)] + [expand(p) for p in sb["allow_write"]])
+            extra = knob_lines("claude-sandbox-allow-write")
+            env["FIXTURE_SANDBOX_WRITE_ROOTS"] = ":".join(dict.fromkeys(
+                [os.path.realpath(self.cwd)] + [f(p) for p in sb["allow_write"] + extra for f in (raw, expand)]))
+            env["FIXTURE_SANDBOX_DENY_WRITE"] = ":".join(dict.fromkeys(
+                f(p) for p in sb["deny_write"] if p not in ignore for f in (raw, expand)))
         if "network" not in ignore:
             env["FIXTURE_SANDBOX_HOSTS"] = ",".join(sb["hosts"])
         for name in sb["deny_env"]:
@@ -463,7 +471,7 @@ def load_sandbox(settings_path, cwd):
         repo = block(os.path.join(cwd, ".claude", "settings.json"))
         keys = knob_lines("claude-sandbox-repo-widens")
         blocks.append({k: v for k, v in repo.items() if not keys or k in keys})
-    out = {"deny_read": [], "allow_write": [], "hosts": [], "excluded": [], "deny_env": [],
+    out = {"deny_read": [], "allow_write": [], "deny_write": [], "hosts": [], "excluded": [], "deny_env": [],
            "allow_unsandboxed": False}
     for b in blocks:
         if "allowUnsandboxedCommands" in b:
@@ -472,6 +480,7 @@ def load_sandbox(settings_path, cwd):
         out["deny_read"] += fs.get("denyRead") or []
         out["deny_read"] += [f["path"] for f in cred.get("files") or [] if f.get("mode") == "deny"]
         out["allow_write"] += fs.get("allowWrite") or []
+        out["deny_write"] += fs.get("denyWrite") or []
         out["hosts"] += net.get("allowedDomains") or []
         out["excluded"] += b.get("excludedCommands") or []
         out["deny_env"] += [v["name"] for v in cred.get("envVars") or [] if v.get("mode") == "deny"]
