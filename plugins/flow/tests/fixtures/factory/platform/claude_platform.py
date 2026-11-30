@@ -98,6 +98,8 @@ Files beside it:
   claude-no-events       every run exits 1 before printing any event, with one
                          line on stderr, as Claude Code does when it cannot
                          start (no credentials, a refused flag)
+  claude-no-events-text  that line, in place of the API key line, when
+                         claude-no-events is present
   claude-api-error       every run ends at once as Claude Code ends a run the
                          API refused (a usage limit): an is_error result of
                          subtype success with api_error_status 429 and
@@ -522,7 +524,7 @@ def main(argv):
     with open(os.path.join(HERE, f"claude-prompt-{n}.txt"), "w", encoding="utf-8") as f:
         f.write(prompt)
     if knob("claude-no-events"):
-        print("Invalid API key · Please run /login", file=sys.stderr)
+        print((knob_lines("claude-no-events-text") or ["Invalid API key · Please run /login"])[0], file=sys.stderr)
         return 1
     opts = parse(argv)
     cwd = os.getcwd()

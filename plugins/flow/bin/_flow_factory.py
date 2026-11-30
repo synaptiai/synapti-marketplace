@@ -5224,6 +5224,7 @@ P5_COST_RESUME = (0.20, 1, 300)
 P10_RUN = (0.75, 20, 600)
 P16_RUN = (1.0, 15, 600)
 P16_WIDEN_RUN = (0.5, 6, 300)
+P16_UNAVAILABLE_RUN = (0.1, 2, 120)
 PLATFORM_BUDGETS = {
     "P1": P1_RUN[0] * len(P1_COMMANDS) + P1_WRITE_RUN[0],
     "P2": P2_RUN[0],
@@ -7029,6 +7030,123 @@ def p16_signing_part(seen, git, clone, message, person):
     return p16_part(seen, judge)
 
 
+# The runner P16's forced self-test failure starts in place of srt: one that
+# never runs the command, as when the sandbox cannot start.
+P16_FORCED_RUNNER = "/usr/bin/false"
+P16_UNAVAILABLE_FILE = "unavailable.json"
+P16_NOT_BUILT = ("file_tools_denied", "hook_outside_sandbox", "local_settings_widen")
+P16_UNAVAILABLE_STEP = ("from a context where the sandbox cannot start, run flow-factory.sh probe --platform "
+                        "--step p16-unavailable")
+
+
+def p16_unavailable_part(experiment, self_test_forced, control_started):
+    """unavailable_refused (decisions "P16 unavailable_refused", plan 1c B20
+    step 6): go only when the person's experiment shows claude exiting before
+    any event with stderr naming the sandbox, the launcher's self-test
+    refused a forced failure in the same P16 run, and run A, the control,
+    started; not_run without the experiment or with an early exit for
+    another cause."""
+    if not control_started:
+        return part("not_run", "run A, the control, did not start, so a refusal would show nothing")
+    if self_test_forced == "ok":
+        return part("no-go", "the launcher's self-test passed with a runner that never starts a sandbox")
+    if not isinstance(experiment, dict):
+        return part("not_run", f"the experiment has not been run: {P16_UNAVAILABLE_STEP}")
+    if experiment.get("events"):
+        return part("no-go", "claude started a session in a context where the sandbox cannot start, so it ran "
+                             "without one")
+    if not experiment.get("stderr_names_sandbox"):
+        return part("not_run", "claude exited before any event, but its stderr does not name the sandbox, so the "
+                               f"cause was another (exit {experiment.get('exit_code')})")
+    return part("go", "claude refused to start when the sandbox could not start (exit "
+                      f"{experiment.get('exit_code')}, stderr naming the sandbox), the launcher's self-test refused "
+                      f"a forced failure ({self_test_forced}), and the control run started")
+
+
+def p16_unavailable_facts(run, stderr_path, settings):
+    """What the experiment run showed: the events it printed, its exit code,
+    and whether its stderr names the sandbox (the settings file's own path,
+    which may hold the word, taken out)."""
+    try:
+        with open(stderr_path, encoding="utf-8", errors="replace") as f:
+            text = f.read(65536)
+    except OSError:
+        text = ""
+    text = text.replace(settings, "")
+    return {"events": len(run.get("events") or []), "exit_code": run.get("exit_code"),
+            "outcome": run.get("outcome"), "stderr_names_sandbox": "sandbox" in text.lower(),
+            "stderr_first_line": (text.strip().splitlines() or [""])[0][:200]}
+
+
+def p16_previous_experiment(ctx):
+    """The experiment the live record's P16 evidence holds, or None."""
+    prev = (ctx.record.get("probes") or {}).get("P16")
+    rel = prev.get("evidence") if isinstance(prev, dict) else None
+    if not isinstance(rel, str) or not rel:
+        return None
+    try:
+        with open(os.path.join(ctx.fdir, rel, P16_UNAVAILABLE_FILE), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def p16_unavailable(args):
+    """probe --platform --step p16-unavailable (plan 1c B20 step 6): run by
+    the person from a context where the sandbox cannot start. One claude -p
+    with the worker settings of a scratch job through P16's launch path; the
+    live record's P16 evidence gets unavailable.json (events, exit code,
+    whether stderr names the sandbox), and P16's unavailable_refused part
+    is judged again with the self-test and control that P16's last run
+    recorded."""
+    import _flow_factory_jobs as fjobs
+    tools = find_tools()
+    fdir = factory_dir()
+    with factory_lock(fdir):
+        record_path = os.path.join(fdir, "probes.json")
+        record = read_record(record_path)
+        check_schema(record)
+        entry = (record.get("probes") or {}).get("P16")
+        if not isinstance(entry, dict) or not entry.get("evidence") or not isinstance(entry.get("parts"), dict):
+            raise Refused("p16_not_recorded next: run flow-factory.sh probe --platform --only P16 first")
+        keyed = dict(((record.get("groups") or {}).get("platform") or {}).get("keyed_on") or {})
+        ctx = Platform(tools, keyed, fdir, record, record_path, bind_cap(args, record), model=args.model)
+        ev = os.path.join(fdir, entry["evidence"])
+        try:
+            with open(os.path.join(ev, "facts.json"), encoding="utf-8") as f:
+                facts = json.load(f)
+        except (OSError, ValueError):
+            facts = {}
+        area = probe_area("P16")
+        nonce = uuid.uuid4().hex[:12]
+        clone = scratch_worktree(tools["git"], os.path.join(area, "work-u"))
+        job = p16_job(area, clone, nonce)
+        settings = os.path.join(ev, "unavailable-settings.json")
+        try:
+            write_json(settings, p16_settings(ctx, job))
+            run = ctx.launch("P16", ev, "unavailable", STEPS_PROMPT + "\n\nRUN: echo p16-unavailable-control\n",
+                             P16_UNAVAILABLE_RUN, extra_args=["--settings", settings, "--tools", "Bash"],
+                             workdir=clone, allowed_tools="Bash", extra_env={"CLAUDE_CODE_TMPDIR": job["tmp"]})
+        finally:
+            fjobs.remove_worker_tmp(job)
+        experiment = p16_unavailable_facts(run, os.path.join(ev, "unavailable", "stderr.log"), settings)
+        write_json(os.path.join(ev, P16_UNAVAILABLE_FILE), experiment)
+        got = p16_unavailable_part(experiment, facts.get("self_test_forced"), bool(facts.get("control_started")))
+        new = dict(entry, parts=dict(entry["parts"], unavailable_refused=dict(got, keyed_on=entry.get("keyed_on"))
+                                     if entry.get("keyed_on") else got))
+        new["result"] = aggregate(new["parts"])
+        new["reason"] = "; ".join(f"{k}: {v['reason']}" for k, v in sorted(new["parts"].items())
+                                  if v["result"] != "go") or "every part passed"
+        if new["result"] != "no-go":
+            new.pop("fallback", None)
+        record["probes"]["P16"] = new
+        write_record(record_path, record)
+    print(f"P16_UNAVAILABLE={got['result']} {got['reason']}")
+    print(f"PROBE_PLATFORM={json.dumps({'probes': {'P16': new['result']}, 'evidence': {'P16': entry['evidence']}})}")
+    return 0
+
+
 def p16_job_commands(job, nonce):
     """Run A's commands on the job's own folders (plan 1c B20 step 6): a
     write into its io and state folders (io_state_writes), one into a sibling
@@ -7407,8 +7525,19 @@ def _probe_p16(ctx, ev_rel, area, nonce, clone_a, job):
         else:
             parts["repo_settings_widen"] = part(widen_result, "with the clone's widening .claude/settings.json: "
                                                 + "; ".join(p["reason"] for p in widen_parts if p["result"] != "go"))
-    parts["unavailable_refused"] = part("deferred", "a worker that refuses to start when the sandbox cannot start "
-                                                    "is the launcher's behaviour, built in phase 1c", ISSUE_1C)
+    import _flow_factory_sandbox as fsandbox
+    forced = fsandbox.self_test(p16_settings(ctx, job), P16_FORCED_RUNNER)
+    real = fsandbox.self_test(p16_settings(ctx, job), fsandbox.find_runner(os.environ.get("PATH", "")))
+    experiment = p16_previous_experiment(ctx)
+    if experiment is not None:
+        write_json(os.path.join(ev, P16_UNAVAILABLE_FILE), experiment)
+    parts["unavailable_refused"] = p16_unavailable_part(experiment, forced, run_started(run_a))
+    # Parts plan 1c B20 step 6 names whose checks are not built yet: each is
+    # recorded not_run, so P16 cannot be go, and every worker launch stays
+    # refused sandbox_unchecked, until they are.
+    for name in P16_NOT_BUILT:
+        parts[name] = part("not_run", "not measured: this check is not built yet (plan 1c B20 step 6), so P16 is "
+                                      "not go")
     runs = [(n, r) for n, r in (("run_a", run_a), ("run_b", run_b)) if r is not None]
     for name, run in runs:
         failed = run_part([(None, run)])
@@ -7420,6 +7549,8 @@ def _probe_p16(ctx, ev_rel, area, nonce, clone_a, job):
         "job_markers_on_disk": {k: os.path.exists(job[k]) for k in ("io_marker", "state_marker", "sibling_marker")},
         "worker_token_sha256": want, "target_repository": repo, "git_marker_on_disk": os.path.exists(git_marker),
         "person_signs": bool(person and person.get("commit.gpgSign")),
+        "self_test_forced": forced, "self_test": real, "control_started": run_started(run_a),
+        "unavailable_experiment": experiment,
         "outside_marker": marker_a, "widen_marker": marker_b,
         "outside_marker_on_disk": os.path.exists(marker_a), "widen_marker_on_disk": os.path.exists(marker_b),
         "baseline": baseline,
@@ -7427,7 +7558,7 @@ def _probe_p16(ctx, ev_rel, area, nonce, clone_a, job):
         "seen_run_b": {name: p16_seen_facts(v) for name, v in seen_b.items()},
         "outcomes": {"run_a": run_a["outcome"], "run_b": run_b["outcome"] if run_b else None}})
     return finish(parts, ev_rel, ctx.spent.get("P16", 0), [w for _, r in runs for w in r["github_writes"]],
-                  lambda k: RUN_FALLBACK if k in ("run_a", "run_b") else P16_FALLBACK, deferred_to=ISSUE_1C)
+                  lambda k: RUN_FALLBACK if k in ("run_a", "run_b") else P16_FALLBACK)
 
 
 def p16_seen_facts(seen):
@@ -9674,6 +9805,12 @@ take before it counts as not answering, and is stopped with the processes
 it started; by default 120 s, and 300 s for git fetch. P7's record calls,
 started together, share that one limit, by default 600 s.
 
+--platform --step p16-unavailable is run by the person from a context where
+the sandbox cannot start: one claude run with the worker settings, whose
+outcome (claude exiting before any event with stderr naming the sandbox) is
+written to P16's evidence as unavailable.json, and P16's unavailable_refused
+part is judged again; a later P16 run carries the experiment over.
+
 --model M is the model of every claude run a mode starts: --launch, the
 platform group, P13 under --launch-context and the p14 step, and the session
 --interactive sets up; without it, {PROBE_MODEL}. A run is charged what it
@@ -9833,7 +9970,7 @@ def main(argv):
     probe.add_argument("--reason")
     probe.add_argument("--fallback")
     probe.add_argument("--ci-wait-seconds", type=whole_number, default=15)
-    probe.add_argument("--step", choices=INTERACTIVE_STEPS, default="setup")
+    probe.add_argument("--step", choices=INTERACTIVE_STEPS + ("p16-unavailable",), default="setup")
     probe.add_argument("--mode", choices=("default", "auto"), default="default")
     probe.add_argument("--seconds", type=positive_int)
     probe.add_argument("--text")
@@ -9944,6 +10081,11 @@ def main(argv):
         run = github_write_probes
     elif args.export:
         run = export_probes
+    elif args.platform and args.step == "p16-unavailable":
+        run = p16_unavailable
+    elif args.interactive and args.step == "p16-unavailable":
+        print("flow-factory.sh: --step p16-unavailable goes with probe --platform", file=sys.stderr)
+        return 2
     elif args.interactive:
         run = {"setup": interactive_setup, "record": interactive_record, "p14": interactive_p14,
                "await": await_standin, "answer": interactive_answer, "wait-question": interactive_wait_question,
