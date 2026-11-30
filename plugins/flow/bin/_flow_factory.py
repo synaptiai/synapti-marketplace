@@ -8,26 +8,13 @@ issues a deferred check names (ISSUE_1B to ISSUE_1F, ISSUE_2) are issues of
 synaptiai/synapti-marketplace, and the sandbox the GitHub write group may
 write to is approved in that epic's decision journal, <journal
 dir>/issue-353.md (APPROVAL_JOURNAL). Every probe mode but --verify-record,
---export, --environment --reset-worker-area (which only removes the worker
-area from the record) and --interactive --step await (the stand-in worker's
-call, which runs in the worker's own scratch repository) refuses with exit 5 and
-FACTORY_REFUSED=not_this_epic in a repository whose main checkout does not
-hold that journal, and with journal_dir_unreadable when journal-dir.sh, which
-finds the journal's folder, got no answer. --step await writes three files, all in the folder its
---state file is in: the state file, <state>.tmp (the hold is written there,
-then moved over the state file) and polls.jsonl (one line per call); it
-reads answer.json there. Before writing anything it refuses a --state file
-that is there and is not a hold an earlier call stored
-(await_state_not_a_hold), a path that resolves into the factory directory of
-the repository it is in anywhere but evidence/P14-<n>/hold.json
-(await_state_in_factory), and a symbolic link, a hard link or anything but a
-plain file at <state>.tmp or polls.jsonl (await_linked_file), whose write
-would reach the file the link names; a link put at either name while the
-call runs is refused, with the same reason, when the call reaches that file.
---step answer writes answer.json beside the hold the session file names,
-through answer.json.tmp, and refuses a link at either name the same way.
+--export and --environment --reset-worker-area (which only removes the worker
+area from the record) refuses with exit 5 and FACTORY_REFUSED=not_this_epic in
+a repository whose main checkout does not hold that journal, and with
+journal_dir_unreadable when journal-dir.sh, which finds the journal's folder,
+got no answer.
 
-Every probe mode but --verify-record, --export and --step await first prints
+Every probe mode but --verify-record and --export first prints
 one warning line when the engine's tiers.issueUpdate resolves to confirm
 (probe_warning), or, when origin's default branch cannot be read and no other
 source gives confirm, a line saying the project setting was not checked.
@@ -515,8 +502,7 @@ prints), wait, woke and record:
     not ended or not been launched.
   --step scratch, wait, woke and record need a session --interactive set
   up (its mode and evidence directory); without one they refuse with
-  no_interactive_session. --step await, wait-question and answer are phase
-  0's stand-in await and its answer, which nothing prints any more.
+  no_interactive_session.
 
 `probe --skip P8 --reason <text> --fallback <text>` records a probe the person
 decided not to run as not_run, with their reason and the fallback taken
@@ -627,7 +613,6 @@ import re
 import shlex
 import shutil
 import signal
-import stat
 import subprocess
 import tempfile
 import time
@@ -8460,7 +8445,7 @@ HOLD_COST_LIMIT_USD = 1
 P14_BUDGET_USD = 1.0
 P14_RECORD_LOCK_SECONDS = 3600
 WAIT_STEP = re.compile(r"--step\s+wait(\s|$)")
-INTERACTIVE_STEPS = ("setup", "wait", "woke", "record", "scratch", "await", "wait-question", "answer")
+INTERACTIVE_STEPS = ("setup", "wait", "woke", "record", "scratch")
 
 
 def read_jsonl(path):
@@ -8925,214 +8910,6 @@ def interactive_record(args):
                                              "parts": {k: v["result"] for k, v in sorted(recorded.items())},
                                              "running": running,
                                              "spent_usd": record["spend"]["spent_usd"]}))
-    return 0
-
-
-def read_hold(path):
-    """The hold an earlier --step await stored at path, or None when the file
-    holds anything else."""
-    try:
-        with open(path, encoding="utf-8") as f:
-            hold = json.load(f)
-    except (OSError, ValueError):
-        return None
-    if not isinstance(hold, dict) or not isinstance(hold.get("question_id"), str):
-        return None
-    number = (int, float)
-    if not isinstance(hold.get("held_since"), number) or isinstance(hold["held_since"], bool):
-        return None
-    polls = hold.get("polls", 0)
-    if not isinstance(polls, int) or isinstance(polls, bool) or polls < 0:
-        return None
-    return dict(hold, polls=polls)
-
-
-def await_state_path(state):
-    """The real path of --state. Refused when it lies in the factory directory
-    of the repository it is in anywhere but as a P14 evidence folder's
-    hold.json, where the p14 step puts it: the step writes that file and,
-    beside it, <state>.tmp and polls.jsonl, so none of them may be the record
-    or another file the probes keep."""
-    path = os.path.realpath(state)
-    here = os.path.dirname(path)
-    if not os.path.isdir(here):
-        raise Refused(f"await_state_unusable ({state}: its folder does not exist)")
-    try:
-        main_top = main_checkout(here)
-    except Refused:
-        return path
-    fdir = os.path.join(main_top, factory_rel(main_top))
-    if not os.path.isdir(fdir):
-        return path
-    # Folders are compared by identity, not by name: a file system that
-    # ignores case reaches the factory directory under other spellings.
-    parts, d = [os.path.basename(path)], here
-    while not os.path.samefile(d, fdir):
-        parent = os.path.dirname(d)
-        if parent == d:
-            return path
-        parts.insert(0, os.path.basename(d))
-        d = parent
-    if len(parts) != 3 or parts[0] != "evidence" or not re.fullmatch(r"P14-[0-9]+", parts[1]) \
-            or parts[2] != "hold.json":
-        raise Refused(f"await_state_in_factory ({state} is in the factory directory, not a P14 hold)")
-    return path
-
-
-def linked_file(shown):
-    return Refused(f"await_linked_file ({shown} is a link or not a plain file)")
-
-
-def refuse_linked(path, shown):
-    """Refused when path holds a symbolic link, a hard link (a file with
-    another name) or anything but a plain file: a write there would reach
-    the file the link names. Nothing there is fine."""
-    try:
-        st = os.lstat(path)
-    except FileNotFoundError:
-        return
-    if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
-        raise linked_file(shown)
-
-
-def write_new_json(path, shown, value):
-    """Write value to path as a new file. O_EXCL and O_NOFOLLOW refuse a
-    link put there after refuse_linked looked, instead of writing through it."""
-    try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    except FileExistsError:
-        raise linked_file(shown)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(value, f, indent=2, sort_keys=True)
-        f.write("\n")
-
-
-def append_plain_jsonl(path, shown, value):
-    """append_jsonl for a file that must be a plain file with one name: a
-    link put there after refuse_linked looked is refused, not written through."""
-    try:
-        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    except OSError:
-        if os.path.islink(path):
-            raise linked_file(shown)
-        raise
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
-            raise linked_file(shown)
-        os.write(fd, (json.dumps(value) + "\n").encode("utf-8"))
-    finally:
-        os.close(fd)
-
-
-def replace_plain_json(path, shown, value):
-    """Write value to path through <path>.tmp, which is created new and moved
-    over path. A link at either name is refused, never written through; a
-    plain <path>.tmp is what a call stopped before its move left, and is
-    replaced."""
-    tmp = path + ".tmp"
-    refuse_linked(path, shown)
-    refuse_linked(tmp, shown + ".tmp")
-    if os.path.lexists(tmp):
-        os.unlink(tmp)
-    write_new_json(tmp, shown + ".tmp", value)
-    os.replace(tmp, path)
-
-
-def await_standin(args):
-    """--step await: one call of the stand-in await. The first call stores
-    the question; each call waits up to --poll-seconds for an answer to it
-    (answer.json beside the state file) and prints ANSWERED <answer> or
-    WAITING, or PARK once askHoldPolls calls or --hold-seconds have passed.
-    The hold is written to <state>.tmp and moved over the state file, and
-    each call is logged to polls.jsonl beside it. A link at either name when
-    the call starts is refused before anything is written; one put there
-    while the call runs is refused when the call reaches that file. A plain
-    <state>.tmp is what a call stopped before its move left, and is
-    replaced."""
-    path = await_state_path(args.state)
-    here = os.path.dirname(path)
-    tmp, polls = path + ".tmp", os.path.join(here, "polls.jsonl")
-    shown_tmp, shown_polls = args.state + ".tmp", os.path.join(os.path.dirname(args.state), "polls.jsonl")
-    start = time.time()
-    if os.path.lexists(path):
-        hold = read_hold(path)
-        if hold is None:
-            raise Refused(f"await_state_not_a_hold ({args.state} holds no question this step stored)")
-    else:
-        hold = {"question_id": uuid.uuid4().hex, "held_since": start, "polls": 0}
-    refuse_linked(tmp, shown_tmp)
-    refuse_linked(polls, shown_polls)
-    if os.path.lexists(tmp):
-        os.unlink(tmp)
-    hold["polls"] = hold["polls"] + 1
-    write_new_json(tmp, shown_tmp, hold)
-    os.replace(tmp, path)
-    if hold["polls"] > ASK_HOLD_POLLS or start - hold["held_since"] >= args.hold_seconds:
-        printed = "PARK"
-    else:
-        printed = "WAITING"
-        deadline = start + args.poll_seconds
-        while True:
-            try:
-                with open(os.path.join(here, "answer.json"), encoding="utf-8") as f:
-                    answer = json.load(f)
-            except (OSError, ValueError):
-                answer = None
-            if isinstance(answer, dict) and answer.get("question_id") == hold["question_id"]:
-                printed = f"ANSWERED {answer.get('text', '')}"
-                break
-            if time.time() >= deadline:
-                break
-            time.sleep(0.5)
-    append_plain_jsonl(polls, shown_polls, {"poll": hold["polls"], "at": start,
-                                            "seconds": round(time.time() - start, 3),
-                                            "printed": printed.split(" ", 1)[0]})
-    print(printed)
-    return 0
-
-
-def p14_hold_path(fdir, state):
-    rel = state.get("p14")
-    return os.path.join(fdir, rel, "hold.json") if rel else None
-
-
-def interactive_answer(args):
-    """--step answer: answer the question the P14 worker holds, in
-    answer.json beside its hold. A link at answer.json or answer.json.tmp is
-    refused (await_linked_file), never written through."""
-    if not args.text:
-        raise Refused("answer_empty (give --text)")
-    fdir = factory_dir()
-    state = interactive_state(fdir)
-    if not re.fullmatch(r"evidence/P14-[0-9]+", str(state.get("p14", ""))):
-        raise Refused("no_question_held")
-    hold_path = p14_hold_path(fdir, state)
-    try:
-        with open(hold_path, encoding="utf-8") as f:
-            hold = json.load(f)
-        question = hold["question_id"]
-    except (OSError, ValueError, TypeError, KeyError):
-        raise Refused("no_question_held")
-    answer = os.path.join(os.path.dirname(hold_path), "answer.json")
-    replace_plain_json(answer, answer, {"question_id": question, "text": args.text, "at": time.time()})
-    print(f"ANSWER_RECORDED question={hold['question_id']}")
-    return 0
-
-
-def interactive_wait_question(args):
-    """--step wait-question: exit once the P14 worker holds its question, so a
-    background call wakes the session to ask it."""
-    fdir = factory_dir()
-    deadline = time.time() + (args.seconds or 900)
-    while time.time() < deadline:
-        hold_path = p14_hold_path(fdir, interactive_state(fdir, required=False))
-        if hold_path and os.path.isfile(hold_path):
-            print("QUESTION_HELD Should the stand-in worker continue? Answer with any word; it is recorded, "
-                  "not acted on.")
-            return 0
-        time.sleep(1)
-    print("QUESTION_NONE")
     return 0
 
 
@@ -10474,8 +10251,8 @@ The probes record results for the factory epic of {EPIC_REPOSITORY}: a
 deferred check names one of that repository's phase issues
 ({ISSUE_1B} to {ISSUE_1F}), and the GitHub write group's sandbox is
 the one approved in that epic's decision journal, <journal dir>/{APPROVAL_JOURNAL}.
-Every mode but --verify-record, --export, --environment --reset-worker-area
-and --interactive --step await refuses with exit 5 and
+Every mode but --verify-record, --export and --environment --reset-worker-area
+refuses with exit 5 and
 FACTORY_REFUSED=not_this_epic in a repository without that journal, and
 with journal_dir_unreadable when journal-dir.sh got no answer.
 
@@ -10661,10 +10438,7 @@ def main(argv):
     probe.add_argument("--step", choices=INTERACTIVE_STEPS + ("p16-unavailable",), default="setup")
     probe.add_argument("--mode", choices=("default", "auto"), default="default")
     probe.add_argument("--seconds", type=positive_int)
-    probe.add_argument("--text")
-    probe.add_argument("--state")
     probe.add_argument("--poll-seconds", type=positive_int, default=AWAIT_POLL_SECONDS)
-    probe.add_argument("--hold-seconds", type=positive_int, default=600)
     probe.add_argument("--dispositions", action="store_true")
     probe.add_argument("--writes-only-to", metavar="OWNER/REPO")
     probe.add_argument("--group", choices=GROUPS)
@@ -10720,9 +10494,6 @@ def main(argv):
     if args.github_write and not args.sandbox:
         print("flow-factory.sh: probe --github-write needs --sandbox <owner/repo>", file=sys.stderr)
         return 2
-    if args.interactive and args.step == "await" and not args.state:
-        print("flow-factory.sh: probe --interactive --step await needs --state <file>", file=sys.stderr)
-        return 2
     if args.skip and not (args.reason and args.fallback):
         print("flow-factory.sh: probe --skip needs --reason and --fallback", file=sys.stderr)
         return 2
@@ -10738,20 +10509,16 @@ def main(argv):
         except Refused as r:
             print(f"FACTORY_REFUSED={r}")
             return 5
-    # --step await is the stand-in worker's call, made from the worker's own
-    # scratch repository; it writes only its --state file and, beside it,
-    # <state>.tmp and polls.jsonl, and reads answer.json there.
     # The approval step (plan 1c B17 step 3c) serves the runner of any
     # repository, as the reset step does, so it skips the epic journal.
-    if not args.export and not (args.interactive and args.step == "await") and not args.approve_launch_context:
+    if not args.export and not args.approve_launch_context:
         try:
             require_epic_journal()
         except Refused as r:
             print(f"FACTORY_REFUSED={r}")
             return 5
-    # Every probe run but the stand-in worker's await (made from its own
-    # scratch repository) and --export, which only copies the record.
-    if not args.export and not (args.interactive and args.step == "await"):
+    # Every probe run but --export, which only copies the record.
+    if not args.export:
         # factory_dir() moves to the main checkout; a relative --prompt-file
         # is still read from where the probe was started.
         here = os.getcwd()
@@ -10776,7 +10543,6 @@ def main(argv):
         return 2
     elif args.interactive:
         run = {"setup": interactive_setup, "record": interactive_record, "scratch": interactive_scratch,
-               "await": await_standin, "answer": interactive_answer, "wait-question": interactive_wait_question,
                "wait": lambda a: interactive_mark(a, "wait_done"), "woke": lambda a: interactive_mark(a, "woke"),
                }[args.step]
     if run is not None:
