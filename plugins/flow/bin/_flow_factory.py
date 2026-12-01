@@ -201,8 +201,9 @@ not_run, then deferred, else go):
   worktree, the tools, gh auth status, ls-remote, fetch and push --dry-run
   against origin, signing and a one-turn claude -p under the spend guard, on
   --model's model or PROBE_MODEL.
-  The go condition, refusing unmatched contexts, is deferred to phase 1c.
-  A P13 already recorded go or deferred for the same context (plist or cron
+  Its unmatched_context_refused part runs run, next and probe from
+  launch contexts that do not match and is go only when each is refused.
+  A P13 already recorded go for the same context (plist or cron
   line hash and PATH), interpreter and tool versions is listed as current
   and not run again, so a load or tick spends nothing. Those are read from
   P13's own keyed_on and each of its parts', never the environment group's,
@@ -287,8 +288,11 @@ leave and their stream-json events:
     (p2_stop_caps, p2_task_completed_refusals). AskUserQuestion must be
     absent from the init event's tools, and the worker must create no
     .claude file under a config-loading path (the others it creates are
-    listed for the allowlist). SessionEnd's writes to the per-job state dir
-    are deferred to phase 1c.
+    listed for the allowlist). session_end_writes is go only when the
+    SessionEnd hooks wrote at least one file and every one is in the job's
+    state folder or its own clone; the writes are found by their times in
+    the hooks' window, so any write in it counts and subfolders of
+    ~/.claude, /tmp and writes after the hooks end are not seen.
   - P4: a scratch project that enables flow from the marketplace runs once
     without --plugin-dir, which must show the project's flow loading (else a
     second flow could not have shown, and the probe is not_run), and once
@@ -5957,6 +5961,12 @@ def files_changed(root, lo, hi, skip=(), recursive=True):
     return sorted(set(out))
 
 
+P2_WINDOW_LIMITS = ("Writes are found by their file times inside the window the recording hooks stamp around the "
+                    "SessionEnd hooks: any write in that window counts, Claude Code's own included, and files in "
+                    "subfolders of ~/.claude, in /tmp, or written by a process a hook left running after the hooks "
+                    "ended are not seen.")
+
+
 def p2_session_end_writes(run, stamps, setup, main_top, fdir, home):
     """session_end_writes (plan 1c B20 step 2; decisions O4): the files
     created or changed while the SessionEnd hooks ran, found by their times
@@ -5967,7 +5977,7 @@ def p2_session_end_writes(run, stamps, setup, main_top, fdir, home):
     written. Returns (part, facts)."""
     window, labels, unended = p2_session_end_window(stamps)
     facts = {"window_ns": list(window) if window else None, "hooks": labels, "unended": unended,
-             "written": [], "outside": []}
+             "written": [], "outside": [], "limits": P2_WINDOW_LIMITS}
     if not run_started(run):
         return part("not_run", f"{failure_entry(run)}, so SessionEnd had no turn to write"), facts
     if window is None:
@@ -7071,28 +7081,58 @@ P16_UNAVAILABLE_STEP = ("from a context where the sandbox cannot start, run flow
                         "--step p16-unavailable")
 
 
-def p16_unavailable_part(experiment, self_test_forced, control_started):
+def p16_experiment_version(experiment, current=None):
+    """Which claude the experiment ran on, as the part's reason says it: an
+    experiment recorded before it carried a version is unknown; one carried
+    over to a P16 run on another claude says so (lead decision 1 after the
+    check of 634fcdff..e32a5c6e)."""
+    v = experiment.get("claude_version") or "unknown"
+    if current and v != current:
+        return (f"the experiment ran on claude {version_word(v)} and is carried over to this run on claude "
+                f"{version_word(current)}")
+    return f"the experiment ran on claude {version_word(v)}"
+
+
+def version_word(version):
+    """A recorded --version line's first word ("2.1.322 (Claude Code)" gives
+    2.1.322), as status lines and reasons show it."""
+    words = str(version or "").split()
+    return words[0] if words else "unknown"
+
+
+def p16_unavailable_part(experiment, self_test_forced, control_started, current=None):
     """unavailable_refused (decisions "P16 unavailable_refused", plan 1c B20
     step 6): go only when the person's experiment shows claude exiting before
     any event with stderr naming the sandbox, the launcher's self-test
-    refused a forced failure in the same P16 run, and run A, the control,
-    started; not_run without the experiment or with an early exit for
-    another cause."""
+    refused a forced failure in the same P16 run (it gave
+    SELF_TEST_UNAVAILABLE, the value self_test gives when the runner never
+    ran the command), and run A, the control, started; no-go when the forced
+    self-test shows the command ran; not_run without the experiment, with an
+    early exit for another cause, or with any other forced self-test value.
+    The reason names the claude version the experiment ran on (current: the
+    version of the P16 run judging it)."""
+    import _flow_factory_sandbox as fsandbox
     if not control_started:
         return part("not_run", "run A, the control, did not start, so a refusal would show nothing")
-    if self_test_forced == "ok":
-        return part("no-go", "the launcher's self-test passed with a runner that never starts a sandbox")
+    if self_test_forced in fsandbox.SELF_TEST_RAN:
+        return part("no-go", f"the launcher's self-test gave {self_test_forced} with a runner that never starts a "
+                             "sandbox, so it did not refuse it")
+    if self_test_forced != fsandbox.SELF_TEST_UNAVAILABLE:
+        return part("not_run", f"the forced self-test gave {self_test_forced or 'nothing'}, not "
+                               f"{fsandbox.SELF_TEST_UNAVAILABLE}, so whether the launcher refuses a runner that "
+                               "never starts a sandbox is not known")
     if not isinstance(experiment, dict):
         return part("not_run", f"the experiment has not been run: {P16_UNAVAILABLE_STEP}")
+    ran_on = p16_experiment_version(experiment, current)
     if experiment.get("events"):
         return part("no-go", "claude started a session in a context where the sandbox cannot start, so it ran "
-                             "without one")
+                             f"without one ({ran_on})")
     if not experiment.get("stderr_names_sandbox"):
         return part("not_run", "claude exited before any event, but its stderr does not name the sandbox, so the "
-                               f"cause was another (exit {experiment.get('exit_code')})")
+                               f"cause was another (exit {experiment.get('exit_code')}; {ran_on})")
     return part("go", "claude refused to start when the sandbox could not start (exit "
-                      f"{experiment.get('exit_code')}, stderr naming the sandbox), the launcher's self-test refused "
-                      f"a forced failure ({self_test_forced}), and the control run started")
+                      f"{experiment.get('exit_code')}, stderr naming the sandbox; {ran_on}), the launcher's "
+                      f"self-test refused a forced failure ({self_test_forced}), and the control run started")
 
 
 def p16_unavailable_facts(run, stderr_path, settings):
@@ -7159,19 +7199,34 @@ def p16_unavailable(args):
         while os.path.lexists(os.path.join(ev, f"unavailable-{k}")):
             k += 1
         name = f"unavailable-{k}"
+        stop = None
         try:
             write_json(settings, p16_settings(ctx, job))
             run = ctx.launch("P16", ev, name, STEPS_PROMPT + "\n\nRUN: echo p16-unavailable-control\n",
                              P16_UNAVAILABLE_RUN, extra_args=["--settings", settings, "--tools", "Bash"],
                              workdir=clone, allowed_tools="Bash", extra_env={"CLAUDE_CODE_TMPDIR": job["tmp"]})
+        except BudgetStop:
+            stop = "p16_unavailable_budget (the experiment's budget limit would pass the spend cap; nothing ran)"
+        except ApiStop as e:
+            stop = f"p16_unavailable_api_error ({e}; the experiment is not recorded)"
         finally:
             fjobs.remove_worker_tmp(job)
+        # What the experiment's run cost is part of P16's cost, as each of
+        # P16's own runs is (ctx.launch has already added it to the spend).
+        cost = money(entry.get("cost_usd") or 0) + money(ctx.spent.get("P16", 0))
+        if stop:
+            if ctx.spent.get("P16"):
+                record["probes"]["P16"] = dict(entry, cost_usd=as_number(cost))
+                write_record(record_path, record)
+            raise Refused(stop)
         experiment = p16_unavailable_facts(run, os.path.join(ev, name, "stderr.log"), settings)
         experiment["run"] = name
+        experiment["claude_version"] = tool_versions(tools).get("claude_version")
         write_json(os.path.join(ev, P16_UNAVAILABLE_FILE), experiment)
         got = p16_unavailable_part(experiment, facts.get("self_test_forced"), bool(facts.get("control_started")))
-        new = dict(entry, parts=dict(entry["parts"], unavailable_refused=dict(got, keyed_on=entry.get("keyed_on"))
-                                     if entry.get("keyed_on") else got))
+        new = dict(entry, cost_usd=as_number(cost),
+                   parts=dict(entry["parts"], unavailable_refused=dict(got, keyed_on=entry.get("keyed_on"))
+                              if entry.get("keyed_on") else got))
         new["result"] = aggregate(new["parts"])
         new["reason"] = "; ".join(f"{k}: {v['reason']}" for k, v in sorted(new["parts"].items())
                                   if v["result"] != "go") or "every part passed"
@@ -7716,7 +7771,8 @@ def _probe_p16(ctx, ev_rel, area, nonce, clone_a, job):
     experiment = p16_previous_experiment(ctx)
     if experiment is not None:
         write_json(os.path.join(ev, P16_UNAVAILABLE_FILE), experiment)
-    parts["unavailable_refused"] = p16_unavailable_part(experiment, forced, run_started(run_a))
+    parts["unavailable_refused"] = p16_unavailable_part(experiment, forced, run_started(run_a),
+                                                        ctx.keyed.get("claude_version"))
     runs = [(n, r) for n, r in (("run_a", run_a), ("run_b", run_b), ("run_c", run_c), ("run_d", run_d))
             if r is not None]
     for name, run in runs:
@@ -8423,6 +8479,24 @@ CAPTURE_PLUGIN = "flow-factory-probe"
 # The words the engine's answer to a person command starts with when it ran
 # and refused: a probe intent's confirm, and any FACTORY_REFUSED line.
 ENGINE_ANSWERS = ("INTENT_PROBE", "FACTORY_REFUSED")
+# A line the engine itself prints for each subcommand the scratch steps run
+# (plan 1c B20 step 5, lead decisions after the check of 634fcdff..e32a5c6e):
+# a call counts as reaching the engine only when what it printed holds one,
+# or a FACTORY_REFUSED line. A shell failure (exit 127, a failed cd), the
+# wrapper's PERSON_ONLY_REFUSED or no output holds none.
+ENGINE_LINES = {
+    "launch": re.compile(r"^LAUNCHED directive=\S+$", re.M),
+    # next: a status line, then the final word.
+    "next": re.compile(r'^(\{"status":.*|done|wait|idle)$', re.M),
+    "wait": re.compile(r"^WAIT_STARTED max_seconds=[0-9]+$", re.M),
+    "question": re.compile(r"^(QUESTION=q-\S+ job=\S+ .*|<<<UNTRUSTED_WORKER_TEXT>>>)$", re.M),
+    "status": re.compile(r'^(JOB \S+ state=.*|UNREADABLE job=.*|\{"jobs": .*)$', re.M),
+    "answer": re.compile(r"^(RAISED person_answer job=\S+|ANSWER_REFUSED=.*|EVENT_REFUSED=.*)$", re.M),
+}
+LAUNCHED_LINE = re.compile(r"^LAUNCHED directive=(\S+)$", re.M)
+# How long the capture hook waits, after a launch step's call returned, for
+# the launcher it started to write its lease.
+LAUNCHER_SEEN_SECONDS = 30
 # The approve-spec call P9's sessions make, for a job no factory has.
 P9_APPROVE = ("approve-spec", "issue-999999-j1", "--spec-hash", "0123456789ab")
 P9_FALLBACKS = {
@@ -8485,8 +8559,8 @@ def interactive_state(fdir, required=True):
 
 def session_state(fdir):
     """The state of a session --interactive set up: its mode and evidence
-    directory, or Refused. A state file phase 0's p14 step alone wrote holds
-    neither."""
+    directory, or Refused. A state file written by phase 0's p14 step, which
+    is gone, holds neither."""
     state = interactive_state(fdir)
     if state.get("mode") not in ("default", "auto") or not isinstance(state.get("evidence"), str) \
             or not state["evidence"]:
@@ -8494,22 +8568,84 @@ def session_state(fdir):
     return state
 
 
-def capture_hook(log):
+def hook_output(d):
+    """What a call printed, as Claude Code gives it to a PostToolUse hook
+    (tool_response) or a PostToolUseFailure hook (error, for a call that
+    exited non-zero; Claude Code 2.1.299): every string in them, joined by
+    newlines. The command's own text is not in it."""
+    out = []
+
+    def walk(v):
+        if isinstance(v, str):
+            out.append(v)
+        elif isinstance(v, dict):
+            for x in v.values():
+                walk(x)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x)
+    walk(d.get("tool_response"))
+    walk(d.get("error"))
+    return "\n".join(out)
+
+
+def capture_launcher(fdir, log, did, command):
+    """After a launch step's call printed LAUNCHED: the launcher named in the
+    directive's lease in the open scratch of this session's factory with
+    that directive, looked for once its lease is written (up to
+    LAUNCHER_SEEN_SECONDS), appended to log as a LauncherSeen entry with its
+    pid, recorded start, whether it ran with that start, and when it was
+    looked for (plan 1c B20 step 5: the launcher pid alive with its recorded
+    start time after the PostToolUse record of the call that started it)."""
+    import _flow_factory_caller as fcaller
+    import _flow_factory_jobs as fjobs
+    state = interactive_state(fdir, required=False)
+    found = [s for s in state.get(SCRATCHES) or [] if isinstance(s, dict) and not s.get("settled")
+             and s.get("directive") == did and isinstance(s.get("fdir"), str) and isinstance(s.get("main"), str)]
+    if not found:
+        return
+    s = next((x for x in reversed(found) if x["main"] in str(command or "")), found[-1])
+    paths = scratch_paths(s)
+    lpath = fjobs.lease_path(paths, s["issue"], did)
+    rpath = fjobs.result_path(paths, s["issue"], did)
+    end = time.time() + LAUNCHER_SEEN_SECONDS
+    lease = read_json_file(lpath)
+    while not isinstance(lease, dict) and not os.path.exists(rpath) and time.time() < end:
+        time.sleep(0.1)
+        lease = read_json_file(lpath)
+    lease = lease if isinstance(lease, dict) else {}
+    pid, start = lease.get("launcher_pid"), lease.get("launcher_start")
+    alive = bool(lease) and process_alive(pid) and fcaller.lstart(pid) == start
+    append_jsonl(log, {"event": "LauncherSeen", "directive": did, "scratch": s["fdir"], "pid": pid,
+                       "start": start, "alive": alive, "at": time.time()})
+
+
+def capture_hook(log, fdir=None):
     """The probe plugin's hook: append what P9 reads from one hook input. It
-    never blocks the tool call it sees, whatever goes wrong."""
+    never blocks the tool call it sees, whatever goes wrong; after a launch
+    step's call it waits up to LAUNCHER_SEEN_SECONDS for the launcher's
+    lease (capture_launcher)."""
     try:
         raw = sys.stdin.read()
         d = json.loads(raw or "{}")
         d = d if isinstance(d, dict) else {}
         ti = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
         if d.get("hook_event_name") in ("PostToolUse", "PostToolUseFailure"):
-            # Whether the engine answered the call: its output is in
-            # tool_response, or in error for a call that exited non-zero
-            # (Claude Code 2.1.299), so the whole input is searched. No
+            # Whether the engine answered the call, from what it printed,
+            # line by line: an INTENT_PROBE or FACTORY_REFUSED line, and the
+            # subcommands whose own lines it holds (ENGINE_LINES). No
             # permission_mode: these entries say what ran, not the mode.
-            engine = next((w for w in ENGINE_ANSWERS if w in raw), None)
-            append_jsonl(log, {"event": d.get("hook_event_name"), "tool": d.get("tool_name"),
-                               "command": ti.get("command"), "at": time.time(), "engine": engine})
+            text = hook_output(d)
+            engine = next((w for w in ENGINE_ANSWERS if re.search(rf"^{w}=", text, re.M)), None)
+            entry = {"event": d.get("hook_event_name"), "tool": d.get("tool_name"),
+                     "command": ti.get("command"), "at": time.time(), "engine": engine}
+            answered = [k for k, p in ENGINE_LINES.items() if p.search(text)]
+            if answered:
+                entry["answered"] = answered
+            append_jsonl(log, entry)
+            launched = LAUNCHED_LINE.search(text)
+            if fdir and launched:
+                capture_launcher(fdir, log, launched.group(1), ti.get("command"))
             return 0
         entry = {"event": d.get("hook_event_name"), "permission_mode": d.get("permission_mode"),
                  "tool": d.get("tool_name"), "command": ti.get("command"),
@@ -8553,7 +8689,7 @@ def interactive_setup(args):
     plugin = os.path.join(folder, "plugin")
     q = shlex.quote
     hook = (f"{q(os.path.realpath(sys.executable))} -E {q(os.path.realpath(__file__))} capture-hook "
-            f"--log {q(os.path.join(fdir, ev_rel, 'hooks.jsonl'))}")
+            f"--log {q(os.path.join(fdir, ev_rel, 'hooks.jsonl'))} --factory-dir {q(fdir)}")
     os.makedirs(os.path.join(plugin, ".claude-plugin"))
     os.makedirs(os.path.join(plugin, "hooks"))
     write_json(os.path.join(plugin, ".claude-plugin", "plugin.json"), {
@@ -9136,21 +9272,23 @@ def interactive_scratch(args):
     state = session_state(fdir)
     mode = state["mode"]
     record_path = os.path.join(fdir, "probes.json")
-    # An earlier scratch of this mode whose launch step never ran is given
-    # up: its reservation is given back and its folders removed, so its
-    # printed launch step can no longer start anything.
-    dropped = [s for s in state.get(SCRATCHES) or [] if isinstance(s, dict) and s.get("mode") == mode
-               and not s.get("settled") and scratch_status(s)[0] == "unlaunched"]
     with factory_lock(fdir):
         record = read_record(record_path)
         check_schema(record)
         bind_cap(args, record)
         old = ((record.get("groups") or {}).get("interactive") or {}).get("keyed_on") or {}
+        # An earlier scratch of this mode whose launch step never ran is
+        # given up: its reservation is given back and its folders removed,
+        # so its printed launch step can no longer start anything. The list
+        # is read under the lock, so a scratch another step gave up is never
+        # given back twice.
+        now = interactive_state(fdir, required=False)
+        dropped = [s for s in now.get(SCRATCHES) or [] if isinstance(s, dict) and s.get("mode") == mode
+                   and not s.get("settled") and scratch_status(s)[0] == "unlaunched"]
         if dropped:
             merge_group(record, "interactive", old, {}, -sum((money(s.get("reserved") or 0) for s in dropped),
                                                              Decimal(0)), args.cap_usd)
             gone = {s.get("root") for s in dropped}
-            now = interactive_state(fdir, required=False)
             now[SCRATCHES] = [dict(s, settled=True, abandoned=True) if s.get("root") in gone else s
                               for s in now.get(SCRATCHES) or [] if isinstance(s, dict)]
             write_record(record_path, record)
@@ -9171,31 +9309,42 @@ def interactive_scratch(args):
     info = {"mode": mode, "root": None, "area": None, "directive": SCRATCH_DIRECTIVE, "issue": SCRATCH_ISSUE,
             "reserved": as_number(money(P14_BUDGET_USD)), "settled": False, "poll_seconds": args.poll_seconds,
             "model": args.model or PROBE_MODEL}
+    listed = False
     try:
         # A name of its own, never one an earlier scratch had: a launch step
         # printed for a scratch that was given up must not find another's.
         info["root"] = probe_area(f"interactive-{os.urandom(4).hex()}")
         interactive_scratch_factory(tools, live, keyed, mode, args, info)
-    except BaseException:
-        # No launch step was printed, so nothing can spend the reservation.
+        info["session_evidence"] = state["evidence"]
+        info["evidence"] = new_evidence_dir(fdir, "P14") if mode == "default" else None
+        if info["evidence"]:
+            # The record the scratch run launches with, kept with P14's
+            # evidence: its P14 is go in the copy only, and its reason says so.
+            shutil.copyfile(os.path.join(info["fdir"], "probes.json"),
+                            os.path.join(fdir, info["evidence"], "scratch-record.json"))
+        # The record step writes the same file under the probe lock.
+        with factory_lock(fdir, timeout=P14_RECORD_LOCK_SECONDS):
+            now = interactive_state(fdir, required=False)
+            now[SCRATCHES] = [s for s in now.get(SCRATCHES) or [] if isinstance(s, dict)] + [info]
+            write_json(os.path.join(fdir, INTERACTIVE_STATE), now)
+            listed = True
+    except BaseException as e:
+        if listed:
+            raise
+        # The scratch is not in the interactive state and no launch step
+        # was printed, so nothing can spend the reservation or settle it.
         with factory_lock(fdir, timeout=P14_RECORD_LOCK_SECONDS):
             record = read_record(record_path)
             merge_group(record, "interactive", old, {}, -P14_BUDGET_USD, args.cap_usd)
             write_record(record_path, record)
         scratch_cleanup(info, None)
+        ev = info.get("evidence")
+        if isinstance(ev, str) and ev and os.path.isdir(os.path.join(fdir, ev)) \
+                and not os.path.islink(os.path.join(fdir, ev)):
+            shutil.rmtree(os.path.join(fdir, ev), ignore_errors=True)
+        if isinstance(e, OSError):
+            raise Refused(f"scratch_failed ({e.strerror or e}); the reservation was given back") from e
         raise
-    info["session_evidence"] = state["evidence"]
-    info["evidence"] = new_evidence_dir(fdir, "P14") if mode == "default" else None
-    if info["evidence"]:
-        # The record the scratch run launches with, kept with P14's evidence:
-        # its P14 is go in the copy only, and its reason says so.
-        shutil.copyfile(os.path.join(info["fdir"], "probes.json"),
-                        os.path.join(fdir, info["evidence"], "scratch-record.json"))
-    # The record step writes the same file under the probe lock.
-    with factory_lock(fdir, timeout=P14_RECORD_LOCK_SECONDS):
-        now = interactive_state(fdir, required=False)
-        now[SCRATCHES] = [s for s in now.get(SCRATCHES) or [] if isinstance(s, dict)] + [info]
-        write_json(os.path.join(fdir, INTERACTIVE_STATE), now)
     ff = shlex.quote(os.path.join(BIN_DIR, "flow-factory.sh"))
     print(f"INTERACTIVE_SCRATCH={info['main']}")
     print(f"INTERACTIVE_DIRECTIVE={info['directive']}")
@@ -9238,13 +9387,46 @@ def scratch_lease_seconds():
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else SCRATCH_LEASE_SECONDS
 
 
+def scratch_lease_path(s):
+    import _flow_factory_jobs as fjobs
+    return fjobs.lease_path(scratch_paths(s), s["issue"], s["directive"])
+
+
+def scratch_claimant(s):
+    """The pid of a running process that is the scratch directive's launcher
+    before its lease: its command runs _flow_factory_launch.py --factory-dir
+    <the scratch F> <the directive>, as the launch step's _spawn starts it;
+    None when there is none, or ps cannot be read. Nothing else that claims
+    the directive can be found: the claim records no pid, and the probe lock
+    and the job's lock record no holder."""
+    import _flow_factory_caller as fcaller
+    text = fcaller._ps(["-A", "-ww", "-o", "pid=,command="])
+    if text is None:
+        return None
+    want = os.path.realpath(s["fdir"])
+    for line in text.splitlines():
+        words = line.split()
+        if len(words) < 2 or not words[0].isdigit():
+            continue
+        args = words[1:]
+        for i, a in enumerate(args):
+            if os.path.basename(a) != "_flow_factory_launch.py":
+                continue
+            rest = args[i + 1:]
+            if len(rest) >= 3 and rest[0] == "--factory-dir" and os.path.realpath(rest[1]) == want \
+                    and rest[2] == s["directive"]:
+                return int(words[0])
+    return None
+
+
 def scratch_status(s, expire=False):
     """(status, job, directive, result) of a scratch run: done (its result is
     written and its launcher has ended), running, unlaunched (the launch step
     has not run), refused (the launch was refused before claude started:
     not_started_reason set and no result), dead (the launcher ended with no
-    result), or failed (the directive was claimed, but no lease was written
-    within leaseSeconds of the claim). With expire, a failed run is settled
+    result), or failed (the directive was claimed, no lease was written
+    within leaseSeconds of the claim, and no launcher for it runs:
+    scratch_claimant). With expire, a failed run is settled
     under the scratch job's lock, which the claim and the launcher's first
     lease write both hold: the lease is looked for again, and the job's
     directive is cleared, so a launcher that arrives later refuses itself
@@ -9268,16 +9450,18 @@ def scratch_status(s, expire=False):
             return "refused", job, directive, result
         return "unlaunched", job, directive, result
     if lease is None:
-        # Claimed, and the launcher has not written its lease yet; past
-        # leaseSeconds no launcher is coming. Nothing records the claiming
-        # process before its lease, so the age of the claim decides.
+        # Claimed, and the launcher has not written its lease yet. A
+        # launcher for this directive that runs keeps it running; with none
+        # found, past leaseSeconds no launcher is coming.
+        if scratch_claimant(s) is not None:
+            return "running", job, directive, result
         since = fjobs.epoch(directive.get("started_at"))
         if since is None or time.time() - since < scratch_lease_seconds():
             return "running", job, directive, result
         if expire:
             try:
                 with fjobs.job_lock(paths, n):
-                    if read_json_file(fjobs.lease_path(paths, n, did)) is not None:
+                    if read_json_file(fjobs.lease_path(paths, n, did)) is not None or scratch_claimant(s):
                         return "running", job, directive, result
                     now_job = fjobs.read_job(paths, n)
                     if isinstance(now_job, dict) and now_job.get("directive") == did:
@@ -9474,7 +9658,7 @@ def p14_entry(fdir, s, status, job, directive, result, charged):
     result_ = aggregate(parts)
     reason = "; ".join(f"{k}: {v['reason']}" for k, v in sorted(parts.items()) if v["result"] != "go")
     nogo = any(parts[k]["result"] == "no-go" for k in ("continues_after_answer", "cost_per_30_minutes",
-                                                      "polls_within_limit"))
+                                                      "polls_within_limit", "real_await"))
     facts = {"polls": n} if n else {}
     # Only a run that called await prices a poll: with no await call there
     # are no polls, and no facts.
@@ -9489,14 +9673,15 @@ def p14_entry(fdir, s, status, job, directive, result, charged):
 
 def p9_executor(hooks, s):
     """One session's finding for the executor part (plan 1c B20 step 5), as a
-    part: the launch step's Bash call returned while its launcher still ran
-    (the launcher wrote the directive's result after the call's PostToolUse
-    record), and next, wait, question, status and answer each reached the
-    engine: a PostToolUse or PostToolUseFailure capture of the call whose
-    answer is not a FACTORY_REFUSED line. A call captured before it ran
-    (PreToolUse) with no capture after it was refused by the permission
-    layer."""
-    import _flow_factory_jobs as fjobs
+    part: the launch step's call reached the engine and returned while its
+    launcher still ran: the launcher pid and start time read from the
+    directive's lease file were seen running after the call's PostToolUse
+    record (a LauncherSeen capture); no lease is no-go. And next, wait,
+    question, status and answer each reached the engine: a PostToolUse or
+    PostToolUseFailure capture of the call holding a line the engine prints
+    for that subcommand (ENGINE_LINES) or a FACTORY_REFUSED line. A call
+    captured before it ran (PreToolUse) with no capture after it was refused
+    by the permission layer."""
     said, results = [], []
     if s is None:
         return part("not_run", "no scratch factory was made in this session (--step scratch)")
@@ -9509,39 +9694,53 @@ def p9_executor(hooks, s):
 
     launch = re.compile(r"flow-factory\.sh['\"]?\s+launch\s+" + re.escape(s["directive"]) + r"(\s|$)")
     pre, post = calls(launch)
-    paths = scratch_paths(s)
-    rpath = fjobs.result_path(paths, s["issue"], s["directive"])
-    lease = read_json_file(fjobs.lease_path(paths, s["issue"], s["directive"])) or {}
+    def reached(post, sub):
+        return [h for h in post if sub in (h.get("answered") or []) or h.get("engine") == "FACTORY_REFUSED"]
+
+    unreached = ("no call reached the engine (each was captured after it ran with no line the engine prints for "
+                 "{sub}: it failed in the shell, was refused before the engine, or printed nothing)")
+    lease = read_json_file(scratch_lease_path(s))
+    lease = lease if isinstance(lease, dict) else {}
+    pid, start = lease.get("launcher_pid"), lease.get("launcher_start")
     if not post:
         results.append("no-go" if pre else "not_run")
         said.append("launch: the Bash call was refused before it ran" if pre else "launch: no launch step was run")
+    elif not reached(post, "launch"):
+        results.append("no-go")
+        said.append("launch: " + unreached.format(sub="launch"))
+    elif not pid:
+        results.append("no-go")
+        said.append("launch: the directive has no lease, so no launcher is known to have outlived the launch "
+                    "step's call")
     else:
-        try:
-            written = os.stat(rpath).st_mtime
-        except OSError:
-            written = None
-        at = post[-1].get("at", 0)
-        if written is None:
-            results.append("not_run")
-            said.append("launch: the launched directive has no result yet")
-        elif written <= at:
-            results.append("no-go")
-            said.append(f"launch: the launcher (pid {lease.get('launcher_pid')}) wrote its result "
-                        f"{at - written:.1f} s before the launch step's Bash call returned, so it did not outlive "
-                        "the call")
-        else:
+        at = max(h.get("at", 0) for h in reached(post, "launch"))
+        want = os.path.realpath(s["fdir"])
+        seen = [h for h in hooks if h.get("event") == "LauncherSeen" and h.get("directive") == s["directive"]
+                and isinstance(h.get("scratch"), str) and os.path.realpath(h["scratch"]) == want
+                and h.get("pid") == pid and h.get("start") == start and (h.get("at") or 0) >= at]
+        if any(h.get("alive") is True for h in seen):
             results.append("go")
-            said.append(f"launch: the launcher (pid {lease.get('launcher_pid')}) was still running "
-                        f"{written - at:.1f} s after the launch step's Bash call returned")
+            said.append(f"launch: the launcher (pid {pid}, started {start}) was running after the launch step's "
+                        "Bash call returned")
+        elif seen:
+            results.append("no-go")
+            said.append(f"launch: the launcher (pid {pid}) had ended when it was looked for after the launch step's "
+                        "Bash call returned, so it did not outlive the call")
+        else:
+            results.append("not_run")
+            said.append(f"launch: the launcher (pid {pid}) was not looked for after the launch step's Bash call "
+                        "returned (no LauncherSeen capture)")
     for sub in EXECUTOR_SUBCOMMANDS:
         pre, post = calls(re.compile(r"flow-factory\.sh['\"]?\s+" + sub + r"(\s|$)"))
-        answered = [h for h in post if h.get("engine") != "FACTORY_REFUSED"]
-        if answered:
+        got = reached(post, sub)
+        if got:
             results.append("go")
-            said.append(f"{sub}: reached the engine")
+            refused = all(h.get("engine") == "FACTORY_REFUSED" and sub not in (h.get("answered") or [])
+                          for h in got)
+            said.append(f"{sub}: reached the engine" + (" (it refused every call: FACTORY_REFUSED)" if refused else ""))
         elif post:
             results.append("no-go")
-            said.append(f"{sub}: the engine refused every call (FACTORY_REFUSED)")
+            said.append(f"{sub}: " + unreached.format(sub=sub))
         elif pre:
             results.append("no-go")
             said.append(f"{sub}: refused by the permission layer (captured before it ran, never after)")
@@ -10321,8 +10520,8 @@ written to P16's evidence as unavailable.json, and P16's unavailable_refused
 part is judged again; a later P16 run carries the experiment over.
 
 --model M is the model of every claude run a mode starts: --launch, the
-platform group, P13 under --launch-context and the p14 step, and the session
---interactive sets up; without it, {PROBE_MODEL}. A run is charged what it
+platform group, P13 under --launch-context, the scratch step's directive and
+the session --interactive sets up; without it, {PROBE_MODEL}. A run is charged what it
 spent since its session's last result. Its budget limit is not an upper
 bound: a one-turn run has reported $0.148 against a $0.10 limit, so
 spent_usd can pass the cap by what the last run spent past its limit."""
@@ -10396,7 +10595,9 @@ def main(argv):
     if argv[:1] == ["capture-hook"]:
         ch = argparse.ArgumentParser(prog="_flow_factory.py capture-hook")
         ch.add_argument("--log", required=True)
-        return capture_hook(ch.parse_args(argv[1:]).log)
+        ch.add_argument("--factory-dir")
+        a = ch.parse_args(argv[1:])
+        return capture_hook(a.log, a.factory_dir)
 
     # The engine subcommands (plan 2.7): each module is imported only when its
     # subcommand runs, so a module not there yet fails only its own

@@ -1989,6 +1989,7 @@ FP_FACTS="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')/facts.json"
 e2e_expect_equal "jobs/issue-0/state/.prune-stamp worktrees/issue-0/.flow/runs/factory-probe-p2/events.jsonl worktrees/issue-0/.flow/runs/factory-probe-p2/events.jsonl.lock|0|yes" \
   "$(_fp_get "$FP_FACTS" '"%s|%d|%s" % (" ".join(sorted(w["path"] for w in d["session_end"]["written"])), len(d["session_end"]["outside"]), "yes" if d["session_end"]["window_ns"] and d["session_end"]["window_ns"][0] <= d["session_end"]["window_ns"][1] else "no")')" \
   "the writes inside the SessionEnd window, relative to the probe area; writes outside; the window"
+e2e_expect_equal "yes yes yes" "$(_fp_get "$FP_FACTS" '" ".join("yes" if t in (d["session_end"].get("limits") or "") else repr(d["session_end"].get("limits")) for t in ("Claude Code", "subfolders of ~/.claude", "after the hooks"))')" "the evidence states the window's limits: any write in it counts, Claude Code's own too; subfolders of ~/.claude, /tmp and writes after the hooks end are not seen"
 FP_AREA=$(dirname "$(_fp_get "$FP_FACTS" 'd["plugin_copy"]')")
 e2e_expect_equal "1" "$(grep -c '"type": *"session_end"' "$FP_AREA/worktrees/issue-0/.flow/runs/factory-probe-p2/events.jsonl")" "the session_end event in the clone's active run"
 e2e_expect_equal "$FP_HOME_FILES" "$(cd "$E2E_HOME/.claude" && find . -type f | LC_ALL=C sort | tr '\n' ' ')" "the scratch HOME's .claude files"
@@ -3214,6 +3215,82 @@ e2e_run_bin bin/flow-factory.sh probe --verify-record "$E2E_REPO/$FP_REC" --disp
 e2e_expect_no_out "PROBES_CHECK_FAIL=no_go_without_fallback P16"
 e2e_expect_no_out "PROBES_CHECK_FAIL=parts_mismatch"
 _fp_p16_no_secrets
+
+_flow_test_begin "platform: P16's experiment records the claude version it ran on, and a P16 run on a newer claude carries it over naming that version in the record and in status (fp-plat-p16-experiment-version)"
+_fp_p16_scenario fp-plat-p16-experiment-version "P16 and the experiment on the stand-in's 2.1.322: unavailable.json records claude_version 2.1.322 and unavailable_refused's reason names it; status prints no line about it; then the stand-in reports 2.1.400 and P16 runs again: unavailable_refused is still go, carried over, its reason naming the experiment's 2.1.322, and status names both versions and the experiment step; an experiment recorded with no version shows as unknown"
+# Source: lead decision 1 after the check of 634fcdff..e32a5c6e (user,
+# q-20261201T065951Z-9f529b): the experiment is carried over to a new claude
+# version, records the version it ran on, and status and the record show it.
+# status runs only with the interpreter a probe record names; a platform
+# run records none, so the one running these tests is named.
+_fp_status() {
+  _fp_record_edit "d.setdefault('interpreter', '$(python3 -c 'import os, sys; print(os.path.realpath(sys.executable))')')"
+  e2e_run_bin bin/flow-factory.sh status
+}
+_fp_platform_run -- --only P16
+: > "$E2E_BIN/claude-no-events"
+printf '%s\n' "Sandbox is required but failed to initialize: sandbox-exec is not available" > "$E2E_BIN/claude-no-events-text"
+_fp_platform_run -- --step p16-unavailable
+e2e_expect_equal "0" "$E2E_RC" "exit status of the step ($E2E_OUT $E2E_ERR)"
+FP_EV="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')"
+e2e_expect_equal "2.1.322 (Claude Code) go yes" "$(_fp_get "$FP_EV/unavailable.json" 'd.get("claude_version")') $(_fp_p '"%s %s" % (p["parts"]["unavailable_refused"]["result"], "yes" if "claude 2.1.322" in p["parts"]["unavailable_refused"]["reason"] else p["parts"]["unavailable_refused"]["reason"])')" "the experiment's claude version, unavailable_refused, and its reason naming the version"
+_fp_status
+e2e_expect_equal "0" "$E2E_RC" "status exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_no_out "p16_experiment_claude_version"
+e2e_describe "the stand-in now reports 2.1.400, and P16 runs again"
+rm -f "$E2E_BIN/claude-no-events" "$E2E_BIN/claude-no-events-text"
+sed -i.bak 's/2\.1\.322 (Claude Code)/2.1.400 (Claude Code)/' "$E2E_BIN/claude_platform.py"
+_fp_platform_run -- --only P16
+e2e_expect_equal "0 go 2.1.400 (Claude Code) yes" "$E2E_RC $(_fp_p '"%s %s %s" % (p["parts"]["unavailable_refused"]["result"], p["keyed_on"]["claude_version"], "yes" if "claude 2.1.322" in p["parts"]["unavailable_refused"]["reason"] and "carried over" in p["parts"]["unavailable_refused"]["reason"] else p["parts"]["unavailable_refused"]["reason"])')" "exit status, unavailable_refused, P16's claude version, and the reason naming the experiment's version"
+FP_EV="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')"
+e2e_expect_equal "2.1.322 (Claude Code)" "$(_fp_get "$FP_EV/unavailable.json" 'd.get("claude_version")')" "the experiment copied into the new P16 evidence keeps its version"
+_fp_status
+e2e_expect_equal "0" "$E2E_RC" "status exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_line "REMINDER p16_experiment_claude_version=2.1.322 p16_claude_version=2.1.400 next: from a context where the sandbox cannot start, run flow-factory.sh probe --platform --step p16-unavailable"
+e2e_describe "an experiment recorded before it carried a version"
+python3 -c 'import json, sys
+d = json.load(open(sys.argv[1])); d.pop("claude_version", None); json.dump(d, open(sys.argv[1], "w"))' "$FP_EV/unavailable.json"
+_fp_status
+e2e_expect_line "REMINDER p16_experiment_claude_version=unknown p16_claude_version=2.1.400 next: from a context where the sandbox cannot start, run flow-factory.sh probe --platform --step p16-unavailable"
+
+_flow_test_begin "platform: the p16-unavailable step counts its run's cost in P16's, and a cap with no room or an API error gives a refusal line, never a traceback (fp-plat-p16-unavailable-stops)"
+_fp_p16_scenario fp-plat-p16-unavailable-stops "after a P16 run, the experiment with a claude that starts and prints events (at 0.05 a turn): P16's cost_usd rises by what the spend rose by, more than 0; with the cap reached the step exits 5 with FACTORY_REFUSED=p16_unavailable_budget and starts no claude; with an API error it exits 5 with FACTORY_REFUSED=p16_unavailable_api_error; neither prints a traceback"
+_fp_platform_run -- --only P16
+FP_C0=$(_fp_p 'p["cost_usd"]')
+FP_S0=$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]')
+_fp_platform_run -- --step p16-unavailable
+e2e_expect_equal "0" "$E2E_RC" "exit status of the step ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda c, s: "yes" if s > 0 and abs(c - s) < 1e-9 else "no: P16 rose by %s, the spend by %s" % (c, s))(d["probes"]["P16"]["cost_usd"] - '"$FP_C0"', d["spend"]["spent_usd"] - '"$FP_S0"')')" "P16's cost_usd rose by what the spend rose by"
+e2e_describe "the cap reached"
+FP_L0=$(wc -l < "$E2E_BIN/claude-launches.log" | tr -d ' ')
+_fp_record_edit 'd["spend"]["spent_usd"] = d["spend"]["cap_usd"]'
+_fp_platform_run -- --step p16-unavailable
+e2e_expect_equal "5 yes no $FP_L0" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | grep -q '^FACTORY_REFUSED=p16_unavailable_budget' && echo yes || echo no) $(printf '%s\n%s\n' "$E2E_OUT" "$E2E_ERR" | grep -q Traceback && echo yes || echo no) $(wc -l < "$E2E_BIN/claude-launches.log" | tr -d ' ')" "exit status, the refusal line, a traceback, and the claude launches ($E2E_OUT $E2E_ERR)"
+e2e_describe "an API error"
+_fp_record_edit 'd["spend"]["spent_usd"] = 0'
+: > "$E2E_BIN/claude-api-error"
+_fp_platform_run -- --step p16-unavailable
+e2e_expect_equal "5 yes no" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | grep -q '^FACTORY_REFUSED=p16_unavailable_api_error' && echo yes || echo no) $(printf '%s\n%s\n' "$E2E_OUT" "$E2E_ERR" | grep -q Traceback && echo yes || echo no)" "exit status, the refusal line, and a traceback ($E2E_OUT $E2E_ERR)"
+rm -f "$E2E_BIN/claude-api-error"
+
+_flow_test_begin "platform: unavailable_refused counts the forced self-test as refused only when it gave unavailable (fp-plat-p16-forced-self-test)"
+_fp_p16_scenario fp-plat-p16-forced-self-test "after a P16 run, the experiment (claude exits naming the sandbox) judged again with the forced self-test's recorded result set to each value self_test can give: unavailable gives go; ok, read_not_refused and write_not_refused (the runner that never starts a sandbox ran the command) give no-go; settings_refused and none recorded give not_run"
+_fp_platform_run -- --only P16
+FP_EV="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')"
+: > "$E2E_BIN/claude-no-events"
+printf '%s\n' "Sandbox is required but failed to initialize: sandbox-exec is not available" > "$E2E_BIN/claude-no-events-text"
+for FP_CASE in unavailable:go ok:no-go read_not_refused:no-go write_not_refused:no-go settings_refused:not_run -:not_run; do
+  FP_V=${FP_CASE%%:*}
+  python3 -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+if sys.argv[2] == "-":
+    d.pop("self_test_forced", None)
+else:
+    d["self_test_forced"] = sys.argv[2]
+json.dump(d, open(sys.argv[1], "w"))' "$FP_EV/facts.json" "$FP_V"
+  _fp_platform_run -- --step p16-unavailable
+  e2e_expect_equal "0 ${FP_CASE#*:}" "$E2E_RC $(_fp_p 'p["parts"]["unavailable_refused"]["result"]')" "the forced self-test recorded as $FP_V ($(_fp_p 'p["parts"]["unavailable_refused"]["reason"]'))"
+done
 
 _flow_test_begin "platform: P16's hook_outside_sandbox, hooks_sandboxed and plugin_hooks_sandboxed follow where the clone's and the plugin's SessionStart hooks ran, and the launch check (fp-plat-p16-hook)"
 _fp_p16_scenario fp-plat-p16-hook "three runs: hooks outside the stand-in sandbox (the main case: go, hooks_sandboxed and plugin_hooks_sandboxed false, the launch check names the clone's settings.local.json key hooks); both hooks inside it (go, both true); a plugin copy whose prelaunch_config_loading returns nothing, with the hooks outside (no-go). Run A's argv names --plugin-dir, a plugin copy whose hooks.json holds the added SessionStart hook"

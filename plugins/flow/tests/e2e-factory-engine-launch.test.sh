@@ -2426,6 +2426,29 @@ e2e_run_bin bin/flow-factory.sh status
 e2e_expect_equal 0 "$E2E_RC" "status exit status ($E2E_ERR)"
 e2e_expect_line "PAUSED stage_budget_exhausted job=issue-7-j1 stage=build next: raise flow.factory.worker.stages.build.maxBudgetUsd or cancel the job"
 
+fe_new la-r1-reserve-polls
+e2e_describe "the same record (per_poll_usd 0.10) with askHoldPolls 2: reserve 0.20, build budget 3.00, nothing spent: third 1.00, limit 1.00 - 0.50 - 0.20 = 0.30, so the launch goes ahead with --max-budget-usd 0.5 (limit + reserve); with askHoldPolls 10 the reserve is 1.00 and the launch is refused naming remaining=1.00 needed=1.50 reserve=1.00 (18 polls would refuse the first and name reserve=1.80 for the second)"
+LA_RECORD_EDITS="$LA_P14_GO" la_seed
+la_settings '.flow.factory.worker.stages.build.maxBudgetUsd = 3 | .flow.factory.askHoldPolls = 2'
+la_plugin 'RUN: true'
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch
+e2e_expect_equal "0 LAUNCHED directive=$LA_ID" "$E2E_RC $E2E_OUT" "the launch with askHoldPolls 2 ($E2E_ERR)"
+la_wait
+e2e_expect_equal 0.5 "$(la_arg_after 1 --max-budget-usd)" "--max-budget-usd"
+e2e_expect_equal 50 "$(la_cents "$LA_J/directives/$LA_ID.json" .max_budget_usd)" "the directive's max_budget_usd in cents"
+
+fe_new la-r1-reserve-polls-refused
+e2e_describe "the same record with askHoldPolls 10, build budget 3.00: reserve 1.00, 1.00 - 0.50 - 1.00 < 0: refused naming remaining=1.00 needed=1.50 reserve=1.00, and nothing starts"
+LA_RECORD_EDITS="$LA_P14_GO" la_seed
+la_settings '.flow.factory.worker.stages.build.maxBudgetUsd = 3 | .flow.factory.askHoldPolls = 10'
+la_plugin 'RUN: true'
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch
+e2e_expect_equal 5 "$E2E_RC" "exit status"
+e2e_expect_line "FACTORY_REFUSED=stage_budget_exhausted stage=build remaining=1.00 needed=1.50 reserve=1.00"
+e2e_expect_equal 0 "$(la_launches)" "claude launches"
+
 fe_new la-r1-p14-not-go
 e2e_describe "P14 no-go with the same facts (reserve 0), build budget 3.00: the launch goes ahead with --max-budget-usd 0.5 (min(1.00, 3.00) - 0.50)"
 LA_RECORD_EDITS="d['probes']['P14'].update(result='no-go', cost_usd=0.40, facts={'polls': 1, 'per_poll_usd': 0.10})" la_seed

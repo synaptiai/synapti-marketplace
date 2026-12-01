@@ -1268,6 +1268,34 @@ print(json.dumps({"hook_event_name": "PostToolUseFailure", "tool_name": "Bash", 
 e2e_expect_equal '["at", "command", "engine", "event", "tool"] INTENT_PROBE' \
   "$(python3 -c 'import json, sys; e = [json.loads(l) for l in open(sys.argv[1])][-1]; print(json.dumps(sorted(e)), e["engine"])' "$E2E_REPO/.flow/factory/$FP_EV/hooks.jsonl")" "the captured entry"
 
+e2e_describe "the engine's answer is read from what the call printed, line by line, never from the command's own text"
+# _fp_cap3 <event> <command> <output> — a capture whose answer is <output>
+# (PostToolUse's stdout, or PostToolUseFailure's error after "Exit code 1"),
+# then the last captured entry's engine and answered values.
+_fp_cap3() {
+  _fp_capture "$FP_COPY" "$1" "$(python3 -c 'import json, sys
+d = {"hook_event_name": sys.argv[1], "tool_name": "Bash", "permission_mode": "default", "tool_input": {"command": sys.argv[2]}}
+if sys.argv[1] == "PostToolUseFailure":
+    d["error"] = "Exit code 1\n" + sys.argv[3]
+else:
+    d["tool_response"] = {"stdout": sys.argv[3], "stderr": ""}
+print(json.dumps(d))' "$1" "$2" "$3")"
+  python3 -c 'import json, sys; e = [json.loads(l) for l in open(sys.argv[1])][-1]; print(e["engine"], ",".join(e.get("answered") or []) or "-")' "$E2E_REPO/.flow/factory/$FP_EV/hooks.jsonl"
+}
+e2e_expect_equal "None -" "$(_fp_cap3 PostToolUse "echo FACTORY_REFUSED=x INTENT_PROBE=y; $FP_FF status" "")" "a command whose own text holds the engine's words, printing nothing"
+e2e_expect_equal "None -" "$(_fp_cap3 PostToolUseFailure "$FP_FF next --executor interactive" "PERSON_ONLY_REFUSED=worker_env")" "a call the wrapper refused for a worker"
+e2e_expect_equal "None -" "$(_fp_cap3 PostToolUseFailure "$FP_FF wait --max-seconds 1" "bash: line 1: cd: /nowhere: No such file or directory")" "a call that failed in the shell"
+e2e_expect_equal "None -" "$(_fp_cap3 PostToolUse "$FP_FF status" "see FACTORY_REFUSED=x in the middle of a line")" "the engine's word inside a line"
+e2e_expect_equal "FACTORY_REFUSED -" "$(_fp_cap3 PostToolUseFailure "$FP_FF next --executor interactive" "FACTORY_REFUSED=record_invalid")" "a refusal line"
+e2e_expect_equal "None wait" "$(_fp_cap3 PostToolUse "$FP_FF wait --max-seconds 1" "WAIT_STARTED max_seconds=1
+WAIT_TIMEOUT max_seconds=1")" "wait's own lines"
+e2e_expect_equal "None next" "$(_fp_cap3 PostToolUse "$FP_FF next --executor interactive" '{"status":"DEGRADED probes_stale=interactive next: /flow:factory probe"}
+idle')" "next's status line and final word"
+e2e_expect_equal "None question" "$(_fp_cap3 PostToolUse "$FP_FF question q-1" "QUESTION=q-20261201T000000Z-abcdef job=issue-1-j1 hold=held status=open class=decision")" "question's line"
+e2e_expect_equal "None status" "$(_fp_cap3 PostToolUse "$FP_FF status" "JOB issue-1-j1 state=build attempt=0 reason=- paused_reason=- slot=yes")" "status's job line"
+e2e_expect_equal "None answer" "$(_fp_cap3 PostToolUse "$FP_FF answer q-1 --choice 1" "RAISED person_answer job=issue-1-j1")" "answer's line"
+e2e_expect_equal "None launch" "$(_fp_cap3 PostToolUse "$FP_FF launch issue-1-j1-build-1" "LAUNCHED directive=issue-1-j1-build-1")" "launch's line"
+
 # _fp_p9_round <mode> <confirm> <approve> — one P9 session: setup, the
 # tier-gate entries the flow copy's recorder would log for the confirm and
 # approve-spec calls, the capture of what ran after them, the wait and woke

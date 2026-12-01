@@ -437,9 +437,36 @@ def interactive_stale(fdir):
         return True
 
 
+def p16_experiment_line(fdir, record):
+    """The REMINDER line naming the claude version P16's unavailable
+    experiment ran on, when P16's evidence holds the experiment and P16 was
+    last recorded on another claude version (the experiment is carried over
+    to it; lead decision 1 after the check of 634fcdff..e32a5c6e); an
+    experiment recorded with no version is unknown. None otherwise."""
+    entry = _probes(record).get("P16")
+    if not isinstance(entry, dict) or not isinstance(entry.get("evidence"), str) or not entry["evidence"]:
+        return None
+    try:
+        with open(os.path.join(fdir, entry["evidence"], ff.P16_UNAVAILABLE_FILE), encoding="utf-8") as f:
+            experiment = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(experiment, dict):
+        return None
+    keyed = entry.get("keyed_on") if isinstance(entry.get("keyed_on"), dict) else {}
+    current = keyed.get("claude_version") or (_keyed(record, "platform") or {}).get("claude_version")
+    ran = experiment.get("claude_version") or "unknown"
+    if not current or ran == current:
+        return None
+    return (f"REMINDER p16_experiment_claude_version={ff.version_word(ran)} "
+            f"p16_claude_version={ff.version_word(current)} "
+            f"next: {ff.P16_UNAVAILABLE_STEP}")
+
+
 def status_lines(fdir, settings):
     """The probe status lines that hold now, in plan 2.6's order: the
-    platform PAUSED line, the interactive DEGRADED line (the interactive
+    platform PAUSED line, the P16 experiment's REMINDER (p16_experiment_line),
+    the interactive DEGRADED line (the interactive
     group's claude version differs from the installed one, or the group was
     never recorded), the environment PAUSED line (the last re-run failed),
     and the GitHub-write REMINDER (gh's major version differs from the one
@@ -449,6 +476,9 @@ def status_lines(fdir, settings):
     if platform["line"]:
         lines.append(platform["line"])
     record = _record(fdir)
+    experiment = p16_experiment_line(fdir, record)
+    if experiment:
+        lines.append(experiment)
     if _interactive_stale(record):
         lines.append("DEGRADED probes_stale=interactive next: /flow:factory probe")
     failed = _state(fdir).get("env_failed_check")

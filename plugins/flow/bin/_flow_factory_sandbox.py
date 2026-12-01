@@ -271,6 +271,13 @@ def run(argv, settings, cwd, env, timeout, runner, on_start=None):
     return RunResult(rc, "".join(ln + "\n" for ln in lines), host, problem)
 
 
+# What self_test gives when the runner never ran the command (no control
+# line), which is how a runner that cannot start a sandbox shows; and the
+# values that show the command ran, with or without the sandbox's rules.
+SELF_TEST_UNAVAILABLE = "unavailable"
+SELF_TEST_RAN = ("ok", "read_not_refused", "write_not_refused")
+
+
 def self_test(settings, runner, env=None, timeout=SELF_TEST_TIMEOUT):
     """Whether the runner applies the worker settings: one runner call whose
     command prints a control line, reads a canary file in a folder added to

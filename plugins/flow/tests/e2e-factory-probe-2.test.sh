@@ -1431,6 +1431,37 @@ e2e_expect_equal "go yes" "$(_fp_get "$FP_EV/scratch-record.json" '"%s %s" % (d[
 e2e_run_bin bin/flow-factory.sh probe --verify-record "$E2E_REPO/$FP_REC" --dispositions
 e2e_expect_equal "" "$(printf '%s\n' "$E2E_OUT" | grep -E '(=| )P14([/ ]|$)')" "--verify-record --dispositions lines naming P14"
 
+_flow_test_begin "interactive: real_await is no-go, with P14's fallback, for each of its own checks a good run fails (10, IS2)"
+FP_D10F="four scratch runs whose worker gets the answer and finishes with stage_succeeded, each changed after the"
+FP_D10F+=" run and before --step record in one of what real_await checks besides await: a row 43 transition in the job's"
+FP_D10F+=" events, a stage timeout line in the launcher log, the hold record left held, and stage_launches build 2;"
+FP_D10F+=" each time real_await is no-go naming that check, the other parts keep their results, and P14 is no-go with"
+FP_D10F+=" its fallback"
+_fp_scratch_scenario fp-int-p14-real-await-checks "$FP_D10F"
+printf 'continued\n' > "$E2E_BIN/claude-final-text"
+FP_K=0
+for FP_CASE in row43 timeout hold launches; do
+  FP_K=$((FP_K + 1))
+  e2e_describe "$FP_CASE"
+  _fp_sint --mode default
+  _fp_scratch --poll-seconds 60 || continue
+  _fp_p14_drive --no-answer || continue
+  _fp_answer_scratch
+  case "$FP_CASE" in
+    row43) printf '{"type": "transition", "row": "43", "from": "build", "to": "needs_info"}\n' >> "$FP_SF/jobs/issue-1/events.jsonl"
+           FP_WANT="row 43 moved the job while the question was held" ;;
+    timeout) printf 'stage timeout after 40 s: the worker was stopped\n' >> "$FP_SF/jobs/issue-1/results/$FP_D.launcher.log"
+             FP_WANT="the stage timeout fired" ;;
+    hold) jq '.hold = "held"' "$FP_SF/jobs/issue-1/questions/$FP_Q.json" > "$E2E_DIR/hold.t" && mv "$E2E_DIR/hold.t" "$FP_SF/jobs/issue-1/questions/$FP_Q.json"
+          FP_WANT="the hold ended held, not answered" ;;
+    launches) jq '.stage_launches.build = 2' "$FP_SF/jobs/issue-1/job.json" > "$E2E_DIR/job.t" && mv "$E2E_DIR/job.t" "$FP_SF/jobs/issue-1/job.json"
+              FP_WANT="the stage was launched 2 times" ;;
+  esac
+  _fp_sint --step record
+  e2e_expect_equal 0 "$E2E_RC" "the record step ($E2E_OUT $E2E_ERR)"
+  e2e_expect_equal "no-go|$FP_WANT go no-go yes evidence/P14-$FP_K" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s|%s %s %s %s %s" % (d["probes"]["P14"]["parts"]["real_await"]["result"], d["probes"]["P14"]["parts"]["real_await"]["reason"], d["probes"]["P14"]["parts"]["continues_after_answer"]["result"], d["probes"]["P14"]["result"], "yes" if "Holding is off" in (d["probes"]["P14"].get("fallback") or "") else "no", d["probes"]["P14"]["evidence"])')" "real_await and its reason, continues_after_answer, P14, its fallback, and the evidence folder"
+done
+
 _flow_test_begin "interactive: with no presence the shipped await parks the P14 worker, and real_await is not go (11, IS3)"
 FP_D11="the session's heartbeat is an hour old when the question is stored and presenceTimeoutSeconds is 300:"
 FP_D11+=" a headless next leaves the question to await (row 67b parks the hold), await prints PARK, the worker stops"
@@ -1756,6 +1787,94 @@ e2e_expect_equal "not_run yes" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda p: "%s %s
 e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" \
   '"yes" if d["probes"]["P14"]["result"] != "no-go" else d["probes"]["P14"]["reason"]')" "P14 is not no-go"
 
+_flow_test_begin "interactive: --step record keeps a claimed scratch directive with no lease running while its launcher runs, past leaseSeconds (I10)"
+FP_D="the scratch directive is claimed 200 s ago (past leaseSeconds, 180) and no lease is written, while a process"
+FP_D+=" runs _flow_factory_launch.py --factory-dir <the scratch F> <the directive>, as the launch step's launcher"
+FP_D+=" runs before it writes its lease: record names P14 running and keeps the 1.00 reservation and the scratch;"
+FP_D+=" once that process has ended, record fails the claim as before (P14 not_run naming the missing lease, 1.50"
+FP_D+=" charged, the scratch removed)"
+_fp_scratch_scenario fp-int-record-unleased-claimant "$FP_D"
+FP_S0=$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]')
+_fp_sint --mode default
+_fp_scratch --poll-seconds 2
+FP_ROOT=$(dirname "$FP_SM")
+FP_DF="$FP_SF/jobs/issue-1/directives/$FP_D.json"
+jq --arg at "$("$(fe_python)" -I -c "import time; print(time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - 200)))")" \
+  '.started_at = $at | .max_budget_usd = 1.0 | .model = "claude-opus-5-5"' "$FP_DF" > "$FP_DF.t" && mv "$FP_DF.t" "$FP_DF"
+mkdir -p "$E2E_DIR/claimant"
+printf 'import time\ntime.sleep(300)\n' > "$E2E_DIR/claimant/_flow_factory_launch.py"
+"$(fe_python)" -I "$E2E_DIR/claimant/_flow_factory_launch.py" --factory-dir "$FP_SF" "$FP_D" &
+FP_CP=$!
+_fe_register "$FP_CP"
+fe_wait_for 30 "ps -ww -o command= -p $FP_CP | grep -q -- '--factory-dir'"
+_fp_sint --step record
+e2e_expect_equal 0 "$E2E_RC" "the record step with the claimant running ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "[\"P14\"] no yes present" "$(printf '%s\n' "$E2E_OUT" | sed -n 's/^PROBE_INTERACTIVE=//p' | python3 -c 'import json, sys
+d = json.load(sys.stdin)
+print(json.dumps(d.get("running")), "yes" if "P14" in d["probes"] else "no", "yes" if abs(d["spent_usd"] - ('"$FP_S0"' + 1.0)) < 1e-9 else d["spent_usd"])') $([ -e "$FP_ROOT" ] && echo present || echo absent)" "record while the claimant runs: P14 running, no P14 result, the reservation kept, the scratch kept"
+kill "$FP_CP" 2>/dev/null
+fe_wait_for 30 "! kill -0 $FP_CP 2>/dev/null"
+wait "$FP_CP" 2>/dev/null
+_fp_sint --step record
+e2e_expect_equal "0 absent" "$E2E_RC $([ -e "$FP_ROOT" ] && echo present || echo absent)" "the record step once the claimant ended, and the scratch ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "yes $(python3 -c "print(round($FP_S0 + 1.5, 6))")" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % ("yes" if "never wrote its lease" in d["probes"]["P14"]["parts"]["real_await"]["reason"] else d["probes"]["P14"], d["spend"]["spent_usd"])')" "the reason, and spent_usd"
+
+_flow_test_begin "interactive: a scratch step that fails after its reservation gives the reservation back and removes its folders (IS4, IS8)"
+FP_D="the factory's evidence folder is made read-only after the session's setup, so the scratch step fails when it"
+FP_D+=" makes P14's evidence folder, after it reserved 1.00 and made the scratch factory: it exits non-zero, spent_usd"
+FP_D+=" is back where it started, no scratch folder is left, and the interactive state lists no scratch"
+_fp_scratch_scenario fp-int-scratch-step-fails "$FP_D"
+FP_S0=$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]')
+_fp_sint --mode default
+chmod 555 "$E2E_REPO/.flow/factory/evidence"
+_fp_sint --step scratch --poll-seconds 2
+FP_RC=$E2E_RC
+chmod 755 "$E2E_REPO/.flow/factory/evidence"
+e2e_expect_equal "yes" "$([ "$FP_RC" != 0 ] && echo yes || echo "no: $FP_RC")" "the scratch step's exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "$FP_S0 0" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]') $(_fp_get "$E2E_REPO/.flow/factory/interactive.json" 'len(d.get("scratches") or [])')" "spent_usd, and the scratches the interactive state lists"
+e2e_expect_equal "" "$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_SCRATCH=//p')" "no scratch printed"
+e2e_expect_equal "" "$(find "$E2E_ROOT" -type d -name 'interactive-*' -prune 2>/dev/null | head -5)" "scratch folders left under the scenario's root"
+
+_flow_test_begin "interactive: two scratch steps at once give an unlaunched scratch's reservation back once (IS8)"
+FP_D="a scratch whose launch step never ran holds 1.00; the probe lock is held while two scratch steps in the same"
+FP_D+=" mode start, so both look before either takes the lock: the first scratch's 1.00 is given back once, each"
+FP_D+=" step reserves its own 1.00, and spent_usd ends at the start plus 1.00 for each scratch the interactive state"
+FP_D+=" lists as open"
+_fp_scratch_scenario fp-int-scratch-refund-once "$FP_D"
+FP_S0=$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]')
+_fp_sint --mode default
+_fp_scratch --poll-seconds 2
+FP_LOCKD="$E2E_DIR/lockholder"
+mkdir -p "$FP_LOCKD"
+"$(fe_python)" -I -c 'import fcntl, os, sys, time
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+open(sys.argv[2], "w").close()
+end = time.time() + 30
+while time.time() < end and not os.path.exists(sys.argv[3]):
+    time.sleep(0.1)' "$E2E_REPO/.flow/factory/probes.lock" "$FP_LOCKD/held" "$FP_LOCKD/release" &
+FP_LH=$!
+_fe_register "$FP_LH"
+fe_wait_for 30 "[ -f '$FP_LOCKD/held' ]"
+for FP_I in 1 2; do
+  (
+    E2E_DIR="$FP_LOCKD/s$FP_I"
+    mkdir -p "$E2E_DIR"
+    _fp_sint --step scratch --poll-seconds 2
+    printf '%s\n' "$E2E_RC" > "$E2E_DIR/rc"
+  ) &
+done
+# Each step reads the interactive state before it waits for the probe lock
+# (up to 10 s); both are given 5 s to get there.
+sleep 5
+: > "$FP_LOCKD/release"
+fe_wait_for 120 "[ -f '$FP_LOCKD/s1/rc' ] && [ -f '$FP_LOCKD/s2/rc' ]"
+wait
+FP_SPENT=$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]')
+e2e_expect_equal "0 0" "$(cat "$FP_LOCKD/s1/rc" 2>/dev/null) $(cat "$FP_LOCKD/s2/rc" 2>/dev/null)" "both scratch steps' exit statuses"
+e2e_expect_equal yes "$(_fp_get "$E2E_REPO/.flow/factory/interactive.json" '(lambda n: "yes" if abs('"$FP_SPENT"' - ('"$FP_S0"' + n)) < 1e-9 else "no: %s open, spent '"$FP_SPENT"', start '"$FP_S0"'" % n)(sum(1.0 for s in d.get("scratches") or [] if not s.get("settled")))')" "spent_usd is the start plus 1.00 for each open scratch"
+e2e_expect_equal 1 "$(_fp_get "$E2E_REPO/.flow/factory/interactive.json" 'sum(1 for s in d.get("scratches") or [] if s.get("abandoned"))')" "scratches given up"
+
 _flow_test_begin "interactive: a P14 worker that never started, or a scratch checkout whose git push got no answer, leaves P14 not no-go (I17)"
 FP_D="the worker's claude exits before printing any event: P14 is not_run, its continue part names claude's stderr"
 FP_D+=" line, no part is no-go and no fallback is named, and the run is charged its 1.00 limit and the 0.50"
@@ -1896,31 +2015,73 @@ e2e_expect_equal 0 "$E2E_RC" "wait ($E2E_OUT $E2E_ERR)"
 _fp_ss "$FP_W" status
 e2e_expect_equal 0 "$E2E_RC" "status ($E2E_OUT $E2E_ERR)"
 
-# _fp_cap <event> <command> — the capture plugin FP_COPY's hook, given a Bash
-# hook input for the command in mode FP_MODE (PostToolUse gets an answer
-# with no engine refusal in it).
+# _fp_cap <event> <command> [<exit status> <stdout> <stderr>] — the capture
+# plugin FP_COPY's hook, given a Bash hook input for the command in mode
+# FP_MODE. With an exit status the input carries what the call printed as
+# Claude Code (2.1.299) gives it: PostToolUse's tool_response for status 0,
+# else PostToolUseFailure's error ("Exit code <n>" and the output).
 _fp_cap() {
-  _fp_capture "$FP_COPY" "$1" "$(python3 -c 'import json, sys
+  local event="$1"
+  if [ $# -ge 3 ] && [ "$3" != 0 ]; then event=PostToolUseFailure; fi
+  _fp_capture "$FP_COPY" "$event" "$(python3 -c 'import json, sys
 d = {"hook_event_name": sys.argv[1], "tool_name": "Bash", "tool_input": {"command": sys.argv[2]},
      "permission_mode": sys.argv[3]}
-if sys.argv[1] == "PostToolUse":
-    d["tool_response"] = {"stdout": "ok", "stderr": "", "interrupted": False}
-print(json.dumps(d))' "$1" "$2" "$FP_MODE")"
+if len(sys.argv) > 4:
+    rc, out, err = sys.argv[4:7]
+    if sys.argv[1] == "PostToolUse":
+        d["tool_response"] = {"stdout": out, "stderr": err, "interrupted": False}
+    else:
+        d["error"] = "\n".join(x for x in ("Exit code " + rc, out, err) if x)
+print(json.dumps(d))' "$event" "$2" "$FP_MODE" "${@:3}")"
 }
 
-# _fp_exec_session <mode> [--no-launch] [--refused <subcommand>] — one P9
-# session's executor half: setup in the mode, the scratch step, the launch
-# step run below the session with its PreToolUse capture before it and its
-# PostToolUse capture as soon as it returned (the stand-in sleeps 3 s, so
-# the launcher writes its result later), then a PreToolUse and a PostToolUse
-# capture for each of next, wait, question, status and answer (only the
-# PreToolUse one for the refused subcommand), the run's result, and
-# --step record.
+# _fp_exec_call <subcommand> [ok|127|cd|person|silent] — one of the
+# executor's subcommands as the session runs it: its PreToolUse capture,
+# the call below the session from the scratch checkout, and the capture of
+# what the call printed. ok runs the printed step; 127 names a wrapper that
+# is not there (the shell's exit 127); cd changes into a folder that is not
+# there; person runs it with FLOW_FACTORY_JOB set, which the wrapper refuses
+# (PERSON_ONLY_REFUSED=worker_env) for next and answer; silent sends the
+# call's output nowhere.
+_fp_exec_call() {
+  local sub="$1" how="${2:-ok}" args cmd
+  case "$sub" in
+    next) args="next --executor interactive" ;;
+    wait) args="wait --max-seconds 1" ;;
+    question) args="question $FP_Q" ;;
+    status) args="status" ;;
+    answer) args="answer $FP_Q --choice 1" ;;
+  esac
+  case "$how" in
+    ok) cmd="cd $FP_SM && $FP_W $args" ;;
+    127) cmd="cd $FP_SM && $(dirname "$(dirname "$FP_W")")/no-bin/flow-factory.sh $args" ;;
+    cd) cmd="cd $FP_SM/no-such-folder && $FP_W $args" ;;
+    person) cmd="cd $FP_SM && FLOW_FACTORY_JOB=$(_fp_sjob .key) $FP_W $args" ;;
+    silent) cmd="cd $FP_SM && $FP_W $args >/dev/null 2>&1" ;;
+  esac
+  _fp_cap PreToolUse "$cmd"
+  _fp_ss /bin/bash -c "$cmd"
+  _fp_cap PostToolUse "$cmd" "$E2E_RC" "$E2E_OUT" "$E2E_ERR"
+}
+
+# _fp_exec_session <mode> [--no-launch] [--refused <subcommand>]
+#   [--how <subcommand>=<how>]... — one P9 session's executor half: setup in
+# the mode, the scratch step, the launch step run below the session with
+# its PreToolUse capture before it and its PostToolUse capture (what it
+# printed) as soon as it returned (the stand-in sleeps 3 s, so the launcher
+# still runs then), then each of next, wait, question, status and answer run
+# with _fp_exec_call (only the PreToolUse capture, and no call, for the
+# refused subcommand), the run's result, and --step record.
 _fp_exec_session() {
-  local mode="$1" launch=1 refused="" sub cmd
+  local mode="$1" launch=1 refused="" hows="" sub cmd how
   shift
   while [ $# -gt 0 ]; do
-    case "$1" in --no-launch) launch=""; shift ;; --refused) refused="$2"; shift 2 ;; *) shift ;; esac
+    case "$1" in
+      --no-launch) launch=""; shift ;;
+      --refused) refused="$2"; shift 2 ;;
+      --how) hows="$hows $2"; shift 2 ;;
+      *) shift ;;
+    esac
   done
   FP_MODE="$mode"
   _fp_sint --mode "$mode"
@@ -1931,14 +2092,17 @@ _fp_exec_session() {
     cmd="cd $FP_SM && $FP_CW launch $FP_D"
     _fp_cap PreToolUse "$cmd"
     _fp_ss "$FP_CW" launch "$FP_D"
-    _fp_cap PostToolUse "$cmd"
+    _fp_cap PostToolUse "$cmd" "$E2E_RC" "$E2E_OUT" "$E2E_ERR"
     e2e_expect_equal "0 LAUNCHED directive=$FP_D" "$E2E_RC $E2E_OUT" "the $mode session's launch step ($E2E_ERR)"
     _fp_launched
   fi
   for sub in next wait question status answer; do
-    cmd="cd $FP_SM && $FP_W $sub"
-    _fp_cap PreToolUse "$cmd"
-    [ "$sub" = "$refused" ] || _fp_cap PostToolUse "$cmd"
+    if [ "$sub" = "$refused" ]; then
+      _fp_cap PreToolUse "cd $FP_SM && $FP_W $sub"
+      continue
+    fi
+    how=$(printf '%s\n' $hows | sed -n "s/^$sub=//p")
+    _fp_exec_call "$sub" "${how:-ok}"
   done
   [ -z "$launch" ] || _fp_sresult
   _fp_sint --step record
@@ -1973,17 +2137,65 @@ e2e_expect_equal "not_run|default mode: launch: no launch step was run" "$(_fp_e
 e2e_expect_equal "not_run" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["parts"]["executor"]["result"]')" "P9's executor"
 
 _flow_test_begin "interactive: a launcher that ended before the launch step's call returned is not go (12, IS7)"
-_fp_scratch_scenario fp-int-p9-executor-attached "a plugin copy whose launch returns only once the directive's result is written (the launcher no longer outlives the call): the default session's finding is no-go naming the launch"
+_fp_scratch_scenario fp-int-p9-executor-attached "a plugin copy whose launch returns only once the directive's result is written and the launcher named in its lease has ended (the launcher no longer outlives the call): the default session's finding is no-go naming the launch"
 _fp_copy_edit bin/_flow_factory_launch.py '    _spawn(interpreter, paths.fdir, did)
 ' '    _spawn(interpreter, paths.fdir, did)
     while not os.path.exists(os.path.join(_results_dir(paths, n), did + ".json")):
         time.sleep(0.2)
-    time.sleep(1)
+    while True:
+        try:
+            os.kill(json.load(open(_lease_path(paths, n, did)))["launcher_pid"], 0)
+        except (OSError, ValueError, KeyError, TypeError):
+            break
+        time.sleep(0.2)
 '
 FP_W="$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh"
 printf 'flow-factory.sh await\n' > "$E2E_BIN/claude-skip-steps"
 _fp_exec_session default
-e2e_expect_equal "no-go yes" "$(_fp_exec_found default | cut -d'|' -f1) $(_fp_exec_found default | grep -q 'launch: the launcher (pid [0-9]*) wrote its result .* before the launch step' && echo yes || echo no)" "the finding and its launch reason ($(_fp_exec_found default))"
+e2e_expect_equal "no-go yes" "$(_fp_exec_found default | cut -d'|' -f1) $(_fp_exec_found default | grep -q 'launch: the launcher (pid [0-9]*) had ended when it was looked for after the launch step' && echo yes || echo no)" "the finding and its launch reason ($(_fp_exec_found default))"
+
+_flow_test_begin "interactive: a subcommand call that never reached the engine makes executor no-go naming it (12, IS7)"
+FP_D12U="a default session whose launch step and answer reach the engine, while next is refused by the wrapper"
+FP_D12U+=" (PERSON_ONLY_REFUSED=worker_env, FLOW_FACTORY_JOB set), wait fails in the shell before it runs (cd into a"
+FP_D12U+=" folder that is not there), question names a wrapper that is not there (exit 127) and status prints nothing:"
+FP_D12U+=" each is captured after it ran with no line the engine prints for it, so the finding and P9's executor are"
+FP_D12U+=" no-go naming those four, and answer is not named"
+_fp_scratch_scenario fp-int-p9-executor-unreached "$FP_D12U"
+printf 'sleep 3\n' > "$E2E_BIN/claude-script"
+printf 'flow-factory.sh await\n' > "$E2E_BIN/claude-skip-steps"
+_fp_exec_session default --how next=person --how wait=cd --how question=127 --how status=silent
+e2e_expect_equal "no-go" "$(_fp_exec_found default | cut -d'|' -f1)" "the finding ($(_fp_exec_found default))"
+for FP_SUB in next wait question status; do
+  e2e_expect_equal yes "$(_fp_exec_found default | grep -q "$FP_SUB: no call reached the engine" && echo yes || echo no)" "the finding names $FP_SUB"
+done
+e2e_expect_equal "no yes" "$(_fp_exec_found default | grep -q 'answer: no call reached' && echo yes || echo no) $(_fp_exec_found default | grep -q 'answer: reached the engine' && echo yes || echo no)" "answer reached the engine"
+e2e_expect_equal "no-go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["parts"]["executor"]["result"]')" "P9's executor"
+
+_flow_test_begin "interactive: a launch step whose directive has no lease is not go, whatever writes its result (12, IS7)"
+FP_D12L="a plugin copy whose launch prints LAUNCHED and starts no launcher, so no lease is written; the scenario then"
+FP_D12L+=" writes the directive's result itself, after the launch step's capture: the finding is no-go naming the"
+FP_D12L+=" missing lease, never go"
+_fp_scratch_scenario fp-int-p9-executor-no-lease "$FP_D12L"
+_fp_copy_edit bin/_flow_factory_launch.py '    _spawn(interpreter, paths.fdir, did)
+' '    pass
+'
+FP_W="$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh"
+FP_MODE=default
+_fp_sint --mode default
+FP_COPY=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_PLUGIN=//p')
+_fp_scratch --poll-seconds 2
+FP_CMD="cd $FP_SM && $FP_CW launch $FP_D"
+_fp_cap PreToolUse "$FP_CMD"
+_fp_ss "$FP_CW" launch "$FP_D"
+_fp_cap PostToolUse "$FP_CMD" "$E2E_RC" "$E2E_OUT" "$E2E_ERR"
+e2e_expect_equal "0 LAUNCHED directive=$FP_D absent" "$E2E_RC $E2E_OUT $([ -e "$FP_SF/jobs/issue-1/directives/$FP_D.lease.json" ] && echo present || echo absent)" "the launch step, and the lease ($E2E_ERR)"
+sleep 1
+mkdir -p "$FP_SF/jobs/issue-1/results"
+printf '{"outcome": "completed", "event": "stage_succeeded", "charged_usd": 0}\n' > "$FP_SF/jobs/issue-1/results/$FP_D.json"
+for FP_SUB in next wait question status answer; do _fp_exec_call "$FP_SUB"; done
+_fp_sint --step record
+e2e_expect_equal 0 "$E2E_RC" "the record step ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "no-go yes" "$(_fp_exec_found default | cut -d'|' -f1) $(_fp_exec_found default | grep -q 'launch: the directive has no lease' && echo yes || echo no)" "the finding and its launch reason ($(_fp_exec_found default))"
 
 _flow_test_begin "interactive: a subcommand the permission layer refused makes executor no-go naming it (13, IS7)"
 _fp_scratch_scenario fp-int-p9-executor-classifier-refused "a default session whose wait call was captured before it ran and never after (refused by the permission layer): the finding and P9's executor are no-go naming wait, and P9 names the executor fallback"
