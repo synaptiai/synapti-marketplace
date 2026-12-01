@@ -207,7 +207,7 @@ jobs:
         # did not finish in 50 minutes there, and stubs failed to start in time.
         # The rule is by content, so a new stub-based suite needs no edit here.
         # FLOW_TEST_OWN_PARTS is set on the Linux command only: macOS runs in
-        # three parts and gives no file a part of its own.
+        # seven parts and gives no file a part of its own.
         env:
           FLOW_E2E_ARTIFACT_DIR: ${{ runner.temp }}/flow-e2e
           FLOW_TEST_SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
