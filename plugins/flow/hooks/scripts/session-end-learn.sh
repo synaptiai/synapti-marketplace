@@ -127,13 +127,21 @@ if [ "$PENDING" = "0" ] && [ -x "$MINER" ] && _transcripts_enabled; then
 fi
 
 if [ "$PENDING" = "1" ] && [ -n "${FLOW_FACTORY_JOB:-}" ]; then
-  # A factory worker: the job's state folder or nothing. The resolver prints
-  # its default under the user's home when it refuses FLOW_STATE_DIR, so only
-  # its answer equal to FLOW_STATE_DIR itself counts.
+  # A factory worker: the job's state folder or nothing. When FLOW_STATE_DIR
+  # is unset or refused, the resolver prints its default under the user's
+  # home, so an answer in the home's .claude folder is not the job's state
+  # folder and gets no flag. Only the resolver reads FLOW_STATE_DIR
+  # (tests/user-state-sources.test.sh).
   STATE_DIR=""
   [ -x "$HELPER" ] && { STATE_DIR=$("${BASH:-bash}" "$HELPER" --state-dir 2>/dev/null) || STATE_DIR=""; }
-  if [ -n "${FLOW_STATE_DIR:-}" ] && [ "$STATE_DIR" = "$FLOW_STATE_DIR" ] && [ -d "$STATE_DIR" ] &&
-     [ ! -L "$STATE_DIR/flow-learn-pending" ]; then
+  case "$STATE_DIR" in
+    /*) ;;
+    *) STATE_DIR="" ;;
+  esac
+  case "$STATE_DIR" in
+    "$USER_HOME/.claude"|"$USER_HOME/.claude/"*) STATE_DIR="" ;;
+  esac
+  if [ -n "$STATE_DIR" ] && [ -d "$STATE_DIR" ] && [ ! -L "$STATE_DIR/flow-learn-pending" ]; then
     date +%Y-%m-%d > "$STATE_DIR/flow-learn-pending" 2>/dev/null || true
   fi
 elif [ "$PENDING" = "1" ]; then
