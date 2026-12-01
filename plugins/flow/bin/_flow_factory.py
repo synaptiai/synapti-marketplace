@@ -9361,10 +9361,11 @@ def p14_entry(fdir, s, status, job, directive, result, charged):
     worker's last await call printed ANSWERED, the run completed with
     stage_succeeded, the hold ended answered (never parked), no row 43 moved
     the job, the stage timeout did not fire and the stage was launched once.
-    The entry's facts hold the number of await calls as polls (for
-    polls_within_limit) and per_poll_usd, the run's cost_usd over the result
-    event's num_turns (each await call is one turn), rounded up to the
-    millionth, which B13's hold reserve reads (lead decision after B20s)."""
+    When the worker made at least one await call, the entry's facts hold
+    their number as polls (for polls_within_limit) and per_poll_usd, the
+    run's cost_usd over the result event's num_turns (each await call is one
+    turn), rounded up to the millionth, which B13's hold reserve reads (lead
+    decision after B20s)."""
     import _flow_factory_jobs as fjobs
     ev_rel = s["evidence"]
     ev = os.path.join(fdir, ev_rel)
@@ -9475,7 +9476,9 @@ def p14_entry(fdir, s, status, job, directive, result, charged):
     nogo = any(parts[k]["result"] == "no-go" for k in ("continues_after_answer", "cost_per_30_minutes",
                                                       "polls_within_limit"))
     facts = {"polls": n} if n else {}
-    turns = number(res.get("num_turns")) if status not in ("refused", "failed") else None
+    # Only a run that called await prices a poll: with no await call there
+    # are no polls, and no facts.
+    turns = number(res.get("num_turns")) if status not in ("refused", "failed") and n else None
     if isinstance(turns, int) and turns >= 1:
         cost = money(as_number(money(charged)))
         facts["per_poll_usd"] = as_number((cost / turns).quantize(Decimal("0.000001"), rounding=ROUND_UP))
