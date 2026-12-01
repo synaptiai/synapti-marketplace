@@ -206,7 +206,34 @@ _fe_tmp_cleanup() {
   done
   return 0
 }
-trap '_fe_cleanup; _e2e_cleanup; _fe_tmp_cleanup' EXIT
+
+# _fe_exit_cleanup — _fe_cleanup for the EXIT trap, run in a new bash, then
+# FE_TMP_LEFT read back from the list it writes. When the runner reading a
+# test file's output is killed (the goal Stop hook's 30 s timeout kills
+# `run.sh <file>`), the file's shell next writes into a pipe no one reads and
+# runs its EXIT trap while dying of that. In that shell bash 3.2 gives a
+# pipeline in a command substitution no output and status 141, and every
+# command substitution first prints the text the failed write left in the
+# output buffer, so _fe_kill_tree found no process to kill and _fe_lstart
+# matched no recorded start: the session stubs and their commands kept
+# running while _e2e_cleanup still removed the scratch root (the nine loops
+# of 2026-11-30). A new bash started from the trap has neither problem.
+_fe_exit_cleanup() {
+  local t list
+  FE_TMP_LEFT=()
+  [ -n "${E2E_ROOT:-}" ] && [ -d "$E2E_ROOT" ] || return 0
+  list="$E2E_ROOT/fe-tmp-left"
+  export -f _fe_cleanup _fe_kill_tree _fe_kill_group _fe_lstart _fe_is_ours fe_job_tmp
+  E2E_ROOT="$E2E_ROOT" FE_PROCS="$FE_PROCS" FE_TMP_LIST="$list" "${BASH:-bash}" -c \
+    '_fe_cleanup; printf "%s\n" ${FE_TMP_LEFT[@]+"${FE_TMP_LEFT[@]}"} > "$FE_TMP_LIST"' \
+    < /dev/null > /dev/null 2>&1
+  [ -f "$list" ] || return 0
+  while IFS= read -r t; do
+    [ -n "$t" ] && FE_TMP_LEFT+=("$t")
+  done < "$list"
+  return 0
+}
+trap '_fe_exit_cleanup; _e2e_cleanup; _fe_tmp_cleanup' EXIT
 
 # The interpreter the probe record names: the PYTHON= line of
 # `flow-factory.sh probe --resolve-python`, resolved once per test file with
@@ -1294,9 +1321,11 @@ _fe_session_start() {
   # One line, so ps shows the ancestor's command on one line. Each command
   # file is started as one simple background command, never a subshell: a
   # forked subshell would keep the program name claude and be a nearer
-  # claude ancestor with a pid of its own.
+  # claude ancestor with a pid of its own. The loop also ends when its
+  # folder is gone, so a run whose cleanup could not kill it does not leave
+  # it polling forever.
   # shellcheck disable=SC2016
-  loop='set -m; d=$1; while [ ! -e "$d/stop" ]; do for f in "$d"/queue/*.sh; do [ -f "$f" ] || continue; n=${f##*/}; n=${n%.sh}; mkdir "$d/queue/$n.started" 2>/dev/null || continue; bash "$f" & printf "%s\n" "$!" > "$d/queue/$n.pid.t"; mv -f "$d/queue/$n.pid.t" "$d/queue/$n.pid"; done; sleep 0.1; done'
+  loop='set -m; d=$1; while [ -d "$d" ] && [ ! -e "$d/stop" ]; do for f in "$d"/queue/*.sh; do [ -f "$f" ] || continue; n=${f##*/}; n=${n%.sh}; mkdir "$d/queue/$n.started" 2>/dev/null || continue; bash "$f" & printf "%s\n" "$!" > "$d/queue/$n.pid.t"; mv -f "$d/queue/$n.pid.t" "$d/queue/$n.pid"; done; sleep 0.1; done'
   ( _fe_scratch_env || exit 97
     exec "$(fe_python)" -I "$FE_FIXTURES/worker/fe_spawn.py" session "$d" "$FE_PROCS" -- "$d/claude" -c "$loop" fe-session "$d"
   ) < /dev/null > "$d/spawn.log" 2>&1

@@ -44,6 +44,9 @@
 #         result, or a kind a retry can change
 #   S12   an approve job with a default-mode session has no row (refused)
 #   S13   row 41p cannot be reached with a real executor_can_confirm
+#   EX-SL1 the harness's session stub loops on after its folder is deleted
+#   EX-SL2 a test file whose runner is killed deletes its scratch root but
+#         leaves its session stubs and their commands running
 #
 # Every expected value is written by hand from plan B11 or the design line
 # named in each scenario; none is taken from the code under test.
@@ -242,6 +245,90 @@ e2e_expect_equal "$EX_P2|s2|auto" "$(ex_hb '"\(.claude_pid)|\(.session_id)|\(.pe
 ex_art_records
 fe_session_stub_end s1
 fe_session_stub_end s2
+fi
+
+# ---------------------------------------------------------------- EX-SL1
+# The harness's own session stub (lead decision 4 after B20t): on 2026-11-30
+# nine fe-session loops of EX-H1 and EX-H2 outlived their run with their
+# scratch folders deleted, each looping every 0.1 s until killed by hand.
+if ex_run SL1; then
+_flow_test_begin "harness: a session stub's loop ends by itself once its folder is gone (EX-SL1)"
+fe_new ex-sl1-folder-gone
+# Source: lead decision 4 after B20t (the loop exits when its folder is
+# gone). The bound is the loop's 0.1 s poll with room for a loaded machine.
+e2e_repo main
+e2e_describe "session s1's ancestor runs one command; then its folder session-s1 is deleted, and the ancestor exits within 30 s with no stop file and no kill"
+fe_session_stub --no-mode s1 default true
+e2e_expect_equal 0 "$E2E_RC" "the command below s1: exit status ($E2E_ERR)"
+ex_anc s1
+e2e_expect_equal yes "$([ -n "$(_fe_lstart "$EX_PID")" ] && echo yes || echo no)" "the ancestor runs before its folder is deleted"
+find "$E2E_DIR/session-s1" -delete
+fe_wait_for 30 '[ -z "$(_fe_lstart "$EX_PID")" ]'
+e2e_expect_equal gone "$([ -z "$(_fe_lstart "$EX_PID")" ] && echo gone || echo running)" "the ancestor after its folder was deleted"
+fi
+
+# ---------------------------------------------------------------- EX-SL2
+if ex_run SL2; then
+_flow_test_begin "harness: a test file whose runner is killed still kills its session stubs and their commands (EX-SL2)"
+fe_new ex-sl2-runner-killed
+# Source: the cause of the 2026-11-30 leak, reproduced on 2026-12-01: the goal
+# Stop hook runs `run.sh <file>` under a 30 s timeout and kills it. The test
+# file's shell then writes into a pipe nobody reads; bash 3.2 keeps the
+# unwritten text in its output buffer and every command substitution started
+# afterwards, in the EXIT trap too, prints that text first, so _fe_lstart no
+# longer matched the recorded start and _fe_cleanup killed nothing, while
+# _e2e_cleanup still deleted the scratch root. The runner here is killed the
+# way subprocess.run kills it at its timeout (SIGKILL, then the pipes closed).
+e2e_repo main
+e2e_describe "a nested run.sh runs a fixture test file that starts session s1 with a 300 s command and then writes a PASS line every 0.2 s; the runner is killed once the command runs; within 60 s the fixture's scratch root is gone and neither the ancestor nor its command still runs"
+EX_SL="$E2E_DIR/sl2"
+mkdir -p "$EX_SL"
+cat > "$EX_SL/fixture.test.sh" <<'EX_SL_FIXTURE'
+# shellcheck shell=bash
+{ [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
+    && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || exit 1
+source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh" || exit 1
+_flow_test_begin "fixture: a session stub, then PASS lines until killed"
+fe_new sl2-fixture
+e2e_repo main
+fe_session_stub --bg --no-mode s1 default sleep 300
+fe_wait_for 120 '[ -s "$E2E_DIR/session-s1/queue/$FE_SESSION_LAST.pid" ]' || exit 1
+printf '%s\n' "$E2E_ROOT" > "$EX_SL_OUT/root"
+cut -f1 "$E2E_DIR/session-s1.pid" > "$EX_SL_OUT/ancestor"
+cat "$E2E_DIR/session-s1/queue/$FE_SESSION_LAST.pid" > "$EX_SL_OUT/command"
+: > "$EX_SL_OUT/ready"
+while :; do e2e_expect_equal 1 1 "tick"; sleep 0.2; done
+EX_SL_FIXTURE
+cat > "$EX_SL/driver.py" <<'EX_SL_DRIVER'
+import os, signal, subprocess, sys, time
+runsh, fixture, out = sys.argv[1:4]
+p = subprocess.Popen([runsh, fixture], stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+end = time.time() + 180
+while time.time() < end and not os.path.exists(os.path.join(out, "ready")) and p.poll() is None:
+    time.sleep(0.1)
+ready = os.path.exists(os.path.join(out, "ready"))
+p.kill()
+p.wait()
+p.stdout.close()
+p.stderr.close()
+print("ready" if ready else "not ready")
+EX_SL_DRIVER
+( export EX_SL_OUT="$EX_SL" FLOW_E2E_ARTIFACT_DIR=
+  "$(fe_python)" -I "$EX_SL/driver.py" "$REPO_ROOT/plugins/flow/tests/run.sh" "$EX_SL/fixture.test.sh" "$EX_SL" ) > "$EX_SL/driver.out" 2>&1
+e2e_expect_equal ready "$(cat "$EX_SL/driver.out")" "the fixture reached its PASS lines before the runner was killed"
+EX_SL_ROOT=$(cat "$EX_SL/root" 2>/dev/null)
+EX_SL_A=$(cat "$EX_SL/ancestor" 2>/dev/null)
+EX_SL_C=$(cat "$EX_SL/command" 2>/dev/null)
+# Our own cleanup kills whatever the fixture's left, whatever this scenario
+# finds.
+for EX_SL_P in $EX_SL_A $EX_SL_C; do [ -n "$(_fe_lstart "$EX_SL_P")" ] && _fe_register "$EX_SL_P"; done
+case "$EX_SL_ROOT" in
+  */flow-e2e.*) fe_wait_for 60 '[ ! -e "$EX_SL_ROOT" ]' ;;
+  *) _e2e_result fail "the fixture's scratch root: '$EX_SL_ROOT'" ;;
+esac
+# The trap's last step (the temp folders) follows the root's removal.
+sleep 1
+e2e_expect_equal "gone gone" "$([ -z "$(_fe_lstart "$EX_SL_A")" ] && echo gone || echo running) $([ -z "$(_fe_lstart "$EX_SL_C")" ] && echo gone || echo running)" "the fixture's session ancestor and its command after the fixture's exit"
 fi
 
 # ---------------------------------------------------------------- EX-H5
