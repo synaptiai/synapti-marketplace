@@ -433,6 +433,26 @@ artifacts:
   outcome: Record the claude version with the experiment; on a new version keep using
     it but show the version it ran on in status and the probe record
   question_id: q-20261201T065951Z-9f529b
+- type: escalation-asked
+  captured_at: '2026-12-01T11:56:27Z'
+  question_id: q-20261201T115626Z-1abb5f
+  blocking: 'yes'
+  class: decision
+  command: /flow:start 356 (B21/B22)
+  situation:
+  - B21's paid runs total 37.08 USD of the 40 USD cap by limits (23.06 spent
+  - platform group 11.42 with P16 at 3.00
+  - P16 experiment 0.10
+  - P13 0.50
+  - 'two interactive directives 2.00). P2 is expected no-go:'
+- type: escalation-resolved
+  captured_at: '2026-12-01T12:14:38Z'
+  escalation_field: options
+  outcome:
+  - Build B22 first from the stand-in evidence
+  - test it
+  - then run the platform group once
+  question_id: q-20261201T115626Z-1abb5f
 ---
 
 ## Specification
