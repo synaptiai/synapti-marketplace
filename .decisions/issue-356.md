@@ -399,6 +399,40 @@ artifacts:
   outcome: Drop the ancestry_readable part; sibling_io_refused already checks the
     job source await uses
   question_id: q-20261130T032923Z-420e73
+- type: escalation-asked
+  captured_at: '2026-12-01T06:19:13Z'
+  question_id: q-20261201T061913Z-8ac88b
+  blocking: 'no'
+  class: decision
+  command: flow:start
+  situation: The goal Stop hook (flow-run-deterministic-checks.sh) runs each goal
+    verification command with subprocess.run(timeout=30). On timeout it kills only
+    the bash -c child; the test runs below it keep runni
+- type: escalation-resolved
+  captured_at: '2026-12-01T06:50:44Z'
+  escalation_field: options
+  outcome:
+  - File a GitHub issue for the hook bug (kill the process group on timeout) and
+  - until it is fixed
+  - kill orphans after each stop
+  question_id: q-20261201T061913Z-8ac88b
+- type: escalation-asked
+  captured_at: '2026-12-01T06:59:51Z'
+  question_id: q-20261201T065951Z-9f529b
+  blocking: 'no'
+  class: decision
+  command: flow:start
+  situation:
+  - P16 unavailable_refused needs the user's one-time experiment (claude exits before
+    any tool call when the sandbox cannot start). P16 is re-run on each new claude
+    version
+  - but the experiment records no
+- type: escalation-resolved
+  captured_at: '2026-12-01T07:00:54Z'
+  escalation_field: options
+  outcome: Record the claude version with the experiment; on a new version keep using
+    it but show the version it ran on in status and the probe record
+  question_id: q-20261201T065951Z-9f529b
 ---
 
 ## Specification
