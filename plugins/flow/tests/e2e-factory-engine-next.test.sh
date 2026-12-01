@@ -1,5 +1,6 @@
 # shellcheck shell=bash
 # flow-test: alone
+# flow-test: own-part
 # The factory's `next` pass (bin/_flow_factory_next.py, plan 1a T11): the
 # sync, the stored events in the table's order, lease liveness and crash
 # recovery, the relaunch kinds, slots, launches, the output protocol and the
