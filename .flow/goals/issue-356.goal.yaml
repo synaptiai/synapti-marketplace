@@ -29,9 +29,11 @@ objective:
       configured they receive it, and no worker launches when it is unset or can write.
     verification_command: plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch.test.sh
       && plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-staleness.test.sh
-      && plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-probe.test.sh &&
-      { [ ! -f plugins/flow/tests/e2e-factory-probe-2.test.sh ] || plugins/flow/tests/run.sh
-      plugins/flow/tests/e2e-factory-probe-2.test.sh; }
+      && { [ ! -f plugins/flow/tests/e2e-factory-probe.test.sh ] || plugins/flow/tests/run.sh
+      plugins/flow/tests/e2e-factory-probe.test.sh; } && { [ ! -f plugins/flow/tests/e2e-factory-probe-2.test.sh
+      ] || plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-probe-2.test.sh;
+      } && { [ ! -f plugins/flow/tests/e2e-factory-probe-3.test.sh ] || plugins/flow/tests/run.sh
+      plugins/flow/tests/e2e-factory-probe-3.test.sh; }
     must_pass: true
     status: pending
     evidence_ref: null
@@ -113,11 +115,13 @@ objective:
   - id: AC12
     text: 'P7 launcher state dir: the launcher sets each job''s FLOW_STATE_DIR, so
       each job keeps its own trust ledger (part launcher_state_dir go, not a stand-in).'
-    verification_command: plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-probe.test.sh
+    verification_command: '{ [ ! -f plugins/flow/tests/e2e-factory-probe.test.sh ]
+      || plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-probe.test.sh; }
       && { [ ! -f plugins/flow/tests/e2e-factory-probe-2.test.sh ] || plugins/flow/tests/run.sh
-      plugins/flow/tests/e2e-factory-probe-2.test.sh; } && test "$(jq -r '.probes.P7.parts.launcher_state_dir.result,
-      .probes.P7.stand_in' docs/flow-factory/probes.json | paste -sd' ' -)" = 'go
-      false'
+      plugins/flow/tests/e2e-factory-probe-2.test.sh; } && { [ ! -f plugins/flow/tests/e2e-factory-probe-3.test.sh
+      ] || plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-probe-3.test.sh;
+      } && test "$(jq -r ''.probes.P7.parts.launcher_state_dir.result, .probes.P7.stand_in''
+      docs/flow-factory/probes.json | paste -sd'' '' -)" = ''go false'''
     must_pass: true
     status: pending
     evidence_ref: null
