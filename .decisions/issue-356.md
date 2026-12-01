@@ -470,6 +470,22 @@ artifacts:
   outcome: 'Accept: keep 7 macOS parts with the 60-minute limit and record the measured
     times in the workflow comment'
   question_id: q-20261201T151445Z-467c8e
+- type: escalation-asked
+  captured_at: '2026-12-01T23:36:52Z'
+  question_id: q-20261201T233651Z-ac4f84
+  blocking: soft
+  class: decision
+  command: /flow:start 356 (B24 review)
+  situation:
+  - 'Review finding 7: the rerunOn re-bootstrap (table row 32) runs inside next'
+  - under the job lock
+  - up to 1800 s per command
+  - with no lease and no pass deadline. The row belongs to phase 1g and cannot fir
+- type: escalation-resolved
+  captured_at: '2026-12-01T23:41:07Z'
+  escalation_field: options
+  outcome: Leave it until 1g and settle it in 1g's sync-stage design
+  question_id: q-20261201T233651Z-ac4f84
 ---
 
 ## Specification
