@@ -82,31 +82,22 @@ jobs:
     # planned at 7.8, 16.4, 13.0 and 11.0 minutes: each file's time in that
     # run, the larger of the longest file and the sum divided by four, plus
     # the alone files and 3 minutes of setup.
-    # Each part keeps the 45-minute limit.
+    # Each Linux part keeps the 45-minute limit.
     #
-    # macOS skips the System One suites and runs in seven parts over the 146
+    # macOS skips the System One suites and runs in seven parts over the
     # files it keeps, every seventh file, with no part of its own for any
     # file; the files marked `# flow-test: alone` run one at a time after the
-    # rest of their part. In three parts every part was cancelled at its
-    # 45-minute limit (run 46272164722, 2d1f7db2, 2026-11-29). Output is
-    # printed in file order, so those logs give lower bounds only:
-    #   part 1  the shared files up to e2e-factory-commands.test.sh were done
-    #           after 2 minutes; e2e-factory-engine-next.test.sh (alone) and
-    #           the files after it were not done at 45 minutes
-    #   part 2  the shared files and block-unchecked-merge.test.sh (alone)
-    #           were done after 27 minutes; e2e-factory-engine.test.sh
-    #           (alone) was not done 17.6 minutes later
-    #   part 3  the shared files up to e2e-factory-engine-table.test.sh were
-    #           done after 25 minutes; e2e-factory-executors.test.sh (alone,
-    #           1282 s on Linux in the same run) was not done at 45 minutes
-    # Seven is the fewest parts that put each alone file and
-    # e2e-factory-engine-launch.test.sh in a part of its own (with N parts a
-    # file's part is its position among the kept files mod N, so adding a file
-    # can move them together again: recheck when a part runs long). A part
-    # holds about 21 files, three sevenths of a part above, plus at most one
-    # alone file; the limit is 60 minutes because no macOS time of an alone
-    # file is known yet, only that e2e-factory-engine.test.sh takes over 17.6
-    # minutes.
+    # rest of their part. With N parts a file's part is its position among
+    # the kept files mod N, so adding a file can move two long alone files
+    # into one part: recheck when a part runs long. Each part has a
+    # 60-minute limit. Part times in run 46665846604 (464c9920), with the
+    # longest file of each long part:
+    #   part 2  48.5 minutes, e2e-factory-engine.test.sh 1715 s
+    #   part 3  47.9 minutes, e2e-factory-executors.test.sh 2384 s
+    #   part 6  36.1 minutes, e2e-factory-engine-next.test.sh 1777 s
+    #   the other parts 5.8 to 25.6 minutes
+    # More parts cannot bring part 3 under 40 minutes, since the executors
+    # file alone takes 40; these times are accepted (q-20261201T151445Z-467c8e).
     strategy:
       fail-fast: false
       matrix:

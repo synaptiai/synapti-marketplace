@@ -453,6 +453,23 @@ artifacts:
   - test it
   - then run the platform group once
   question_id: q-20261201T115626Z-1abb5f
+- type: escalation-asked
+  captured_at: '2026-12-01T15:14:46Z'
+  question_id: q-20261201T151445Z-467c8e
+  blocking: 'yes'
+  class: decision
+  command: /flow:start 356 (B24)
+  situation:
+  - B24 stops and asks when a macOS CI part is planned above 40 minutes. In run at
+    464c9920 macOS part 2 took 48m30s (e2e-factory-engine 1715 s) and part 3 took
+    47m51s (e2e-factory-executors 2384 s
+  - 40 mi
+- type: escalation-resolved
+  captured_at: '2026-12-01T20:43:43Z'
+  escalation_field: options
+  outcome: 'Accept: keep 7 macOS parts with the 60-minute limit and record the measured
+    times in the workflow comment'
+  question_id: q-20261201T151445Z-467c8e
 ---
 
 ## Specification
