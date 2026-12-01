@@ -94,6 +94,12 @@ settings cannot turn it on.
   warning and lets the completion through (#355). It keeps no count and
   writes nothing. `off` still checks nothing, and outside a worker `block`
   refuses as before.
+- In a factory worker session (`FLOW_FACTORY_JOB` set and not empty),
+  `session-end-learn.sh` writes its learn-pending flag in the job's state
+  folder (`FLOW_STATE_DIR`), not in `~/.claude/flow-learn-pending`, so a
+  worker no longer marks learning pending in your home folder (#356). When
+  that folder cannot be used, it writes nothing. Outside a worker the flag is
+  written in `~/.claude` as before.
 - `flow-factory.sh` subcommands other than `wait`, `run`, `question`,
   `runner` and `await` no longer exit 5 with `FACTORY_REFUSED=not_built`.
   With no probe record the wrapper prints

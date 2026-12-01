@@ -110,6 +110,15 @@
 #        an expansion ($RUNNER $ARGS) gets another decision than at
 #        f5bda140, with or without jq; or the same text with a literal
 #        engine call is let through
+#   TF22 (plan 1c B22; decisions O4; q-20261201T115626Z-1abb5f) in a worker
+#        (FLOW_FACTORY_JOB set and not empty), session-end-learn.sh writes
+#        its learn-pending flag under the home folder; or it writes it
+#        anywhere but the job's state folder when FLOW_STATE_DIR is unset,
+#        names a folder inside the repository (the resolver then gives the
+#        home default, <home>/.claude/flow-state), names a missing folder, or
+#        holds a link at the flag's name; or, with FLOW_FACTORY_JOB unset or
+#        empty, the flag is not written in <home>/.claude as today, or is
+#        also written in the state folder
 #
 # Every expected value is written out by hand from the plan or design line
 # named in each scenario; none is taken from the code under test.
@@ -1632,5 +1641,73 @@ done
 for C in 'flow-factory.sh runner print-launchd' 'flow-factory.sh runner print-cron'; do
   tf_run "PATH=$TF_NOJQ" default "$C"
   tf_expect none "no jq, untiered: $C"
+done
+fi
+
+# ---------------------------------------------------------------- TF22
+if tf_want TF22; then
+_flow_test_begin "session-end-learn: in a factory worker the learn-pending flag goes to the job's state folder, never the home folder; outside a worker it stays in <home>/.claude (TF22, plan 1c B22)"
+fe_new tf22-learn-flag
+e2e_repo main
+# Source: plan 1c B22 (with FLOW_FACTORY_JOB set, the SessionEnd hook writes
+# under FLOW_STATE_DIR instead, or nothing; the test plan: no file under the
+# scratch HOME's .claude, the flag under FLOW_STATE_DIR; unset: unchanged);
+# decisions O4 (SessionEnd writes only to the job's state folder and its own
+# clone); the user's decision q-20261201T115626Z-1abb5f (when the state
+# folder cannot be found in a worker, write nothing, never the home folder).
+# The payload is V12's (e2e-verdict-judge-cli.test.sh). The flag's text is
+# the date the hook writes today (date +%Y-%m-%d). Set but empty counts as
+# unset (decisions, B8 step 8: "set and not empty"). The worker's state
+# folder is laid out as the launcher lays it out, <area>/jobs/issue-N/state,
+# outside the clone.
+e2e_describe "a journal changed today (.decisions/issue-42.md), SessionEnd with V12's payload: in a worker with FLOW_STATE_DIR the job's state folder; in a worker with FLOW_STATE_DIR unset, inside the repository, missing, and with a link at the flag's name; then outside a worker (FLOW_FACTORY_JOB unset, then empty); the scratch HOME and the state folder are listed with each file's sha256 before and after"
+mkdir -p "$E2E_REPO/.decisions"
+printf '# issue 42\n' > "$E2E_REPO/.decisions/issue-42.md"
+TF_ST="$E2E_DIR/area/jobs/issue-7/state"
+mkdir -p "$TF_ST" "$E2E_REPO/inside-state" "$E2E_DIR/elsewhere"
+TF_FLAG=flow-learn-pending
+TF_DAY=$(date +%Y-%m-%d)
+# tf_list <folder> — every path under it, with the sha256 of each regular file.
+tf_list() {
+  ( cd "$1" && find . | LC_ALL=C sort | while IFS= read -r p; do
+      if [ -f "$p" ] && [ ! -L "$p" ]; then printf '%s %s\n' "$p" "$(_e2e_sha256 "$p")"; else printf '%s\n' "$p"; fi
+    done )
+}
+tf_learn() { e2e_run_hook "$@" hooks/scripts/session-end-learn.sh '{"session_id":"s1"}'; }
+TF_HOME0=$(tf_list "$E2E_HOME")
+TF_REPO0=$(tf_list "$E2E_REPO")
+
+tf_learn FLOW_FACTORY_JOB=issue-7-j1 "FLOW_STATE_DIR=$TF_ST"
+e2e_expect_equal "0||" "$E2E_RC|$E2E_OUT|$E2E_ERR" "worker with its state folder: exit status, stdout and stderr"
+e2e_expect_equal "$TF_DAY" "$(cat "$TF_ST/$TF_FLAG" 2>&1)" "worker with its state folder: the flag in the job's state folder"
+e2e_expect_equal "" "$(diff <(printf '%s\n' "$TF_HOME0") <(tf_list "$E2E_HOME") | grep '^[<>]')" "worker with its state folder: the paths under the scratch HOME that changed"
+e2e_expect_equal "" "$(diff <(printf '%s\n' "$TF_REPO0") <(tf_list "$E2E_REPO") | grep '^[<>]')" "worker with its state folder: the paths under the repository that changed"
+rm -f "$TF_ST/$TF_FLAG"
+
+e2e_describe "a worker whose state folder cannot be used: nothing is written anywhere"
+for TF_CASE in unset inside missing; do
+  case "$TF_CASE" in
+    unset) tf_learn FLOW_FACTORY_JOB=issue-7-j1 ;;
+    inside) tf_learn FLOW_FACTORY_JOB=issue-7-j1 "FLOW_STATE_DIR=$E2E_REPO/inside-state" ;;
+    missing) tf_learn FLOW_FACTORY_JOB=issue-7-j1 "FLOW_STATE_DIR=$E2E_DIR/area/jobs/issue-8/state" ;;
+  esac
+  e2e_expect_equal "0|" "$E2E_RC|$E2E_OUT" "worker, FLOW_STATE_DIR $TF_CASE: exit status and stdout"
+  e2e_expect_equal "" "$(diff <(printf '%s\n' "$TF_HOME0") <(tf_list "$E2E_HOME") | grep '^[<>]')" "worker, FLOW_STATE_DIR $TF_CASE: the paths under the scratch HOME that changed"
+  e2e_expect_equal "" "$(diff <(printf '%s\n' "$TF_REPO0") <(tf_list "$E2E_REPO") | grep '^[<>]')" "worker, FLOW_STATE_DIR $TF_CASE: the paths under the repository that changed"
+  e2e_expect_equal "./state" "$(cd "$E2E_DIR/area/jobs" && find . -mindepth 1 | LC_ALL=C sort | grep -v '^./issue-7$' | sed 's|^./issue-7/|./|' | tr '\n' ' ' | sed 's/ $//')" "worker, FLOW_STATE_DIR $TF_CASE: the paths under the worker area's jobs folder"
+done
+ln -s "$E2E_DIR/elsewhere/planted" "$TF_ST/$TF_FLAG"
+tf_learn FLOW_FACTORY_JOB=issue-7-j1 "FLOW_STATE_DIR=$TF_ST"
+e2e_expect_equal "0 no" "$E2E_RC $([ -e "$E2E_DIR/elsewhere/planted" ] && echo yes || echo no)" "worker, a link at the flag's name in the state folder: exit status, and whether the link's target was written"
+e2e_expect_equal "" "$(diff <(printf '%s\n' "$TF_HOME0") <(tf_list "$E2E_HOME") | grep '^[<>]')" "worker, a link at the flag's name: the paths under the scratch HOME that changed"
+rm -f "$TF_ST/$TF_FLAG"
+
+e2e_describe "outside a worker: the flag in <home>/.claude, as today, and nothing in the state folder"
+for TF_CASE in unset empty; do
+  rm -f "$E2E_HOME/.claude/$TF_FLAG"
+  if [ "$TF_CASE" = unset ]; then tf_learn "FLOW_STATE_DIR=$TF_ST"; else tf_learn FLOW_FACTORY_JOB= "FLOW_STATE_DIR=$TF_ST"; fi
+  e2e_expect_equal "0||" "$E2E_RC|$E2E_OUT|$E2E_ERR" "FLOW_FACTORY_JOB $TF_CASE: exit status, stdout and stderr"
+  e2e_expect_equal "$TF_DAY" "$(cat "$E2E_HOME/.claude/$TF_FLAG" 2>&1)" "FLOW_FACTORY_JOB $TF_CASE: the flag in the scratch HOME's .claude"
+  e2e_expect_equal "." "$(tf_list "$TF_ST" | tr '\n' ' ' | sed 's/ $//')" "FLOW_FACTORY_JOB $TF_CASE: the paths under the state folder"
 done
 fi

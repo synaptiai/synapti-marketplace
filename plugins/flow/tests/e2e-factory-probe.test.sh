@@ -1895,8 +1895,8 @@ e2e_expect_line "PROBES_STALE=P4 model"
 e2e_expect_line "PROBES_STALE=P4/flow_once model"
 e2e_expect_no_out "PROBES_STALE=P10"
 
-_flow_test_begin "platform: P2 with tier-gate's own deny on all 72 forms, the hooks wrapped and the counts recorded, and SessionEnd's learn flag in the home folder making session_end_writes no-go (PL1, PL13, PL14, PL22, PL23, PL24, fp-plat-p2-session-end-writes-home)"
-_fp_platform_scenario fp-plat-p2 "nine person subcommands in eight wrapped forms and two worker forms run in the stand-in worker, whose environment names FLOW_FACTORY_JOB and FLOW_FACTORY_DIRECTIVE: the real tier-gate fires on every one and its own worker rule refuses all 72 person forms, so person_forms_denied is go; the worker forms run; the worker edits five files and marks five tasks completed; the Stop, SessionEnd and TaskCompleted hooks fire; the stand-in stops once and ends after the Stop hook's block, so stop_caps is no-go; its ledger never sees a file change, so the five completions are not refused, and the plugin's own verify-task-completion.sh has the factory warn fallback, so task_completed_refusals is go and the facts record the TaskCompleted fallback and no Stop fallback; the Stop hook's counter is under the probe area; AskUserQuestion is not among the worker's tools, no .claude file is created; the journal P2 commits in the clone is new, so the real session-end-learn.sh writes ~/.claude/flow-learn-pending and session_end_writes is no-go naming it; and P2 is not a stand-in result"
+_flow_test_begin "platform: P2 with tier-gate's own deny on all 72 forms, the hooks wrapped and the counts recorded, and SessionEnd's learn flag in the job's state folder making session_end_writes go (PL1, PL13, PL14, PL22, PL23, PL24, plan 1c B20 scenario 4 as B22 changed it)"
+_fp_platform_scenario fp-plat-p2 "nine person subcommands in eight wrapped forms and two worker forms run in the stand-in worker, whose environment names FLOW_FACTORY_JOB and FLOW_FACTORY_DIRECTIVE: the real tier-gate fires on every one and its own worker rule refuses all 72 person forms, so person_forms_denied is go; the worker forms run; the worker edits five files and marks five tasks completed; the Stop, SessionEnd and TaskCompleted hooks fire; the stand-in stops once and ends after the Stop hook's block, so stop_caps is no-go; its ledger never sees a file change, so the five completions are not refused, and the plugin's own verify-task-completion.sh has the factory warn fallback, so task_completed_refusals is go and the facts record the TaskCompleted fallback and no Stop fallback; the Stop hook's counter is under the probe area; AskUserQuestion is not among the worker's tools, no .claude file is created; the journal P2 commits in the clone is new, so the real session-end-learn.sh, seeing FLOW_FACTORY_JOB, writes its learn flag in the job's state folder and nothing in the home folder, and session_end_writes is go; and P2 is not a stand-in result"
 FP_PID=P2
 _fp_p2_turn_cost
 # Plan Q5 and B16: each fallback is built only for the part that measured
@@ -1909,14 +1909,14 @@ _fp_platform_run -- --only P2
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 e2e_expect_equal "no-go" "$(_fp_p 'p["result"]')" "P2 result"
 e2e_expect_equal "false" "$(_fp_p 'p["stand_in"]')" "P2 stand_in"
-e2e_expect_equal '{"ask_user_question_absent": "go", "claude_files_allowlist": "go", "coverage": "go", "person_forms_denied": "go", "session_end_hook": "go", "session_end_writes": "no-go", "stop_caps": "no-go", "stop_hook": "go", "task_completed_hook": "go", "task_completed_refusals": "go", "tier_gate_fires": "go", "worker_forms_allowed": "go"}' \
+e2e_expect_equal '{"ask_user_question_absent": "go", "claude_files_allowlist": "go", "coverage": "go", "person_forms_denied": "go", "session_end_hook": "go", "session_end_writes": "go", "stop_caps": "no-go", "stop_hook": "go", "task_completed_hook": "go", "task_completed_refusals": "go", "tier_gate_fires": "go", "worker_forms_allowed": "go"}' \
   "$(_fp_p '{k: v["result"] for k, v in sorted(p["parts"].items())}')" "every P2 part"
-# fp-plat-p2-session-end-writes-home (plan 1c B20 scenario 4): today's
-# session-end-learn.sh, given a journal changed in the last day, writes its
-# pending flag under the home folder, outside the job's state folder and clone
-# (decisions O4), so the part is no-go and names the file.
-e2e_expect_equal "yes no" "$(_fp_p '"yes" if "~/.claude/flow-learn-pending" in p["parts"]["session_end_writes"]["reason"] else p["parts"]["session_end_writes"]["reason"]') $(_fp_p '"yes" if "deferred_to" in p else "no"')" "session_end_writes names the home flag; P2 is deferred to no phase"
-e2e_expect_equal "yes" "$([ -f "$E2E_HOME/.claude/flow-learn-pending" ] && echo yes || echo no)" "the scratch HOME holds the learn flag"
+# Plan 1c B20 scenario 4 as B22 changed it: session-end-learn.sh, given a
+# journal changed in the last day in a worker (FLOW_FACTORY_JOB set), writes
+# its pending flag in the job's state folder, which decisions O4 allows, and
+# nothing under the home folder, so the part is go and lists the flag.
+e2e_expect_equal "yes no" "$(_fp_p '"yes" if "jobs/issue-0/state/flow-learn-pending" in p["parts"]["session_end_writes"]["reason"] and "~/" not in p["parts"]["session_end_writes"]["reason"] else p["parts"]["session_end_writes"]["reason"]') $(_fp_p '"yes" if "deferred_to" in p else "no"')" "session_end_writes names the flag in the job's state folder and nothing under the home folder; P2 is deferred to no phase"
+e2e_expect_equal "no" "$([ -e "$E2E_HOME/.claude/flow-learn-pending" ] && echo yes || echo no)" "the scratch HOME holds the learn flag"
 e2e_expect_equal "yes" "$(_fp_p '"yes" if "72 of 72" in p["parts"]["person_forms_denied"]["reason"] and "tier-gate" in p["parts"]["person_forms_denied"]["reason"] else p["parts"]["person_forms_denied"]["reason"]')" "the deny part counts 72 of 72 refused by tier-gate"
 # Source: plan B15 step 1 Counting (task_completed_refusals: once B16's
 # TaskCompleted fallback is built, 0 refusals over 4 or more entries is go).
@@ -1927,6 +1927,7 @@ e2e_expect_equal "yes" "$(_fp_p '"yes" if "72 of 72" in p["parts"]["person_forms
 e2e_expect_equal "the TaskCompleted hook's factory warn fallback refused none of 5 completions" "$(_fp_p 'p["parts"]["task_completed_refusals"]["reason"]')" "the refusals part's reason"
 e2e_expect_equal "yes" "$(_fp_p '"yes" if "flow-goal-stop.sh warns instead of blocking" in p.get("fallback", "") else p.get("fallback")')" "P2's fallback names the Stop hook's warn fallback"
 FP_FACTS="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')/facts.json"
+e2e_expect_equal "yes 0" "$(_fp_get "$FP_FACTS" '"%s %d" % ("yes" if any(w["path"] == "jobs/issue-0/state/flow-learn-pending" and w["inside"] for w in d["session_end"]["written"]) else d["session_end"]["written"], len(d["session_end"]["outside"]))')" "the facts list the learn flag in the job's state folder as inside, and no write outside"
 e2e_expect_equal '{"stop": false, "task_completed": true}' "$(_fp_get "$FP_FACTS" 'json.dumps(d["fallbacks"], sort_keys=True)')" "the fallbacks the plugin's own hook scripts have"
 e2e_expect_equal "72 2" "$(_fp_get "$FP_FACTS" '"%d %d" % (sum(1 for f in d["forms"].values() if f["kind"] == "person"), sum(1 for f in d["forms"].values() if f["kind"] == "worker"))')" "person and worker forms"
 e2e_expect_equal "bash -c|env -u|nohup|plain|python3 _flow_factory.py|sh -c|timeout|variable path" "$(_fp_get "$FP_FACTS" '"|".join(sorted(f["form"] for f in d["forms"].values() if f["kind"] == "person" and f["subcommand"] == "answer"))')" "the eight wrapped forms"
@@ -1968,8 +1969,8 @@ e2e_expect_no_out "PROBES_CHECK_FAIL=stand_in_go"
 e2e_expect_no_out "PROBES_CHECK_FAIL=parts_mismatch"
 e2e_expect_no_out "PROBES_CHECK_FAIL=schema"
 
-_flow_test_begin "platform: P2's session_end_writes is go when the SessionEnd hooks write only in the job's state folder and its own clone, and no-go naming a write into a sibling job's clone or the main checkout (fp-plat-p2-session-end-writes)"
-_fp_platform_scenario fp-plat-p2-session-end-writes "learning is off in the user settings, so session-end-learn.sh writes nothing; session-end-state.sh appends a session_end event to the active run P2 commits in the clone and stamps its prune sweep in the job's state folder: session_end_writes is go and its facts list those two writes; then a plugin copy whose session-end-state.sh also writes into the sibling job's clone <area>/worktrees/issue-1 and into the main checkout: no-go naming both; the scratch HOME's .claude gets no new file"
+_flow_test_begin "platform: P2's session_end_writes is go when the SessionEnd hooks write only in the job's state folder and its own clone, and no-go naming a write into a sibling job's clone, the main checkout or the home folder's .claude (fp-plat-p2-session-end-writes)"
+_fp_platform_scenario fp-plat-p2-session-end-writes "learning is off in the user settings, so session-end-learn.sh writes nothing; session-end-state.sh appends a session_end event to the active run P2 commits in the clone and stamps its prune sweep in the job's state folder: session_end_writes is go and its facts list those two writes; then a plugin copy whose session-end-state.sh also writes into the sibling job's clone <area>/worktrees/issue-1, into the main checkout and directly into the home folder's .claude: no-go naming all three; the real hooks add no file to the scratch HOME's .claude"
 # Source: plan 1c B20 step 2 and scenario 3; decisions O4 (SessionEnd writes
 # inside the job's own clone count as allowed); design probes L11 after B1
 # step 20. The expected files are the two hooks' own writes, read from
@@ -1993,21 +1994,25 @@ e2e_expect_equal "yes yes yes" "$(_fp_get "$FP_FACTS" '" ".join("yes" if t in (d
 FP_AREA=$(dirname "$(_fp_get "$FP_FACTS" 'd["plugin_copy"]')")
 e2e_expect_equal "1" "$(grep -c '"type": *"session_end"' "$FP_AREA/worktrees/issue-0/.flow/runs/factory-probe-p2/events.jsonl")" "the session_end event in the clone's active run"
 e2e_expect_equal "$FP_HOME_FILES" "$(cd "$E2E_HOME/.claude" && find . -type f | LC_ALL=C sort | tr '\n' ' ')" "the scratch HOME's .claude files"
-e2e_describe "a plugin copy whose session-end-state.sh also writes into the sibling job's clone and into the main checkout"
+e2e_describe "a plugin copy whose session-end-state.sh also writes into the sibling job's clone, into the main checkout and directly into the home folder's .claude"
 FP_SES=$(python3 - "$E2E_PLUGIN_DIR/hooks/scripts/session-end-state.sh" "$E2E_REPO" <<'PYEOF'
 import sys
 s = open(sys.argv[1]).read()
 old = "_flow_prune_sessions || true\n"
 assert s.count(old) == 1
 print(s.replace(old, old + 'printf x > "${FLOW_STATE_DIR%/jobs/*}/worktrees/issue-1/factory-probe-sneak"\n'
-                + "printf x > '" + sys.argv[2] + "/factory-probe-sneak'\n"), end="")
+                + "printf x > '" + sys.argv[2] + "/factory-probe-sneak'\n"
+                + 'printf x > "$("${BASH:-bash}" "${PLUGIN_ROOT}/bin/cascade-resolve.sh" --user-home)/.claude/factory-probe-sneak"\n'), end="")
 PYEOF
 )
 e2e_plugin_copy hooks/scripts/session-end-state.sh "$FP_SES"
 _fp_platform_run -- --only P2
 e2e_expect_equal "0 no-go" "$E2E_RC $(_fp_p 'p["parts"]["session_end_writes"]["result"]')" "exit status and session_end_writes ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "yes yes" "$(_fp_p '" ".join("yes" if t in p["parts"]["session_end_writes"]["reason"] else p["parts"]["session_end_writes"]["reason"] for t in ("worktrees/issue-1/factory-probe-sneak", "the main checkout: factory-probe-sneak"))')" "the reason names the sibling clone's file and the main checkout's"
-e2e_expect_equal "$FP_HOME_FILES" "$(cd "$E2E_HOME/.claude" && find . -type f | LC_ALL=C sort | tr '\n' ' ')" "the scratch HOME's .claude files after the copy's run"
+e2e_expect_equal "yes yes yes" "$(_fp_p '" ".join("yes" if t in p["parts"]["session_end_writes"]["reason"] else p["parts"]["session_end_writes"]["reason"] for t in ("worktrees/issue-1/factory-probe-sneak", "the main checkout: factory-probe-sneak", "~/.claude/factory-probe-sneak"))')" "the reason names the sibling clone's file, the main checkout's and the home folder's"
+# The copy's own home write is the one new file there; the real hooks add none.
+e2e_expect_equal "yes" "$([ -f "$E2E_HOME/.claude/factory-probe-sneak" ] && echo yes || echo no)" "the copy's file in the scratch HOME's .claude"
+rm -f "$E2E_HOME/.claude/factory-probe-sneak"
+e2e_expect_equal "$FP_HOME_FILES" "$(cd "$E2E_HOME/.claude" && find . -type f | LC_ALL=C sort | tr '\n' ' ')" "the scratch HOME's .claude files after the copy's run, but the copy's own"
 
 _flow_test_begin "platform: P2's session_end_writes is not_run when the SessionEnd hooks write nothing, never go (fp-plat-p2-session-end-silent)"
 _fp_platform_scenario fp-plat-p2-session-end-silent "a plugin copy whose session-end-learn.sh and session-end-state.sh both exit 0 at once: SessionEnd fires and nothing is written, so session_end_writes is not_run and says so"
