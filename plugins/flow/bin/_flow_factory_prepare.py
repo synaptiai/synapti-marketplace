@@ -236,11 +236,14 @@ def _taken_branches(paths, n, ref, goals):
 
 def _goal_id(n, goals):
     """issue-N, or issue-N-f<k> with the first k from 1 whose goal file is
-    not at origin/<base> when issue-N.goal.yaml is there (k Inferred)."""
-    if f"issue-{n}.goal.yaml" not in goals:
+    not at origin/<base> when issue-N.goal.yaml is there (k Inferred).
+    Names are compared folded: on a file system that ignores case,
+    Issue-7.goal.yaml is the file issue-7.goal.yaml."""
+    names = {ftiers._folded(x) for x in goals}
+    if f"issue-{n}.goal.yaml" not in names:
         return f"issue-{n}"
     k = 1
-    while f"issue-{n}-f{k}.goal.yaml" in goals:
+    while f"issue-{n}-f{k}.goal.yaml" in names:
         k += 1
     return f"issue-{n}-f{k}"
 

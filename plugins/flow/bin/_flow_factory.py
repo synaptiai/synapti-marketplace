@@ -1294,11 +1294,11 @@ GH_API_LONG_BOOL = {"--include", "--paginate", "--silent", "--slurp", "--verbose
                     "--help"}
 GH_API_LONG_VALUE = {"--method", "--raw-field", "--field", "--header", "--input", "--jq", "--template",
                      "--hostname", "--cache", "--preview"}
-GITHUB_PATH = re.compile(r"^/*([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/*\Z")
+GITHUB_PATH = re.compile(r"^/*([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/*$")
 GITHUB_ITEM_URL = re.compile(r"^https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)"
                              r"(?:\.git)?(?:/\S*)?$", re.I)
-WORD_URL = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://\S*\Z")
-GITHUB_ITEM_REF = re.compile(r"^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)#\d+\Z")
+WORD_URL = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://\S*$")
+GITHUB_ITEM_REF = re.compile(r"^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)#\d+$")
 SCP_ADDRESS = re.compile(r"^(?:[^@/\[]*@)?(\[[^\]]*\]|[^:/\[]+):(.*)$", re.S)
 GIT_URL_SCHEME = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*)://(.*)$", re.S)
 GIT_HELPER_PREFIX = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*)::(.*)$", re.S)

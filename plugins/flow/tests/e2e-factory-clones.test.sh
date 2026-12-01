@@ -1165,16 +1165,19 @@ fe_new cl5b-goal-name-case
 # taken); flow-active-goal.sh selects any *.goal.yaml by scope.branch, so a
 # goal named Feature-X.goal.yaml counts. Read, it gives -2; skipped, the
 # first name; refused as a path read_at will not take, internal_error.
-e2e_describe "issue title 'Add a Port setting!'; .flow/goals/Feature-X.goal.yaml at origin/main with scope.branch feature/issue-7-add-a-port-setting"
+# Issue-7.goal.yaml is issue-7.goal.yaml on a file system that ignores case,
+# so the goal id is issue-7-f1, not issue-7.
+e2e_describe "issue title 'Add a Port setting!'; .flow/goals/Feature-X.goal.yaml at origin/main with scope.branch feature/issue-7-add-a-port-setting, and .flow/goals/Issue-7.goal.yaml"
 cl_prep
 mkdir -p "$CL_J/sync" "$E2E_REPO/.flow/goals"
 jq -n '{items: [["title", "Add a Port setting!"], ["body", "b"]], others: [], digest: "x"}' > "$CL_J/sync/issue-set.json"
 printf 'scope:\n  branch: feature/issue-7-add-a-port-setting\n' > "$E2E_REPO/.flow/goals/Feature-X.goal.yaml"
+printf 'scope:\n  branch: feature/other\n' > "$E2E_REPO/.flow/goals/Issue-7.goal.yaml"
 _fe_in_scratch sh -c 'git add -f .flow/goals && git commit -q -m goals && git push -q origin HEAD' \
   || _e2e_result fail "the goal committed and pushed"
 fe_origin_local
 cl_launch "$CL_PD"
-e2e_expect_equal "completed feature/issue-7-add-a-port-setting-2 issue-7" "$(cl_res "$CL_PD" '"\(.outcome) \(.prepared.branch) \(.prepared.goal_id)"')" "outcome, branch and goal id ($(cl_res "$CL_PD" .detail))"
+e2e_expect_equal "completed feature/issue-7-add-a-port-setting-2 issue-7-f1" "$(cl_res "$CL_PD" '"\(.outcome) \(.prepared.branch) \(.prepared.goal_id)"')" "outcome, branch and goal id ($(cl_res "$CL_PD" .detail))"
 cl_prep_art "$CL_PD"
 fi
 
@@ -1193,27 +1196,61 @@ printf 'check-ref-format\n' > "$E2E_BIN/git-fail"
 cl_launch "$CL_PD" 60
 e2e_expect_equal "error git_failed yes" "$(cl_res "$CL_PD" '"\(.outcome) \(.terminal_reason) \(if (.detail | startswith("git check-ref-format exited 128")) then "yes" else .detail end)"')" "outcome, reason and detail"
 e2e_expect_equal absent "$([ -e "$CL_WT" ] && echo present || echo absent)" "the job clone"
+# branch_name's own bound: a check that refuses every name (as no git check
+# does now, but a later caller could pass) ends after len(taken) + 1 names.
+fe_py "import signal, _flow_factory_prepare as p, _flow_factory_git as g
+signal.alarm(20)
+seen = []
+def refuse(name):
+    seen.append(name)
+    return False
+try:
+    p.branch_name('x', 7, {'feature/issue-7-x'}, refuse)
+    print('returned')
+except g.GitFailed as e:
+    print('GitFailed', len(seen), e)"
+e2e_expect_equal "GitFailed 1 git check-ref-format refused feature/issue-7-x and every suffix to -2" "$E2E_OUT$E2E_ERR" "branch_name with a check that refuses every name"
 fi
 
 # ---------------------------------------------------------------- CL5d
 if cl_run CL5d; then
-_flow_test_begin "clones: a name check refuses the name with a newline after it: a branch, a host, a question id, a variable name, a pending file and a job key (CL5d)"
+_flow_test_begin "clones: each name check that lets a value through refuses the value with a newline after it (CL5d)"
 fe_new cl5d-trailing-newline
 # Source: Python's $ also matches before a final newline, so a check written
 # ^...$ took 'main\n' as a branch name; each check that lets a value through
 # must take the value alone (\Z). Expected: each value passes and the same
 # value with a newline after it does not.
-e2e_describe "branch_ok, ALLOWED_HOST, STORE_QID, ENV_NAME, PENDING_NAME and JOB_KEY, each given a valid value and the value plus a newline"
+e2e_describe "every name check that lets a value through, each given a valid value and the value plus a newline"
 e2e_repo main
 fe_py "import _flow_factory as ff, _flow_factory_git as g, _flow_factory_questions as q
 import _flow_factory_launch as l, _flow_factory_jobs as j, _flow_factory_person as p
+import _flow_factory_github as gh, _flow_factory_intake as it, _flow_factory_table as t
+qid, h40 = 'q-20261201T000000Z-abcdef', 'a' * 40
+def setting_key(k):
+    try:
+        j.setting(k)
+        return True
+    except ValueError:
+        return False
 cases = [('branch_ok', g.branch_ok, 'main'), ('ALLOWED_HOST', ff.ALLOWED_HOST.match, 'registry.example.com'),
-         ('STORE_QID', q.STORE_QID.match, 'q-20261201T000000Z-abcdef'), ('ENV_NAME', l.ENV_NAME.match, 'PORT'),
+         ('github _ROW', gh._ROW.match, '32a'), ('github _ISSUE_PATH', gh._ISSUE_PATH.match, 'repos/o/r/issues/7/comments'),
+         ('github _LABEL_PATH', gh._LABEL_PATH.match, 'repos/o/r/issues/7/labels/x'),
+         ('github _PULL_PATH', gh._PULL_PATH.match, 'repos/o/r/pulls/7'), ('intake QID', it.QID.match, 'NI-1'),
+         ('ENV_NAME', l.ENV_NAME.match, 'PORT'), ('GH_HOST_NAME', l.GH_HOST_NAME.match, 'github.com'),
+         ('table _COMMENT_ID', t._COMMENT_ID.match, '5'), ('table _SHA256', t._SHA256.match, 'a' * 64),
+         ('questions QID', q.QID.match, qid), ('STORE_QID', q.STORE_QID.match, qid),
+         ('STORE_NAME', q.STORE_NAME.match, qid + '.yaml'), ('RECORD_NAME', q.RECORD_NAME.match, qid + '.json'),
+         ('questions JOB_KEY', q.JOB_KEY.match, 'issue-7-j1'), ('questions JOB_FOLDER', q.JOB_FOLDER.match, 'issue-7'),
+         ('jobs JOB_FOLDER', j.JOB_FOLDER.match, 'issue-7'), ('EVENT_NAME', j.EVENT_NAME.match, 'person_answer'),
+         ('COMMENT_CHANNEL', j.COMMENT_CHANNEL.match, 'comment:5'),
          ('PENDING_NAME', j.PENDING_NAME.match, '00000000000000000001-person_answer.json'),
-         ('JOB_KEY', p.JOB_KEY.match, 'issue-7-j1')]
-for name, f, v in cases:
-    print(name, bool(f(v)), bool(f(v + chr(10))))"
-e2e_expect_equal "branch_ok True False;ALLOWED_HOST True False;STORE_QID True False;ENV_NAME True False;PENDING_NAME True False;JOB_KEY True False" "$(printf '%s\n' "$E2E_OUT" | grep -v '^$' | tr '\n' ';' | sed 's/;$//')" "each check, the value alone and with a newline ($E2E_ERR)"
+         ('setting key', setting_key, 'flow.factory.leaseSeconds'),
+         ('JOB_KEY', p.JOB_KEY.match, 'issue-7-j1'), ('ISSUE_NUMBER', p.ISSUE_NUMBER.match, '7'),
+         ('ITEM_ID', p.ITEM_ID.match, 'a1'), ('HEX', p.HEX.match, 'a' * 12), ('PASS_ID', p.PASS_ID.match, 'p1'),
+         ('PROBE_ID', p.PROBE_ID.match, 'probe-p9-1'), ('NI_ID', p.NI_ID.match, 'NI-1'), ('SHA', p.SHA.match, h40)]
+bad = [n for n, f, v in cases if not (bool(f(v)) and not bool(f(v + chr(10))))]
+print(len(cases), 'checks; wrong:', ' | '.join(bad) or 'none')"
+e2e_expect_equal "30 checks; wrong: none" "$(printf '%s' "$E2E_OUT" | grep -v '^$')" "each check takes the value alone and refuses it with a newline after it ($E2E_ERR)"
 fi
 
 # ---------------------------------------------------------------- CL12g
