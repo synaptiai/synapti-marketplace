@@ -44,6 +44,11 @@
 #         file that is a symbolic link at the ref; or reads an unresolved
 #         ref, a base that is not a branch name or a malformed value as
 #         "no commands"
+#   CL5b  a goal file at origin/<base> whose name has capitals crashes
+#         prepare, or is skipped, so its scope.branch is not taken
+#   CL5c  a git check-ref-format that fails every call makes branch_name
+#         try names for ever
+#   CL5d  a name check written ^...$ takes the name with a newline after it
 #
 # Slots and ports (plan B6; AC4). A job takes a slot when a stage of it
 # launches and it holds none; the slot is the lowest index no other holder
@@ -1150,6 +1155,65 @@ cl_branch_ok() { case "$1" in feature/issue-8-?*) git check-ref-format --branch 
 e2e_expect_equal "yes" "$(cl_branch_ok "$CL_B8")" "job 8's branch matches ^feature/issue-8- and is a valid branch name"
 e2e_expect_equal "issue-8" "$(jq -r '.prepared.goal_id' "$CL_F/jobs/issue-8/results/issue-8-j1-prepare-1.json" 2>/dev/null)" "job 8's goal id"
 cl_prep_art "$CL_PD"
+fi
+
+# ---------------------------------------------------------------- CL5b
+if cl_run CL5b; then
+_flow_test_begin "clones: a goal file whose name has capitals is read, and its scope.branch is taken (CL5b)"
+fe_new cl5b-goal-name-case
+# Source: design stages L48 (every goal's scope.branch at origin/<base> is
+# taken); flow-active-goal.sh selects any *.goal.yaml by scope.branch, so a
+# goal named Feature-X.goal.yaml counts. Read, it gives -2; skipped, the
+# first name; refused as a path read_at will not take, internal_error.
+e2e_describe "issue title 'Add a Port setting!'; .flow/goals/Feature-X.goal.yaml at origin/main with scope.branch feature/issue-7-add-a-port-setting"
+cl_prep
+mkdir -p "$CL_J/sync" "$E2E_REPO/.flow/goals"
+jq -n '{items: [["title", "Add a Port setting!"], ["body", "b"]], others: [], digest: "x"}' > "$CL_J/sync/issue-set.json"
+printf 'scope:\n  branch: feature/issue-7-add-a-port-setting\n' > "$E2E_REPO/.flow/goals/Feature-X.goal.yaml"
+_fe_in_scratch sh -c 'git add -f .flow/goals && git commit -q -m goals && git push -q origin HEAD' \
+  || _e2e_result fail "the goal committed and pushed"
+fe_origin_local
+cl_launch "$CL_PD"
+e2e_expect_equal "completed feature/issue-7-add-a-port-setting-2 issue-7" "$(cl_res "$CL_PD" '"\(.outcome) \(.prepared.branch) \(.prepared.goal_id)"')" "outcome, branch and goal id ($(cl_res "$CL_PD" .detail))"
+cl_prep_art "$CL_PD"
+fi
+
+# ---------------------------------------------------------------- CL5c
+if cl_run CL5c; then
+_flow_test_begin "clones: a git check-ref-format that fails every call fails prepare git_failed and does not loop (CL5c)"
+fe_new cl5c-ref-check-fails
+# Source: plan B7 (branch names checked with git check-ref-format --branch);
+# the slug holds only [a-z0-9-], so a name it refuses is a git failure, not
+# a bad name: the prepare fails git_failed (the existing reason for a git
+# call that failed) instead of trying -2, -3, ... for ever.
+e2e_describe "the git stand-in fails every check-ref-format call (exit 128)"
+cl_prep
+cp "$FE_FIXTURES/bin/git" "$E2E_BIN/git"
+printf 'check-ref-format\n' > "$E2E_BIN/git-fail"
+cl_launch "$CL_PD" 60
+e2e_expect_equal "error git_failed yes" "$(cl_res "$CL_PD" '"\(.outcome) \(.terminal_reason) \(if (.detail | startswith("git check-ref-format exited 128")) then "yes" else .detail end)"')" "outcome, reason and detail"
+e2e_expect_equal absent "$([ -e "$CL_WT" ] && echo present || echo absent)" "the job clone"
+fi
+
+# ---------------------------------------------------------------- CL5d
+if cl_run CL5d; then
+_flow_test_begin "clones: a name check refuses the name with a newline after it: a branch, a host, a question id, a variable name, a pending file and a job key (CL5d)"
+fe_new cl5d-trailing-newline
+# Source: Python's $ also matches before a final newline, so a check written
+# ^...$ took 'main\n' as a branch name; each check that lets a value through
+# must take the value alone (\Z). Expected: each value passes and the same
+# value with a newline after it does not.
+e2e_describe "branch_ok, ALLOWED_HOST, STORE_QID, ENV_NAME, PENDING_NAME and JOB_KEY, each given a valid value and the value plus a newline"
+e2e_repo main
+fe_py "import _flow_factory as ff, _flow_factory_git as g, _flow_factory_questions as q
+import _flow_factory_launch as l, _flow_factory_jobs as j, _flow_factory_person as p
+cases = [('branch_ok', g.branch_ok, 'main'), ('ALLOWED_HOST', ff.ALLOWED_HOST.match, 'registry.example.com'),
+         ('STORE_QID', q.STORE_QID.match, 'q-20261201T000000Z-abcdef'), ('ENV_NAME', l.ENV_NAME.match, 'PORT'),
+         ('PENDING_NAME', j.PENDING_NAME.match, '00000000000000000001-person_answer.json'),
+         ('JOB_KEY', p.JOB_KEY.match, 'issue-7-j1')]
+for name, f, v in cases:
+    print(name, bool(f(v)), bool(f(v + chr(10))))"
+e2e_expect_equal "branch_ok True False;ALLOWED_HOST True False;STORE_QID True False;ENV_NAME True False;PENDING_NAME True False;JOB_KEY True False" "$(printf '%s\n' "$E2E_OUT" | grep -v '^$' | tr '\n' ';' | sed 's/;$//')" "each check, the value alone and with a newline ($E2E_ERR)"
 fi
 
 # ---------------------------------------------------------------- CL12g

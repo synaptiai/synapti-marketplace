@@ -1188,8 +1188,8 @@ def _baseline(effect, new, old, decision, ctx, fields, target, now):
         _set(new, fields, "baseline_pending", True)
 
 
-_COMMENT_ID = re.compile(r"^[1-9][0-9]*$")
-_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_COMMENT_ID = re.compile(r"^[1-9][0-9]*\Z")
+_SHA256 = re.compile(r"^[0-9a-f]{64}\Z")
 
 
 def _revouch(effect, new, old, decision, ctx, fields, target, now):

@@ -124,21 +124,28 @@ def branch_name(title, n, taken, check=None):
     The slug is the title in lower case with every run of characters outside
     [a-z0-9] made one -, trimmed of - at both ends and cut to SLUG_MAX
     characters, or `issue` when nothing is left. check(name) -> bool, when
-    given, must accept the name (git check-ref-format --branch)."""
+    given, must accept the name (git check-ref-format --branch). At most
+    len(taken) + 1 names are tried: a check that refuses them all raises
+    GitFailed."""
     slug = re.sub(r"[^a-z0-9]+", "-", (title or "").lower()).strip("-")[:SLUG_MAX].strip("-") or "issue"
     base = f"feature/issue-{int(n)}-{slug}"
-    k = 1
-    while True:
+    for k in range(1, len(taken) + 2):
         name = base if k == 1 else f"{base}-{k}"
         if name not in taken and (check is None or check(name)):
             return name
-        k += 1
+    raise fgit.GitFailed(f"git check-ref-format refused {base} and every suffix to -{len(taken) + 1}")
 
 
 def _check_ref_format(fdir, main):
+    """check(name) for branch_name: True when git check-ref-format --branch
+    accepts the name. Every name branch_name builds is made of [a-z0-9-/],
+    which git accepts, so a refusal is git failing: GitFailed (git_failed),
+    never False, which would send branch_name on to -2, -3, ... for ever."""
     def check(name):
-        rc, _, _ = fgit.git(fdir, ["check-ref-format", "--branch", name], main)
-        return rc == 0
+        rc, _, err = fgit.git(fdir, ["check-ref-format", "--branch", name], main)
+        if rc != 0:
+            raise fgit.GitFailed(f"git check-ref-format {ff.exit_text(rc, ff.first_text(err))}")
+        return True
     return check
 
 

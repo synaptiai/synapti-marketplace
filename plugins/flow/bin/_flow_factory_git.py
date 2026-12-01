@@ -79,7 +79,7 @@ NO_COPY = "<no prepare copy>"
 # ending in '/' or '.', no part starting with '.', and no part ending in
 # '.lock'. A name git would allow beyond this is refused, which reads as
 # confirm.
-_BRANCH = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._/-]*$")
+_BRANCH = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._/-]*\Z")
 # git's refusal when another process holds a ref's lock file.
 _LOCK_HELD = re.compile(r"cannot lock ref|\.lock'?: File exists|Unable to create '[^']*\.lock'")
 # The flags of every engine fetch: no FETCH_HEAD (a person's own /flow:review

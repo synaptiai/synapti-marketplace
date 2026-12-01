@@ -76,13 +76,13 @@ import _flow_factory_jobs as jobs
 from _journal_atomic import JournalAtomicError, _atomic_write
 
 # NI-<k> (intake) or flow-question.sh's id (q-<UTC time>-<6 hex>).
-QID = re.compile(r"^(NI-[1-9][0-9]*|q-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6})$")
+QID = re.compile(r"^(NI-[1-9][0-9]*|q-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6})\Z")
 # flow-question.sh's id pattern (bin/flow-question.sh ID_RE).
-STORE_QID = re.compile(r"^q-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$")
-STORE_NAME = re.compile(r"^(q-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6})\.yaml$")
-RECORD_NAME = re.compile(r"^(q-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6})\.json$")
-JOB_KEY = re.compile(r"^issue-([1-9][0-9]*)-j[1-9][0-9]*$")
-JOB_FOLDER = re.compile(r"^issue-([1-9][0-9]*)$")
+STORE_QID = re.compile(r"^q-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}\Z")
+STORE_NAME = re.compile(r"^(q-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6})\.yaml\Z")
+RECORD_NAME = re.compile(r"^(q-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6})\.json\Z")
+JOB_KEY = re.compile(r"^issue-([1-9][0-9]*)-j[1-9][0-9]*\Z")
+JOB_FOLDER = re.compile(r"^issue-([1-9][0-9]*)\Z")
 HOLDS = ("held", "parked", "answered", None)
 # A record holds a question's text and a few fields; anything larger is not
 # one the engine wrote.

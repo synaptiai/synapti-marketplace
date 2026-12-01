@@ -257,7 +257,7 @@ def _entry_at(parts, want, ref, label):
     want's name, or want's place holds no regular file (see read_at)."""
     shown = "/".join(want)
     for i, w in enumerate(want):
-        if _folded(parts[i]) != w:
+        if _folded(parts[i]) != _folded(w):
             return None
         if i == len(parts) - 1 and i < len(want) - 1:
             if parts == want[:i + 1]:
@@ -295,7 +295,7 @@ def read_at(main, ref, path, fdir=None, label="project"):
     slash-named entry beside a '.claude' tree) leave the one a checkout
     writes."""
     want = path.split("/")
-    if not want or any(not w or w in (".", "..") or _folded(w) != w for w in want):
+    if not want or any(not w or w in (".", "..") for w in want):
         raise ValueError(f"read_at path {path!r}")
     try:
         F = _fdir(main, fdir)

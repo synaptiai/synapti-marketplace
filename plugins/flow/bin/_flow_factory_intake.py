@@ -56,7 +56,7 @@ from _journal_atomic import JournalAtomicError, _atomic_write, _read_with_no_fol
 
 DECISION_EVENTS = {"ACCEPT": "judge_accept", "NEEDS_INFO": "judge_needs_info", "REJECT": "judge_reject"}
 FAILED = "stage_failed"
-QID = re.compile(r"^NI-[1-9][0-9]*$")
+QID = re.compile(r"^NI-[1-9][0-9]*\Z")
 NOTICE_KEY = ["issueUpdate"]
 TEMPLATES = os.path.join(ff.PLUGIN_ROOT, "templates", "factory")
 QUESTION_LOCK_SECONDS = 30

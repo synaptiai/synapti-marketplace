@@ -100,20 +100,20 @@ EVENTS = {"answer": "person_answer", "approve-spec": "person_approve_spec", "con
 PROMPT = "type the job key to confirm: "
 # How long the terminal prompt waits for the typed key before it gives up.
 TTY_WAIT_SECONDS = 600
-JOB_KEY = re.compile(r"^issue-([1-9][0-9]*)-j[1-9][0-9]*$")
-ISSUE_NUMBER = re.compile(r"^[1-9][0-9]*$")
-ITEM_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
-HEX = re.compile(r"^[0-9a-f]{12,64}$")
-PASS_ID = re.compile(r"^p([0-9]+)$")
+JOB_KEY = re.compile(r"^issue-([1-9][0-9]*)-j[1-9][0-9]*\Z")
+ISSUE_NUMBER = re.compile(r"^[1-9][0-9]*\Z")
+ITEM_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
+HEX = re.compile(r"^[0-9a-f]{12,64}\Z")
+PASS_ID = re.compile(r"^p([0-9]+)\Z")
 WORKER_VARS = ("FLOW_FACTORY_JOB", "FLOW_FACTORY_DIRECTIVE")
-PROBE_ID = re.compile(r"^probe-p9-([0-9]+)$")
-NI_ID = re.compile(r"^NI-[0-9]+$")
+PROBE_ID = re.compile(r"^probe-p9-([0-9]+)\Z")
+NI_ID = re.compile(r"^NI-[0-9]+\Z")
 # The states whose person_answer rows take a needs-info answer (qid NI-<k>
 # and its text): 8a and 9a in needs_info, 44v, 44u, 44w, 44x and 44q in
 # needs_human (plan 5.3 Context answer; Inferred over plan 2.3's "needs_info
 # only", which would leave rows 44v-44q no terminal answer).
 NI_STATES = ("needs_info", "needs_human")
-SHA = re.compile(r"^[0-9a-f]{40}$")
+SHA = re.compile(r"^[0-9a-f]{40}\Z")
 FENCE, END_FENCE = "<<<UNTRUSTED_INTENT>>>", "<<<END_UNTRUSTED_INTENT>>>"
 # The outbox statuses status counts as not yet sent (plan 2.3).
 UNSENT = ("recorded", "pending_confirm", "confirmed")
@@ -743,7 +743,7 @@ def _directives(jdir, key):
     """[(stage, k, created_in_pass number or -1)] of J/directives/<key>-<stage>-<k>.json.
     A J/directives that is a symbolic link is read as empty: next's launch
     refuses that folder, so nothing behind it is the job's."""
-    pat = re.compile(r"^" + re.escape(key) + r"-([a-z_]+)-([1-9][0-9]*)\.json$")
+    pat = re.compile(r"^" + re.escape(key) + r"-([a-z_]+)-([1-9][0-9]*)\.json\Z")
     out = []
     if not _real_folder(os.path.join(jdir, "directives")):
         return out

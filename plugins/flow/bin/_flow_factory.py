@@ -1294,11 +1294,11 @@ GH_API_LONG_BOOL = {"--include", "--paginate", "--silent", "--slurp", "--verbose
                     "--help"}
 GH_API_LONG_VALUE = {"--method", "--raw-field", "--field", "--header", "--input", "--jq", "--template",
                      "--hostname", "--cache", "--preview"}
-GITHUB_PATH = re.compile(r"^/*([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/*$")
+GITHUB_PATH = re.compile(r"^/*([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/*\Z")
 GITHUB_ITEM_URL = re.compile(r"^https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)"
                              r"(?:\.git)?(?:/\S*)?$", re.I)
-WORD_URL = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://\S*$")
-GITHUB_ITEM_REF = re.compile(r"^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)#\d+$")
+WORD_URL = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://\S*\Z")
+GITHUB_ITEM_REF = re.compile(r"^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)#\d+\Z")
 SCP_ADDRESS = re.compile(r"^(?:[^@/\[]*@)?(\[[^\]]*\]|[^:/\[]+):(.*)$", re.S)
 GIT_URL_SCHEME = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*)://(.*)$", re.S)
 GIT_HELPER_PREFIX = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*)::(.*)$", re.S)
@@ -4355,7 +4355,7 @@ def launch_context_env(fdir, context):
         extra = jobs.setting("flow.factory.worker.extraEnv") or []
     except Refused:
         extra = []
-    names = [x for x in extra if isinstance(x, str) and re.match(r"^[A-Z_][A-Z0-9_]*$", x)] \
+    names = [x for x in extra if isinstance(x, str) and re.match(r"^[A-Z_][A-Z0-9_]*\Z", x)] \
         if isinstance(extra, list) else []
     for name in names:
         if name not in dict(env) and name in os.environ:
@@ -6744,7 +6744,7 @@ P16_TOKEN_PARTS = {"gh_token": ("gh auth token", "bytes"),
 # The host names worker.allowedHosts may add: the schema's pattern (a DNS
 # name with at least one dot, no wildcard, no address), checked again where
 # the builder reads the list, since jobs.setting returns values unchecked.
-ALLOWED_HOST = re.compile(r"^([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]([A-Za-z0-9-]*[A-Za-z0-9])?$")
+ALLOWED_HOST = re.compile(r"^([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]([A-Za-z0-9-]*[A-Za-z0-9])?\Z")
 # The clone's config-loading set (design gate_and_commit_binding L18), as
 # patterns under the clone: Edit deny rules keep a worker's file tools from
 # writing them.

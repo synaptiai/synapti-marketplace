@@ -88,10 +88,10 @@ from _journal_atomic import (JournalAtomicError, TargetExists, _atomic_write, _r
 LOCK_TIMEOUT = 10
 JOB_SCHEMA = os.path.join(ff.PLUGIN_ROOT, "schemas", "v1", "factory-job.schema.json")
 DIRECTIVE_SCHEMA = os.path.join(ff.PLUGIN_ROOT, "schemas", "v1", "factory-directive.schema.json")
-JOB_FOLDER = re.compile(r"^issue-([1-9][0-9]*)$")
-EVENT_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
-COMMENT_CHANNEL = re.compile(r"^comment:([0-9]+)$")
-PENDING_NAME = re.compile(r"^[0-9]{20}-[a-z][a-z0-9_]*\.json$")
+JOB_FOLDER = re.compile(r"^issue-([1-9][0-9]*)\Z")
+EVENT_NAME = re.compile(r"^[a-z][a-z0-9_]*\Z")
+COMMENT_CHANNEL = re.compile(r"^comment:([0-9]+)\Z")
+PENDING_NAME = re.compile(r"^[0-9]{20}-[a-z][a-z0-9_]*\.json\Z")
 CENT = Decimal("0.01")
 MIN_ALLOWANCE = Decimal("0.50")
 # The kind "terminal" states of references/factory-transitions.json.
@@ -1000,7 +1000,7 @@ def setting(key, default=None):
     the repository can set it and the answer does not depend on the working
     directory. JSON values (numbers as int or float); None when nothing gives
     one. Cached per key and default for the life of the process."""
-    if not isinstance(key, str) or not re.match(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)*$", key):
+    if not isinstance(key, str) or not re.match(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)*\Z", key):
         raise ValueError(f"setting key {key!r}")
     cache_key = (key, json.dumps(default, sort_keys=True))
     if cache_key in _settings_cache:
