@@ -1702,6 +1702,19 @@ e2e_expect_equal "0 no" "$E2E_RC $([ -e "$E2E_DIR/elsewhere/planted" ] && echo y
 e2e_expect_equal "" "$(diff <(printf '%s\n' "$TF_HOME0") <(tf_list "$E2E_HOME") | grep '^[<>]')" "worker, a link at the flag's name: the paths under the scratch HOME that changed"
 rm -f "$TF_ST/$TF_FLAG"
 
+e2e_describe "a worker whose FLOW_STATE_DIR is unset or refused while the resolver's default folder, <home>/.claude/flow-state, exists: the resolver answers that default, which is in the home folder, so nothing is written"
+mkdir -p "$E2E_HOME/.claude/flow-state"
+for TF_CASE in unset inside; do
+  case "$TF_CASE" in
+    unset) tf_learn FLOW_FACTORY_JOB=issue-7-j1 ;;
+    inside) tf_learn FLOW_FACTORY_JOB=issue-7-j1 "FLOW_STATE_DIR=$E2E_REPO/inside-state" ;;
+  esac
+  e2e_expect_equal "0|" "$E2E_RC|$E2E_OUT" "worker, FLOW_STATE_DIR $TF_CASE, default folder present: exit status and stdout"
+  e2e_expect_equal "." "$(tf_list "$E2E_HOME/.claude/flow-state" | tr '\n' ' ' | sed 's/ $//')" "worker, FLOW_STATE_DIR $TF_CASE, default folder present: the paths under <home>/.claude/flow-state"
+  e2e_expect_equal "no" "$([ -e "$E2E_HOME/.claude/$TF_FLAG" ] && echo yes || echo no)" "worker, FLOW_STATE_DIR $TF_CASE, default folder present: a flag in <home>/.claude"
+done
+rmdir "$E2E_HOME/.claude/flow-state"
+
 e2e_describe "outside a worker: the flag in <home>/.claude, as today, and nothing in the state folder"
 for TF_CASE in unset empty; do
   rm -f "$E2E_HOME/.claude/$TF_FLAG"
