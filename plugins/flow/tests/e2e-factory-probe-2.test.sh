@@ -1662,7 +1662,8 @@ FP_D="the scratch directive is claimed (started_at, max_budget_usd 1.0 and the m
 FP_D+=" writes them) and no lease is ever written: while the claim is younger than leaseSeconds (180) record names P14"
 FP_D+=" running and keeps the 1.00 reservation; once the claim is 200 s old, record writes P14 not_run naming the"
 FP_D+=" missing lease, charges the directive's 1.00 limit plus the 0.50 allowance (charge_run with no result), names"
-FP_D+=" nothing running and removes the scratch; a second record changes nothing"
+FP_D+=" nothing running and removes the scratch; a second record changes nothing. A record step refused after it looked"
+FP_D+=" (the live record fails its schema check) has already cleared the scratch job's directive"
 _fp_scratch_scenario fp-int-record-unleased "$FP_D"
 FP_S0=$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]')
 _fp_sint --mode default
@@ -1682,6 +1683,15 @@ e2e_expect_equal "[\"P14\"] no yes present" "$(printf '%s\n' "$E2E_OUT" | sed -n
 d = json.load(sys.stdin)
 print(json.dumps(d.get("running")), "yes" if "P14" in d["probes"] else "no", "yes" if abs(d["spent_usd"] - ('"$FP_S0"' + 1.0)) < 1e-9 else d["spent_usd"])') $([ -e "$FP_ROOT" ] && echo present || echo absent)" "record while the claim is fresh: P14 running, no P14 result, the reservation kept, the scratch kept"
 _fp_claim 200
+# A record step that stops after it looked at the scratch runs (the live
+# record fails its schema check) has already cleared the scratch job's
+# directive under the job's lock, so a launcher that arrives later refuses
+# itself (Launcher.run reads job.directive) instead of starting claude.
+cp "$E2E_REPO/$FP_REC" "$E2E_DIR/record.ok"
+_fp_record_edit 'd["spend"]["spent_usd"] = "x"'
+_fp_sint --step record
+e2e_expect_equal "5 yes null" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | grep -q '^FACTORY_REFUSED=' && echo yes || echo no) $(_fp_sjob .directive)" "a record step refused after the look: exit status, its refusal, and the scratch job's directive ($E2E_OUT $E2E_ERR)"
+cp "$E2E_DIR/record.ok" "$E2E_REPO/$FP_REC"
 _fp_sint --step record
 e2e_expect_equal 0 "$E2E_RC" "the record step past leaseSeconds ($E2E_OUT $E2E_ERR)"
 e2e_expect_equal "[] not_run evidence/P14-1 absent" "$(printf '%s\n' "$E2E_OUT" | sed -n 's/^PROBE_INTERACTIVE=//p' | python3 -c 'import json, sys
