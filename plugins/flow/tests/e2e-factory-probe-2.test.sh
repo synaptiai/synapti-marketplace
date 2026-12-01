@@ -2001,3 +2001,8 @@ for FP_STEP in await answer wait-question; do
   e2e_expect_equal "2 yes" "$E2E_RC $(printf '%s\n' "$E2E_ERR" | grep -q "argument --step: invalid choice: '$FP_STEP'" && echo yes || echo no)" "--step $FP_STEP: exit status and the invalid-choice line ($E2E_OUT $E2E_ERR)"
 done
 e2e_expect_equal no "$([ -e "$E2E_REPO/.flow/factory/probes.json" ] && echo yes || echo no)" "a probe record made"
+
+_flow_test_begin "platform: the plugin's own hooks are unchanged by every scenario of probe file 2 (PL11)"
+e2e_new fp-plat-hooks-unchanged-2
+e2e_describe "the checksum of plugins/flow/hooks at the end of this file equals the one taken when the file loaded tests/lib/factory-probe-e2e.sh at its start"
+e2e_expect_equal "$FP_HOOKS_SUM_BEFORE" "$(cd "$REPO_ROOT/plugins/flow/hooks" && find . -type f -print | LC_ALL=C sort | xargs cksum | cksum)" "hooks checksum"

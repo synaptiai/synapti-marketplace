@@ -3540,3 +3540,8 @@ e2e_expect_equal "not_run yes go go" "$(_fp_p '"%s %s %s %s" % (p["parts"]["work
   p["parts"]["worktree_edit"]["result"], p["parts"]["io_write"]["result"])')" "the write parts"
 e2e_expect_equal "no" "$(_fp_p '"yes" if p.get("fallback") or p["result"] == "no-go" else "no"')" \
   "P1 no-go or naming a fallback"
+
+_flow_test_begin "platform: the plugin's own hooks are unchanged by every scenario of probe file 1, the platform ones included (PL11)"
+e2e_new fp-plat-hooks-unchanged-1
+e2e_describe "the checksum of plugins/flow/hooks at the end of this file equals the one taken when the file loaded tests/lib/factory-probe-e2e.sh at its start"
+e2e_expect_equal "$FP_HOOKS_SUM_BEFORE" "$(cd "$REPO_ROOT/plugins/flow/hooks" && find . -type f -print | LC_ALL=C sort | xargs cksum | cksum)" "hooks checksum"

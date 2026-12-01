@@ -236,6 +236,10 @@ _fp_no_local_signing() {
   fe_mask_text "$FP_CONFIG_BEFORE" '<checksum> <size>'
 }
 
+# The checksum of the plugin's own hooks folder, taken when a probe file loads
+# this library at its start; each of the three probe files compares against
+# it in its own closing PL11 check, so each file's scenarios are covered in
+# the CI job that runs that file.
 FP_HOOKS_SUM_BEFORE=$(cd "$REPO_ROOT/plugins/flow/hooks" && find . -type f -print | LC_ALL=C sort | xargs cksum | cksum)
 
 # _fp_platform_scenario <name> <description> — a runner scenario whose claude
