@@ -2301,6 +2301,23 @@ ex_lnext
 ex_q9_refused "another job's qid" "other_job=issue-8-j1" "$EX_QB"
 fi
 
+# ---------------------------------------------------------------- EX-Q9n
+if ex_run Q9n; then
+_flow_test_begin "question hold: a poll record whose last line is JSON but not an object is no hint, and a run that succeeded stays succeeded (EX-Q9n)"
+# Source: hint_qid's contract (the last complete line names a qid only when
+# it is an object that printed PARK; anything else is no hint). The record
+# is the worker's, so a line such as [] or 5 must not fail a successful
+# stage with question_store_unreadable.
+for EX_LAST in '[]' 5; do
+  fe_new "ex-q9n-$(printf '%s' "$EX_LAST" | tr -dc '0-9a-z')last"
+  e2e_describe "no question; the worker appends the line $EX_LAST to await-polls.jsonl and ends with a success result"
+  ex_l7 "$EX_OK" "worker-script=mkdir -p \"\$FLOW_FACTORY_IO/out\"; printf '%s\n' '$EX_LAST' >> \"\$FLOW_FACTORY_IO/out/await-polls.jsonl\""
+  ex_lnext
+  ex_wait_worker "$EX_D7"
+  e2e_expect_equal "stage_succeeded null" "$(ex_result "$EX_D7" '"\(.event) \(.detail)"')" "line $EX_LAST: the result's event and detail"
+done
+fi
+
 # ---------------------------------------------------------------- EX-P1
 if ex_run P1q; then
 _flow_test_begin "question hold: a PARK line the worker writes while the engine holds the question does not park it (EX-P1)"
@@ -4132,6 +4149,47 @@ fe_person_terminal x "$EX_W" run --once --no-merge
 e2e_expect_equal 0 "$E2E_RC" "exit status"
 e2e_expect_equal "RUNNER_ALREADY_RUNNING next: flow-factory.sh status" "$(printf '%s\n' "$E2E_OUT" | grep -v '^$')" "the whole output"
 e2e_expect_equal 0 "$(ex_seq)" "pass_seq"
+fi
+
+if ex_run RN1d; then
+_flow_test_begin "runner: a detaching run while runner.lock is held tells its caller RUNNER_ALREADY_RUNNING, not RUNNER_DETACHED (RN1d)"
+fe_new ex-rn1d-lock-detach
+# Source: commands/factory.md's runner start section (the engine prints
+# RUNNER_DETACHED log=<file>, or RUNNER_ALREADY_RUNNING when a runner holds
+# the lock); spec Failure modes (a second run while one holds runner.lock:
+# one line, exit 0, no pass). The line goes to the caller, not only to
+# runner.log, which the caller does not read.
+e2e_describe "a background process holds F/runner.lock for 30 s; run --watch --detach --no-merge from a person's terminal"
+ex_base
+mkdir -p "$EX_F"
+fe_bg lock fe_py "import time
+from _journal_atomic import acquire_lock
+fd = acquire_lock('$EX_F/runner.lock')
+open('$E2E_DIR/locked', 'w').close()
+time.sleep(30)"
+fe_wait_for 30 "[ -f '$E2E_DIR/locked' ]"
+fe_person_terminal x "$EX_W" run --watch --detach --no-merge
+e2e_expect_equal 0 "$E2E_RC" "exit status"
+e2e_expect_equal "RUNNER_ALREADY_RUNNING next: flow-factory.sh status" "$(printf '%s\n' "$E2E_OUT" | grep -v '^$')" "the whole output"
+e2e_expect_equal "0 absent" "$(ex_seq) $([ -e "$EX_F/runner.pid" ] && echo present || echo absent)" "pass_seq and runner.pid"
+fi
+
+if ex_run RN2t; then
+_flow_test_begin "runner: a detached runner stopped with SIGTERM exits without a traceback in runner.log and removes runner.pid (RN2t)"
+fe_new ex-rn2t-term
+# Source: plan B17 step 1 (a runner is stopped by a signal: launchd's
+# unload or kill sends SIGTERM; runner.pid is removed when it exits). The
+# signal is the expected way to stop a --watch runner, so it is not a crash:
+# runner.log gets no traceback.
+e2e_describe "run --watch --detach --no-merge from a person's terminal; kill -TERM the runner"
+ex_base
+fe_person_terminal x "$EX_W" run --watch --detach --no-merge
+e2e_expect_equal 0 "$E2E_RC" "the detaching run"
+EX_RP=$(fe_runner_pid)
+fe_wait_for 120 "grep -q '^.* PASS p' '$EX_F/runner.log'"
+kill -TERM "$EX_RP"
+fe_wait_for 60 "! kill -0 $EX_RP 2>/dev/null"
+e2e_expect_equal "gone absent no" "$(kill -0 "$EX_RP" 2>/dev/null && echo alive || echo gone) $([ -e "$EX_F/runner.pid" ] && echo present || echo absent) $(ex_has "$(ex_rlog)" Traceback)" "the runner, runner.pid and a traceback in runner.log"
 fi
 
 if ex_run RN2; then

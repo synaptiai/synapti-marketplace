@@ -707,7 +707,9 @@ def hint_qid(job):
         obj = json.loads(last.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         return None
-    qid = obj.get("qid") if isinstance(obj, dict) else None
+    if not isinstance(obj, dict):
+        return None
+    qid = obj.get("qid")
     if obj.get("printed") != "PARK" or not isinstance(qid, str) or not STORE_QID.match(qid):
         return None
     return qid

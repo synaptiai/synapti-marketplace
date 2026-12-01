@@ -74,6 +74,7 @@ PASS_SLEEP_SECONDS = 15
 MODES = ("--once", "--until-idle", "--watch")
 CONTEXTS = ("launchd", "cron")
 MERGE_REFUSED = "FACTORY_REFUSED=merge_not_built next: run it with --no-merge (merging is phase 2)"
+ALREADY_RUNNING = "RUNNER_ALREADY_RUNNING next: flow-factory.sh status"
 TERMINAL_NEXT = ("next: run it from a terminal, or load the runner's plist (flow-factory.sh runner print-launchd) "
                  "and start the agent")
 
@@ -326,6 +327,9 @@ def run(opts, via_runner_start=False):
         return 5
     detached = False
     if opts["detach"]:
+        if _lock_held(paths):
+            print(ALREADY_RUNNING)
+            return 0
         log_path = os.path.join(paths.fdir, "runner.log")
         if not _detach(log_path):
             print(f"RUNNER_DETACHED log={log_path}")
@@ -334,6 +338,11 @@ def run(opts, via_runner_start=False):
     if detached:
         try:
             return _hold_and_loop(paths, opts, detached)
+        except SystemExit as e:
+            # SIGTERM (_on_term) is how a --watch runner is stopped: exit
+            # with its status, with no traceback in runner.log.
+            sys.stderr.flush()
+            os._exit(e.code if isinstance(e.code, int) else 1)
         except BaseException:  # noqa: BLE001 - the grandchild never returns into main()
             import traceback
             traceback.print_exc()
@@ -344,13 +353,28 @@ def run(opts, via_runner_start=False):
     return _hold_and_loop(paths, opts, detached)
 
 
+def _lock_held(paths):
+    """True when another process holds runner.lock now. Tried before
+    --detach forks, so the caller is told; the runner takes the lock again
+    after the fork, and one that loses it in between writes the same line
+    to runner.log."""
+    try:
+        fd = acquire_lock(os.path.join(paths.fdir, "runner.lock"), timeout=0)
+    except JournalAtomicError as e:
+        if "timed out" in str(e):
+            return True
+        raise Refused(f"runner_lock_unopenable {e.summary}")
+    os.close(fd)
+    return False
+
+
 def _hold_and_loop(paths, opts, detached):
     runner = Runner(paths, opts, detached)
     try:
         fd = acquire_lock(os.path.join(paths.fdir, "runner.lock"), timeout=0)
     except JournalAtomicError as e:
         if "timed out" in str(e):
-            runner.emit("RUNNER_ALREADY_RUNNING next: flow-factory.sh status")
+            runner.emit(ALREADY_RUNNING)
             return _exit(0, detached)
         raise Refused(f"runner_lock_unopenable {e.summary}")
     old = signal.signal(signal.SIGTERM, _on_term)
