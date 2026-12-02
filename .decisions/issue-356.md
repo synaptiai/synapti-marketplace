@@ -486,6 +486,25 @@ artifacts:
   escalation_field: options
   outcome: Leave it until 1g and settle it in 1g's sync-stage design
   question_id: q-20261201T233651Z-ac4f84
+- type: goal-evaluation
+  captured_at: '2026-12-02T08:15:27Z'
+  goal_id: issue-356
+  result: waiting_for_user
+  reason: paused by the user; Stop hook runs leave orphan test processes (issue 385)
+- type: escalation-asked
+  captured_at: '2026-12-02T08:15:39Z'
+  question_id: q-20261202T081538Z-77b9ad
+  blocking: soft
+  class: decision
+  command: /flow:start 356 (B24)
+  situation: The goal Stop hook starts full test runs after each turn and abandons
+    them (issue 385); 12 were left running at load 130 while an agent ran timing-sensitive
+    tests.
+- type: escalation-resolved
+  captured_at: '2026-12-02T08:15:40Z'
+  escalation_field: options
+  outcome: Pause the goal until the final evaluation
+  question_id: q-20261202T081538Z-77b9ad
 ---
 
 ## Specification
