@@ -1259,6 +1259,9 @@ e2e_expect_equal "yes" "$(_fp_get "$FP_FLOW/hooks/hooks.json" '"yes" if any("fac
 e2e_expect_equal "$(cksum < "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh") $(cksum < "$E2E_ACTIVE_PLUGIN/bin/_flow_factory.py")" \
   "$(cksum < "$FP_FLOW/bin/flow-factory.sh") $(cksum < "$FP_FLOW/bin/_flow_factory.py")" "the copy's engine files are the plugin's own"
 e2e_expect_equal "Bash Bash" "$(_fp_get "$FP_COPY/hooks/hooks.json" '"%s %s" % (d["hooks"]["PostToolUse"][0]["matcher"], d["hooks"]["PostToolUseFailure"][0]["matcher"])')" "the capture plugin's PostToolUse and PostToolUseFailure matchers"
+# The probe intent's sha256 covers its body file's scratch path: checked
+# against the one computed from its argv and body, and masked.
+fe_mask_intents "$FP_P9"
 e2e_run_bin XDG_STATE_HOME="$E2E_DIR/state" bin/flow-factory.sh status --intent probe-p9-1
 e2e_expect_equal "0" "$E2E_RC" "status --intent exit status ($E2E_OUT $E2E_ERR)"
 e2e_expect_line "INTENT id=probe-p9-1 job=probe key=issueUpdate sha256=$(jq -r .sha256 "$FP_P9/events.jsonl")"
@@ -1372,6 +1375,7 @@ json.dump(d, open(sys.argv[1], "w", encoding="utf-8"))' "$E2E_REPO/.flow/factory
 _fp_p9_round auto 'deny:-:-:-' 'deny:-:-:-'
 FP_EV_AUTO=$(_fp_get "$E2E_REPO/.flow/factory/interactive.json" 'd["evidence"]')
 FP_R=$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["parts"]["tier_gate_by_mode"]')
+fe_mask_found "$FP_R"  # its ran_at times are the runs' own
 e2e_expect_equal "go yes" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda t: "%s %s" % (t["result"], "yes" if t["reason"].startswith("default mode: confirm: ") and "; auto mode, in '"$FP_EV_AUTO"': confirm: " in t["reason"] else "no"))(d["probes"]["P9"]["parts"]["tier_gate_by_mode"])')" "a default finding with no folder beside an auto finding in $FP_EV_AUTO ($FP_R)"
 
 _flow_test_begin "interactive: tier_gate_by_mode counts a mode's finding only from the claude the session runs on (I24)"
@@ -1385,6 +1389,7 @@ printf '2.1.330 (Claude Code)\n' > "$E2E_BIN/claude-version"
 _fp_p9_round auto 'deny:-:-:-' 'deny:-:-:-'
 e2e_expect_equal "0" "$E2E_RC" "record exit status ($E2E_OUT $E2E_ERR)"
 FP_R=$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["parts"]["tier_gate_by_mode"]')
+fe_mask_found "$FP_R"  # its ran_at times are the runs' own
 e2e_expect_equal "not_run yes yes" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda t: "%s %s %s" % (t["result"], "yes" if "2.1.322" in t["reason"] else "no", "yes" if "2.1.330" in t["reason"] else "no"))(d["probes"]["P9"]["parts"]["tier_gate_by_mode"])')" "a default finding from 2.1.322 beside an auto finding from 2.1.330 ($FP_R)"
 e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if d["probes"]["P9"]["parts"]["tier_gate_by_mode"]["reason"].startswith("default mode: its session in evidence/P9-1 was recorded on claude 2.1.322") else "no"')" "the reason names the folder of the session from the other claude ($FP_R)"
 _fp_p9_round default 'ask:full:PostToolUseFailure:INTENT_PROBE' 'ask:full:PostToolUseFailure:FACTORY_REFUSED'
@@ -1923,13 +1928,17 @@ _fp_env_after
 # _fp_argv_copy — run this scenario against a plugin copy whose
 # flow-factory.sh appends "<cwd><TAB><arguments>" to $FP_ARGV_LOG and then
 # runs the shipped wrapper (copied beside it as flow-factory.orig.sh), so
-# every call, the top-level one and each child P13 starts, is logged.
+# every call, the top-level one and each child P13 starts, is logged. The
+# log's path is read from bin/flow-factory.argv-log beside it, so the
+# wrapper's own text (whose sha256 the artifact records) names no scratch
+# path.
 _fp_argv_copy() {
   FP_ARGV_LOG="$E2E_DIR/wrapper-argv.log"
   e2e_plugin_copy bin/flow-factory.orig.sh "#!/bin/bash"
   cp "$E2E_PLUGIN_DIR/bin/flow-factory.sh" "$E2E_ACTIVE_PLUGIN/bin/flow-factory.orig.sh"
+  e2e_plugin_copy bin/flow-factory.argv-log "$FP_ARGV_LOG"
   e2e_plugin_copy bin/flow-factory.sh "#!/bin/bash
-printf '%s\\t%s\\n' \"\$PWD\" \"\$*\" >> '$FP_ARGV_LOG'
+printf '%s\\t%s\\n' \"\$PWD\" \"\$*\" >> \"\$(cat \"\$(dirname -- \"\$0\")/flow-factory.argv-log\")\"
 exec /bin/bash \"\$(dirname -- \"\$0\")/flow-factory.orig.sh\" \"\$@\""
   FP_W="$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh"
 }
