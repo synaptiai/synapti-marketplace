@@ -168,6 +168,8 @@ nx_next() {
   t0=$(nx_now)
   fe_e "${1:-${NX_FIX:-ordinary.json}}" next --executor headless
   t1=$(nx_now)
+  # A timed-out call's line names the seconds it took, which vary per run.
+  fe_mask_output 'timed out after [0-9.]+ s' 'timed out after <s> s'
   NX_ELAPSED=$(nx_secs "$t0" "$t1")
   nx_protocol "$E2E_OUT"
 }
@@ -974,6 +976,7 @@ e2e_expect_equal 43o "$(nx_rows)" "rows"
 e2e_expect_equal "needs_human orphan_worker" "$(nx_jq "$NX_J/job.json" '"\(.state) \(.reason)"')" "state, reason"
 e2e_expect_equal alive "$(kill -0 "$NX_S" 2>/dev/null && echo alive || echo gone)" "the group with no recorded start (not signalled)"
 e2e_expect_equal "$NX_S" "$(nx_jq "$NX_J/job.json" '.orphan_groups[0].pgid')" "orphan_groups pgid"
+fe_mask_found "$(_fe_lstart "$NX_S")"
 e2e_expect_equal "$(_fe_lstart "$NX_S")" "$(nx_jq "$NX_J/job.json" '.orphan_groups[0].start')" "orphan_groups start (the leader's, read now)"
 kill "$NX_S" 2>/dev/null
 
@@ -1343,7 +1346,13 @@ with jobs.global_lock(p, timeout=5):
 }
 # nx_later <seconds> — the UTC time that many seconds from now, for a comment
 # that must come after a needs-info round's asked_at (the decision's now).
-nx_later() { perl -MPOSIX=strftime -e 'print strftime("%Y-%m-%dT%H:%M:%SZ", gmtime(time + $ARGV[0]))' "$1"; }
+# nx_later <s> — the UTC time <s> seconds from now, masked in the artifact.
+nx_later() {
+  local t
+  t=$(perl -MPOSIX=strftime -e 'print strftime("%Y-%m-%dT%H:%M:%SZ", gmtime(time + $ARGV[0]))' "$1")
+  fe_mask_text "$t" "<time>"
+  printf '%s' "$t"
+}
 # nx_digest <items json> — plan 5.3's issue_digest, computed here by hand: the
 # sha256 of the compact JSON of the items, non-ASCII kept.
 nx_digest() {
@@ -3352,6 +3361,7 @@ e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
 e2e_expect_equal 47 "$(nx_rows)" "rows"
 e2e_expect_equal "intake 0 true" "$(nx_jq "$NX_J/job.json" '"\(.state) \(.intake_round) \(.baseline_pending)"')" "state, intake_round, baseline_pending"
 e2e_expect_equal moved "$(nx_jq "$NX_J/job.json" 'if .vouch_at == "2026-11-16T00:00:00Z" then "kept" else "moved" end')" "vouch_at moved to now"
+fe_mask_found "$(nx_jq "$NX_J/job.json" .vouch_at)"
 e2e_expect_equal "$(nx_jq "$NX_J/job.json" .vouch_at)" "$(jq -r 'select(.type == "transition") | .fields.vouch_at' "$NX_J/events.jsonl")" "the 47 line's fields carry vouch_at"
 fi
 
@@ -4194,6 +4204,7 @@ nx68i_pass
 for NX_K in 1 2 3; do
   NX_D=$(nx_jq "$NX_J/job.json" .directive)
   NX_C0=$(nx_jq "$NX_J/directives/$NX_D.json" .created_at)
+  fe_mask_found "$NX_C0"
   NX_I=0
   while [ "$NX_I" -lt 10 ] && [ "$(nx_ev_count 7 '.type == "launch_not_started" and .reason == "launch_ended_unclaimed" and .directive == "'"$NX_D"'"')" = 0 ]; do
     nx68i_pass

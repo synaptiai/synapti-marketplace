@@ -1265,11 +1265,24 @@ _fp_scratch() {
   FP_SM=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_SCRATCH=//p')
   FP_D=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_DIRECTIVE=//p')
   FP_Q=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_QUESTION=//p')
-  [ -n "$FP_Q" ] && fe_mask_text "$FP_Q" '<qid>'
+  [ -n "$FP_Q" ] && fe_mask_back "$FP_Q" '<qid>'
   case "$FP_SM" in ''|none*) FP_SM=""; return 1 ;; esac
+  # The scratch folder's name holds a random part (interactive-<hex>-<n>):
+  # masked, as a mktemp name is.
+  local name rand area io_ok
+  name=$(basename "$(dirname "$FP_SM")"); rand=${name#interactive-}; rand=${rand%%-*}
+  [ -n "$rand" ] && [ "$rand" != "$name" ] && fe_mask_back "interactive-$rand-" "interactive-<rand>-"
   FP_SF="$FP_SM/.flow/factory"
   FP_CW="$(dirname "$FP_SM")/plugin/bin/flow-factory.sh"
   FP_IO=$(_fp_sjob .io_dir)
+  # The worker area's name holds the sha256 of the scratch checkout's path:
+  # computed here, the job's io folder expected under it, and masked.
+  if [ -n "$FP_IO" ]; then
+    area="local_main-$(printf '%s' "$(cd "$FP_SM" && pwd -P)" | _e2e_sha256_stdin | cut -c1-12)"
+    case "$FP_IO" in */.local/state/flow-factory/"$area"/jobs/issue-1/io) io_ok=yes ;; *) io_ok="no: $FP_IO" ;; esac
+    e2e_expect_equal yes "$io_ok" "the scratch job's io folder is in the worker area named with the sha256 computed here"
+    fe_mask_back "$area" "local_main-<hash>"
+  fi
   # The job's temp folder, removed at the scenario's end if a failure left
   # it (fe_job lists its own the same way).
   [ -n "$FP_IO" ] && printf '%s\n' "$(fe_job_tmp "$FP_IO")" >> "$E2E_ROOT/fe-tmp-seeded"
@@ -1856,14 +1869,19 @@ while time.time() < end and not os.path.exists(sys.argv[3]):
 FP_LH=$!
 _fe_register "$FP_LH"
 fe_wait_for 30 "[ -f '$FP_LOCKD/held' ]"
+# The two steps race, so each writes its transcript beside its rc file, not
+# to the artifact: which one makes the scratch, its random folder name and
+# the order of their lines differ per run. The checks below read the result.
 for FP_I in 1 2; do
   (
     E2E_DIR="$FP_LOCKD/s$FP_I"
     mkdir -p "$E2E_DIR"
+    E2E_ARTIFACT="$E2E_DIR/transcript.txt"
     _fp_sint --step scratch --poll-seconds 2
     printf '%s\n' "$E2E_RC" > "$E2E_DIR/rc"
   ) &
 done
+printf 'two scratch steps started together; their transcripts are kept outside the artifact\n' | _e2e_art
 # Each step reads the interactive state before it waits for the probe lock
 # (up to 10 s); both are given 5 s to get there.
 sleep 5
@@ -2110,8 +2128,17 @@ _fp_exec_session() {
 }
 
 # _fp_exec_found <mode> — the executor finding that mode's session kept.
+# The launcher's pid and start time a finding quotes are masked in the
+# artifact.
 _fp_exec_found() {
-  _fp_get "$E2E_REPO/.flow/factory/interactive.json" '(lambda f: "%s|%s" % (f["result"], f["reason"]))(d["executor"]["'"$1"'"])'
+  local f m
+  f=$(_fp_get "$E2E_REPO/.flow/factory/interactive.json" '(lambda f: "%s|%s" % (f["result"], f["reason"]))(d["executor"]["'"$1"'"])')
+  m=$(printf '%s' "$f" | grep -oE 'the launcher \(pid [0-9]+(, started [^)]*)?\)' | sed -n 1p)
+  case "$m" in
+    *started*) fe_mask_text "$m" "the launcher (pid <pid>, started <lstart>)" ;;
+    ?*) fe_mask_text "$m" "the launcher (pid <pid>)" ;;
+  esac
+  printf '%s' "$f"
 }
 
 _flow_test_begin "interactive: executor is go per mode when the launcher outlived the launch step's call and each subcommand reached the engine, and go for P9 only with both modes (12, IS7)"
