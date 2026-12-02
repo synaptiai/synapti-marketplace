@@ -356,6 +356,8 @@ en_expect_effects() {
   # Source: T:8r, 9r, 44c, 44d, 47, 44r ("re-vouch"): vouch_at = now, carried
   # in the line's fields (plan 2.2).
   if jq -e 'any(.[]; test("^re-vouch"))' <<<"$effects" >/dev/null; then
+    # vouch_at is the time of the pass: compared here, masked in the artifact.
+    fe_mask_found "$(en_job "$n" .vouch_at)"
     e2e_expect_equal "moved $(en_job "$n" .vouch_at)" "$(jq -r 'if .fields.vouch_at == "2026-11-16T00:00:00Z" or .fields.vouch_at == null then "kept" else "moved" end + " " + (.fields.vouch_at // "none")' <<<"$line")" "row $id: vouch_at moved, in the line's fields"
   fi
   # Source: the rows whose refusal text plan B13's table hands to refuse_note

@@ -605,6 +605,17 @@ fi
 fh_q() { printf '%s' "$E2E_OUT" | jq -c "$1" 2>&1; }
 # fh_w <jq filter> — the filter over the scenario's world file, compact.
 fh_w() { jq -c "$1" "$FE_WORLD" 2>&1; }
+# fh_mask_times — mask in the artifact, also in what it already holds, each
+# UTC time in the last command's stdout and stderr that no test or fixture
+# writes as it is (FE_CONSTANTS): a time the code under test took from the
+# clock, which differs per run.
+fh_mask_times() {
+  local v
+  while IFS= read -r v; do
+    [ -n "$v" ] && fe_mask_back "$v" "<time>"
+  done < <(printf '%s\n%s\n' "${E2E_OUT:-}" "${E2E_ERR:-}" | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z' \
+    | LC_ALL=C sort -u | grep -vxF -f "$FE_CONSTANTS")
+}
 FH_R=repos/flow-e2e/scratch
 
 if fh_run h12; then
@@ -613,6 +624,8 @@ fe_new fh-world-post
 e2e_describe "fe_world_new and an issue; a comment posted with -F body=@file whose first line is an engine marker; the comment list then holds it under the engine login, and fe_world_posts shows the write"
 e2e_repo main
 fe_world_new flow-e2e-engine flow-e2e/scratch
+# A fixed now: the stub stamps what it stores with it, so the listings repeat.
+_fe_world "fixed now" '.now = "2026-11-27T00:00:00Z"'
 fe_world_issue 7 "Add a port setting" "The server needs a port."
 e2e_expect_equal "$E2E_DIR/world.json" "${FE_WORLD:-}" "FE_WORLD after fe_world_new"
 e2e_expect_equal "flow-e2e/scratch" "$(git -C "$E2E_REPO" config remote.origin.gh-resolved)" "gh-resolved after fe_world_new"
@@ -662,6 +675,7 @@ _flow_test_begin "factory helpers: die_after_post stores the write, then kills t
 e2e_describe "with die_after_post, gh run under a disposable bash parent that echoes after it: the comment is stored, the parent ends by SIGKILL so it never echoes, and this shell goes on"
 fe_world_knob die_after_post true
 _e2e_exec bash -c '"$0" api --method POST repos/flow-e2e/scratch/issues/7/comments -f body=last-words; echo survived' "$E2E_BIN/gh"
+fe_mask_output '[0-9]+ Killed' '<pid> Killed'
 e2e_expect_equal "137" "$E2E_RC" "the disposable parent's exit status"
 e2e_expect_no_out "survived"
 e2e_expect_equal '"last-words"' "$(fh_w '.comments["7"][-1].body')" "the comment stored before the kill"
@@ -675,6 +689,8 @@ fe_new fh-world-actors
 e2e_describe "deploy-app set to Bot: its comment and label event say Bot, alice's comment says User; list_fails [user] makes gh api user fail; a rename by outsider and one with no actor"
 e2e_repo main
 fe_world_new flow-e2e-engine flow-e2e/scratch
+# A fixed now: the stub stamps what it stores with it, so the listings repeat.
+_fe_world "fixed now" '.now = "2026-11-27T00:00:00Z"'
 fe_world_issue 7 "Old title" "Body"
 fe_world_actor_type deploy-app Bot
 fe_world_comment 7 11 deploy-app write 2026-11-16T01:00:00Z "from the app"
@@ -764,6 +780,8 @@ e2e_repo main
 fe_record
 e2e_expect_equal "$E2E_DIR/origin.git" "$(git -C "$E2E_REPO" remote get-url origin)" "origin, a local path"
 e2e_expect_equal "true" "$(git --git-dir="$E2E_DIR/origin.git" rev-parse --is-bare-repository 2>&1)" "origin is a bare repository"
+# The scratch commit's SHA covers its time: compared, and masked.
+fe_mask_text "$(git -C "$E2E_REPO" rev-parse HEAD)" "<first head>"
 e2e_expect_equal "$(git -C "$E2E_REPO" rev-parse HEAD)" "$(git -C "$E2E_REPO" rev-parse refs/remotes/origin/main 2>&1)" "origin/main"
 e2e_expect_equal "refs/remotes/origin/main" "$(git -C "$E2E_REPO" symbolic-ref refs/remotes/origin/HEAD 2>&1)" "origin/HEAD"
 e2e_expect_equal "flow-e2e/scratch" "$(git -C "$E2E_REPO" config remote.origin.gh-resolved)" "gh-resolved"
@@ -776,6 +794,7 @@ printf 'more\n' > "$E2E_REPO/more.txt"
 _fe_in_scratch git add more.txt
 _fe_in_scratch git commit -q -m more
 fe_origin_local
+fe_mask_text "$(git -C "$E2E_REPO" rev-parse HEAD)" "<second head>"
 e2e_expect_equal "$(git -C "$E2E_REPO" rev-parse HEAD)" "$(git -C "$E2E_REPO" rev-parse refs/remotes/origin/main 2>&1)" "origin/main after a second fe_origin_local"
 fe_record_link
 e2e_expect_equal "$E2E_DIR/origin.git" "$(git -C "$E2E_REPO" remote get-url origin)" "origin after fe_record_link"
@@ -955,6 +974,7 @@ fh_stand_in c7 issue-7-j1 issue-7-j1-build-1
 e2e_expect_equal 0 "$E2E_RC" "exit status (on PARK the stand-in exits 0 at once)"
 e2e_expect_no_out '"type":"result"'
 fh_question c7 get "$FH_QA" --json
+fh_mask_times
 e2e_expect_equal "\"$FH_QA|soft|7|open|decision|5100,5110\"" "$(fh_q '"\(.id)|\(.blocking)|\(.issue)|\(.status)|\(.class)|\(.options | join(","))"')" "the stored question"
 e2e_expect_equal PARK "$(cat "$E2E_BIN/await.log" 2>&1)" "await.log (no record in the clone: the wrapper prints PARK, B13 step 6a)"
 { printf 'await.log:\n'; cat "$E2E_BIN/await.log"; } 2>&1 | fe_art
@@ -966,6 +986,9 @@ fe_new fh-worker-commit
 e2e_describe "in clone c1 as issue-7-j1 in build: a run with worker-result success and worker-commit, then a run with a question that parks (a probe record naming a missing interpreter gives PARK); exactly one new commit stage-build.txt, whose SHA equals the one the same run gives in a second clone"
 e2e_repo main
 FH_BASE=$(git -C "$E2E_REPO" rev-parse HEAD)
+# The scratch commit and so the worker's commit on it have SHAs that cover
+# their times: compared below, and masked.
+fe_mask_text "$FH_BASE" "<base>"
 fh_clone c1
 fh_clone c2
 fe_worker_says 'worker-result={"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0}' worker-commit
@@ -988,6 +1011,7 @@ e2e_expect_equal "stage build|e2e <e2e@example.invalid>|e2e <e2e@example.invalid
 rm -f "$E2E_BIN/worker-question"
 fe_worker_says 'worker-result={"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0}' worker-commit
 fh_stand_in c2 issue-7-j1 issue-7-j1-build-1
+fe_mask_text "$(git -C "$E2E_DIR/c1" rev-parse HEAD)" "<c1 head>"
 e2e_expect_equal "$(git -C "$E2E_DIR/c1" rev-parse HEAD)" "$(git -C "$E2E_DIR/c2" rev-parse HEAD 2>&1)" "the commit's SHA in the second clone"
 fi
 
@@ -1015,6 +1039,7 @@ e2e_expect_equal true "$(printf '%s\n' "$E2E_OUT" | jq -r 'select(.type == "resu
 e2e_expect_equal 1 "$(fh_question_files c7)" "questions in job 7's store"
 e2e_expect_equal 0 "$(fh_question_files c8)" "questions in job 8's store"
 fh_question c7 get "$FH_QA" --json
+fh_mask_times
 e2e_expect_equal "\"$FH_QA|open\"" "$(fh_q '"\(.id)|\(.status)"')" "job 7's question"
 e2e_expect_equal "x" "$(cat "$E2E_DIR/io8/out/s.txt" 2>&1)" "the script's file in job 8's io"
 e2e_expect_equal absent "$([ -e "$E2E_DIR/io7/out/s.txt" ] && echo present || echo absent)" "the script's file in job 7's io"
@@ -1114,6 +1139,7 @@ e2e_expect_equal 0 "$E2E_RC" "the snippet ($E2E_ERR)"
 FH_RPID=$(jq -r .pid "$FH_F/runner.pid")
 FH_RSTART=$(jq -r .start "$FH_F/runner.pid")
 e2e_expect_equal "$FH_RPID" "$(fe_runner_pid)" "the pid fe_runner_pid prints"
+fe_mask_found "$FH_RSTART"
 e2e_expect_equal "$FH_RSTART" "$(_fe_lstart "$FH_RPID")" "the runner runs before the cleanup"
 _fe_cleanup
 e2e_expect_equal "" "$(_fe_lstart "$FH_RPID" | grep -xF "$FH_RSTART")" "a process with the runner's pid and start after _fe_cleanup"

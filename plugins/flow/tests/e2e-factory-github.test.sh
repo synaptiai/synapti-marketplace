@@ -239,8 +239,11 @@ def drain(job, t, login=LOGIN, gh=None):
     return lines
 PY
 
+# gw_py <code> — the code after GW_PRE, under fe_py; then fe_mask_hashes, so
+# the sha256s a scenario computes (want) and the engine prints are written as
+# tokens, and a killed process's pid in bash's Killed line as <pid>.
 gw_py() { fe_py "$GW_PRE
-$1"; }
+$1"; local rc="$E2E_RC"; fe_mask_hashes; fe_mask_output '[0-9]+ Killed' '<pid> Killed'; E2E_RC="$rc"; }
 
 _flow_test_begin "factory github: a comment intent's id, body file, item and record (GH1)"
 gw_start gh1-record needs_info
@@ -938,6 +941,7 @@ body = body_of(it)
 with open(bf, 'ab') as fh:
     fh.write(b'!')
 drain(job, tiers(issueUpdate='confirm'))
+print('edited expected INTENT_CHANGED=%s recorded=%s current=%s' % (i, rec, want(it['argv'], body + b'!')))
 print('edited %s posts %d' % (items()[i]['status'], len(posts())))
 with open(bf, 'wb') as fh:
     fh.write(body)
@@ -948,6 +952,7 @@ gw_py "$GW_CODE"
 e2e_expect_line "line $(printf '%s\n' "$E2E_OUT" | sed -n 's/^no line expected //p')"
 e2e_expect_line "no line confirmed posts 0"
 e2e_expect_out "line INTENT_CHANGED=issue-7-j1-4-1 recorded="
+e2e_expect_line "line $(printf '%s\n' "$E2E_OUT" | sed -n 's/^edited expected //p')"
 e2e_expect_line "edited confirmed posts 0"
 e2e_expect_line "line WRITE_SENT job=issue-7-j1 intent=issue-7-j1-4-1 kind=comment"
 e2e_expect_line "restored sent posts 1"

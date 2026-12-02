@@ -188,11 +188,13 @@ ps_mask_sids() {
 # pending events and events.jsonl in the artifact, with the values that change
 # from run to run (times, pids, start times, the host, the head, session ids,
 # the pending sequence numbers) written as fixed tokens, so two runs give the
-# same artifact.
+# same artifact. Each comment intent's sha256 is checked and masked first
+# (fe_mask_intents).
 ps_art_state() {
   local j="$PS_F/jobs/issue-${1:-7}" f
-  local walk='walk(if type == "object" then with_entries(if (.key | test("^(time|at|raised_at|created_at|updated_at|heartbeat_at|started_at|revoked_at|written_at|recorded_at|launcher_pid|launcher_start|child_pid|child_pgid|child_start|pid|pgid|start|ancestry|head_sha|host)$")) and .value != null and .value != "'"$PS_T0"'" then .value = "<masked>" else . end) else . end)'
+  local walk='walk(if type == "object" then with_entries(if (.key | test("^(time|at|through|vouch_at|raised_at|created_at|updated_at|heartbeat_at|started_at|revoked_at|written_at|recorded_at|launcher_pid|launcher_start|child_pid|child_pgid|child_start|pid|pgid|start|ancestry|head_sha|host)$")) and .value != null and .value != "'"$PS_T0"'" then .value = "<masked>" else . end) else . end)'
   ps_mask_sids "${1:-7}"
+  fe_mask_intents "${1:-7}"
   {
     printf -- '--- state of job issue-%s (times, pids, start times, the host and the head masked)\n' "${1:-7}"
     for f in "$j/job.json" "$j"/directives/*.json "$j"/results/*.json; do
@@ -260,8 +262,25 @@ def want(argv, body):
     # plan 2.2: sha256 over the argv elements joined by NUL, a NUL, then the body bytes.
     return hashlib.sha256(b'\0'.join(a.encode('utf-8') for a in argv) + b'\0' + body).hexdigest()
 PY
-ps_py() { fe_py "$PS_PRE
-$1"; }
+# ps_py <code> — the code after PS_PRE, under fe_py; then fe_mask_intents for
+# each job folder and P9 probe folder (each new comment intent's sha256
+# checked against the one computed from its argv and body, and masked), and
+# fe_mask_hashes on its output and on the expect* and h-* files the
+# scenarios write their hand-computed values to, so the sha256s computed
+# here (want) are written as tokens from here on.
+ps_py() {
+  fe_py "$PS_PRE
+$1"
+  local rc="$E2E_RC" f
+  for f in "${PS_F:-$E2E_DIR/none}"/jobs/issue-* "$E2E_DIR"/state/flow-factory/probe/P9-*; do
+    [ -d "$f/outbox" ] && fe_mask_intents "$f"
+  done
+  fe_mask_hashes
+  for f in "$E2E_DIR"/expect* "$E2E_DIR"/h-*; do
+    [ -f "$f" ] && fe_mask_hashes "$(cat "$f")"
+  done
+  E2E_RC="$rc"
+}
 # ps_heartbeat <session> — the session stub's default-mode record and the
 # heartbeat the engine's writer makes from it below the stub.
 ps_heartbeat() {
@@ -616,9 +635,10 @@ PS_T0N=$(ps_now)
 ( fe_person_terminal issue-7-j1 "$PS_W" cancel 7 >/dev/null 2>&1 ) &
 PS_BG=$!
 fe_bg n1 fe_e ordinary.json next --executor headless
-# next prints wait or done by which of the two takes the job first; either is
-# right here, and nothing below reads it, so the artifact names both.
-fe_wait_for 12 "[ -f '$E2E_DIR/bg-n1.rc' ]" && perl -pi -e 's/^(wait|done)$/<wait or done>/' "$E2E_DIR/bg-n1.out"
+# next prints wait or done, and the status line before it, by which of the
+# two takes the job first; either is right here, and nothing below reads
+# them, so the artifact names both.
+fe_wait_for 12 "[ -f '$E2E_DIR/bg-n1.rc' ]" && perl -pi -e 's/^(wait|done)$/<wait or done>/; s/^\{"status":.*\}$/<a status line, by which of the two took the job first>/' "$E2E_DIR/bg-n1.out"
 fe_bg_wait n1 12
 wait "$PS_BG"
 PS_T1N=$(ps_now)

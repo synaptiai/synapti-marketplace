@@ -2044,6 +2044,11 @@ sb_goal_repo() {
   e2e_goal issue-7 feature/issue-7-x active "touch '$E2E_DIR/marker'"
   if [ "$1" = ledger ]; then
     e2e_run_bin FLOW_STATE_DIR="$E2E_DIR/state" bin/flow-goal-trust.sh record --goal-file .flow/goals/issue-7.goal.yaml
+    # The commands' sha256 covers the marker's scratch path: the line is
+    # expected to name the ledger's value, which is masked.
+    SB_TRUST=$(jq -r '.commands_sha256 // empty' "$E2E_DIR/state/goal-trust.jsonl" 2>/dev/null | tail -n 1 | cut -c1-12)
+    fe_mask_back "$SB_TRUST" "<commands sha256>"
+    e2e_expect_equal yes "$([ -n "$SB_TRUST" ] && printf '%s' "$E2E_ERR" | grep -qF "recorded issue-7 ($SB_TRUST" && echo yes || echo no)" "the record's line names the ledger's commands_sha256"
     e2e_expect_equal 0 "$E2E_RC" "trust record exit status ($E2E_ERR)"
   fi
 }

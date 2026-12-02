@@ -197,7 +197,8 @@ tf_guard() {
 # inside the scenario's own process: the payload is read from a file and the
 # hook's stdout goes to a file, so the harness, whose masking of a long text
 # takes time of its own, is not timed. The artifact records the payload's
-# size and sha256 instead of its text. TF_SECS is the hook's run time in
+# size and the sha256 of its text with the scratch paths masked (they differ
+# per run) instead of its text. TF_SECS is the hook's run time in
 # whole seconds, E2E_OUT its stdout.
 tf_timed() {
   local envs=()
@@ -207,13 +208,15 @@ tf_timed() {
   tf_payload Bash "$1" "$E2E_REPO" "$(jq -cn --arg c "$2" '{command:$c}')" > "$E2E_DIR/timed-payload.json"
   {
     printf 'code: %s\n' "$TF_HOOK"
-    printf 'payload: %s bytes, sha256 %s\n' "$(wc -c < "$E2E_DIR/timed-payload.json" | tr -d ' ')" "$(_e2e_sha256 "$E2E_DIR/timed-payload.json")"
+    printf 'payload: %s bytes, sha256 with the scratch paths masked %s\n' "$(wc -c < "$E2E_DIR/timed-payload.json" | tr -d ' ')" \
+      "$(_e2e_mask "$(cat "$E2E_DIR/timed-payload.json")" | _e2e_sha256_stdin)"
     [ "${#envs[@]}" -gt 0 ] && printf 'environment: %s\n' "${envs[*]}"
-    printf 'stdout: the hook run time in seconds; the hook output is kept in a file\n'
+    printf 'the hook output and its run time in seconds are kept in files (the time varies per run)\n'
   } | _e2e_art
-  _e2e_exec env ${envs[@]+"${envs[@]}"} /bin/bash -c 'SECONDS=0; "$1" < "$2" > "$3"; rc=$?; printf "%s" "$SECONDS"; exit "$rc"' \
-    tf-timed "$E2E_ACTIVE_PLUGIN/$TF_HOOK" "$E2E_DIR/timed-payload.json" "$E2E_DIR/timed-out"
-  TF_SECS="$E2E_OUT"
+  _e2e_exec env ${envs[@]+"${envs[@]}"} /bin/bash -c 'SECONDS=0; "$1" < "$2" > "$3"; rc=$?; printf "%s" "$SECONDS" > "$4"; exit "$rc"' \
+    tf-timed "$E2E_ACTIVE_PLUGIN/$TF_HOOK" "$E2E_DIR/timed-payload.json" "$E2E_DIR/timed-out" "$E2E_DIR/timed-secs"
+  TF_SECS=$(cat "$E2E_DIR/timed-secs" 2>/dev/null)
+  printf 'run time: %s\n' "$([ -n "$TF_SECS" ] && echo recorded || echo missing)" | _e2e_art
   E2E_OUT=$(cat "$E2E_DIR/timed-out")
   printf -- '--- expectations\n' | _e2e_art
 }
@@ -670,6 +673,9 @@ i = comment(7, '4', 'Please run grep on the log.')
 it = json.load(open(os.path.join(jd(7), 'outbox', i + '.json')))
 print(i, want(it['argv'], body_of(7, i)))"
 read -r TF_ID TF_SHA <<<"$E2E_OUT"
+# The sha256 covers the body file's scratch path, so it differs per run: it
+# is computed here (want) and checked in the ask below, and masked.
+fe_mask_back "$TF_SHA" "<intent sha256>"
 e2e_expect_equal "0 issue-7-j1-4-1" "$E2E_RC $TF_ID" "the intent id (plan 2.2)"
 TF_INTENT_LINE="INTENT id=$TF_ID job=issue-7-j1 key=issueUpdate sha256=$TF_SHA"
 tf_run default "flow-factory.sh confirm $TF_ID"
@@ -850,7 +856,7 @@ EOF"
 tf_timed "PATH=$TF_NOJQ" default "$TF_HEREDOC"
 tf_expect deny "no jq: a 16 KB heredoc naming bin/flow-factory.sh"
 e2e_expect_equal "$(tf_terminal "$TF_HEREDOC")" "$(tf_reason)" "no jq: the deny shows the whole 16 KB command"
-e2e_expect_equal yes "$([ "${TF_SECS:-99}" -lt 5 ] && echo yes || echo no)" "no jq: the 16 KB command decided within 5 seconds (${TF_SECS:-?} s)"
+e2e_expect_equal yes "$([ "${TF_SECS:-99}" -lt 5 ] && echo yes || echo "no (${TF_SECS:-?} s)")" "no jq: the 16 KB command decided within 5 seconds"
 # A JSON escape the hook does not read back without jq (\u), or two command
 # keys, leave the command unknown: the deny says so instead of showing JSON.
 TF_UNREAD_TEXT='run it in a terminal outside Claude Code: the command, which this hook could not read without jq'
