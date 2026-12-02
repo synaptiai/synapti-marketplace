@@ -505,6 +505,23 @@ artifacts:
   escalation_field: options
   outcome: Pause the goal until the final evaluation
   question_id: q-20261202T081538Z-77b9ad
+- type: escalation-asked
+  captured_at: '2026-12-02T23:05:06Z'
+  question_id: q-20261202T230505Z-1f9d8d
+  blocking: 'yes'
+  class: decision
+  command: /flow:start 356 (B24/B25 CI part times)
+  situation:
+  - Linux part 3 (e2e-factory-executors alone) took 30m35s on run 46977339841 at 2b0fea30
+  - and 30m25s on a re-run; the file went from 1632 s to 1811-1825 s after the repeatability
+    commits. The plan's limi
+- type: escalation-resolved
+  captured_at: '2026-12-02T23:06:47Z'
+  escalation_field: options
+  outcome:
+  - Accept about 30.5 minutes for this part
+  - under the 45-minute limit
+  question_id: q-20261202T230505Z-1f9d8d
 ---
 
 ## Specification

@@ -82,6 +82,9 @@ jobs:
     # planned at 7.8, 16.4, 13.0 and 11.0 minutes: each file's time in that
     # run, the larger of the longest file and the sum divided by four, plus
     # the alone files and 3 minutes of setup.
+    # In run 46977339841 (2b0fea30) the e2e-factory-executors.test.sh part
+    # took 30m35s, and 30m25s when re-run (the file 1811 and 1825 s); that
+    # part is accepted at about 30.5 minutes (q-20261202T230505Z-1f9d8d).
     # Each Linux part keeps the 45-minute limit.
     #
     # macOS skips the System One suites and runs in seven parts over the
