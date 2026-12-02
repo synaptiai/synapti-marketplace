@@ -187,9 +187,11 @@ _fp_env_run() {
 # _fp_approve — the approval step from a person's terminal (plan 1c B17 step
 # 3c; decisions O11): a P13 run in a context the record holds no P13 go for
 # spends on its claude -p turn only with an unused approval for this
-# context's hash, and uses it up.
+# context's hash, and uses it up. Its line's two sha256s are checked against
+# the record and masked (fe_mask_approval).
 _fp_approve() {
   fe_person_terminal x "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" probe --environment --approve-launch-context
+  fe_mask_approval
   e2e_expect_equal "0" "$E2E_RC" "the approval step ($E2E_OUT)"
 }
 

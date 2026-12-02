@@ -61,7 +61,8 @@ source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh" || {
   return 1 2>/dev/null; exit 1
 }
 
-ex_run() { [ -z "${EX_ONLY:-}" ] || [ "$EX_ONLY" = "$1" ]; }
+# EX_ONLY=<id> or "<id> <id> ..." runs only those scenarios.
+ex_run() { [ -z "${EX_ONLY:-}" ] || case " $EX_ONLY " in *" $1 "*) true ;; *) false ;; esac; }
 
 # ex_base — a scratch repository with a probe record (sessions_root the
 # scratch HOME's .local/state), the factory enabled and an empty world.
@@ -1948,6 +1949,9 @@ ex_67d() {
   local job before hold
   job=$(jq -S 'del(.updated_at)' "$EX_F/jobs/issue-7/job.json")
   hold=$(cat "$EX_F/jobs/issue-7/questions/$2.json" 2>/dev/null)
+  # The hold record's held_since is the time ex_hold ran; it is compared
+  # below and masked in the artifact.
+  fe_mask_found "$hold"
   before=$(ex_sf 7 "$2" status)
   ex_pend 7 person_answer "{\"qid\": \"$2\", \"choice\": 1}"
   ex_hpass
@@ -1958,8 +1962,10 @@ ex_67d() {
   [ -n "${3:-}" ] || e2e_expect_equal "$hold" "$(cat "$EX_F/jobs/issue-7/questions/$2.json" 2>/dev/null)" "$1: the hold record unchanged"
   e2e_expect_equal "$before" "$(ex_sf 7 "$2" status)" "$1: the store record's status unchanged"
 }
-e2e_describe "a first pass (the sync's own writes); then QB parked, then answered (answer_event null), then held naming the spec directive issue-7-j1-spec-1, then held with held_since past askHoldSeconds (60); each answered by choice 1"
-ex_set '.flow.factory.askHoldSeconds = 60'
+e2e_describe "a first pass (the sync's own writes); then QB parked, then answered (answer_event null), then held naming the spec directive issue-7-j1-spec-1, then held with held_since past askHoldSeconds (3600); each answered by choice 1"
+# askHoldSeconds 3600, not less: at 60 a loaded machine's passes parked QA
+# (reason seconds) part way through, which changed what the passes print.
+ex_set '.flow.factory.askHoldSeconds = 3600'
 ex_hpass
 ex_hold 7 "$EX_QB" parked
 ex_67d "a parked hold" "$EX_QB"
@@ -1973,6 +1979,7 @@ ex_67d "a hold of an earlier stage's directive" "$EX_QB"
 # compares the hold record's directive with the job's, as held_ids does).
 e2e_describe "the same hold of the spec directive answered from a terminal: refused before the confirmation with the ids job 7 waits for (none), no pending event, the hold and job.json unchanged"
 EX_S3H=$(cat "$EX_F/jobs/issue-7/questions/$EX_QB.json")
+fe_mask_found "$EX_S3H"
 EX_S3JJ=$(jq -S 'del(.updated_at)' "$EX_F/jobs/issue-7/job.json")
 fe_person_terminal issue-7-j1 "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" answer "$EX_QB" --choice 1
 e2e_expect_equal 3 "$E2E_RC" "an earlier stage's hold from a terminal: exit status ($E2E_OUT)"
@@ -2003,6 +2010,7 @@ e2e_expect_equal none "$(ex_rec 7 "$EX_Q8" .hold)" "another job's qid: job 7's h
 e2e_describe "QB held again for the spec directive issue-7-j1-spec-1 while job 7 is in build-1; a trusted comment on issue 7 answers it (impl-notes \"Lead decisions after wave 9b\" item 2: refused before any pending event, with the same status note); a headless pass with the sync due"
 ex_hold 7 "$EX_QB" held "r['directive'] = 'issue-7-j1-spec-1'; r['stage'] = 'spec'"
 EX_S3H=$(cat "$EX_F/jobs/issue-7/questions/$EX_QB.json")
+fe_mask_found "$EX_S3H"
 fe_world_comment 7 9302 wrt write 2026-11-27T01:05:00Z "/flow-factory answer $EX_QB 1"
 ex_hpass
 e2e_expect_equal 0 "$E2E_RC" "an earlier stage's hold by comment: next exit status ($E2E_ERR)"
@@ -2014,8 +2022,8 @@ e2e_expect_equal "$EX_S3J" "$(jq -S '{state, reason, directive, blocked_question
 e2e_expect_equal "$EX_S3H" "$(cat "$EX_F/jobs/issue-7/questions/$EX_QB.json")" "an earlier stage's hold by comment: the hold record"
 e2e_describe "QA held, current directive: answer --choice 2, a headless pass: 67c, the store answered by flow-question.sh, answer_event recorded, and await prints ANSWERED 2"
 # QA's held_since and the heartbeat are written again here: the passes above
-# took over askHoldSeconds (60) at load averages above 100, which parked QA
-# (reason seconds) before this pass.
+# took over 60 s at load averages above 100, and a stale heartbeat or hold
+# would park QA before this pass.
 ex_hold 7 "$EX_QA" held
 ex_live_hb s1
 ex_pend 7 person_answer "{\"qid\": \"$EX_QA\", \"choice\": 2}"
@@ -2642,6 +2650,7 @@ ex_ask 7 "$EX_QA"
 ex_hold 7 "$EX_QA" parked
 ex_ask 8 "$EX_QA"
 EX_BEFORE=$(cat "$EX_F/jobs/issue-7/questions/$EX_QA.json")
+fe_mask_found "$EX_BEFORE"
 e2e_describe "QA in job 7's store with job 7's parked record; job 8's store holds a blocking question of issue 8 under the same id; a headless pass"
 ex_hpass
 e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
@@ -2685,6 +2694,7 @@ e2e_expect_equal 0 "$E2E_RC" "the first pass ($E2E_ERR)"
 e2e_expect_out "QUESTION_PARKED job=issue-7-j1 qid=$EX_QA reason=no_presence"
 e2e_expect_equal "parked 1" "$(ex_rec 7 "$EX_QA" '"\(.hold) \(.polls)"')" "the hold record after the first pass (one poll line counted)"
 EX_AFTER=$(cat "$EX_F/jobs/issue-7/questions/$EX_QA.json")
+fe_mask_found "$EX_AFTER"
 ex_hpass
 e2e_expect_no_out QUESTION_PARKED
 e2e_expect_equal "$EX_AFTER" "$(cat "$EX_F/jobs/issue-7/questions/$EX_QA.json")" "the hold record after the second pass"
@@ -2965,6 +2975,7 @@ fe_new ex-rnw-config
 # (a decision that does not apply drops every outbox item it recorded).
 ex_rn_park
 EX_RN_JOB=$(jq -S 'del(.updated_at, .sync_seen)' "$EX_F/jobs/issue-7/job.json")
+fe_mask_found "$EX_RN_JOB"
 _fe_in_scratch git -C "$(ex_wt 7)" config core.fsmonitor "$E2E_DIR/fsmonitor-none.sh"
 e2e_describe "core.fsmonitor set in job 7's clone after the park; answer QA --choice 1 from a terminal; a pass"
 fe_person_terminal issue-7-j1 "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" answer "$EX_QA" --choice 1
@@ -4001,7 +4012,7 @@ ex_wend
 ex_wwoke "a comment before wait started, the sync not due" "WOKE github_change job=issue-7-j1" late
 EX_GAP=$("$(fe_python)" -I -c 'import sys; print("no" if float(sys.argv[1]) - float(sys.argv[2]) >= 3 else "yes (%.2f s after WAIT_STARTED)" % (float(sys.argv[1]) - float(sys.argv[2])))' "$EX_WEND" "$EX_WST")
 e2e_expect_equal "woke_at_once=no" "woke_at_once=$EX_GAP" "a change before a not-due start"
-e2e_expect_equal "$EX_LS" "$(jq -r .last_sync_at "$EX_F/state.json")" "state.json's last_sync_at after wait"
+e2e_expect_equal "unchanged=yes" "unchanged=$([ "$(jq -r .last_sync_at "$EX_F/state.json")" = "$EX_LS" ] && echo yes || echo "no ($(jq -r .last_sync_at "$EX_F/state.json"))")" "state.json's last_sync_at after wait"
 e2e_expect_equal "$EX_SEEN2" "$(ex_job 7 .sync_seen)" "job 7's sync_seen after wait"
 fe_session_stub_end s1
 fe_new ex-w12-stale-seen
@@ -4327,11 +4338,15 @@ EX_RS=$(_fe_lstart "$EX_RP")
 fe_runner_stop "$EX_RP"
 e2e_expect_equal "" "$(_fe_lstart "$EX_RP" | grep -xF "$EX_RS")" "the runner after fe_runner_stop"
 rm -f "$EX_F/runner.pid"
+# EX_SEQ0 is 0 or 1 by whether the runner made a pass before it was stopped,
+# so the check prints "unchanged" rather than the number.
 EX_SEQ0=$(ex_seq)
 ex_rn_refused() {
+  local seq
   e2e_expect_equal 5 "$E2E_RC" "$1"
   e2e_expect_out "FACTORY_REFUSED=launch_context check=$2"
-  e2e_expect_equal "$EX_SEQ0" "$(ex_seq)" "pass_seq after $1"
+  seq=$(ex_seq)
+  e2e_expect_equal unchanged "$([ "$seq" = "$EX_SEQ0" ] && echo unchanged || echo "$EX_SEQ0 -> $seq")" "pass_seq after $1"
   e2e_expect_equal absent "$([ -e "$EX_F/runner.pid" ] && echo present || echo absent)" "runner.pid after $1"
 }
 fe_session_stub s2 default "$EX_W" runner start
@@ -4634,9 +4649,18 @@ kill -KILL "$EX_RP"
 fe_wait_for 10 "! kill -0 $EX_RP 2>/dev/null"
 EX_D=$(ex_job 7 .directive)
 e2e_expect_equal issue-7-j1-build-1 "$EX_D" "job 7's directive"
+# How many passes the killed runner made depends on timing, so the three
+# run --once passes below are checked as passes K+1, K+2 and K+3 after its
+# last one (pass_seq K) and written so in the artifact.
+EX_RK=$(ex_seq)
+for EX_I in 1 2 3; do
+  fe_mask_text "PASS p$((EX_RK + EX_I)) " "PASS p<K+$EX_I> "
+  fe_mask_text "\"pass\":\"p$((EX_RK + EX_I))\"" "\"pass\":\"p<K+$EX_I>\""
+done
 _fe_py_cmd fe_e "$E2E_DIR/pass02o.json" run --once --no-merge
 fe_person_terminal x "${FE_CMD[@]}"
 e2e_expect_equal 0 "$E2E_RC" "run --once while the worker runs"
+e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -c "^PASS p$((EX_RK + 1)) ")" "run --once while the worker runs is pass K+1"
 e2e_expect_no_out "RUNNER_ALREADY_RUNNING"
 e2e_expect_equal "issue-7-j1-build-1 1 1 0" "$(ex_job 7 .directive) $(find "$EX_F/jobs/issue-7/directives" -name '*.json' ! -name '*.lease.json' | wc -l | tr -d ' ') $(ex_launches) $(ex_ev_count 7 '.type == "transition" and .event == "stage_succeeded"')" "directive, directives, worker starts, stage_succeeded transitions"
 : > "$E2E_DIR/worker-go"
@@ -4645,6 +4669,7 @@ for EX_I in 1 2; do
   _fe_py_cmd fe_e "$E2E_DIR/pass02o.json" run --once --no-merge
   fe_person_terminal x "${FE_CMD[@]}"
   e2e_expect_equal 0 "$E2E_RC" "run --once $EX_I after the worker ended"
+  e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -c "^PASS p$((EX_RK + 1 + EX_I)) ")" "run --once $EX_I after the worker ended is pass K+$((1 + EX_I))"
 done
 e2e_expect_equal "1 1" "$(ex_launches) $(ex_ev_count 7 '.type == "transition" and .event == "stage_succeeded"')" "worker starts, stage_succeeded transitions"
 EX_D2=$(ex_job 7 .directive)
@@ -4694,6 +4719,7 @@ fe_record_context launchd other
 fe_person_terminal x env FLOW_FACTORY_LAUNCH_CONTEXT= "$EX_W" probe --environment --approve-launch-context
 e2e_expect_equal 0 "$E2E_RC" "the approval step"
 e2e_expect_out "LAUNCH_CONTEXT_APPROVED launchd_sha256="
+fe_mask_approval
 e2e_expect_equal present "$(jq -r 'if has("launch_context_approval") then "present" else "absent" end' "$EX_F/probes.json")" "the approval in the record"
 fe_detached env FLOW_FACTORY_LAUNCH_CONTEXT= "$EX_W" next --executor headless
 e2e_expect_equal 0 "$E2E_RC" "next with the empty variable ($E2E_OUT)"
@@ -5108,15 +5134,33 @@ ex_drain_base() {
   cp "$FE_FIXTURES/bin/timeout" "$E2E_BIN/timeout"
   fe_record_context launchd
 }
+# ex_side_art <name>, ex_side_art_end — between the two, what the scenario
+# writes to its artifact goes to <name>.txt in the scratch folder instead:
+# for output whose length and order depend on timing (a drain's pass lines,
+# the number of an interactive loop's turns), which a repeatable artifact
+# cannot hold. ex_side_art_end writes one line saying so to the artifact,
+# and, when an expectation of the scenario has failed, the side text too.
+ex_side_art() { EX_ART_MAIN="$E2E_ARTIFACT"; E2E_ARTIFACT="$E2E_DIR/$1.txt"; : > "$E2E_ARTIFACT"; EX_SIDE_NAME="$1"; }
+ex_side_art_end() {
+  local side="$E2E_ARTIFACT"
+  E2E_ARTIFACT="$EX_ART_MAIN"
+  printf '%s: its transcript is left out of the artifact (its pass lines and turns depend on timing)\n' "$EX_SIDE_NAME" | _e2e_art
+  if [ "${E2E_KEEP:-0}" = 1 ]; then
+    { printf -- '--- %s transcript (an expectation failed)\n' "$EX_SIDE_NAME"; cat "$side"; } >> "$E2E_ARTIFACT"
+  fi
+}
 # ex_drain <what> — E's run --until-idle --scheduled --no-merge under
 # fe_detached --timeout 300 with FLOW_FACTORY_LAUNCH_CONTEXT=launchd: exit 0,
 # or a failure naming the bound when it did not end. The drain's seconds go
-# to stderr (not the artifact, which must not vary).
+# to stderr and its transcript to a side file (ex_side_art), not the
+# artifact, which must not vary.
 ex_drain() {
   local t0
   t0=$(date +%s)
   _fe_py_cmd fe_e "$E2E_DIR/drain.json" run --until-idle --scheduled --no-merge
+  ex_side_art "drain-$1"
   fe_detached --timeout 300 env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "${FE_CMD[@]}"
+  ex_side_art_end
   printf 'B19 drain %s: %s s\n' "$1" "$(( $(date +%s) - t0 ))" >&2
   if [ "$E2E_RC" = 124 ]; then
     _e2e_result fail "$1: drain did not finish within 300 s"
@@ -5137,14 +5181,28 @@ ex_rs_check() {
 }
 # ex_drain_art <n> — a short record of job n into the artifact: its job.json
 # fields that are not times, and one line per transition (row, event, from,
-# to). fe_art_state writes every launch's argv and environment and the whole
-# gh call log for each job, which after a drain is several hundred kB that
-# e2e.sh's masking takes many minutes to process.
+# to) but T:66w, the slot waits, and T:67b, a pass that found a stored
+# question while the worker still waited: their number is the number of
+# passes that fell in the wait, so it depends on timing (a last line says
+# they are left out; RN3 and EX9 check the rows without them). fe_art_state writes every launch's argv and environment and
+# the whole gh call log for each job, which after a drain is several hundred
+# kB that e2e.sh's masking takes many minutes to process. The worker area's
+# name holds the sha256 of the scratch repository's path: it is computed
+# here, the job's worktree is expected under it, and it is masked.
 ex_drain_art() {
+  local area wt
+  area="local_$(basename "$(cd "$E2E_REPO" && pwd -P)")-$(printf '%s' "$(cd "$E2E_REPO" && pwd -P)" | _e2e_sha256_stdin | cut -c1-12)"
+  wt=$(ex_job "$1" .worktree)
+  e2e_expect_equal yes "$({ [ "$wt" = "$(cd "$E2E_HOME" && pwd -P)/.local/state/flow-factory/$area/worktrees/issue-$1" ] \
+    || [ "$wt" = "$E2E_HOME/.local/state/flow-factory/$area/worktrees/issue-$1" ]; } && echo yes || echo "no: $wt")" \
+    "job $1's worktree is in the worker area named with the sha256 computed here"
+  fe_mask_text "$area" "local_repo-<hash>"
   {
     printf -- '--- job issue-%s\n' "$1"
     jq -cS 'del(.created_at, .updated_at)' "$EX_F/jobs/issue-$1/job.json" 2>&1
-    jq -r 'select(.type == "transition") | "\(.row) \(.event) \(.from) -> \(.to // "(stay)")"' "$EX_F/jobs/issue-$1/events.jsonl" 2>&1
+    jq -r 'select(.type == "transition") | "\(.row) \(.event) \(.from) -> \(.to // "(stay)")"' "$EX_F/jobs/issue-$1/events.jsonl" 2>&1 \
+      | grep -vE '^(66w|67b) '
+    printf '(66w and 67b lines left out)\n'
   } | fe_art
 }
 # ex_clone_log <n> — the job's clone history into the artifact.
@@ -5178,7 +5236,8 @@ for EX_N in 7 8; do
   e2e_expect_equal "2 66i 6 66 11 66b 13 66b 20 66b 21 66 23 66 31" "$(ex_rows "$EX_N" | tr ' ' '\n' | grep -vx 66w | tr '\n' ' ' | sed 's/ $//')" "job $EX_N's rows, without the slot waits"
   e2e_expect_equal 0 "$(ex_ev_count "$EX_N" '(.event // "") | startswith("person_")')" "job $EX_N's person events"
 done
-ex_rlog | sed 's/^[^ ]* //' | fe_art
+# runner.log without its PASS lines, whose number depends on timing.
+ex_rlog | sed 's/^[^ ]* //' | grep -vE '^PASS p[0-9]+ ' | fe_art
 ex_drain_art 7
 ex_drain_art 8
 fi
@@ -5227,6 +5286,7 @@ ex_drain_base "$EX_9Q" "$EX_9AW"
 e2e_expect_equal "$EX_BASE_H" "$EX_BASE_SHA" "the interactive half's base SHA equals the headless half's"
 EX_NW=0; EX_WT=0; EX_ASKED=""
 FE_SESSION_STUB_BOUND=240
+ex_side_art ex9i-loop
 while :; do
   fe_session_stub --no-mode s1 default "$EX_W" status --brief
   [ "$(printf '%s\n' "$E2E_OUT" | grep -c ' state=ready ')" = 2 ] && break
@@ -5254,6 +5314,7 @@ while :; do
   fi
 done
 unset FE_SESSION_STUB_BOUND
+ex_side_art_end
 printf 'EX9i: %s passes not ending wait, %s waits, asked:%s\n' "$EX_NW" "$EX_WT" "${EX_ASKED:- none}" >&2
 fe_session_stub_end s1
 e2e_expect_equal " $EX_QA" "$EX_ASKED" "EX9i: the questions the session was asked"

@@ -428,6 +428,82 @@ fe_mask_random() {
   fe_mask_text "$(printf '%s' "$r" | tr '[:lower:]' '[:upper:]')" XXXXXX
 }
 
+# fe_mask_intents <n | folder> — for each comment intent in job issue-<n>'s
+# outbox (or in <folder>/outbox, with <folder>/events.jsonl: a P9 probe
+# folder) not checked yet in this scenario: compute its sha256 here, from the
+# item's argv and its body file (plan 2.2: the argv elements each followed by
+# a NUL, then the body), expect it to equal the item's sha256 and the sha256
+# of the intent_recorded line for that id, and mask it in the artifact as
+# <sha256 of <id>>, also in what the artifact already holds. An intent whose
+# item's sha256 is masked already was checked by an earlier call, before a
+# scenario could edit it on purpose. A comment's argv names its body file's
+# scratch path, so its sha256 differs per run; other kinds' do not, and are
+# left.
+fe_mask_intents() {
+  local j line id rec sha
+  case "$1" in
+    */*) j="$1" ;;
+    *) j="$(fe_factory_dir)/jobs/issue-$1" ;;
+  esac
+  [ -d "$j/outbox" ] || return 0
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    read -r id rec sha <<<"$line"
+    grep -qF "$rec	" "$E2E_DIR/masks" 2>/dev/null && continue
+    e2e_expect_equal "$sha $sha" "$rec $(jq -r --arg i "$id" 'select(.type == "intent_recorded" and .id == $i) | .sha256' "$j/events.jsonl" 2>&1 | tail -n 1)" \
+      "intent $id: the item's sha256 and its intent_recorded line's, against the sha256 of its argv and body computed here"
+    fe_mask_back "$sha" "<sha256 of $id>"
+  done < <("$(fe_python)" -I -c 'import glob, hashlib, json, os, sys
+for f in sorted(glob.glob(os.path.join(sys.argv[1], "*.json"))):
+    try:
+        it = json.load(open(f))
+        if it.get("kind") != "comment" or not it.get("body_file"):
+            continue
+        body = open(os.path.join(sys.argv[1], it["body_file"]), "rb").read()
+        sha = hashlib.sha256(b"\0".join(a.encode("utf-8") for a in it["argv"]) + b"\0" + body).hexdigest()
+    except Exception:
+        continue
+    print(it.get("id"), it.get("sha256"), sha)' "$j/outbox")
+}
+
+# fe_mask_hashes [text] — each sha256 (64 hex) in the text (default: the last
+# command's stdout and stderr) that the scenario has not masked yet is masked in the artifact (also
+# in what it already holds) as <sha256 #k>, k counting from 1 in order of
+# first appearance, so equal values keep equal tokens. For a file whose
+# scenarios compute an intent's sha256 themselves (plan 2.2) and print it,
+# then compare the engine's output with it: a comment intent's sha256 covers
+# its body file's scratch path and differs per run, and the expectations
+# compare the values themselves.
+fe_mask_hashes() {
+  local h k
+  k=$(grep -c '<sha256 #' "$E2E_DIR/masks" 2>/dev/null) || k=0
+  while IFS= read -r h; do
+    [ -n "$h" ] || continue
+    grep -qF "$h	" "$E2E_DIR/masks" 2>/dev/null && continue
+    k=$((k + 1))
+    fe_mask_back "$h" "<sha256 #$k>"
+  done < <(if [ $# -gt 0 ]; then printf '%s\n' "$1"; else printf '%s\n%s\n' "${E2E_OUT:-}" "${E2E_ERR:-}"; fi \
+    | grep -oE '[0-9a-f]{64}' | awk '!seen[$0]++')
+}
+
+# fe_mask_approval — after the approval step (probe --environment
+# --approve-launch-context): expect its LAUNCH_CONTEXT_APPROVED line in the
+# last command's stdout to name the launchd_sha256 and cron_sha256 the probe
+# record's launch_context_approval holds, and mask both in the artifact (also
+# in what it already holds) as <launchd sha256> and <cron sha256>: the texts
+# they hash name scratch paths, so they differ per run.
+fe_mask_approval() {
+  local rec l c
+  rec="$(fe_factory_dir)/probes.json"
+  l=$(jq -r '.launch_context_approval.launchd_sha256 // empty' "$rec" 2>/dev/null)
+  c=$(jq -r '.launch_context_approval.cron_sha256 // empty' "$rec" 2>/dev/null)
+  fe_mask_back "$l" "<launchd sha256>"
+  fe_mask_back "$c" "<cron sha256>"
+  e2e_expect_equal "LAUNCH_CONTEXT_APPROVED launchd_sha256=$l cron_sha256=$c" \
+    "$(printf '%s\n' "${E2E_OUT:-}" | grep '^LAUNCH_CONTEXT_APPROVED ' | sed -n 1p)" \
+    "the approval step's line names the sha256s its record holds"
+}
+
 # _fe_in_scratch <command...> — run a command in the scratch environment in
 # the foreground, its output as the command's own. For the helpers' own
 # git and Python steps.
@@ -1337,6 +1413,11 @@ _fe_session_start() {
   fi
   printf '%s\t%s\n' "$pid" "$start" > "$E2E_DIR/session-$id.pid"
   k=$(printf '%s' "$start" | _e2e_sha256_stdin | cut -c1-12)
+  # The mode record's name <pid>-<k>, whole, at the top of the masks (they
+  # apply in order): two sessions started in the same second share k, and
+  # the first one's mask of k alone would otherwise name the other's record.
+  { printf '%s\t%s\n' "$pid-$k" "<pid session-$id>-<k session-$id>"; cat "$E2E_DIR/masks"; } > "$E2E_DIR/masks.t" \
+    && mv -f "$E2E_DIR/masks.t" "$E2E_DIR/masks"
   fe_mask_pid "$pid" "session-$id"
   fe_mask_text "$k" "<k session-$id>"
   fe_mask_text "$start" "<lstart>"
@@ -1456,9 +1537,12 @@ fe_fake_launcher() {
 # the gh stub's call log, and the stand-in's argv files; of each env file all
 # the names, and the values only of FLOW_FACTORY_*, CLAUDE_PLUGIN_ROOT,
 # FLOW_STATE_DIR, GH_REPO, GH_PROMPT_DISABLED and PATH's first entry.
+# First fe_mask_intents: each comment intent's sha256 is checked against the
+# one computed here and masked, so the events lines repeat between runs.
 fe_art_state() {
   local j f
   j="$(fe_factory_dir)/jobs/issue-$1"
+  fe_mask_intents "$1"
   {
     printf -- '--- state of job issue-%s\n' "$1"
     for f in "$j/job.json" "$j"/pending/* "$j"/directives/* "$j"/results/*; do
