@@ -429,6 +429,9 @@ e2e_expect_equal "FACTORY_REFUSED=worker_area_in_use area=$CL_A jobs=issue-7" "$
 e2e_expect_equal "$CL_A" "$(cl_rec '.worker_area')" "worker_area while job 7 is live"
 fe_job 7 merged "d['worktree'] = '$CL_A/worktrees/issue-7'; d['io_dir'] = '$CL_A/jobs/issue-7/io'"
 CL_BEFORE=$(shasum -a 256 < "$CL_REC")
+# The record's sha256 covers scratch paths, so it differs per run: the
+# expectations below compare it, and the artifact shows it masked.
+fe_mask_text "$CL_BEFORE" "<record sha256>"
 fe_detached "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" probe --environment --reset-worker-area
 e2e_expect_equal 5 "$E2E_RC" "exit status with no terminal"
 e2e_expect_equal "FACTORY_REFUSED=worker_area_reset_needs_terminal" "$(printf '%s\n' "$E2E_OUT" | grep FACTORY_REFUSED | sed -n 1p)" "the refusal with no terminal"
@@ -473,11 +476,16 @@ e2e_expect_equal "area OK $CL_AREA" "$(cl_line 'area ')" "the area with another 
 e2e_expect_equal "$E2E_HOME/.local/state" "$(cl_rec '.sessions_root')" "sessions_root after a call with another XDG_STATE_HOME"
 _fe_in_scratch git clone -q "$E2E_DIR/origin.git" "$E2E_DIR/second"
 mkdir -p "$E2E_DIR/xdg"
+# The second checkout's area hash covers its scratch path, so it is computed
+# here (cl_hash, as for the main checkout), masked, and its area checked.
+CL_HASH2=$(cl_hash "$E2E_DIR/second")
+fe_mask_text "$CL_HASH2" "<second hash>"
 fe_py "$CL_PRE
 os.environ['XDG_STATE_HOME'] = '$E2E_DIR/xdg'
 p2 = jobs.resolve(cwd='$E2E_DIR/second')
 show('area', jobs.area, p2)
 print('sessions_root', ff.read_record(os.path.join(p2.fdir, 'probes.json')).get('sessions_root'))"
+e2e_expect_equal "area OK $(cl_phys "$E2E_DIR")/root/local_second-$CL_HASH2" "$(cl_line 'area ')" "the second checkout's area, with the hash computed here"
 e2e_expect_equal "sessions_root $E2E_DIR/xdg" "$(cl_line 'sessions_root ')" "sessions_root with an absolute XDG_STATE_HOME and worktreeRoot set"
 fi
 
