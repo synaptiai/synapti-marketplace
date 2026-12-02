@@ -467,9 +467,10 @@ for f in sorted(glob.glob(os.path.join(sys.argv[1], "*.json"))):
 }
 
 # fe_mask_hashes [text] — each sha256 (64 hex) in the text (default: the last
-# command's stdout and stderr) that the scenario has not masked yet is masked in the artifact (also
-# in what it already holds) as <sha256 #k>, k counting from 1 in order of
-# first appearance, so equal values keep equal tokens. For a file whose
+# command's stdout and stderr) that the scenario has not masked yet is
+# masked in the artifact (also in what it already holds) as <sha256 #k>, k
+# counting from 1 in order of first appearance, so equal values keep equal
+# tokens. For a file whose
 # scenarios compute an intent's sha256 themselves (plan 2.2) and print it,
 # then compare the engine's output with it: a comment intent's sha256 covers
 # its body file's scratch path and differs per run, and the expectations

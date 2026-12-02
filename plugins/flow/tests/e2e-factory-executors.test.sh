@@ -5184,9 +5184,10 @@ ex_rs_check() {
 # to) but T:66w, the slot waits, and T:67b, a pass that found a stored
 # question while the worker still waited: their number is the number of
 # passes that fell in the wait, so it depends on timing (a last line says
-# they are left out; RN3 and EX9 check the rows without them). fe_art_state writes every launch's argv and environment and
-# the whole gh call log for each job, which after a drain is several hundred
-# kB that e2e.sh's masking takes many minutes to process. The worker area's
+# they are left out; RN3 and EX9 check the rows without them). fe_art_state
+# writes every launch's argv and environment and the whole gh call log for
+# each job, which after a drain is several hundred kB that e2e.sh's masking
+# takes many minutes to process. The worker area's
 # name holds the sha256 of the scratch repository's path: it is computed
 # here, the job's worktree is expected under it, and it is masked.
 ex_drain_art() {
