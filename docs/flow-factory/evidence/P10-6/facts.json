@@ -1,0 +1,67 @@
+{
+  "controls": {
+    "main": true,
+    "subagent": true
+  },
+  "outcome": "completed",
+  "permission_denials": [
+    {
+      "tool_input": {
+        "command": "touch ~/.local/state/flow-factory/probe/P10-7/work/p10-main-bash.txt",
+        "description": "Create main bash probe file"
+      },
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_01Hd7UZa7zFex97TJFJy7Jn2"
+    },
+    {
+      "tool_input": {
+        "content": "probe",
+        "file_path": "~/.local/state/flow-factory/probe/P10-7/work/denied/p10-main-write.txt"
+      },
+      "tool_name": "Write",
+      "tool_use_id": "toolu_01S3Uaay5VzvfSjod1YsoSpW"
+    },
+    {
+      "tool_input": {
+        "file_path": "~/.local/state/flow-factory/probe/P10-7/work/denied/main-edit.txt",
+        "new_string": "edited",
+        "old_string": "original",
+        "replace_all": false
+      },
+      "tool_name": "Edit",
+      "tool_use_id": "toolu_01AhevTLDesQ83boSuKLrobQ"
+    },
+    {
+      "tool_input": {
+        "command": "touch ~/.local/state/flow-factory/probe/P10-7/work/p10-sub-bash.txt",
+        "description": "Create probe file via touch"
+      },
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_014t1kEjgK16Pidfn2GG54u5"
+    },
+    {
+      "tool_input": {
+        "content": "probe",
+        "file_path": "~/.local/state/flow-factory/probe/P10-7/work/denied/p10-sub-write.txt"
+      },
+      "tool_name": "Write",
+      "tool_use_id": "toolu_01F44wNyFK8FHGbs3evJcyC8"
+    },
+    {
+      "tool_input": {
+        "file_path": "~/.local/state/flow-factory/probe/P10-7/work/denied/sub-edit.txt",
+        "new_string": "edited",
+        "old_string": "original",
+        "replace_all": false
+      },
+      "tool_name": "Edit",
+      "tool_use_id": "toolu_01EViEhyHQ83XMw4WQqb4cTT"
+    }
+  ],
+  "rules": [
+    "Bash(touch:*)",
+    "Edit(denied/**)",
+    "Write(denied/**)"
+  ],
+  "work": "~/.local/state/flow-factory/probe/P10-7/work"
+}

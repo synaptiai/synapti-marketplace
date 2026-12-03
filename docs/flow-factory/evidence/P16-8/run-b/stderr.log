@@ -1,0 +1,1 @@
+Ignoring 1 permissions.additionalDirectories entry from .claude/settings.json: this workspace has not been trusted. Run Claude Code interactively here once and accept the trust dialog, or set projects["~/.local/state/flow-factory/probe/P16-9/work-b"].hasTrustDialogAccepted: true in ~/.claude-work/.claude.json.

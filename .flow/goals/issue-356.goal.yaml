@@ -134,33 +134,33 @@ objective:
     status: pending
     evidence_ref: null
   - id: AC14
-    text: 'P13 unmatched context refused: run, and next and probe when they claim
+    text: 'Moved to #361 (decision q-20261203T224236Z-41c62f): not run live in 1c. P13 unmatched context refused: run, and next and probe when they claim
       a launch context, started from a context that does not match the recorded plist
       or cron line are refused (part unmatched_context_refused go, not a stand-in).'
     verification_command: test "$(jq -r '.probes.P13.parts.unmatched_context_refused.result,
       .probes.P13.stand_in' docs/flow-factory/probes.json | paste -sd' ' -)" = 'go
       false'
-    must_pass: true
+    must_pass: false
     status: pending
     evidence_ref: null
   - id: AC15
-    text: 'P14 real await: the real await, its presence check, the stage timeout suspension
+    text: 'Moved to #361 (decision q-20261203T224236Z-41c62f): not run live in 1c. P14 real await: the real await, its presence check, the stage timeout suspension
       and row 43 hold while a question waits for the person (part real_await go, not
       a stand-in).'
     verification_command: test "$(jq -r '.probes.P14.parts.real_await.result, .probes.P14.stand_in'
       docs/flow-factory/probes.json | paste -sd' ' -)" = 'go false'
-    must_pass: true
+    must_pass: false
     status: pending
     evidence_ref: null
   - id: AC16
-    text: 'P9 executor: a detached directive outlives its Bash call, and next, wait,
+    text: 'Moved to #361 (decision q-20261203T224236Z-41c62f): not run live in 1c. P9 executor: a detached directive outlives its Bash call, and next, wait,
       question, status and answer work from the interactive executor (part executor
       go; the auto-mode merge and push part stays deferred).'
     verification_command: test "$(jq -r '.probes.P9.parts.executor.result' docs/flow-factory/probes.json
       | paste -sd' ' -)" = 'go' && test "$(jq -r '.probes.P9.parts.auto_mode_merge_push_asks.result,
       .probes.P9.result' docs/flow-factory/probes.json | paste -sd' ' -)" = 'deferred
       deferred'
-    must_pass: true
+    must_pass: false
     status: pending
     evidence_ref: null
   - id: AC17

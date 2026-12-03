@@ -711,6 +711,61 @@ artifacts:
   - and also let workers reach the macOS trust service (allowMachLookup com.apple.trustd.agent)
     in the same re-run
   question_id: q-20261203T150541Z-4fbc12
+- type: escalation-asked
+  captured_at: '2026-12-03T19:47:02Z'
+  question_id: q-20261203T194702Z-169e5e
+  blocking: 'yes'
+  class: permission
+  command: flow:start
+  situation:
+  - 'P16 is go and CI passes at 53ebbc01. Left in B21: P13 (needs a launchd job you
+    load in your terminal'
+  - about 0.50 USD) and P14/P9 (need srt
+  - which is not installed; about 2 USD). Spent 34.69 of the 42
+- type: escalation-resolved
+  captured_at: '2026-12-03T19:47:40Z'
+  escalation_field: options
+  outcome:
+  - 'Do both: I print the P13 plist for you to load'
+  - and I install srt with npm and run P14/P9
+  question_id: q-20261203T194702Z-169e5e
+- type: escalation-asked
+  captured_at: '2026-12-03T19:49:39Z'
+  question_id: q-20261203T194938Z-b383cb
+  blocking: 'yes'
+  class: decision
+  command: flow:start
+  situation:
+  - 'P13 (launchd) and P9/P14 (interactive) need steps only the user can run: P13''s
+    approval must come from a terminal Claude Code did not start'
+  - and P9 needs its own session. Neither has started.
+- type: escalation-resolved
+  captured_at: '2026-12-03T22:42:20Z'
+  escalation_field: options
+  outcome:
+  - Record P13
+  - 'P9 and P14 as not run and finish #356 without them'
+  question_id: q-20261203T194938Z-b383cb
+- type: escalation-asked
+  captured_at: '2026-12-03T22:42:37Z'
+  question_id: q-20261203T224236Z-41c62f
+  blocking: 'yes'
+  class: decision
+  command: flow:start
+  situation:
+  - The user chose to record P13
+  - P9 and P14 as not run. But the issue-356 goal has three acceptance criteria that
+    need P13 unmatched_context_refused
+  - P14 real_await and P9 executor go (not stand-ins)
+  - an
+- type: escalation-resolved
+  captured_at: '2026-12-03T22:43:44Z'
+  escalation_field: options
+  outcome:
+  - 'Change the goal: move those three criteria to a later issue'
+  - recorded in the journal
+  - and say so in the PR body
+  question_id: q-20261203T224236Z-41c62f
 ---
 
 ## Specification
