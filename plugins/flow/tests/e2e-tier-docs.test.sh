@@ -201,7 +201,7 @@ _td_fac_has "run only in a factory: when \`FLOW_FACTORY_JOB\`, \`FLOW_FACTORY_DI
 # outside a factory, the hook is advice.
 _td_fac_has "The person-call rules and the session rules (the mode record and the sessions-folder rule) run for a session's command in every repository, with or without a factory." "the person-call and session rules run in every repository"
 _td_fac_has "so there the hook is advice, and the engine's own refusal in a session is what holds" "outside a factory the hook is advice"
-# Residual risk (design residual_risks L0 and L1; plan 7.2 item 4): a comment
+# Residual risk (design residual_risks L1 and L2; plan 7.2 item 4): a comment
 # posted with the person's token counts as the person's. The worker sandbox
 # is built and keeps the token from a worker's shell commands, but the
 # launcher refuses every worker launch until probe P16 is go (design

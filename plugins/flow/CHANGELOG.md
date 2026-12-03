@@ -99,16 +99,19 @@ settings cannot turn it on.
   when the hold ends (`askHoldSeconds`, `askHoldPolls`); a headless run
   posts the question on the issue with the answer form. Worker text the
   engine copies or posts has the read-only token replaced.
-- `/flow:factory run`, `loop` and `runner start` make a Claude session the
-  factory's interactive executor (#356): each turn runs `next`, asks a
-  worker's blocking question in the session, and the same worker continues
-  once it is answered. `flow-factory.sh wait` returns when something a turn
-  should act on changes. Inside a sandboxed Bash, `next` and `wait` print
-  one refusal line and start nothing.
+- `/flow:factory run` makes a Claude session the factory's interactive
+  executor (#356): each turn runs `next`, asks a worker's blocking question
+  in the session, and the same worker continues once it is answered.
+  `/flow:factory loop` writes a `/loop` prompt file that repeats those
+  turns, and `/flow:factory runner start` starts the headless runner.
+  `flow-factory.sh wait` returns when something a turn should act on
+  changes. Inside a sandboxed Bash, `next` and `wait` print one refusal
+  line and start nothing.
 - The headless runner (#356): `flow-factory.sh run --once`, `--until-idle`
-  or `--watch`, which needs `--no-merge` in this release, and
-  `runner start`, `runner print-launchd` and `runner print-cron`, which
-  print a launchd plist and a cron line for a scheduled runner. A scheduled
+  or `--watch`, which needs `--no-merge` in this release; `runner start`,
+  which starts `run --watch` detached; and `runner print-launchd` and
+  `runner print-cron`, which print a launchd plist and a cron line for a
+  scheduled runner. A scheduled
   run re-checks its launch context first; when the check fails it starts
   nothing and prints `RUNNER_STOPPED` with the reason.
 - The platform probes gain parts for the worker sandbox, the read-only
