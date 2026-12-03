@@ -522,6 +522,80 @@ artifacts:
   - Accept about 30.5 minutes for this part
   - under the 45-minute limit
   question_id: q-20261202T230505Z-1f9d8d
+- type: escalation-asked
+  captured_at: '2026-12-03T01:29:23Z'
+  question_id: q-20261203T012923Z-973a50
+  blocking: 'yes'
+  class: decision
+  command: /flow:start 356 (B21)
+  situation:
+  - 'Everything for #356 except B21 is done and CI is green at 7d30f3a6. B21 (paid
+    live probes'
+  - about 14 USD more
+  - 37.08 of the 40 cap) needs a read-only fine-grained token in Keychain and flow.factory.wor
+- type: escalation-resolved
+  captured_at: '2026-12-03T06:31:22Z'
+  escalation_field: options
+  outcome: 'Merge #356 without the live results and run B21 later'
+  question_id: q-20261203T012923Z-973a50
+- type: escalation-asked
+  captured_at: '2026-12-03T06:36:09Z'
+  question_id: q-20261203T063609Z-812320
+  blocking: 'yes'
+  class: decision
+  command: /flow:start 356 (B21)
+  situation: Merging without B21 needs 7 goal criteria made non-blocking (AC3 and
+    AC12 drop their live-result checks; AC13-AC17 must_pass false) and a follow-up
+    issue for the live probes.
+- type: escalation-resolved
+  captured_at: '2026-12-03T06:36:10Z'
+  escalation_field: options
+  outcome: Keep the goal; run B21 before merging
+  question_id: q-20261203T063609Z-812320
+- type: escalation-asked
+  captured_at: '2026-12-03T08:39:12Z'
+  question_id: q-20261203T083911Z-81eff4
+  blocking: 'yes'
+  class: decision
+  command: issue 356 B21 live probes
+  situation: The live probe runs for issue 356 need a read-only GitHub token in Keychain
+    (item flow-factory-worker). GitHub has no API to create one; it must be made on
+    the settings page.
+- type: escalation-resolved
+  captured_at: '2026-12-03T08:39:27Z'
+  escalation_field: options
+  outcome: Claude fills in the token form in Chrome; the user clicks Generate and
+    stores the value in Keychain
+  question_id: q-20261203T083911Z-81eff4
+- type: escalation-asked
+  captured_at: '2026-12-03T09:03:56Z'
+  question_id: q-20261203T090355Z-8bd47b
+  blocking: 'yes'
+  class: permission
+  command: issue 356 B21 live probes
+  situation: 'The read-only token is in Keychain and the engine reads it. The first
+    B21 step is the environment probe: it checks the token by sending three GitHub
+    writes built to be refused to synaptiai/synapti-mar'
+- type: escalation-resolved
+  captured_at: '2026-12-03T09:04:53Z'
+  escalation_field: options
+  outcome: Run the environment probe now; ask again before each paid platform probe
+  question_id: q-20261203T090355Z-8bd47b
+- type: escalation-asked
+  captured_at: '2026-12-03T09:09:48Z'
+  question_id: q-20261203T090948Z-5f2680
+  blocking: 'yes'
+  class: decision
+  command: issue 356 B21 step 5
+  situation: P16 part unavailable_refused needs a paid run (limit 0.10 USD) of probe
+    --platform --step p16-unavailable started by the user from a context where Claude
+    Code's sandbox cannot start. Without it every
+- type: escalation-resolved
+  captured_at: '2026-12-03T09:15:15Z'
+  escalation_field: options
+  outcome: Accept unavailable_refused resting on the launcher self-test refusal and
+    the control run (changes decision P16 unavailable_refused)
+  question_id: q-20261203T090948Z-5f2680
 ---
 
 ## Specification

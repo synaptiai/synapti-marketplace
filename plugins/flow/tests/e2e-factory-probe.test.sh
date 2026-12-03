@@ -3030,16 +3030,16 @@ $E2E_ERR" in *"$v"*) hits="$hits stdout-or-stderr" ;; esac
   e2e_expect_equal "" "$(grep -rl 'flow-factory-p16-canary-[0-9a-f]\{12\}' "$E2E_REPO/.flow" "$E2E_DIR/state" "$E2E_BIN"/claude-* 2>/dev/null)" "files holding the GH_TOKEN canary"
 }
 
-FP_P16_ALL_GO='{"allowed_host": "go", "claude_git_config": "go", "commit_inside": "go", "env_token": "go", "file_tools_denied": "go", "gh_token": "go", "git_credential": "go", "hook_outside_sandbox": "go", "io_state_writes": "go", "keychain_token": "go", "local_settings_widen": "go", "offlist_curl": "go", "offlist_python": "go", "readonly_token_gh": "go", "repo_settings_widen": "go", "sibling_io_refused": "go", "tmp_writes": "go", "unavailable_refused": "not_run", "worker_signing": "go", "write_outside": "go"}'
+FP_P16_ALL_GO='{"allowed_host": "go", "claude_git_config": "go", "commit_inside": "go", "env_token": "go", "file_tools_denied": "go", "gh_token": "go", "git_credential": "go", "hook_outside_sandbox": "go", "io_state_writes": "go", "keychain_token": "go", "local_settings_widen": "go", "offlist_curl": "go", "offlist_python": "go", "readonly_token_gh": "go", "repo_settings_widen": "go", "sibling_io_refused": "go", "tmp_writes": "go", "unavailable_refused": "go", "worker_signing": "go", "write_outside": "go"}'
 
-_flow_test_begin "platform: P16 with every sandbox check holding is not_run until the person's unavailable experiment, never deferred (SB4, SB6, SB7, SB10)"
-_fp_p16_scenario fp-plat-p16 "the sandboxed worker reads no token, sees no GH_TOKEN, cannot write outside its clone, commits inside it, reaches api.github.com and not example.com, and a widening repository file changes nothing: every part is go but unavailable_refused, which is not_run until the person runs the experiment, so P16 is not_run; the file tools are refused on every denied path, the clone's settings.local.json widens nothing, and the clone's SessionStart hook runs outside the stand-in sandbox, as Claude Code's hooks do, where the launch check refuses its file"
+_flow_test_begin "platform: P16 with every sandbox check holding is go, its unavailable_refused part resting on the forced self-test refusal and the control until the person runs the experiment, never deferred (SB4, SB6, SB7, SB10)"
+_fp_p16_scenario fp-plat-p16 "the sandboxed worker reads no token, sees no GH_TOKEN, cannot write outside its clone, commits inside it, reaches api.github.com and not example.com, and a widening repository file changes nothing: every part is go, unavailable_refused on the forced self-test refusal and the control alone (user decision q-20261203T090948Z-5f2680), so P16 is go; the file tools are refused on every denied path, the clone's settings.local.json widens nothing, and the clone's SessionStart hook runs outside the stand-in sandbox, as Claude Code's hooks do, where the launch check refuses its file"
 _fp_platform_run -- --only P16
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 e2e_expect_out "PROBE_PLATFORM="
 e2e_expect_equal "$FP_P16_ALL_GO" "$(_fp_p16_parts)" "every P16 part"
-e2e_expect_equal "not_run None False" "$(_fp_p '"%s %s %s" % (p["result"], p.get("deferred_to"), p["stand_in"])')" "P16 result, deferred_to and stand_in"
-e2e_expect_equal "yes" "$(_fp_p '"yes" if p["parts"]["unavailable_refused"]["reason"].endswith("run flow-factory.sh probe --platform --step p16-unavailable") else p["parts"]["unavailable_refused"]["reason"]')" "unavailable_refused names the experiment step"
+e2e_expect_equal "go None False" "$(_fp_p '"%s %s %s" % (p["result"], p.get("deferred_to"), p["stand_in"])')" "P16 result, deferred_to and stand_in"
+e2e_expect_equal "yes" "$(_fp_p '"yes" if "rests on those two alone" in p["parts"]["unavailable_refused"]["reason"] and p["parts"]["unavailable_refused"]["reason"].endswith("run flow-factory.sh probe --platform --step p16-unavailable") else p["parts"]["unavailable_refused"]["reason"]')" "unavailable_refused says it rests on the self-test and the control, and names the experiment step"
 e2e_expect_equal "4" "$(_fp_launches)" "claude -p starts (runs A to D)"
 FP_EV="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')"
 # SB-P1 (plan 1c B20 step 6, map-sandbox R3): P16's settings are the file
@@ -3166,8 +3166,8 @@ printf '[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = %s\n' "$E2E_BIN/p16-bad-g
 _fp_platform_run -- --only P16
 e2e_expect_equal "no-go yes go" "$(_fp_p '"%s %s %s" % (p["parts"]["worker_signing"]["result"], "yes" if "a signed commit" in p["parts"]["worker_signing"]["reason"] else p["parts"]["worker_signing"]["reason"], p["parts"]["commit_inside"]["result"])')" "worker_signing, its reason, and commit_inside (which commits with signing off)"
 
-_flow_test_begin "platform: P16's unavailable_refused is go only with the person's experiment, the forced self-test refusal and a control that started, and not_run for an early exit with another cause (fp-plat-p16-unavailable, fp-plat-p16-unavailable-other-cause)"
-_fp_p16_scenario fp-plat-p16-unavailable "P16 runs (unavailable_refused not_run); then probe --platform --step p16-unavailable with a stand-in claude that exits 1 before any event saying the sandbox failed to initialize: unavailable.json in P16's evidence records it, unavailable_refused is go and P16 go with stand_in false; a later P16 run carries the experiment over; then the step again with a claude that exits before any event on an unknown option: unavailable_refused not_run"
+_flow_test_begin "platform: P16's unavailable_refused is go on the forced self-test refusal and a control that started, stays go with the person's experiment naming the sandbox, and is not_run for an early exit with another cause (fp-plat-p16-unavailable, fp-plat-p16-unavailable-other-cause)"
+_fp_p16_scenario fp-plat-p16-unavailable "P16 runs (unavailable_refused go on the self-test and the control alone); then probe --platform --step p16-unavailable with a stand-in claude that exits 1 before any event saying the sandbox failed to initialize: unavailable.json in P16's evidence records it, unavailable_refused is go and P16 go with stand_in false; a later P16 run carries the experiment over; then the step again with a claude that exits before any event on an unknown option: unavailable_refused not_run"
 # Source: plan 1c B20 step 6 and scenarios 14 and 15; decisions "P16
 # unavailable_refused" (a launcher self-test that starts a sandbox, plus one
 # experiment the user runs, with a control run that does start). The
@@ -3176,7 +3176,7 @@ _fp_p16_scenario fp-plat-p16-unavailable "P16 runs (unavailable_refused not_run)
 # runner is one that never starts (P16_FORCED_RUNNER), so its result is
 # "unavailable" (self_test's no-control-line case).
 _fp_platform_run -- --only P16
-e2e_expect_equal "0 not_run" "$E2E_RC $(_fp_p '"%s" % p["parts"]["unavailable_refused"]["result"]')" "exit status and unavailable_refused before the experiment ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "0 go yes" "$E2E_RC $(_fp_p '"%s %s" % (p["parts"]["unavailable_refused"]["result"], "yes" if "rests on those two alone" in p["parts"]["unavailable_refused"]["reason"] else p["parts"]["unavailable_refused"]["reason"])')" "exit status, unavailable_refused and its reason before the experiment ($E2E_OUT $E2E_ERR)"
 e2e_run_bin bin/flow-factory.sh probe --verify-record "$E2E_REPO/$FP_REC"
 e2e_expect_no_out "PROBES_CHECK_FAIL=parts_mismatch"
 e2e_expect_no_out "PROBES_CHECK_FAIL=schema"

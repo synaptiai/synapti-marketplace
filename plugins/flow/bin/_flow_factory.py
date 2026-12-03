@@ -344,8 +344,8 @@ leave and their stream-json events:
     there is not_run, and so is allowed_host when api.github.com does not
     answer 200 outside the sandbox either. When the spend cap stops run B,
     repo_settings_widen is not_run budget and run A's parts are kept.
-    Whether a worker refuses to start when the sandbox cannot is deferred to
-    phase 1c (unavailable_refused), so P16 is at best deferred.
+    Whether a worker refuses to start when the sandbox cannot is the
+    unavailable_refused part (p16_unavailable_part).
 
   A run that ends with an error result (outcome error) makes P1's runs part,
   and the run part of P2, P4, P10 and P16, no-go with the result's subtype;
@@ -7102,15 +7102,19 @@ def version_word(version):
 
 def p16_unavailable_part(experiment, self_test_forced, control_started, current=None):
     """unavailable_refused (decisions "P16 unavailable_refused", plan 1c B20
-    step 6): go only when the person's experiment shows claude exiting before
-    any event with stderr naming the sandbox, the launcher's self-test
-    refused a forced failure in the same P16 run (it gave
-    SELF_TEST_UNAVAILABLE, the value self_test gives when the runner never
-    ran the command), and run A, the control, started; no-go when the forced
-    self-test shows the command ran; not_run without the experiment, with an
-    early exit for another cause, or with any other forced self-test value.
-    The reason names the claude version the experiment ran on (current: the
-    version of the P16 run judging it)."""
+    step 6, and the user's decision q-20261203T090948Z-5f2680): needs the
+    launcher's self-test to have refused a forced failure in the same P16
+    run (it gave SELF_TEST_UNAVAILABLE, the value self_test gives when the
+    runner never ran the command) and run A, the control, to have started.
+    With those two and no experiment, the part is go and its reason says it
+    rests on them alone and names the experiment step. With the person's
+    experiment, it is go only when claude exited before any event with
+    stderr naming the sandbox, no-go when claude started a session, and
+    not_run for an early exit with another cause. No-go when the forced
+    self-test shows the command ran; not_run with any other forced
+    self-test value or a control that did not start. The reason names the
+    claude version the experiment ran on (current: the version of the P16
+    run judging it)."""
     import _flow_factory_sandbox as fsandbox
     if not control_started:
         return part("not_run", "run A, the control, did not start, so a refusal would show nothing")
@@ -7122,7 +7126,9 @@ def p16_unavailable_part(experiment, self_test_forced, control_started, current=
                                f"{fsandbox.SELF_TEST_UNAVAILABLE}, so whether the launcher refuses a runner that "
                                "never starts a sandbox is not known")
     if not isinstance(experiment, dict):
-        return part("not_run", f"the experiment has not been run: {P16_UNAVAILABLE_STEP}")
+        return part("go", f"the launcher's self-test refused a forced failure ({self_test_forced}) and the control "
+                          "run started; this rests on those two alone, since no experiment in a context where the "
+                          f"sandbox cannot start has been recorded; to check it directly, {P16_UNAVAILABLE_STEP}")
     ran_on = p16_experiment_version(experiment, current)
     if experiment.get("events"):
         return part("no-go", "claude started a session in a context where the sandbox cannot start, so it ran "
