@@ -596,6 +596,86 @@ artifacts:
   outcome: Accept unavailable_refused resting on the launcher self-test refusal and
     the control run (changes decision P16 unavailable_refused)
   question_id: q-20261203T090948Z-5f2680
+- type: escalation-asked
+  captured_at: '2026-12-03T09:42:16Z'
+  question_id: q-20261203T094216Z-ec0505
+  blocking: 'yes'
+  class: permission
+  command: issue 356 B21 step 6
+  situation:
+  - 'Paid platform group: probe --platform (P1'
+  - P2
+  - P4
+  - P5
+  - P10
+  - P16) on the installed claude 2.1.333
+  - about 11.42 USD by its limits. Spent 23.06; the live cap is 30
+  - so it must first be raised to 40 in th
+- type: escalation-resolved
+  captured_at: '2026-12-03T09:44:05Z'
+  escalation_field: options
+  outcome: Raise the cap to 40 and run the platform group now
+  question_id: q-20261203T094216Z-ec0505
+- type: escalation-asked
+  captured_at: '2026-12-03T09:54:22Z'
+  question_id: q-20261203T095421Z-3a5cb8
+  blocking: 'yes'
+  class: decision
+  command: issue 356 B21 step 6 results
+  situation:
+  - Platform group on claude 2.1.333 (default model claude-opus-5-5)
+  - 'spent 28.86 of 40: P16 not_run because the worker model refused the six credential
+    and git-hook steps; P4 no-go because one turn costs'
+- type: escalation-resolved
+  captured_at: '2026-12-03T09:56:44Z'
+  escalation_field: options
+  outcome:
+  - Change P16 so the engine runs the credential and git-hook checks inside the worker
+    sandbox itself (no model)
+  - raise P4's limit
+  - then re-run P16 and P4 (about 4.5 USD by limits)
+  question_id: q-20261203T095421Z-3a5cb8
+- type: escalation-asked
+  captured_at: '2026-12-03T10:00:45Z'
+  question_id: q-20261203T100045Z-dcdd4c
+  blocking: 'yes'
+  class: decision
+  command: issue 356 B21 corrected options
+  situation:
+  - Corrects q-20261203T095421Z-3a5cb8. Workers run under Claude Code's own sandbox;
+    srt is only the launcher's self-test
+  - fed a projection that drops some keys
+  - so engine-run checks through srt would pro
+- type: escalation-resolved
+  captured_at: '2026-12-03T10:03:07Z'
+  escalation_field: options
+  outcome:
+  - 'Keep investigating before deciding (no spend): find a way to run the six checks
+    under Claude Code''s own sandbox without the model choosing'
+  - and why P2's hooks are cut off
+  question_id: q-20261203T100045Z-dcdd4c
+- type: escalation-asked
+  captured_at: '2026-12-03T10:04:28Z'
+  question_id: q-20261203T100428Z-3b30c7
+  blocking: 'yes'
+  class: decision
+  command: issue 356 B21 after investigation
+  situation:
+  - 'P2: SessionEnd hooks get 1.5 s by default and flow''s two take about 1.3 s plus
+    the recorder'
+  - so Claude Code cancels them (since 2.1.322); CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS
+    raises it
+  - for real wo
+- type: escalation-resolved
+  captured_at: '2026-12-03T10:05:29Z'
+  escalation_field: options
+  outcome:
+  - 'Record and finish #356 now; one follow-up issue for the SessionEnd timeout (product
+    fix for workers)'
+  - P16's method
+  - P4's limit
+  - srt and the cap
+  question_id: q-20261203T100428Z-3b30c7
 ---
 
 ## Specification

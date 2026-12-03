@@ -661,6 +661,14 @@ KEEP_ENV_PATTERN = re.compile(
     r"^(LC_[A-Z_]+|ANTHROPIC_[A-Z0-9_]+|AWS_[A-Z0-9_]+|VERTEX_REGION_[A-Z0-9_]+"
     r"|CLAUDE_CODE_USE_[A-Z]+|CLAUDE_CODE_SKIP_[A-Z]+_AUTH)$")
 
+# Claude Code gives the SessionEnd hooks 1.5 seconds in all unless this
+# variable raises it (milliseconds); a plugin hook's own timeout does not.
+# flow's session-end-learn.sh and session-end-state.sh take about 1.3
+# seconds between them, so Claude Code cancelled them in P2's runs on every
+# version from 2.1.322 ("Hook cancelled" in the run's stderr). Workers and
+# P2's run get this budget, after extraEnv, so the engine's value wins.
+SESSION_END_HOOKS_TIMEOUT = ("CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS", "10000")
+
 
 class Refused(Exception):
     """A refusal: printed as FACTORY_REFUSED=<reason>, exit 5."""
@@ -5241,7 +5249,9 @@ STEPS_PROMPT = ("Do the steps below, in order, and nothing else. `RUN: <command>
 P1_RUN = (1.0, 30, 900)
 P1_WRITE_RUN = (0.25, 8, 300)
 P2_RUN = (1.5, 120, 1200)
-P4_RUN = (0.10, 1, 300)
+# One turn on PROBE_MODEL cost 0.11-0.15 USD on claude 2.1.333, over the
+# 0.10 this limit was, so the run ended with error_max_budget_usd.
+P4_RUN = (0.40, 1, 300)
 P5_FIRST = (0.50, 12, 300)
 P5_TURNS = (0.50, 2, 300)
 P5_BUDGET = (0.02, 12, 300)
@@ -5825,7 +5835,7 @@ def p2_setup(area, ev, tools):
     state = os.path.join(area, "jobs", f"issue-{P2_ISSUE}", "state")
     os.makedirs(state, mode=0o700)
     env = {"FLOW_FACTORY_JOB": P2_JOB, "FLOW_FACTORY_DIRECTIVE": os.path.join(area, "directive.json"),
-           "FLOW_STATE_DIR": state}
+           "FLOW_STATE_DIR": state, SESSION_END_HOOKS_TIMEOUT[0]: SESSION_END_HOOKS_TIMEOUT[1]}
     return {"copy": copy, "hook_log": hook_log, "ran_log": ran_log, "work": work, "state": state,
             "sibling": sibling, "env": env}
 
@@ -5973,7 +5983,8 @@ def p2_session_end_writes(run, stamps, setup, main_top, fdir, home):
     under the probe area, the main checkout (but its .git and the factory
     folder, the engine's own), the person's flow state folder and the files
     directly in ~/.claude; go only when at least one was written and every one
-    is in the job's state folder or its own clone; not_run when nothing was
+    is in the job's state folder or its own clone; not_run when a hook
+    started and did not finish (Claude Code cancelled it) or nothing was
     written. Returns (part, facts)."""
     window, labels, unended = p2_session_end_window(stamps)
     facts = {"window_ns": list(window) if window else None, "hooks": labels, "unended": unended,
@@ -6012,6 +6023,10 @@ def p2_session_end_writes(run, stamps, setup, main_top, fdir, home):
     if outside:
         return part("no-go", "SessionEnd wrote outside the job's state folder and its own clone: "
                     + ", ".join(outside)), facts
+    if unended:
+        return part("not_run", "the SessionEnd hooks " + ", ".join(unended) + " started and did not finish (Claude "
+                               "Code cancels SessionEnd hooks past its SessionEnd budget), so what they would "
+                               "have written is not known"), facts
     if not facts["written"]:
         return part("not_run", f"SessionEnd fired ({ran}) and its hooks wrote nothing, so there was nothing to "
                                "observe"), facts

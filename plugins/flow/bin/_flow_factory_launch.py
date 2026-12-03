@@ -337,6 +337,8 @@ def worker_env(base, *, record_interpreter, install, job, directive, paths, extr
         # after extraEnv, so neither it nor the person's value wins. Claude
         # Code resets TMPDIR for sandboxed commands and reads this name.
         "CLAUDE_CODE_TMPDIR": jobs.worker_tmp_path(io_dir),
+        # Enough time for flow's SessionEnd hooks to finish (ff's comment).
+        ff.SESSION_END_HOOKS_TIMEOUT[0]: ff.SESSION_END_HOOKS_TIMEOUT[1],
     })
     # The slot the launch took gives the ports at each launch (map-clones
     # R2), after extraEnv, so the engine's values win; a job with no slot

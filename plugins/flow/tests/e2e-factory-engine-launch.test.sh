@@ -1562,18 +1562,22 @@ if la_run SB-L22; then
 # Claude Code ignores a TMPDIR override for sandboxed commands and reads
 # CLAUDE_CODE_TMPDIR from its own environment.
 fe_new sb-l22-tmp-folder
-e2e_describe "the job's temp folder already exists with mode 0755; extraEnv names CLAUDE_CODE_TMPDIR and the person's environment sets it to /tmp/person; a worker launch"
+e2e_describe "the job's temp folder already exists with mode 0755; extraEnv names CLAUDE_CODE_TMPDIR and CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS, and the person's environment sets them to /tmp/person and 1500; a worker launch: the engine's values win for both"
 la_seed
 la_plugin 'RUN: true'
-la_settings '.flow.factory.worker.extraEnv = ["CLAUDE_CODE_TMPDIR"]'
+la_settings '.flow.factory.worker.extraEnv = ["CLAUDE_CODE_TMPDIR", "CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS"]'
 fe_worker_says "worker-result=$LA_SUCCESS"
 SB_T=$(sb_tmp)
 mkdir -m 755 "$SB_T"
-e2e_run_bin CLAUDE_CODE_TMPDIR=/tmp/person bin/flow-factory.sh launch "$LA_ID"
+e2e_run_bin CLAUDE_CODE_TMPDIR=/tmp/person CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS=1500 bin/flow-factory.sh launch "$LA_ID"
 e2e_expect_line "LAUNCHED directive=$LA_ID"
 la_wait
 e2e_expect_equal 21 "${#SB_T}" "the folder path's length in bytes"
 e2e_expect_equal "$SB_T" "$(la_env_value 1 CLAUDE_CODE_TMPDIR)" "the worker's CLAUDE_CODE_TMPDIR"
+# Source: code.claude.com/docs/en/hooks.md and env-vars.md: SessionEnd hooks
+# get 1.5 s in all unless CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS raises it;
+# P2's runs showed flow's two hooks cancelled at that default.
+e2e_expect_equal "10000" "$(la_env_value 1 CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS)" "the worker's SessionEnd hook budget"
 e2e_expect_equal "dir 700 $(id -u)" "$(sb_kind "$SB_T")" "the folder's kind, mode and owner"
 SB_S=$(sb_settings)
 SB_IO=$(la_jq "$LA_J/job.json" .io_dir)

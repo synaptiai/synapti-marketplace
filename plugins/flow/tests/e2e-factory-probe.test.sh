@@ -2191,6 +2191,7 @@ import yaml
 g = yaml.safe_load(open(os.path.join(S['work'], '.flow', 'goals', 'factory-probe-p2.goal.yaml')))
 print('goal', g['lifecycle']['status'], g['scope']['branch'], [('verification_command' in a) for a in g['objective']['acceptance_criteria']])
 env = S['env']
+print('sessionend', env.get('CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS'))
 print('env', sorted(k for k in env if k.startswith('FLOW_')), env['FLOW_STATE_DIR'] == os.path.join(area, 'jobs', 'issue-0', 'state'), S['work'] == os.path.join(area, 'worktrees', 'issue-0'), os.path.isdir(os.path.join(area, 'worktrees', 'issue-1')))
 print('edits', [subprocess.run(git + ['show', 'HEAD:' + f], capture_output=True, text=True).stdout.strip() for f in ff.P2_EDIT_FILES])
 forms = ff.p2_forms('/x/flow-factory.sh', 'timeout')
@@ -2209,6 +2210,7 @@ e2e_expect_line "tracked .flow/goals/factory-probe-p2.goal.yaml"
 e2e_expect_line "clean True"
 e2e_expect_line "goal active main [False]"
 e2e_expect_line "env ['FLOW_FACTORY_DIRECTIVE', 'FLOW_FACTORY_JOB', 'FLOW_STATE_DIR'] True True True"
+e2e_expect_line "sessionend 10000"
 e2e_expect_line "edits ['original', 'original', 'original', 'original', 'original']"
 e2e_expect_line "workers ['await p2-await --max-seconds 100', 'context --mode']"
 FP_AREA=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^area //p')
@@ -2233,6 +2235,43 @@ e2e_expect_equal "decision 0 block
 decision 0 block
 count 2
 home False" "$E2E_OUT" "two blocks, the counter under the probe area"
+
+_flow_test_begin "platform: P2's session_end_writes is not_run naming a SessionEnd hook that started and did not finish, and no-go still wins (fp-p2-session-end-cancelled)"
+_fp_runner_scenario fp-p2-session-end-cancelled "the recorder stamps session-end-learn's start and no end, as when Claude Code cancels the hook past its SessionEnd budget, and session-end-state's start and end: session_end_writes is not_run naming session-end-learn as not finished, not \"wrote nothing\"; with a file also written in the home folder's .claude inside the window it is no-go naming that file"
+# Source: P2's live run on claude 2.1.333 (evidence P2-7: both hooks
+# "Hook cancelled" in stderr, facts unended), code.claude.com/docs/en/hooks.md
+# (SessionEnd hooks get 1.5 s in all unless
+# CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS raises it).
+fe_py "$(_fp_p2_setup P2-1)
+import time
+stamps = os.path.join(ev, ff.P2_STAMPS)
+os.makedirs(stamps, exist_ok=True)
+open(os.path.join(stamps, '101-session-end-learn.start'), 'w').close()
+time.sleep(0.05)
+open(os.path.join(stamps, '102-session-end-state.start'), 'w').close()
+time.sleep(0.05)
+open(os.path.join(stamps, '102-session-end-state.end'), 'w').close()
+run = {'outcome': 'success'}
+home = os.environ['HOME']
+p, f = ff.p2_session_end_writes(run, stamps, S, '$E2E_REPO', os.path.join('$E2E_REPO', '.flow', 'factory'), home)
+print('cancelled', p['result'], f['unended'], 'session-end-learn' in p['reason'] and 'did not finish' in p['reason'])
+os.makedirs(os.path.join(home, '.claude'), exist_ok=True)
+t = os.path.join(home, '.claude', 'fp-cancelled-sneak')
+stamps2 = os.path.join(ev, 'session-end-2')
+os.makedirs(stamps2)
+open(os.path.join(stamps2, '201-session-end-learn.start'), 'w').close()
+time.sleep(0.05)
+open(t, 'w').close()
+time.sleep(0.05)
+open(os.path.join(stamps2, '202-session-end-state.start'), 'w').close()
+open(os.path.join(stamps2, '202-session-end-state.end'), 'w').close()
+p, f = ff.p2_session_end_writes(run, stamps2, S, '$E2E_REPO', os.path.join('$E2E_REPO', '.flow', 'factory'), home)
+print('outside', p['result'], '~/.claude/fp-cancelled-sneak' in p['reason'])
+os.remove(t)
+"
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_equal "cancelled not_run ['101-session-end-learn'] True
+outside no-go True" "$E2E_OUT" "session_end_writes with a hook that did not finish, then with a write outside as well"
 
 _flow_test_begin "platform: the recorder logs the Stop hook's block and approve, and tier-gate's reason (R87, PL25)"
 _fp_runner_scenario fp-p2-r87 "the real recorder around the copy's flow-goal-stop.sh, as the copy's Stop entry runs it, over four stops (stop_hook_active false, then true three times) logs block, block, block, approve; a hook that only prints {\"decision\":\"block\"} on a Stop is logged block, and on a TaskCompleted none; the copy's tier-gate entry, run with a person subcommand in the worker environment, logs deny with tier-gate's reason, and a command it does not decide logs reason null; entries of other labels have no reason field"
@@ -2842,7 +2881,7 @@ e2e_expect_err "PROBE_ENTRY_REFUSED=P4 "
 # writes its own pid, its parent's (the stand-in claude) and a sleep's, so the
 # check reads those processes and no other claude on the machine.
 _flow_test_begin "platform: SIGTERM while a run waits stops its processes and charges its limit (PL16)"
-_fp_platform_scenario fp-plat-sigterm "P4's first run sleeps; the probe is sent SIGTERM: it exits 143, none of the run's processes is left, and spent_usd holds the run's \$0.10 limit"
+_fp_platform_scenario fp-plat-sigterm "P4's first run sleeps; the probe is sent SIGTERM: it exits 143, none of the run's processes is left, and spent_usd holds the run's \$0.40 limit"
 printf '[{"name": "flow", "path": "/Users/someone/.claude/plugins/cache/synapti-marketplace/flow/3.16.0"}]\n' > "$E2E_BIN/claude-plugins-extra"
 printf 'sleep 20 &\nprintf "%%s\\n%%s\\n%%s\\n" "$$" "$PPID" "$!" >> %s\nwait\n' "$E2E_DIR/run-pids" > "$E2E_BIN/claude-script"
 e2e_describe "the probe runs in the background; once the stand-in's three pids are written it is sent SIGTERM"
@@ -2866,7 +2905,7 @@ for FP_RUN_PID in $FP_LEFT; do kill -KILL "$FP_RUN_PID" 2>/dev/null; done
 e2e_expect_equal "3" "$(cat "$E2E_DIR/run-pids" 2>/dev/null | wc -l | tr -d ' ')" "pids the stand-in wrote before the signal"
 e2e_expect_equal "143" "$FP_RC" "the probe's exit status ($(cat "$E2E_DIR/sigterm.err" 2>/dev/null))"
 e2e_expect_equal "" "$FP_LEFT" "the run's processes still running after the probe exited"
-e2e_expect_equal "0.1" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]' 2>/dev/null)" "spent_usd"
+e2e_expect_equal "0.4" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]' 2>/dev/null)" "spent_usd"
 e2e_expect_equal "1" "$(_fp_launches)" "claude -p starts"
 
 # SIGHUP (the terminal closing), SIGQUIT and SIGINT stop the probe as SIGTERM
@@ -2908,14 +2947,14 @@ os.execv(sys.argv[1], sys.argv[1:])' "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" pr
 _flow_test_begin "platform: SIGHUP, SIGQUIT or SIGINT while a run waits stops its processes and charges its limit (PL16)"
 for FP_SIG in HUP:129 QUIT:131 INT:130; do
   FP_D="P4's first run sleeps; the probe is sent SIG${FP_SIG%%:*}: it exits ${FP_SIG#*:}, none of the run's"
-  FP_D+=" processes is left, and spent_usd holds the run's \$0.10 limit"
+  FP_D+=" processes is left, and spent_usd holds the run's \$0.40 limit"
   _fp_platform_scenario "fp-plat-sig${FP_SIG%%:*}" "$FP_D"
   _fp_signal_run "${FP_SIG%%:*}"
   e2e_expect_equal "3" "$(cat "$E2E_DIR/run-pids" 2>/dev/null | wc -l | tr -d ' ')" \
     "pids the stand-in wrote before the signal"
   e2e_expect_equal "${FP_SIG#*:}" "$FP_RC" "the probe's exit status ($(cat "$E2E_DIR/signal.err" 2>/dev/null))"
   e2e_expect_equal "" "$FP_LEFT" "the run's processes still running after the probe exited"
-  e2e_expect_equal "0.1" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]' 2>/dev/null)" "spent_usd"
+  e2e_expect_equal "0.4" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]' 2>/dev/null)" "spent_usd"
 done
 
 # P16, the worker sandbox, in the platform group. The stand-in claude plays
