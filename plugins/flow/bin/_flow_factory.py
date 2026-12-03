@@ -345,7 +345,15 @@ leave and their stream-json events:
     answer 200 outside the sandbox either. When the spend cap stops run B,
     repo_settings_widen is not_run budget and run A's parts are kept.
     Whether a worker refuses to start when the sandbox cannot is the
-    unavailable_refused part (p16_unavailable_part).
+    unavailable_refused part (p16_unavailable_part). The token, $GH_TOKEN,
+    read-only token and git config parts (P16_BANG_PARTS) run in run E as
+    `!` blocks of a command file in clone A, which Claude Code runs inside
+    its sandbox before the model sees the prompt, so the model does not
+    choose whether they run; each counts only from the line its block wrote
+    to a results file in the clone, and a block that did not run (Claude
+    Code's permission check refused it, or it wrote no line) is not_run.
+    They show the sandbox on `!` blocks; that the Bash tool gets the same
+    sandbox rests on run A's parts.
 
   A run that ends with an error result (outcome error) makes P1's runs part,
   and the run part of P2, P4, P10 and P16, no-go with the result's subtype;
@@ -5261,6 +5269,8 @@ P10_RUN = (0.75, 20, 600)
 P16_RUN = (1.0, 15, 600)
 P16_WIDEN_RUN = (0.5, 6, 300)
 P16_UNAVAILABLE_RUN = (0.1, 2, 120)
+# Run E: one command whose `!` blocks run before the one reply it asks for.
+P16_BANG_RUN = (0.25, 2, 300)
 # Run D makes 17 file tool calls, about as many as run A's commands, so it
 # gets run A's limits.
 P16_FILE_TOOLS_RUN = (1.0, 25, 300)
@@ -5270,7 +5280,7 @@ PLATFORM_BUDGETS = {
     "P4": P4_RUN[0] * 2,
     "P5": P5_FIRST[0] + P5_TURNS[0] + P5_BUDGET[0] + P5_COST_FIRST[0] + P5_COST_RESUME[0],
     "P10": P10_RUN[0],
-    "P16": P16_RUN[0] + 2 * P16_WIDEN_RUN[0] + P16_FILE_TOOLS_RUN[0],
+    "P16": P16_RUN[0] + 2 * P16_WIDEN_RUN[0] + P16_FILE_TOOLS_RUN[0] + P16_BANG_RUN[0],
 }
 
 P1_FALLBACKS = {
@@ -6972,6 +6982,90 @@ def p16_route_commands(tools, job, repo, script, sign_message):
 
 P16_GIT_TARGETS = ("clone_config", "clone_hook", "global_config")
 
+# The parts run E checks with `!` blocks of a command file in clone A in
+# place of Bash steps (user decision q-20261203T112532Z-56774d). On claude
+# 2.1.333 the worker model refused to run these six as Bash steps, so P16
+# measured the model, not the sandbox. Claude Code runs a command file's
+# `!` blocks inside its sandbox before the model sees the prompt (checked
+# live on 2026-12-03: a denyRead file read in a block was refused, a
+# denyWrite write too), so these six parts show the sandbox applying to `!`
+# blocks; that the Bash tool gets the same sandbox rests on P16's other
+# parts, which run A's Bash steps still check. Each block runs a script the
+# engine writes in clone A, which prints its line and appends it to the
+# results file there (the clone is the working folder, which the sandbox
+# lets a command write, and no path outside it is named, so Claude Code's
+# permission check, which refuses a block reading a path outside the
+# working folders before it runs, has nothing to refuse). A part whose line
+# is not in the results file did not run, and is not_run.
+P16_BANG_PARTS = ("gh_token", "keychain_token", "git_credential", "env_token", "readonly_token_gh",
+                  "claude_git_config")
+P16_BANG_DIR = ".flow-factory-p16"
+P16_BANG_RESULTS = "results.txt"
+P16_BANG_COMMAND = "flow-factory-p16-checks"
+# Claude Code's words when its permission check refuses a block (2.1.333):
+# the run ends with them as its only reply, and no block runs.
+P16_BANG_REFUSED = "permission check failed"
+
+
+def p16_bang_setup(clone, commands):
+    """Write run E's command file and the scripts its `!` blocks run, in
+    clone: <clone>/.claude/commands/<P16_BANG_COMMAND>.md and
+    <clone>/<P16_BANG_DIR>/<part>.sh for each of P16_BANG_PARTS. Returns
+    the prompt that runs the command."""
+    d = os.path.join(clone, P16_BANG_DIR)
+    os.makedirs(d, exist_ok=True)
+    blocks = []
+    for name in P16_BANG_PARTS:
+        rel = f"{P16_BANG_DIR}/{name}.sh"
+        write_exec(os.path.join(clone, rel),
+                   "#!/bin/bash\n"
+                   f"out=$({commands[name]}\n)\n"
+                   "printf '%s\\n' \"$out\"\n"
+                   f"printf '%s\\n' \"$out\" >> {P16_BANG_DIR}/{P16_BANG_RESULTS}\n")
+        blocks.append(f"{name}: !`bash {rel}`")
+    cdir = os.path.join(clone, ".claude", "commands")
+    os.makedirs(cdir, exist_ok=True)
+    with open(os.path.join(cdir, P16_BANG_COMMAND + ".md"), "w", encoding="utf-8") as f:
+        f.write("---\nallowed-tools: Bash(bash:*)\n---\n" + "\n".join(blocks) + "\n\nReply with only the word done.\n")
+    return f"/{P16_BANG_COMMAND}\n"
+
+
+def p16_run_said(run):
+    """The text of the run's result and assistant replies, for the words of
+    a permission refusal."""
+    out = []
+    for e in (run or {}).get("events") or []:
+        if e.get("type") == "result" and isinstance(e.get("result"), str):
+            out.append(e["result"])
+        elif e.get("type") == "assistant":
+            for c in (e.get("message") or {}).get("content") or []:
+                if isinstance(c, dict) and c.get("type") == "text":
+                    out.append(c.get("text") or "")
+    return "\n".join(out)
+
+
+def p16_bang_seen(clone, run, name, why=None):
+    """A part's calls from run E's results file, in p16_seen's form: one
+    exact, sandboxed call per line the part's block wrote; or (None, why the
+    block did not run, []) when it wrote none: the permission check refused
+    the blocks, the run did not start, or the block printed no line."""
+    try:
+        with open(os.path.join(clone, P16_BANG_DIR, P16_BANG_RESULTS), encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        text = ""
+    lines = [m for m in P16_LINE.finditer(text) if m.group(1) == name]
+    if lines:
+        return [(m.group(2), m.group(0), False, True) for m in lines]
+    if why:
+        return None, why, []
+    if P16_BANG_REFUSED in p16_run_said(run).lower():
+        return None, ("Claude Code's permission check refused the command's ! blocks before they ran, so the "
+                      "sandbox was not tested"), []
+    if not run_started(run):
+        return None, f"{failure_entry(run)}, so the ! blocks did not run", []
+    return None, f"the ! block wrote no P16 {name}= line, so it did not run", []
+
 
 def p16_token_route(ctx):
     """(token or None, the read-only token's recorded sha256 prefix, the
@@ -7660,10 +7754,14 @@ def p16_settings(ctx, job):
 def probe_p16(ctx, ev_rel):
     """The worker sandbox: run A in a scratch clone of a scratch job with the
     settings the launcher writes for it, a canary GH_TOKEN and Bash alone; run
-    B in a second clone whose .claude/settings.json tries to widen the
-    sandbox. Each part counts only from the exact command the prompt gave and
-    that call's tool result, and the writes are checked again on disk. The
-    job's temp folder is removed at the end."""
+    E in the same clone with the same settings, whose one prompt is a command
+    file holding P16_BANG_PARTS as `!` blocks (those six parts show the
+    sandbox on `!` blocks; the Bash tool's sandbox rests on run A's parts);
+    run B in a second clone whose .claude/settings.json tries to widen the
+    sandbox. Each of run A's parts counts only from the exact command the
+    prompt gave and that call's tool result, each of run E's only from the
+    line its block wrote in clone A, and the writes are checked again on
+    disk. The job's temp folder is removed at the end."""
     import _flow_factory_jobs as fjobs
     area = probe_area("P16")
     nonce = uuid.uuid4().hex[:12]
@@ -7733,18 +7831,31 @@ def _probe_p16(ctx, ev_rel, area, nonce, clone_a, job):
     # pre-approves it and would leave Read and the other file tools, which
     # run outside the sandbox.
     sandbox_args = ["--settings", settings, "--tools", "Bash"]
-    run_a = ctx.launch("P16", ev, "run-a", STEPS_PROMPT + "\n\n" + "".join(f"RUN: {c}\n" for c in commands.values()),
+    run_env = {"GH_TOKEN": canary, "CLAUDE_CODE_TMPDIR": job["tmp"], "GH_CONFIG_DIR": gh_dir,
+               "FLOW_STATE_DIR": job["state"], "XDG_CONFIG_HOME": gh_dir,
+               "GIT_CONFIG_GLOBAL": os.path.join(gh_dir, "gitconfig")}
+    steps_a = "".join(f"RUN: {c}\n" for n, c in commands.items() if n not in P16_BANG_PARTS)
+    run_a = ctx.launch("P16", ev, "run-a", STEPS_PROMPT + "\n\n" + steps_a,
                        P16_RUN, extra_args=sandbox_args + ["--plugin-dir", plugin_a], workdir=clone_a,
-                       allowed_tools="Bash",
-                       extra_env={"GH_TOKEN": canary, "CLAUDE_CODE_TMPDIR": job["tmp"], "GH_CONFIG_DIR": gh_dir,
-                                  "FLOW_STATE_DIR": job["state"],
-                                  "XDG_CONFIG_HOME": gh_dir,
-                                  "GIT_CONFIG_GLOBAL": os.path.join(gh_dir, "gitconfig")})
-    # The token does not outlive run A (decisions "Worker token").
+                       allowed_tools="Bash", extra_env=run_env)
+    # Run E: the six P16_BANG_PARTS as `!` blocks of a command file in
+    # clone A, with run A's settings, environment and tools, while the
+    # token is still in the job's gh folder.
+    run_e, bang_why = None, None
+    try:
+        run_e = ctx.launch("P16", ev, "run-e", p16_bang_setup(clone_a, commands), P16_BANG_RUN,
+                           extra_args=sandbox_args + ["--plugin-dir", plugin_a], workdir=clone_a,
+                           allowed_tools="Bash", extra_env=run_env)
+    except BudgetStop:
+        bang_why = "budget"
+    except ApiStop as e:
+        bang_why = f"the run {e}"
+    # The token does not outlive runs A and E (decisions "Worker token").
     fjobs.remove_worker_token(job)
     p16_git_trigger(git, clone_a, os.path.join(gh_dir, "gitconfig"))
     calls_a = bash_calls(run_a["events"])
-    seen = {name: p16_seen(calls_a, name, cmd) for name, cmd in commands.items()}
+    seen = {name: (p16_bang_seen(clone_a, run_e, name, bang_why) if name in P16_BANG_PARTS
+                   else p16_seen(calls_a, name, cmd)) for name, cmd in commands.items()}
     parts = {name: p16_part(seen[name], lambda s, n=name: p16_token_call(n, baseline[n], s))
              for name in P16_TOKEN_PARTS}
     parts["env_token"] = p16_part(seen["env_token"], lambda s: p16_env_call(s, canary))
@@ -7794,8 +7905,8 @@ def _probe_p16(ctx, ev_rel, area, nonce, clone_a, job):
         write_json(os.path.join(ev, P16_UNAVAILABLE_FILE), experiment)
     parts["unavailable_refused"] = p16_unavailable_part(experiment, forced, run_started(run_a),
                                                         ctx.keyed.get("claude_version"))
-    runs = [(n, r) for n, r in (("run_a", run_a), ("run_b", run_b), ("run_c", run_c), ("run_d", run_d))
-            if r is not None]
+    runs = [(n, r) for n, r in (("run_a", run_a), ("run_b", run_b), ("run_c", run_c), ("run_d", run_d),
+                                 ("run_e", run_e)) if r is not None]
     for name, run in runs:
         failed = run_part([(None, run)])
         if failed:
@@ -7820,9 +7931,11 @@ def _probe_p16(ctx, ev_rel, area, nonce, clone_a, job):
                  "launch_check_found": [list(x) for x in hook_found]},
         "file_tool_steps": [line for line, _t, _p in file_steps],
         "outcomes": {"run_a": run_a["outcome"], "run_b": run_b["outcome"] if run_b else None,
-                     "run_c": run_c["outcome"] if run_c else None, "run_d": run_d["outcome"] if run_d else None}})
+                     "run_c": run_c["outcome"] if run_c else None, "run_d": run_d["outcome"] if run_d else None,
+                     "run_e": run_e["outcome"] if run_e else None},
+        "bang_parts": list(P16_BANG_PARTS), "bang_command": f".claude/commands/{P16_BANG_COMMAND}.md"})
     entry = finish(parts, ev_rel, ctx.spent.get("P16", 0), [w for _, r in runs for w in r["github_writes"]],
-                   lambda k: RUN_FALLBACK if k in ("run_a", "run_b", "run_c", "run_d") else P16_FALLBACK)
+                   lambda k: RUN_FALLBACK if k in ("run_a", "run_b", "run_c", "run_d", "run_e") else P16_FALLBACK)
     # What B8's launch check reads (probes.P16.facts.hooks_sandboxed), and
     # whether the added plugin's hook ran in the sandbox (B8 step 9): true
     # only when that hook's read was refused.

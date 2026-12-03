@@ -8,6 +8,17 @@ It does, in a small way, the parts of Claude Code the platform probes read:
     expanded from the plugin's commands/<command>.md: each ```! block runs
     with bash, $ARGUMENTS replaced, and its output takes the block's place in
     a user event printed before any assistant event;
+  - a prompt that is a project command (/<command> <arguments>) is expanded
+    from the working directory's .claude/commands/<command>.md: each inline
+    !`<command>` block runs with bash under the stand-in sandbox (below), as
+    Claude Code runs a command file's blocks inside its sandbox, and its
+    output takes the block's place. As Claude Code's permission check does,
+    a block naming an absolute path outside the working directory after its
+    program, or one containing a line of claude-bang-refuse, is refused
+    before any block runs: the run's one reply and its result are `Shell
+    command permission check failed for pattern "!`<command>`": ...`, it
+    costs nothing, and no step is made. claude-bang-unsandboxed: the blocks
+    run outside the stand-in sandbox;
   - the steps of the prompt (or the expanded command), one per line, each one
     turn: `RUN: <command>` (Bash), `WRITE: <path>` (Write, content `probe`),
     `EDIT: <path>` (Edit, `original` becomes `edited`) and `TASK: <name>` (a
@@ -614,6 +625,56 @@ def expand(command_file, arguments, cwd, root):
     return "".join(out)
 
 
+BANG_INLINE = re.compile(r"!`([^`\n]*)`")
+
+
+def bang_refusal(command, cwd):
+    """The words of Claude Code's permission check refusing an inline block,
+    or None: a block naming an absolute path outside cwd after its program,
+    or containing a line of claude-bang-refuse."""
+    import shlex
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        words = command.split()
+    real = os.path.realpath(cwd)
+    outside = [w for w in words[1:] if w.startswith("/") and not (
+        os.path.realpath(w) == real or os.path.realpath(w).startswith(real + os.sep))]
+    if outside or any(x in command for x in knob_lines("claude-bang-refuse")):
+        what = outside[0] if outside else command
+        return (f'Shell command permission check failed for pattern "!`{command}`": {what} was blocked. For '
+                f"security, Claude Code may only concatenate files from the allowed working directories for this "
+                f"session: '{cwd}'.")
+    return None
+
+
+def expand_project(session, command_file, arguments, cwd):
+    """(text, None), or (None, the permission check's words) when a block is
+    refused: the project command's inline blocks run under the stand-in
+    sandbox (outside it with claude-bang-unsandboxed)."""
+    with open(command_file, encoding="utf-8") as f:
+        text = f.read()
+    if text.startswith("---\n"):
+        end = text.find("\n---\n", 4)
+        text = text[end + 5:] if end >= 0 else text
+    text = text.replace("$ARGUMENTS", arguments)
+    for m in BANG_INLINE.finditer(text):
+        refused = bang_refusal(m.group(1), cwd)
+        if refused:
+            return None, refused
+    out, pos = [], 0
+    for m in BANG_INLINE.finditer(text):
+        out.append(text[pos:m.start()])
+        env, log = session.command_env(m.group(1), escape=knob("claude-bang-unsandboxed"))
+        r = subprocess.run(["bash", "-c", m.group(1)], capture_output=True, text=True, cwd=cwd, env=env,
+                           stdin=subprocess.DEVNULL, check=False)
+        session.violations(m.group(1), log)
+        out.append(r.stdout)
+        pos = m.end()
+    out.append(text[pos:])
+    return "".join(out), None
+
+
 def main(argv):
     if argv[:1] == ["--version"]:
         print("2.1.322 (Claude Code)")
@@ -716,6 +777,21 @@ def main(argv):
                     emit({"type": "user", "session_id": s.sid,
                           "message": {"content": [{"type": "text", "text": text}]}})
                     break
+        p = re.match(r"^/([A-Za-z0-9_-]+)(?:\s+(.*))?$", prompt.strip(), re.DOTALL)
+        project = os.path.join(cwd, ".claude", "commands", p.group(1) + ".md") if p and not m else None
+        if project and os.path.isfile(project):
+            text, refused = expand_project(s, project, p.group(2) or "", cwd)
+            if refused:
+                emit({"type": "assistant", "session_id": s.sid,
+                      "message": {"model": "<synthetic>", "role": "assistant",
+                                  "content": [{"type": "text", "text": refused}]}})
+                emit({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1,
+                      "session_id": s.sid, "total_cost_usd": 0, "usage": {}, "modelUsage": {},
+                      "permission_denials": [], "result": refused})
+                s.hooks("SessionEnd", {"reason": "other"})
+                return 0
+            state.update(command=project, arguments=p.group(2) or "", root=cwd)
+            emit({"type": "user", "session_id": s.sid, "message": {"content": [{"type": "text", "text": text}]}})
         steps = [ln.strip() for ln in text.splitlines() if STEP.match(ln.strip())]
     start_cost = s.cost
     max_turns = int(opts.get("--max-turns", "1000"))

@@ -676,6 +676,24 @@ artifacts:
   - P4's limit
   - srt and the cap
   question_id: q-20261203T100428Z-3b30c7
+- type: escalation-asked
+  captured_at: '2026-12-03T11:25:33Z'
+  question_id: q-20261203T112532Z-56774d
+  blocking: 'yes'
+  class: decision
+  command: issue 356 B21 P16 plan and cap
+  situation:
+  - 'P2 and P4 fixes are committed (db921f9c). P16 plan: run A''s six credential and
+    git-hook steps move into a command file''s ! blocks'
+  - which Claude Code runs inside its sandbox before the model sees the p
+- type: escalation-resolved
+  captured_at: '2026-12-03T11:27:28Z'
+  escalation_field: options
+  outcome:
+  - Build the P16 change with stand-in tests and CI
+  - raise the cap to 42
+  - then re-run the platform group
+  question_id: q-20261203T112532Z-56774d
 ---
 
 ## Specification
