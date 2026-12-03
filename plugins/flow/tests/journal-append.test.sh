@@ -178,7 +178,7 @@ for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
   # Whole-line match. The substring form hid a lost entry: "body-1" is a
   # substring of "body-10", so dropping body-1 entirely left LOST=0 and the
   # suite green (verified by mutation).
-  printf '%s\n' "$FINAL" | grep -qx "body-$i" || LOST=$((LOST + 1))
+  grep -qx "body-$i" <<<"$FINAL" || LOST=$((LOST + 1))
 done
 assert_equal "0" "$LOST" "T9 every appended body survived"
 # Each manifest artifact must be present too — a lost append is one failure
@@ -226,8 +226,8 @@ BARE_LOST=0
 LOCKED_LOST=0
 for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
   # Whole-line match — see T9.
-  printf '%s\n' "$FINAL" | grep -qx "bare-$i" || BARE_LOST=$((BARE_LOST + 1))
-  printf '%s\n' "$FINAL" | grep -qx "locked-$i" || LOCKED_LOST=$((LOCKED_LOST + 1))
+  grep -qx "bare-$i" <<<"$FINAL" || BARE_LOST=$((BARE_LOST + 1))
+  grep -qx "locked-$i" <<<"$FINAL" || LOCKED_LOST=$((LOCKED_LOST + 1))
 done
 assert_equal "0" "$BARE_LOST" "T10 unlocked bare appends all survived"
 assert_equal "0" "$LOCKED_LOST" "T10 locked appends all survived"
