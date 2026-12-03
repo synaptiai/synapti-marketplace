@@ -10528,7 +10528,8 @@ spent_usd can pass the cap by what the last run spent past its limit."""
 
 
 ISSUE_UPDATE_CONFIRM = ("WARN tiers.issueUpdate=confirm: the engine's comments and labels wait in the outbox as "
-                        "PENDING_CONFIRM until confirmed in a terminal or the key changes")
+                        "PENDING_CONFIRM until confirmed in a terminal or from an interactive session in the default "
+                        "permission mode, or the key changes")
 
 
 def probe_warning():

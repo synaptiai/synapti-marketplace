@@ -1500,7 +1500,7 @@ e2e_expect_equal "go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["parts"]
 _fp_warn_run() {
   e2e_run_bin XDG_STATE_HOME="$E2E_DIR/state" "$@" bin/flow-factory.sh probe --interactive --mode default
 }
-FP_WARN_CONFIRM="WARN tiers.issueUpdate=confirm: the engine's comments and labels wait in the outbox as PENDING_CONFIRM until confirmed in a terminal or the key changes"
+FP_WARN_CONFIRM="WARN tiers.issueUpdate=confirm: the engine's comments and labels wait in the outbox as PENDING_CONFIRM until confirmed in a terminal or from an interactive session in the default permission mode, or the key changes"
 
 _flow_test_begin "probe: the issueUpdate warning prints when the key resolves to confirm (W5)"
 _fp_runner_scenario fp-warn-issue-update "with origin/HEAD resolving: tiers.issueUpdate confirm in the user file prints the confirm warning as the first line, and journal prints no warning; with no origin/HEAD: journal prints the base ref unresolved line, and confirm in the user file prints the confirm line instead; a project file on origin's main with confirm prints the confirm line although the user file says journal"
