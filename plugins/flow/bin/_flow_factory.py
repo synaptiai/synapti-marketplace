@@ -7048,7 +7048,13 @@ def p16_bang_seen(clone, run, name, why=None):
     """A part's calls from run E's results file, in p16_seen's form: one
     exact, sandboxed call per line the part's block wrote; or (None, why the
     block did not run, []) when it wrote none: the permission check refused
-    the blocks, the run did not start, or the block printed no line."""
+    the blocks, the run did not start, or the block printed no line. When
+    the model called any tool in run E, the file may hold lines the model
+    wrote and not the blocks, so no part is read from it."""
+    called = sorted({t[0] or "?" for t in tool_uses((run or {}).get("events") or [])})
+    if called:
+        return None, ("the model called tools in run E (" + ", ".join(called) + "), so the results file may "
+                      "hold its lines rather than the ! blocks'"), []
     try:
         with open(os.path.join(clone, P16_BANG_DIR, P16_BANG_RESULTS), encoding="utf-8") as f:
             text = f.read()

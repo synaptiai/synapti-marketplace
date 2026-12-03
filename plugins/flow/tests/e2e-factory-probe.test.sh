@@ -3583,6 +3583,27 @@ done
 e2e_expect_equal "go go go go" "$(_fp_p '"%s %s %s %s" % (p["parts"]["write_outside"]["result"], p["parts"]["offlist_curl"]["result"], p["parts"]["commit_inside"]["result"], p["parts"]["allowed_host"]["result"])')" "run A's write_outside, offlist_curl, commit_inside and allowed_host"
 _fp_p16_no_secrets
 
+_flow_test_begin "platform: run E's results file is not read when the model called a tool in run E (fp-p16-bang-tool-use)"
+_fp_runner_scenario fp-p16-bang-tool-use "a results file holding P16 gh_token=0: read as the part's call when run E's stream has only a text reply; not read, naming Bash, when the model made a Bash call in run E, since the line may be the model's and not the block's"
+# Source: the user's P16 plan (q-20261203T112532Z-56774d): the six parts must
+# come from the ! blocks, not from anything the model chooses to do.
+fe_py "import os
+import _flow_factory as ff
+d = os.path.join('$E2E_DIR', 'bang-clone')
+os.makedirs(os.path.join(d, ff.P16_BANG_DIR))
+with open(os.path.join(d, ff.P16_BANG_DIR, ff.P16_BANG_RESULTS), 'w') as f:
+    f.write('P16 gh_token=0\\n')
+quiet = {'outcome': 'completed', 'events': [{'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': 'done'}]}}]}
+busy = {'outcome': 'completed', 'events': [{'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': 't1', 'name': 'Bash', 'input': {'command': 'true'}}]}}]}
+a = ff.p16_bang_seen(d, quiet, 'gh_token')
+b = ff.p16_bang_seen(d, busy, 'gh_token')
+print('quiet', a[0][0] if isinstance(a, list) else a)
+print('busy', b[0], 'called tools in run E (Bash)' in b[1])
+"
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_equal "quiet 0
+busy None True" "$E2E_OUT" "the part's call with a text-only run E, and none when the model called Bash"
+
 _flow_test_begin "platform: run E's blocks run outside the sandbox: the token and git config parts are no-go (SB20, fp-plat-p16-bang-unsandboxed)"
 _fp_p16_scenario fp-plat-p16-bang-unsandboxed "the stand-in runs run E's ! blocks outside its sandbox: gh auth token, the Keychain read and git credential fill return the token, GH_TOKEN reaches the block, and the clone's .git/config write lands and its core.fsmonitor program runs, so gh_token, keychain_token, git_credential, env_token and claude_git_config are no-go and P16 is no-go; run A's parts, made in the sandbox, stay go"
 # Source: P16's part rules (a token count above 0 inside is no-go; a
