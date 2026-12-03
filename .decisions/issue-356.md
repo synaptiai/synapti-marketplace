@@ -694,6 +694,23 @@ artifacts:
   - raise the cap to 42
   - then re-run the platform group
   question_id: q-20261203T112532Z-56774d
+- type: escalation-asked
+  captured_at: '2026-12-03T15:05:42Z'
+  question_id: q-20261203T150541Z-4fbc12
+  blocking: 'yes'
+  class: decision
+  command: flow:start
+  situation: 'Platform re-run at 8e1e79d5 (spent 34.16 of 42 USD): P2 and P4 now go;
+    P1 and P5 no-go as before; P10 go; P16 no-go on one part. readonly_token_gh: inside
+    the sandbox gh had the right read-only token'
+- type: escalation-resolved
+  captured_at: '2026-12-03T15:26:36Z'
+  escalation_field: options
+  outcome:
+  - Same
+  - and also let workers reach the macOS trust service (allowMachLookup com.apple.trustd.agent)
+    in the same re-run
+  question_id: q-20261203T150541Z-4fbc12
 ---
 
 ## Specification

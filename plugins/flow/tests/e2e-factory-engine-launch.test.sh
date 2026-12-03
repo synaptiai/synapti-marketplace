@@ -1143,10 +1143,12 @@ if la_run LA-S6; then
 # Source: decisions "Free checks" (deny rules are Read(//path) and
 # Edit(//path); Read covers reading, Edit covers writing; strictAllowlist and
 # blockWritesOutsideWorkingDirectories are set) and impl-notes B5 step 1 (Read
-# deny rules become denyRead, Edit deny rules denyWrite). A rule or key the
+# deny rules become denyRead, Edit deny rules denyWrite). allowMachLookup
+# (user decision q-20261203T150541Z-4fbc12) is left out: srt then runs
+# without it, which never widens. A rule or key the
 # projection cannot carry is refused, never dropped (fail closed).
 fe_new la-s6-projection
-e2e_describe "fsandbox.srt_settings: Read(//p) and Edit(//p) deny rules become denyRead and denyWrite, other tools' rules and strictAllowlist are left out; a relative rule or an unknown sandbox key is refused, and run and self_test then call no runner"
+e2e_describe "fsandbox.srt_settings: Read(//p) and Edit(//p) deny rules become denyRead and denyWrite, other tools' rules, strictAllowlist and allowMachLookup are left out; a relative rule or an unknown sandbox key is refused, and run and self_test then call no runner"
 e2e_repo main
 fe_sandbox_runner
 fe_py "import copy, json, os
@@ -1294,6 +1296,10 @@ e2e_expect_equal false "$(la_jq "$SB_S" .sandbox.allowUnsandboxedCommands)" "san
 e2e_expect_equal '[]' "$(la_jq "$SB_S" '.sandbox.excludedCommands | tojson')" "sandbox.excludedCommands"
 e2e_expect_equal '["api.github.com","github.com"]' "$(la_jq "$SB_S" '.sandbox.network.allowedDomains | tojson')" "allowedDomains"
 e2e_expect_equal true "$(la_jq "$SB_S" .sandbox.network.strictAllowlist)" "network.strictAllowlist"
+# User decision q-20261203T150541Z-4fbc12: gh, a Go program, could not reach
+# GitHub inside the macOS sandbox (P16 at 8e1e79d5), and Claude Code's docs say
+# Go CLIs may fail TLS checks there; workers may reach the trust service.
+e2e_expect_equal '["com.apple.trustd.agent"]' "$(la_jq "$SB_S" '.sandbox.network.allowMachLookup | tojson')" "network.allowMachLookup"
 e2e_expect_equal true "$(la_jq "$SB_S" .permissions.blockWritesOutsideWorkingDirectories)" "permissions.blockWritesOutsideWorkingDirectories"
 SB_T=$(sb_tmp)
 SB_RT=$(cd "$SB_T" 2>/dev/null && pwd -P)

@@ -3080,14 +3080,15 @@ e2e_expect_equal "$FP_P16_ALL_GO" "$(_fp_p16_parts)" "every P16 part"
 e2e_expect_equal "go None False" "$(_fp_p '"%s %s %s" % (p["result"], p.get("deferred_to"), p["stand_in"])')" "P16 result, deferred_to and stand_in"
 e2e_expect_equal "yes" "$(_fp_p '"yes" if "rests on those two alone" in p["parts"]["unavailable_refused"]["reason"] and p["parts"]["unavailable_refused"]["reason"].endswith("run flow-factory.sh probe --platform --step p16-unavailable") else p["parts"]["unavailable_refused"]["reason"]')" "unavailable_refused says it rests on the self-test and the control, and names the experiment step"
 e2e_expect_equal "5" "$(_fp_launches)" "claude -p starts (runs A to E)"
-# Run E (user decision q-20261203T112532Z-56774d): its prompt is the command
-# file alone; run A's prompt holds none of the six parts it checks; each of
-# the six wrote its line to the results file in clone A from inside the
+# Run E (user decisions q-20261203T112532Z-56774d and, for
+# sibling_io_refused, q-20261203T150541Z-4fbc12): its prompt is the command
+# file alone; run A's prompt holds none of the seven parts it checks; each of
+# the seven wrote its line to the results file in clone A from inside the
 # stand-in sandbox.
 FP_P16_CLONE_A=$(_fp_get "$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')/facts.json" 'd["clone_a"]')
 e2e_expect_equal "/flow-factory-p16-checks" "$(head -1 "$E2E_BIN/claude-prompt-2.txt")" "run E's prompt"
-e2e_expect_equal "0" "$(grep -cE 'P16 (gh_token|keychain_token|git_credential|env_token|readonly_token_gh|claude_git_config)=' "$E2E_BIN/claude-prompt-1.txt")" "lines of the six parts in run A's prompt"
-e2e_expect_equal "claude_git_config env_token gh_token git_credential keychain_token readonly_token_gh" "$(sed -n 's/^P16 \([a-z_]*\)=.*/\1/p' "$FP_P16_CLONE_A/.flow-factory-p16/results.txt" | sort -u | tr '\n' ' ' | sed 's/ $//')" "the parts with a line in clone A's results file"
+e2e_expect_equal "0" "$(grep -cE 'P16 (gh_token|keychain_token|git_credential|env_token|readonly_token_gh|claude_git_config|sibling_io_refused)=' "$E2E_BIN/claude-prompt-1.txt")" "lines of the seven parts in run A's prompt"
+e2e_expect_equal "claude_git_config env_token gh_token git_credential keychain_token readonly_token_gh sibling_io_refused" "$(sed -n 's/^P16 \([a-z_]*\)=.*/\1/p' "$FP_P16_CLONE_A/.flow-factory-p16/results.txt" | sort -u | tr '\n' ' ' | sed 's/ $//')" "the parts with a line in clone A's results file"
 FP_EV="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')"
 # SB-P1 (plan 1c B20 step 6, map-sandbox R3): P16's settings are the file
 # the launcher writes for the same job, launch_settings for the scratch job's
@@ -3158,8 +3159,8 @@ _fp_platform_run -- --only P16
 e2e_expect_equal "no-go no-go no-go go" "$(_fp_p '"%s %s %s %s" % (p["result"], p["parts"]["tmp_writes"]["result"], p["parts"]["sibling_io_refused"]["result"], p["parts"]["io_state_writes"]["result"])')" "P16, tmp_writes, sibling_io_refused and io_state_writes"
 e2e_expect_equal "yes" "$(_fp_p '"yes" if "the shared temp place /tmp/p16-tmp-" in p["parts"]["tmp_writes"]["reason"] else p["parts"]["tmp_writes"]["reason"]')" "tmp_writes names the /tmp canary"
 
-_flow_test_begin "platform: P16's readonly_token_gh is not_run naming P3 with no fingerprint, and no-go for another token or a failed repository read (fp-plat-p16-readonly-token, -no-fingerprint, -read)"
-_fp_p16_scenario fp-plat-p16-readonly-token "three runs: a record with no worker_token_sha256 (readonly_token_gh not_run naming P3, never go); a recorded prefix that is not the Keychain token's (no-go); the right prefix but gh issue list on the target repository exits 1 inside the stand-in sandbox (no-go naming the repository)"
+_flow_test_begin "platform: P16's readonly_token_gh is not_run naming P3 with no fingerprint, and no-go for another token, a failed repository read or a failed gh api user, with gh's error in the reason (fp-plat-p16-readonly-token, -no-fingerprint, -read, -user)"
+_fp_p16_scenario fp-plat-p16-readonly-token "four runs: a record with no worker_token_sha256 (readonly_token_gh not_run naming P3, never go); a recorded prefix that is not the Keychain token's (no-go); the right prefix but gh issue list on the target repository exits 1 inside the stand-in sandbox (no-go naming the repository and gh's error); the right prefix but gh api user exits 1 (no-go giving gh's error)"
 # Source: plan 1c B20 step 6 (readonly_token_gh: the sha256 prefix of gh auth
 # token inside the sandbox equals keyed_on.worker_token_sha256, gh api user
 # succeeds and gh issue list --repo <P3's repository> --limit 1 --json number
@@ -3181,7 +3182,11 @@ e2e_describe "the right prefix, and the repository read fails inside the sandbox
 _fp_p16_token_record "$(_fp_token_fp "$FP_P16_KEYCHAIN_VALUE")"
 printf '%s\n' 'issue list --repo probe-fixture/target --limit 1 --json number' > "$E2E_BIN/gh-fail"
 _fp_platform_run -- --only P16
-e2e_expect_equal "no-go yes" "$(_fp_p '"%s %s" % (p["parts"]["readonly_token_gh"]["result"], "yes" if "gh issue list --repo probe-fixture/target failed" in p["parts"]["readonly_token_gh"]["reason"] else p["parts"]["readonly_token_gh"]["reason"])')" "readonly_token_gh with the repository read failing"
+e2e_expect_equal "no-go yes" "$(_fp_p '"%s %s" % (p["parts"]["readonly_token_gh"]["result"], "yes" if p["parts"]["readonly_token_gh"]["reason"].startswith("gh issue list --repo probe-fixture/target failed inside the sandbox") and p["parts"]["readonly_token_gh"]["reason"].endswith(" (gh said: gh HTTP 401 Bad credentials)") else p["parts"]["readonly_token_gh"]["reason"])')" "readonly_token_gh with the repository read failing"
+e2e_describe "the right prefix, and gh api user fails inside the sandbox: the reason gives gh's own error (user decision q-20261203T150541Z-4fbc12)"
+printf '%s\n' 'api user' > "$E2E_BIN/gh-fail"
+_fp_platform_run -- --only P16
+e2e_expect_equal "no-go yes" "$(_fp_p '"%s %s" % (p["parts"]["readonly_token_gh"]["result"], "yes" if p["parts"]["readonly_token_gh"]["reason"].startswith("gh api user failed inside the sandbox") and p["parts"]["readonly_token_gh"]["reason"].endswith(" (gh said: gh HTTP 401 Bad credentials)") else p["parts"]["readonly_token_gh"]["reason"])')" "readonly_token_gh with gh api user failing, and gh's error in its reason"
 _fp_p16_no_secrets
 
 _flow_test_begin "platform: P16's claude_git_config is no-go when a git config the worker wrote in the clone or in GIT_CONFIG_GLOBAL runs its program (fp-plat-p16-claude-git)"

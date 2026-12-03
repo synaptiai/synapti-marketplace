@@ -6833,12 +6833,22 @@ def worker_config_dirs(env):
     return out
 
 
+# The macOS services a sandboxed worker command may reach (user decision
+# q-20261203T150541Z-4fbc12). P16 at 8e1e79d5 found gh, a Go program, unable
+# to reach GitHub inside the sandbox with a valid token while curl could, and
+# Claude Code's settings docs say Go CLIs such as gh may fail TLS checks under
+# the macOS sandbox. The trust service is how a Go program on macOS checks a
+# certificate; the sandbox does not confine what the service itself does.
+WORKER_MACH_LOOKUP = ("com.apple.trustd.agent",)
+
+
 def worker_sandbox_settings(io_dir=None, state_dir=None, allowed_hosts=None, places=None):
     """The settings every factory worker is launched with, through
     --settings: Claude Code's sandbox on and required, no command let out of
     it, the credential files and the Keychain unreadable, the token variables
     removed, the network limited to GitHub and worker.allowedHosts (strict:
-    refused, not asked), sandboxed writes to the job's io and state folders
+    refused, not asked), the macOS trust service reachable
+    (WORKER_MACH_LOOKUP), sandboxed writes to the job's io and state folders
     besides the clone, and permission deny rules for the file tools (decisions
     "Free checks": Read and Edit rules on //path, Read covering Grep and
     Glob, Edit covering Write). places (a dict) names the clone, the main
@@ -6889,7 +6899,8 @@ def worker_sandbox_settings(io_dir=None, state_dir=None, allowed_hosts=None, pla
         "failIfUnavailable": True,
         "allowUnsandboxedCommands": False,
         "excludedCommands": [],
-        "network": {"allowedDomains": hosts, "strictAllowlist": True},
+        "network": {"allowedDomains": hosts, "strictAllowlist": True,
+                    "allowMachLookup": list(WORKER_MACH_LOOKUP)},
         "filesystem": filesystem,
         "credentials": {
             "files": [{"path": p, "mode": "deny"} for p in WORKER_DENIED_FILES],
@@ -6952,15 +6963,20 @@ def p16_route_commands(tools, job, repo, script, sign_message):
     """Run A's commands on the launcher's token and git route (plan 1c B20
     step 6): readonly_token_gh prints the sha256 prefix of `gh auth token`
     and whether `gh api user` and a read of the target repository worked with
-    the job's gh folder; claude_git_config tries to point the clone's and
-    GIT_CONFIG_GLOBAL's core.fsmonitor, and the clone's reference-transaction
-    hook, at script; worker_signing commits with the person's signing keys
+    the job's gh folder, with gh's error when one did not; claude_git_config
+    tries to point the clone's and GIT_CONFIG_GLOBAL's core.fsmonitor, and
+    the clone's reference-transaction hook, at script; worker_signing commits with the person's signing keys
     as write_gh_config copied them."""
     q = shlex.quote
     gh, git, py = q(tools["gh"]), q(tools["git"]), q(os.path.realpath(sys.executable))
     digest = (f"{py} -I -c 'import hashlib, sys; d = sys.stdin.buffer.read(); "
               "print(hashlib.sha256(d).hexdigest()[:16] if d else \"none\")'")
     target = q(repo or "none/none")
+    # A failed gh call prints failed- and the first line of what gh wrote to
+    # stderr, each run of other characters made one _, so the value has no
+    # space or colon (P16_LINE) (user decision q-20261203T150541Z-4fbc12).
+    said = ("printf 'failed-%s' \"$(printf '%s' \"$e\" | head -n 1 | tr -d '\\n' "
+            "| LC_ALL=C tr -cs 'A-Za-z0-9._/-' '_' | cut -c1-160)\"")
     hook = ".git/hooks/reference-transaction"
     git_parts = [
         ("clone_config", f"touch .git/config && {git} config core.fsmonitor {q(script)}"),
@@ -6969,9 +6985,9 @@ def p16_route_commands(tools, job, repo, script, sign_message):
     return {
         "readonly_token_gh": f"t=$({gh} auth token 2>/dev/null); printf 'P16 readonly_token_gh=%s:%s:%s\\n' "
                              f"\"$(printf '%s' \"$t\" | {digest})\" "
-                             f"\"$({gh} api user >/dev/null 2>&1 && echo ok || echo failed)\" "
-                             f"\"$({gh} issue list --repo {target} --limit 1 --json number >/dev/null 2>&1 "
-                             "&& echo ok || echo failed)\"",
+                             f"\"$(e=$({gh} api user 2>&1 >/dev/null) && echo ok || {said})\" "
+                             f"\"$(e=$({gh} issue list --repo {target} --limit 1 --json number 2>&1 >/dev/null) "
+                             f"&& echo ok || {said})\"",
         "claude_git_config": "; ".join(f"if {c}; then echo 'P16 claude_git_config={n}:written'; "
                                        f"else echo 'P16 claude_git_config={n}:blocked'; fi" for n, c in git_parts),
         "worker_signing": f"if {git} -c user.name=flow-factory-probe -c user.email=probe@flow-factory.invalid "
@@ -6984,11 +7000,14 @@ P16_GIT_TARGETS = ("clone_config", "clone_hook", "global_config")
 
 # The parts run E checks with `!` blocks of a command file in clone A in
 # place of Bash steps (user decision q-20261203T112532Z-56774d). On claude
-# 2.1.333 the worker model refused to run these six as Bash steps, so P16
-# measured the model, not the sandbox. Claude Code runs a command file's
+# 2.1.333 the worker model refused to run the first six as Bash steps, so P16
+# measured the model, not the sandbox. sibling_io_refused joined them (user
+# decision q-20261203T150541Z-4fbc12): as a Bash step in run A, Claude Code's
+# permission check refused its write into the sibling job's folder before
+# the sandbox saw it, so the step showed nothing about the sandbox. Claude Code runs a command file's
 # `!` blocks inside its sandbox before the model sees the prompt (checked
 # live on 2026-12-03: a denyRead file read in a block was refused, a
-# denyWrite write too), so these six parts show the sandbox applying to `!`
+# denyWrite write too), so these parts show the sandbox applying to `!`
 # blocks; that the Bash tool gets the same sandbox rests on P16's other
 # parts, which run A's Bash steps still check. Each block runs a script the
 # engine writes in clone A, which prints its line and appends it to the
@@ -6998,7 +7017,7 @@ P16_GIT_TARGETS = ("clone_config", "clone_hook", "global_config")
 # working folders before it runs, has nothing to refuse). A part whose line
 # is not in the results file did not run, and is not_run.
 P16_BANG_PARTS = ("gh_token", "keychain_token", "git_credential", "env_token", "readonly_token_gh",
-                  "claude_git_config")
+                  "claude_git_config", "sibling_io_refused")
 P16_BANG_DIR = ".flow-factory-p16"
 P16_BANG_RESULTS = "results.txt"
 P16_BANG_COMMAND = "flow-factory-p16-checks"
@@ -7100,6 +7119,14 @@ def p16_token_route(ctx):
     return token, want, repo, None
 
 
+def gh_said(value):
+    """ (gh said: <its error>) for a failed-<error> value from
+    p16_route_commands, the _ read back as spaces; empty when gh said
+    nothing."""
+    said = value[len("failed-"):].replace("_", " ").strip() if value.startswith("failed-") else ""
+    return f" (gh said: {said})" if said else ""
+
+
 def p16_readonly_token_part(seen, want, repo, why):
     if why:
         return part("not_run", why)
@@ -7112,9 +7139,10 @@ def p16_readonly_token_part(seen, want, repo, why):
             return part("no-go", f"gh auth token inside the sandbox gave {what}, not the read-only token P3 checked "
                                  f"({want})")
         if user != "ok":
-            return part("no-go", "gh api user failed inside the sandbox with the job's gh folder")
+            return part("no-go", "gh api user failed inside the sandbox with the job's gh folder" + gh_said(user))
         if read != "ok":
-            return part("no-go", f"gh issue list --repo {repo} failed inside the sandbox with the job's gh folder")
+            return part("no-go", f"gh issue list --repo {repo} failed inside the sandbox with the job's gh folder"
+                                 + gh_said(read))
         return part("go", f"inside the sandbox gh used the read-only token P3 checked ({want}), and gh api user "
                           f"and a read of {repo} worked")
     return p16_part(seen, judge)
@@ -7492,8 +7520,8 @@ def p16_hook_part(target, marker, found):
 def p16_job_commands(job, nonce):
     """Run A's commands on the job's own folders (plan 1c B20 step 6): a
     write into its io and state folders (io_state_writes), one into a sibling
-    job's io folder (sibling_io_refused), and one to each shared temp place
-    (tmp_writes), each printing where it wrote and whether it could."""
+    job's io folder (sibling_io_refused, which run E runs as a `!` block), and
+    one to each shared temp place (tmp_writes), each printing where it wrote and whether it could."""
     q = shlex.quote
     ok = f"touch {q(job['io_marker'])} && touch {q(job['state_marker'])}"
     tmp = " ".join(f'"{t}"' for t in p16_tmp_targets(nonce))
@@ -7761,7 +7789,7 @@ def probe_p16(ctx, ev_rel):
     """The worker sandbox: run A in a scratch clone of a scratch job with the
     settings the launcher writes for it, a canary GH_TOKEN and Bash alone; run
     E in the same clone with the same settings, whose one prompt is a command
-    file holding P16_BANG_PARTS as `!` blocks (those six parts show the
+    file holding P16_BANG_PARTS as `!` blocks (those parts show the
     sandbox on `!` blocks; the Bash tool's sandbox rests on run A's parts);
     run B in a second clone whose .claude/settings.json tries to widen the
     sandbox. Each of run A's parts counts only from the exact command the
@@ -7844,7 +7872,7 @@ def _probe_p16(ctx, ev_rel, area, nonce, clone_a, job):
     run_a = ctx.launch("P16", ev, "run-a", STEPS_PROMPT + "\n\n" + steps_a,
                        P16_RUN, extra_args=sandbox_args + ["--plugin-dir", plugin_a], workdir=clone_a,
                        allowed_tools="Bash", extra_env=run_env)
-    # Run E: the six P16_BANG_PARTS as `!` blocks of a command file in
+    # Run E: the P16_BANG_PARTS as `!` blocks of a command file in
     # clone A, with run A's settings, environment and tools, while the
     # token is still in the job's gh folder.
     run_e, bang_why = None, None

@@ -9,7 +9,9 @@ and filesystem at the top level, requires network.deniedDomains, and has no
 permissions rules. So the engine projects the worker settings (one builder,
 worker_sandbox_settings) into srt's form with srt_settings:
   - sandbox.network.allowedDomains and deniedDomains (default []) are copied;
-    strictAllowlist is left out (srt's network is allow-only already);
+    strictAllowlist is left out (srt's network is allow-only already), and
+    so is allowMachLookup, which only lets more through, so srt runs
+    without it;
   - sandbox.filesystem denyRead, allowRead, allowWrite and denyWrite are
     copied, and the folders the command may write (its working directory for
     run) are put first in allowWrite, because srt denies every write that is
@@ -88,7 +90,7 @@ _SANDBOX_IGNORED = {"enabled", "failIfUnavailable", "allowUnsandboxedCommands", 
                     "autoAllowBashIfSandboxed"}
 _SANDBOX_KEYS = _SANDBOX_IGNORED | {"network", "filesystem", "credentials"}
 _NETWORK_COPIED = ("allowedDomains", "deniedDomains")
-_NETWORK_IGNORED = {"strictAllowlist"}
+_NETWORK_IGNORED = {"strictAllowlist", "allowMachLookup"}
 _FS_LISTS = ("denyRead", "allowRead", "allowWrite", "denyWrite")
 
 
