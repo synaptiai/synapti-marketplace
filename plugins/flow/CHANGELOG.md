@@ -4,9 +4,10 @@
 
 Each entry below describes the change against 3.17.0.
 
-The flow factory is off by default and is not yet usable: it has a job engine
-but no runner and no worker sandbox, and in this release the engine starts no
-judge or worker. It stays off unless
+The flow factory is off by default and is not yet usable: it has a job
+engine, a runner and a worker sandbox, and in this release the engine
+starts no judge or worker, because every launch waits on a cost cap that a
+later release adds. It stays off unless
 `flow.factory.enabled` is `true` in your user settings; a repository's own
 settings cannot turn it on.
 
@@ -43,14 +44,20 @@ settings cannot turn it on.
   `mcpConfig` and each stage's `maxBudgetUsd`, `timeoutSeconds` and
   `allowedTools` (the intake stage has `timeoutSeconds` only, which the
   launcher passes to the intake judge). A `concurrency` above 4 reads as 4.
-- The `flow.factory.*` settings for job clones and workers, none read yet:
-  `worktreeRoot`, `ports.base`, `ports.step`, `presenceTimeoutSeconds`,
-  `askHoldSeconds`, `askHoldPolls`, and under `worker` the
-  `ghTokenKeychainService` and `allowedHosts`, all from your user settings
-  only; and `bootstrap.commands`, `bootstrap.copy` and `bootstrap.rerunOn`,
-  the one factory section a repository's own settings can set, read from
-  the repository's settings at the job's base ref and from your user
-  settings.
+- The `flow.factory.*` settings for job clones and workers (#356):
+  `worktreeRoot` (where the worker area that holds each job's clone sits),
+  `ports.base` and `ports.step` (each worker slot's ports),
+  `presenceTimeoutSeconds` (how long a session counts as present after its
+  last heartbeat), `askHoldSeconds` and `askHoldPolls` (how long a worker
+  waits for an answer before its job parks), and under `worker` the
+  `ghTokenKeychainService` (the Keychain item holding the workers'
+  read-only token) and `allowedHosts` (hosts the worker sandbox can reach
+  besides GitHub), all from your user settings only; and
+  `bootstrap.commands`, `bootstrap.copy` and `bootstrap.rerunOn`, the one
+  factory section a repository's own settings can set, read from the
+  repository's settings at the job's base ref and from your user settings.
+  `bootstrap.rerunOn` takes effect once a later release merges the base
+  branch into a job's branch.
 - `next` adds the `flow:needs-info` or `flow:needs-human` label (the names
   `labels.needsInfo` and `labels.needsHuman` set) to the issue when its job
   enters needs_info or needs_human, and removes it when the job leaves. Both
@@ -61,6 +68,52 @@ settings cannot turn it on.
   or with the recorded Python missing, it refuses and names the next step.
   With an out-of-date platform record, `next` still moves jobs but starts no
   worker and prints the probe command to run.
+- Job clones and worker slots (#356). The prepare step gives each job its
+  own git clone in a worker area outside the repository (under
+  `worktreeRoot`), made without hard links, so a git configuration change in
+  a clone leaves the main checkout's configuration unchanged; the engine
+  refuses to run git in a clone whose configuration changed. It then runs
+  the repository's bootstrap commands under the worker sandbox and copies
+  the listed files. Each worker slot gets its own ports (`PORT`,
+  `FLOW_FACTORY_SLOT`, `COMPOSE_PROJECT_NAME`), and a job leaving a park
+  waits while another job holds the only slot.
+- The worker sandbox (#356). Each worker starts with sandbox settings that
+  deny your credential files, gh's configuration and the Keychain, allow
+  writes only to the job's own folders, and allow network only to
+  `api.github.com`, `github.com` and `worker.allowedHosts`. Workers get none
+  of your GitHub tokens; they get a read-only token read from the Keychain
+  item `worker.ghTokenKeychainService` names, written into the job's own gh
+  folder and removed when the worker exits. The launch is refused, with no
+  attempt counted, while that setting is unset or the token can write,
+  while the platform probe has not shown the sandbox holds, when the
+  sandbox self-test fails, when `worker.mcpConfig` is set, and when the
+  clone holds a file Claude Code loads as configuration. Bootstrap and the
+  self-test run under `srt` (`@anthropic-ai/sandbox-runtime` 0.0.81, which
+  needs Node 22.12 or later), which the platform probe records as a
+  required tool. In a worker, a git command that names a program for the
+  remote side other than `git-upload-pack` is denied.
+- Questions a worker asks while it runs (#356). A worker stores a blocking
+  question and runs `flow-factory.sh await <qid>`, which prints the answer,
+  `WAITING` or `PARK`. `question <qid>` shows a stored question. The
+  engine holds the question while a person is present and parks the job
+  when the hold ends (`askHoldSeconds`, `askHoldPolls`); a headless run
+  posts the question on the issue with the answer form. Worker text the
+  engine copies or posts has the read-only token replaced.
+- `/flow:factory run`, `loop` and `runner start` make a Claude session the
+  factory's interactive executor (#356): each turn runs `next`, asks a
+  worker's blocking question in the session, and the same worker continues
+  once it is answered. `flow-factory.sh wait` returns when something a turn
+  should act on changes. Inside a sandboxed Bash, `next` and `wait` print
+  one refusal line and start nothing.
+- The headless runner (#356): `flow-factory.sh run --once`, `--until-idle`
+  or `--watch`, which needs `--no-merge` in this release, and
+  `runner start`, `runner print-launchd` and `runner print-cron`, which
+  print a launchd plist and a cron line for a scheduled runner. A scheduled
+  run re-checks its launch context first; when the check fails it starts
+  nothing and prints `RUNNER_STOPPED` with the reason.
+- The platform probes gain parts for the worker sandbox, the read-only
+  token, the launch context of a scheduled runner, a worker waiting on a
+  question, and the interactive executor (#356).
 
 ### Changed
 
@@ -81,9 +134,10 @@ settings cannot turn it on.
   `context --mode` and `await`; and it denies commands that name the factory
   folder by its absolute path and, while the factory is enabled, comments
   that name `/flow-factory`. A program running as you can still post such a
-  comment with your GitHub token, and the engine counts it as yours; a later release
-  is planned to add a worker sandbox that would keep the token from a
-  worker's shell commands, and it would not cover other programs running as
+  comment with your GitHub token, and the engine counts it as yours. A
+  worker's shell commands run in a sandbox that keeps them from that token,
+  and the engine launches no worker until the platform probe has shown that
+  the sandbox holds; the sandbox does not cover other programs running as
   you. The factory's
   engine resolves each tier key as the strictest of four sources rather than
   the first, and counts a base branch it cannot fetch as `confirm`.
@@ -100,8 +154,26 @@ settings cannot turn it on.
   worker no longer marks learning pending in your home folder (#356). When
   that folder cannot be used, it writes nothing. Outside a worker the flag is
   written in `~/.claude` as before.
-- `flow-factory.sh` subcommands other than `wait`, `run`, `question`,
-  `runner` and `await` no longer exit 5 with `FACTORY_REFUSED=not_built`.
+- `tier-gate.sh` now applies part of the factory's rules in every
+  repository, with or without a factory (#356): in the default permission
+  mode it asks before a session's call of a person subcommand (`answer`
+  only with `--text`) or `runner start` that names `flow-factory.sh` or
+  `_flow_factory.py`, denies it in any other mode or when it is not the
+  whole command, and denies `flow-factory.sh run` from a session in every
+  mode. For these calls and for `next` and `wait` it records the session's
+  permission mode in `flow-factory/sessions/modes` under
+  `$XDG_STATE_HOME` (by default `~/.local/state`), and it denies commands
+  that name that folder; `factory-state-guard.sh` denies Write and Edit
+  there. Inside a session the engine takes a person subcommand, other than
+  `answer --choice`, only when the hook asked about that very call.
+- In a factory worker session, flow's Stop hook and goal evaluator run no
+  verification command (#356); the worker runs its own checks inside its
+  sandbox.
+- `/flow:setup` also adds `<journal dir>/*.lock` and
+  `<runtime dir>/goals/*.lock` to `.gitignore`.
+- `flow-factory.sh` subcommands no longer exit 5 with
+  `FACTORY_REFUSED=not_built`: `wait`, `run`, `question`, `runner` and
+  `await` are built now as well (#356).
   With no probe record the wrapper prints
   `FACTORY_REFUSED=no_probe_record next: run the phase 0 probes`.
 
