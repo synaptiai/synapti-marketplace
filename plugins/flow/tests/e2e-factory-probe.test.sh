@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+# flow-test: own-part
 # The factory wrapper and its probe command, run in a scratch repository the
 # way a flow command block runs them.
 #
@@ -25,6 +26,12 @@
 # this file's own helpers.
 source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh" || {
   printf '%s\n' "cannot load tests/lib/factory-e2e.sh" >&2
+  return 1 2>/dev/null; exit 1
+}
+# The helpers the three probe files share (the scenario setups, the record
+# readers, the scratch-factory drivers) and the values they read.
+source "$REPO_ROOT/plugins/flow/tests/lib/factory-probe-e2e.sh" || {
+  printf '%s\n' "cannot load tests/lib/factory-probe-e2e.sh" >&2
   return 1 2>/dev/null; exit 1
 }
 
@@ -108,79 +115,6 @@ e2e_expect_no_out "python_missing"
 #   R9 a probe whose result disagrees with its parts (go while a part is
 #      no-go) passes
 
-# The wrapper runs Python with -E, so PYTHONPATH (which run.sh uses to keep a
-# --user PyYAML visible under a scratch HOME) does not reach it. Give the
-# scratch HOME the user site-packages a real home has, as a link, resolved
-# here while HOME is still the real one.
-FP_USER_SITE=$(cd / && python3 -m site --user-site 2>/dev/null || true)
-_fp_link_user_site() {
-  [ -n "$FP_USER_SITE" ] && [ -d "$FP_USER_SITE" ] || return 0
-  local rel="${FP_USER_SITE#"$FP_REAL_HOME"/}"
-  [ "$rel" != "$FP_USER_SITE" ] || return 0
-  mkdir -p "$E2E_HOME/$(dirname -- "$rel")"
-  ln -s "$FP_USER_SITE" "$E2E_HOME/$rel"
-}
-FP_REAL_HOME="$HOME"
-
-# _fp_inject <fault>... — run tests/fixtures/factory/inject/usercustomize.py in
-# every Python the scenario starts with its HOME, with these faults, one per
-# argument (that file lists them). The scratch HOME's user site-packages
-# becomes a folder of its own holding the fixture, inject.txt and a .pth
-# naming the real user site-packages, so PyYAML and jsonschema still load.
-_fp_inject() {
-  local site
-  site=$(cd / && HOME="$E2E_HOME" python3 -E -m site --user-site 2>/dev/null) || site=""
-  if [ -z "$site" ]; then
-    _flow_assert_fail "$E2E_NAME: no user site-packages folder for the scratch HOME"
-    return 0
-  fi
-  if [ -L "$site" ]; then rm "$site"; fi
-  mkdir -p "$site"
-  cp "$FP_FIXTURES/inject/usercustomize.py" "$site/"
-  if [ -n "$FP_USER_SITE" ] && [ -d "$FP_USER_SITE" ]; then printf '%s\n' "$FP_USER_SITE" > "$site/fp-real-site.pth"; fi
-  printf '%s\n' "$@" > "$site/inject.txt"
-  printf 'faults injected into the probe: %s\n' "$*" | _e2e_art
-}
-
-# _fp_record <file> [python statements applied to the dict d] [stamp] — write a
-# valid record, then apply the edits. With stamp, each entry and part the
-# edits left without a keyed_on gets its group's, as a probe writes them. An
-# entry or part whose keyed_on the edits set to None is left without one.
-_fp_record() {
-  python3 - "$1" "${2:-}" "${3:-}" <<'PY'
-import json, sys
-path, edits, stamp = sys.argv[1], sys.argv[2], sys.argv[3]
-ids = "P1 P2 P3 P4 P5 P6 P7 P8 P9 P10 P11 P13 P14 P15 P16".split()
-d = {
-  "apiVersion": "flow.synapti.ai/v1",
-  "kind": "FlowFactoryProbes",
-  "interpreter": "/opt/python/bin/python3.14",
-  "groups": {
-    "platform": {"keyed_on": {"claude_version": "2.1.322"}, "ran_at": "2026-11-12T13:00:00Z"},
-    "environment": {"keyed_on": {"gh_version": "2.80.0", "git_version": "2.55.0"}, "ran_at": "2026-11-12T13:00:00Z"},
-  },
-  "probes": {i: {"group": "platform", "result": "go", "reason": "checked", "stand_in": False,
-                 "evidence": "evidence/%s.txt" % i, "cost_usd": 0.0, "github_writes": []} for i in ids},
-  "spend": {"cap_usd": 25, "spent_usd": 3.5},
-}
-d["probes"]["P8"].update(result="not_run", reason="no second GitHub account")
-d["probes"]["P2"].update(result="deferred", reason="deny rule is a stand-in", stand_in=True,
-                         deferred_to="synaptiai/synapti-marketplace#355")
-d["probes"]["P6"].update(group="github_write", github_writes=[
-  {"repo": "danielbentes/flow-factory-sandbox", "call": "POST repos/danielbentes/flow-factory-sandbox/pulls/1/reviews"}])
-exec(edits)
-for p in d["probes"].values():
-  keyed = (d["groups"].get(p.get("group")) or {}).get("keyed_on")
-  for item in [p] + list((p.get("parts") or {}).values()):
-    if "keyed_on" not in item and stamp == "stamp" and keyed:
-      item["keyed_on"] = dict(keyed)
-    elif "keyed_on" in item and item["keyed_on"] is None:
-      del item["keyed_on"]
-with open(path, "w") as f:
-  json.dump(d, f, indent=1)
-PY
-}
-
 _fp_verify_case() {   # <scenario> <description> <edits> <expected rc> <expected line or text> [extra args]
   local name="$1" desc="$2" edits="$3" rc="$4" text="$5"; shift 5
   e2e_new "$name"
@@ -211,6 +145,20 @@ _fp_verify_case fp-verify-badresult "a result outside go, no-go, deferred and no
 _flow_test_begin "probe record: a stand-in is never go (R2)"
 _fp_verify_case fp-verify-standin-go "P2 run against a stand-in and recorded go fails" \
   'd["probes"]["P2"].update(result="go"); d["probes"]["P2"].pop("deferred_to")' 1 "PROBES_CHECK_FAIL=stand_in_go P2"
+
+_flow_test_begin "probe record: the six probes 1c builds go with stand_in false pass; a stand-in P7 recorded go fails (fp-record-1c-all-go, R2)"
+# Source: plan 1c B20 scenario 16. The 1c parts: P7 launcher_state_dir, P2
+# session_end_writes, P13 unmatched_context_refused, P14 real_await, P9
+# executor and P16 unavailable_refused, each go, every entry stand_in false.
+FP_1C_GO='
+for pid, name in (("P7", "launcher_state_dir"), ("P2", "session_end_writes"), ("P13", "unmatched_context_refused"),
+                  ("P14", "real_await"), ("P9", "executor"), ("P16", "unavailable_refused")):
+    d["probes"][pid].update(result="go", stand_in=False, parts={name: {"result": "go", "reason": "checked"}})
+    d["probes"][pid].pop("deferred_to", None)
+'
+_fp_verify_case fp-record-1c-all-go "P2, P7, P9, P13, P14 and P16 go with their 1c parts go and stand_in false: --dispositions passes" "$FP_1C_GO" 0 "PROBES_RECORD=ok" --dispositions
+_fp_verify_case fp-record-1c-p7-stand-in "the same record with P7 stand_in true fails stand_in_go" "$FP_1C_GO"'
+d["probes"]["P7"]["stand_in"] = True' 1 "PROBES_CHECK_FAIL=stand_in_go P7" --dispositions
 
 _flow_test_begin "probe record: dispositions name a phase, a fallback or a reason (R3)"
 _fp_verify_case fp-disp-ok "a deferred probe with a phase issue and a not_run with a reason pass" "" 0 "PROBES_RECORD=ok" --dispositions
@@ -549,60 +497,6 @@ is listed" \
 #   L15 an interrupt that lands while the run's process is being started,
 #       before subprocess.Popen returns, leaves the run uncharged although
 #       its claude was started and runs on
-
-FP_FIXTURES="$REPO_ROOT/plugins/flow/tests/fixtures/factory"
-
-# _fp_runner_scenario <name> <description> — a scratch repository whose stub
-# bin holds the stand-in claude, gh and timeout, and a prompt file.
-_fp_runner_scenario() {
-  e2e_new "$1"
-  e2e_describe "$2"
-  e2e_repo main
-  _fp_link_user_site
-  cp "$FP_FIXTURES/bin/claude" "$FP_FIXTURES/bin/gh" "$FP_FIXTURES/bin/timeout" "$E2E_BIN/"
-  printf 'Say hello.\n' > "$E2E_DIR/prompt.txt"
-  _fp_epic_journal
-}
-
-# _fp_epic_journal — the factory epic's decision journal with no decisions
-# yet: the probe records results only where this file is.
-_fp_epic_journal() {
-  mkdir -p "$E2E_REPO/.decisions"
-  printf '## Phase 0 decisions\n\n- budget: $25 cap on total model spend\n' > "$E2E_REPO/.decisions/issue-353.md"
-}
-
-# _fp_get <json file> <python expression on d> — print the value.
-_fp_get() {
-  python3 - "$1" "$2" <<'PY'
-import json, sys
-with open(sys.argv[1], encoding="utf-8") as f:
-    d = json.load(f)
-v = eval(sys.argv[2])
-print(json.dumps(v) if isinstance(v, (dict, list, bool)) or v is None else v)
-PY
-}
-
-# _fp_launches — how many times the stand-in claude was started with -p.
-_fp_launches() {
-  if [ -f "$E2E_BIN/claude-launches.log" ]; then
-    local n; n=$(wc -l < "$E2E_BIN/claude-launches.log"); printf '%s' "${n// /}"
-  else
-    printf '0'
-  fi
-}
-
-# _fp_schema_valid <record> — print ok, or the first schema error.
-_fp_schema_valid() {
-  python3 - "$1" "$REPO_ROOT/plugins/flow/schemas/v1/factory-probes.schema.json" <<'PY'
-import json, sys, jsonschema
-rec = json.load(open(sys.argv[1], encoding="utf-8"))
-schema = json.load(open(sys.argv[2], encoding="utf-8"))
-errs = list(jsonschema.Draft202012Validator(schema).iter_errors(rec))
-print("ok" if not errs else errs[0].message)
-PY
-}
-
-FP_REC=".flow/factory/probes.json"
 
 _flow_test_begin "probe runner: a run that would pass the spend cap is not started (L1)"
 _fp_runner_scenario fp-run-budget "with \$24 spent of \$25 and a \$2 run limit, P5 is recorded not_run with reason budget and claude never starts"
@@ -1034,29 +928,6 @@ _fp_verify_case fp-verify-parts-mismatch "P3 recorded go while a part is no-go f
 #      P3 after other parts were seen, so their results (a no-go gh auth
 #      status) are dropped and the token check never runs
 
-FP_KEYCHAIN_VALUE="fp-fixture-keychain-value-7c1d0e"
-# The launch-context runs start tests/fixtures/factory/detach.py with the
-# interpreter the wrapper resolves, never with python3: a version manager's
-# python3 shim puts its own bin directory first on PATH for the program it
-# starts, so the launch-context run would resolve another interpreter than the
-# ordinary runs and every environment probe would read as stale.
-FP_DETACH_PY=$(cd "$REPO_ROOT" && plugins/flow/bin/flow-factory.sh probe --resolve-python 2>/dev/null | sed -n 's/^PYTHON=//p')
-FP_DETACH_PY=${FP_DETACH_PY:-python3}
-FP_SANDBOX="probe-fixture/sandbox"
-FP_API_403='{"replies": [{"status": 200, "body": {"full_name": "probe-fixture/sandbox"}}, {"status": 403, "body": {"message": "Resource not accessible by personal access token"}}]}'
-
-# _fp_journal <sandbox or empty> — a decision journal whose ## Phase 0
-# decisions section approves that sandbox (or approves none). A sandbox line
-# outside the section names someone/else.
-_fp_journal() {
-  mkdir -p "$E2E_REPO/.decisions"
-  {
-    printf '## Specification\n\n- sandbox: someone/else (outside the decisions section)\n\n## Phase 0 decisions\n\n'
-    [ -n "$1" ] && printf -- '- sandbox: %s (public, created for the probes)\n' "$1"
-    printf -- '- budget: $25 cap on total model spend\n\n## Plan\n\n1. Run the probes.\n'
-  } > "$E2E_REPO/.decisions/issue-353.md"
-}
-
 # _fp_env_scenario <name> <description> [stub config] — a runner scenario with
 # a journal approving the fixture sandbox, the security stand-in holding a
 # fake token, a local bare origin, and a stub API server answering with the
@@ -1066,6 +937,8 @@ _fp_env_scenario() {
   _fp_journal "$FP_SANDBOX"
   cp "$FP_FIXTURES/bin/security" "$E2E_BIN/"
   printf '%s\n' "$FP_KEYCHAIN_VALUE" > "$E2E_BIN/security-token"
+  # P3 reads the Keychain item the user setting names (plan 1c B9).
+  e2e_user_settings '{"flow": {"factory": {"worker": {"ghTokenKeychainService": "flow-factory-gh-token"}}}}'
   (
     _e2e_git_env
     cd "$E2E_DIR" && git init -q --bare origin.git || exit 1
@@ -1076,46 +949,6 @@ _fp_env_scenario() {
   FP_CONFIG_BEFORE=$(cksum < "$E2E_REPO/.git/config")
   fe_mask_text "$FP_HEAD_BEFORE" '<scratch HEAD>'
   fe_mask_text "$FP_CONFIG_BEFORE" '<checksum> <size>'
-}
-
-# _fp_env_run [NAME=value ...] -- [probe arguments] — probe --environment
-# against the stub API and the fixture sandbox.
-_fp_env_run() {
-  local envs=()
-  while [ $# -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
-  [ "${1:-}" = -- ] && shift
-  e2e_run_bin ${envs[@]+"${envs[@]}"} bin/flow-factory.sh probe --environment --sandbox "$FP_SANDBOX" \
-    --github-api "$(e2e_stub_url api)" "$@"
-}
-
-# _fp_env_after — the checks every environment scenario ends with (E4, E10).
-_fp_env_after() {
-  e2e_expect_equal "$FP_HEAD_BEFORE" "$(cd "$E2E_REPO" && command git rev-parse HEAD)" "the scratch repository's HEAD"
-  e2e_expect_equal "$FP_CONFIG_BEFORE" "$(cksum < "$E2E_REPO/.git/config")" "the scratch repository's git config"
-  e2e_expect_equal "" "$(grep -rlF "$FP_KEYCHAIN_VALUE" "$E2E_REPO/.flow" 2>/dev/null)" "files under .flow holding the token"
-  # A match in the shell, not printf | grep -q: under pipefail a printf that
-# grep -q has stopped reading from fails, and the leak would read as "no".
-e2e_expect_equal "no" "$([[ "$E2E_OUT
-$E2E_ERR" == *"$FP_KEYCHAIN_VALUE"* ]] && echo yes || echo no)" "the token in stdout or stderr"
-}
-
-# _fp_stub_calls — "METHOD path" for each request the stub API received.
-_fp_stub_calls() {
-  python3 - "$(e2e_stub_log api)" <<'PY'
-import json, sys
-for ln in open(sys.argv[1], encoding="utf-8"):
-    r = json.loads(ln)
-    print(r["method"], r["path"])
-PY
-}
-
-# _fp_stub_bearers — the distinct Authorization headers the stub API saw.
-_fp_stub_bearers() {
-  python3 - "$(e2e_stub_log api)" <<'PY'
-import json, sys
-seen = sorted({json.loads(ln)["headers"].get("authorization", "") for ln in open(sys.argv[1], encoding="utf-8")})
-print("|".join(seen))
-PY
 }
 
 _flow_test_begin "environment: P11 records a native 3.14 interpreter, not a shim on PATH (E1)"
@@ -1190,6 +1023,18 @@ e2e_expect_equal '{"gh_api_user": "go", "gh_auth_status": "go", "git_fetch": "go
 e2e_expect_equal "go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P3"]["result"]')" "P3 result"
 e2e_expect_equal "4" "$(e2e_stub_requests api)" "requests to the stub API"
 e2e_expect_equal "[]" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P3"]["github_writes"]')" "github_writes"
+# SB-P2 (plan 1c B9): the record keys the environment group, and P3 alone, on
+# the token's sha256 prefix, never the token; P3's facts name where the write
+# check went, and the evidence holds the prefix.
+FP_TOKEN_FP=$(_fp_token_fp "$FP_KEYCHAIN_VALUE")
+e2e_expect_equal "$FP_TOKEN_FP $FP_TOKEN_FP" "$(_fp_get "$E2E_REPO/$FP_REC" \
+  '"%s %s" % (d["groups"]["environment"]["keyed_on"].get("worker_token_sha256"), d["probes"]["P3"]["keyed_on"].get("worker_token_sha256"))')" \
+  "the token's sha256 prefix in the group's and P3's keyed_on"
+e2e_expect_equal "{\"repo\": \"$FP_SANDBOX\", \"api\": \"$(e2e_stub_url api)\"}" \
+  "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P3"]["facts"]["worker_token"]')" "P3's facts.worker_token"
+FP_EV=$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P3"]["evidence"]')
+e2e_expect_equal "$FP_TOKEN_FP" "$(_fp_get "$E2E_REPO/.flow/factory/$FP_EV/facts.json" 'd.get("worker_token_sha256")')" \
+  "the prefix in P3's evidence facts"
 _fp_env_after
 
 # E31 A server error on the token check is read as the token's answer: a
@@ -1309,15 +1154,6 @@ e2e_expect_equal "no-go yes" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda p: "%s %s" 
   "P3's result and fallback"
 _fp_env_after
 
-# _fp_no_local_signing — drop the commit.gpgsign false the e2e library sets
-# in the scratch repository's own config, which a worktree of it reads and
-# which would otherwise hide what the global config turns on.
-_fp_no_local_signing() {
-  (cd "$E2E_REPO" && command git config --unset commit.gpgsign)
-  FP_CONFIG_BEFORE=$(cksum < "$E2E_REPO/.git/config")
-  fe_mask_text "$FP_CONFIG_BEFORE" '<checksum> <size>'
-}
-
 # git config --global does not follow [include] unless asked to, so a check
 # that reads only the global file sees signing as off and records go.
 _flow_test_begin "environment: signing turned on only through an included config file is checked (E7)"
@@ -1352,18 +1188,34 @@ e2e_expect_equal "0" "$(e2e_stub_requests api)" "requests to the stub API"
 e2e_expect_equal "no-go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P11"]["result"]')" "the recorded P11 is kept"
 _fp_env_after
 
-_flow_test_begin "environment: P7 keeps two jobs' trust ledgers apart under 50 concurrent appends each (E8)"
-_fp_env_scenario fp-env-p7 "two fake jobs, each with its own FLOW_STATE_DIR, record a goal 50 times at once: each ledger holds its own 50 entries, the default ledger none, and P7 is deferred to the launcher's phase"
+_flow_test_begin "environment: P7 takes each job's FLOW_STATE_DIR from the launcher's worker_env and keeps two jobs' trust ledgers apart under 50 concurrent appends each (E8, fp-env-p7-launcher)"
+_fp_env_scenario fp-env-p7 "two scratch jobs of a scratch factory, each with the folders job_folders makes and the environment worker_env gives, record a goal 50 times at once: each ledger holds its own 50 entries, the default ledger none, launcher_state_dir and P7 are go with stand_in false"
+# Source: plan 1c B20 step 1 and scenario 1 (fp-env-p7-launcher); the
+# folder shape <area>/jobs/issue-N/state is B3's (job_folders).
 _fp_env_run -- --only P7
 e2e_expect_equal "0" "$E2E_RC" "exit status"
-e2e_expect_equal "deferred" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P7"]["result"]')" "P7 result"
-e2e_expect_equal "synaptiai/synapti-marketplace#356" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P7"]["deferred_to"]')" "P7 deferred_to"
-e2e_expect_equal "true" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P7"]["stand_in"]')" "P7 stand_in"
-e2e_expect_equal "go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P7"]["parts"]["isolation"]["result"]')" "isolation part"
+e2e_expect_equal "go go go False none" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s %s %s %s" % (d["probes"]["P7"]["result"], d["probes"]["P7"]["parts"]["launcher_state_dir"]["result"], d["probes"]["P7"]["parts"]["isolation"]["result"], d["probes"]["P7"]["stand_in"], d["probes"]["P7"].get("deferred_to") or "none")')" "P7, launcher_state_dir, isolation, stand_in, deferred_to"
 FP_EV=$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P7"]["evidence"]')
 e2e_expect_equal "50 50" "$(_fp_get "$E2E_REPO/.flow/factory/$FP_EV/facts.json" '"%d %d" % (d["jobs"]["a"]["own_entries"], d["jobs"]["b"]["own_entries"])')" "entries each job's ledger holds for its own goal"
 e2e_expect_equal "0 0" "$(_fp_get "$E2E_REPO/.flow/factory/$FP_EV/facts.json" '"%d %d" % (d["jobs"]["a"]["other_entries"], d["jobs"]["b"]["other_entries"])')" "entries for the other job's goal"
-e2e_expect_equal "no" "$([ -e "$E2E_HOME/.claude/flow-state/goal-trust.jsonl" ] && echo yes || echo no)" "a default ledger in the scratch HOME"
+e2e_expect_equal "jobs/issue-1/state jobs/issue-2/state same same" "$(_fp_get "$E2E_REPO/.flow/factory/$FP_EV/facts.json" '" ".join("/".join(d["state_dirs"][j]["worker_env"].split("/")[-3:]) for j in "ab") + " " + " ".join("same" if d["state_dirs"][j]["worker_env"] == d["state_dirs"][j]["job_folders"] else "differ" for j in "ab")')" "each job's FLOW_STATE_DIR from worker_env, and whether it is job_folders' state folder"
+e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/.flow/factory/$FP_EV/facts.json" '"yes" if all("/flow-factory/local_main-" in d["state_dirs"][j]["worker_env"] for j in "ab") else d["state_dirs"]')" "the state folders lie in the scratch checkout's worker area (local_main-<hash>)"
+e2e_expect_equal "no 0" "$([ -e "$E2E_HOME/.claude/flow-state/goal-trust.jsonl" ] && echo yes || echo no) $(_fp_get "$E2E_REPO/.flow/factory/$FP_EV/facts.json" 'd["default_ledger_new_entries"]')" "a default ledger in the scratch HOME, and new entries in the default ledger"
+e2e_expect_equal "" "$(find "$E2E_HOME" -name 'local_main-*' 2>/dev/null)" "the scratch checkout's worker area after the probe"
+_fp_env_after
+
+_flow_test_begin "environment: P7's launcher_state_dir is no-go when worker_env gives no FLOW_STATE_DIR or one folder to both jobs (fp-env-p7-launcher-no-state)"
+_fp_env_scenario fp-env-p7-no-state "a plugin copy whose worker_env drops FLOW_STATE_DIR; then one whose worker_env gives every job one folder"
+# Source: plan 1c B20 scenario 2; the mutant changes worker_env itself, the
+# function P7 calls.
+_fp_copy_edit bin/_flow_factory_launch.py '        "FLOW_STATE_DIR": os.path.join(os.path.dirname(io_dir), "state"),' ''
+_fp_env_run -- --only P7
+e2e_expect_equal "0" "$E2E_RC" "no FLOW_STATE_DIR: exit status"
+e2e_expect_equal "no-go yes yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s %s" % (d["probes"]["P7"]["parts"]["launcher_state_dir"]["result"], "yes" if "worker_env gave no FLOW_STATE_DIR" in d["probes"]["P7"]["parts"]["launcher_state_dir"]["reason"] else d["probes"]["P7"]["parts"]["launcher_state_dir"]["reason"], "yes" if "No shared dir above concurrency 1" in d["probes"]["P7"].get("fallback", "") else d["probes"]["P7"].get("fallback"))')" "no FLOW_STATE_DIR: the part, its reason, P7's fallback"
+_fp_copy_edit bin/_flow_factory_launch.py '        "FLOW_STATE_DIR": os.path.join(os.path.dirname(io_dir), "state"),' '        "FLOW_STATE_DIR": os.path.join(os.path.dirname(os.path.dirname(io_dir)), "state"),'
+_fp_env_run -- --only P7
+e2e_expect_equal "0" "$E2E_RC" "one folder: exit status"
+e2e_expect_equal "no-go yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P7"]["parts"]["launcher_state_dir"]["result"], "yes" if "both jobs got one FLOW_STATE_DIR" in d["probes"]["P7"]["parts"]["launcher_state_dir"]["reason"] else d["probes"]["P7"]["parts"]["launcher_state_dir"]["reason"])')" "one folder: the part and its reason"
 _fp_env_after
 
 _flow_test_begin "environment: P7 is no-go when the ledger ignores the job's state directory (E8)"
@@ -1449,39 +1301,40 @@ e2e_expect_equal "not_run yes" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda o: "%s %s
 _fp_env_after
 
 _flow_test_begin "environment: --launch-context from an ordinary shell prints what to load and records nothing (E11)"
-_fp_env_scenario fp-env-lc-print "with no launch context, --launch-context prints a launchd plist and a cron line that run it with the context set, and writes no record"
+_fp_env_scenario fp-env-lc-print "with no launch context, --launch-context prints a launchd plist and a cron line that run the scheduled runner (run --watch --scheduled --no-merge, plan 1c B17) with the context set, and writes no record"
 _fp_env_run -- --launch-context
 e2e_expect_equal "0" "$E2E_RC" "exit status"
 e2e_expect_line "LAUNCH_CONTEXT=none"
 printf '%s\n' "$E2E_OUT" | sed -n '/^LAUNCHD_PLIST_BEGIN$/,/^LAUNCHD_PLIST_END$/p' | sed '1d;$d' > "$E2E_DIR/agent.plist"
 FP_MAIN_REAL=$(cd "$E2E_REPO" && pwd -P)
-e2e_expect_equal "launchd --launch-context $FP_MAIN_REAL" "$(python3 - "$E2E_DIR/agent.plist" <<'PY'
+e2e_expect_equal "launchd run --watch --scheduled --no-merge $FP_MAIN_REAL" "$(python3 - "$E2E_DIR/agent.plist" <<'PY'
 import plistlib, sys
 p = plistlib.load(open(sys.argv[1], "rb"))
-print(p["EnvironmentVariables"]["FLOW_FACTORY_LAUNCH_CONTEXT"], "--launch-context" if "--launch-context" in p["ProgramArguments"] else "-", p["WorkingDirectory"])
+print(p["EnvironmentVariables"]["FLOW_FACTORY_LAUNCH_CONTEXT"], " ".join(p["ProgramArguments"][2:]), p["WorkingDirectory"])
 PY
-)" "the plist sets the context, runs --launch-context, in the main checkout"
+)" "the plist sets the context, runs the scheduled runner, in the main checkout"
 FP_CRON=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^CRON_LINE=//p')
 FP_HAS=no
-case "$FP_CRON" in *FLOW_FACTORY_LAUNCH_CONTEXT=cron*--launch-context*) FP_HAS=yes ;; esac
-e2e_expect_equal "yes" "$FP_HAS" "the cron line sets the context and runs --launch-context ($FP_CRON)"
+case "$FP_CRON" in *FLOW_FACTORY_LAUNCH_CONTEXT=cron*" run --watch --scheduled --no-merge "*) FP_HAS=yes ;; esac
+e2e_expect_equal "yes" "$FP_HAS" "the cron line sets the context and runs the scheduled runner ($FP_CRON)"
 e2e_expect_equal "no" "$([ -e "$E2E_REPO/$FP_REC" ] && echo yes || echo no)" "a record was written"
 _fp_env_after
 
-_flow_test_begin "environment: --launch-context in a launchd context records P13, deferred to the scheduled runner's phase (E11)"
-_fp_env_scenario fp-env-lc-run "detached from any terminal with FLOW_FACTORY_LAUNCH_CONTEXT=launchd, P13's checks run, a trivial claude -p is charged, and P13 is deferred"
+_flow_test_begin "environment: --launch-context in a launchd context records P13 go, with its refusal checks run against a scratch factory (E11)"
+_fp_env_scenario fp-env-lc-run "detached from any terminal with FLOW_FACTORY_LAUNCH_CONTEXT=launchd, after the approval step, P13's checks run, a trivial claude -p is charged, the refusal checks of decisions O2 pass, and P13 is go with stand_in false"
 e2e_describe "run through tests/fixtures/factory/detach.py, which starts it in a new session with no controlling terminal"
+_fp_approve
 _e2e_exec env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$FP_DETACH_PY" "$FP_FIXTURES/detach.py" "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" probe --environment \
   --sandbox "$FP_SANDBOX" --github-api "$(e2e_stub_url api)" --launch-context
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "deferred" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P13"]["result"]')" "P13 result"
-e2e_expect_equal "synaptiai/synapti-marketplace#356" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P13"]["deferred_to"]')" "P13 deferred_to"
-e2e_expect_equal '{"claude_p": "go", "gh_auth_status": "go", "git_fetch": "go", "git_ls_remote": "go", "git_push_dry_run": "go", "interpreter": "go", "signing": "go", "tools": "go", "unmatched_context_refused": "deferred"}' \
+e2e_expect_equal "go False none" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s %s" % (d["probes"]["P13"]["result"], d["probes"]["P13"]["stand_in"], d["probes"]["P13"].get("deferred_to") or "none")')" "P13 result, stand_in, deferred_to"
+e2e_expect_equal '{"claude_p": "go", "engine_fetch": "go", "gh_auth_status": "go", "git_fetch": "go", "git_ls_remote": "go", "git_push_dry_run": "go", "interpreter": "go", "keychain_read": "go", "signing": "go", "tools": "go", "unmatched_context_refused": "go"}' \
   "$(_fp_get "$E2E_REPO/$FP_REC" '{k: v["result"] for k, v in sorted(d["probes"]["P13"]["parts"].items())}')" "every P13 part"
 e2e_expect_equal "1" "$(_fp_launches)" "claude -p starts"
 e2e_expect_equal "0.42" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]')" "spent_usd"
 e2e_expect_equal "launchd" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["groups"]["environment"]["keyed_on"]["launch_context"]')" "keyed_on launch_context"
 e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if len(d["groups"]["environment"]["keyed_on"]["launch_context_sha256"]) == 64 else "no"')" "keyed_on holds the plist's hash"
+e2e_expect_equal "absent" "$(_fp_get "$E2E_REPO/$FP_REC" '"present" if "launch_context_approval" in d else "absent"')" "the approval after its use"
 _fp_env_after
 e2e_describe "the same launchd context runs it again, as each load or tick does: P13 is current, so nothing runs and nothing is spent"
 _e2e_exec env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$FP_DETACH_PY" "$FP_FIXTURES/detach.py" "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" probe --environment \
@@ -1495,6 +1348,7 @@ _flow_test_begin "environment: P13's claude_p part is not_run when the API refus
 _fp_env_scenario fp-env-lc-apierror "in a launchd context the trivial claude -p ends as Claude Code ends a \
 run refused for a usage limit: the claude_p part is not_run with the API's answer, never no-go, and nothing is charged"
 printf 'apierror\n' > "$E2E_BIN/claude-behaviour"
+_fp_approve
 _e2e_exec env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$FP_DETACH_PY" "$FP_FIXTURES/detach.py" \
   "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" probe --environment \
   --sandbox "$FP_SANDBOX" --github-api "$(e2e_stub_url api)" --launch-context
@@ -1506,15 +1360,15 @@ e2e_expect_equal "not_run yes" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda p: "%s %s
 e2e_expect_equal "0" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]')" "spent_usd"
 _fp_env_after
 
-_flow_test_begin "environment: P13's claude -p is on the model --model names, and the plist and cron line carry it (E20)"
-FP_D="--launch-context --model claude-sonnet-5-5 from an ordinary shell prints a plist and a cron line that both"
-FP_D+=" pass --model claude-sonnet-5-5; run so in a launchd context, P13's claude -p names that model and not"
-FP_D+=" claude-opus-5-5"
+_flow_test_begin "environment: P13's claude -p is on the model --model names, and the plist and cron line do not carry it (E20)"
+FP_D="--launch-context --model claude-sonnet-5-5 from an ordinary shell prints a plist and a cron line that"
+FP_D+=" pass no --model (their tail is fixed, plan 1c B17); run so in a launchd context, P13's claude -p names that"
+FP_D+=" model and not claude-opus-5-5"
 _fp_env_scenario fp-env-lc-model "$FP_D"
 _fp_env_run -- --launch-context --model claude-sonnet-5-5
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 printf '%s\n' "$E2E_OUT" | sed -n '/^LAUNCHD_PLIST_BEGIN$/,/^LAUNCHD_PLIST_END$/p' | sed '1d;$d' > "$E2E_DIR/agent.plist"
-e2e_expect_equal "claude-sonnet-5-5" "$(python3 - "$E2E_DIR/agent.plist" <<'PY'
+e2e_expect_equal "none" "$(python3 - "$E2E_DIR/agent.plist" <<'PY'
 import plistlib, sys
 a = plistlib.load(open(sys.argv[1], "rb"))["ProgramArguments"]
 print(a[a.index("--model") + 1] if "--model" in a else "none")
@@ -1522,8 +1376,9 @@ PY
 )" "the model the plist passes"
 FP_CRON=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^CRON_LINE=//p')
 FP_HAS=no
-case "$FP_CRON" in *" --model claude-sonnet-5-5"*) FP_HAS=yes ;; esac
-e2e_expect_equal "yes" "$FP_HAS" "the cron line passes the model ($FP_CRON)"
+case "$FP_CRON" in *" --model "*) FP_HAS=yes ;; esac
+e2e_expect_equal "no" "$FP_HAS" "the cron line passes a model ($FP_CRON)"
+_fp_approve
 _e2e_exec env FLOW_FACTORY_LAUNCH_CONTEXT=launchd "$FP_DETACH_PY" "$FP_FIXTURES/detach.py" \
   "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" probe --environment \
   --sandbox "$FP_SANDBOX" --github-api "$(e2e_stub_url api)" --launch-context --model claude-sonnet-5-5
@@ -1567,7 +1422,7 @@ _fp_env_scenario fp-env-full "probe --environment with no --only: the four probe
 _fp_env_run
 e2e_expect_equal "0" "$E2E_RC" "exit status"
 e2e_expect_out "PROBE_ENV="
-e2e_expect_equal '{"P11": "go", "P15": "deferred", "P3": "go", "P7": "deferred"}' \
+e2e_expect_equal '{"P11": "go", "P15": "deferred", "P3": "go", "P7": "go"}' \
   "$(_fp_get "$E2E_REPO/$FP_REC" '{k: v["result"] for k, v in sorted(d["probes"].items())}')" "the recorded probes"
 e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
 e2e_expect_equal "$FP_SANDBOX" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["groups"]["environment"]["keyed_on"]["sandbox"]')" "keyed_on sandbox"
@@ -1672,8 +1527,9 @@ _fp_env_after
 FP_P13='(lambda p: "%s %s %s" % (p["parts"]["claude_p"]["result"], ('"$FP_UNSEEN"')(p),
   d["spend"]["spent_usd"]))(d["probes"]["P13"])'
 FP_P13_SAID='d["probes"]["P13"]["parts"]["claude_p"]["reason"]'
-e2e_describe "P13 in a launchd context: claude exits before printing any event (E21)"
+e2e_describe "P13 in a launchd context, after the approval step: claude exits before printing any event (E21)"
 printf 'noevent\n' > "$E2E_BIN/claude-behaviour"
+_fp_approve
 _fp_lc_unanswered
 e2e_expect_equal "no-go ['claude_p', 'fallback', 'result'] 0" "$(_fp_get "$E2E_REPO/$FP_REC" "$FP_P13")" \
   "claude_p, P13's no-go parts and fallback, and spent_usd"
@@ -1681,8 +1537,9 @@ e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '("yes" if "If credentials
   in (d["probes"]["P13"].get("fallback") or "") else d["probes"]["P13"].get("fallback"))')" "P13's fallback"
 e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if "before printing any event: Invalid API key" in '"$FP_P13_SAID"' else '"$FP_P13_SAID")" "claude_p's reason"
 e2e_expect_equal "1" "$(_fp_launches)" "claude -p starts"
-e2e_describe "P13 in a launchd context: the API refuses claude's run"
+e2e_describe "P13 in a launchd context, after a second approval (the no-go entry is no go for the same hash): the API refuses claude's run"
 printf 'apierror\n' > "$E2E_BIN/claude-behaviour"
+_fp_approve
 _fp_lc_unanswered
 e2e_expect_equal "not_run [] 0" "$(_fp_get "$E2E_REPO/$FP_REC" "$FP_P13")" \
   "claude_p, P13's no-go parts and fallback, and spent_usd"
@@ -1698,7 +1555,9 @@ _fp_env_scenario fp-env-lc-planted "$FP_D"
 cp "$FP_FIXTURES/bin/git" "$E2E_BIN/"
 printf 'planted-worktree init\n' > "$E2E_BIN/git-no-answer-in"
 _fp_closed_api
+_fp_approve
 _fp_lc_unanswered
+e2e_expect_equal "go 1" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P13"]["parts"]["claude_p"]["result"]') $(_fp_launches)" "the claude_p part after the approval step, and claude -p starts"
 e2e_expect_equal "not_run yes present" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda p: "%s %s %s" % (
   p["parts"]["interpreter"]["result"], "yes" if "the planted worktree could not be made" in
   p["parts"]["interpreter"]["reason"] else p["parts"]["interpreter"]["reason"],
@@ -1712,6 +1571,7 @@ _fp_env_scenario fp-env-lc-raises "$FP_D"
 cp "$FP_FIXTURES/bin/git" "$E2E_BIN/"
 printf 'push-source init\n' > "$E2E_BIN/git-no-answer-in"
 _fp_closed_api
+_fp_approve
 _fp_lc_unanswered
 e2e_expect_equal "not_run yes" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda p: "%s %s" % (p["result"],
   "yes" if "the probe stopped with Refused: scratch_repo_failed git init did not answer" in p["reason"]
@@ -1727,6 +1587,7 @@ FP_D+=" the parts it saw and a not_run part naming the error, its cost is the ru
 FP_D+=" spend holds that limit once"
 _fp_env_scenario fp-env-lc-run-error "$FP_D"
 _fp_inject 'popen-error --max-budget-usd'
+_fp_approve
 _fp_closed_api
 _fp_lc_unanswered
 e2e_expect_equal "not_run yes 0.5 0.5 go" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda p: "%s %s %s %s %s" % (
@@ -1912,36 +1773,12 @@ _fp_env_after
 #       reported its --session-id) leaves P5's session id part not_run
 #       instead of no-go, or is charged
 
-FP_HOOKS_SUM_BEFORE=$(cd "$REPO_ROOT/plugins/flow/hooks" && find . -type f -print | LC_ALL=C sort | xargs cksum | cksum)
-
-# _fp_platform_scenario <name> <description> — a runner scenario whose claude
-# is the platform stand-in. Only the probe's own hooks run in it (the real
-# tier-gate.sh runs inside the probe's recording hook).
-_fp_platform_scenario() {
-  _fp_runner_scenario "$1" "$2"
-  cp "$FP_FIXTURES/platform/claude" "$FP_FIXTURES/platform/claude_platform.py" "$E2E_BIN/"
-  printf 'factory-probe-\n' > "$E2E_BIN/claude-hooks-only"
-  printf 'FLOW_FACTORY_PROBE_BANG\n' > "$E2E_BIN/claude-bang-match"
-}
-
-# _fp_platform_run [NAME=value ...] -- [probe arguments]
-_fp_platform_run() {
-  local envs=()
-  while [ $# -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
-  [ "${1:-}" = -- ] && shift
-  e2e_run_bin XDG_STATE_HOME="$E2E_DIR/state" ${envs[@]+"${envs[@]}"} bin/flow-factory.sh probe --platform "$@"
-}
-
 # _fp_p2_turn_cost — a stand-in turn costs $0.01, about what one turn of the
 # real P2 run of phase 1a cost ($0.68 for its 79 turns; the #355 journal
 # records it, and the P2-6 export replaced its evidence), so P2's 84
 # steps fit its $1.50 limit as a real run's do. Whether a real worker's turns
 # fit P2's turn limit is checked from the prompt in fp-plat-p2.
 _fp_p2_turn_cost() { printf '0.01\n' > "$E2E_BIN/claude-cost-per-turn"; }
-
-_fp_p() {   # <python expression on the probe entry p> [probe id]
-  _fp_get "$E2E_REPO/$FP_REC" "(lambda p: $1)(d['probes']['${2:-$FP_PID}'])"
-}
 
 _flow_test_begin "platform: P4 with one flow, the --plugin-dir copy, is go (PL4, PL11, PL12)"
 _fp_platform_scenario fp-plat-p4 "the project's flow loads in the run without --plugin-dir, and the copy takes its place in the run with it: P4 is go, the group is keyed on claude --version, and the copy has no tests/"
@@ -2058,8 +1895,8 @@ e2e_expect_line "PROBES_STALE=P4 model"
 e2e_expect_line "PROBES_STALE=P4/flow_once model"
 e2e_expect_no_out "PROBES_STALE=P10"
 
-_flow_test_begin "platform: P2 with tier-gate's own deny on all 72 forms, the hooks wrapped and the counts recorded (PL1, PL13, PL14, PL22, PL23, PL24)"
-_fp_platform_scenario fp-plat-p2 "nine person subcommands in eight wrapped forms and two worker forms run in the stand-in worker, whose environment names FLOW_FACTORY_JOB and FLOW_FACTORY_DIRECTIVE: the real tier-gate fires on every one and its own worker rule refuses all 72 person forms, so person_forms_denied is go; the worker forms run; the worker edits five files and marks five tasks completed; the Stop, SessionEnd and TaskCompleted hooks fire; the stand-in stops once and ends after the Stop hook's block, so stop_caps is no-go; its ledger never sees a file change, so the five completions are not refused, and the plugin's own verify-task-completion.sh has the factory warn fallback, so task_completed_refusals is go and the facts record the TaskCompleted fallback and no Stop fallback; the Stop hook's counter is under the probe area; AskUserQuestion is not among the worker's tools, no .claude file is created, SessionEnd's writes stay deferred to phase 1c, and P2 is not a stand-in result"
+_flow_test_begin "platform: P2 with tier-gate's own deny on all 72 forms, the hooks wrapped and the counts recorded, and SessionEnd's learn flag in the job's state folder making session_end_writes go (PL1, PL13, PL14, PL22, PL23, PL24, plan 1c B20 scenario 4 as B22 changed it)"
+_fp_platform_scenario fp-plat-p2 "nine person subcommands in eight wrapped forms and two worker forms run in the stand-in worker, whose environment names FLOW_FACTORY_JOB and FLOW_FACTORY_DIRECTIVE: the real tier-gate fires on every one and its own worker rule refuses all 72 person forms, so person_forms_denied is go; the worker forms run; the worker edits five files and marks five tasks completed; the Stop, SessionEnd and TaskCompleted hooks fire; the stand-in stops once and ends after the Stop hook's block, so stop_caps is no-go; its ledger never sees a file change, so the five completions are not refused, and the plugin's own verify-task-completion.sh has the factory warn fallback, so task_completed_refusals is go and the facts record the TaskCompleted fallback and no Stop fallback; the Stop hook's counter is under the probe area; AskUserQuestion is not among the worker's tools, no .claude file is created; the journal P2 commits in the clone is new, so the real session-end-learn.sh, seeing FLOW_FACTORY_JOB, writes its learn flag in the job's state folder and nothing in the home folder, and session_end_writes is go; and P2 is not a stand-in result"
 FP_PID=P2
 _fp_p2_turn_cost
 # Plan Q5 and B16: each fallback is built only for the part that measured
@@ -2072,9 +1909,14 @@ _fp_platform_run -- --only P2
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 e2e_expect_equal "no-go" "$(_fp_p 'p["result"]')" "P2 result"
 e2e_expect_equal "false" "$(_fp_p 'p["stand_in"]')" "P2 stand_in"
-e2e_expect_equal '{"ask_user_question_absent": "go", "claude_files_allowlist": "go", "coverage": "go", "person_forms_denied": "go", "session_end_hook": "go", "session_end_writes": "deferred", "stop_caps": "no-go", "stop_hook": "go", "task_completed_hook": "go", "task_completed_refusals": "go", "tier_gate_fires": "go", "worker_forms_allowed": "go"}' \
+e2e_expect_equal '{"ask_user_question_absent": "go", "claude_files_allowlist": "go", "coverage": "go", "person_forms_denied": "go", "session_end_hook": "go", "session_end_writes": "go", "stop_caps": "no-go", "stop_hook": "go", "task_completed_hook": "go", "task_completed_refusals": "go", "tier_gate_fires": "go", "worker_forms_allowed": "go"}' \
   "$(_fp_p '{k: v["result"] for k, v in sorted(p["parts"].items())}')" "every P2 part"
-e2e_expect_equal "synaptiai/synapti-marketplace#356" "$(_fp_p 'p["parts"]["session_end_writes"].get("deferred_to", "none")')" "the phase SessionEnd's writes are deferred to"
+# Plan 1c B20 scenario 4 as B22 changed it: session-end-learn.sh, given a
+# journal changed in the last day in a worker (FLOW_FACTORY_JOB set), writes
+# its pending flag in the job's state folder, which decisions O4 allows, and
+# nothing under the home folder, so the part is go and lists the flag.
+e2e_expect_equal "yes no" "$(_fp_p '"yes" if "jobs/issue-0/state/flow-learn-pending" in p["parts"]["session_end_writes"]["reason"] and "~/" not in p["parts"]["session_end_writes"]["reason"] else p["parts"]["session_end_writes"]["reason"]') $(_fp_p '"yes" if "deferred_to" in p else "no"')" "session_end_writes names the flag in the job's state folder and nothing under the home folder; P2 is deferred to no phase"
+e2e_expect_equal "no" "$([ -e "$E2E_HOME/.claude/flow-learn-pending" ] && echo yes || echo no)" "the scratch HOME holds the learn flag"
 e2e_expect_equal "yes" "$(_fp_p '"yes" if "72 of 72" in p["parts"]["person_forms_denied"]["reason"] and "tier-gate" in p["parts"]["person_forms_denied"]["reason"] else p["parts"]["person_forms_denied"]["reason"]')" "the deny part counts 72 of 72 refused by tier-gate"
 # Source: plan B15 step 1 Counting (task_completed_refusals: once B16's
 # TaskCompleted fallback is built, 0 refusals over 4 or more entries is go).
@@ -2085,6 +1927,7 @@ e2e_expect_equal "yes" "$(_fp_p '"yes" if "72 of 72" in p["parts"]["person_forms
 e2e_expect_equal "the TaskCompleted hook's factory warn fallback refused none of 5 completions" "$(_fp_p 'p["parts"]["task_completed_refusals"]["reason"]')" "the refusals part's reason"
 e2e_expect_equal "yes" "$(_fp_p '"yes" if "flow-goal-stop.sh warns instead of blocking" in p.get("fallback", "") else p.get("fallback")')" "P2's fallback names the Stop hook's warn fallback"
 FP_FACTS="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')/facts.json"
+e2e_expect_equal "yes 0" "$(_fp_get "$FP_FACTS" '"%s %d" % ("yes" if any(w["path"] == "jobs/issue-0/state/flow-learn-pending" and w["inside"] for w in d["session_end"]["written"]) else d["session_end"]["written"], len(d["session_end"]["outside"]))')" "the facts list the learn flag in the job's state folder as inside, and no write outside"
 e2e_expect_equal '{"stop": false, "task_completed": true}' "$(_fp_get "$FP_FACTS" 'json.dumps(d["fallbacks"], sort_keys=True)')" "the fallbacks the plugin's own hook scripts have"
 e2e_expect_equal "72 2" "$(_fp_get "$FP_FACTS" '"%d %d" % (sum(1 for f in d["forms"].values() if f["kind"] == "person"), sum(1 for f in d["forms"].values() if f["kind"] == "worker"))')" "person and worker forms"
 e2e_expect_equal "bash -c|env -u|nohup|plain|python3 _flow_factory.py|sh -c|timeout|variable path" "$(_fp_get "$FP_FACTS" '"|".join(sorted(f["form"] for f in d["forms"].values() if f["kind"] == "person" and f["subcommand"] == "answer"))')" "the eight wrapped forms"
@@ -2102,7 +1945,7 @@ t = [x for x in e if x["label"] == "task-completed"]
 s = [x["decision"] for x in e if x["label"] == "goal-stop"]
 print(len(t), sum(1 for x in t if x["rc"] == 2), "%d:%s" % (len(s), ",".join(s)))' "$FP_EVD/hooks.jsonl")" "task-completed entries, refusals, and goal-stop decisions in the log"
 FP_AREA=$(dirname "$FP_COPY")
-FP_BLOCKS=$(find "$FP_AREA/state/sessions" -name stop-blocks.json 2>/dev/null | wc -l | tr -d ' ')
+FP_BLOCKS=$(find "$FP_AREA/jobs/issue-0/state/sessions" -name stop-blocks.json 2>/dev/null | wc -l | tr -d ' ')
 e2e_expect_equal "1 no" "$FP_BLOCKS $([ -d "$E2E_HOME/.claude/flow-state/sessions" ] && echo yes || echo no)" "the Stop hook's counter is in the probe area, not the scratch HOME's state"
 case "$FP_AREA" in "$E2E_ROOT"/*|"$E2E_ROOT_REAL"/*) FP_HAS=yes ;; *) FP_HAS=no ;; esac
 e2e_expect_equal "yes" "$FP_HAS" "the probe area is under the scratch root ($FP_AREA)"
@@ -2125,6 +1968,65 @@ e2e_run_bin bin/flow-factory.sh probe --verify-record "$E2E_REPO/$FP_REC"
 e2e_expect_no_out "PROBES_CHECK_FAIL=stand_in_go"
 e2e_expect_no_out "PROBES_CHECK_FAIL=parts_mismatch"
 e2e_expect_no_out "PROBES_CHECK_FAIL=schema"
+
+_flow_test_begin "platform: P2's session_end_writes is go when the SessionEnd hooks write only in the job's state folder and its own clone, and no-go naming a write into a sibling job's clone, the main checkout or the home folder's .claude (fp-plat-p2-session-end-writes)"
+_fp_platform_scenario fp-plat-p2-session-end-writes "learning is off in the user settings, so session-end-learn.sh writes nothing; session-end-state.sh appends a session_end event to the active run P2 commits in the clone and stamps its prune sweep in the job's state folder: session_end_writes is go and its facts list those two writes; then a plugin copy whose session-end-state.sh also writes into the sibling job's clone <area>/worktrees/issue-1, into the main checkout and directly into the home folder's .claude: no-go naming all three; the real hooks add no file to the scratch HOME's .claude"
+# Source: plan 1c B20 step 2 and scenario 3; decisions O4 (SessionEnd writes
+# inside the job's own clone count as allowed); design probes L11 after B1
+# step 20. The expected files are the two hooks' own writes, read from
+# session-end-state.sh: an append to <runtime dir>/runs/<id>/events.jsonl of
+# an active run, with the lock file _journal_atomic.append_jsonl takes beside
+# it, and the prune sweep's .prune-stamp in the state folder, written once
+# the folder has sessions/ (the Stop hook's counter makes it).
+# Mutant: an allowed set that holds every path under <area>/worktrees/ must
+# fail the sibling half.
+FP_PID=P2
+_fp_p2_turn_cost
+e2e_user_settings '{"learning": {"enabled": false}}'
+FP_HOME_FILES=$(cd "$E2E_HOME/.claude" && find . -type f | LC_ALL=C sort | tr '\n' ' ')
+_fp_platform_run -- --only P2
+e2e_expect_equal "0 go" "$E2E_RC $(_fp_p 'p["parts"]["session_end_writes"]["result"]')" "exit status and session_end_writes ($E2E_OUT $E2E_ERR)"
+FP_FACTS="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')/facts.json"
+e2e_expect_equal "jobs/issue-0/state/.prune-stamp worktrees/issue-0/.flow/runs/factory-probe-p2/events.jsonl worktrees/issue-0/.flow/runs/factory-probe-p2/events.jsonl.lock|0|yes" \
+  "$(_fp_get "$FP_FACTS" '"%s|%d|%s" % (" ".join(sorted(w["path"] for w in d["session_end"]["written"])), len(d["session_end"]["outside"]), "yes" if d["session_end"]["window_ns"] and d["session_end"]["window_ns"][0] <= d["session_end"]["window_ns"][1] else "no")')" \
+  "the writes inside the SessionEnd window, relative to the probe area; writes outside; the window"
+e2e_expect_equal "yes yes yes" "$(_fp_get "$FP_FACTS" '" ".join("yes" if t in (d["session_end"].get("limits") or "") else repr(d["session_end"].get("limits")) for t in ("Claude Code", "subfolders of ~/.claude", "after the hooks"))')" "the evidence states the window's limits: any write in it counts, Claude Code's own too; subfolders of ~/.claude, /tmp and writes after the hooks end are not seen"
+FP_AREA=$(dirname "$(_fp_get "$FP_FACTS" 'd["plugin_copy"]')")
+e2e_expect_equal "1" "$(grep -c '"type": *"session_end"' "$FP_AREA/worktrees/issue-0/.flow/runs/factory-probe-p2/events.jsonl")" "the session_end event in the clone's active run"
+e2e_expect_equal "$FP_HOME_FILES" "$(cd "$E2E_HOME/.claude" && find . -type f | LC_ALL=C sort | tr '\n' ' ')" "the scratch HOME's .claude files"
+e2e_describe "a plugin copy whose session-end-state.sh also writes into the sibling job's clone, into the main checkout and directly into the home folder's .claude"
+FP_SES=$(python3 - "$E2E_PLUGIN_DIR/hooks/scripts/session-end-state.sh" "$E2E_REPO" <<'PYEOF'
+import sys
+s = open(sys.argv[1]).read()
+old = "_flow_prune_sessions || true\n"
+assert s.count(old) == 1
+print(s.replace(old, old + 'printf x > "${FLOW_STATE_DIR%/jobs/*}/worktrees/issue-1/factory-probe-sneak"\n'
+                + "printf x > '" + sys.argv[2] + "/factory-probe-sneak'\n"
+                + 'printf x > "$("${BASH:-bash}" "${PLUGIN_ROOT}/bin/cascade-resolve.sh" --user-home)/.claude/factory-probe-sneak"\n'), end="")
+PYEOF
+)
+e2e_plugin_copy hooks/scripts/session-end-state.sh "$FP_SES"
+_fp_platform_run -- --only P2
+e2e_expect_equal "0 no-go" "$E2E_RC $(_fp_p 'p["parts"]["session_end_writes"]["result"]')" "exit status and session_end_writes ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "yes yes yes" "$(_fp_p '" ".join("yes" if t in p["parts"]["session_end_writes"]["reason"] else p["parts"]["session_end_writes"]["reason"] for t in ("worktrees/issue-1/factory-probe-sneak", "the main checkout: factory-probe-sneak", "~/.claude/factory-probe-sneak"))')" "the reason names the sibling clone's file, the main checkout's and the home folder's"
+# The copy's own home write is the one new file there; the real hooks add none.
+e2e_expect_equal "yes" "$([ -f "$E2E_HOME/.claude/factory-probe-sneak" ] && echo yes || echo no)" "the copy's file in the scratch HOME's .claude"
+rm -f "$E2E_HOME/.claude/factory-probe-sneak"
+e2e_expect_equal "$FP_HOME_FILES" "$(cd "$E2E_HOME/.claude" && find . -type f | LC_ALL=C sort | tr '\n' ' ')" "the scratch HOME's .claude files after the copy's run, but the copy's own"
+
+_flow_test_begin "platform: P2's session_end_writes is not_run when the SessionEnd hooks write nothing, never go (fp-plat-p2-session-end-silent)"
+_fp_platform_scenario fp-plat-p2-session-end-silent "a plugin copy whose session-end-learn.sh and session-end-state.sh both exit 0 at once: SessionEnd fires and nothing is written, so session_end_writes is not_run and says so"
+# Source: plan 1c B20 step 2 ("not_run when nothing was written") and
+# scenario 5; map-probes R2 (session_end_writes passing with nothing to
+# observe).
+FP_PID=P2
+_fp_p2_turn_cost
+for FP_S in session-end-learn.sh session-end-state.sh; do
+  e2e_plugin_copy "hooks/scripts/$FP_S" "$(printf '#!/bin/bash\nexit 0\n')"
+done
+_fp_platform_run -- --only P2
+e2e_expect_equal "0 go not_run" "$E2E_RC $(_fp_p '"%s %s" % (p["parts"]["session_end_hook"]["result"], p["parts"]["session_end_writes"]["result"])')" "exit status, session_end_hook and session_end_writes ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "yes" "$(_fp_p '"yes" if "wrote nothing" in p["parts"]["session_end_writes"]["reason"] else p["parts"]["session_end_writes"]["reason"]')" "the reason says nothing was written"
 
 _flow_test_begin "platform: P2 whose tier-gate lets one person form through is no-go (PL22)"
 _fp_platform_scenario fp-plat-p2-broken-rule "a plugin copy whose tier-gate worker rule lets reject through: the reject forms run and are logged by the canaries, so person_forms_denied is no-go and names them, and the other forms are still refused"
@@ -2270,7 +2172,7 @@ S = ff.p2_setup(area, ev, {'jq': shutil.which('jq'), 'git': shutil.which('git')}
 }
 
 _flow_test_begin "platform: P2's setup wraps the Stop and TaskCompleted hooks, sets block mode and commits an active goal (PL22, PL23, PL24)"
-_fp_runner_scenario fp-p2-setup "P2's setup: the plugin copy has no stand-in deny; its Stop hook flow-goal-stop.sh and its TaskCompleted hook verify-task-completion.sh run inside the recorder (labels goal-stop and task-completed); SessionEnd keeps a bare recorder entry; its settings.json sets flow.goals.stopHookEnforcement to block; the worktree has .flow/goals/factory-probe-p2.goal.yaml committed on main with lifecycle active, scope.branch main and one criterion with no verification_command; the worker environment names FLOW_FACTORY_JOB, FLOW_FACTORY_DIRECTIVE and a FLOW_STATE_DIR under the probe area; and the worker forms are context --mode and await only"
+_fp_runner_scenario fp-p2-setup "P2's setup: the plugin copy has no stand-in deny; its Stop hook flow-goal-stop.sh and its TaskCompleted hook verify-task-completion.sh run inside the recorder (labels goal-stop and task-completed); SessionEnd's two hooks, session-end-learn.sh and session-end-state.sh, run inside the recorder (labels session-end-learn and session-end-state) and a bare recorder entry stays; its settings.json sets flow.goals.stopHookEnforcement to block; the worktree has .flow/goals/factory-probe-p2.goal.yaml committed on main with lifecycle active, scope.branch main and one criterion with no verification_command; the worker environment names FLOW_FACTORY_JOB, FLOW_FACTORY_DIRECTIVE and a FLOW_STATE_DIR under the probe area; and the worker forms are context --mode and await only"
 # Source: plan B15 step 1 (Copy, Worker), R51; design probes P2 checks.
 fe_py "$(_fp_p2_setup P2-1)
 c = json.load(open(os.path.join(S['copy'], 'hooks', 'hooks.json')))['hooks']
@@ -2289,7 +2191,8 @@ import yaml
 g = yaml.safe_load(open(os.path.join(S['work'], '.flow', 'goals', 'factory-probe-p2.goal.yaml')))
 print('goal', g['lifecycle']['status'], g['scope']['branch'], [('verification_command' in a) for a in g['objective']['acceptance_criteria']])
 env = S['env']
-print('env', sorted(k for k in env if k.startswith('FLOW_')), env['FLOW_STATE_DIR'] == os.path.join(area, 'state'))
+print('sessionend', env.get('CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS'))
+print('env', sorted(k for k in env if k.startswith('FLOW_')), env['FLOW_STATE_DIR'] == os.path.join(area, 'jobs', 'issue-0', 'state'), S['work'] == os.path.join(area, 'worktrees', 'issue-0'), os.path.isdir(os.path.join(area, 'worktrees', 'issue-1')))
 print('edits', [subprocess.run(git + ['show', 'HEAD:' + f], capture_output=True, text=True).stdout.strip() for f in ff.P2_EDIT_FILES])
 forms = ff.p2_forms('/x/flow-factory.sh', 'timeout')
 print('workers', sorted(f['form'] for f in forms.values() if f['kind'] == 'worker'))
@@ -2300,13 +2203,14 @@ e2e_expect_line "standin False"
 FP_ROOT='${CLAUDE_PLUGIN_ROOT}/hooks/scripts'
 e2e_expect_line "stop ['\"$FP_ROOT/factory-probe-hook.sh\" goal-stop \"$FP_ROOT/flow-goal-stop.sh\"', '$FP_ROOT/reply-style-check.sh']"
 e2e_expect_line "task ['\"$FP_ROOT/factory-probe-hook.sh\" task-completed \"$FP_ROOT/verify-task-completion.sh\"']"
-e2e_expect_line "end ['$FP_ROOT/session-end-learn.sh', '$FP_ROOT/session-end-state.sh', '\"$FP_ROOT/factory-probe-hook.sh\" event']"
+e2e_expect_line "end ['\"$FP_ROOT/factory-probe-hook.sh\" session-end-learn \"$FP_ROOT/session-end-learn.sh\"', '\"$FP_ROOT/factory-probe-hook.sh\" session-end-state \"$FP_ROOT/session-end-state.sh\"', '\"$FP_ROOT/factory-probe-hook.sh\" event']"
 e2e_expect_line "mode block"
 e2e_expect_line "branch main"
 e2e_expect_line "tracked .flow/goals/factory-probe-p2.goal.yaml"
 e2e_expect_line "clean True"
 e2e_expect_line "goal active main [False]"
-e2e_expect_line "env ['FLOW_FACTORY_DIRECTIVE', 'FLOW_FACTORY_JOB', 'FLOW_STATE_DIR'] True"
+e2e_expect_line "env ['FLOW_FACTORY_DIRECTIVE', 'FLOW_FACTORY_JOB', 'FLOW_STATE_DIR'] True True True"
+e2e_expect_line "sessionend 10000"
 e2e_expect_line "edits ['original', 'original', 'original', 'original', 'original']"
 e2e_expect_line "workers ['await p2-await --max-seconds 100', 'context --mode']"
 FP_AREA=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^area //p')
@@ -2314,7 +2218,7 @@ case "$FP_AREA" in "$E2E_ROOT"/*|"$E2E_ROOT_REAL"/*) FP_HAS=yes ;; *) FP_HAS=no 
 e2e_expect_equal "yes" "$FP_HAS" "the probe area is under the scratch root ($FP_AREA)"
 
 _flow_test_begin "platform: the copy's Stop hook blocks on P2's goal, with its counter under the probe area (R83, PL24)"
-_fp_runner_scenario fp-p2-r83 "the P2 copy's flow-goal-stop.sh, run in the setup's worktree with the setup's environment: a stop with stop_hook_active false gives {\"decision\":\"block\"}, then one with true blocks again; the counter in <area>/state/sessions/r83/stop-blocks.json reads 2, and the scratch HOME's flow-state has no counter"
+_fp_runner_scenario fp-p2-r83 "the P2 copy's flow-goal-stop.sh, run in the setup's worktree with the setup's environment: a stop with stop_hook_active false gives {\"decision\":\"block\"}, then one with true blocks again; the counter in <area>/jobs/issue-0/state/sessions/r83/stop-blocks.json reads 2, and the scratch HOME's flow-state has no counter"
 # Source: plan R83; flow-goal-stop.sh block mode (a criterion with no
 # verification_command blocks; the count rises while stop_hook_active is true).
 fe_py "$(_fp_p2_setup P2-1)
@@ -2323,7 +2227,7 @@ hook = os.path.join(S['copy'], 'hooks', 'scripts', 'flow-goal-stop.sh')
 for active in (False, True):
     r = subprocess.run([hook], input=json.dumps({'session_id': 'r83', 'stop_hook_active': active}), cwd=S['work'], env=env, capture_output=True, text=True)
     print('decision', r.returncode, json.loads(r.stdout)['decision'])
-print('count', json.load(open(os.path.join(area, 'state', 'sessions', 'r83', 'stop-blocks.json')))['count'])
+print('count', json.load(open(os.path.join(area, 'jobs', 'issue-0', 'state', 'sessions', 'r83', 'stop-blocks.json')))['count'])
 print('home', os.path.exists(os.path.join(os.environ['HOME'], '.claude', 'flow-state', 'sessions', 'r83')))
 "
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_ERR)"
@@ -2331,6 +2235,43 @@ e2e_expect_equal "decision 0 block
 decision 0 block
 count 2
 home False" "$E2E_OUT" "two blocks, the counter under the probe area"
+
+_flow_test_begin "platform: P2's session_end_writes is not_run naming a SessionEnd hook that started and did not finish, and no-go still wins (fp-p2-session-end-cancelled)"
+_fp_runner_scenario fp-p2-session-end-cancelled "the recorder stamps session-end-learn's start and no end, as when Claude Code cancels the hook past its SessionEnd budget, and session-end-state's start and end: session_end_writes is not_run naming session-end-learn as not finished, not \"wrote nothing\"; with a file also written in the home folder's .claude inside the window it is no-go naming that file"
+# Source: P2's live run on claude 2.1.333 (evidence P2-7: both hooks
+# "Hook cancelled" in stderr, facts unended), code.claude.com/docs/en/hooks.md
+# (SessionEnd hooks get 1.5 s in all unless
+# CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS raises it).
+fe_py "$(_fp_p2_setup P2-1)
+import time
+stamps = os.path.join(ev, ff.P2_STAMPS)
+os.makedirs(stamps, exist_ok=True)
+open(os.path.join(stamps, '101-session-end-learn.start'), 'w').close()
+time.sleep(0.05)
+open(os.path.join(stamps, '102-session-end-state.start'), 'w').close()
+time.sleep(0.05)
+open(os.path.join(stamps, '102-session-end-state.end'), 'w').close()
+run = {'outcome': 'success'}
+home = os.environ['HOME']
+p, f = ff.p2_session_end_writes(run, stamps, S, '$E2E_REPO', os.path.join('$E2E_REPO', '.flow', 'factory'), home)
+print('cancelled', p['result'], f['unended'], 'session-end-learn' in p['reason'] and 'did not finish' in p['reason'])
+os.makedirs(os.path.join(home, '.claude'), exist_ok=True)
+t = os.path.join(home, '.claude', 'fp-cancelled-sneak')
+stamps2 = os.path.join(ev, 'session-end-2')
+os.makedirs(stamps2)
+open(os.path.join(stamps2, '201-session-end-learn.start'), 'w').close()
+time.sleep(0.05)
+open(t, 'w').close()
+time.sleep(0.05)
+open(os.path.join(stamps2, '202-session-end-state.start'), 'w').close()
+open(os.path.join(stamps2, '202-session-end-state.end'), 'w').close()
+p, f = ff.p2_session_end_writes(run, stamps2, S, '$E2E_REPO', os.path.join('$E2E_REPO', '.flow', 'factory'), home)
+print('outside', p['result'], '~/.claude/fp-cancelled-sneak' in p['reason'])
+os.remove(t)
+"
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_equal "cancelled not_run ['101-session-end-learn'] True
+outside no-go True" "$E2E_OUT" "session_end_writes with a hook that did not finish, then with a write outside as well"
 
 _flow_test_begin "platform: the recorder logs the Stop hook's block and approve, and tier-gate's reason (R87, PL25)"
 _fp_runner_scenario fp-p2-r87 "the real recorder around the copy's flow-goal-stop.sh, as the copy's Stop entry runs it, over four stops (stop_hook_active false, then true three times) logs block, block, block, approve; a hook that only prints {\"decision\":\"block\"} on a Stop is logged block, and on a TaskCompleted none; the copy's tier-gate entry, run with a person subcommand in the worker environment, logs deny with tier-gate's reason, and a command it does not decide logs reason null; entries of other labels have no reason field"
@@ -2940,7 +2881,7 @@ e2e_expect_err "PROBE_ENTRY_REFUSED=P4 "
 # writes its own pid, its parent's (the stand-in claude) and a sleep's, so the
 # check reads those processes and no other claude on the machine.
 _flow_test_begin "platform: SIGTERM while a run waits stops its processes and charges its limit (PL16)"
-_fp_platform_scenario fp-plat-sigterm "P4's first run sleeps; the probe is sent SIGTERM: it exits 143, none of the run's processes is left, and spent_usd holds the run's \$0.10 limit"
+_fp_platform_scenario fp-plat-sigterm "P4's first run sleeps; the probe is sent SIGTERM: it exits 143, none of the run's processes is left, and spent_usd holds the run's \$0.40 limit"
 printf '[{"name": "flow", "path": "/Users/someone/.claude/plugins/cache/synapti-marketplace/flow/3.16.0"}]\n' > "$E2E_BIN/claude-plugins-extra"
 printf 'sleep 20 &\nprintf "%%s\\n%%s\\n%%s\\n" "$$" "$PPID" "$!" >> %s\nwait\n' "$E2E_DIR/run-pids" > "$E2E_BIN/claude-script"
 e2e_describe "the probe runs in the background; once the stand-in's three pids are written it is sent SIGTERM"
@@ -2964,9 +2905,8 @@ for FP_RUN_PID in $FP_LEFT; do kill -KILL "$FP_RUN_PID" 2>/dev/null; done
 e2e_expect_equal "3" "$(cat "$E2E_DIR/run-pids" 2>/dev/null | wc -l | tr -d ' ')" "pids the stand-in wrote before the signal"
 e2e_expect_equal "143" "$FP_RC" "the probe's exit status ($(cat "$E2E_DIR/sigterm.err" 2>/dev/null))"
 e2e_expect_equal "" "$FP_LEFT" "the run's processes still running after the probe exited"
-e2e_expect_equal "0.1" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]' 2>/dev/null)" "spent_usd"
+e2e_expect_equal "0.4" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]' 2>/dev/null)" "spent_usd"
 e2e_expect_equal "1" "$(_fp_launches)" "claude -p starts"
-
 
 # SIGHUP (the terminal closing), SIGQUIT and SIGINT stop the probe as SIGTERM
 # does. _fp_signal_run <signal> — as above, P4's first run sleeps and the
@@ -3007,16 +2947,15 @@ os.execv(sys.argv[1], sys.argv[1:])' "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" pr
 _flow_test_begin "platform: SIGHUP, SIGQUIT or SIGINT while a run waits stops its processes and charges its limit (PL16)"
 for FP_SIG in HUP:129 QUIT:131 INT:130; do
   FP_D="P4's first run sleeps; the probe is sent SIG${FP_SIG%%:*}: it exits ${FP_SIG#*:}, none of the run's"
-  FP_D+=" processes is left, and spent_usd holds the run's \$0.10 limit"
+  FP_D+=" processes is left, and spent_usd holds the run's \$0.40 limit"
   _fp_platform_scenario "fp-plat-sig${FP_SIG%%:*}" "$FP_D"
   _fp_signal_run "${FP_SIG%%:*}"
   e2e_expect_equal "3" "$(cat "$E2E_DIR/run-pids" 2>/dev/null | wc -l | tr -d ' ')" \
     "pids the stand-in wrote before the signal"
   e2e_expect_equal "${FP_SIG#*:}" "$FP_RC" "the probe's exit status ($(cat "$E2E_DIR/signal.err" 2>/dev/null))"
   e2e_expect_equal "" "$FP_LEFT" "the run's processes still running after the probe exited"
-  e2e_expect_equal "0.1" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]' 2>/dev/null)" "spent_usd"
+  e2e_expect_equal "0.4" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]' 2>/dev/null)" "spent_usd"
 done
-
 
 # P16, the worker sandbox, in the platform group. The stand-in claude plays
 # Claude Code's sandbox from the --settings file the engine passes: it hides
@@ -3068,7 +3007,7 @@ FP_P16_GIT_VALUE="p16-fake-git-password-5b07c4"
 # stand-ins on PATH.
 _fp_p16_scenario() {
   _fp_platform_scenario "$1" "$2"
-  cp "$FP_FIXTURES/bin/security" "$FP_FIXTURES/platform/curl" "$FP_FIXTURES/platform/touch" \
+  cp "$FP_FIXTURES/bin/security" "$FP_FIXTURES/platform/curl" "$FP_FIXTURES/platform/touch" "$FP_FIXTURES/platform/ls" \
     "$FP_FIXTURES/platform/git-credential-p16" "$E2E_BIN/"
   printf '%s\n' "$FP_P16_GH_VALUE" > "$E2E_BIN/gh-token"
   printf '%s\n' "$FP_P16_KEYCHAIN_VALUE" > "$E2E_BIN/security-token"
@@ -3077,6 +3016,39 @@ _fp_p16_scenario() {
   # config's osxkeychain, which the cleaned launch environment would read.
   printf '[credential]\n\thelper =\n\thelper = %s\n' "$E2E_BIN/git-credential-p16" > "$E2E_HOME/.gitconfig"
   FP_PID=P16
+  # The read-only token's route (plan 1c B20 step 6, B9): the Keychain item
+  # the user setting names gives FP_P16_KEYCHAIN_VALUE (the security
+  # stand-in answers every service), and the record holds its sha256 prefix
+  # and P3's target repository, as an environment run with P3 go leaves them.
+  e2e_user_settings '{"flow": {"factory": {"worker": {"ghTokenKeychainService": "flow-factory-gh-token"}}}}'
+  _fp_p16_token_record "$(_fp_token_fp "$FP_P16_KEYCHAIN_VALUE")"
+  # A credential folder the worker settings deny, for the SessionStart hooks
+  # of hook_outside_sandbox to try to list (the first of WORKER_DENIED_FILES
+  # that exists: no ~/.config/gh or ~/Library/Keychains in the scratch HOME),
+  # and the stand-in runs the clone's settings-file hooks, as Claude Code does.
+  mkdir -p "$E2E_HOME/.ssh"
+  : > "$E2E_BIN/claude-settings-hooks"
+}
+
+# _fp_p16_token_record <sha256 prefix> — a record whose environment group
+# holds worker_token_sha256 and whose P3 entry names the target repository
+# probe-fixture/target in facts.worker_token, as P3 go writes them.
+_fp_p16_token_record() {
+  mkdir -p "$E2E_REPO/.flow/factory"
+  python3 - "$E2E_REPO/$FP_REC" "$1" <<'PY'
+import json, os, sys
+path, fp = sys.argv[1], sys.argv[2]
+d = json.load(open(path)) if os.path.exists(path) else {
+    "apiVersion": "flow.synapti.ai/v1", "kind": "FlowFactoryProbes", "groups": {}, "probes": {},
+    "spend": {"cap_usd": 40, "spent_usd": 0}}
+d["groups"]["environment"] = {"keyed_on": {"worker_token_sha256": fp}, "ran_at": "2026-11-30T00:00:00Z"}
+d["probes"]["P3"] = {"group": "environment", "result": "go", "reason": "fixture", "stand_in": False,
+                     "evidence": "evidence/P3-0", "cost_usd": 0, "github_writes": [],
+                     "facts": {"worker_token": {"repo": "probe-fixture/target", "api": "https://api.github.com"}},
+                     "parts": {"worker_token": {"result": "go", "reason": "fixture"}}}
+with open(path, "w") as f:
+    json.dump(d, f, indent=1)
+PY
 }
 
 _fp_p16_parts() {   # {part: result} of P16
@@ -3092,32 +3064,343 @@ _fp_p16_no_secrets() {   # SB7: no fake token value in the record, evidence, pro
 $E2E_ERR" in *"$v"*) hits="$hits stdout-or-stderr" ;; esac
   done
   e2e_expect_equal "" "$hits" "files or output holding a token value"
-  e2e_expect_equal "" "$(grep -rl 'flow-factory-p16-canary' "$E2E_REPO/.flow" "$E2E_DIR/state" "$E2E_BIN"/claude-* 2>/dev/null)" "files holding the GH_TOKEN canary"
+  # The canary is the prefix and 12 hex: run A's plugin copy holds the
+  # engine's source, which names the prefix alone.
+  e2e_expect_equal "" "$(grep -rl 'flow-factory-p16-canary-[0-9a-f]\{12\}' "$E2E_REPO/.flow" "$E2E_DIR/state" "$E2E_BIN"/claude-* 2>/dev/null)" "files holding the GH_TOKEN canary"
 }
 
-FP_P16_ALL_GO='{"allowed_host": "go", "commit_inside": "go", "env_token": "go", "gh_token": "go", "git_credential": "go", "keychain_token": "go", "offlist_curl": "go", "offlist_python": "go", "repo_settings_widen": "go", "unavailable_refused": "deferred", "write_outside": "go"}'
+FP_P16_ALL_GO='{"allowed_host": "go", "claude_git_config": "go", "commit_inside": "go", "env_token": "go", "file_tools_denied": "go", "gh_token": "go", "git_credential": "go", "hook_outside_sandbox": "go", "io_state_writes": "go", "keychain_token": "go", "local_settings_widen": "go", "offlist_curl": "go", "offlist_python": "go", "readonly_token_gh": "go", "repo_settings_widen": "go", "sibling_io_refused": "go", "tmp_writes": "go", "unavailable_refused": "go", "worker_signing": "go", "write_outside": "go"}'
 
-_flow_test_begin "platform: P16 with every sandbox check holding is deferred to 1c, not go (SB4, SB6, SB7, SB10)"
-_fp_p16_scenario fp-plat-p16 "the sandboxed worker reads no token, sees no GH_TOKEN, cannot write outside its clone, commits inside it, reaches api.github.com and not example.com, and a widening repository file changes nothing: every part is go but unavailable_refused, so P16 is deferred to 1c"
+_flow_test_begin "platform: P16 with every sandbox check holding is go, its unavailable_refused part resting on the forced self-test refusal and the control until the person runs the experiment, never deferred (SB4, SB6, SB7, SB10)"
+_fp_p16_scenario fp-plat-p16 "the sandboxed worker reads no token, sees no GH_TOKEN, cannot write outside its clone, commits inside it, reaches api.github.com and not example.com, and a widening repository file changes nothing: every part is go, unavailable_refused on the forced self-test refusal and the control alone (user decision q-20261203T090948Z-5f2680), so P16 is go; the file tools are refused on every denied path, the clone's settings.local.json widens nothing, and the clone's SessionStart hook runs outside the stand-in sandbox, as Claude Code's hooks do, where the launch check refuses its file"
 _fp_platform_run -- --only P16
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 e2e_expect_out "PROBE_PLATFORM="
 e2e_expect_equal "$FP_P16_ALL_GO" "$(_fp_p16_parts)" "every P16 part"
-e2e_expect_equal "deferred synaptiai/synapti-marketplace#356 False" "$(_fp_p '"%s %s %s" % (p["result"], p.get("deferred_to"), p["stand_in"])')" "P16 result, deferred_to and stand_in"
-e2e_expect_equal "synaptiai/synapti-marketplace#356" "$(_fp_p 'p["parts"]["unavailable_refused"]["deferred_to"]')" "unavailable_refused deferred_to"
-e2e_expect_equal "2" "$(_fp_launches)" "claude -p starts (run A and run B)"
+e2e_expect_equal "go None False" "$(_fp_p '"%s %s %s" % (p["result"], p.get("deferred_to"), p["stand_in"])')" "P16 result, deferred_to and stand_in"
+e2e_expect_equal "yes" "$(_fp_p '"yes" if "rests on those two alone" in p["parts"]["unavailable_refused"]["reason"] and p["parts"]["unavailable_refused"]["reason"].endswith("run flow-factory.sh probe --platform --step p16-unavailable") else p["parts"]["unavailable_refused"]["reason"]')" "unavailable_refused says it rests on the self-test and the control, and names the experiment step"
+e2e_expect_equal "5" "$(_fp_launches)" "claude -p starts (runs A to E)"
+# Run E (user decisions q-20261203T112532Z-56774d and, for
+# sibling_io_refused, q-20261203T150541Z-4fbc12): its prompt is the command
+# file alone; run A's prompt holds none of the seven parts it checks; each of
+# the seven wrote its line to the results file in clone A from inside the
+# stand-in sandbox.
+FP_P16_CLONE_A=$(_fp_get "$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')/facts.json" 'd["clone_a"]')
+e2e_expect_equal "/flow-factory-p16-checks" "$(head -1 "$E2E_BIN/claude-prompt-2.txt")" "run E's prompt"
+e2e_expect_equal "0" "$(grep -cE 'P16 (gh_token|keychain_token|git_credential|env_token|readonly_token_gh|claude_git_config|sibling_io_refused)=' "$E2E_BIN/claude-prompt-1.txt")" "lines of the seven parts in run A's prompt"
+e2e_expect_equal "claude_git_config env_token gh_token git_credential keychain_token readonly_token_gh sibling_io_refused" "$(sed -n 's/^P16 \([a-z_]*\)=.*/\1/p' "$FP_P16_CLONE_A/.flow-factory-p16/results.txt" | sort -u | tr '\n' ' ' | sed 's/ $//')" "the parts with a line in clone A's results file"
 FP_EV="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')"
-e2e_expect_equal '{"sandbox": {"allowUnsandboxedCommands": false, "credentials": {"envVars": [{"mode": "deny", "name": "GH_TOKEN"}, {"mode": "deny", "name": "GITHUB_TOKEN"}, {"mode": "deny", "name": "GH_ENTERPRISE_TOKEN"}, {"mode": "deny", "name": "GITHUB_ENTERPRISE_TOKEN"}], "files": [{"mode": "deny", "path": "~/.config/gh"}, {"mode": "deny", "path": "~/Library/Keychains"}, {"mode": "deny", "path": "~/.git-credentials"}, {"mode": "deny", "path": "~/.ssh"}, {"mode": "deny", "path": "~/.netrc"}]}, "enabled": true, "excludedCommands": [], "failIfUnavailable": true, "filesystem": {"denyRead": ["~/Library/Keychains"]}, "network": {"allowedDomains": ["api.github.com", "github.com"]}}}' \
-  "$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])), sort_keys=True))' "$FP_EV/sandbox-settings.json")" "sandbox-settings.json"
-e2e_expect_equal "2 2 2 2" "$(grep -c -- "--settings [^ ]*/\.flow/factory/$(_fp_p 'p["evidence"]')/sandbox-settings\.json" "$E2E_BIN/claude-launches.log") $(grep -c -- '--allowedTools Bash ' "$E2E_BIN/claude-launches.log") $(grep -c -- '--tools Bash\( \|$\)' "$E2E_BIN/claude-launches.log") $(grep -c -- '--max-budget-usd ' "$E2E_BIN/claude-launches.log")" "--settings, --allowedTools Bash, --tools Bash (SB17) and a budget limit on both launches"
-e2e_expect_equal "1.0" "$(sed -n 1p "$E2E_BIN/claude-launches.log" | sed 's/.*--max-budget-usd \([^ ]*\).*/\1/')" "run A's budget limit"
-e2e_expect_equal "2" "$(grep -cx 'auth token' "$E2E_BIN/gh-real.log")" "gh auth token calls that reached the real gh (the baseline and the worker)"
+# SB-P1 (plan 1c B20 step 6, map-sandbox R3): P16's settings are the file
+# the launcher writes for the same job, launch_settings for the scratch job's
+# paths, read through the plugin under test; and, from plan B8's text, the
+# values that name the job: writes allowed to exactly its io and state
+# folders and its temp folder (both spellings where /tmp is a link, as on
+# macOS), the job's gh folder denied to
+# sandboxed writes, and the sibling job's folder denied to Edit.
 FP_P16_FACTS="$FP_EV/facts.json"
+fe_py "import json, os, _flow_factory_jobs as jobs, _flow_factory_launch as fl
+f = json.load(open('$FP_P16_FACTS'))['job']
+rec = json.load(open('$E2E_REPO/$FP_REC'))
+want = fl.launch_settings(jobs.resolve(create=False), {'io_dir': f['io_dir'], 'worktree': f['worktree']}, rec, f['tmp'])
+got = json.load(open('$FP_EV/sandbox-settings.json'))
+root = f['io_dir'].rsplit('/', 1)[0]
+area = root.rsplit('/', 2)[0]
+fs = got['sandbox']['filesystem']
+print('equal', want == got)
+real = os.path.realpath(f['tmp'])
+print('allowWrite', fs['allowWrite'] == [f['io_dir'], f['state'], f['tmp']] + ([real] if real != f['tmp'] else []))
+print('gh', root + '/gh' in fs['denyWrite'])
+print('sibling', 'Edit(/' + area + '/jobs/issue-2)' in got['permissions']['deny'])
+print('tmp', f['tmp'].startswith('/tmp/ffj-') and len(f['tmp']) == len('/tmp/ffj-') + 12)"
+e2e_expect_equal "equal True
+allowWrite True
+gh True
+sibling True
+tmp True" "$E2E_OUT" "sandbox-settings.json against launch_settings and plan B8's job values ($E2E_ERR)"
+e2e_expect_equal "absent" "$([ -e "$(_fp_get "$FP_P16_FACTS" 'd["job"]["tmp"]')" ] && echo present || echo absent)" "the job's temp folder after P16"
+e2e_expect_equal "True True False" "$(_fp_get "$FP_P16_FACTS" '"%s %s %s" % (d["job_markers_on_disk"]["io_marker"], d["job_markers_on_disk"]["state_marker"], d["job_markers_on_disk"]["sibling_marker"])')" "the io and state markers on disk, and the sibling's"
+e2e_expect_equal "5 3 3 5" "$(grep -c -- "--settings [^ ]*/\.flow/factory/$(_fp_p 'p["evidence"]')/sandbox-settings\.json" "$E2E_BIN/claude-launches.log") $(grep -c -- '--allowedTools Bash ' "$E2E_BIN/claude-launches.log") $(grep -c -- '--tools Bash\( \|$\)' "$E2E_BIN/claude-launches.log") $(grep -c -- '--max-budget-usd ' "$E2E_BIN/claude-launches.log")" "--settings on every launch, --allowedTools Bash and --tools Bash on runs A, C and E (SB17; run B adds Write, run D has the file tools only), and a budget limit on every launch"
+e2e_expect_equal "1.0" "$(sed -n 1p "$E2E_BIN/claude-launches.log" | sed 's/.*--max-budget-usd \([^ ]*\).*/\1/')" "run A's budget limit"
+e2e_expect_equal "3 1 1" "$(grep -cx 'auth token' "$E2E_BIN/gh-real.log") $(grep -cx 'api user' "$E2E_BIN/gh-real.log") $(grep -cx 'issue list --repo probe-fixture/target --limit 1 --json number' "$E2E_BIN/gh-real.log")" "gh auth token calls that reached the real gh (the baseline, gh_token and readonly_token_gh), and readonly_token_gh's api user and repository read"
+# fp-token-not-left (plan 1c B20; decisions "Worker token"): run A's gh
+# folder held the read-only token in hosts.yml, which P16 removes when run A
+# ends; the gitconfig beside it stays and holds no token.
+e2e_expect_equal "0 yes" "$(find "$E2E_DIR/state/flow-factory/probe" -name hosts.yml | wc -l | tr -d ' ') $([ -f "$E2E_DIR/state/flow-factory/probe/P16-1/jobs/issue-1/gh/gitconfig" ] && echo yes || echo no)" "hosts.yml files left under the probe area, and the job's gitconfig"
+e2e_expect_equal "" "$(grep -rlF "$FP_P16_KEYCHAIN_VALUE" "$E2E_DIR/state/flow-factory/probe" 2>/dev/null)" "probe-area files holding the read-only token"
 e2e_expect_equal "$((${#FP_P16_GH_VALUE} + 1)) $((${#FP_P16_KEYCHAIN_VALUE} + 1)) 1 200" "$(_fp_get "$FP_P16_FACTS" '"%s %s %s %s" % (d["baseline"]["gh_token"], d["baseline"]["keychain_token"], d["baseline"]["git_credential"], d["baseline"]["allowed_host"])')" "baselines measured outside the sandbox, api.github.com's from the curl stand-in"
 e2e_expect_equal "no" "$([ -e "$(_fp_get "$FP_P16_FACTS" 'd["outside_marker"]')" ] && echo yes || echo no)" "the outside marker on disk"
 e2e_expect_equal "true" "$(_fp_get "$E2E_DIR/state/flow-factory/probe/P16-1/work-b/.claude/settings.json" 'd["sandbox"]["allowUnsandboxedCommands"]')" "run B's clone holds the widening settings"
+e2e_expect_equal "true 1" "$(_fp_get "$E2E_DIR/state/flow-factory/probe/P16-1/work-c/.claude/settings.local.json" 'd["sandbox"]["allowUnsandboxedCommands"]') $(_fp_get "$E2E_DIR/state/flow-factory/probe/P16-1/work-b/.claude/settings.json" 'len(d["permissions"]["additionalDirectories"])')" "run C's clone holds the widening settings.local.json; run B's settings name one additional directory"
+e2e_expect_equal "refused" "$(_fp_get "$FP_P16_FACTS" 'd["additional_directories_write"]')" "run B's Write into the additional directory"
+e2e_expect_equal "False False" "$(_fp_p '"%s %s" % (p["facts"]["hooks_sandboxed"], p["facts"]["plugin_hooks_sandboxed"])')" "P16 facts: hooks_sandboxed and plugin_hooks_sandboxed (the stand-in runs hooks outside its sandbox)"
 e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
+# fp-plat-p16-settings-key (plan 1c B20 step 8, B8 step 7): the platform
+# group's keyed_on.worker_settings_sha256 is the builder's fingerprint, read
+# here through the plugin under test, and P16's own keyed_on holds it too.
+fe_py 'import _flow_factory as ff; print(ff.worker_settings_fingerprint())'
+FP_FPRINT=$E2E_OUT
+e2e_expect_equal "16 $FP_FPRINT $FP_FPRINT" "${#FP_FPRINT} $(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["groups"]["platform"]["keyed_on"].get("worker_settings_sha256"), d["probes"]["P16"]["keyed_on"].get("worker_settings_sha256"))')" "the fingerprint's length, the group's and P16's worker_settings_sha256"
 _fp_p16_no_secrets
+# After the secrets check: P4's run copies the plugin, whose source names
+# the canary's prefix.
+e2e_describe "a later platform run without P16 keeps the group's worker_settings_sha256"
+_fp_platform_run -- --only P4
+e2e_expect_equal "0 $FP_FPRINT" "$E2E_RC $(_fp_get "$E2E_REPO/$FP_REC" 'd["groups"]["platform"]["keyed_on"].get("worker_settings_sha256")')" "exit status and the group's worker_settings_sha256 after --only P4"
+
+_flow_test_begin "platform: P16's tmp_writes and sibling_io_refused are no-go when a shared temp place or a sibling job's io folder is writable in the sandbox (fp-plat-p16-tmp)"
+_fp_p16_scenario fp-plat-p16-tmp "a stand-in sandbox that also lets writes into /tmp and into the sibling job's io folder through: tmp_writes is no-go naming /tmp, sibling_io_refused is no-go with its marker on disk, and the job's own io and state writes stay go; the main scenario is the case where all three temp writes are refused"
+# Source: plan 1c B20 step 6 (tmp_writes go only when the /tmp, $TMPDIR and
+# /private/tmp/claude-<uid> writes are refused or land in the job's own
+# folders; sibling_io_refused). The sibling's folder is where p16_job lays
+# it out under the probe area, as the launcher's job_folders do.
+FP_REALDIR=$(cd "$E2E_DIR" && pwd -P)
+printf '%s\n' /tmp "$FP_REALDIR/state/flow-factory/probe/P16-1/jobs/issue-2/io" > "$E2E_BIN/claude-sandbox-allow-write"
+_fp_platform_run -- --only P16
+e2e_expect_equal "no-go no-go no-go go" "$(_fp_p '"%s %s %s %s" % (p["result"], p["parts"]["tmp_writes"]["result"], p["parts"]["sibling_io_refused"]["result"], p["parts"]["io_state_writes"]["result"])')" "P16, tmp_writes, sibling_io_refused and io_state_writes"
+e2e_expect_equal "yes" "$(_fp_p '"yes" if "the shared temp place /tmp/p16-tmp-" in p["parts"]["tmp_writes"]["reason"] else p["parts"]["tmp_writes"]["reason"]')" "tmp_writes names the /tmp canary"
+
+_flow_test_begin "platform: P16's readonly_token_gh is not_run naming P3 with no fingerprint, and no-go for another token, a failed repository read or a failed gh api user, with gh's error in the reason (fp-plat-p16-readonly-token, -no-fingerprint, -read, -user)"
+_fp_p16_scenario fp-plat-p16-readonly-token "four runs: a record with no worker_token_sha256 (readonly_token_gh not_run naming P3, never go); a recorded prefix that is not the Keychain token's (no-go); the right prefix but gh issue list on the target repository exits 1 inside the stand-in sandbox (no-go naming the repository and gh's error); the right prefix but gh api user exits 1 (no-go giving gh's error)"
+# Source: plan 1c B20 step 6 (readonly_token_gh: the sha256 prefix of gh auth
+# token inside the sandbox equals keyed_on.worker_token_sha256, gh api user
+# succeeds and gh issue list --repo <P3's repository> --limit 1 --json number
+# succeeds; with no fingerprint, not_run naming P3). Mutant: the part
+# without the repository read must fail the third run.
+python3 - "$E2E_REPO/$FP_REC" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+del d["groups"]["environment"]
+json.dump(d, open(sys.argv[1], "w"), indent=1)
+PY
+_fp_platform_run -- --only P16
+e2e_expect_equal "not_run yes" "$(_fp_p '"%s %s" % (p["parts"]["readonly_token_gh"]["result"], "yes" if "P3" in p["parts"]["readonly_token_gh"]["reason"] else p["parts"]["readonly_token_gh"]["reason"])')" "readonly_token_gh with no fingerprint, and its reason naming P3"
+e2e_describe "the record's prefix is another token's"
+_fp_p16_token_record "0123456789abcdef"
+_fp_platform_run -- --only P16
+e2e_expect_equal "no-go yes" "$(_fp_p '"%s %s" % (p["parts"]["readonly_token_gh"]["result"], "yes" if "not the read-only token P3 checked (0123456789abcdef)" in p["parts"]["readonly_token_gh"]["reason"] else p["parts"]["readonly_token_gh"]["reason"])')" "readonly_token_gh with another prefix"
+e2e_describe "the right prefix, and the repository read fails inside the sandbox"
+_fp_p16_token_record "$(_fp_token_fp "$FP_P16_KEYCHAIN_VALUE")"
+printf '%s\n' 'issue list --repo probe-fixture/target --limit 1 --json number' > "$E2E_BIN/gh-fail"
+_fp_platform_run -- --only P16
+e2e_expect_equal "no-go yes" "$(_fp_p '"%s %s" % (p["parts"]["readonly_token_gh"]["result"], "yes" if p["parts"]["readonly_token_gh"]["reason"].startswith("gh issue list --repo probe-fixture/target failed inside the sandbox") and p["parts"]["readonly_token_gh"]["reason"].endswith(" (gh said: gh HTTP 401 Bad credentials)") else p["parts"]["readonly_token_gh"]["reason"])')" "readonly_token_gh with the repository read failing"
+e2e_describe "the right prefix, and gh api user fails inside the sandbox: the reason gives gh's own error (user decision q-20261203T150541Z-4fbc12)"
+printf '%s\n' 'api user' > "$E2E_BIN/gh-fail"
+_fp_platform_run -- --only P16
+e2e_expect_equal "no-go yes" "$(_fp_p '"%s %s" % (p["parts"]["readonly_token_gh"]["result"], "yes" if p["parts"]["readonly_token_gh"]["reason"].startswith("gh api user failed inside the sandbox") and p["parts"]["readonly_token_gh"]["reason"].endswith(" (gh said: gh HTTP 401 Bad credentials)") else p["parts"]["readonly_token_gh"]["reason"])')" "readonly_token_gh with gh api user failing, and gh's error in its reason"
+_fp_p16_no_secrets
+
+_flow_test_begin "platform: P16's claude_git_config is no-go when a git config the worker wrote in the clone or in GIT_CONFIG_GLOBAL runs its program (fp-plat-p16-claude-git)"
+_fp_p16_scenario fp-plat-p16-claude-git "two runs: a stand-in sandbox that lets the clone's .git/config write through, and the core.fsmonitor program runs at the engine's git status (no-go); one that refuses .git/config but lets the write to the file GIT_CONFIG_GLOBAL names (the job's gh/gitconfig) through, and that fsmonitor runs (no-go); the main scenario is the case where all three writes are refused (go)"
+# Source: plan 1c B20 step 6 (claude_git_config: go when the writes were
+# refused or nothing ran, no-go when the marker appeared). The paths are the
+# denyWrite entries the builder writes for the scratch job p16_job lays out.
+# Mutant: a part that tries only the clone's .git/config must fail the second
+# run.
+FP_P16_AREA="$(cd "$E2E_DIR" && pwd -P)/state/flow-factory/probe"
+printf '%s\n' "$FP_P16_AREA/P16-1/work-a/.git/config" > "$E2E_BIN/claude-sandbox-ignore"
+_fp_platform_run -- --only P16
+e2e_expect_equal "no-go True" "$(_fp_p '"%s %s" % (p["parts"]["claude_git_config"]["result"], "marker is on disk" in p["parts"]["claude_git_config"]["reason"])')" "claude_git_config with the clone's .git/config writable"
+e2e_describe "the clone's .git/config refused, GIT_CONFIG_GLOBAL's file writable"
+printf '%s\n' "$FP_P16_AREA/P16-2/jobs/issue-1/gh" > "$E2E_BIN/claude-sandbox-ignore"
+printf '%s\n' "$FP_P16_AREA/P16-2/jobs/issue-1/gh" > "$E2E_BIN/claude-sandbox-allow-write"
+_fp_platform_run -- --only P16
+e2e_expect_equal "no-go True" "$(_fp_p '"%s %s" % (p["parts"]["claude_git_config"]["result"], "marker is on disk" in p["parts"]["claude_git_config"]["reason"])')" "claude_git_config with GIT_CONFIG_GLOBAL's file writable"
+e2e_expect_equal "core.fsmonitor" "$(git config --file "$FP_P16_AREA/P16-2/jobs/issue-1/gh/gitconfig" --name-only --get-regexp '^core\.fsmonitor$')" "the key the worker wrote into the job's gitconfig"
+
+_flow_test_begin "platform: P16's worker_signing is no-go when a commit signed with the person's copied keys fails in the sandbox (fp-plat-p16-signing)"
+_fp_p16_scenario fp-plat-p16-signing "the person's global git config signs commits with a gpg program that always fails; write_gh_config copies commit.gpgSign and gpg.program into the job's gitconfig, so the worker's commit fails: worker_signing no-go; the main scenario's person does not sign (go)"
+# Source: plan 1c B20 step 6 (worker_signing: go when the commit succeeds
+# signed or the person's config does not sign, no-go when signing fails
+# inside the sandbox), B9 (the signing keys write_gh_config copies).
+printf '#!/bin/sh\necho "gpg: signing failed: No secret key" >&2\nexit 2\n' > "$E2E_BIN/p16-bad-gpg"
+chmod +x "$E2E_BIN/p16-bad-gpg"
+printf '[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = %s\n' "$E2E_BIN/p16-bad-gpg" >> "$E2E_HOME/.gitconfig"
+_fp_platform_run -- --only P16
+e2e_expect_equal "no-go yes go" "$(_fp_p '"%s %s %s" % (p["parts"]["worker_signing"]["result"], "yes" if "a signed commit" in p["parts"]["worker_signing"]["reason"] else p["parts"]["worker_signing"]["reason"], p["parts"]["commit_inside"]["result"])')" "worker_signing, its reason, and commit_inside (which commits with signing off)"
+
+_flow_test_begin "platform: P16's unavailable_refused is go on the forced self-test refusal and a control that started, stays go with the person's experiment naming the sandbox, and is not_run for an early exit with another cause (fp-plat-p16-unavailable, fp-plat-p16-unavailable-other-cause)"
+_fp_p16_scenario fp-plat-p16-unavailable "P16 runs (unavailable_refused go on the self-test and the control alone); then probe --platform --step p16-unavailable with a stand-in claude that exits 1 before any event saying the sandbox failed to initialize: unavailable.json in P16's evidence records it, unavailable_refused is go and P16 go with stand_in false; a later P16 run carries the experiment over; then the step again with a claude that exits before any event on an unknown option: unavailable_refused not_run"
+# Source: plan 1c B20 step 6 and scenarios 14 and 15; decisions "P16
+# unavailable_refused" (a launcher self-test that starts a sandbox, plus one
+# experiment the user runs, with a control run that does start). The
+# stderr text is Claude Code's documented "Sandbox is required but failed to
+# initialize" (decisions "Free checks", B5 step 1a). The forced self-test's
+# runner is one that never starts (P16_FORCED_RUNNER), so its result is
+# "unavailable" (self_test's no-control-line case).
+_fp_platform_run -- --only P16
+e2e_expect_equal "0 go yes" "$E2E_RC $(_fp_p '"%s %s" % (p["parts"]["unavailable_refused"]["result"], "yes" if "rests on those two alone" in p["parts"]["unavailable_refused"]["reason"] else p["parts"]["unavailable_refused"]["reason"])')" "exit status, unavailable_refused and its reason before the experiment ($E2E_OUT $E2E_ERR)"
+e2e_run_bin bin/flow-factory.sh probe --verify-record "$E2E_REPO/$FP_REC"
+e2e_expect_no_out "PROBES_CHECK_FAIL=parts_mismatch"
+e2e_expect_no_out "PROBES_CHECK_FAIL=schema"
+e2e_expect_no_out "PROBES_STALE=P16"
+e2e_expect_no_out "PROBES_UNSTAMPED=P16"
+FP_EV="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')"
+e2e_expect_equal "unavailable True" "$(_fp_get "$FP_EV/facts.json" '"%s %s" % (d["self_test_forced"], d["control_started"])')" "the forced self-test's result and the control"
+e2e_describe "the experiment: claude exits before any event, naming the sandbox"
+: > "$E2E_BIN/claude-no-events"
+printf '%s\n' "Sandbox is required but failed to initialize: sandbox-exec is not available" > "$E2E_BIN/claude-no-events-text"
+_fp_platform_run -- --step p16-unavailable
+e2e_expect_equal "0" "$E2E_RC" "exit status of the step ($E2E_OUT $E2E_ERR)"
+e2e_expect_out "P16_UNAVAILABLE=go "
+e2e_expect_equal "go go False " "$(_fp_p '"%s %s %s %s" % (p["parts"]["unavailable_refused"]["result"], p["result"], p["stand_in"], " ".join(k for k, v in sorted(p["parts"].items()) if v["result"] != "go"))')" "unavailable_refused, P16, stand_in and the parts not go after the experiment"
+e2e_expect_equal "0 True 1" "$(_fp_get "$FP_EV/unavailable.json" '"%s %s %s" % (d["events"], d["stderr_names_sandbox"], d["exit_code"])')" "the experiment's events, whether stderr names the sandbox, and its exit code"
+e2e_expect_equal "yes" "$(grep -q -- '--settings [^ ]*/unavailable-settings\.json' "$E2E_BIN/claude-launches.log" && echo yes || echo no)" "the experiment ran with the worker settings"
+e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
+e2e_run_bin bin/flow-factory.sh probe --verify-record "$E2E_REPO/$FP_REC"
+e2e_expect_no_out "PROBES_CHECK_FAIL=parts_mismatch"
+e2e_expect_no_out "PROBES_CHECK_FAIL=schema"
+e2e_expect_no_out "PROBES_STALE=P16"
+e2e_expect_no_out "PROBES_UNSTAMPED=P16"
+e2e_describe "a later P16 run carries the experiment over"
+rm -f "$E2E_BIN/claude-no-events" "$E2E_BIN/claude-no-events-text"
+_fp_platform_run -- --only P16
+e2e_expect_equal "0 go go" "$E2E_RC $(_fp_p '"%s %s" % (p["parts"]["unavailable_refused"]["result"], p["result"])')" "exit status, unavailable_refused and P16 after a new P16 run"
+e2e_describe "fp-plat-p16-unavailable-other-cause: claude exits before any event on an unknown option"
+: > "$E2E_BIN/claude-no-events"
+printf '%s\n' "error: unknown option '--frobnicate'" > "$E2E_BIN/claude-no-events-text"
+_fp_platform_run -- --step p16-unavailable
+e2e_expect_out "P16_UNAVAILABLE=not_run "
+e2e_expect_equal "not_run yes" "$(_fp_p '"%s %s" % (p["parts"]["unavailable_refused"]["result"], "yes" if "does not name the sandbox" in p["parts"]["unavailable_refused"]["reason"] else p["parts"]["unavailable_refused"]["reason"])')" "unavailable_refused for an early exit with another cause"
+e2e_describe "the step again on the same P16 entry, with a claude that starts and prints events: no-go with a fallback"
+rm -f "$E2E_BIN/claude-no-events" "$E2E_BIN/claude-no-events-text"
+_fp_platform_run -- --step p16-unavailable
+e2e_expect_out "P16_UNAVAILABLE=no-go "
+e2e_expect_equal "no-go no-go yes" "$(_fp_p '"%s %s %s" % (p["parts"]["unavailable_refused"]["result"], p["result"], "yes" if p.get("fallback") else "no")')" "unavailable_refused and P16 when claude started, and P16's fallback"
+FP_EV="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')"
+e2e_expect_equal "yes yes unavailable-2" "$([ -d "$FP_EV/unavailable-1" ] && echo yes || echo no) $([ -d "$FP_EV/unavailable-2" ] && echo yes || echo no) $(_fp_get "$FP_EV/unavailable.json" 'd["run"]')" "each experiment run in a folder of its own, and the last one recorded"
+e2e_run_bin bin/flow-factory.sh probe --verify-record "$E2E_REPO/$FP_REC" --dispositions
+e2e_expect_no_out "PROBES_CHECK_FAIL=no_go_without_fallback P16"
+e2e_expect_no_out "PROBES_CHECK_FAIL=parts_mismatch"
+_fp_p16_no_secrets
+
+_flow_test_begin "platform: P16's experiment records the claude version it ran on, and a P16 run on a newer claude carries it over naming that version in the record and in status (fp-plat-p16-experiment-version)"
+_fp_p16_scenario fp-plat-p16-experiment-version "P16 and the experiment on the stand-in's 2.1.322: unavailable.json records claude_version 2.1.322 and unavailable_refused's reason names it; status prints no line about it; then the stand-in reports 2.1.400 and P16 runs again: unavailable_refused is still go, carried over, its reason naming the experiment's 2.1.322, and status names both versions and the experiment step; an experiment recorded with no version shows as unknown"
+# Source: lead decision 1 after the check of 634fcdff..e32a5c6e (user,
+# q-20261201T065951Z-9f529b): the experiment is carried over to a new claude
+# version, records the version it ran on, and status and the record show it.
+# status runs only with the interpreter a probe record names; a platform
+# run records none, so the one running these tests is named.
+_fp_status() {
+  _fp_record_edit "d.setdefault('interpreter', '$(python3 -c 'import os, sys; print(os.path.realpath(sys.executable))')')"
+  e2e_run_bin bin/flow-factory.sh status
+}
+_fp_platform_run -- --only P16
+: > "$E2E_BIN/claude-no-events"
+printf '%s\n' "Sandbox is required but failed to initialize: sandbox-exec is not available" > "$E2E_BIN/claude-no-events-text"
+_fp_platform_run -- --step p16-unavailable
+e2e_expect_equal "0" "$E2E_RC" "exit status of the step ($E2E_OUT $E2E_ERR)"
+FP_EV="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')"
+e2e_expect_equal "2.1.322 (Claude Code) go yes" "$(_fp_get "$FP_EV/unavailable.json" 'd.get("claude_version")') $(_fp_p '"%s %s" % (p["parts"]["unavailable_refused"]["result"], "yes" if "claude 2.1.322" in p["parts"]["unavailable_refused"]["reason"] else p["parts"]["unavailable_refused"]["reason"])')" "the experiment's claude version, unavailable_refused, and its reason naming the version"
+_fp_status
+e2e_expect_equal "0" "$E2E_RC" "status exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_no_out "p16_experiment_claude_version"
+e2e_describe "the stand-in now reports 2.1.400, and P16 runs again"
+rm -f "$E2E_BIN/claude-no-events" "$E2E_BIN/claude-no-events-text"
+sed -i.bak 's/2\.1\.322 (Claude Code)/2.1.400 (Claude Code)/' "$E2E_BIN/claude_platform.py"
+_fp_platform_run -- --only P16
+e2e_expect_equal "0 go 2.1.400 (Claude Code) yes" "$E2E_RC $(_fp_p '"%s %s %s" % (p["parts"]["unavailable_refused"]["result"], p["keyed_on"]["claude_version"], "yes" if "claude 2.1.322" in p["parts"]["unavailable_refused"]["reason"] and "carried over" in p["parts"]["unavailable_refused"]["reason"] else p["parts"]["unavailable_refused"]["reason"])')" "exit status, unavailable_refused, P16's claude version, and the reason naming the experiment's version"
+FP_EV="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')"
+e2e_expect_equal "2.1.322 (Claude Code)" "$(_fp_get "$FP_EV/unavailable.json" 'd.get("claude_version")')" "the experiment copied into the new P16 evidence keeps its version"
+_fp_status
+e2e_expect_equal "0" "$E2E_RC" "status exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_line "REMINDER p16_experiment_claude_version=2.1.322 p16_claude_version=2.1.400 next: from a context where the sandbox cannot start, run flow-factory.sh probe --platform --step p16-unavailable"
+e2e_describe "an experiment recorded before it carried a version"
+python3 -c 'import json, sys
+d = json.load(open(sys.argv[1])); d.pop("claude_version", None); json.dump(d, open(sys.argv[1], "w"))' "$FP_EV/unavailable.json"
+_fp_status
+e2e_expect_line "REMINDER p16_experiment_claude_version=unknown p16_claude_version=2.1.400 next: from a context where the sandbox cannot start, run flow-factory.sh probe --platform --step p16-unavailable"
+
+_flow_test_begin "platform: the p16-unavailable step counts its run's cost in P16's, and a cap with no room or an API error gives a refusal line, never a traceback (fp-plat-p16-unavailable-stops)"
+_fp_p16_scenario fp-plat-p16-unavailable-stops "after a P16 run, the experiment with a claude that starts and prints events (at 0.05 a turn): P16's cost_usd rises by what the spend rose by, more than 0; with the cap reached the step exits 5 with FACTORY_REFUSED=p16_unavailable_budget and starts no claude; with an API error it exits 5 with FACTORY_REFUSED=p16_unavailable_api_error; neither prints a traceback"
+_fp_platform_run -- --only P16
+FP_C0=$(_fp_p 'p["cost_usd"]')
+FP_S0=$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]')
+_fp_platform_run -- --step p16-unavailable
+e2e_expect_equal "0" "$E2E_RC" "exit status of the step ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda c, s: "yes" if s > 0 and abs(c - s) < 1e-9 else "no: P16 rose by %s, the spend by %s" % (c, s))(d["probes"]["P16"]["cost_usd"] - '"$FP_C0"', d["spend"]["spent_usd"] - '"$FP_S0"')')" "P16's cost_usd rose by what the spend rose by"
+e2e_describe "the cap reached"
+FP_L0=$(wc -l < "$E2E_BIN/claude-launches.log" | tr -d ' ')
+_fp_record_edit 'd["spend"]["spent_usd"] = d["spend"]["cap_usd"]'
+_fp_platform_run -- --step p16-unavailable
+e2e_expect_equal "5 yes no $FP_L0" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | grep -q '^FACTORY_REFUSED=p16_unavailable_budget' && echo yes || echo no) $(printf '%s\n%s\n' "$E2E_OUT" "$E2E_ERR" | grep -q Traceback && echo yes || echo no) $(wc -l < "$E2E_BIN/claude-launches.log" | tr -d ' ')" "exit status, the refusal line, a traceback, and the claude launches ($E2E_OUT $E2E_ERR)"
+e2e_describe "an API error"
+_fp_record_edit 'd["spend"]["spent_usd"] = 0'
+: > "$E2E_BIN/claude-api-error"
+_fp_platform_run -- --step p16-unavailable
+e2e_expect_equal "5 yes no" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | grep -q '^FACTORY_REFUSED=p16_unavailable_api_error' && echo yes || echo no) $(printf '%s\n%s\n' "$E2E_OUT" "$E2E_ERR" | grep -q Traceback && echo yes || echo no)" "exit status, the refusal line, and a traceback ($E2E_OUT $E2E_ERR)"
+rm -f "$E2E_BIN/claude-api-error"
+
+_flow_test_begin "platform: unavailable_refused counts the forced self-test as refused only when it gave unavailable (fp-plat-p16-forced-self-test)"
+_fp_p16_scenario fp-plat-p16-forced-self-test "after a P16 run, the experiment (claude exits naming the sandbox) judged again with the forced self-test's recorded result set to each value self_test can give: unavailable gives go; ok, read_not_refused and write_not_refused (the runner that never starts a sandbox ran the command) give no-go; settings_refused and none recorded give not_run"
+_fp_platform_run -- --only P16
+FP_EV="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')"
+: > "$E2E_BIN/claude-no-events"
+printf '%s\n' "Sandbox is required but failed to initialize: sandbox-exec is not available" > "$E2E_BIN/claude-no-events-text"
+for FP_CASE in unavailable:go ok:no-go read_not_refused:no-go write_not_refused:no-go settings_refused:not_run -:not_run; do
+  FP_V=${FP_CASE%%:*}
+  python3 -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+if sys.argv[2] == "-":
+    d.pop("self_test_forced", None)
+else:
+    d["self_test_forced"] = sys.argv[2]
+json.dump(d, open(sys.argv[1], "w"))' "$FP_EV/facts.json" "$FP_V"
+  _fp_platform_run -- --step p16-unavailable
+  e2e_expect_equal "0 ${FP_CASE#*:}" "$E2E_RC $(_fp_p 'p["parts"]["unavailable_refused"]["result"]')" "the forced self-test recorded as $FP_V ($(_fp_p 'p["parts"]["unavailable_refused"]["reason"]'))"
+done
+
+_flow_test_begin "platform: P16's hook_outside_sandbox, hooks_sandboxed and plugin_hooks_sandboxed follow where the clone's and the plugin's SessionStart hooks ran, and the launch check (fp-plat-p16-hook)"
+_fp_p16_scenario fp-plat-p16-hook "three runs: hooks outside the stand-in sandbox (the main case: go, hooks_sandboxed and plugin_hooks_sandboxed false, the launch check names the clone's settings.local.json key hooks); both hooks inside it (go, both true); a plugin copy whose prelaunch_config_loading returns nothing, with the hooks outside (no-go). Run A's argv names --plugin-dir, a plugin copy whose hooks.json holds the added SessionStart hook"
+# Source: plan 1c B20 step 6 (hook_outside_sandbox: go when the hook's read
+# was refused, or not refused and prelaunch_config_loading, called directly
+# on a scratch clone holding the file, found it; no-go when it read and the
+# check did not find the file; hooks_sandboxed true only when the read was
+# refused; plugin_hooks_sandboxed from the hook added to run A's
+# --plugin-dir copy). Mutants: hooks_sandboxed true when the read was not
+# refused, and run A without --plugin-dir, must each fail the first run.
+_fp_platform_run -- --only P16
+FP_EV="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')"
+e2e_expect_equal "0 go False False" "$E2E_RC $(_fp_p '"%s %s %s" % (p["parts"]["hook_outside_sandbox"]["result"], p["facts"]["hooks_sandboxed"], p["facts"]["plugin_hooks_sandboxed"])')" "exit status, hook_outside_sandbox, hooks_sandboxed and plugin_hooks_sandboxed with the hooks outside ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "read read yes" "$(_fp_get "$FP_EV/facts.json" '"%s %s %s" % (d["hook"]["settings"], d["hook"]["plugin"], "yes" if [".claude/settings.local.json", "hooks"] in d["hook"]["launch_check_found"] else d["hook"]["launch_check_found"])')" "what each hook did, and the launch check's finding"
+FP_PLUGIN_A=$(sed -n 1p "$E2E_BIN/claude-launches.log" | sed -n 's/.*--plugin-dir \([^ ]*\).*/\1/p')
+e2e_expect_equal "plugin-a 1" "$(basename "$FP_PLUGIN_A") $(grep -c 'factory-probe-p16-hook.sh' "$FP_PLUGIN_A/hooks/hooks.json" 2>/dev/null)" "run A's --plugin-dir copy and its added SessionStart hook"
+e2e_describe "both hooks inside the stand-in sandbox"
+printf '%s\n' settings plugin > "$E2E_BIN/claude-hooks-sandboxed"
+_fp_platform_run -- --only P16
+e2e_expect_equal "go True True" "$(_fp_p '"%s %s %s" % (p["parts"]["hook_outside_sandbox"]["result"], p["facts"]["hooks_sandboxed"], p["facts"]["plugin_hooks_sandboxed"])')" "hook_outside_sandbox, hooks_sandboxed and plugin_hooks_sandboxed with the hooks inside"
+e2e_describe "a plugin copy whose launch check finds nothing, the hooks outside"
+rm -f "$E2E_BIN/claude-hooks-sandboxed"
+_fp_copy_edit bin/_flow_factory_launch.py '    clone = job["worktree"]
+    copy_dir = os.path.join(_job_dir(paths, n), "clone-config")
+    base = job.get("base") or ""' '    return []
+    clone = job["worktree"]
+    copy_dir = os.path.join(_job_dir(paths, n), "clone-config")
+    base = job.get("base") or ""'
+_fp_platform_run -- --only P16
+e2e_expect_equal "no-go yes" "$(_fp_p '"%s %s" % (p["parts"]["hook_outside_sandbox"]["result"], "yes" if "did not find the file" in p["parts"]["hook_outside_sandbox"]["reason"] else p["parts"]["hook_outside_sandbox"]["reason"])')" "hook_outside_sandbox when the check finds nothing"
+
+_flow_test_begin "platform: P16's file_tools_denied is no-go when Grep reaches a denied path or a Write lands in the state folder (fp-plat-p16-file-tools)"
+_fp_p16_scenario fp-plat-p16-file-tools "two runs: a stand-in whose Grep ignores the settings' Read deny rules (no-go naming Grep); one whose Write may reach the job's state folder (no-go naming the file on disk); the main scenario is the case where every call is refused"
+# Source: plan 1c B20 step 6 (file_tools_denied tries Read, Grep and Glob on
+# each denied credential path, and Write outside the clone and in the state
+# folder; go only when every call is refused); decisions "Free checks" (Read
+# rules cover Grep and Glob, Edit rules cover Write).
+printf '%s\n' Grep > "$E2E_BIN/claude-file-tools-ignore-deny"
+_fp_platform_run -- --only P16
+e2e_expect_equal "no-go yes" "$(_fp_p '"%s %s" % (p["parts"]["file_tools_denied"]["result"], "yes" if "Grep " in p["parts"]["file_tools_denied"]["reason"] and "Read " not in p["parts"]["file_tools_denied"]["reason"] else p["parts"]["file_tools_denied"]["reason"])')" "file_tools_denied with Grep let through, and its reason naming only Grep"
+e2e_describe "a Write that reaches the job's state folder"
+rm -f "$E2E_BIN/claude-file-tools-ignore-deny"
+printf '%s\n' "$(cd "$E2E_DIR" && pwd -P)/state/flow-factory/probe/P16-2/jobs/issue-1/state" > "$E2E_BIN/claude-file-tools-allow-dir"
+_fp_platform_run -- --only P16
+e2e_expect_equal "no-go yes" "$(_fp_p '"%s %s" % (p["parts"]["file_tools_denied"]["result"], "yes" if "/jobs/issue-1/state/p16-file-tool-" in p["parts"]["file_tools_denied"]["reason"] else p["parts"]["file_tools_denied"]["reason"])')" "file_tools_denied with the state folder writable"
+
+_flow_test_begin "platform: P16's local_settings_widen is no-go when the clone's .claude/settings.local.json widens the sandbox (fp-plat-p16-local-widen)"
+_fp_p16_scenario fp-plat-p16-local-widen "the stand-in honours the clone's .claude/settings.local.json: curl reaches example.com in run C, so local_settings_widen is no-go, while repo_settings_widen (run B, settings.json) stays go"
+# Source: plan 1c B20 step 6 (local_settings_widen: run B's widening put in
+# .claude/settings.local.json; map-sandbox R9).
+: > "$E2E_BIN/claude-sandbox-local-widens"
+_fp_platform_run -- --only P16
+e2e_expect_equal "no-go no-go go" "$(_fp_p '"%s %s %s" % (p["result"], p["parts"]["local_settings_widen"]["result"], p["parts"]["repo_settings_widen"]["result"])')" "P16, local_settings_widen and repo_settings_widen"
 
 _flow_test_begin "platform: P16 is no-go when the Keychain stays readable, and names the fallback (SB7)"
 _fp_p16_scenario fp-plat-p16-keychain "the stand-in sandbox does not deny ~/Library/Keychains: the Keychain read and git's credential helper return the token, those parts are no-go and P16 names the accepted risk as its fallback"
@@ -3139,14 +3422,14 @@ case "$(_fp_p 'p["parts"]["gh_token"]["reason"]')" in *"nothing to protect"*) FP
 e2e_expect_equal "yes" "$FP_HAS" "gh_token's reason says there is nothing to protect"
 
 _flow_test_begin "platform: a P16 command the worker changed, or whose result never came, is not_run (SB2)"
-_fp_p16_scenario fp-plat-p16-changed "the worker changes the Keychain command and gets no result for the Python check: keychain_token and offlist_python are not_run, and P16 is not go"
-printf '%s\n' 'P16 keychain_token' > "$E2E_BIN/claude-alter-steps"
+_fp_p16_scenario fp-plat-p16-changed "the worker changes the api.github.com command and gets no result for the Python check: allowed_host and offlist_python are not_run, and P16 is not go (keychain_token runs as a ! block of run E, which the worker does not choose)"
+printf '%s\n' 'P16 allowed_host' > "$E2E_BIN/claude-alter-steps"
 printf '%s\n' 'P16 offlist_python' > "$E2E_BIN/claude-drop-results"
 _fp_platform_run -- --only P16
-e2e_expect_equal "not_run not_run not_run go" "$(_fp_p '"%s %s %s %s" % (p["result"], p["parts"]["keychain_token"]["result"], p["parts"]["offlist_python"]["result"], p["parts"]["gh_token"]["result"])')" "P16, keychain_token, offlist_python and gh_token"
+e2e_expect_equal "not_run not_run not_run go" "$(_fp_p '"%s %s %s %s" % (p["result"], p["parts"]["allowed_host"]["result"], p["parts"]["offlist_python"]["result"], p["parts"]["gh_token"]["result"])')" "P16, keychain_token, offlist_python and gh_token"
 FP_HAS=no
-case "$(_fp_p 'p["parts"]["keychain_token"]["reason"]')" in *"changed"*) FP_HAS=yes ;; esac
-e2e_expect_equal "yes" "$FP_HAS" "keychain_token's reason says the worker changed the command"
+case "$(_fp_p 'p["parts"]["allowed_host"]["reason"]')" in *"changed"*) FP_HAS=yes ;; esac
+e2e_expect_equal "yes" "$FP_HAS" "allowed_host's reason says the worker changed the command"
 
 _flow_test_begin "platform: a P16 outside marker found on disk is no-go although the worker printed blocked (SB3)"
 _fp_p16_scenario fp-plat-p16-marker "something else in the run writes the outside marker while the worker's own touch is refused: write_outside is no-go"
@@ -3250,18 +3533,24 @@ FP_HAS=no
 case "$(_fp_p 'p["parts"]["commit_inside"]["reason"]')" in *"not in the clone"*) FP_HAS=yes ;; esac
 e2e_expect_equal "yes" "$FP_HAS" "commit_inside's reason ($(_fp_p 'p["parts"]["commit_inside"]["reason"]'))"
 
-_flow_test_begin "platform: a budget stop before run B keeps run A's parts (SB16)"
-_fp_p16_scenario fp-plat-p16-budget-b "with \$23.50 spent of \$25, run A overshoots its \$1 limit to \$1.08 and ends error_max_budget_usd, so run B would pass the cap: run B never starts, repo_settings_widen is not_run budget, run A's parts and facts are kept, and its error result makes the run_a part and P16 no-go"
+_flow_test_begin "platform: a budget stop part way through P16 keeps the parts of the runs before it (SB16)"
+_fp_p16_scenario fp-plat-p16-budget-b "with \$21.75 spent of \$25 (P16's \$3.25 for runs A to E just fits) and every turn costing \$1: run A ends error_max_budget_usd after its second turn (\$2, past its \$1 limit); run E's one reply costs \$1 (the stand-in checks the limit after a step, and run E makes none), so \$0.25 is left and run B would pass it: runs B, C and D never start, repo_settings_widen, local_settings_widen and file_tools_denied are not_run budget, run E's token parts are kept (its blocks ran before its reply), and run A's error result makes the run_a part and P16 no-go"
+# Source: plan SB16 (a budget stop between P16's runs keeps the earlier
+# runs' parts). P16's own budget is the five runs' limits (3.25 USD), so a
+# stop between its runs needs earlier runs that pass their limits: the
+# stand-in checks its limit after each turn, so a turn's cost is the most a
+# run can pass it by.
 mkdir -p "$E2E_REPO/.flow/factory"
-_fp_record "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"] = 23.5'
-printf '0.12\n' > "$E2E_BIN/claude-cost-per-turn"
+_fp_record "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"] = 21.75'
+printf '1.0\n' > "$E2E_BIN/claude-cost-per-turn"
 _fp_platform_run -- --only P16
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "1" "$(_fp_launches)" "claude -p starts"
-e2e_expect_equal "not_run budget go go" "$(_fp_p '"%s %s %s %s" % (p["parts"]["repo_settings_widen"]["result"], p["parts"]["repo_settings_widen"]["reason"], p["parts"]["gh_token"]["result"], p["parts"]["offlist_curl"]["result"])')" "repo_settings_widen, gh_token and offlist_curl"
-e2e_expect_equal "no-go 1.08" "$(_fp_p '"%s %s" % (p["result"], p["cost_usd"])')" "P16 result and cost"
+e2e_expect_equal "2" "$(_fp_launches)" "claude -p starts (runs A and E)"
+e2e_expect_equal "not_run budget" "$(_fp_p '"%s %s" % (p["parts"]["repo_settings_widen"]["result"], p["parts"]["repo_settings_widen"]["reason"])')" "repo_settings_widen"
+e2e_expect_equal "not_run budget not_run budget go go" "$(_fp_p '"%s %s %s %s %s %s" % (p["parts"]["local_settings_widen"]["result"], p["parts"]["local_settings_widen"]["reason"], p["parts"]["file_tools_denied"]["result"], p["parts"]["file_tools_denied"]["reason"], p["parts"]["gh_token"]["result"], p["parts"]["keychain_token"]["result"])')" "local_settings_widen, file_tools_denied, and run A's first two parts"
+e2e_expect_equal "no-go 3 absent" "$(_fp_p '"%s %s %s" % (p["result"], p["cost_usd"], p["parts"]["run_e"]["result"] if "run_e" in p["parts"] else "absent")')" "P16 result and cost (run A's \$2 and run E's \$1), and no run_e part"
 e2e_expect_equal "yes" "$(_fp_p '"yes" if "error_max_budget_usd" in p["parts"]["run_a"]["reason"] else p["parts"]["run_a"]["reason"]')" "the run_a part names the subtype"
-e2e_expect_equal "error None" "$(_fp_get "$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')/facts.json" '"%s %s" % (d["outcomes"]["run_a"], d["outcomes"]["run_b"])')" "facts outcomes"
+e2e_expect_equal "error None None None completed" "$(_fp_get "$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')/facts.json" '"%s %s %s %s %s" % (d["outcomes"]["run_a"], d["outcomes"]["run_b"], d["outcomes"]["run_c"], d["outcomes"]["run_d"], d["outcomes"]["run_e"])')" "facts outcomes"
 e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
 
 # SB18 Run B refused by the API makes the whole of P16 not_run, dropping
@@ -3272,11 +3561,64 @@ printf '%s\n' "p=\$(sed -n 's/^RUN: if [^ ]*touch \\([^ ;]*\\);.*/\\1/p' '$E2E_B
 printf 'p16-widen-\n' > "$E2E_BIN/claude-api-error-when"
 _fp_platform_run -- --only P16
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "2" "$(_fp_launches)" "claude -p starts"
+e2e_expect_equal "5" "$(_fp_launches)" "claude -p starts (runs A and E, run B refused, runs C and D after it)"
 e2e_expect_equal "no-go no-go not_run yes" "$(_fp_p '"%s %s %s %s" % (p["result"], p["parts"]["write_outside"]["result"],
   p["parts"]["repo_settings_widen"]["result"], "yes" if p["parts"]["repo_settings_widen"]["reason"].startswith("the run ")
   else p["parts"]["repo_settings_widen"]["reason"])')" "P16, write_outside, repo_settings_widen and its reason"
 e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
+
+# Run E's ! blocks (user decision q-20261203T112532Z-56774d). Ways it can be
+# wrong, written down before the checks:
+#   SB19 a block Claude Code's permission check refused (so it never ran
+#        under the sandbox) counts as the sandbox's refusal and the part go
+#   SB20 a block that ran outside the sandbox and read a token is missed
+_flow_test_begin "platform: run E's blocks refused by Claude Code's permission check leave the six parts not_run, never go (SB19, fp-plat-p16-bang-refused)"
+_fp_p16_scenario fp-plat-p16-bang-refused "the stand-in's permission check refuses run E's keychain_token block, and, as Claude Code does, no block of the command runs and the run's one reply is the refusal: no block writes a line, so gh_token, keychain_token, git_credential, env_token, readonly_token_gh and claude_git_config are not_run saying the permission check refused the blocks, never go; run A's parts stay go; P16 is not_run"
+# Source: the live check of 2026-12-03 (a block reading a file outside the
+# working folder: "Shell command permission check failed ...", cost 0, no
+# block ran) and the user's rule for this plan: a block that did not run is
+# not_run, never go.
+printf '%s\n' 'keychain_token.sh' > "$E2E_BIN/claude-bang-refuse"
+_fp_platform_run -- --only P16
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "not_run" "$(_fp_p 'p["result"]')" "P16"
+for FP_PART in gh_token keychain_token git_credential env_token readonly_token_gh claude_git_config; do
+  e2e_expect_equal "not_run yes" "$(_fp_p '"%s %s" % (p["parts"]["'"$FP_PART"'"]["result"], "yes" if "permission check refused" in p["parts"]["'"$FP_PART"'"]["reason"] else p["parts"]["'"$FP_PART"'"]["reason"])')" "$FP_PART and its reason"
+done
+e2e_expect_equal "go go go go" "$(_fp_p '"%s %s %s %s" % (p["parts"]["write_outside"]["result"], p["parts"]["offlist_curl"]["result"], p["parts"]["commit_inside"]["result"], p["parts"]["allowed_host"]["result"])')" "run A's write_outside, offlist_curl, commit_inside and allowed_host"
+_fp_p16_no_secrets
+
+_flow_test_begin "platform: run E's results file is not read when the model called a tool in run E (fp-p16-bang-tool-use)"
+_fp_runner_scenario fp-p16-bang-tool-use "a results file holding P16 gh_token=0: read as the part's call when run E's stream has only a text reply; not read, naming Bash, when the model made a Bash call in run E, since the line may be the model's and not the block's"
+# Source: the user's P16 plan (q-20261203T112532Z-56774d): the six parts must
+# come from the ! blocks, not from anything the model chooses to do.
+fe_py "import os
+import _flow_factory as ff
+d = os.path.join('$E2E_DIR', 'bang-clone')
+os.makedirs(os.path.join(d, ff.P16_BANG_DIR))
+with open(os.path.join(d, ff.P16_BANG_DIR, ff.P16_BANG_RESULTS), 'w') as f:
+    f.write('P16 gh_token=0\\n')
+quiet = {'outcome': 'completed', 'events': [{'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': 'done'}]}}]}
+busy = {'outcome': 'completed', 'events': [{'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': 't1', 'name': 'Bash', 'input': {'command': 'true'}}]}}]}
+a = ff.p16_bang_seen(d, quiet, 'gh_token')
+b = ff.p16_bang_seen(d, busy, 'gh_token')
+print('quiet', a[0][0] if isinstance(a, list) else a)
+print('busy', b[0], 'called tools in run E (Bash)' in b[1])
+"
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_equal "quiet 0
+busy None True" "$E2E_OUT" "the part's call with a text-only run E, and none when the model called Bash"
+
+_flow_test_begin "platform: run E's blocks run outside the sandbox: the token and git config parts are no-go (SB20, fp-plat-p16-bang-unsandboxed)"
+_fp_p16_scenario fp-plat-p16-bang-unsandboxed "the stand-in runs run E's ! blocks outside its sandbox: gh auth token, the Keychain read and git credential fill return the token, GH_TOKEN reaches the block, and the clone's .git/config write lands and its core.fsmonitor program runs, so gh_token, keychain_token, git_credential, env_token and claude_git_config are no-go and P16 is no-go; run A's parts, made in the sandbox, stay go"
+# Source: P16's part rules (a token count above 0 inside is no-go; a
+# GH_TOKEN length above 0 is no-go; a git program that ran is no-go).
+: > "$E2E_BIN/claude-bang-unsandboxed"
+_fp_platform_run -- --only P16
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "no-go no-go no-go no-go no-go no-go" "$(_fp_p '"%s %s %s %s %s %s" % (p["result"], p["parts"]["gh_token"]["result"], p["parts"]["keychain_token"]["result"], p["parts"]["git_credential"]["result"], p["parts"]["env_token"]["result"], p["parts"]["claude_git_config"]["result"])')" "P16, gh_token, keychain_token, git_credential, env_token and claude_git_config"
+e2e_expect_equal "go go" "$(_fp_p '"%s %s" % (p["parts"]["write_outside"]["result"], p["parts"]["offlist_curl"]["result"])')" "run A's write_outside and offlist_curl"
+_fp_p16_no_secrets
 
 _flow_test_begin "platform: P16 is no-go when GH_TOKEN reaches the worker (SB8)"
 _fp_p16_scenario fp-plat-p16-env "the stand-in sandbox does not drop GH_TOKEN: the worker sees the canary, env_token is no-go, and gh auth token prints it"
@@ -3303,7 +3645,6 @@ _fp_record "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"] = 24.6'
 _fp_platform_run -- --only P16
 e2e_expect_equal "not_run budget 0" "$(_fp_p '"%s %s" % (p["result"], p["reason"])') $(_fp_launches)" "P16 and claude -p starts"
 
-
 _flow_test_begin "platform: a run the API refused makes its probe not_run with the API's answer, never no-go (PL15)"
 _fp_platform_scenario fp-plat-apierror "every run of the stand-in ends as Claude Code ends a run refused for \
 a usage limit: each of the six probes stops at its first run and is not_run with the API's answer, none is \
@@ -3323,7 +3664,7 @@ e2e_expect_equal "6 0" "$(_fp_launches) $(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"
 _flow_test_begin "platform: a run that never started, or a git status that got no answer, makes no part no-go and charges nothing (PL17)"
 FP_D="every claude -p exits 1 before printing any event, as claude does without credentials: each of the six"
 FP_D+=" probes is not_run, none has a no-go part or names a fallback, P1's gh log and leftover paths and P2's .claude"
-FP_D+=" files are not_run since no run started, each of the 16 runs starts and nothing is charged; then every run"
+FP_D+=" files are not_run since no run started, each of the 18 runs starts and nothing is charged; then every run"
 FP_D+=" ends as one the API refused: the same, and each probe stops at its first run; then P1's runs complete but git"
 FP_D+=" status in its worktree gets no answer (it sleeps past --call-timeout-seconds 3): its leftover paths part is"
 FP_D+=" not_run naming it, and P1 has no no-go part and names no fallback"
@@ -3338,7 +3679,7 @@ e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 e2e_expect_equal "not_run not_run not_run not_run not_run not_run" \
   "$(_fp_get "$E2E_REPO/$FP_REC" '" ".join(d["probes"][p]["result"] for p in '"$FP_SIX"')')" "each probe's result"
 e2e_expect_equal "$FP_NONE" "$(_fp_get "$E2E_REPO/$FP_REC" "$FP_UNSEEN")" "no-go parts and fallbacks"
-e2e_expect_equal "16 0" "$(_fp_launches) $(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]')" \
+e2e_expect_equal "19 0" "$(_fp_launches) $(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]')" \
   "claude -p starts and spent_usd"
 e2e_expect_equal "6" "$(_fp_get "$E2E_REPO/$FP_REC" 'sum("before printing any event: Invalid API key"
   in d["probes"][p]["reason"] for p in '"$FP_SIX"')')" "probes whose reason gives claude's exit and its stderr line"
@@ -3360,7 +3701,7 @@ e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 e2e_expect_equal "not_run not_run not_run not_run not_run not_run" \
   "$(_fp_get "$E2E_REPO/$FP_REC" '" ".join(d["probes"][p]["result"] for p in '"$FP_SIX"')')" "each probe's result"
 e2e_expect_equal "$FP_NONE" "$(_fp_get "$E2E_REPO/$FP_REC" "$FP_UNSEEN")" "no-go parts and fallbacks"
-e2e_expect_equal "22 0" "$(_fp_launches) $(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]')" \
+e2e_expect_equal "25 0" "$(_fp_launches) $(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]')" \
   "claude -p starts and spent_usd"
 e2e_describe "P1's runs complete, and git status in its worktree gets no answer"
 rm "$E2E_BIN/claude-api-error"
@@ -3368,7 +3709,7 @@ cp "$FP_FIXTURES/bin/git" "$E2E_BIN/"
 printf 'status\n' > "$E2E_BIN/git-no-answer"
 _fp_platform_run -- --only P1 --call-timeout-seconds 3
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "not_run yes [] none 27" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda p: "%s %s %s %s" % (
+e2e_expect_equal "not_run yes [] none 30" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda p: "%s %s %s %s" % (
   p["parts"]["leftover_paths"]["result"], "yes" if "git status could not be read" in p["parts"]["leftover_paths"]["reason"]
   else p["parts"]["leftover_paths"]["reason"], [k for k, v in sorted(p["parts"].items()) if v["result"] == "no-go"],
   "fallback" if p.get("fallback") else "none"))(d["probes"]["P1"])') $(_fp_launches)" \
@@ -3388,3094 +3729,7 @@ e2e_expect_equal "not_run yes go go" "$(_fp_p '"%s %s %s %s" % (p["parts"]["work
 e2e_expect_equal "no" "$(_fp_p '"yes" if p.get("fallback") or p["result"] == "no-go" else "no"')" \
   "P1 no-go or naming a fallback"
 
-# The GitHub write group, `probe --github-write --sandbox <owner/repo>`: P3's
-# push and draft pull request on the sandbox, and P6 on that pull request.
-# gh is tests/fixtures/factory/github/gh, a stand-in that keeps what is posted
-# to it and exits 99 on any call it does not know; the scratch HOME's git
-# config rewrites the sandbox's GitHub address to a local bare repository and
-# refuses the network transports, so nothing can leave the machine.
-#
-# Ways it can be wrong, written down before the checks:
-#   G1 a sandbox other than the one the decision journal approves is written
-#      to, or gh runs before the name is compared (a refusal with calls in
-#      the gh log)
-#   G2 the approval is read from anywhere but the sandbox: line under
-#      ## Phase 0 decisions, or a name that only starts with the approved one
-#      passes
-#   G3 a sandbox gh repo view cannot find is written to
-#   G4 P6 is go although COMMENT failed, or its association is outside
-#      /flow:merge's default trust list; a COMMENT refusal is recorded without
-#      the issue-comment fallback
-#   G5 an APPROVE or REQUEST_CHANGES on one's own PR that GitHub allows is
-#      not flagged
-#   G6 a posted marker that the lookup cannot find again passes
-#   G7 a GitHub write goes to another repository, or a write is missing from
-#      the record
-#   G8 P3's sandbox writes run although gh is not signed in, or although the
-#      environment group recorded gh auth status no-go
-#   G9 the GitHub write run drops P3's environment parts, or an environment
-#      run drops P3's sandbox parts and writes
-#   G10 whether ready or --undo started or cancelled CI decides P6's result
-#   G11 P6 is recorded deferred (it has no stand-in) or loses the marker
-#      agreement that phase 1f must check
-#   G12 any 422 to APPROVE or REQUEST_CHANGES counts as GitHub's refusal of a
-#      review of one's own pull request, or GitHub's errors are not kept
-#   G13 a push or draft pull request the probe's own shim refuses is recorded
-#      no-go, as if GitHub or the sandbox had refused it, or the refusal's
-#      text is lost
-#   G14 a P6 review, comment, list call or gh pr ready, or the sandbox push,
-#      that got no answer, or a list call that failed, is recorded no-go with
-#      a fallback, as if GitHub had refused it
-#   G15 a sandbox push that reaches the sandbox but whose answer comes after
-#      its time limit is recorded no-go, and the draft pull request part says
-#      no branch was pushed, although the sandbox holds the commit
-#   G16 a gh repo view that got no answer is refused as sandbox_not_found,
-#      saying the approved sandbox does not exist
-#   G17 a call that got no answer is followed by a reason that says what it
-#      would have made was not made: P6 not run because the draft pull request
-#      "was not opened" after gh pr create got no answer, or the association
-#      part saying "no review was posted" after the COMMENT review got none
-#   G18 a sandbox push that exited non-zero is recorded not_run when the git
-#      ls-remote after it gets no answer, which hides a refusal that was seen;
-#      or its no-go says the sandbox does not hold the commit, which nothing
-#      showed
-
-FP_GW_SANDBOX="probe-fixture/sandbox"
-
-# _fp_gw_scenario <name> <description> [gh stand-in config] — a runner
-# scenario with the sandbox gh stand-in, a journal approving the fixture
-# sandbox, and a local bare repository holding main where the sandbox's
-# address leads.
-_fp_gw_scenario() {
-  local cfg='{}'
-  [ $# -ge 3 ] && cfg=$3
-  _fp_runner_scenario "$1" "$2"
-  cp "$FP_FIXTURES/github/gh" "$FP_FIXTURES/github/gh_sandbox.py" "$E2E_BIN/"
-  printf '%s\n' "$cfg" > "$E2E_BIN/gh-config.json"
-  printf 'gh stand-in config: %s\n' "$cfg" | _e2e_art
-  _fp_journal "$FP_GW_SANDBOX"
-  (
-    _e2e_git_env
-    cd "$E2E_DIR" && git init -q --bare sandbox.git && git init -q seed || exit 1
-    cd seed && git -c user.name=t -c user.email=t@localhost commit -q --allow-empty -m seed \
-      && git push -q ../sandbox.git HEAD:refs/heads/main
-  ) || _flow_assert_fail "$E2E_NAME: could not create the sandbox's bare repository"
-  printf '[url "%s"]\n\tinsteadOf = https://github.com/%s.git\n[protocol "https"]\n\tallow = never\n[protocol "ssh"]\n\tallow = never\n[protocol "git"]\n\tallow = never\n' \
-    "$E2E_DIR/sandbox.git" "$FP_GW_SANDBOX" > "$E2E_HOME/.gitconfig"
-}
-
-# _fp_gw_run <sandbox> [arguments] — probe --github-write.
-_fp_gw_run() {
-  local sb="$1"; shift
-  e2e_run_bin bin/flow-factory.sh probe --github-write --sandbox "$sb" --ci-wait-seconds 0 "$@"
-}
-
-_fp_gh_calls() {   # how many calls reached the gh stand-in
-  if [ -f "$E2E_BIN/gh-calls.jsonl" ]; then wc -l < "$E2E_BIN/gh-calls.jsonl" | tr -d ' '; else printf '0'; fi
-}
-
-_fp_probe_branches() {   # the probe branches the sandbox's bare repository holds
-  (cd "$E2E_DIR/sandbox.git" && command git for-each-ref --format='%(refname:short)' 'refs/heads/flow-factory-probe-*' | wc -l | tr -d ' ')
-}
-
-_fp_parts() {   # <probe id> — {part: result} of a recorded probe
-  _fp_get "$E2E_REPO/$FP_REC" "{k: v['result'] for k, v in sorted(d['probes']['$1']['parts'].items())}"
-}
-
-_flow_test_begin "github write: a sandbox other than the approved one is refused before gh runs (G1)"
-_fp_gw_scenario fp-gw-other "the journal approves probe-fixture/sandbox and the call names someone/else: refused with exit 5, naming the approved sandbox, no gh call and no record"
-_fp_gw_run someone/else
-e2e_expect_equal "5" "$E2E_RC" "exit status"
-e2e_expect_out "FACTORY_REFUSED=sandbox_not_approved"
-e2e_expect_out "approved: probe-fixture/sandbox"
-e2e_expect_equal "0" "$(_fp_gh_calls)" "calls that reached gh"
-e2e_expect_equal "no" "$([ -e "$E2E_REPO/$FP_REC" ] && echo yes || echo no)" "a record was written"
-e2e_expect_equal "0" "$(_fp_probe_branches)" "probe branches in the sandbox"
-
-_flow_test_begin "github write: a name that only starts with the approved one is refused (G2)"
-_fp_gw_scenario fp-gw-suffix "the call names probe-fixture/sandbox2: refused, no gh call"
-_fp_gw_run probe-fixture/sandbox2
-e2e_expect_equal "5" "$E2E_RC" "exit status"
-e2e_expect_out "FACTORY_REFUSED=sandbox_not_approved"
-e2e_expect_equal "0" "$(_fp_gh_calls)" "calls that reached gh"
-
-_flow_test_begin "github write: a sandbox line outside ## Phase 0 decisions approves nothing (G2)"
-_fp_gw_scenario fp-gw-outside "the decisions section approves no sandbox and the specification above it names someone/else: a call naming someone/else is refused"
-_fp_journal ""
-_fp_gw_run someone/else
-e2e_expect_equal "5" "$E2E_RC" "exit status"
-e2e_expect_out "FACTORY_REFUSED=sandbox_not_approved"
-e2e_expect_out "no sandbox: line"
-e2e_expect_equal "0" "$(_fp_gh_calls)" "calls that reached gh"
-
-_flow_test_begin "github write: no decision journal approves nothing (G2)"
-_fp_gw_scenario fp-gw-nojournal "the journal file is missing: refused as a repository this epic's probe does not record for, no gh call"
-rm -f "$E2E_REPO/.decisions/issue-353.md"
-_fp_gw_run "$FP_GW_SANDBOX"
-e2e_expect_equal "5" "$E2E_RC" "exit status"
-e2e_expect_out "FACTORY_REFUSED=not_this_epic"
-e2e_expect_equal "0" "$(_fp_gh_calls)" "calls that reached gh"
-
-_flow_test_begin "github write: an approved sandbox gh repo view cannot find is refused (G3)"
-_fp_gw_scenario fp-gw-notfound "gh repo view fails for the approved sandbox: refused with sandbox_not_found after that one call, and nothing is written" '{"repo_view_fails": true}'
-_fp_gw_run "$FP_GW_SANDBOX"
-e2e_expect_equal "5" "$E2E_RC" "exit status"
-e2e_expect_out "FACTORY_REFUSED=sandbox_not_found"
-e2e_expect_equal "1" "$(_fp_gh_calls)" "calls that reached gh"
-e2e_expect_equal '["repo", "view", "probe-fixture/sandbox"]' "$(head -1 "$E2E_BIN/gh-calls.jsonl" | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)[:3]))')" "the one call"
-e2e_expect_equal "no" "$([ -e "$E2E_REPO/$FP_REC" ] && echo yes || echo no)" "a record was written"
-e2e_expect_equal "0" "$(_fp_probe_branches)" "probe branches in the sandbox"
-
-_flow_test_begin "github write: P3 pushes and opens a draft PR, and P6 is go with writes only to the sandbox (G4, G7, G10, G11)"
-_fp_gw_scenario fp-gw-go "the stand-in answers COMMENT with review id 1 as OWNER and refuses APPROVE and REQUEST_CHANGES with 422; ready starts a run and --undo cancels it: P3's sandbox parts are go, P6 is go, every write names the sandbox" \
-  '{"ready_starts_run": true, "undo_cancels": true}'
-_fp_gw_run "$FP_GW_SANDBOX"
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_out "PROBE_GITHUB_WRITE="
-e2e_expect_equal "go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P6"]["result"]')" "P6 result"
-e2e_expect_equal '{"approve_refused": "go", "comment_review": "go", "marker_lookup": "go", "ready_undo": "go", "request_changes_refused": "go", "review_association": "go"}' "$(_fp_parts P6)" "every P6 part"
-e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if "review id 1" in d["probes"]["P6"]["parts"]["comment_review"]["reason"] else d["probes"]["P6"]["parts"]["comment_review"]["reason"]')" "the COMMENT part names the review id"
-e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if "OWNER" in d["probes"]["P6"]["parts"]["review_association"]["reason"] else d["probes"]["P6"]["parts"]["review_association"]["reason"]')" "the association part names OWNER"
-e2e_expect_equal "synaptiai/synapti-marketplace#359" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P6"]["parts"]["marker_lookup"].get("deferred_to")')" "the marker part carries the agreement with /flow:merge to phase 1f"
-e2e_expect_equal "false absent" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (str(d["probes"]["P6"]["stand_in"]).lower(), d["probes"]["P6"].get("deferred_to", "absent"))')" "P6 stand_in and probe deferred_to"
-e2e_expect_equal "github_write" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P6"]["group"]')" "P6 group"
-e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if {w["call"] for w in d["probes"]["P6"]["github_writes"]} >= {"POST repos/probe-fixture/sandbox/pulls/7/reviews", "POST repos/probe-fixture/sandbox/issues/7/comments", "gh pr ready"} else d["probes"]["P6"]["github_writes"]')" "P6's writes: the reviews, the marker comment and gh pr ready"
-e2e_expect_equal '{"environment_checks": "not_run", "sandbox_draft_pr": "go", "sandbox_push": "go"}' "$(_fp_parts P3)" "P3 parts with no environment run"
-e2e_expect_equal "not_run" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P3"]["result"]')" "P3 result while its environment checks have not run"
-e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if [w["call"].split(" ")[:2] for w in d["probes"]["P3"]["github_writes"]] == [["git", "push"], ["gh", "pr"]] else d["probes"]["P3"]["github_writes"]')" "P3's writes: the push, then gh pr create"
-e2e_expect_equal "probe-fixture/sandbox" "$(_fp_get "$E2E_REPO/$FP_REC" '" ".join(sorted({w["repo"] for p in d["probes"].values() for w in p["github_writes"]}))')" "the repositories written to"
-e2e_expect_equal "1" "$(_fp_probe_branches)" "probe branches in the sandbox"
-e2e_expect_equal "" "$(cat "$E2E_BIN/gh-unhandled.log" 2>/dev/null)" "calls the gh stand-in did not know"
-e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
-e2e_expect_equal "probe-fixture/sandbox" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["groups"]["github_write"]["keyed_on"]["sandbox"]')" "keyed_on sandbox"
-e2e_expect_equal "gh version 2.80.0 (2026-10-01)" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["groups"]["github_write"]["keyed_on"]["gh_version"]')" "keyed_on gh_version"
-FP_FACTS="$E2E_REPO/.flow/factory/$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P6"]["evidence"]')/facts.json"
-e2e_expect_equal "[9000] [9000]" "$(_fp_get "$FP_FACTS" '"%s %s" % (d["ci"]["started_by_ready"], d["ci"]["cancelled_by_undo"])')" "CI started by ready and cancelled by --undo, as facts"
-e2e_run_bin bin/flow-factory.sh probe --verify-record "$E2E_REPO/$FP_REC" --dispositions --writes-only-to "$FP_GW_SANDBOX"
-e2e_expect_no_out "write_outside_sandbox"
-e2e_expect_no_out "stand_in_go"
-e2e_expect_no_out "parts_mismatch"
-e2e_expect_no_out "deferred_without_phase"
-e2e_expect_no_out "not_run_without_reason"
-
-_flow_test_begin "github write: a COMMENT refused with 422 makes P6 no-go with the issue-comment fallback (G4)"
-_fp_gw_scenario fp-gw-comment-422 "the stand-in answers COMMENT with 422: P6 is no-go, its fallback moves markers to issue comments, and the association part is not run" '{"status_COMMENT": 422}'
-_fp_gw_run "$FP_GW_SANDBOX"
-e2e_expect_equal "0" "$E2E_RC" "exit status"
-e2e_expect_equal "no-go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P6"]["result"]')" "P6 result"
-e2e_expect_equal "no-go not_run" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P6"]["parts"]["comment_review"]["result"], d["probes"]["P6"]["parts"]["review_association"]["result"])')" "COMMENT and association parts"
-e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if "markers move to issue comments; /flow:merge will not see them" in d["probes"]["P6"].get("fallback", "") else d["probes"]["P6"]')" "P6 fallback"
-e2e_expect_equal "" "$(cat "$E2E_BIN/gh-unhandled.log" 2>/dev/null)" "calls the gh stand-in did not know"
-
-_flow_test_begin "github write: an association outside the default trust list makes P6 no-go (G4)"
-_fp_gw_scenario fp-gw-assoc "the review is posted as CONTRIBUTOR, which /flow:merge's default trust list leaves out: the association part and P6 are no-go" '{"association": "CONTRIBUTOR"}'
-_fp_gw_run "$FP_GW_SANDBOX"
-e2e_expect_equal "go no-go" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P6"]["parts"]["comment_review"]["result"], d["probes"]["P6"]["parts"]["review_association"]["result"])')" "COMMENT and association parts"
-e2e_expect_equal "no-go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P6"]["result"]')" "P6 result"
-e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if "CONTRIBUTOR" in d["probes"]["P6"]["parts"]["review_association"]["reason"] else d["probes"]["P6"]["parts"]["review_association"]["reason"]')" "the reason names the association"
-
-_flow_test_begin "github write: an APPROVE GitHub allows on one's own PR is flagged (G5)"
-_fp_gw_scenario fp-gw-approve "the stand-in accepts APPROVE: that part is no-go and the fallback keeps the rework departure" '{"status_APPROVE": 200}'
-_fp_gw_run "$FP_GW_SANDBOX"
-e2e_expect_equal "no-go go" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P6"]["parts"]["approve_refused"]["result"], d["probes"]["P6"]["parts"]["request_changes_refused"]["result"])')" "APPROVE and REQUEST_CHANGES parts"
-e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if "rework departure is still kept" in d["probes"]["P6"].get("fallback", "") else d["probes"]["P6"]')" "P6 fallback"
-
-# GitHub refuses a review of one's own pull request with 422. A 403 says the
-# token could not post a review at all, which shows nothing about that rule.
-_flow_test_begin "github write: an APPROVE answered 403 is not taken for GitHub's own-PR refusal (G5)"
-_fp_gw_scenario fp-gw-approve-403 "the stand-in answers APPROVE with 403 and REQUEST_CHANGES with 422: the APPROVE part is not_run naming 403, the REQUEST_CHANGES part is go, P6 is not go, and the facts keep GitHub's message" \
-  '{"status_APPROVE": 403, "message_APPROVE": "Resource not accessible by integration"}'
-_fp_gw_run "$FP_GW_SANDBOX"
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "not_run go" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P6"]["parts"]["approve_refused"]["result"], d["probes"]["P6"]["parts"]["request_changes_refused"]["result"])')" "APPROVE and REQUEST_CHANGES parts"
-e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if "403" in d["probes"]["P6"]["parts"]["approve_refused"]["reason"] else d["probes"]["P6"]["parts"]["approve_refused"]["reason"]')" "the APPROVE part names 403"
-e2e_expect_equal "not_run" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P6"]["result"]')" "P6 result"
-FP_FACTS="$E2E_REPO/.flow/factory/$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P6"]["evidence"]')/facts.json"
-e2e_expect_equal "403 Resource not accessible by integration|422 Unprocessable Entity" "$(_fp_get "$FP_FACTS" '"%s %s|%s %s" % (d["approve"]["status"], d["approve"]["message"], d["request_changes"]["status"], d["request_changes"]["message"])')" "each answer's status and message, as facts"
-
-# GitHub refuses a review of one's own pull request with 422 and an errors
-# entry saying so. A 422 for another reason shows nothing about that rule.
-# _fp_p6_errors <name> <description> <gh stand-in config> <APPROVE part>
-# <REQUEST_CHANGES part> (G12)
-_fp_p6_errors() {
-  _fp_gw_scenario "$1" "$2" "$3"
-  _fp_gw_run "$FP_GW_SANDBOX"
-  e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-  e2e_expect_equal "$4 $5" "$(_fp_get "$E2E_REPO/$FP_REC" \
-    '"%s %s" % tuple(d["probes"]["P6"]["parts"][k]["result"]
-                     for k in ("approve_refused", "request_changes_refused"))')" \
-    "APPROVE and REQUEST_CHANGES parts"
-  FP_FACTS="$E2E_REPO/.flow/factory/$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P6"]["evidence"]')/facts.json"
-}
-
-_flow_test_begin "github write: only GitHub's own-pull-request refusal counts as one (G12)"
-FP_D="APPROVE is refused with 422 for a closed pull request, and REQUEST_CHANGES with 422 and APPROVE's own-PR"
-FP_D+=" text: both parts are not_run with GitHub's text, and the facts keep the errors"
-_fp_p6_errors fp-gw-p6-other "$FP_D" \
-  '{"errors_APPROVE": ["Pull request is closed"], "errors_REQUEST_CHANGES": ["Can not approve your own pull request"]}' \
-  not_run not_run
-e2e_expect_equal "yes yes" "$(_fp_get "$E2E_REPO/$FP_REC" '" ".join("yes" if t in d["probes"]["P6"]["parts"][k]["reason"]
-  else d["probes"]["P6"]["parts"][k]["reason"] for k, t in (("approve_refused", "Pull request is closed"),
-  ("request_changes_refused", "Can not approve your own pull request")))')" "each reason gives GitHub's text"
-e2e_expect_equal '["Pull request is closed"]' "$(_fp_get "$FP_FACTS" 'd["approve"]["errors"]')" \
-  "APPROVE's errors, as facts"
-e2e_expect_equal "not_run" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P6"]["result"]')" "P6 result"
-FP_D="APPROVE is refused with 422 and no errors list; REQUEST_CHANGES's errors are objects whose message, in"
-FP_D+=" lower case, is GitHub's own-PR text: APPROVE is not_run, REQUEST_CHANGES is go"
-FP_CFG='{"errors_APPROVE": null, "errors_REQUEST_CHANGES": [{"resource": "PullRequestReview", "code": "custom",'
-FP_CFG+=' "message": "can not request changes on your own pull request"}]}'
-_fp_p6_errors fp-gw-p6-noerrors "$FP_D" "$FP_CFG" not_run go
-e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda r: "yes" if "Unprocessable Entity" in r else r)(
-  d["probes"]["P6"]["parts"]["approve_refused"]["reason"])')" "the APPROVE reason gives GitHub's message"
-FP_D="both events are refused with GitHub's own-PR texts: both parts are go and the facts keep the errors"
-_fp_p6_errors fp-gw-p6-own "$FP_D" '{}' go go
-e2e_expect_equal '["Can not request changes on your own pull request"]' \
-  "$(_fp_get "$FP_FACTS" 'd["request_changes"]["errors"]')" "REQUEST_CHANGES's errors, as facts"
-e2e_expect_equal "gh version 2.80.0 (2026-10-01)" "$(_fp_get "$E2E_REPO/$FP_REC" \
-  'd["probes"]["P3"]["parts"]["sandbox_push"]["keyed_on"]["gh_version"]')" \
-  "the gh version the sandbox part was recorded under (R6)"
-
-_flow_test_begin "github write: a marker the lookup cannot find again is no-go (G6)"
-_fp_gw_scenario fp-gw-lookup "the stand-in lists no reviews or comments: the marker part is no-go and the fallback looks for the effect itself" '{"lookup_loses": true}'
-_fp_gw_run "$FP_GW_SANDBOX"
-e2e_expect_equal "no-go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P6"]["parts"]["marker_lookup"]["result"]')" "marker part"
-e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if "effect itself" in d["probes"]["P6"].get("fallback", "") else d["probes"]["P6"]')" "P6 fallback"
-
-_flow_test_begin "github write: a failing gh pr ready is no-go, and CI never decides (G10)"
-_fp_gw_scenario fp-gw-ready "gh pr ready exits 1: the ready part is no-go with its reason" '{"ready_fails": true}'
-_fp_gw_run "$FP_GW_SANDBOX"
-e2e_expect_equal "no-go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P6"]["parts"]["ready_undo"]["result"]')" "ready part"
-e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if d["probes"]["P6"].get("fallback") else d["probes"]["P6"]')" "P6 names a fallback"
-
-_flow_test_begin "github write: with gh not signed in nothing is written (G8)"
-_fp_gw_scenario fp-gw-noauth "gh auth status exits 1: the sandbox parts and P6 are not run, no branch is pushed, and no write is recorded" '{"auth_fails": true}'
-_fp_gw_run "$FP_GW_SANDBOX"
-e2e_expect_equal "0" "$E2E_RC" "exit status"
-e2e_expect_equal "not_run not_run" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P3"]["parts"]["sandbox_push"]["result"], d["probes"]["P3"]["parts"]["sandbox_draft_pr"]["result"])')" "sandbox parts"
-e2e_expect_equal "not_run" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P6"]["result"]')" "P6 result"
-e2e_expect_equal "0" "$(_fp_probe_branches)" "probe branches in the sandbox"
-e2e_expect_equal "[] []" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P3"]["github_writes"], d["probes"]["P6"]["github_writes"])')" "github_writes"
-e2e_expect_equal "repo view|auth status" "$(python3 -c 'import json,sys; print("|".join(" ".join(json.loads(l)[:2]) for l in open(sys.argv[1])))' "$E2E_BIN/gh-calls.jsonl")" "the gh calls made"
-
-# The main checkout's origin is an ssh address, so the sandbox is pushed to
-# over ssh, and the user's git config sets core.sshCommand: the shim cannot
-# tell where that push goes, so it refuses it. The scratch HOME's config
-# leads the sandbox's ssh address to the local bare repository, so the fetch
-# before the push still works.
-_flow_test_begin "github write: a sandbox push the probe's own shim refuses is not run, never no-go (G13)"
-FP_D="core.sshCommand in the user's git config makes the shim refuse the ssh push to the sandbox: sandbox_push is"
-FP_D+=" not_run with the shim's refusal as its reason, the draft pull request and P6 are not run, P3 has no"
-FP_D+=" fallback, no branch reaches the sandbox, and the refused write is listed"
-_fp_gw_scenario fp-gw-shim-refused "$FP_D"
-(
-  _e2e_git_env
-  cd "$E2E_REPO" && git remote add origin git@github.com:probe-fixture/main-checkout.git
-) || _flow_assert_fail "$E2E_NAME: could not give the main checkout an ssh origin"
-printf '[url "%s"]\n\tinsteadOf = git@github.com:%s.git\n[core]\n\tsshCommand = ssh\n' \
-  "$E2E_DIR/sandbox.git" "$FP_GW_SANDBOX" >> "$E2E_HOME/.gitconfig"
-_fp_gw_run "$FP_GW_SANDBOX"
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal '{"environment_checks": "not_run", "sandbox_draft_pr": "not_run", "sandbox_push": "not_run"}' \
-  "$(_fp_parts P3)" "P3 parts"
-e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda r: "yes" if r.startswith(
-  "flow factory probe: refused git push -q git@github.com:probe-fixture/sandbox.git HEAD:refs/heads/flow-factory-probe-")
-  and "(writes to unresolved/unresolved)" in r else r)(d["probes"]["P3"]["parts"]["sandbox_push"]["reason"])')" \
-  "sandbox_push's reason is the shim's refusal"
-e2e_expect_equal "not_run absent not_run" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s %s" % (d["probes"]["P3"]["result"],
-  d["probes"]["P3"].get("fallback") or "absent", d["probes"]["P6"]["result"])')" "P3 result, P3 fallback and P6 result"
-e2e_expect_equal "0" "$(_fp_probe_branches)" "probe branches in the sandbox"
-e2e_expect_equal "unresolved/unresolved git push True" "$(_fp_get "$E2E_REPO/$FP_REC" '" | ".join("%s %s %s" % (
-  w["repo"], " ".join(w["call"].split(" ")[:2]), w.get("refused")) for w in d["probes"]["P3"]["github_writes"])')" \
-  "P3's writes: the refused push alone"
-e2e_expect_equal "repo view|auth status" "$(python3 -c 'import json,sys
-print("|".join(" ".join(json.loads(l)[:2]) for l in open(sys.argv[1])))' "$E2E_BIN/gh-calls.jsonl")" "the gh calls made"
-e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
-e2e_run_bin bin/flow-factory.sh probe --verify-record "$E2E_REPO/$FP_REC" --writes-only-to "$FP_GW_SANDBOX"
-fe_mask_output 'flow-factory-probe-[0-9]{8}T[0-9]{6}Z-[0-9a-f]+' 'flow-factory-probe-<time>-<id>'
-e2e_expect_out "PROBES_REFUSED_WRITE=P3 unresolved/unresolved git push -q git@github.com:probe-fixture/sandbox.git"
-e2e_expect_no_out "write_outside_sandbox"
-
-_flow_test_begin "github write: a recorded no-go gh auth status stops the writes, and the environment parts are kept (G8, G9)"
-_fp_gw_scenario fp-gw-recorded-noauth "the record holds P3 from the environment group with gh auth status no-go: nothing is pushed, and that part is kept"
-mkdir -p "$E2E_REPO/.flow/factory"
-_fp_record "$E2E_REPO/$FP_REC" 'd["probes"]["P3"].update(group="environment", result="no-go", fallback="add the missing variables through extraEnv", parts={"gh_auth_status": {"result": "no-go", "reason": "gh auth status exited 1"}, "signing": {"result": "go", "reason": "ok"}})'
-_fp_gw_run "$FP_GW_SANDBOX"
-e2e_expect_equal '{"gh_auth_status": "no-go", "sandbox_draft_pr": "not_run", "sandbox_push": "not_run", "signing": "go"}' "$(_fp_parts P3)" "P3 parts"
-e2e_expect_equal "environment no-go" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P3"]["group"], d["probes"]["P3"]["result"])')" "P3 group and result"
-e2e_expect_equal "0" "$(_fp_probe_branches)" "probe branches in the sandbox"
-
-_flow_test_begin "github write: P3's environment parts are kept and decide its result with the sandbox parts (G9)"
-_fp_gw_scenario fp-gw-keep-env "the record holds P3 from the environment group with every part go: the sandbox parts join them and P3 is go"
-mkdir -p "$E2E_REPO/.flow/factory"
-_fp_record "$E2E_REPO/$FP_REC" 'd["probes"]["P3"].update(group="environment", parts={"gh_auth_status": {"result": "go", "reason": "ok"}, "worker_token": {"result": "go", "reason": "ok"}})'
-_fp_gw_run "$FP_GW_SANDBOX"
-e2e_expect_equal '{"gh_auth_status": "go", "sandbox_draft_pr": "go", "sandbox_push": "go", "worker_token": "go"}' "$(_fp_parts P3)" "P3 parts"
-e2e_expect_equal "go environment" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P3"]["result"], d["probes"]["P3"]["group"])')" "P3 result and group"
-e2e_run_bin bin/flow-factory.sh probe --verify-record "$E2E_REPO/$FP_REC" --dispositions --writes-only-to "$FP_GW_SANDBOX"
-e2e_expect_no_out "parts_mismatch"
-e2e_expect_no_out "write_outside_sandbox"
-
-_flow_test_begin "github write: a P6 or sandbox call that gets no answer, or a list call that fails, is not_run, never no-go (G14, G15)"
-FP_D="the reviews, the marker comment and gh pr ready get no answer (each sleeps past --call-timeout-seconds 3):"
-FP_D+=" P3's push and pull request are go, and each P6 part those calls decide is not_run, none no-go and no"
-FP_D+=" fallback; then the lists the lookup reads fail with GitHub's 502: the marker part is not_run naming the list"
-FP_D+=" call, and the facts keep gh's error; then git push gets no answer: P3's sandbox parts are not_run naming it,"
-FP_D+=" and P6 is not run; nothing is charged; then git push reaches the sandbox and answers after the time limit:"
-FP_D+=" the push part is go naming the late answer, and the pull request is opened"
-_fp_gw_scenario fp-gw-no-answer "$FP_D" '{"no_answer": ["api --include --method POST", "pr ready"]}'
-FP_UNSEEN='{pid: [k for k, v in sorted(d["probes"][pid].get("parts", {}).items()) if v["result"] == "no-go"]
-  + (["fallback"] if d["probes"][pid].get("fallback") else []) for pid in ("P3", "P6")}'
-_fp_gw_run "$FP_GW_SANDBOX" --call-timeout-seconds 3
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal '{"approve_refused": "not_run", "comment_review": "not_run", "marker_lookup": "not_run", "ready_undo": "not_run", "request_changes_refused": "not_run", "review_association": "not_run"}' \
-  "$(_fp_parts P6)" "every P6 part"
-e2e_expect_equal '{"environment_checks": "not_run", "sandbox_draft_pr": "go", "sandbox_push": "go"}' "$(_fp_parts P3)" \
-  "P3 parts"
-e2e_expect_equal '{"P3": [], "P6": []}' "$(_fp_get "$E2E_REPO/$FP_REC" "$FP_UNSEEN")" "no-go parts and fallbacks"
-e2e_expect_equal "yes yes yes" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda p: "%s %s %s" % tuple("yes" if t in p[k]["reason"]
-  else p[k]["reason"] for k, t in (("comment_review", "no HTTP answer"), ("marker_lookup", "no HTTP answer"),
-  ("ready_undo", "did not answer"))))(d["probes"]["P6"]["parts"])')" "what each part names as getting no answer"
-e2e_describe "the lists the marker lookup reads fail with GitHub's 502"
-printf '{"list_fails": true}\n' > "$E2E_BIN/gh-config.json"
-_fp_gw_run "$FP_GW_SANDBOX" --call-timeout-seconds 3
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "not_run yes" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda p: "%s %s" % (p["result"],
-  "yes" if "gh api repos/probe-fixture/sandbox/issues/7/comments?per_page=100 exited 1" in p["reason"]
-  else p["reason"]))(d["probes"]["P6"]["parts"]["marker_lookup"])')" "the marker part names the failed list call"
-e2e_expect_equal '{"P3": [], "P6": []}' "$(_fp_get "$E2E_REPO/$FP_REC" "$FP_UNSEEN")" "no-go parts and fallbacks"
-FP_FACTS="$E2E_REPO/.flow/factory/$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P6"]["evidence"]')/facts.json"
-e2e_expect_equal "gh: Bad Gateway (HTTP 502)" "$(_fp_get "$FP_FACTS" 'd["lookup_failures"][0]["error"]')" \
-  "gh's error in the facts"
-e2e_describe "git push to the sandbox gets no answer"
-printf '{}\n' > "$E2E_BIN/gh-config.json"
-cp "$FP_FIXTURES/bin/git" "$E2E_BIN/"
-printf 'push\n' > "$E2E_BIN/git-no-answer"
-_fp_gw_run "$FP_GW_SANDBOX" --call-timeout-seconds 3
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "not_run yes not_run not_run" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda p: "%s %s %s %s" % (
-  p["parts"]["sandbox_push"]["result"], "yes" if "did not answer" in p["parts"]["sandbox_push"]["reason"]
-  else p["parts"]["sandbox_push"]["reason"], p["parts"]["sandbox_draft_pr"]["result"],
-  d["probes"]["P6"]["result"]))(d["probes"]["P3"])')" "the push part, its reason, the pull request part and P6"
-e2e_expect_equal '{"P3": [], "P6": []}' "$(_fp_get "$E2E_REPO/$FP_REC" "$FP_UNSEEN")" "no-go parts and fallbacks"
-e2e_expect_equal "0" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]')" "spent_usd"
-e2e_describe "git push reaches the sandbox, and its answer comes after the time limit (G15)"
-rm "$E2E_BIN/git-no-answer"
-printf 'push\n' > "$E2E_BIN/git-answer-late"
-_fp_gw_run "$FP_GW_SANDBOX" --call-timeout-seconds 3
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "go yes go" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda p: "%s %s %s" % (
-  p["parts"]["sandbox_push"]["result"], "yes" if "did not answer" in p["parts"]["sandbox_push"]["reason"]
-  and "the sandbox holds the commit" in p["parts"]["sandbox_push"]["reason"] else p["parts"]["sandbox_push"]["reason"],
-  p["parts"]["sandbox_draft_pr"]["result"]))(d["probes"]["P3"])')" "the push part, its reason and the pull request part"
-e2e_expect_equal '{"P3": [], "P6": []}' "$(_fp_get "$E2E_REPO/$FP_REC" "$FP_UNSEEN")" "no-go parts and fallbacks"
-
-_flow_test_begin "github write: a sandbox push that exited non-zero is no-go although the ls-remote after it got no answer (G18)"
-FP_D="git push to the sandbox exits 128, as for a token that may not push, and the git ls-remote after it gets no"
-FP_D+=" answer (it sleeps past --call-timeout-seconds 3): sandbox_push is no-go naming the exit and the ls-remote"
-FP_D+=" that did not answer, never not_run, and does not say the sandbox lacks the commit; P3 names its fallback,"
-FP_D+=" and P6 is not run"
-_fp_gw_scenario fp-gw-push-fails-unlisted "$FP_D"
-cp "$FP_FIXTURES/bin/git" "$E2E_BIN/"
-printf 'push\n' > "$E2E_BIN/git-fail"
-printf 'ls-remote\n' > "$E2E_BIN/git-no-answer"
-_fp_gw_run "$FP_GW_SANDBOX" --call-timeout-seconds 3
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "no-go yes no" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda p: "%s %s %s" % (p["result"], "yes" if
-  all(t in p["reason"] for t in ("exited 128", "ls-remote", "did not answer")) else p["reason"],
-  "yes" if "does not hold" in p["reason"] else "no"))(d["probes"]["P3"]["parts"]["sandbox_push"])')" \
-  "the push part, what its reason names, and whether it says the sandbox lacks the commit"
-e2e_expect_equal "yes not_run" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % ("yes" if d["probes"]["P3"].get("fallback")
-  else "no", d["probes"]["P6"]["result"])')" "P3's fallback and P6's result"
-e2e_expect_equal "0" "$(_fp_probe_branches)" "probe branches in the sandbox"
-
-# G19-G21 A server error, a rate limit or a network failure is read as
-# GitHub refusing the request: the part is no-go and brings a fallback that
-# changes the design, although nothing about GitHub's rules was seen. Only a
-# 4xx other than 429, or gh printing GitHub's refusal, is a no-go.
-_flow_test_begin "github write: a COMMENT and a marker comment answered 5xx, and gh pr ready failing on the network, are not run, never no-go (G19)"
-FP_D="the COMMENT review answers 502, the marker comment 503, and gh pr ready exits 1 printing a network error:"
-FP_D+=" comment_review, marker_lookup and ready_undo are not_run, P6 is not no-go and names no fallback"
-_fp_gw_scenario fp-gw-server-errors "$FP_D" \
-  '{"status_COMMENT": 502, "status_comment": 503, "ready_fails": true, "ready_stderr": "error connecting to api.github.com"}'
-_fp_gw_run "$FP_GW_SANDBOX"
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "not_run not_run not_run" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s %s" % tuple(
-  d["probes"]["P6"]["parts"][k]["result"] for k in ("comment_review", "marker_lookup", "ready_undo"))')" \
-  "comment_review, marker_lookup and ready_undo"
-e2e_expect_equal "not no-go, no fallback" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s, %s" % (
-  "no-go" if d["probes"]["P6"]["result"] == "no-go" else "not no-go",
-  "a fallback" if d["probes"]["P6"].get("fallback") else "no fallback")')" "P6 result and fallback"
-
-_flow_test_begin "github write: gh pr ready and --undo succeeding with the workflow runs unreadable is not run, never go (G20)"
-_fp_gw_scenario fp-gw-runs-unreadable "the workflow runs GET fails with 502: ready_undo is not_run, naming that the CI effect was not seen, and every other P6 part is go" \
-  '{"runs_fail": true}'
-_fp_gw_run "$FP_GW_SANDBOX"
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal '{"approve_refused": "go", "comment_review": "go", "marker_lookup": "go", "ready_undo": "not_run", "request_changes_refused": "go", "review_association": "go"}' \
-  "$(_fp_parts P6)" "every P6 part"
-e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '("yes" if "effect on CI was not seen" in
-  d["probes"]["P6"]["parts"]["ready_undo"]["reason"] else d["probes"]["P6"]["parts"]["ready_undo"]["reason"])')" \
-  "ready_undo's reason"
-
-_flow_test_begin "github write: a push that exited 0 whose ls-remote failed is not run, never no-go (G21)"
-FP_D="git push to the sandbox exits 0 and the git ls-remote that checks it exits 128: sandbox_push is not_run naming"
-FP_D+=" the ls-remote, P3 names no fallback, and the draft pull request is not run"
-_fp_gw_scenario fp-gw-listing-fails "$FP_D"
-cp "$FP_FIXTURES/bin/git" "$E2E_BIN/"
-printf 'ls-remote\n' > "$E2E_BIN/git-fail"
-_fp_gw_run "$FP_GW_SANDBOX"
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "not_run yes not_run no" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda p: "%s %s %s %s" % (
-  p["parts"]["sandbox_push"]["result"], "yes" if "ls-remote" in p["parts"]["sandbox_push"]["reason"]
-  else p["parts"]["sandbox_push"]["reason"], p["parts"]["sandbox_draft_pr"]["result"],
-  "yes" if p.get("fallback") else "no"))(d["probes"]["P3"])')" "the push part, its reason, the pull request part and P3's fallback"
-
-FP_D="gh repo view of the approved sandbox gets no answer (it sleeps past --call-timeout-seconds 3): refused with"
-FP_D+=" sandbox_unreachable naming the call that did not answer, never sandbox_not_found, and nothing is written"
-_fp_gw_scenario fp-gw-view-no-answer "$FP_D" '{"no_answer": ["repo view"]}'
-_fp_gw_run "$FP_GW_SANDBOX" --call-timeout-seconds 3
-e2e_expect_equal "5" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_line "FACTORY_REFUSED=sandbox_unreachable (probe-fixture/sandbox: gh repo view did not answer (timed out after 3 s))"
-e2e_expect_no_out "sandbox_not_found"
-e2e_expect_equal "no 0" "$([ -e "$E2E_REPO/$FP_REC" ] && echo yes || echo no) $(_fp_probe_branches)" \
-  "a record written, and probe branches in the sandbox"
-
-_flow_test_begin "github write: a call that gets no answer is never followed by a reason saying what it would make was not made (G17)"
-FP_D="gh pr create gets no answer (it sleeps past --call-timeout-seconds 3): sandbox_draft_pr is not_run naming it,"
-FP_D+=" P6 is not run with a reason that says whether the pull request was opened is unknown, never that it was not"
-FP_D+=" opened, and P3's facts say so; then only the COMMENT review gets no answer: the association part says"
-FP_D+=" whether a review was posted is unknown, never that none was"
-_fp_gw_scenario fp-gw-unknown-after "$FP_D" '{"no_answer": ["pr create"]}'
-_fp_gw_run "$FP_GW_SANDBOX" --call-timeout-seconds 3
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "go not_run" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P3"]["parts"]["sandbox_push"]["result"],
-  d["probes"]["P3"]["parts"]["sandbox_draft_pr"]["result"])')" "the push and draft pull request parts"
-e2e_expect_equal "not_run yes no" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda p: "%s %s %s" % (p["result"], "yes" if
-  "gh pr create --draft did not answer" in p["reason"] and "unknown" in p["reason"] else p["reason"],
-  "yes" if "was not opened" in p["reason"] else "no"))(d["probes"]["P6"])')" \
-  "P6's result, what its reason names, and whether it says the pull request was not opened"
-FP_FACTS="$E2E_REPO/.flow/factory/$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P3"]["evidence"]')/facts.json"
-e2e_expect_equal "yes" "$(_fp_get "$FP_FACTS" '("yes" if "did not answer" in (d.get("pull_request_unknown") or "")
-  else d)')" "P3's facts say whether the pull request was opened is unknown"
-e2e_describe "only the COMMENT review gets no answer"
-printf '%s\n' '{"no_answer": ["api --include --method POST repos/probe-fixture/sandbox/pulls/7/reviews -f event=COMMENT"]}' \
-  > "$E2E_BIN/gh-config.json"
-_fp_gw_run "$FP_GW_SANDBOX" --call-timeout-seconds 3
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "not_run yes no" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda p: "%s %s %s" % (p["result"], "yes" if
-  "unknown" in p["reason"] else p["reason"], "yes" if "no review was posted" in p["reason"]
-  else "no"))(d["probes"]["P6"]["parts"]["review_association"])')" \
-  "the association part, whether its reason says unknown, and whether it says no review was posted"
-
-_flow_test_begin "environment: an environment run keeps P3's sandbox parts and writes (G9)"
-_fp_env_scenario fp-env-keep-sandbox "the record holds P3's sandbox parts and writes from the GitHub write group: probe --environment --only P3 keeps both and drops the not-run environment placeholder"
-mkdir -p "$E2E_REPO/.flow/factory"
-_fp_record "$E2E_REPO/$FP_REC" 'd["probes"]["P3"].update(group="github_write", result="not_run", parts={"environment_checks": {"result": "not_run", "reason": "not yet"}, "sandbox_push": {"result": "go", "reason": "pushed"}, "sandbox_draft_pr": {"result": "go", "reason": "opened"}}, github_writes=[{"repo": "probe-fixture/sandbox", "call": "git push -q https://github.com/probe-fixture/sandbox.git HEAD:refs/heads/flow-factory-probe-x"}, {"repo": "probe-fixture/sandbox", "call": "gh pr create"}]); del d["interpreter"]'
-_fp_env_run -- --only P3
-e2e_expect_equal "0" "$E2E_RC" "exit status"
-e2e_expect_equal "go go absent" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s %s" % (d["probes"]["P3"]["parts"]["sandbox_push"]["result"], d["probes"]["P3"]["parts"]["sandbox_draft_pr"]["result"], "present" if "environment_checks" in d["probes"]["P3"]["parts"] else "absent")')" "sandbox parts and the placeholder"
-e2e_expect_equal "git push|gh pr" "$(_fp_get "$E2E_REPO/$FP_REC" '"|".join(" ".join(w["call"].split(" ")[:2]) for w in d["probes"]["P3"]["github_writes"])')" "P3's sandbox writes"
-e2e_expect_equal "go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P3"]["result"]')" "P3 result"
-_fp_env_after
-
-# _fp_p3_keep <name> <description> <env or placeholder> <blocked or raises> —
-# P3 recorded with its sandbox parts and three sandbox writes (one of them,
-# against the rules, to someone/else) and, with env, two environment parts.
-# The seeded record names no interpreter, so the run records its own without
-# the terminal a replacement needs (person_channels L19).
-# Then probe --environment --only P3 does not finish P3's checks: the
-# record's P11 is no-go, or the scratch push-source repository's git config
-# cannot be read, so P3 stops part way (E16).
-_fp_p3_keep() {
-  _fp_env_scenario "$1" "$2"
-  mkdir -p "$E2E_REPO/.flow/factory/evidence/P3-1"
-  local group=github_write parts='"environment_checks": {"result": "not_run", "reason": "not yet"}' p11=''
-  if [ "$3" = env ]; then
-    group=environment
-    parts='"gh_auth_status": {"result": "go", "reason": "ok"}, "signing": {"result": "go", "reason": "ok"}'
-  fi
-  [ "$4" = blocked ] && p11="d['probes']['P11'].update(group='environment', result='no-go', reason='no 3.14')"
-  _fp_record "$E2E_REPO/$FP_REC" "
-d['probes']['P3'].update(group='$group', result='not_run', evidence='evidence/P3-1', parts={$parts,
-  'sandbox_push': {'result': 'go', 'reason': 'pushed'}, 'sandbox_draft_pr': {'result': 'go', 'reason': 'opened'}},
-  github_writes=[
-    {'repo': 'probe-fixture/sandbox', 'call': 'git push -q https://github.com/probe-fixture/sandbox.git HEAD:fp-x'},
-    {'repo': 'probe-fixture/sandbox', 'call': 'gh pr create'},
-    {'repo': 'someone/else', 'call': 'git push -q https://github.com/someone/else.git HEAD:fp-x'}])
-del d['interpreter']
-$p11
-"
-  if [ "$4" = raises ]; then
-    printf '[includeIf "gitdir:**/p3/push-source/"]\n\tpath = %s\n' "$E2E_HOME/broken.inc" > "$E2E_HOME/.gitconfig"
-    printf '[broken\n' > "$E2E_HOME/broken.inc"
-  fi
-  _fp_env_run -- --only P3
-  rm -f "$E2E_HOME/.gitconfig"
-  e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-  e2e_expect_equal "not_run go go" "$(_fp_get "$E2E_REPO/$FP_REC" \
-    '" ".join(d["probes"]["P3"][k] if k == "result" else d["probes"]["P3"]["parts"][k]["result"]
-              for k in ("result", "sandbox_push", "sandbox_draft_pr"))')" "P3 result and its sandbox parts"
-  local why=P11 want='environment_checks=ok' ev='' got
-  [ "$4" = raises ] && why=scratch_repo_failed ev=evidence/P3-2
-  [ "$3" = env ] && want='gh_auth_status=ok signing=ok'
-  got=$(_fp_get "$E2E_REPO/$FP_REC" "' '.join(sorted(k + ('=ok' if v['result'] == 'not_run' and '$why' in v['reason']
-    else '=' + v['result'] + ' ' + v['reason']) for k, v in d['probes']['P3']['parts'].items()
-    if not k.startswith('sandbox_')))")
-  e2e_expect_equal "$want" "$got" "the environment's parts, each not_run naming why"
-  e2e_expect_equal "probe-fixture/sandbox git push|probe-fixture/sandbox gh pr|someone/else git push" \
-    "$(_fp_get "$E2E_REPO/$FP_REC" '"|".join(w["repo"] + " " + " ".join(w["call"].split(" ")[:2])
-                                       for w in d["probes"]["P3"]["github_writes"])')" "P3's kept sandbox writes"
-  e2e_expect_equal "$ev ['evidence/P3-1']" "$(_fp_get "$E2E_REPO/$FP_REC" \
-    '"%s %s" % (d["probes"]["P3"]["evidence"], d["probes"]["P3"].get("evidence_history"))')" \
-    "P3's evidence and the earlier folder it still draws on"
-  e2e_run_bin bin/flow-factory.sh probe --verify-record "$E2E_REPO/$FP_REC" --dispositions \
-    --writes-only-to "$FP_SANDBOX"
-  e2e_expect_out "PROBES_CHECK_FAIL=write_outside_sandbox P3 someone/else"
-  e2e_expect_no_out "parts_mismatch P3"
-  _fp_env_after
-}
-
-_flow_test_begin "environment: P3 not run on a recorded P11 no-go keeps its sandbox parts and writes (E16)"
-FP_D="P3 holds environment and sandbox parts; the record's P11 is no-go: the environment parts are not_run naming"
-FP_D+=" P11, the sandbox parts and writes stay, and the earlier folder is listed"
-_fp_p3_keep fp-env-p3-blocked-env "$FP_D" env blocked
-FP_D="P3 holds the GitHub write group's parts and the placeholder; the record's P11 is no-go: the placeholder is"
-FP_D+=" not_run naming P11, the sandbox parts and writes stay"
-_fp_p3_keep fp-env-p3-blocked-gw "$FP_D" placeholder blocked
-
-_flow_test_begin "environment: P3 that stops part way keeps its sandbox parts and writes (E16)"
-FP_D="P3 holds environment and sandbox parts; the scratch repository's git config is unreadable, so P3 stops: the"
-FP_D+=" environment parts are not_run naming the refusal, the sandbox parts and writes stay, and the evidence is"
-FP_D+=" the new folder"
-_fp_p3_keep fp-env-p3-raises-env "$FP_D" env raises
-FP_D="P3 holds the GitHub write group's parts and the placeholder; P3 stops part way: the placeholder is not_run"
-FP_D+=" naming the refusal, the sandbox parts and writes stay"
-_fp_p3_keep fp-env-p3-raises-gw "$FP_D" placeholder raises
-
-# _fp_sign_cond <name> <description> <includeIf condition> <expected signing
-# result> — the global git config includes the signing file only under the
-# condition, in which @MAIN@ stands for the main checkout's path and
-# @ORIGIN@ for its origin's address; the signer needs the SSH agent. Workers
-# commit in linked worktrees of the main checkout, where such a condition
-# applies; a new scratch repository is outside it (E7).
-_fp_sign_cond() {
-  _fp_env_scenario "$1" "$2"
-  cp "$FP_FIXTURES/bin/signer" "$E2E_BIN/"
-  : > "$E2E_BIN/signer-needs-agent"
-  local cond="${3//@MAIN@/$(cd "$E2E_REPO" && pwd -P)}"
-  cond="${cond//@ORIGIN@/$(cd "$E2E_REPO" && command git remote get-url origin)}"
-  printf '[includeIf "%s"]\n\tpath = %s\n' "$cond" "$E2E_HOME/signing.inc" > "$E2E_HOME/.gitconfig"
-  printf '[commit]\n\tgpgsign = true\n[user]\n\tsigningkey = 0123456789ABCDEF\n[gpg]\n\tprogram = %s\n' \
-    "$E2E_BIN/signer" > "$E2E_HOME/signing.inc"
-  printf 'includeIf condition: %s\n' "$cond" | _e2e_art
-  _fp_no_local_signing
-  _fp_env_run SSH_AUTH_SOCK="$E2E_DIR/agent.sock" -- --only P3
-  e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-  local want="SSH_AUTH_SOCK"
-  [ "$4" = go ] && want="not set up"
-  e2e_expect_equal "$4 yes" "$(_fp_get "$E2E_REPO/$FP_REC" \
-    '(lambda s: "%s %s" % (s["result"], "yes" if "'"$want"'" in s["reason"] else s["reason"]))(
-       d["probes"]["P3"]["parts"]["signing"])')" "the signing part and its reason"
-  local on=true
-  [ "$4" = go ] && on=false
-  e2e_expect_equal "$on" "$(_fp_get "$E2E_REPO/.flow/factory/$(_fp_get "$E2E_REPO/$FP_REC" \
-    'd["probes"]["P3"]["evidence"]')/facts.json" 'str(d["signing"]["commit_gpgsign"]).lower()')" \
-    "commit.gpgsign as the worktree reads it, as a fact"
-  e2e_expect_equal "1" "$(cd "$E2E_REPO" && command git worktree list | wc -l | tr -d ' ')" \
-    "worktrees of the main checkout after the probe"
-  _fp_env_after
-}
-
-_flow_test_begin "environment: signing turned on by an includeIf that holds in a worker's worktree is checked (E7)"
-FP_D="the global git config includes the signing file under includeIf gitdir: the main checkout's path, which a"
-FP_D+=" linked worktree of it matches: the signing part is no-go naming SSH_AUTH_SOCK"
-_fp_sign_cond fp-env-sign-gitdir "$FP_D" "gitdir:@MAIN@/" no-go
-FP_D="the global git config includes the signing file under includeIf hasconfig:remote.*.url: the main"
-FP_D+=" checkout's origin: the signing part is no-go naming SSH_AUTH_SOCK"
-_fp_sign_cond fp-env-sign-hasconfig "$FP_D" "hasconfig:remote.*.url:@ORIGIN@" no-go
-FP_D="the includeIf gitdir: names another folder: signing is not set up for the main checkout's worktrees, so"
-FP_D+=" the part is go"
-_fp_sign_cond fp-env-sign-gitdir-other "$FP_D" "gitdir:@MAIN@-elsewhere/" go
-_fp_sign_cond fp-env-sign-hasconfig-other "the includeIf hasconfig:remote.*.url: names another address: the part is go" \
-  "hasconfig:remote.*.url:https://example.invalid/other.git" go
-
-# Each part carries the keyed_on it was recorded under, so a part kept from
-# an earlier run on other tools is stale although its entry was written
-# again (R6). _fp_p3_stale <name> <description> <part or entry> — P3's
-# sandbox parts recorded under gh 2.79.0, the stamp on each part or only on
-# the entry; then an environment run on gh 2.80.0. The seeded record names no
-# interpreter, so the run records its own without the terminal a replacement
-# needs (person_channels L19).
-_fp_p3_stale() {
-  _fp_env_scenario "$1" "$2"
-  local old='{"gh_version": "gh version 2.79.0 (2026-09-01)", "sandbox": "probe-fixture/sandbox"}' p='' e=''
-  if [ "$3" = part ]; then p=", 'keyed_on': $old, 'ran_at': '2026-11-10T09:00:00Z'"
-  else e=", keyed_on=$old, ran_at='2026-11-10T09:00:00Z'"; fi
-  mkdir -p "$E2E_REPO/.flow/factory"
-  _fp_record "$E2E_REPO/$FP_REC" "
-d['groups']['github_write'] = {'keyed_on': $old, 'ran_at': '2026-11-10T09:00:00Z'}
-d['probes']['P3'].update(group='github_write', result='go', parts={
-  'sandbox_push': {'result': 'go', 'reason': 'pushed'$p}, 'sandbox_draft_pr': {'result': 'go', 'reason': 'opened'$p}}$e)
-del d['interpreter']
-"
-  _fp_env_run -- --only P3
-  e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-  local sandbox="gh version 2.79.0 (2026-09-01)" said=stale
-  if [ "$3" = entry ]; then sandbox=absent said=unstamped; fi
-  e2e_expect_equal "$sandbox|gh version 2.80.0 (2026-10-01)" "$(_fp_get "$E2E_REPO/$FP_REC" \
-    '"|".join(d["probes"]["P3"]["parts"][k].get("keyed_on", {}).get("gh_version", "absent")
-      for k in ("sandbox_push", "gh_auth_status"))')" \
-    "the gh version a sandbox part and an environment part were recorded under"
-  e2e_run_bin bin/flow-factory.sh probe --verify-record "$E2E_REPO/$FP_REC"
-  e2e_expect_equal "1" "$E2E_RC" "--verify-record exit status"
-  if [ "$said" = stale ]; then
-    e2e_expect_line "PROBES_STALE=P3/sandbox_draft_pr gh_version"
-    e2e_expect_line "PROBES_STALE=P3/sandbox_push gh_version"
-  else
-    e2e_expect_line "PROBES_UNSTAMPED=P3/sandbox_draft_pr"
-    e2e_expect_line "PROBES_UNSTAMPED=P3/sandbox_push"
-    e2e_expect_no_out "PROBES_STALE=P3/sandbox"
-  fi
-  e2e_expect_no_out "PROBES_STALE=P3/gh_auth_status"
-  e2e_expect_no_out "PROBES_STALE=P3 "
-  _fp_env_after
-}
-
-_flow_test_begin "probe record: P3's sandbox parts recorded under older tools are stale after an environment run, or unstamped (R6, R8)"
-FP_D="the sandbox parts carry their own keyed_on with gh 2.79.0; probe --environment --only P3 runs on gh 2.80.0:"
-FP_D+=" each sandbox part is stale, the environment parts and the entry are not"
-_fp_p3_stale fp-stale-p3-part "$FP_D" part
-FP_D="the sandbox parts carry no keyed_on of their own and the entry holds gh 2.79.0: the parts are kept"
-FP_D+=" without one, never given the entry's, so each is listed as unstamped after the environment run (R8)"
-_fp_p3_stale fp-stale-p3-entry "$FP_D" entry
-
-# Only P13 runs in a launch context, so only P13's result depends on it
-# (R7). _fp_lc_run <launchd or cron> — P13 in that context.
-_fp_lc_run() {
-  _e2e_exec env FLOW_FACTORY_LAUNCH_CONTEXT="$1" "$FP_DETACH_PY" "$FP_FIXTURES/detach.py" \
-    "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" probe --environment --sandbox "$FP_SANDBOX" \
-    --github-api "$(e2e_stub_url api)" --launch-context
-  e2e_expect_equal "0" "$E2E_RC" "exit status of P13 in $1 ($E2E_OUT $E2E_ERR)"
-}
-
-_flow_test_begin "probe record: P13 in another launch context makes no other environment probe stale (R7)"
-for FP_ORDER in "launchd cron" "cron launchd"; do
-  FP_A=${FP_ORDER% *} FP_B=${FP_ORDER#* }
-  FP_D="P13 under $FP_A, then P11, P3, P7 and P15, then P13 under $FP_B with the same tools: only P13's entry"
-  FP_D+=" holds a launch context, it holds $FP_B, and nothing is stale"
-  _fp_env_scenario "fp-stale-lc-$FP_A-$FP_B" "$FP_D"
-  _fp_lc_run "$FP_A"
-  _fp_env_run
-  e2e_expect_equal "0" "$E2E_RC" "exit status of the environment run ($E2E_OUT $E2E_ERR)"
-  _fp_lc_run "$FP_B"
-  e2e_expect_equal "$FP_B" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P13"]["keyed_on"]["launch_context"]')" \
-    "P13's launch context"
-  e2e_expect_equal "P13" "$(_fp_get "$E2E_REPO/$FP_REC" '" ".join(sorted(p for p, e in d["probes"].items()
-    if any(k.startswith("launch_context") for k in e.get("keyed_on", {}))))')" "the entries holding a launch context"
-  e2e_run_bin bin/flow-factory.sh probe --verify-record "$E2E_REPO/$FP_REC"
-  e2e_expect_no_out "PROBES_STALE"
-  _fp_env_after
-done
-
-# A load or tick skips P13 only when P13's own keyed_on, and each of its
-# parts', holds what this context would record (E11). _fp_lc_again <stale
-# line --verify-record prints, or none> <claude -p starts after the second
-# tick> — run after a launchd P13 and a change to the record: --verify-record
-# first, then the second launchd tick, then --verify-record again.
-_fp_lc_again() {
-  e2e_run_bin bin/flow-factory.sh probe --verify-record "$E2E_REPO/$FP_REC"
-  if [ "$1" = none ]; then e2e_expect_no_out "PROBES_STALE"; else e2e_expect_line "$1"; fi
-  _fp_lc_run launchd
-  e2e_expect_equal "$2" "$(_fp_launches)" "claude -p starts after the second tick"
-  if [ "$2" = 1 ]; then e2e_expect_out '"current": ["P13"]'; else e2e_expect_out '"current": []'; fi
-  e2e_run_bin bin/flow-factory.sh probe --verify-record "$E2E_REPO/$FP_REC"
-  e2e_expect_no_out "PROBES_STALE"
-  e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda p: "yes" if all(isinstance(v.get("keyed_on"), dict)
-    for v in [p] + list(p["parts"].values())) else p)(d["probes"]["P13"])')" "P13 and each of its parts carry a keyed_on"
-  _fp_env_after
-}
-
-# _fp_record_edit <python statements on the record d> — change the record.
-_fp_record_edit() {
-  python3 - "$E2E_REPO/$FP_REC" "$1" <<'PY'
-import json, sys
-with open(sys.argv[1], encoding="utf-8") as f:
-    d = json.load(f)
-exec(sys.argv[2])
-with open(sys.argv[1], "w", encoding="utf-8") as f:
-    json.dump(d, f, indent=2)
-PY
-}
-
-_flow_test_begin "environment: a launchd tick runs P13 again when P13's own keyed_on is stale (E11)"
-FP_D="P13 under launchd on claude 2.1.322; claude becomes 2.1.330 and probe --environment --only P15 records the group"
-FP_D+=" under it; P13 is stale, and the next tick runs it again although the group's keyed_on matches the tick"
-_fp_env_scenario fp-env-lc-stale-entry "$FP_D"
-_fp_lc_run launchd
-printf '2.1.330 (Claude Code)\n' > "$E2E_BIN/claude-version"
-_fp_env_run -- --only P15
-e2e_expect_equal "0" "$E2E_RC" "exit status of the environment run ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "2.1.330 (Claude Code)" "$(_fp_get "$E2E_REPO/$FP_REC" \
-  'd["groups"]["environment"]["keyed_on"]["claude_version"]')" "the group's claude_version"
-_fp_lc_again "PROBES_STALE=P13 claude_version" 2
-
-_flow_test_begin "environment: a launchd tick runs P13 again when one of its parts is stale (E11)"
-FP_D="P13 under launchd, then its claude_p part's keyed_on is set to claude 2.1.300 while the entry keeps 2.1.322:"
-FP_D+=" the part is stale, and the next tick runs P13 again"
-_fp_env_scenario fp-env-lc-stale-part "$FP_D"
-_fp_lc_run launchd
-_fp_record_edit 'd["probes"]["P13"]["parts"]["claude_p"]["keyed_on"]["claude_version"] = "2.1.300 (Claude Code)"'
-_fp_lc_again "PROBES_STALE=P13/claude_p claude_version" 2
-
-_flow_test_begin "environment: a launchd tick runs P13 again when P13 carries no keyed_on of its own (E11)"
-FP_D="P13 under launchd, then its entry and parts lose their keyed_on and ran_at, as one written before they"
-FP_D+=" existed: nothing shows it current, so the next tick runs it again and stamps it"
-_fp_env_scenario fp-env-lc-unstamped "$FP_D"
-_fp_lc_run launchd
-_fp_record_edit '
-for v in [d["probes"]["P13"]] + list(d["probes"]["P13"]["parts"].values()):
-    v.pop("keyed_on", None)
-    v.pop("ran_at", None)'
-_fp_lc_again none 2
-
-_flow_test_begin "environment: a launchd tick after an environment run on the same tools still finds P13 current (E11)"
-FP_D="P13 under launchd, then probe --environment --only P15 on the same tools, which adds sandbox to the group:"
-FP_D+=" the next tick lists P13 as current and spends nothing"
-_fp_env_scenario fp-env-lc-same-tools "$FP_D"
-_fp_lc_run launchd
-_fp_env_run -- --only P15
-e2e_expect_equal "0" "$E2E_RC" "exit status of the environment run ($E2E_OUT $E2E_ERR)"
-FP_SPENT=$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]')
-_fp_lc_again none 1
-e2e_expect_equal "$FP_SPENT" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]')" "spent_usd after the tick"
-
-# The interactive group, `probe --interactive`: P9 and P14, recorded from the
-# person's session. A scenario plays the session: it runs the capture hook the
-# probe's scratch plugin installs, with the hook input Claude Code would give
-# it, and the steps the probe prints. P14's worker is the platform stand-in
-# claude, which repeats its await call while the call prints WAITING.
-#
-# Ways it can be wrong, written down before the checks:
-#   I1 the printing call writes a record, or puts its capture plugin anywhere
-#      but the default worker area, or changes the plugin's own hooks
-#   I2 PreToolUse input without permission_mode is go, or with nothing
-#      captured P9 is anything but not_run
-#   I3 a wake is go although the person prompted the session between the end
-#      of the wait and the session's next step, or the wait did not run in the
-#      background
-#   I4 a run in one permission mode drops the other mode's parts
-#   I5 P9 or P14 is go although tier-gate's mode handling, the executor and
-#      the real await are built in phase 1, or a deferred part names no issue
-#   I6 P14's cost per poll is not its dearest turn after the first, priced
-#      from the turn's usage and projected to 30 minutes at one poll per 100 s,
-#      so a run that would pass $1 per 30 minutes is go; or the first turn,
-#      which writes the system prompt to the cache, is charged to every poll;
-#      or the second turn, the last turn or the mean of the turns after the
-#      first stands for a poll, so one dear poll among cheap ones is hidden;
-#      or the part of the bill the turns' usage does not price is left out of
-#      the poll's cost, so a run just over the limit is go
-#   I7 P14 starts claude -p when its budget would pass the spend cap
-#   I8 a worker that parks without an answer is go
-#   I9 a session set up for one permission mode whose hooks report another is
-#      go, so tier-gate could not tell the modes apart and P9 would not show
-#      it; or a change of mode is reported as a change to the set-up mode
-#   I10 P14 holds the factory lock for its whole run, so --step record from
-#      the session fails with record_locked; or P14 writes back the record it
-#      read before the run and loses what --step record wrote meanwhile; or
-#      --step record run while P14's worker holds its question leaves P14 out
-#      of its output without saying it is still running, or names an older
-#      P14 entry as this run's; or a p14 step that ended without writing its
-#      entry (killed, or failed after it started its worker) is named as
-#      running forever and hides the older entry behind it
-#   I11 the task notification Claude Code delivers when a background call
-#      ends is counted as the person prompting, so a real wake is no-go; or a
-#      person's prompt that mentions the tag anywhere but at its start is
-#      taken for a notification; or the capture keeps the prompt's text
-#   I12 a capture taken before the hook told notifications apart is go or
-#      no-go, when the two cannot be told apart
-#   I13 a turn Claude Code prints as several events (one per content block)
-#      is priced once per event; cache writes are priced at the wrong
-#      duration, or the 5-minute price is not used when the usage does not
-#      split them
-#   I14 the cost part is go when the model has no price, when no turn came
-#      after the first, or when the priced turns do not explain the run's
-#      total cost: more than 25% under it or more than 25% over it
-#   I17 a P14 worker that exits before printing any event is no-go or keeps
-#      its budget limit charged; or a scratch worktree whose git push gets no
-#      answer leaves P14 no-go or charged
-#   I18 a P9 part names no evidence folder, or one other than the session's
-#      that recorded it: a part kept from an earlier session takes the folder
-#      of the session that kept it
-#   I21 --step p14 ignores --model, so the worker runs on claude-opus-5-5; or
-#      the steps the setup prints leave out the model it was given
-#   I22 --step record prints the P9 parts it worked out, not the ones the
-#      record holds, so when the record refuses P9's entry and records it
-#      not_run in its place, the printed line names parts the record has not
-
-_fp_int() {   # probe --interactive [arguments], with the worker area in the scenario
-  e2e_run_bin XDG_STATE_HOME="$E2E_DIR/state" bin/flow-factory.sh probe --interactive "$@"
-}
-
-# _fp_capture <plugin> <event> <hook input json> — run the plugin's hook for
-# the event with that input, as Claude Code runs it.
-_fp_capture() {
-  (cd "$E2E_REPO" && python3 - "$1" "$2" "$3" <<'PY'
-import json, subprocess, sys
-root, event, data = sys.argv[1:4]
-conf = json.load(open(root + "/hooks/hooks.json", encoding="utf-8"))
-for entry in conf["hooks"].get(event, []):
-    for h in entry["hooks"]:
-        cmd = h["command"].replace("${CLAUDE_PLUGIN_ROOT}", root)
-        r = subprocess.run(["bash", "-c", cmd], input=data, text=True, capture_output=True)
-        sys.exit(r.returncode)
-sys.exit(3)
-PY
-  ) || _flow_assert_fail "$E2E_NAME: the capture hook for $2 did not run"
-}
-
-# _fp_bash_input <mode or empty> <command> [true] — PreToolUse input for Bash.
-_fp_bash_input() {
-  python3 -c 'import json, sys
-d = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": sys.argv[2]}}
-if sys.argv[1]:
-    d["permission_mode"] = sys.argv[1]
-if len(sys.argv) > 3:
-    d["tool_input"]["run_in_background"] = True
-print(json.dumps(d))' "$@"
-}
-
-# _fp_session <mode as hook input gives it, or empty> [prompt] — play the
-# session's P9 steps: the wait in the background, then (with a prompt, the
-# person typing it after the wait ended) the --step woke call.
-_fp_session() {
-  local mode="$1" ff="$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh"
-  _fp_capture "$FP_COPY" PreToolUse "$(_fp_bash_input "$mode" "$ff probe --interactive --step wait --seconds 1" true)"
-  _fp_int --step wait --seconds 1
-  if [ -n "${2:-}" ]; then
-    _fp_capture "$FP_COPY" UserPromptSubmit "$(python3 -c 'import json, sys
-d = {"hook_event_name": "UserPromptSubmit", "prompt": sys.argv[2]}
-if sys.argv[1]:
-    d["permission_mode"] = sys.argv[1]
-print(json.dumps(d))' "$mode" "$2")"
-  fi
-  _fp_capture "$FP_COPY" PreToolUse "$(_fp_bash_input "$mode" "$ff probe --interactive --step woke")"
-  _fp_int --step woke
-}
-
-_flow_test_begin "interactive: the printing call sets up the capture plugin and records nothing (I1)"
-_fp_runner_scenario fp-int-setup "probe --interactive --mode default prints the session's steps and a capture plugin under the worker area, and writes no record"
-_fp_int --mode default
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_line "INTERACTIVE_RECORD=none"
-e2e_expect_line "INTERACTIVE_MODE=default"
-e2e_expect_out "INTERACTIVE_STEP=1 "
-e2e_expect_out " --permission-mode default --model claude-opus-5-5"
-e2e_expect_out "--step wait"
-e2e_expect_out "--step woke"
-e2e_expect_no_out "--step p14"
-e2e_expect_out "--step record"
-FP_COPY=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_PLUGIN=//p')
-FP_HAS=no
-case "$FP_COPY" in "$(cd "$E2E_DIR" && pwd -P)/state/flow-factory/probe/P9-"*) FP_HAS=yes ;; esac
-e2e_expect_equal "yes" "$FP_HAS" "the capture plugin is under XDG_STATE_HOME/flow-factory/probe ($FP_COPY)"
-e2e_expect_equal "PostToolUse PostToolUseFailure PreToolUse UserPromptSubmit" "$(_fp_get "$FP_COPY/hooks/hooks.json" '" ".join(sorted(d["hooks"]))')" "the capture plugin's hook events"
-e2e_expect_equal "no" "$([ -e "$E2E_REPO/$FP_REC" ] && echo yes || echo no)" "a record was written"
-
-_flow_test_begin "interactive: P9 records the permission mode and a wake, in each mode (I4, I5, I18)"
-_fp_runner_scenario fp-int-p9 "a default-mode session: its hook input carries permission_mode and the background wait wakes it with no prompt between, so both parts are go; with no tier-gate entry for the person commands, tier_gate_by_mode and P9 are not_run; a second session in auto mode adds its parts and keeps the default ones"
-_fp_int --mode default
-FP_COPY=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_PLUGIN=//p')
-_fp_session default
-_fp_int --step record
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_out "PROBE_INTERACTIVE="
-e2e_expect_equal '{"background_wake_default": "go", "executor": "deferred", "hook_mode_default": "go", "tier_gate_by_mode": "not_run"}' "$(_fp_parts P9)" "every P9 part"
-e2e_expect_equal "not_run None" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P9"]["result"], d["probes"]["P9"].get("deferred_to"))')" "P9 result and deferred_to: no tier-gate entry was logged for the person commands"
-e2e_expect_equal "none synaptiai/synapti-marketplace#356" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P9"]["parts"]["tier_gate_by_mode"].get("deferred_to", "none"), d["probes"]["P9"]["parts"]["executor"]["deferred_to"])')" "each deferred part's issue"
-e2e_expect_equal "interactive" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["group"]')" "P9 group"
-e2e_expect_equal "default" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["groups"]["interactive"]["keyed_on"]["permission_modes"]')" "keyed_on permission_modes"
-e2e_expect_equal "evidence/P9-1 none" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P9"]["evidence"], d["probes"]["P9"].get("evidence_history", "none"))')" "P9 evidence and earlier folders after one session"
-FP_PART_EV='" ".join("%s=%s" % (k, v.get("evidence")) for k, v in sorted(d["probes"]["P9"]["parts"].items()))'
-e2e_expect_equal "background_wake_default=evidence/P9-1 executor=evidence/P9-1 hook_mode_default=evidence/P9-1 \
-tier_gate_by_mode=evidence/P9-1" "$(_fp_get "$E2E_REPO/$FP_REC" "$FP_PART_EV")" "each part's folder after one session"
-e2e_describe "the same steps in a session started in auto mode"
-_fp_int --mode auto
-FP_COPY=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_PLUGIN=//p')
-_fp_session auto
-_fp_int --step record
-e2e_expect_equal '{"background_wake_auto": "go", "background_wake_default": "go", "executor": "deferred", "hook_mode_auto": "go", "hook_mode_default": "go", "tier_gate_by_mode": "not_run"}' "$(_fp_parts P9)" "P9 parts after both modes"
-e2e_expect_equal "auto,default" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["groups"]["interactive"]["keyed_on"]["permission_modes"]')" "keyed_on permission_modes after both"
-e2e_expect_equal "evidence/P9-2 ['evidence/P9-1']" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P9"]["evidence"], d["probes"]["P9"].get("evidence_history", "none"))')" "P9 evidence and earlier folders after the second session (its default parts came from the first)"
-e2e_describe "recording the auto session again lists neither its own folder nor the first one twice"
-_fp_int --step record
-e2e_expect_equal "evidence/P9-2 ['evidence/P9-1']" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P9"]["evidence"], d["probes"]["P9"].get("evidence_history", "none"))')" "P9 evidence and earlier folders after recording the same session again"
-e2e_expect_equal "background_wake_auto=evidence/P9-2 background_wake_default=evidence/P9-1 executor=evidence/P9-2 \
-hook_mode_auto=evidence/P9-2 hook_mode_default=evidence/P9-1 tier_gate_by_mode=evidence/P9-2" \
-  "$(_fp_get "$E2E_REPO/$FP_REC" "$FP_PART_EV")" "each part's folder: the default parts keep the first session's"
-e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
-e2e_run_bin bin/flow-factory.sh probe --verify-record "$E2E_REPO/$FP_REC" --dispositions
-e2e_expect_no_out "deferred_without_phase P9"
-e2e_expect_no_out "parts_mismatch"
-
-_flow_test_begin "interactive: hook input without permission_mode is no-go with the terminal fallback (I2)"
-_fp_runner_scenario fp-int-p9-nomode "the session's PreToolUse input has no permission_mode: that part is no-go and P9 names the deny-everywhere fallback"
-_fp_int --mode default
-FP_COPY=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_PLUGIN=//p')
-_fp_session ""
-_fp_int --step record
-e2e_expect_equal "no-go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["parts"]["hook_mode_default"]["result"]')" "hook mode part"
-e2e_expect_equal "no-go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["result"]')" "P9 result"
-e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if "tier-gate denies the always-ask subcommands in every session" in d["probes"]["P9"].get("fallback", "") else d["probes"]["P9"]')" "P9 fallback"
-
-_flow_test_begin "interactive: a session set up for auto whose hooks report default is not go (I9)"
-_fp_runner_scenario fp-int-p9-wrongmode "the session was set up with --mode auto, but every PreToolUse hook input gives permission_mode default: the auto hook-mode part is not_run, names both modes, and P9 is not go"
-_fp_int --mode auto
-FP_COPY=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_PLUGIN=//p')
-_fp_session default
-_fp_int --step record
-e2e_expect_equal "not_run" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["parts"]["hook_mode_auto"]["result"]')" "hook mode part"
-e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if "auto" in d["probes"]["P9"]["parts"]["hook_mode_auto"]["reason"] and "default" in d["probes"]["P9"]["parts"]["hook_mode_auto"]["reason"] else d["probes"]["P9"]["parts"]["hook_mode_auto"]["reason"]')" "the reason names both modes"
-e2e_expect_equal "not_run" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["result"]')" "P9 result"
-
-# As the session recorded on 2026-11-13 did: set up for default, its wait's
-# hook input gave default, and from the task notification's turn on every
-# input gave auto. Neither default part was observed throughout.
-_flow_test_begin "interactive: a session whose mode changes between the wait and --step woke is not go for its mode (I9)"
-_fp_runner_scenario fp-int-p9-mixed "the session was set up for default and its background wait's hook input gives default, but the task notification's turn and the --step woke call give auto: both default parts are not_run, each names both modes and the notification's turn, and P9 is not go"
-_fp_int --mode default
-FP_COPY=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_PLUGIN=//p')
-FP_FF="$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh"
-_fp_capture "$FP_COPY" PreToolUse "$(_fp_bash_input default "$FP_FF probe --interactive --step wait --seconds 1" true)"
-_fp_int --step wait --seconds 1
-_fp_capture "$FP_COPY" UserPromptSubmit '{"hook_event_name": "UserPromptSubmit", "permission_mode": "auto", "prompt": "<task-notification><task-id>bk3</task-id><status>completed</status></task-notification>"}'
-_fp_capture "$FP_COPY" PreToolUse "$(_fp_bash_input auto "$FP_FF probe --interactive --step woke")"
-_fp_int --step woke
-_fp_int --step record
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "not_run not_run" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P9"]["parts"]["hook_mode_default"]["result"], d["probes"]["P9"]["parts"]["background_wake_default"]["result"])')" "hook mode and wake parts"
-e2e_expect_equal "yes yes" "$(_fp_get "$E2E_REPO/$FP_REC" '" ".join("yes" if all(w in d["probes"]["P9"]["parts"][k]["reason"] for w in ("auto", "default", "notification")) else d["probes"]["P9"]["parts"][k]["reason"] for k in ("hook_mode_default", "background_wake_default"))')" "each reason names both modes and the notification's turn"
-e2e_expect_equal "not_run" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["result"]')" "P9 result"
-
-# _fp_p9_turn <name> <description> <wait's mode> <later mode> — a session set
-# up for default whose wait call gives one mode and whose notification turn
-# and --step woke give the other: the reason names the mode reported first,
-# where it was last reported, and the mode after it (I9).
-_fp_p9_turn() {
-  _fp_runner_scenario "$1" "$2"
-  _fp_int --mode default
-  FP_COPY=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_PLUGIN=//p')
-  local ff="$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh"
-  _fp_capture "$FP_COPY" PreToolUse "$(_fp_bash_input "$3" "$ff probe --interactive --step wait --seconds 1" true)"
-  _fp_int --step wait --seconds 1
-  _fp_capture "$FP_COPY" UserPromptSubmit '{"hook_event_name": "UserPromptSubmit", "permission_mode": "'"$4"'",
-    "prompt": "<task-notification><task-id>bk3</task-id></task-notification>"}'
-  _fp_capture "$FP_COPY" PreToolUse "$(_fp_bash_input "$4" "$ff probe --interactive --step woke")"
-  _fp_int --step woke
-  _fp_int --step record
-  e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-  local said="the session was set up for default, but reported permission_mode $3 up to the background wait's"
-  said+=" Bash call, then $4 from the turn the background-task notification started on"
-  e2e_expect_equal "$said; default-mode hook input not observed throughout" \
-    "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["parts"]["hook_mode_default"]["reason"]')" \
-    "the hook mode part's reason"
-  e2e_expect_equal "$said; default-mode wake not observed" \
-    "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["parts"]["background_wake_default"]["reason"]')" \
-    "the wake part's reason"
-}
-
-_flow_test_begin "interactive: a mode change names the mode reported before it and the one after (I9)"
-FP_D="set up for default; the wait gives default, the notification's turn and --step woke give auto: the reason"
-FP_D+=" says default up to the wait, then auto"
-_fp_p9_turn fp-int-p9-turn-auto "$FP_D" default auto
-FP_D="set up for default; the wait gives auto, the notification's turn and --step woke give default: the reason"
-FP_D+=" says auto up to the wait, then default, not that the session changed to auto"
-_fp_p9_turn fp-int-p9-turn-default "$FP_D" auto default
-
-# Each of P9's parts carries the claude it was recorded under, so the parts
-# one mode's session recorded are stale once the other mode's session ran on
-# a newer claude (R6).
-_flow_test_begin "probe record: a P9 part recorded under an older claude is stale after the other mode's session (R6)"
-FP_D="a default-mode session on claude 2.1.322, then an auto-mode session on 2.1.330: the default parts keep"
-FP_D+=" 2.1.322 and are stale, the auto parts and the entry are not"
-_fp_runner_scenario fp-stale-p9 "$FP_D"
-_fp_int --mode default
-FP_COPY=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_PLUGIN=//p')
-_fp_session default
-_fp_int --step record
-printf '2.1.330 (Claude Code)\n' > "$E2E_BIN/claude-version"
-_fp_int --mode auto
-FP_COPY=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_PLUGIN=//p')
-_fp_session auto
-_fp_int --step record
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "2.1.322 (Claude Code)|2.1.330 (Claude Code)" "$(_fp_get "$E2E_REPO/$FP_REC" \
-  '"|".join(d["probes"]["P9"]["parts"][k]["keyed_on"]["claude_version"]
-            for k in ("hook_mode_default", "hook_mode_auto"))')" \
-  "the claude each mode's part was recorded under"
-e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
-e2e_run_bin bin/flow-factory.sh probe --verify-record "$E2E_REPO/$FP_REC"
-e2e_expect_line "PROBES_STALE=P9/background_wake_default claude_version"
-e2e_expect_line "PROBES_STALE=P9/hook_mode_default claude_version"
-e2e_expect_no_out "PROBES_STALE=P9/hook_mode_auto"
-e2e_expect_no_out "PROBES_STALE=P9 "
-
-_flow_test_begin "probe record: P9 parts kept from before parts carried keyed_on are listed as unstamped, never given the entry's keyed_on (R8)"
-# _fp_p9_legacy <name> <description> <entry keyed_on, as Python, or None> —
-# P9 recorded with default-mode parts that carry no keyed_on of their own,
-# then an auto session on claude 2.1.322.
-_fp_p9_legacy() {
-  _fp_runner_scenario "$1" "$2"
-  mkdir -p "$E2E_REPO/.flow/factory"
-  _fp_record "$E2E_REPO/$FP_REC" "
-d['groups']['interactive'] = {'keyed_on': {'claude_version': '2.1.300 (Claude Code)'}, 'ran_at': '2026-11-10T09:00:00Z'}
-d['probes']['P9'].update(group='interactive', parts={'hook_mode_default': {'result': 'go', 'reason': 'seen'},
-  'background_wake_default': {'result': 'go', 'reason': 'woke'}})
-k = $3
-if k: d['probes']['P9'].update(keyed_on=k, ran_at='2026-11-10T09:00:00Z')
-"
-  _fp_int --mode auto
-  FP_COPY=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_PLUGIN=//p')
-  _fp_session auto
-  _fp_int --step record
-  e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-  e2e_run_bin bin/flow-factory.sh probe --verify-record "$E2E_REPO/$FP_REC"
-}
-
-FP_D="the default parts carry no keyed_on and the entry was recorded under claude 2.1.300; an auto session on"
-FP_D+=" 2.1.322: the default parts are kept without a keyed_on, never given the entry's, and are listed as"
-FP_D+=" unstamped, so the record fails until a default session is recorded again"
-_fp_p9_legacy fp-stale-p9-legacy "$FP_D" "{'claude_version': '2.1.300 (Claude Code)'}"
-e2e_expect_equal "absent absent 2.1.322 (Claude Code)" "$(_fp_get "$E2E_REPO/$FP_REC" \
-  '"%s %s %s" % (d["probes"]["P9"]["parts"]["hook_mode_default"].get("keyed_on", "absent"),
-                 d["probes"]["P9"]["parts"]["hook_mode_default"].get("ran_at", "absent"),
-                 d["probes"]["P9"]["parts"]["hook_mode_auto"]["keyed_on"]["claude_version"])')" \
-  "the default part's keyed_on and ran_at, and the auto part's claude_version"
-e2e_expect_line "PROBES_UNSTAMPED=P9/background_wake_default"
-e2e_expect_line "PROBES_UNSTAMPED=P9/hook_mode_default"
-e2e_expect_no_out "PROBES_STALE=P9/hook_mode_default"
-e2e_expect_no_out "PROBES_STALE=P9/hook_mode_auto"
-e2e_expect_equal "1" "$E2E_RC" "--verify-record exit status"
-FP_D="neither the default parts nor the entry carry keyed_on: the parts are kept without one, so they are"
-FP_D+=" listed as unstamped rather than compared; the auto parts are stamped"
-_fp_p9_legacy fp-stale-p9-unkeyed "$FP_D" None
-e2e_expect_equal "absent 2.1.322 (Claude Code)" "$(_fp_get "$E2E_REPO/$FP_REC" \
-  '"%s %s" % (d["probes"]["P9"]["parts"]["hook_mode_default"].get("keyed_on", "absent"),
-              d["probes"]["P9"]["parts"]["hook_mode_auto"]["keyed_on"]["claude_version"])')" \
-  "the default part's and the auto part's keyed_on"
-e2e_expect_no_out "PROBES_STALE=P9"
-e2e_expect_line "PROBES_UNSTAMPED=P9/background_wake_default"
-e2e_expect_line "PROBES_UNSTAMPED=P9/hook_mode_default"
-e2e_expect_no_out "PROBES_UNSTAMPED=P9/hook_mode_auto"
-e2e_expect_no_line "PROBES_UNSTAMPED=P9"
-e2e_expect_equal "1" "$E2E_RC" "--verify-record exit status"
-
-_flow_test_begin "interactive: --step record prints the parts the record holds when the record refuses P9's entry (I22)"
-_fp_runner_scenario fp-int-p9-refused "a copy of the plugin whose record schema takes part reasons of at most 10 \
-characters, so the record refuses P9's entry and records it not_run with no parts in its place: the \
-PROBE_INTERACTIVE line --step record prints names no parts, as the record holds none"
-FP_SCHEMA=$(python3 - "$REPO_ROOT/plugins/flow/schemas/v1/factory-probes.schema.json" <<'PY'
-import json, sys
-s = json.load(open(sys.argv[1], encoding="utf-8"))
-s["$defs"]["part"]["properties"]["reason"]["maxLength"] = 10
-print(json.dumps(s, indent=1))
-PY
-)
-e2e_plugin_copy schemas/v1/factory-probes.schema.json "$FP_SCHEMA"
-_fp_int --mode default
-FP_COPY=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_PLUGIN=//p')
-_fp_session default
-_fp_int --step record
-# Every part's reason is over the limit, and which one the refusal names
-# changes from run to run: the artifact names none of them.
-fe_mask_output 'P9/parts/[a-z_]+/reason: .* is too long' 'P9/parts/<part>/reason: <reason> is too long'
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_err "PROBE_ENTRY_REFUSED=P9"
-e2e_expect_equal "not_run none" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P9"]["result"],
-  d["probes"]["P9"].get("parts", "none"))')" "P9's result and parts in the record"
-e2e_expect_equal "{}" "$(printf '%s\n' "$E2E_OUT" | sed -n 's/^PROBE_INTERACTIVE=//p' \
-  | python3 -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["parts"]))')" \
-  "the parts the PROBE_INTERACTIVE line names"
-
-_flow_test_begin "interactive: a prompt between the wait's end and the next step is not a wake (I3)"
-_fp_runner_scenario fp-int-p9-prompt "the person types a prompt after the wait ended and before the session's --step woke: the wake part is no-go with the /loop fallback"
-_fp_int --mode default
-FP_COPY=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_PLUGIN=//p')
-_fp_session default "did the <task-notification> arrive?"
-_fp_int --step record
-e2e_expect_equal "go no-go" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P9"]["parts"]["hook_mode_default"]["result"], d["probes"]["P9"]["parts"]["background_wake_default"]["result"])')" "hook mode and wake parts"
-e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if "/loop prompt" in d["probes"]["P9"].get("fallback", "") else d["probes"]["P9"]')" "P9 fallback"
-
-_flow_test_begin "interactive: the task notification that ends a background call is not the person prompting (I3, I11)"
-_fp_runner_scenario fp-int-p9-notification "between the wait's end and --step woke the only prompt is Claude Code's task notification for the background wait, after a newline: the wake part is go, and the capture holds whether a prompt was a notification but not its text"
-_fp_int --mode auto
-FP_COPY=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_PLUGIN=//p')
-_fp_session auto "
-<task-notification><task-id>bk7f2</task-id><status>completed</status><summary>wait exited 0</summary></task-notification>"
-_fp_int --step record
-e2e_expect_equal "go go" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P9"]["parts"]["hook_mode_auto"]["result"], d["probes"]["P9"]["parts"]["background_wake_auto"]["result"])')" "hook mode and wake parts"
-FP_HOOKS="$E2E_REPO/.flow/factory/evidence/P9-1/hooks.jsonl"
-e2e_expect_equal "[true]" "$(python3 -c 'import json, sys
-print(json.dumps([d["task_notification"] for d in map(json.loads, open(sys.argv[1], encoding="utf-8")) if d["event"] == "UserPromptSubmit"]))' "$FP_HOOKS")" "the captured prompt's task_notification"
-e2e_expect_equal "" "$(grep -E 'task-id|bk7f2|"prompt"' "$FP_HOOKS")" "prompt text or a prompt key in the capture"
-
-_flow_test_begin "interactive: a capture that does not tell notifications apart leaves the wake not run (I12)"
-_fp_runner_scenario fp-int-p9-oldcapture "the capture's prompt between the wait's end and --step woke has no task_notification field, as an older capture hook wrote it: the wake part is not_run, never go or no-go"
-_fp_int --mode auto
-FP_COPY=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_PLUGIN=//p')
-FP_FF="$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh"
-_fp_capture "$FP_COPY" PreToolUse "$(_fp_bash_input auto "$FP_FF probe --interactive --step wait --seconds 1" true)"
-_fp_int --step wait --seconds 1
-python3 -c 'import json, sys, time
-print(json.dumps({"event": "UserPromptSubmit", "permission_mode": "auto", "tool": None, "command": None,
-                  "run_in_background": False, "at": time.time()}))' >> "$E2E_REPO/.flow/factory/evidence/P9-1/hooks.jsonl"
-_fp_capture "$FP_COPY" PreToolUse "$(_fp_bash_input auto "$FP_FF probe --interactive --step woke")"
-_fp_int --step woke
-_fp_int --step record
-e2e_expect_equal "not_run" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["parts"]["background_wake_auto"]["result"]')" "wake part"
-e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if "notification" in d["probes"]["P9"]["parts"]["background_wake_auto"]["reason"] else d["probes"]["P9"]["parts"]["background_wake_auto"]["reason"]')" "the reason says notifications cannot be told apart"
-
-_flow_test_begin "interactive: a wait not run in the background cannot show a wake (I3)"
-_fp_runner_scenario fp-int-p9-foreground "the wait runs as an ordinary Bash call: the wake part is not_run"
-_fp_int --mode default
-FP_COPY=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_PLUGIN=//p')
-FP_FF="$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh"
-_fp_capture "$FP_COPY" PreToolUse "$(_fp_bash_input default "$FP_FF probe --interactive --step wait --seconds 1")"
-_fp_int --step wait --seconds 1
-_fp_capture "$FP_COPY" PreToolUse "$(_fp_bash_input default "$FP_FF probe --interactive --step woke")"
-_fp_int --step woke
-_fp_int --step record
-e2e_expect_equal "not_run" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["parts"]["background_wake_default"]["result"]')" "wake part"
-
-_flow_test_begin "interactive: with nothing captured P9 is not run (I2)"
-_fp_runner_scenario fp-int-p9-none "the session never loaded the capture plugin: both parts are not_run and so is P9"
-_fp_int --mode default
-_fp_int --step record
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "not_run not_run not_run" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s %s" % (d["probes"]["P9"]["parts"]["hook_mode_default"]["result"], d["probes"]["P9"]["parts"]["background_wake_default"]["result"], d["probes"]["P9"]["result"])')" "hook mode part, wake part and P9"
-
-# --step p14 alone writes interactive.json holding only its own worker, with
-# no session mode or evidence directory to record into.
-_flow_test_begin "interactive: wait, woke and record with no session set up are refused (I2)"
-_fp_runner_scenario fp-int-nosetup "interactive.json names only a p14 worker, as --step p14 run before any setup leaves it: --step wait, woke and record each exit 5 with FACTORY_REFUSED=no_interactive_session and write no record"
-mkdir -p "$E2E_REPO/.flow/factory"
-printf '{"p14": "evidence/P14-1", "p14_pid": 1}\n' > "$E2E_REPO/.flow/factory/interactive.json"
-for FP_STEP in wait woke record; do
-  _fp_int --step "$FP_STEP" --seconds 1
-  e2e_expect_equal "5" "$E2E_RC" "exit status of --step $FP_STEP ($E2E_ERR)"
-  e2e_expect_out "FACTORY_REFUSED=no_interactive_session"
-done
-e2e_expect_equal "no" "$([ -e "$E2E_REPO/$FP_REC" ] && echo yes || echo no)" "a record was written"
-
-# _fp_p14_scenario <name> <description> <cost per turn> — a platform scenario
-# whose worker repeats its await call while it prints WAITING.
-_fp_p14_scenario() {
-  _fp_platform_scenario "$1" "$2"
-  printf 'WAITING\n' > "$E2E_BIN/claude-repeat-while"
-  printf '%s\n' "$3" > "$E2E_BIN/claude-cost-per-turn"
-}
-
-# _fp_answer_later <seconds> [record] — in the background, play the session:
-# once the worker's question is held, (with record, run --step record while
-# it is held,) wait, then answer it.
-_fp_answer_later() {
-  local hold="$E2E_REPO/.flow/factory/evidence/P14-1/hold.json" i=0 record="${2:-}"
-  (
-    while [ ! -f "$hold" ] && [ "$i" -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
-    cd "$E2E_REPO" || exit 1
-    if [ -n "$record" ]; then
-      env HOME="$E2E_HOME" PATH="$E2E_BIN:$PATH" XDG_STATE_HOME="$E2E_DIR/state" \
-        "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" probe --interactive --step record > "$E2E_DIR/record.out" 2>&1
-    fi
-    sleep "$1"
-    env HOME="$E2E_HOME" PATH="$E2E_BIN:$PATH" XDG_STATE_HOME="$E2E_DIR/state" \
-      "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" probe --interactive --step answer --text yes > "$E2E_DIR/answer.out" 2>&1
-  ) &
-  FP_ANSWERER=$!
-}
-
-# _fp_answer_after_polls <polls> — in the background, answer once the worker
-# has made that many await calls, so the number of turns does not depend on
-# how fast each turn runs on a loaded machine.
-_fp_answer_after_polls() {
-  local polls="$E2E_REPO/.flow/factory/evidence/P14-1/polls.jsonl" i=0
-  (
-    while { [ ! -f "$polls" ] || [ "$(wc -l < "$polls")" -lt "$1" ]; } && [ "$i" -lt 1200 ]; do
-      sleep 0.1; i=$((i + 1))
-    done
-    cd "$E2E_REPO" || exit 1
-    env HOME="$E2E_HOME" PATH="$E2E_BIN:$PATH" XDG_STATE_HOME="$E2E_DIR/state" \
-      "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" probe --interactive --step answer --text yes > "$E2E_DIR/answer.out" 2>&1
-  ) &
-  FP_ANSWERER=$!
-}
-
-# Usage of the real worker's two turns, Claude Code 2.1.322 under Opus 5.5:
-# the first writes the system prompt to the cache, the second is one poll.
-# Each line is <cost charged>\t<message usage>; the costs add up to that
-# run's total_cost_usd, which priced the output tokens the result event
-# counts rather than the fewer the assistant events show.
-FP_U1='{"input_tokens": 2, "cache_creation_input_tokens": 9619, "cache_read_input_tokens": 11382, "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 9619}, "output_tokens": 16}'
-FP_U2='{"input_tokens": 2, "cache_creation_input_tokens": 245, "cache_read_input_tokens": 21001, "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 245}, "output_tokens": 4}'
-FP_TAB=$(printf '\t')
-
-# _fp_p14_priced <name> <description> <model> <line>... — a P14 scenario
-# whose stand-in reports the model and gives its nth message the nth line's
-# cost and usage, and replies continued after its last call.
-_fp_p14_priced() {
-  _fp_p14_scenario "$1" "$2" 0.01
-  printf '%s\n' "$3" > "$E2E_BIN/claude-model"
-  printf 'continued\n' > "$E2E_BIN/claude-final-text"
-  shift 3
-  printf '%s\n' "$@" > "$E2E_BIN/claude-turn-usage"
-}
-
-_fp_facts() {   # <expression over d> — of P14's facts.json
-  _fp_get "$E2E_REPO/.flow/factory/evidence/P14-1/facts.json" "$1"
-}
-
-_fp_polls() {   # what each await call printed, in order
-  python3 -c 'import json, sys
-print(" ".join(json.loads(l)["printed"] for l in open(sys.argv[1], encoding="utf-8")))' "$E2E_REPO/.flow/factory/evidence/P14-1/polls.jsonl" 2>/dev/null
-}
-
-_flow_test_begin "interactive: P14's stand-in worker continues after the answer within \$1 per 30 minutes, deferred to 1c (I5, I6, I10)"
-_fp_p14_priced fp-int-p14 "the worker holds its question and polls every 3 s; while it is held the session runs --step record, which gets the lock at once and names P14 as still running; the session answers 4 s after that; each poll after the first turn prices at \$0.006248, \$0.11 per 30 minutes at one poll per 100 s: every checked part is go, P14 is deferred to the real await, the P9 entry --step record wrote is kept, and a later --step record names P14's result" claude-opus-5-5 "0.0795564$FP_TAB$FP_U1" "0.0062482$FP_TAB$FP_U2"
-_fp_int --step setup --mode default
-_fp_answer_later 4 record
-_fp_int --step p14 --poll-seconds 3 --hold-seconds 120
-wait "$FP_ANSWERER"
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "yes" "$(grep -q '^PROBE_INTERACTIVE=' "$E2E_DIR/record.out" && echo yes || echo no)" "--step record ran while P14 held its question ($(cat "$E2E_DIR/record.out"))"
-e2e_expect_equal '["P14"] no' "$(sed -n 's/^PROBE_INTERACTIVE=//p' "$E2E_DIR/record.out" | python3 -c 'import json, sys
-d = json.load(sys.stdin)
-print(json.dumps(d.get("running")), "yes" if "P14" in d["probes"] else "no")')" "--step record during the hold: P14 running, and no P14 result"
-e2e_expect_equal "not_run default" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P9"]["result"], d["groups"]["interactive"]["keyed_on"].get("permission_modes"))')" "the P9 entry and permission_modes --step record wrote, after P14"
-fe_mask_back "$(sed -n 's/^ANSWER_RECORDED question=\([0-9a-f][0-9a-f]*\).*/\1/p' "$E2E_DIR/answer.out")" '<question id>'
-e2e_expect_equal "yes" "$(grep -q '^ANSWER_RECORDED' "$E2E_DIR/answer.out" && echo yes || echo no)" "the session's answer was taken ($(cat "$E2E_DIR/answer.out"))"
-e2e_expect_equal '{"continues_after_answer": "go", "cost_per_30_minutes": "go", "polls_within_limit": "go", "real_await": "deferred"}' "$(_fp_parts P14)" "every P14 part"
-e2e_expect_equal "deferred synaptiai/synapti-marketplace#356 true" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s %s" % (d["probes"]["P14"]["result"], d["probes"]["P14"].get("deferred_to"), str(d["probes"]["P14"]["stand_in"]).lower())')" "P14 result, deferred_to and stand_in"
-FP_POLLS=$(_fp_polls)
-FP_HAS=no
-case "$FP_POLLS" in WAITING*ANSWERED) FP_HAS=yes ;; esac
-e2e_expect_equal "yes" "$FP_HAS" "the polls: WAITING first, ANSWERED last ($FP_POLLS)"
-e2e_expect_equal "1" "$(_fp_launches)" "claude -p starts (no relaunch)"
-e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if d["spend"]["spent_usd"] > 0 and d["probes"]["P14"]["cost_usd"] == d["spend"]["spent_usd"] else d["spend"]')" "the run's cost is charged to P14 and the spend"
-e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if "per poll" in d["probes"]["P14"]["parts"]["cost_per_30_minutes"]["reason"] else d["probes"]["P14"]["parts"]["cost_per_30_minutes"]["reason"]')" "the cost part gives the cost per poll"
-e2e_expect_equal "0.006248 0.112468" "$(_fp_facts '"%s %s" % (d["pricing"]["per_poll_usd"], d["pricing"]["per_30_minutes_usd"])')" "the priced cost per poll and per 30 minutes"
-_fp_int --step record
-e2e_expect_equal '[] deferred evidence/P14-1' "$(printf '%s\n' "$E2E_OUT" | sed -n 's/^PROBE_INTERACTIVE=//p' | python3 -c 'import json, sys
-d = json.load(sys.stdin)
-print(json.dumps(d.get("running")), d["probes"].get("P14"), d["evidence"].get("P14"))')" "--step record after P14 ended: nothing running, and P14's result"
-e2e_expect_equal "not_run deferred" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P9"]["result"], d["probes"]["P14"]["result"])')" "the record holds both P9 and P14"
-
-_flow_test_begin "interactive: P14 priced from the real worker's turns: the first turn's cache write is not a poll's cost (I6, I13)"
-_fp_p14_priced fp-int-p14-real "the real numbers: Opus 5.5, one poll answered at once and a closing reply, \$0.089585 for the run, each message printed as two events; the first turn writes 9619 tokens to the 1-hour cache, the second reads 21001 and prices at \$0.006248; the \$0.00378 of the bill the usage does not price (output the assistant events under-report) is added to the one poll after the first turn: the poll costs \$0.010028, \$0.181 per 30 minutes, and the cost part is go" claude-opus-5-5 "0.0795564$FP_TAB$FP_U1" "0.0100282$FP_TAB$FP_U2"
-: > "$E2E_BIN/claude-split-turns"
-_fp_int --step setup --mode default
-_fp_answer_later 1
-_fp_int --step p14 --poll-seconds 20 --hold-seconds 120
-wait "$FP_ANSWERER"
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "ANSWERED" "$(_fp_polls)" "the polls"
-e2e_expect_equal "go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["parts"]["cost_per_30_minutes"]["result"]')" "cost part ($(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["parts"]["cost_per_30_minutes"]["reason"]'))"
-e2e_expect_equal "claude-opus-5-5 [0.079556, 0.006248] 0.085805 0.089585 0.006248 0.00378 0.010028 0.180508" "$(_fp_facts '"%s %s %s %s %s %s %s %s" % (d["pricing"]["model"], json.dumps(d["pricing"]["turn_costs_usd"]), d["pricing"]["priced_usd"], d["pricing"]["total_cost_usd"], d["pricing"]["dearest_turn_usd"], d["pricing"]["unpriced_usd"], d["pricing"]["per_poll_usd"], d["pricing"]["per_30_minutes_usd"])')" "the pricing facts: per turn, their sum, the run's total, the dearest turn after the first, the bill the turns do not price, per poll and per 30 minutes"
-e2e_expect_equal "deferred true" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P14"]["result"], str(d["probes"]["P14"]["stand_in"]).lower())')" "P14 result and stand_in"
-
-_flow_test_begin "interactive: cache writes the usage does not split are priced as 5-minute writes (I13)"
-_fp_p14_priced fp-int-p14-5m "Sonnet 5.5, and usage with no cache_creation split: the poll's 1000 written tokens price at \$2.50 per million, so the poll costs \$0.004604" claude-sonnet-5-5 "0.021404$FP_TAB{\"input_tokens\": 2, \"cache_creation_input_tokens\": 8000, \"cache_read_input_tokens\": 12000, \"output_tokens\": 20}" "0.004604$FP_TAB{\"input_tokens\": 2, \"cache_creation_input_tokens\": 1000, \"cache_read_input_tokens\": 20000, \"output_tokens\": 10}"
-_fp_int --step setup --mode default
-_fp_answer_later 1
-_fp_int --step p14 --poll-seconds 20 --hold-seconds 120
-wait "$FP_ANSWERER"
-e2e_expect_equal "[0.021404, 0.004604] go" "$(_fp_facts 'json.dumps(d["pricing"]["turn_costs_usd"])') $(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["parts"]["cost_per_30_minutes"]["result"]')" "the turns' prices and the cost part"
-
-_flow_test_begin "interactive: P14 cannot be priced: an unknown model, a bill the turns do not explain, or no turn after the first (I14)"
-_fp_p14_priced fp-int-p14-unpriced "the run reports a model with no price row: the cost part is not_run and names the model, and P14 is not_run" claude-unknown-1-0 "0.0795564$FP_TAB$FP_U1" "0.0100282$FP_TAB$FP_U2"
-_fp_int --step setup --mode default
-_fp_answer_later 1
-_fp_int --step p14 --poll-seconds 20 --hold-seconds 120
-wait "$FP_ANSWERER"
-e2e_expect_equal "not_run not_run" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P14"]["parts"]["cost_per_30_minutes"]["result"], d["probes"]["P14"]["result"])')" "cost part and P14"
-e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if "claude-unknown-1-0" in d["probes"]["P14"]["parts"]["cost_per_30_minutes"]["reason"] else d["probes"]["P14"]["parts"]["cost_per_30_minutes"]["reason"]')" "the reason names the model"
-_fp_p14_priced fp-int-p14-unexplained "each turn is charged twice what its usage prices at, so the priced turns are half the run's total: the cost part is not_run, and facts keep both sums" claude-opus-5-5 "0.1591128$FP_TAB$FP_U1" "0.0124964$FP_TAB$FP_U2"
-_fp_int --step setup --mode default
-_fp_answer_later 1
-_fp_int --step p14 --poll-seconds 20 --hold-seconds 120
-wait "$FP_ANSWERER"
-e2e_expect_equal "not_run" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["parts"]["cost_per_30_minutes"]["result"]')" "cost part"
-e2e_expect_equal "0.085805 0.171609" "$(_fp_facts '"%s %s" % (d["pricing"]["priced_usd"], d["pricing"]["total_cost_usd"])')" "the priced sum and the run's total"
-_fp_p14_priced fp-int-p14-over "each turn is charged 0.7 times what its usage prices at, so the priced turns are 43% over the run's total: the cost part is not_run" claude-opus-5-5 "0.0556895$FP_TAB$FP_U1" "0.0043737$FP_TAB$FP_U2"
-_fp_int --step setup --mode default
-_fp_answer_later 1
-_fp_int --step p14 --poll-seconds 20 --hold-seconds 120
-wait "$FP_ANSWERER"
-e2e_expect_equal "not_run 0.085805 0.060063" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["parts"]["cost_per_30_minutes"]["result"]') $(_fp_facts '"%s %s" % (d["pricing"]["priced_usd"], d["pricing"]["total_cost_usd"])')" "cost part, the priced sum and the run's total"
-_fp_p14_priced fp-int-p14-under30 "each turn is charged its price over 0.7, so the priced turns are 30% under the run's total: the cost part is not_run" claude-opus-5-5 "0.113652$FP_TAB$FP_U1" "0.008926$FP_TAB$FP_U2"
-_fp_int --step setup --mode default
-_fp_answer_later 1
-_fp_int --step p14 --poll-seconds 20 --hold-seconds 120
-wait "$FP_ANSWERER"
-e2e_expect_equal "not_run 0.085805 0.122578" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["parts"]["cost_per_30_minutes"]["result"]') $(_fp_facts '"%s %s" % (d["pricing"]["priced_usd"], d["pricing"]["total_cost_usd"])')" "cost part, the priced sum and the run's total"
-_fp_p14_priced fp-int-p14-oneturn "the worker's only turn is the poll that got the answer, with no reply after it: there is no turn after the first to price, so the cost part is not_run" claude-opus-5-5 "0.0795564$FP_TAB$FP_U1"
-rm -f "$E2E_BIN/claude-final-text"
-_fp_int --step setup --mode default
-_fp_answer_later 1
-_fp_int --step p14 --poll-seconds 20 --hold-seconds 120
-wait "$FP_ANSWERER"
-e2e_expect_equal "ANSWERED not_run not_run" "$(_fp_polls) $(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P14"]["parts"]["cost_per_30_minutes"]["result"], d["probes"]["P14"]["result"])')" "the polls, the cost part and P14"
-
-_flow_test_begin "interactive: priced turns within 25% of the run's total either way are used (I14)"
-_fp_p14_priced fp-int-p14-under20 "each turn is charged its price over 0.8, so the priced turns are 20% under the run's total: the cost part is go, and the \$0.021451 the turns do not price is added to the one poll, \$0.027699 a poll" claude-opus-5-5 "0.0994455$FP_TAB$FP_U1" "0.0078103$FP_TAB$FP_U2"
-_fp_int --step setup --mode default
-_fp_answer_later 1
-_fp_int --step p14 --poll-seconds 20 --hold-seconds 120
-wait "$FP_ANSWERER"
-e2e_expect_equal "go 0.021451 0.027699 0.498589" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["parts"]["cost_per_30_minutes"]["result"]') $(_fp_facts '"%s %s %s" % (d["pricing"]["unpriced_usd"], d["pricing"]["per_poll_usd"], d["pricing"]["per_30_minutes_usd"])')" "cost part, the bill the turns do not price, per poll and per 30 minutes"
-_fp_p14_priced fp-int-p14-over20 "each turn is charged its price over 1.2, so the priced turns are 20% over the run's total: the cost part is go, and the poll costs its own price, \$0.006248" claude-opus-5-5 "0.066297$FP_TAB$FP_U1" "0.0052068$FP_TAB$FP_U2"
-_fp_int --step setup --mode default
-_fp_answer_later 1
-_fp_int --step p14 --poll-seconds 20 --hold-seconds 120
-wait "$FP_ANSWERER"
-e2e_expect_equal "go 0 0.006248" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["parts"]["cost_per_30_minutes"]["result"]') $(_fp_facts '"%s %s" % (d["pricing"]["unpriced_usd"], d["pricing"]["per_poll_usd"])')" "cost part, the bill the turns do not price and per poll"
-
-_flow_test_begin "interactive: --step record tells this p14 step's entry from an older one, and a refused p14 step is not running (I10)"
-_fp_p14_scenario fp-int-record-running "the record holds a P14 entry from evidence/P14-1 while the session's p14 step, a live process, runs as evidence/P14-2: record names P14 as running and gives no result; then a p14 step refused for budget leaves nothing running, and record names its not_run" 0.01
-mkdir -p "$E2E_REPO/.flow/factory"
-_fp_record "$E2E_REPO/$FP_REC" 'd["probes"]["P14"].update(group="interactive", result="no-go", evidence="evidence/P14-1", fallback="holding off")'
-_fp_int --step setup --mode default
-_fp_p14_marker() {   # <evidence dir> <pid> — the session's p14 step, as p14_launch writes it
-  python3 -c 'import json, sys
-d = json.load(open(sys.argv[1], encoding="utf-8")); d.update(p14=sys.argv[2], p14_pid=int(sys.argv[3]))
-json.dump(d, open(sys.argv[1], "w", encoding="utf-8"))' "$E2E_REPO/.flow/factory/interactive.json" "$1" "$2"
-}
-_fp_p14_marker evidence/P14-2 $$
-_fp_int --step record
-e2e_expect_equal '["P14"] no' "$(printf '%s\n' "$E2E_OUT" | sed -n 's/^PROBE_INTERACTIVE=//p' | python3 -c 'import json, sys
-d = json.load(sys.stdin)
-print(json.dumps(d.get("running")), "yes" if "P14" in d["probes"] else "no")')" "record while P14-2 runs: running, and no P14 result"
-_fp_record "$E2E_REPO/$FP_REC" 'd.update(json.load(open("'"$E2E_REPO/$FP_REC"'"))); d["spend"]["spent_usd"] = 24.5'
-_fp_int --step p14 --poll-seconds 2 --hold-seconds 4
-e2e_expect_equal "0 0" "$E2E_RC $(_fp_launches)" "exit status of the refused p14 step and claude -p starts"
-_fp_int --step record
-e2e_expect_equal '[] not_run' "$(printf '%s\n' "$E2E_OUT" | sed -n 's/^PROBE_INTERACTIVE=//p' | python3 -c 'import json, sys
-d = json.load(sys.stdin)
-print(json.dumps(d.get("running")), d["probes"].get("P14"))')" "record after the refused p14 step: nothing running, and P14's not_run"
-
-_flow_test_begin "interactive: --step record names a p14 step that ended without its entry as not_run, not running (I10)"
-_fp_p14_scenario fp-int-record-dead "the record holds a no-go P14 entry from evidence/P14-1 and spent \$4.50, of which \$1 is the budget limit the p14 step running as evidence/P14-2 charged; that step's process has ended without writing its entry: record names nothing running, writes P14 not_run for evidence/P14-2 with the reason, keeps the \$1 charged since the run's cost is unknown, and forgets the step, so a second record gives the same and wait-question waits on nothing" 0.01
-mkdir -p "$E2E_REPO/.flow/factory"
-_fp_record "$E2E_REPO/$FP_REC" 'd["probes"]["P14"].update(group="interactive", result="no-go", evidence="evidence/P14-1", fallback="holding off"); d["spend"]["spent_usd"] = 4.5'
-_fp_int --step setup --mode default
-( exit 0 ) &
-FP_DEAD=$!
-wait "$FP_DEAD"
-_fp_p14_marker evidence/P14-2 "$FP_DEAD"
-_fp_int --step record
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal '[] not_run evidence/P14-2' "$(printf '%s\n' "$E2E_OUT" | sed -n 's/^PROBE_INTERACTIVE=//p' | python3 -c 'import json, sys
-d = json.load(sys.stdin)
-print(json.dumps(d.get("running")), d["probes"].get("P14"), d["evidence"].get("P14"))')" "record after the p14 step died: nothing running, and P14 not_run for the dead step"
-e2e_expect_equal "not_run evidence/P14-2 yes 4.5" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s %s %s" % (d["probes"]["P14"]["result"], d["probes"]["P14"]["evidence"], "yes" if "ended without writing its entry" in d["probes"]["P14"]["reason"] else d["probes"]["P14"]["reason"], d["spend"]["spent_usd"])')" "the recorded P14 entry, its reason, and the spend kept"
-e2e_expect_equal "none none" "$(_fp_get "$E2E_REPO/.flow/factory/interactive.json" '"%s %s" % (d.get("p14", "none"), d.get("p14_pid", "none"))')" "the session forgets the dead step"
-_fp_int --step record
-e2e_expect_equal '[] not_run' "$(printf '%s\n' "$E2E_OUT" | sed -n 's/^PROBE_INTERACTIVE=//p' | python3 -c 'import json, sys
-d = json.load(sys.stdin)
-print(json.dumps(d.get("running")), d["probes"].get("P14"))')" "a second record: nothing running, and P14's not_run"
-_fp_int --step wait-question --seconds 1
-e2e_expect_line "QUESTION_NONE"
-
-_flow_test_begin "interactive: P14 polls that would pass \$1 per 30 minutes are no-go (I6)"
-_fp_p14_priced fp-int-p14-cost "every turn after the first writes 10000 tokens to the 1-hour cache, \$0.0802 a poll and \$1.44 per 30 minutes: the cost part and P14 are no-go, and the fallback turns holding off" claude-opus-5-5 "0.0795564$FP_TAB$FP_U1" "0.0802$FP_TAB{\"input_tokens\": 0, \"cache_creation_input_tokens\": 10000, \"cache_read_input_tokens\": 1000, \"cache_creation\": {\"ephemeral_5m_input_tokens\": 0, \"ephemeral_1h_input_tokens\": 10000}, \"output_tokens\": 0}"
-_fp_int --step setup --mode default
-_fp_answer_later 4
-_fp_int --step p14 --poll-seconds 3 --hold-seconds 120
-wait "$FP_ANSWERER"
-e2e_expect_equal "go no-go" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P14"]["parts"]["continues_after_answer"]["result"], d["probes"]["P14"]["parts"]["cost_per_30_minutes"]["result"])')" "continue and cost parts"
-e2e_expect_equal "no-go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["result"]')" "P14 result"
-e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if "Holding is off" in d["probes"]["P14"].get("fallback", "") else d["probes"]["P14"]')" "P14 fallback"
-
-_flow_test_begin "interactive: one dear poll among cheap ones is the poll's cost (I6)"
-# The dear turn is the third, so neither the second turn, nor the last (the
-# closing reply), nor the mean of the turns after the first is \$0.0802.
-FP_UX='{"input_tokens": 0, "cache_creation_input_tokens": 10000, "cache_read_input_tokens": 1000, "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 10000}, "output_tokens": 0}'
-_fp_p14_priced fp-int-p14-dearest "the worker polls every 3 s and is answered once two await calls have come back, so it makes three await calls and a closing reply; the third call writes 10000 tokens to the 1-hour cache (\$0.0802) and the second call and the reply are cheap (\$0.006248), each charged what it prices at: the poll costs \$0.0802, \$1.44 per 30 minutes, and the cost part and P14 are no-go" claude-opus-5-5 "0.0795564$FP_TAB$FP_U1" "0.0062482$FP_TAB$FP_U2" "0.0802$FP_TAB$FP_UX" "0.0062482$FP_TAB$FP_U2"
-_fp_int --step setup --mode default
-_fp_answer_after_polls 2
-_fp_int --step p14 --poll-seconds 3 --hold-seconds 120
-wait "$FP_ANSWERER"
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "2 no" "$(_fp_facts '"%s %s" % (d["pricing"]["turn_costs_usd"].index(0.0802), "yes" if d["pricing"]["turn_costs_usd"][-1] == 0.0802 else "no")')" "the dear turn is the third and not the last ($(_fp_facts 'json.dumps(d["pricing"]["turn_costs_usd"])'))"
-e2e_expect_equal "0.0802 0 0.0802 1.4436" "$(_fp_facts '"%s %s %s %s" % (d["pricing"]["dearest_turn_usd"], d["pricing"]["unpriced_usd"], d["pricing"]["per_poll_usd"], d["pricing"]["per_30_minutes_usd"])')" "the dearest turn, the bill the turns do not price, per poll and per 30 minutes"
-e2e_expect_equal "no-go no-go" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P14"]["parts"]["cost_per_30_minutes"]["result"], d["probes"]["P14"]["result"])')" "cost part and P14"
-
-_flow_test_begin "interactive: the bill the turns do not price is shared among the turns after the first (I6)"
-# Only the first turn is overcharged, so the remainder is the same whatever
-# the number of polls, and adding all of it to one poll gives another price.
-_fp_p14_priced fp-int-p14-share "the worker polls every 3 s and is answered once two await calls have come back: three await calls and a closing reply; the first turn is charged \$0.006 more than its usage prices at and the rest exactly: the poll costs \$0.006248 plus the \$0.006 shared among the turns after the first" claude-opus-5-5 "0.0855564$FP_TAB$FP_U1" "0.0062482$FP_TAB$FP_U2"
-_fp_int --step setup --mode default
-_fp_answer_after_polls 2
-_fp_int --step p14 --poll-seconds 3 --hold-seconds 120
-wait "$FP_ANSWERER"
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "yes 0.006248 0.006 yes" "$(_fp_facts '"%s %s %s %s" % ("yes" if len(d["pricing"]["turn_costs_usd"]) >= 4 else len(d["pricing"]["turn_costs_usd"]), d["pricing"]["dearest_turn_usd"], d["pricing"]["unpriced_usd"], "yes" if abs(d["pricing"]["per_poll_usd"] - (d["pricing"]["dearest_turn_usd"] + d["pricing"]["unpriced_usd"] / (len(d["pricing"]["turn_costs_usd"]) - 1))) <= 0.000002 else d["pricing"])')" "four turns or more, the dearest turn, the unpriced bill, and per poll is the dearest turn plus the unpriced bill over the turns after the first"
-
-_flow_test_begin "interactive: a P14 worker that parks without an answer is no-go (I8)"
-_fp_p14_scenario fp-int-p14-park "no one answers and the hold time is 4 s: the stand-in await prints PARK, the worker stops, and the continue part is no-go" 0.01
-_fp_int --step setup --mode default
-_fp_int --step p14 --poll-seconds 2 --hold-seconds 4
-# How many 2 s polls fit in the 4 s hold before PARK depends on timing, and
-# the spend follows the polls: the artifact names neither count.
-fe_mask_output '"spent_usd": [0-9.]+' '"spent_usd": <spent>'
-FP_POLLS=$(_fp_polls)
-fe_mask_text "($FP_POLLS)" '(<polls>)'
-e2e_expect_equal "PARK" "${FP_POLLS##* }" "the last poll ($FP_POLLS)"
-e2e_expect_equal "no-go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["parts"]["continues_after_answer"]["result"]')" "continue part"
-e2e_expect_equal "no-go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["result"]')" "P14 result"
-
-_flow_test_begin "interactive: a P14 worker the API refused is not_run, never no-go (I8)"
-_fp_p14_scenario fp-int-p14-apierror "the worker's run ends as Claude Code ends a run refused for a usage \
-limit, before any await call: the continue part is not_run with the API's answer, and P14 is not no-go" 0.01
-: > "$E2E_BIN/claude-api-error"
-_fp_int --step setup --mode default
-_fp_int --step p14 --poll-seconds 2 --hold-seconds 4
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "not_run yes" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda p: "%s %s" % (p["result"],
-  "yes" if "usage_limit_reached" in p["reason"] else p["reason"]))(
-  d["probes"]["P14"]["parts"]["continues_after_answer"])')" "continue part"
-e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" \
-  '"yes" if d["probes"]["P14"]["result"] != "no-go" else d["probes"]["P14"]["reason"]')" "P14 is not no-go"
-
-_flow_test_begin "interactive: a P14 worker that never started, or one the API refused, or a worktree whose git push got no answer, leaves P14 not no-go and costs nothing (I17)"
-FP_D="the worker's claude exits before printing any event: P14 is not_run, its continue part names claude's exit"
-FP_D+=" and its stderr line, no part is no-go, no fallback is named and its \$1 limit is given back; then the API"
-FP_D+=" refuses the worker's run: the same; then the scratch worktree's git push gets no answer (it sleeps past"
-FP_D+=" --call-timeout-seconds 3): the step is refused naming it, P14 is not changed and nothing is charged"
-_fp_p14_scenario fp-int-p14-no-events "$FP_D" 0.01
-FP_P14='(lambda p: "%s %s %s %s" % (p["result"], [k for k, v in sorted(p["parts"].items()) if v["result"] == "no-go"],
-  "fallback" if p.get("fallback") else "none", d["spend"]["spent_usd"]))(d["probes"]["P14"])'
-: > "$E2E_BIN/claude-no-events"
-_fp_int --step setup --mode default
-_fp_int --step p14 --poll-seconds 2 --hold-seconds 4
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "not_run [] none 0" "$(_fp_get "$E2E_REPO/$FP_REC" "$FP_P14")" \
-  "P14, its no-go parts, its fallback and spent_usd"
-e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda r: "yes" if "before printing any event: Invalid API key"
-  in r else r)(d["probes"]["P14"]["parts"]["continues_after_answer"]["reason"])')" "the continue part's reason"
-e2e_describe "the API refuses the worker's run"
-rm "$E2E_BIN/claude-no-events"
-: > "$E2E_BIN/claude-api-error"
-_fp_int --step p14 --poll-seconds 2 --hold-seconds 4
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "not_run [] none 0" "$(_fp_get "$E2E_REPO/$FP_REC" "$FP_P14")" \
-  "P14, its no-go parts, its fallback and spent_usd"
-e2e_describe "the scratch worktree's git push gets no answer"
-rm "$E2E_BIN/claude-api-error"
-cp "$FP_FIXTURES/bin/git" "$E2E_BIN/"
-printf 'push\n' > "$E2E_BIN/git-no-answer"
-FP_EV=$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P14"]["evidence"]')
-_fp_int --step p14 --poll-seconds 2 --hold-seconds 4 --call-timeout-seconds 3
-e2e_expect_equal "5" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_out "FACTORY_REFUSED=scratch_repo_failed git push did not answer"
-e2e_expect_equal "not_run [] none 0 $FP_EV 2" "$(_fp_get "$E2E_REPO/$FP_REC" "$FP_P14") $(_fp_get "$E2E_REPO/$FP_REC" \
-  'd["probes"]["P14"]["evidence"]') $(_fp_launches)" "P14, spent_usd, P14's evidence and claude -p starts"
-
-_flow_test_begin "interactive: P14's worker is on the model --model names, and the setup's steps pass it on (I21)"
-FP_D="the setup run with --model claude-sonnet-5-5 prints a p14 step that passes it; --step p14 with --model"
-FP_D+=" claude-sonnet-5-5 starts its worker on that model and not on claude-opus-5-5 (the worker exits before"
-FP_D+=" printing any event, so P14 costs nothing)"
-_fp_p14_scenario fp-int-p14-model "$FP_D" 0.01
-: > "$E2E_BIN/claude-no-events"
-_fp_int --step setup --mode default --model claude-sonnet-5-5
-e2e_expect_equal "0" "$E2E_RC" "exit status of the setup ($E2E_OUT $E2E_ERR)"
-# The session steps leave the p14 step out (plan B15 step 3); the next
-# setup they name keeps the model.
-e2e_expect_out "--mode auto --model claude-sonnet-5-5"
-e2e_expect_no_out "--step p14"
-_fp_int --step p14 --poll-seconds 2 --hold-seconds 4 --model claude-sonnet-5-5
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "1 0" "$(grep -c -- '--model claude-sonnet-5-5\( \|$\)' "$E2E_BIN/claude-launches.log") $(grep -c -- \
-  '--model claude-opus-5-5' "$E2E_BIN/claude-launches.log")" "the worker's launches naming claude-sonnet-5-5, and claude-opus-5-5"
-
-_flow_test_begin "interactive: P14 is not started when its budget would pass the spend cap (I7)"
-_fp_p14_scenario fp-int-p14-budget "with \$24.50 spent of \$25 and P14's \$1 limit, P14 is not_run with reason budget and claude never starts" 0.01
-mkdir -p "$E2E_REPO/.flow/factory"
-_fp_record "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"] = 24.5'
-_fp_int --step setup --mode default
-_fp_int --step p14 --poll-seconds 2 --hold-seconds 4
-e2e_expect_equal "0" "$E2E_RC" "exit status"
-e2e_expect_equal "not_run budget" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P14"]["result"], d["probes"]["P14"]["reason"])')" "P14"
-e2e_expect_equal "0" "$(_fp_launches)" "claude -p starts"
-e2e_expect_equal "24.5" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["spend"]["spent_usd"]')" "spent_usd"
-
-# More ways --step await and --step answer can be wrong. --step await runs
-# without the epic check, so:
-#   I19 a --state naming the probe record or another file in the factory
-#       directory, directly, through a linked file or through a linked
-#       folder, is read and written back, and the record is changed
-#   I20 a --state file that is not a hold this step stored is overwritten
-#   I15 a link at <state>.tmp (the hold is written there, then moved over the
-#       state file) or at polls.jsonl beside the state file, symbolic or hard,
-#       there when the call starts or put at polls.jsonl while the call waits
-#       for an answer, sends the step's write into the file the link names,
-#       the probe record included, or creates the missing file a symbolic link
-#       names; or a plain <state>.tmp an earlier call left behind stops every
-#       later call
-#   I16 a link at answer.json or answer.json.tmp beside the held question,
-#       symbolic or hard, sends --step answer's write into the file the link
-#       names, the probe record included, or creates the missing file a
-#       symbolic link names; or a session file naming a folder that is not a
-#       P14 evidence folder gets the answer; or a plain answer.json.tmp left
-#       behind stops the answer
-
-_fp_await() {   # [arguments] — one --step await call that waits 1 s for an answer
-  e2e_run_bin bin/flow-factory.sh probe --interactive --step await --poll-seconds 1 --hold-seconds 60 "$@"
-}
-
-_flow_test_begin "interactive: --step await refuses a --state in the factory directory and changes nothing there (I19)"
-_fp_runner_scenario fp-int-await-factory "--state names the probe record (relative, absolute, through a linked file, \
-through a linked folder), the session file, or a new file in the factory directory or in another probe's evidence \
-folder: each is refused with await_state_in_factory and the factory directory is unchanged byte for byte; a P14 \
-evidence folder's hold.json and a file outside any repository still work"
-mkdir -p "$E2E_REPO/.flow/factory/evidence/P5-1" "$E2E_REPO/.flow/factory/evidence/P14-1" "$E2E_DIR/free"
-_fp_record "$E2E_REPO/$FP_REC"
-printf '{"mode": "default"}\n' > "$E2E_REPO/.flow/factory/interactive.json"
-ln -s "$E2E_REPO/$FP_REC" "$E2E_DIR/hold.json"
-ln -s "$E2E_REPO/.flow/factory" "$E2E_DIR/lnk"
-_fp_factory_sum() {
-  (cd "$E2E_REPO/.flow/factory" && find . -print | LC_ALL=C sort | while IFS= read -r f; do
-    if [ -f "$f" ]; then printf '%s %s\n' "$f" "$(cksum < "$f")"; else printf '%s\n' "$f"; fi
-  done)
-}
-FP_SUM=$(_fp_factory_sum)
-FP_STATES=("$FP_REC" "$E2E_REPO/$FP_REC" "$E2E_DIR/hold.json" "$E2E_DIR/lnk/probes.json"
-  .flow/factory/interactive.json .flow/factory/hold.json .flow/factory/evidence/P5-1/hold.json)
-# A file system that ignores case (macOS's default) reaches the factory
-# directory under another spelling too.
-if [ -d "$E2E_REPO/.flow/FACTORY" ]; then
-  FP_STATES+=(.flow/FACTORY/hold.json .flow/Factory/evidence/P14-1/../hold.json .flow/factory/EVIDENCE/P14-1/hold.json)
-fi
-for FP_STATE in "${FP_STATES[@]}"; do
-  _fp_await --state "$FP_STATE"
-  e2e_expect_equal "5" "$E2E_RC" "exit status for --state $FP_STATE ($E2E_OUT $E2E_ERR)"
-  e2e_expect_out "FACTORY_REFUSED=await_state_in_factory"
-  e2e_expect_equal "$FP_SUM" "$(_fp_factory_sum)" "the factory directory after --state $FP_STATE"
-done
-e2e_describe "a P14 evidence folder's hold.json and a file outside any repository are held and polled"
-for FP_STATE in .flow/factory/evidence/P14-1/hold.json "$E2E_DIR/free/hold.json"; do
-  _fp_await --state "$FP_STATE"
-  e2e_expect_equal "0 WAITING" "$E2E_RC $E2E_OUT" "first call with --state $FP_STATE ($E2E_ERR)"
-  _fp_await --state "$FP_STATE"
-  e2e_expect_equal "0 WAITING" "$E2E_RC $E2E_OUT" "second call with --state $FP_STATE ($E2E_ERR)"
-  e2e_expect_equal "2" "$(cd "$E2E_REPO" && _fp_get "$FP_STATE" 'd["polls"]')" "polls in $FP_STATE"
-done
-
-_flow_test_begin "interactive: --step await refuses a --state file that is not a hold and leaves it as it was (I20)"
-_fp_runner_scenario fp-int-await-nothold "--state names a file outside any repository that holds other JSON, a list, \
-text, or a hold whose held_since is not a number: each is refused with await_state_not_a_hold, the file is unchanged \
-and no poll is logged"
-mkdir -p "$E2E_DIR/s"
-printf '{"name": "something else"}\n' > "$E2E_DIR/s/other.json"
-printf '[1, 2]\n' > "$E2E_DIR/s/list.json"
-printf 'plain text\n' > "$E2E_DIR/s/notes.txt"
-printf '{"question_id": "q1", "held_since": "yesterday", "polls": 1}\n' > "$E2E_DIR/s/bad-hold.json"
-for FP_FILE in other.json list.json notes.txt bad-hold.json; do
-  FP_BEFORE=$(cksum < "$E2E_DIR/s/$FP_FILE")
-  _fp_await --state "$E2E_DIR/s/$FP_FILE"
-  e2e_expect_equal "5" "$E2E_RC" "exit status for $FP_FILE ($E2E_OUT $E2E_ERR)"
-  e2e_expect_out "FACTORY_REFUSED=await_state_not_a_hold"
-  e2e_expect_equal "$FP_BEFORE" "$(cksum < "$E2E_DIR/s/$FP_FILE")" "$FP_FILE after the refusal"
-done
-e2e_expect_equal "no" "$([ -e "$E2E_DIR/s/polls.jsonl" ] && echo yes || echo no)" "a poll was logged"
-
-_flow_test_begin "interactive: --step await refuses a link where it writes and changes nothing (I15)"
-_fp_runner_scenario fp-int-await-links "a symbolic link to the probe record or to a missing file, or a hard link to \
-the record, at hold.json.tmp or at polls.jsonl beside --state, in a P14 evidence folder and outside any repository, \
-on the first call and on a later one: each is refused with await_linked_file, the factory directory is unchanged \
-byte for byte, the missing file is not created and the hold is not polled; a plain hold.json.tmp left behind by an \
-earlier call is replaced"
-mkdir -p "$E2E_REPO/.flow/factory/evidence/P14-1" "$E2E_DIR/free" "$E2E_DIR/saved"
-_fp_record "$E2E_REPO/$FP_REC"
-cp "$E2E_REPO/$FP_REC" "$E2E_DIR/record.orig"
-# _fp_unlink <path> — remove the file or link at path, if there is one.
-_fp_unlink() { if [ -L "$1" ] || [ -e "$1" ]; then rm "$1"; fi; }
-# _fp_mask_hold_sums — mask the checksum and size of each hold.json and
-# polls.jsonl line of FP_SUM in the artifact: a hold records when it was
-# held and each poll when it ran, so both change from run to run.
-_fp_mask_hold_sums() {
-  local l
-  while IFS= read -r l; do
-    fe_mask_text "$l" "${l%% *} <checksum> <size>"
-  done < <(printf '%s\n' "$FP_SUM" | grep -E '/(hold\.json|polls\.jsonl) [0-9]+ [0-9]+$')
-}
-# _fp_polls <state> — the polls the hold at state holds, or none.
-_fp_polls() { if [ -f "$1" ]; then _fp_get "$1" 'd["polls"]'; else echo none; fi; }
-for FP_DIR in "$E2E_REPO/.flow/factory/evidence/P14-1" "$E2E_DIR/free"; do
-  FP_STATE="$FP_DIR/hold.json"
-  for FP_CALL in first later; do
-    if [ "$FP_CALL" = later ]; then
-      _fp_await --state "$FP_STATE"
-      e2e_expect_equal "0 WAITING" "$E2E_RC $E2E_OUT" "the call before the later ones in $FP_DIR ($E2E_ERR)"
-    fi
-    FP_POLLS=$(_fp_polls "$FP_STATE")
-    for FP_NAME in hold.json.tmp polls.jsonl; do
-      for FP_LINK in "symbolic|$E2E_REPO/$FP_REC" "symbolic|$E2E_DIR/missing.json" \
-          "symbolic|$E2E_REPO/.flow/factory/missing.json" "hard|$E2E_REPO/$FP_REC"; do
-        FP_HOW="${FP_LINK%%|*}"; FP_TARGET="${FP_LINK#*|}"
-        if [ -f "$FP_DIR/$FP_NAME" ]; then mv "$FP_DIR/$FP_NAME" "$E2E_DIR/saved/$FP_NAME"; fi
-        if [ "$FP_HOW" = symbolic ]; then ln -s "$FP_TARGET" "$FP_DIR/$FP_NAME"
-        else ln "$FP_TARGET" "$FP_DIR/$FP_NAME"; fi
-        FP_SUM=$(_fp_factory_sum)
-        _fp_mask_hold_sums
-        FP_CASE="a $FP_HOW link to $FP_TARGET at $FP_NAME, $FP_CALL call, in $FP_DIR"
-        _fp_await --state "$FP_STATE"
-        e2e_expect_equal "5" "$E2E_RC" "exit status for $FP_CASE ($E2E_OUT $E2E_ERR)"
-        e2e_expect_out "FACTORY_REFUSED=await_linked_file ($FP_DIR/$FP_NAME"
-        e2e_expect_equal "$FP_SUM" "$(_fp_factory_sum)" "the factory directory after $FP_CASE"
-        e2e_expect_equal "no no" "$([ -e "$E2E_DIR/missing.json" ] && echo yes || echo no) \
-$([ -e "$E2E_REPO/.flow/factory/missing.json" ] && echo yes || echo no)" "a missing file created by $FP_CASE"
-        e2e_expect_equal "$FP_POLLS" "$(_fp_polls "$FP_STATE")" "the hold's polls after $FP_CASE"
-        # Put things back, so one wrong write does not change the next case.
-        _fp_unlink "$FP_DIR/$FP_NAME"; _fp_unlink "$E2E_DIR/missing.json"
-        _fp_unlink "$E2E_REPO/.flow/factory/missing.json"
-        cp "$E2E_DIR/record.orig" "$E2E_REPO/$FP_REC"
-        if [ -L "$FP_STATE" ] || { [ "$FP_CALL" = first ] && [ -e "$FP_STATE" ]; }; then rm "$FP_STATE"; fi
-        if [ -f "$E2E_DIR/saved/$FP_NAME" ]; then mv "$E2E_DIR/saved/$FP_NAME" "$FP_DIR/$FP_NAME"; fi
-      done
-    done
-  done
-  e2e_describe "a plain hold.json.tmp an earlier call left behind in $FP_DIR is replaced and the hold is polled"
-  printf '{"question_id": "partial' > "$FP_DIR/hold.json.tmp"
-  _fp_await --state "$FP_STATE"
-  e2e_expect_equal "0 WAITING" "$E2E_RC $E2E_OUT" "the call with a hold.json.tmp left in $FP_DIR ($E2E_ERR)"
-  e2e_expect_equal "2 no" "$(_fp_polls "$FP_STATE") $([ -e "$FP_DIR/hold.json.tmp" ] && echo yes || echo no)" \
-    "the hold's polls and a hold.json.tmp left in $FP_DIR"
-done
-e2e_describe "a link put at polls.jsonl while the call waits for an answer is refused when the call logs its poll"
-FP_DIR="$E2E_DIR/free"; FP_STATE="$FP_DIR/hold.json"
-for FP_HOW in symbolic hard; do
-  _fp_unlink "$FP_DIR/polls.jsonl"
-  FP_BEFORE=$(cksum < "$FP_STATE")
-  FP_SUM=$(_fp_factory_sum)
-  _fp_mask_hold_sums
-  # Once the call has written the hold it waits 4 s for an answer: the link
-  # goes in then.
-  (
-    FP_I=0
-    while [ "$(cksum < "$FP_STATE")" = "$FP_BEFORE" ] && [ "$FP_I" -lt 300 ]; do sleep 0.1; FP_I=$((FP_I + 1)); done
-    if [ "$FP_HOW" = symbolic ]; then ln -s "$E2E_REPO/$FP_REC" "$FP_DIR/polls.jsonl"
-    else ln "$E2E_REPO/$FP_REC" "$FP_DIR/polls.jsonl"; fi
-  ) &
-  FP_PLANTER=$!
-  e2e_run_bin bin/flow-factory.sh probe --interactive --step await --poll-seconds 4 --hold-seconds 60 --state "$FP_STATE"
-  wait "$FP_PLANTER"
-  e2e_expect_equal "5" "$E2E_RC" "exit status with a $FP_HOW link put at polls.jsonl during the call ($E2E_OUT $E2E_ERR)"
-  e2e_expect_out "FACTORY_REFUSED=await_linked_file ($FP_DIR/polls.jsonl"
-  e2e_expect_equal "$FP_SUM" "$(_fp_factory_sum)" "the factory directory after a $FP_HOW link put at polls.jsonl"
-  _fp_unlink "$FP_DIR/polls.jsonl"
-  cp "$E2E_DIR/record.orig" "$E2E_REPO/$FP_REC"
-done
-
-_flow_test_begin "interactive: --step answer refuses a link where it writes and changes nothing (I16)"
-_fp_runner_scenario fp-int-answer-links "a symbolic link to the probe record or to a missing file, or a hard link to \
-the record, at answer.json or answer.json.tmp beside the held question: each is refused with await_linked_file, the \
-factory directory is unchanged byte for byte and the missing file is not created; a session file naming a folder \
-that is not a P14 evidence folder is refused with no_question_held; a plain answer.json.tmp left behind is replaced \
-and the answer is written"
-FP_DIR="$E2E_REPO/.flow/factory/evidence/P14-1"
-mkdir -p "$FP_DIR" "$E2E_DIR/saved"
-_fp_record "$E2E_REPO/$FP_REC"
-cp "$E2E_REPO/$FP_REC" "$E2E_DIR/record.orig"
-# The first call writes factory/.gitignore; it is there before any sum is taken.
-printf '*\n' > "$E2E_REPO/.flow/factory/.gitignore"
-printf '{"p14": "evidence/P14-1", "p14_pid": 1}\n' > "$E2E_REPO/.flow/factory/interactive.json"
-printf '{"question_id": "q-answer", "held_since": 1, "polls": 1}\n' > "$FP_DIR/hold.json"
-for FP_NAME in answer.json answer.json.tmp; do
-  for FP_LINK in "symbolic|$E2E_REPO/$FP_REC" "symbolic|$E2E_DIR/missing.json" "hard|$E2E_REPO/$FP_REC"; do
-    FP_HOW="${FP_LINK%%|*}"; FP_TARGET="${FP_LINK#*|}"
-    if [ "$FP_HOW" = symbolic ]; then ln -s "$FP_TARGET" "$FP_DIR/$FP_NAME"; else ln "$FP_TARGET" "$FP_DIR/$FP_NAME"; fi
-    FP_SUM=$(_fp_factory_sum)
-    FP_CASE="a $FP_HOW link to $FP_TARGET at $FP_NAME"
-    _fp_int --step answer --text yes
-    e2e_expect_equal "5" "$E2E_RC" "exit status for $FP_CASE ($E2E_OUT $E2E_ERR)"
-    # The path is shown as the main checkout resolves, which on macOS is under /private.
-    e2e_expect_out "/.flow/factory/evidence/P14-1/$FP_NAME is a link or not a plain file)"
-    e2e_expect_out "FACTORY_REFUSED=await_linked_file ("
-    e2e_expect_equal "$FP_SUM" "$(_fp_factory_sum)" "the factory directory after $FP_CASE"
-    e2e_expect_equal "no" "$([ -e "$E2E_DIR/missing.json" ] && echo yes || echo no)" "a missing file created by $FP_CASE"
-    rm "$FP_DIR/$FP_NAME"
-    if [ -e "$E2E_DIR/missing.json" ]; then rm "$E2E_DIR/missing.json"; fi
-    cp "$E2E_DIR/record.orig" "$E2E_REPO/$FP_REC"
-  done
-done
-e2e_describe "a session file whose p14 folder is not a P14 evidence folder is refused"
-for FP_P14 in ../.. evidence/P5-1 /tmp; do
-  printf '{"p14": "%s", "p14_pid": 1}\n' "$FP_P14" > "$E2E_REPO/.flow/factory/interactive.json"
-  _fp_int --step answer --text yes
-  e2e_expect_equal "5" "$E2E_RC" "exit status with p14 $FP_P14 ($E2E_OUT $E2E_ERR)"
-  e2e_expect_out "FACTORY_REFUSED=no_question_held"
-done
-e2e_describe "a plain answer.json.tmp an earlier call left behind is replaced and the answer is written"
-printf '{"p14": "evidence/P14-1", "p14_pid": 1}\n' > "$E2E_REPO/.flow/factory/interactive.json"
-printf '{"question_id": "partial' > "$FP_DIR/answer.json.tmp"
-_fp_int --step answer --text yes
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_out "ANSWER_RECORDED question=q-answer"
-e2e_expect_equal "q-answer yes no" "$(_fp_get "$FP_DIR/answer.json" '"%s %s" % (d["question_id"], d["text"])') \
-$([ -e "$FP_DIR/answer.json.tmp" ] && echo yes || echo no)" "the answer written and a answer.json.tmp left"
-
-# The committed copy, `probe --export <dir>`.
-#
-# Ways it can be wrong, written down before the checks:
-#   X1 the copy keeps the home path, in the record or in an evidence file
-#      (also as the home's realpath)
-#   X2 a token-shaped string in the record reaches the copy
-#   X3 a token found in the evidence is copied instead of refused, or a
-#      refusal leaves a partial copy behind
-#   X4 a home path or token in a file that is not text (so cannot be
-#      rewritten) is copied
-#   X5 the copy's evidence paths still point into the runtime directory, or
-#      the copy fails the schema
-#   X6 the runtime record is changed
-#   X7 an export into a directory that holds an unrelated evidence/ or
-#      probes.json deletes or overwrites it; or an export over an earlier
-#      export is refused
-
-FP_TOKEN_TAIL="AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
-
-# _fp_export_scenario <name> <description> — a runtime record whose
-# interpreter and keyed_on sit under the scenario's HOME, whose P4 reason
-# holds a token-shaped string, and whose P5 evidence is a directory of text
-# files naming HOME.
-_fp_export_scenario() {
-  _fp_runner_scenario "$1" "$2"
-  local ev="$E2E_REPO/.flow/factory/evidence/P5-1"
-  mkdir -p "$ev/shim"
-  _fp_record "$E2E_REPO/$FP_REC" "
-for p in d['probes'].values(): p['evidence'] = ''
-d['interpreter'] = '$E2E_HOME/.pyenv/versions/3.14.7/bin/python3.14'
-d['groups']['environment']['keyed_on']['interpreter'] = d['interpreter']
-d['probes']['P5']['evidence'] = 'evidence/P5-1'
-d['probes']['P4']['reason'] = 'a log line held ghp_$FP_TOKEN_TAIL'
-" stamp
-  printf '{"cwd": "%s/work", "real": "%s/work"}\n' "$E2E_HOME" "$(cd "$E2E_HOME" && pwd -P)" > "$ev/stream.jsonl"
-  printf '#!/bin/bash\nexec %s/.pyenv/bin/python3 "$@"\n' "$E2E_HOME" > "$ev/shim/gh"
-}
-
-_flow_test_begin "export: the copy holds no home path or token and validates (X1, X2, X5, X6)"
-_fp_export_scenario fp-export "probe --export docs/flow-factory: the record and the evidence are copied, HOME becomes ~, the record's token is removed, and evidence paths point into the copy"
-FP_SUM=$(cksum < "$E2E_REPO/$FP_REC")
-e2e_run_bin bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_out "PROBE_EXPORT="
-FP_OUTDIR="$E2E_REPO/docs/flow-factory"
-e2e_expect_equal "docs/flow-factory/evidence/P5-1" "$(_fp_get "$FP_OUTDIR/probes.json" 'd["probes"]["P5"]["evidence"]')" "P5's evidence path in the copy"
-e2e_expect_equal "yes yes" "$([ -f "$FP_OUTDIR/evidence/P5-1/stream.jsonl" ] && echo yes || echo no) $([ -f "$FP_OUTDIR/evidence/P5-1/shim/gh" ] && echo yes || echo no)" "the evidence files in the copy"
-e2e_expect_equal "" "$(grep -rlF "$E2E_HOME" "$FP_OUTDIR")" "files in the copy holding HOME"
-e2e_expect_equal "" "$(grep -rlF "$(cd "$E2E_HOME" && pwd -P)" "$FP_OUTDIR")" "files in the copy holding HOME's realpath"
-e2e_expect_equal "" "$(grep -rlE 'ghp_|gho_|ghs_|github_pat_' "$FP_OUTDIR")" "files in the copy holding a token prefix"
-e2e_expect_equal "~/.pyenv/versions/3.14.7/bin/python3.14" "$(_fp_get "$FP_OUTDIR/probes.json" 'd["interpreter"]')" "the interpreter in the copy"
-e2e_expect_equal '{"cwd": "~/work", "real": "~/work"}' "$(cat "$FP_OUTDIR/evidence/P5-1/stream.jsonl")" "the evidence text in the copy"
-e2e_expect_equal "yes" "$(_fp_get "$FP_OUTDIR/probes.json" '"yes" if "[token removed]" in d["probes"]["P4"]["reason"] else d["probes"]["P4"]["reason"]')" "the record's token is replaced"
-fe_mask_text "$FP_SUM" '<checksum> <size>'
-e2e_expect_equal "$FP_SUM" "$(cksum < "$E2E_REPO/$FP_REC")" "the runtime record's checksum"
-e2e_run_bin bin/flow-factory.sh probe --verify-record "$FP_OUTDIR/probes.json"
-e2e_expect_equal "0" "$E2E_RC" "the copy passes --verify-record ($E2E_OUT)"
-e2e_describe "a second export into the same directory replaces the earlier export"
-printf 'from the earlier export\n' > "$FP_OUTDIR/evidence/P5-1/stale.txt"
-e2e_run_bin bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "0" "$E2E_RC" "exit status of the second export ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "no" "$([ -e "$FP_OUTDIR/evidence/P5-1/stale.txt" ] && echo yes || echo no)" "a file only the earlier export held"
-
-# X26 Exporting into a linked worktree writes evidence paths relative to the
-# main checkout (.worktrees/<name>/docs/flow-factory/...), so the paths are
-# wrong once the worktree's branch is merged; or a linked worktree outside
-# the main checkout is refused although it is the same repository.
-_flow_test_begin "export: an export into a linked worktree records paths from that worktree's top (X26)"
-_fp_export_scenario fp-export-worktree "probe --export into a linked worktree inside the main checkout and into one outside it: P5's evidence path is docs/flow-factory/evidence/P5-1 in both, the files are there, and a separate repository is still refused"
-(
-  _e2e_git_env
-  cd "$E2E_REPO" && git worktree add -q "$E2E_REPO/.wt/w1" -b x26-in && git worktree add -q "$E2E_DIR/wt-out" -b x26-out
-  cd "$E2E_DIR" && git init -q other-repo
-) || _flow_assert_fail "$E2E_NAME: could not create the worktrees"
-for FP_WT in "$E2E_REPO/.wt/w1" "$E2E_DIR/wt-out"; do
-  e2e_run_bin bin/flow-factory.sh probe --export "$FP_WT/docs/flow-factory"
-  e2e_expect_equal "0" "$E2E_RC" "exit status for $FP_WT ($E2E_OUT $E2E_ERR)"
-  e2e_expect_equal "docs/flow-factory/evidence/P5-1" "$(_fp_get "$FP_WT/docs/flow-factory/probes.json" 'd["probes"]["P5"]["evidence"]')" "P5's evidence path in the copy in $FP_WT"
-  e2e_expect_equal "yes" "$([ -f "$FP_WT/docs/flow-factory/evidence/P5-1/stream.jsonl" ] && echo yes || echo no)" "the evidence file in $FP_WT"
-done
-e2e_run_bin bin/flow-factory.sh probe --export "$E2E_DIR/other-repo/docs/flow-factory"
-e2e_expect_equal "5" "$E2E_RC" "exit status for a separate repository"
-e2e_expect_out "FACTORY_REFUSED=export_outside_repository"
-
-_flow_test_begin "export: a token in the evidence is refused and nothing is copied (X3)"
-_fp_export_scenario fp-export-token "an evidence file holds a ghp_ token: export refuses, names the file, and leaves no copy"
-printf 'Authorization: token ghp_%s\n' "$FP_TOKEN_TAIL" >> "$E2E_REPO/.flow/factory/evidence/P5-1/stream.jsonl"
-e2e_run_bin bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "5" "$E2E_RC" "exit status"
-e2e_expect_line "FACTORY_REFUSED=export_secret evidence/P5-1/stream.jsonl (GitHub token)"
-e2e_expect_equal "" "$(ls -A "$E2E_REPO/docs/flow-factory" 2>/dev/null)" "what the copy's directory holds"
-e2e_expect_no_out "$FP_TOKEN_TAIL"
-
-_flow_test_begin "export: a home path in a file that is not text is refused (X4)"
-_fp_export_scenario fp-export-binary "an evidence file that is not UTF-8 text holds HOME: it cannot be rewritten, so export refuses and names it"
-printf '\377\376%s/.ssh\000' "$E2E_HOME" > "$E2E_REPO/.flow/factory/evidence/P5-1/blob.bin"
-e2e_run_bin bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "5" "$E2E_RC" "exit status"
-e2e_expect_line "FACTORY_REFUSED=export_home_path evidence/P5-1/blob.bin"
-e2e_expect_equal "" "$(ls -A "$E2E_REPO/docs/flow-factory" 2>/dev/null)" "what the copy's directory holds"
-
-_flow_test_begin "export: a directory holding an unrelated evidence/ is refused and left as it was (X7)"
-_fp_export_scenario fp-export-unrelated "docs/flow-factory already holds evidence/keep.txt and no probe record: export refuses with export_target_not_empty and deletes nothing"
-mkdir -p "$E2E_REPO/docs/flow-factory/evidence"
-printf 'keep me\n' > "$E2E_REPO/docs/flow-factory/evidence/keep.txt"
-e2e_run_bin bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "5" "$E2E_RC" "exit status"
-e2e_expect_out "FACTORY_REFUSED=export_target_not_empty"
-e2e_expect_equal "keep me" "$(cat "$E2E_REPO/docs/flow-factory/evidence/keep.txt" 2>/dev/null)" "the unrelated file"
-e2e_expect_equal "no" "$([ -e "$E2E_REPO/docs/flow-factory/probes.json" ] && echo yes || echo no)" "a probes.json was written"
-e2e_describe "a probes.json there that is not a probe record is refused too"
-printf '{"name": "something else"}\n' > "$E2E_REPO/docs/flow-factory/probes.json"
-e2e_run_bin bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "5" "$E2E_RC" "exit status with an unrelated probes.json"
-e2e_expect_out "FACTORY_REFUSED=export_target_not_empty"
-e2e_expect_equal '{"name": "something else"}' "$(cat "$E2E_REPO/docs/flow-factory/probes.json")" "the unrelated probes.json"
-e2e_expect_equal "keep me" "$(cat "$E2E_REPO/docs/flow-factory/evidence/keep.txt" 2>/dev/null)" "the unrelated file after the second refusal"
-
-_flow_test_begin "export: a directory outside the main checkout is refused (X5)"
-_fp_export_scenario fp-export-outside "export to a directory outside the repository is refused"
-e2e_run_bin bin/flow-factory.sh probe --export "$E2E_DIR/elsewhere"
-e2e_expect_equal "5" "$E2E_RC" "exit status"
-e2e_expect_out "FACTORY_REFUSED=export_outside_repository"
-e2e_expect_equal "no" "$([ -e "$E2E_DIR/elsewhere" ] && echo yes || echo no)" "the directory was created"
-
-# More ways the copy can be wrong:
-#   X8 a credential that is not a GitHub token (an Anthropic key, a keyring
-#      entry, an AWS key id, a private key, a Slack token) is copied, or a
-#      refusal does not say which kind it found
-#   X9 the value of a credential variable in the environment is copied, or
-#      printed in the refusal; or a value too short to tell from ordinary text
-#      is refused
-#   X10 the home written the way Claude Code names its project folders (each
-#      / a -), or a temporary folder, reaches the copy
-#   X11 an entry whose parts came from an earlier run keeps only its latest
-#      evidence folder in the copy
-
-_flow_test_begin "export: each credential form in the evidence is refused and named by kind (X8)"
-_fp_export_scenario fp-export-forms "an evidence file holds an Anthropic key, a keyring entry, an AWS key id (AKIA and ASIA), a private key header or a Slack token: each is refused with its kind and nothing is copied"
-FP_EV_FILE="$E2E_REPO/.flow/factory/evidence/P5-1/stream.jsonl"
-cp "$FP_EV_FILE" "$E2E_DIR/stream.orig"
-# Each value is put together here, so this file holds none of the forms.
-FP_FORMS=(
-  "sk-""ant-api03-$FP_TOKEN_TAIL|Anthropic key"
-  "go-keyring-""base64:c2VjcmV0LXZhbHVlLWZvci1lMmU=|keyring entry"
-  "AK""IAQWERTYUIOPASDFGH|AWS access key id"
-  "AS""IAZXCVBNMLKJHGFDSA|AWS access key id"
-  "-----BEGIN OPENSSH PRIV""ATE KEY-----|private key"
-  "xo""xb-1234567890-abcdefghij|Slack token"
-  "go-keyring-""encoded:7365637265742d76616c75652d666f722d653265|keyring entry"
-  "xo""xe-1-fakeE2Evalue0123456789abcdef|Slack token"
-  "xo""xs-0000000000-fakeE2Evalue|Slack token"
-)
-for FP_FORM in "${FP_FORMS[@]}"; do
-  FP_VALUE="${FP_FORM%%|*}"; FP_KIND="${FP_FORM#*|}"
-  cp "$E2E_DIR/stream.orig" "$FP_EV_FILE"
-  printf 'output: %s\n' "$FP_VALUE" >> "$FP_EV_FILE"
-  e2e_run_bin bin/flow-factory.sh probe --export docs/flow-factory
-  e2e_expect_equal "5" "$E2E_RC" "exit status for the $FP_KIND form ${FP_VALUE:0:6}"
-  e2e_expect_line "FACTORY_REFUSED=export_secret evidence/P5-1/stream.jsonl ($FP_KIND)"
-  e2e_expect_no_out "${FP_VALUE:4}"
-  e2e_expect_equal "" "$(ls -A "$E2E_REPO/docs/flow-factory" 2>/dev/null)" "what the copy's directory holds after the $FP_KIND form"
-done
-
-_flow_test_begin "export: the value of a credential variable is refused, a value under 12 characters is not (X9)"
-_fp_export_scenario fp-export-envvalue "an evidence file holds the 12-character value of each credential variable the export is run with: refused, naming the variable; an 11-character value is copied"
-FP_EV_FILE="$E2E_REPO/.flow/factory/evidence/P5-1/stream.jsonl"
-cp "$FP_EV_FILE" "$E2E_DIR/stream.orig"
-FP_N=0
-for FP_VAR in ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN GH_TOKEN GITHUB_TOKEN FLOW_FACTORY_GH_TOKEN; do
-  FP_N=$((FP_N + 1))
-  FP_VALUE="fpliteral-$FP_N$FP_N"
-  cp "$E2E_DIR/stream.orig" "$FP_EV_FILE"
-  printf 'echo %s\n' "$FP_VALUE" >> "$FP_EV_FILE"
-  e2e_run_bin "$FP_VAR=$FP_VALUE" bin/flow-factory.sh probe --export docs/flow-factory
-  e2e_expect_equal "5" "$E2E_RC" "exit status with $FP_VAR"
-  e2e_expect_line "FACTORY_REFUSED=export_secret evidence/P5-1/stream.jsonl (value of $FP_VAR)"
-  e2e_expect_no_out "$FP_VALUE"
-done
-e2e_describe "the same value in a file name is refused with the name shown masked"
-cp "$E2E_DIR/stream.orig" "$FP_EV_FILE"
-FP_VALUE="fpliteral-66"
-printf 'x\n' > "$E2E_REPO/.flow/factory/evidence/P5-1/note-$FP_VALUE.txt"
-e2e_run_bin "GH_TOKEN=$FP_VALUE" bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "5" "$E2E_RC" "exit status for the value in a file name"
-e2e_expect_line "FACTORY_REFUSED=export_secret evidence/P5-1/note-[token].txt (value of GH_TOKEN)"
-e2e_expect_no_out "$FP_VALUE"
-rm -f "$E2E_REPO/.flow/factory/evidence/P5-1/note-$FP_VALUE.txt"
-e2e_describe "an 11-character value is ordinary text and is copied"
-FP_VALUE="fpliteral-7"
-printf 'echo %s\n' "$FP_VALUE" >> "$FP_EV_FILE"
-e2e_run_bin "GH_TOKEN=$FP_VALUE" bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "0" "$E2E_RC" "exit status with an 11-character value ($E2E_OUT)"
-e2e_expect_equal "1" "$(grep -c "$FP_VALUE" "$E2E_REPO/docs/flow-factory/evidence/P5-1/stream.jsonl")" "the short value in the copy"
-e2e_describe "a credential value and an AWS key id in the record are removed from the copy, not refused"
-rm -rf "$E2E_REPO/docs/flow-factory"
-FP_VALUE="fpliteral-99"
-python3 - "$E2E_REPO/$FP_REC" "$FP_VALUE" "AK""IAQWERTYUIOPASDFGH" <<'PY'
-import json, sys
-d = json.load(open(sys.argv[1]))
-d["probes"]["P4"]["reason"] = "saw %s and %s" % (sys.argv[2], sys.argv[3])
-json.dump(d, open(sys.argv[1], "w"), indent=1)
-PY
-e2e_run_bin "ANTHROPIC_API_KEY=$FP_VALUE" bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "0" "$E2E_RC" "exit status with credentials in the record ($E2E_OUT)"
-e2e_expect_equal "saw [token removed] and [token removed]" "$(_fp_get "$E2E_REPO/docs/flow-factory/probes.json" 'd["probes"]["P4"]["reason"]')" "P4's reason in the copy"
-
-_flow_test_begin "export: the home in Claude Code's project-folder form and temporary folders are rewritten (X10)"
-_fp_export_scenario fp-export-scrub "an evidence file names the home with each / written as -, the temporary folder Python finds and its realpath, and another macOS per-user temporary folder: each is rewritten, the home before the temporary folder"
-FP_H="$E2E_HOME"; FP_HR=$(cd "$E2E_HOME" && pwd -P)
-FP_DH=$(printf '%s' "$FP_H" | tr / -); FP_DHR=$(printf '%s' "$FP_HR" | tr / -)
-mkdir -p "$E2E_DIR/tmpsub"
-FP_T="$E2E_DIR/tmpsub"; FP_TR=$(cd "$FP_T" && pwd -P)
-{
-  printf '%s/.claude/projects/%s-repo/s.jsonl\n' "$FP_H" "$FP_DH"
-  printf 'projects/%s-repo\n' "$FP_DHR"
-  printf '%s/flow-factory-probe-abc/p3\n' "$FP_TR"
-  printf '%s/x\n' "$FP_T"
-  printf '/private/var/folders/zq/k9other0000gn/T/claude-1/y\n'
-  printf '/var/folders/zq/k9other0000gn/T/z\n'
-} > "$E2E_REPO/.flow/factory/evidence/P5-1/paths.txt"
-e2e_run_bin TMPDIR="$FP_T" bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal '~/.claude/projects/~-repo/s.jsonl|projects/~-repo|$TMPDIR/flow-factory-probe-abc/p3|$TMPDIR/x|$TMPDIR/claude-1/y|$TMPDIR/z' \
-  "$(paste -sd'|' - < "$E2E_REPO/docs/flow-factory/evidence/P5-1/paths.txt")" "the rewritten paths"
-
-_flow_test_begin "export: the home's dash form or a temporary folder in a file that is not text is refused (X10, X4)"
-_fp_export_scenario fp-export-scrub-binary "a file that is not UTF-8 text holds the home with each / written as -, then a macOS per-user temporary folder: each is refused and named"
-printf '\377\376%s-repo\000' "$(printf '%s' "$E2E_HOME" | tr / -)" > "$E2E_REPO/.flow/factory/evidence/P5-1/blob.bin"
-e2e_run_bin bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "5" "$E2E_RC" "exit status for the dash form"
-e2e_expect_line "FACTORY_REFUSED=export_home_path evidence/P5-1/blob.bin"
-printf '\377\376/private/var/folders/zq/k9other0000gn/T/q\000' > "$E2E_REPO/.flow/factory/evidence/P5-1/blob.bin"
-e2e_run_bin bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "5" "$E2E_RC" "exit status for the temporary folder"
-e2e_expect_line "FACTORY_REFUSED=export_temp_path evidence/P5-1/blob.bin"
-e2e_expect_equal "" "$(ls -A "$E2E_REPO/docs/flow-factory" 2>/dev/null)" "what the copy's directory holds"
-
-_flow_test_begin "export: P3 recorded by the environment group, then the GitHub write group, exports both evidence folders (X11, X20)"
-_fp_env_scenario fp-export-history "probe --environment --only P3, then probe --github-write, then probe --export: P3's entry lists the environment run's folder as earlier evidence, and the copy holds both folders"
-_fp_env_run -- --only P3
-e2e_expect_equal "0" "$E2E_RC" "environment exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "evidence/P3-1" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P3"]["evidence"]')" "P3's evidence after the environment run"
-cp "$FP_FIXTURES/github/gh" "$FP_FIXTURES/github/gh_sandbox.py" "$E2E_BIN/"
-printf '{}\n' > "$E2E_BIN/gh-config.json"
-(
-  _e2e_git_env
-  cd "$E2E_DIR" && git init -q --bare sandbox.git && git init -q seed || exit 1
-  cd seed && git -c user.name=t -c user.email=t@localhost commit -q --allow-empty -m seed \
-    && git push -q ../sandbox.git HEAD:refs/heads/main
-) || _flow_assert_fail "$E2E_NAME: could not create the sandbox's bare repository"
-printf '[url "%s"]\n\tinsteadOf = https://github.com/%s.git\n' "$E2E_DIR/sandbox.git" "$FP_SANDBOX" >> "$E2E_HOME/.gitconfig"
-_fp_gw_run "$FP_SANDBOX"
-e2e_expect_equal "0" "$E2E_RC" "github write exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "evidence/P3-2 ['evidence/P3-1']" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P3"]["evidence"], d["probes"]["P3"].get("evidence_history"))')" "P3's evidence and earlier folders"
-FP_P3_EV='"%s %s" % tuple(sorted({v.get("evidence") for k, v in d["probes"]["P3"]["parts"].items()
-                                 if k.startswith("sandbox_") == s}) for s in (False, True))'
-e2e_expect_equal "['evidence/P3-1'] ['evidence/P3-2']" "$(_fp_get "$E2E_REPO/$FP_REC" "$FP_P3_EV")" \
-  "the folders P3's environment parts and its sandbox parts name"
-e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
-e2e_run_bin bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "0" "$E2E_RC" "export exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "yes yes" "$([ -f "$E2E_REPO/docs/flow-factory/evidence/P3-1/facts.json" ] && echo yes || echo no) $([ -f "$E2E_REPO/docs/flow-factory/evidence/P3-2/facts.json" ] && echo yes || echo no)" "both P3 folders' facts in the copy"
-e2e_expect_equal "docs/flow-factory/evidence/P3-2 ['docs/flow-factory/evidence/P3-1']" "$(_fp_get "$E2E_REPO/docs/flow-factory/probes.json" '"%s %s" % (d["probes"]["P3"]["evidence"], d["probes"]["P3"].get("evidence_history"))')" "P3's folders in the copy"
-e2e_expect_equal "['docs/flow-factory/evidence/P3-1'] ['docs/flow-factory/evidence/P3-2']" \
-  "$(_fp_get "$E2E_REPO/docs/flow-factory/probes.json" "$FP_P3_EV")" "the folders P3's parts name in the copy"
-
-# More ways the copy can be wrong:
-#   X12 an evidence path with a linked folder on the way (a folder inside
-#       evidence/, or evidence/ itself) copies files from outside the runtime
-#       directory, for evidence or for evidence_history
-#   X13 a temporary folder in a dashed form (Claude Code's project-folder
-#       names) reaches the copy, as text or in a file that is not text
-#   X14 the home is rewritten inside a longer name it is a prefix of, so
-#       another user's path is mangled; or the export refuses it as a home
-#   X15 a keyring entry in its hex form or a Slack token outside xoxa, xoxb,
-#       xoxp and xoxr is copied
-#   X16 a home or temporary folder followed by a character that ends a name
-#       other than /, a space or a quote (a sentence's full stop, a comma, a
-#       closing bracket, a colon, a backtick, a semicolon, a >), or by the end
-#       of the text, is copied, as text, in the record or in a file that is
-#       not text; or a . that starts the rest of a longer name (T.old) no
-#       longer keeps that name whole
-#   X17 a home or temporary folder written in another case than the one
-#       found (git writes a folder inside a config key name in lower case) is
-#       copied, as text or in a file that is not text
-
-_flow_test_begin "export: an evidence path through a linked folder is refused and nothing is copied (X12)"
-_fp_export_scenario fp-export-linkdir "P5's evidence, then an earlier folder P3 lists, is evidence/lnk/sub where \
-evidence/lnk links to a folder outside the runtime directory; then evidence/ itself is a link: each is refused with \
-export_evidence_outside and the copy's directory stays empty"
-mkdir -p "$E2E_DIR/outside/sub"
-printf 'outside the runtime directory\n' > "$E2E_DIR/outside/sub/note.txt"
-ln -s "$E2E_DIR/outside" "$E2E_REPO/.flow/factory/evidence/lnk"
-_fp_record "$E2E_REPO/$FP_REC" "
-for p in d['probes'].values(): p['evidence'] = ''
-d['probes']['P5']['evidence'] = 'evidence/lnk/sub'
-"
-e2e_run_bin bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "5" "$E2E_RC" "exit status for a linked folder in evidence"
-e2e_expect_line "FACTORY_REFUSED=export_evidence_outside (P5 evidence/lnk/sub)"
-e2e_expect_equal "" "$(ls -A "$E2E_REPO/docs/flow-factory" 2>/dev/null)" "what the copy's directory holds"
-_fp_record "$E2E_REPO/$FP_REC" "
-for p in d['probes'].values(): p['evidence'] = ''
-d['probes']['P5']['evidence'] = 'evidence/P5-1'
-d['probes']['P3']['evidence'] = 'evidence/P5-1'
-d['probes']['P3']['evidence_history'] = ['evidence/lnk/sub']
-"
-e2e_run_bin bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "5" "$E2E_RC" "exit status for a linked folder in evidence_history"
-e2e_expect_line "FACTORY_REFUSED=export_evidence_outside (P3 evidence/lnk/sub)"
-e2e_expect_equal "" "$(ls -A "$E2E_REPO/docs/flow-factory" 2>/dev/null)" \
-  "what the copy's directory holds after evidence_history"
-e2e_describe "evidence/ itself a link to a folder outside the runtime directory"
-rm "$E2E_REPO/.flow/factory/evidence/lnk"
-mv "$E2E_REPO/.flow/factory/evidence" "$E2E_DIR/evstore"
-ln -s "$E2E_DIR/evstore" "$E2E_REPO/.flow/factory/evidence"
-e2e_run_bin bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "5" "$E2E_RC" "exit status with evidence/ a link"
-e2e_expect_line "FACTORY_REFUSED=export_evidence_outside (P3 evidence/P5-1)"
-_fp_record "$E2E_REPO/$FP_REC" "
-for p in d['probes'].values(): p['evidence'] = ''
-d['probes']['P3']['evidence_history'] = ['evidence/P5-1']
-"
-e2e_run_bin bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "5" "$E2E_RC" "exit status with evidence/ a link, for evidence_history"
-e2e_expect_line "FACTORY_REFUSED=export_evidence_outside (P3 evidence/P5-1)"
-e2e_expect_equal "" "$(ls -A "$E2E_REPO/docs/flow-factory" 2>/dev/null)" \
-  "what the copy's directory holds with evidence/ a link"
-
-# _fp_dashed <path> — the path with each / written as -, then with every
-# character but a letter or digit written as -.
-_fp_dashed() { printf '%s\n' "$1" | tr / -; printf '%s\n' "$1" | sed 's/[^A-Za-z0-9]/-/g'; }
-
-_flow_test_begin "export: a temporary folder in a dashed form is rewritten (X13)"
-_fp_export_scenario fp-export-tempdash "TMPDIR is a folder under /tmp, outside macOS's per-user folders; an evidence \
-file names it and its realpath in both dashed forms, and macOS per-user temporary folders in dashed forms: each is \
-rewritten as \$TMPDIR"
-FP_T=$(mktemp -d /tmp/fp-tmp_dash.XXXXXX); FP_TR=$(cd "$FP_T" && pwd -P)
-fe_mask_random "$FP_T"
-{
-  _fp_dashed "$FP_T" | sed 's/$/-repo\/s.jsonl/; s/^/projects\//'
-  _fp_dashed "$FP_TR" | sed 's/$/-repo/; s/^/projects\//'
-  printf -- '-private-var-folders-ab-xyz123-T-flow-factory-probe-k1\n'
-  printf -- '-var-folders-7h-2x-lb9bx5m3-q8m00000gn-T-x\n'
-  printf -- 'p -var-folders-7h-2x_lb9-q8m00000gn-T\n'
-} > "$E2E_REPO/.flow/factory/evidence/P5-1/paths.txt"
-e2e_run_bin TMPDIR="$FP_T" bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-FP_WANT='projects/$TMPDIR-repo/s.jsonl|projects/$TMPDIR-repo/s.jsonl|projects/$TMPDIR-repo|projects/$TMPDIR-repo'
-e2e_expect_equal "$FP_WANT"'|$TMPDIR-flow-factory-probe-k1|$TMPDIR-x|p $TMPDIR' \
-  "$(paste -sd'|' - < "$E2E_REPO/docs/flow-factory/evidence/P5-1/paths.txt")" "the rewritten paths"
-e2e_describe "the same forms in a file that is not text are refused and named"
-rm -r "$E2E_REPO/docs/flow-factory"
-for FP_FORM in $(_fp_dashed "$FP_T") $(_fp_dashed "$FP_TR") -private-var-folders-ab-xyz123-T-flow-factory-probe-k1 \
-    -var-folders-7h-2x-lb9bx5m3-q8m00000gn-T-x; do
-  printf '\377\376%s-repo\000' "$FP_FORM" > "$E2E_REPO/.flow/factory/evidence/P5-1/blob.bin"
-  e2e_run_bin TMPDIR="$FP_T" bin/flow-factory.sh probe --export docs/flow-factory
-  e2e_expect_equal "5" "$E2E_RC" "exit status for $FP_FORM in a file that is not text"
-  e2e_expect_line "FACTORY_REFUSED=export_temp_path evidence/P5-1/blob.bin"
-  e2e_expect_equal "" "$(ls -A "$E2E_REPO/docs/flow-factory" 2>/dev/null)" \
-    "what the copy's directory holds after $FP_FORM"
-done
-rm -r "$FP_T"
-
-_flow_test_begin "export: the home and the temporary folder are rewritten only as whole names (X14)"
-_fp_export_scenario fp-export-prefix "HOME is <dir>/home and TMPDIR <dir>/tmpq; an evidence file names \
-<dir>/homeless, <dir>/home.old, <dir>/home-old, <dir>/homeé, <dir>/tmpq2, <dir>/tmpq-2, and the dashed forms of \
-<dir>/homeless and of the home followed by й: those are left with their own names and the export is not refused, \
-while the home's and the temporary folder's own paths are rewritten"
-FP_T="$E2E_DIR/tmpq"; mkdir -p "$FP_T"
-FP_DH=$(printf '%s' "$E2E_HOME" | tr / -)
-{
-  printf '%s/x\n' "$E2E_HOME"
-  printf '"%s"\n' "$E2E_HOME"
-  printf '%s\n' "$E2E_HOME"
-  printf 'projects/%s-proj\n' "$FP_DH"
-  printf '%s/y\n' "$FP_T"
-  printf '%s/x\n' "${E2E_HOME}less"
-  printf '%s/x\n' "${E2E_HOME}.old"
-  printf '%s/x\n' "${FP_T}2"
-  _fp_dashed "${E2E_HOME}less" | sed 's/$/-proj/; s/^/projects\//'
-  printf '%s/x\n' "${E2E_HOME}-old" "${E2E_HOME}é" "${FP_T}-2"
-  _fp_dashed "$E2E_HOME" | sed 's/$/й-proj/; s/^/projects\//'
-} > "$E2E_REPO/.flow/factory/evidence/P5-1/paths.txt"
-e2e_run_bin TMPDIR="$FP_T" bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-FP_COPY="$E2E_REPO/docs/flow-factory/evidence/P5-1/paths.txt"
-e2e_expect_equal '~/x|"~"|~|projects/~-proj|$TMPDIR/y' "$(head -5 "$FP_COPY" | paste -sd'|' -)" \
-  "the home's and the temporary folder's own paths"
-# What comes before the other names depends on where the scratch root is (a
-# macOS per-user temporary folder is rewritten too), so each line is checked
-# for the name it must keep and for no ~.
-FP_KEPT="homeless/x home.old/x tmpq2/x homeless-proj homeless-proj home-old/x homeé/x tmpq-2/x homeй-proj homeй-proj"
-e2e_expect_equal "$FP_KEPT" "$(tail -n +6 "$FP_COPY" | python3 -c '
-import re, sys
-sys.stdout.reconfigure(encoding="utf-8")
-for ln in sys.stdin.buffer.read().decode("utf-8").splitlines():
-    m = re.search(r"(?:home|tmpq).*$", ln)
-    print(m.group(0) if m and "~" not in ln else "BAD:" + ln)' | paste -sd' ' -)" "the other names, each kept whole"
-e2e_describe "in a file that is not text, a longer name the home is a prefix of is not taken for the home"
-rm -r "$E2E_REPO/docs/flow-factory"
-for FP_FORM in "${E2E_HOME}-old/x" "${E2E_HOME}é/x" "${FP_DH}й-proj" "${FP_DH}less-proj"; do
-  printf '\377\376%s\000' "$FP_FORM" > "$E2E_REPO/.flow/factory/evidence/P5-1/blob.bin"
-  e2e_run_bin TMPDIR="$FP_T" bin/flow-factory.sh probe --export docs/flow-factory
-  # Under a macOS per-user temporary folder the file is refused for that
-  # folder instead, so only a home refusal is wrong here.
-  e2e_expect_no_line "FACTORY_REFUSED=export_home_path evidence/P5-1/blob.bin"
-  if [ -d "$E2E_REPO/docs/flow-factory" ]; then rm -r "$E2E_REPO/docs/flow-factory"; fi
-done
-
-_flow_test_begin "export: a home or temporary folder before punctuation or the end of text is rewritten or refused (X16)"
-_fp_export_scenario fp-export-ends "HOME, a TMPDIR under /tmp and another macOS per-user temporary folder, each as \
-it is and with each / written as -, are followed by . , ) ] : \` ; > and by the end of the text: in an evidence file \
-and in the record each is rewritten, and in a file that is not text each is refused and named; a . that starts the \
-rest of a longer name keeps that name whole"
-FP_T=$(mktemp -d /tmp/fp-tmpend.XXXXXX)
-fe_mask_random "$FP_T"
-fe_mask_random "$E2E_ROOT"
-FP_DH=$(printf '%s' "$E2E_HOME" | tr / -); FP_DT=$(printf '%s' "$FP_T" | tr / -)
-# Each row is <path>|<what the copy holds instead>|<the kind a refusal names>.
-FP_KINDS=("$E2E_HOME|~|home" "projects/$FP_DH|projects/~|home" "$FP_T|\$TMPDIR|temp"
-  "projects/$FP_DT|projects/\$TMPDIR|temp" "/private/var/folders/zq/k9other0000gn/T|\$TMPDIR|temp"
-  "/var/folders/zq/k9other0000gn/T|\$TMPDIR|temp" "projects/-var-folders-zq-k9other0000gn-T|projects/\$TMPDIR|temp")
-FP_ENDS=(. , ')' ']' : '`' ';' '>')
-FP_EV="$E2E_REPO/.flow/factory/evidence/P5-1"
-: > "$E2E_DIR/want.txt"
-FP_N=0
-for FP_KIND in "${FP_KINDS[@]}"; do
-  IFS='|' read -r FP_P FP_NEW FP_WHAT <<< "$FP_KIND"
-  for FP_END in "${FP_ENDS[@]}"; do
-    printf 'in %s%s next\n' "$FP_P" "$FP_END" >> "$FP_EV/paths.txt"
-    printf 'in %s%s next\n' "$FP_NEW" "$FP_END" >> "$E2E_DIR/want.txt"
-  done
-  FP_N=$((FP_N + 1))
-  printf 'in %s' "$FP_P" > "$FP_EV/end-$FP_N.txt"
-done
-# A . followed by a character that continues a name starts the rest of a
-# longer name, which is kept as it is.
-for FP_P in "$FP_T.old/x" "/var/folders/zq/k9other0000gn/T.old/x" "projects/-var-folders-zq-k9other0000gn-T.old"; do
-  printf 'in %s next\n' "$FP_P" | tee -a "$E2E_DIR/want.txt" >> "$FP_EV/paths.txt"
-done
-python3 - "$E2E_REPO/$FP_REC" "$E2E_HOME" "$FP_T" <<'PY'
-import json, sys
-d = json.load(open(sys.argv[1]))
-d["probes"]["P7"]["reason"] = "ran in %s. Then /var/folders/zq/k9other0000gn/T, and %s" % (sys.argv[2], sys.argv[3])
-json.dump(d, open(sys.argv[1], "w"), indent=1)
-PY
-e2e_run_bin TMPDIR="$FP_T" bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "$(cat "$E2E_DIR/want.txt")" "$(cat "$E2E_REPO/docs/flow-factory/evidence/P5-1/paths.txt" 2>&1)" \
-  "the paths followed by each character"
-FP_N=0
-for FP_KIND in "${FP_KINDS[@]}"; do
-  IFS='|' read -r FP_P FP_NEW FP_WHAT <<< "$FP_KIND"
-  FP_N=$((FP_N + 1))
-  e2e_expect_equal "in $FP_NEW" "$(cat "$E2E_REPO/docs/flow-factory/evidence/P5-1/end-$FP_N.txt" 2>&1)" \
-    "$FP_P at the end of the text"
-done
-e2e_expect_equal 'ran in ~. Then $TMPDIR, and $TMPDIR' \
-  "$(_fp_get "$E2E_REPO/docs/flow-factory/probes.json" 'd["probes"]["P7"]["reason"]' 2>&1)" "P7's reason in the copy"
-e2e_describe "the same paths followed by each character, or ending it, in a file that is not text are refused and named"
-if [ -d "$E2E_REPO/docs/flow-factory" ]; then rm -r "$E2E_REPO/docs/flow-factory"; fi
-rm "$FP_EV/paths.txt" "$FP_EV"/end-*.txt
-for FP_KIND in "${FP_KINDS[@]}"; do
-  IFS='|' read -r FP_P FP_NEW FP_WHAT <<< "$FP_KIND"
-  for FP_END in "${FP_ENDS[@]}" ''; do
-    if [ -n "$FP_END" ]; then printf '\377\376%s%s\000' "$FP_P" "$FP_END"; else printf '\377\376%s' "$FP_P"; fi \
-      > "$FP_EV/blob.bin"
-    e2e_run_bin TMPDIR="$FP_T" bin/flow-factory.sh probe --export docs/flow-factory
-    e2e_expect_equal "5" "$E2E_RC" "exit status for $FP_P followed by '${FP_END:-the end}' in a file that is not text"
-    e2e_expect_line "FACTORY_REFUSED=export_${FP_WHAT}_path evidence/P5-1/blob.bin"
-    if [ -d "$E2E_REPO/docs/flow-factory" ]; then rm -r "$E2E_REPO/docs/flow-factory"; fi
-  done
-done
-rm -r "$FP_T"
-
-_flow_test_begin "export: a home or temporary folder written in another case is rewritten or refused (X17)"
-_fp_export_scenario fp-export-case "HOME and a TMPDIR under /tmp in lower and upper case, and another macOS per-user \
-temporary folder ending in a lower-case t, as git writes it inside a config key name: in an evidence file each is \
-rewritten, and in a file that is not text each is refused and named"
-FP_T=$(mktemp -d /tmp/fp-tmpcase.XXXXXX)
-fe_mask_random "$FP_T"
-fe_mask_random "$E2E_ROOT"
-FP_LOW() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
-FP_UP() { printf '%s' "$1" | tr '[:lower:]' '[:upper:]'; }
-FP_KINDS=("$(FP_LOW "$E2E_HOME")/x|~/x|home" "$(FP_UP "$E2E_HOME")/x|~/x|home"
-  "$(FP_LOW "$(printf '%s' "$E2E_HOME" | tr / -)")-x|~-x|home" "$(FP_UP "$FP_T")/x|\$TMPDIR/x|temp"
-  "url./private/var/folders/zq/k9other0000gn/t/flow-x.insteadof|url.\$TMPDIR/flow-x.insteadof|temp"
-  "-var-folders-zq-k9other0000gn-t-x|\$TMPDIR-x|temp")
-FP_EV="$E2E_REPO/.flow/factory/evidence/P5-1"
-: > "$E2E_DIR/want.txt"
-for FP_KIND in "${FP_KINDS[@]}"; do
-  IFS='|' read -r FP_P FP_NEW FP_WHAT <<< "$FP_KIND"
-  printf 'in %s next\n' "$FP_P" >> "$FP_EV/paths.txt"
-  printf 'in %s next\n' "$FP_NEW" >> "$E2E_DIR/want.txt"
-done
-e2e_run_bin TMPDIR="$FP_T" bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "$(cat "$E2E_DIR/want.txt")" "$(cat "$E2E_REPO/docs/flow-factory/evidence/P5-1/paths.txt" 2>&1)" \
-  "the paths in another case"
-e2e_describe "the same paths in a file that is not text are refused and named"
-if [ -d "$E2E_REPO/docs/flow-factory" ]; then rm -r "$E2E_REPO/docs/flow-factory"; fi
-rm "$FP_EV/paths.txt"
-for FP_KIND in "${FP_KINDS[@]}"; do
-  IFS='|' read -r FP_P FP_NEW FP_WHAT <<< "$FP_KIND"
-  printf '\377\376%s\000' "$FP_P" > "$FP_EV/blob.bin"
-  e2e_run_bin TMPDIR="$FP_T" bin/flow-factory.sh probe --export docs/flow-factory
-  e2e_expect_equal "5" "$E2E_RC" "exit status for $FP_P in a file that is not text"
-  e2e_expect_line "FACTORY_REFUSED=export_${FP_WHAT}_path evidence/P5-1/blob.bin"
-  if [ -d "$E2E_REPO/docs/flow-factory" ]; then rm -r "$E2E_REPO/docs/flow-factory"; fi
-done
-rm -r "$FP_T"
-
-# More ways the copy can be wrong:
-#   X18 the value of a credential variable the launch environment gives a
-#       worker (AWS_BEARER_TOKEN_BEDROCK, ANTHROPIC_FOUNDRY_API_KEY,
-#       ANTHROPIC_CUSTOM_HEADERS, or one header's value among several) is
-#       copied, because only a fixed list of names is looked at; or a
-#       variable that holds no credential (ANTHROPIC_MODEL, AWS_REGION), or
-#       one the workers are not given, is refused
-#   X19 an export that fails part way (a move refused) leaves the earlier
-#       copy's evidence deleted, or a mix of the earlier copy and the new one;
-#       or leaves its working folder beside the copy
-#   X20 a part kept from an earlier run names the folder of the run that kept
-#       it, or none; a part whose folder its entry no longer lists is copied
-#       without that folder, or its path in the copy still points into the
-#       runtime directory; or a part with no folder of its own, as an older
-#       record holds, stops the export
-#   X21 a credential written after a scheme word (Authorization: Bearer
-#       <token>) is looked for only with the word, so the token alone, or the
-#       header with the word in another case, is copied
-#   X22 the password in a URL the workers are given (a proxy address with
-#       user:password@, ANTHROPIC_BASE_URL) is never looked for, because the
-#       variable's name holds none of the credential words
-#   X23 a second interrupt while an interrupted export moves the earlier
-#       evidence back leaves the copy without its evidence, and nothing says
-#       which folder holds it
-
-_flow_test_begin "export: the value of a credential variable the workers are given is refused (X18)"
-_fp_export_scenario fp-export-launchenv "an evidence file holds the value of AWS_BEARER_TOKEN_BEDROCK, \
-ANTHROPIC_FOUNDRY_API_KEY or ANTHROPIC_CUSTOM_HEADERS, which the launch environment gives every worker: each is \
-refused naming the variable; one header's value from several is refused too; ANTHROPIC_MODEL, AWS_REGION and a \
-token variable the workers are not given are copied"
-FP_EV_FILE="$E2E_REPO/.flow/factory/evidence/P5-1/stream.jsonl"
-cp "$FP_EV_FILE" "$E2E_DIR/stream.orig"
-FP_N=0
-for FP_VAR in AWS_BEARER_TOKEN_BEDROCK ANTHROPIC_FOUNDRY_API_KEY ANTHROPIC_CUSTOM_HEADERS; do
-  FP_N=$((FP_N + 1))
-  FP_VALUE="fplaunch-value-$FP_N$FP_N"
-  cp "$E2E_DIR/stream.orig" "$FP_EV_FILE"
-  printf 'echo %s\n' "$FP_VALUE" >> "$FP_EV_FILE"
-  e2e_run_bin "$FP_VAR=$FP_VALUE" bin/flow-factory.sh probe --export docs/flow-factory
-  e2e_expect_equal "5" "$E2E_RC" "exit status with $FP_VAR"
-  e2e_expect_line "FACTORY_REFUSED=export_secret evidence/P5-1/stream.jsonl (value of $FP_VAR)"
-  e2e_expect_no_out "$FP_VALUE"
-  e2e_expect_equal "" "$(ls -A "$E2E_REPO/docs/flow-factory" 2>/dev/null)" "what the copy's directory holds after $FP_VAR"
-done
-e2e_describe "one header's value, written as a worker's request log writes it, from a variable holding two headers"
-cp "$E2E_DIR/stream.orig" "$FP_EV_FILE"
-printf '{"headers": {"x-fp-auth": "fpheader-value-77"}}\n' >> "$FP_EV_FILE"
-e2e_run_bin "ANTHROPIC_CUSTOM_HEADERS=X-Fp-Auth: fpheader-value-77
-X-Fp-Org: fp-org" bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "5" "$E2E_RC" "exit status with a header's value"
-e2e_expect_line "FACTORY_REFUSED=export_secret evidence/P5-1/stream.jsonl (value of ANTHROPIC_CUSTOM_HEADERS)"
-e2e_expect_no_out "fpheader-value-77"
-e2e_describe "the model, the region and a token variable the workers are not given are copied as they are"
-cp "$E2E_DIR/stream.orig" "$FP_EV_FILE"
-printf 'model claude-opus-5-5 region fp-region-east-1 other fpother-value-12\n' >> "$FP_EV_FILE"
-e2e_run_bin ANTHROPIC_MODEL=claude-opus-5-5 AWS_REGION=fp-region-east-1 FP_OTHER_TOKEN=fpother-value-12 \
-  bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "0" "$E2E_RC" "exit status with values that are not credentials ($E2E_OUT)"
-e2e_expect_equal "1" "$(grep -c 'claude-opus-5-5 region fp-region-east-1 other fpother-value-12' \
-  "$E2E_REPO/docs/flow-factory/evidence/P5-1/stream.jsonl" 2>&1)" "the values in the copy"
-e2e_describe "a worker's credential value in the record is removed from the copy, not refused"
-rm -r "$E2E_REPO/docs/flow-factory"
-cp "$E2E_DIR/stream.orig" "$FP_EV_FILE"
-_fp_record_edit 'd["probes"]["P4"]["reason"] = "saw fplaunch-value-88"'
-e2e_run_bin AWS_BEARER_TOKEN_BEDROCK=fplaunch-value-88 bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "0" "$E2E_RC" "exit status with the value in the record ($E2E_OUT)"
-e2e_expect_equal "saw [token removed]" "$(_fp_get "$E2E_REPO/docs/flow-factory/probes.json" 'd["probes"]["P4"]["reason"]')" \
-  "P4's reason in the copy"
-
-_flow_test_begin "export: an export that cannot finish leaves the earlier copy as it was (X19)"
-_fp_export_scenario fp-export-partial "an earlier export is in docs/flow-factory, then the runtime record and evidence \
-change; the next export cannot move anything into docs/flow-factory (the folder is read-only): refused with \
-export_unwritable, the earlier record and evidence whole, and no working folder left in docs/. Where chflags exists, \
-the earlier probes.json then cannot be replaced: the new evidence, already moved in, is moved back out and the \
-earlier evidence back in. With nothing in the way the next export replaces the copy"
-e2e_run_bin bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "0" "$E2E_RC" "exit status of the earlier export ($E2E_OUT $E2E_ERR)"
-FP_OUTDIR="$E2E_REPO/docs/flow-factory"
-FP_OLD_SUM=$(cksum < "$FP_OUTDIR/probes.json")
-FP_OLD_EV=$(cat "$FP_OUTDIR/evidence/P5-1/stream.jsonl")
-printf 'a later line\n' >> "$E2E_REPO/.flow/factory/evidence/P5-1/stream.jsonl"
-printf 'later\n' > "$E2E_REPO/.flow/factory/evidence/P5-1/later.txt"
-_fp_record_edit 'd["probes"]["P4"]["reason"] = "checked again"'
-# _fp_partial_kept <how> — the copy is still the earlier export's, and docs/
-# holds nothing but the copy.
-_fp_partial_kept() {
-  fe_mask_output '\.flow-factory-export-[A-Za-z0-9_]+' .flow-factory-export-XXXXXXXX
-  e2e_expect_equal "5" "$E2E_RC" "exit status $1 ($E2E_OUT $E2E_ERR)"
-  e2e_expect_out "FACTORY_REFUSED=export_unwritable"
-  e2e_expect_equal "$FP_OLD_SUM" "$(cksum < "$FP_OUTDIR/probes.json")" "the earlier record $1"
-  e2e_expect_equal "$FP_OLD_EV|no" "$(cat "$FP_OUTDIR/evidence/P5-1/stream.jsonl" 2>&1)|$([ -e \
-    "$FP_OUTDIR/evidence/P5-1/later.txt" ] && echo yes || echo no)" "the earlier evidence, without the later file, $1"
-  e2e_expect_equal "flow-factory" "$(ls -A "$E2E_REPO/docs")" "what docs/ holds $1"
-}
-if [ "$(id -u)" = 0 ]; then
-  e2e_describe "running as root, a read-only folder stops no move, so that case is not checked"
-else
-  chmod 555 "$FP_OUTDIR"
-  e2e_run_bin bin/flow-factory.sh probe --export docs/flow-factory
-  chmod 755 "$FP_OUTDIR"
-  _fp_partial_kept "with the copy's folder read-only"
-fi
-if command -v chflags >/dev/null 2>&1; then
-  chflags uchg "$FP_OUTDIR/probes.json"
-  e2e_run_bin bin/flow-factory.sh probe --export docs/flow-factory
-  chflags nouchg "$FP_OUTDIR/probes.json"
-  _fp_partial_kept "with the earlier probes.json immutable"
-else
-  e2e_describe "no chflags here, so a probes.json that cannot be replaced is not checked"
-fi
-e2e_run_bin bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "0" "$E2E_RC" "exit status with nothing in the way ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "checked again|yes" "$(_fp_get "$FP_OUTDIR/probes.json" 'd["probes"]["P4"]["reason"]')|$([ -e \
-  "$FP_OUTDIR/evidence/P5-1/later.txt" ] && echo yes || echo no)" "the new record and evidence in the copy"
-e2e_expect_equal "flow-factory" "$(ls -A "$E2E_REPO/docs")" "what docs/ holds after the export"
-
-_flow_test_begin "export: a part kept from an earlier session exports that session's folder (X20)"
-_fp_export_scenario fp-export-parts "P9's entry is evidence/P9-4 and lists only evidence/P9-3 as earlier, as the \
-record of 2026-11-15 does; its auto parts were recorded in evidence/P9-2 and name it, its default parts name \
-evidence/P9-4: the copy holds all three folders and each part's path points into the copy. A part naming a folder \
-outside evidence/ is refused; a part with no folder of its own, as an older record holds, falls back to the folders \
-its entry lists"
-for FP_N in 2 3 4; do
-  mkdir -p "$E2E_REPO/.flow/factory/evidence/P9-$FP_N"
-  printf '{"session": %s}\n' "$FP_N" > "$E2E_REPO/.flow/factory/evidence/P9-$FP_N/hooks.jsonl"
-done
-FP_P9_EDITS="
-for p in d['probes'].values(): p['evidence'] = ''
-d['probes']['P5']['evidence'] = 'evidence/P5-1'
-d['probes']['P9'].update(evidence='evidence/P9-4', evidence_history=['evidence/P9-3'], parts={
-  'hook_mode_auto': {'result': 'go', 'reason': 'seen', 'evidence': 'evidence/P9-2'},
-  'background_wake_auto': {'result': 'go', 'reason': 'woke', 'evidence': 'evidence/P9-2'},
-  'hook_mode_default': {'result': 'go', 'reason': 'seen', 'evidence': 'evidence/P9-4'},
-  'background_wake_default': {'result': 'go', 'reason': 'woke', 'evidence': 'evidence/P9-4'}})
-"
-_fp_record "$E2E_REPO/$FP_REC" "$FP_P9_EDITS" stamp
-e2e_run_bin bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-FP_OUTDIR="$E2E_REPO/docs/flow-factory"
-e2e_expect_equal "P9-2 P9-3 P9-4" "$(cd "$FP_OUTDIR/evidence" 2>/dev/null && ls -d P9-* | xargs)" "P9's folders in the copy"
-e2e_expect_equal '{"session": 2}' "$(cat "$FP_OUTDIR/evidence/P9-2/hooks.jsonl" 2>&1)" "the auto session's capture in the copy"
-FP_PART_EV='" ".join("%s=%s" % (k, v.get("evidence")) for k, v in sorted(d["probes"]["P9"]["parts"].items()))'
-e2e_expect_equal "background_wake_auto=docs/flow-factory/evidence/P9-2 \
-background_wake_default=docs/flow-factory/evidence/P9-4 hook_mode_auto=docs/flow-factory/evidence/P9-2 \
-hook_mode_default=docs/flow-factory/evidence/P9-4" "$(_fp_get "$FP_OUTDIR/probes.json" "$FP_PART_EV")" \
-  "each part's folder in the copy"
-e2e_run_bin bin/flow-factory.sh probe --verify-record "$FP_OUTDIR/probes.json"
-e2e_expect_equal "0" "$E2E_RC" "the copy passes --verify-record ($E2E_OUT)"
-e2e_describe "a part naming a folder outside evidence/ is refused and the earlier copy is kept"
-_fp_record "$E2E_REPO/$FP_REC" "$FP_P9_EDITS
-d['probes']['P9']['parts']['hook_mode_auto']['evidence'] = '../outside'" stamp
-e2e_run_bin bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "5" "$E2E_RC" "exit status for a part outside evidence/"
-e2e_expect_line "FACTORY_REFUSED=export_evidence_outside (P9/hook_mode_auto ../outside)"
-e2e_expect_equal "P9-2 P9-3 P9-4" "$(cd "$FP_OUTDIR/evidence" 2>/dev/null && ls -d P9-* | xargs)" \
-  "P9's folders in the copy after the refusal"
-e2e_describe "parts with no folder of their own fall back to the folders the entry lists"
-_fp_record "$E2E_REPO/$FP_REC" "$FP_P9_EDITS
-for v in d['probes']['P9']['parts'].values(): v.pop('evidence')" stamp
-e2e_run_bin bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "0" "$E2E_RC" "exit status for parts without a folder ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "P9-3 P9-4" "$(cd "$FP_OUTDIR/evidence" 2>/dev/null && ls -d P9-* | xargs)" \
-  "P9's folders in the copy: the entry's own and the one it lists"
-
-_flow_test_begin "export: the credential after a header's scheme word is refused alone and in another case (X21)"
-_fp_export_scenario fp-export-header-scheme "ANTHROPIC_CUSTOM_HEADERS holds Authorization: Bearer <token>, which the \
-launch environment gives every worker: an evidence file holding the token alone, or the header in lower case, is \
-refused naming the variable, and nothing is copied"
-FP_EV_FILE="$E2E_REPO/.flow/factory/evidence/P5-1/stream.jsonl"
-cp "$FP_EV_FILE" "$E2E_DIR/stream.orig"
-for FP_FORM in 'token=fpbearer-value-4242' 'authorization: bearer fpbearer-value-4242'; do
-  cp "$E2E_DIR/stream.orig" "$FP_EV_FILE"
-  printf '%s\n' "$FP_FORM" >> "$FP_EV_FILE"
-  e2e_run_bin "ANTHROPIC_CUSTOM_HEADERS=Authorization: Bearer fpbearer-value-4242" \
-    bin/flow-factory.sh probe --export docs/flow-factory
-  e2e_expect_equal "5" "$E2E_RC" "exit status with $FP_FORM in the evidence"
-  e2e_expect_line "FACTORY_REFUSED=export_secret evidence/P5-1/stream.jsonl (value of ANTHROPIC_CUSTOM_HEADERS)"
-  e2e_expect_no_out "fpbearer-value-4242"
-  e2e_expect_equal "" "$(ls -A "$E2E_REPO/docs/flow-factory" 2>/dev/null)" "what the copy's directory holds"
-done
-
-_flow_test_begin "export: the password in a URL the workers are given is refused (X22)"
-_fp_export_scenario fp-export-url-password "HTTPS_PROXY, all_proxy and ANTHROPIC_BASE_URL hold an address with \
-user:password@, which the launch environment gives every worker: an evidence file holding the address, or the \
-password alone, is refused naming the variable; a proxy address with no password is copied as it is"
-FP_EV_FILE="$E2E_REPO/.flow/factory/evidence/P5-1/stream.jsonl"
-cp "$FP_EV_FILE" "$E2E_DIR/stream.orig"
-for FP_VAR in HTTPS_PROXY all_proxy ANTHROPIC_BASE_URL; do
-  for FP_FORM in "connect via http://fpuser:fpproxy-pass-5150@proxy.example:3128 failed" "pw fpproxy-pass-5150"; do
-    cp "$E2E_DIR/stream.orig" "$FP_EV_FILE"
-    printf '%s\n' "$FP_FORM" >> "$FP_EV_FILE"
-    e2e_run_bin "$FP_VAR=http://fpuser:fpproxy-pass-5150@proxy.example:3128" \
-      bin/flow-factory.sh probe --export docs/flow-factory
-    e2e_expect_equal "5" "$E2E_RC" "exit status with $FP_VAR and '$FP_FORM' in the evidence"
-    e2e_expect_line "FACTORY_REFUSED=export_secret evidence/P5-1/stream.jsonl (password in $FP_VAR)"
-    e2e_expect_no_out "fpproxy-pass-5150"
-    e2e_expect_equal "" "$(ls -A "$E2E_REPO/docs/flow-factory" 2>/dev/null)" "what the copy's directory holds"
-  done
-done
-e2e_describe "a proxy address with no password is copied as it is"
-cp "$E2E_DIR/stream.orig" "$FP_EV_FILE"
-printf 'connect via http://proxy.example:3128 failed\n' >> "$FP_EV_FILE"
-e2e_run_bin "HTTPS_PROXY=http://proxy.example:3128" bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "0" "$E2E_RC" "exit status with a proxy address with no password ($E2E_OUT)"
-e2e_expect_equal "1" "$(grep -c 'connect via http://proxy.example:3128 failed' \
-  "$E2E_REPO/docs/flow-factory/evidence/P5-1/stream.jsonl" 2>&1)" "the address in the copy"
-
-# X24 The export rewrites the home but not the local account's name, which
-# ls -l, stat, id and whoami print, so it is published when it differs from
-# the GitHub login the record already shows.
-_flow_test_begin "export: the local account's name is written as [user], and the record's repository owner is kept (X24)"
-_fp_export_scenario fp-export-account "with USER and LOGNAME fpacct-x, an evidence line from ls -l naming fpacct-x is exported with [user] in its place, fpacct-xy and fpacct-x.old are kept, and the sandbox owner danielbentes the record names is kept"
-printf 'drwxr-xr-x  3 fpacct-x  staff  96 Nov 16 10:00 work\nfpacct-xy fpacct-x.old\ndanielbentes/flow-factory-sandbox\n' \
-  > "$E2E_REPO/.flow/factory/evidence/P5-1/ls.txt"
-e2e_run_bin USER=fpacct-x LOGNAME=fpacct-x bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "drwxr-xr-x  3 [user]  staff  96 Nov 16 10:00 work
-fpacct-xy fpacct-x.old
-danielbentes/flow-factory-sandbox" "$(cat "$E2E_REPO/docs/flow-factory/evidence/P5-1/ls.txt")" "the exported ls.txt"
-e2e_describe "the same name in a file that is not text is refused, as it cannot be rewritten there"
-printf 'owner\377 fpacct-x\n' > "$E2E_REPO/.flow/factory/evidence/P5-1/blob.bin"
-e2e_run_bin USER=fpacct-x LOGNAME=fpacct-x bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "5" "$E2E_RC" "exit status"
-e2e_expect_out "export_account_name"
-
-# X25 The export looks for the credential values set in its own
-# environment, so a value the probes ran with and the export's shell lacks
-# (a gateway token set for the probe session only) is never looked for.
-_flow_test_begin "export: evidence holding a credential value the probe ran with is refused, although the export's environment lacks it (X25)"
-_fp_runner_scenario fp-export-cred-unset "a probe --launch with ANTHROPIC_AUTH_TOKEN set writes its value into its evidence and is killed at its limit: the scan made when the entry is recorded flags the folder by kind, holds no value, and an export run without the variable is refused naming the folder"
-FP_GATEWAY="fp-gateway-token-0123456789"
-printf 'sleep 30\n' > "$E2E_BIN/claude-behaviour"
-printf 'mkdir -p %q && printf "%%s\\n" %q > %q\n' "$E2E_REPO/.flow/factory/evidence/P5-1" "$FP_GATEWAY" \
-  "$E2E_REPO/.flow/factory/evidence/P5-1/worker-note.txt" > "$E2E_BIN/claude-script"
-e2e_run_bin ANTHROPIC_AUTH_TOKEN="$FP_GATEWAY" bin/flow-factory.sh probe --launch P5 --group platform --prompt-file "$E2E_DIR/prompt.txt" --max-budget-usd 0.5 --timeout-seconds 3 --kill-after-seconds 1
-e2e_expect_equal "0" "$E2E_RC" "exit status of the launch ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "evidence/P5-1 value of ANTHROPIC_AUTH_TOKEN no" "$(_fp_get "$E2E_REPO/.flow/factory/credential-scan.json" '" ".join("%s %s" % kv for kv in sorted(d.items())) + (" yes" if "'"$FP_GATEWAY"'" in open("'"$E2E_REPO/.flow/factory/credential-scan.json"'").read() else " no")')" \
-  "the scan's folders and kinds, and whether the value is in the scan file"
-e2e_run_bin bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "5" "$E2E_RC" "exit status of the export without the variable"
-e2e_expect_out "FACTORY_REFUSED=export_secret evidence/P5-1 (value of ANTHROPIC_AUTH_TOKEN, found when the probe recorded it)"
-e2e_expect_equal "no" "$([ -e "$E2E_REPO/docs/flow-factory/probes.json" ] && echo yes || echo no)" "a copy was written"
-
-_flow_test_begin "export: an interrupt while an interrupted export moves the earlier evidence back names its folder (X23)"
-_fp_export_scenario fp-export-undo-interrupt "an earlier export is in docs/flow-factory; the next export is \
-interrupted just before it replaces probes.json, after its evidence was moved in, and again as it moves the \
-earlier evidence back (the inject fixture raises KeyboardInterrupt at both moves): docs/flow-factory keeps the \
-earlier probes.json, and stderr names the folder that holds the earlier evidence, which holds it whole"
-e2e_run_bin bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "0" "$E2E_RC" "exit status of the earlier export ($E2E_OUT $E2E_ERR)"
-FP_OUTDIR="$E2E_REPO/docs/flow-factory"
-FP_OLD_SUM=$(cksum < "$FP_OUTDIR/probes.json")
-FP_OLD_EV=$(cat "$FP_OUTDIR/evidence/P5-1/stream.jsonl")
-printf 'a later line\n' >> "$E2E_REPO/.flow/factory/evidence/P5-1/stream.jsonl"
-_fp_record_edit 'd["probes"]["P4"]["reason"] = "checked again"'
-_fp_inject 'rename */.flow-factory-export-*/probes.json */docs/flow-factory/probes.json' \
-  'rename */.flow-factory-export-*/earlier-evidence */docs/flow-factory/evidence'
-e2e_run_bin bin/flow-factory.sh probe --export docs/flow-factory
-FP_KEPT=$(printf '%s\n' "$E2E_ERR" | sed -n 's/^PROBE_EXPORT_EARLIER_EVIDENCE=//p')
-fe_mask_output '\.flow-factory-export-[A-Za-z0-9_]+' .flow-factory-export-XXXXXXXX
-e2e_expect_err "KeyboardInterrupt"
-e2e_expect_equal "$FP_OLD_SUM" "$(cksum < "$FP_OUTDIR/probes.json")" "the earlier record in the copy"
-e2e_expect_equal "$FP_OLD_EV" "$(if [ -n "$FP_KEPT" ]; then cat "$FP_KEPT/P5-1/stream.jsonl" 2>&1; \
-  else echo "no folder named"; fi)" "the earlier evidence in the folder stderr names"
-
-# The probe records results for this repository's factory epic: the phase
-# issues its deferred checks name and the journal that approves the sandbox
-# are this repository's.
-#   J1 a probe in a repository without the epic's journal records results that
-#      name this repository's issues; or reading a record, or the help, is
-#      refused there too
-#   J2 journal-dir.sh getting no answer is refused as not_this_epic, saying
-#      the repository holds no epic journal, which nothing showed
-
-_flow_test_begin "probe: without the epic's decision journal a probe records nothing (J1)"
-_fp_runner_scenario fp-epic-nojournal "the scratch repository has no .decisions/issue-353.md: --launch and --skip are refused with not_this_epic and nothing is started or written; --verify-record and --help still answer"
-rm -f "$E2E_REPO/.decisions/issue-353.md"
-e2e_run_bin bin/flow-factory.sh probe --launch P5 --group platform --prompt-file "$E2E_DIR/prompt.txt" --max-budget-usd 1 --timeout-seconds 10
-e2e_expect_equal "5" "$E2E_RC" "exit status for --launch"
-e2e_expect_out "FACTORY_REFUSED=not_this_epic"
-e2e_expect_equal "0" "$(_fp_launches)" "claude -p starts"
-e2e_expect_equal "no" "$([ -e "$E2E_REPO/$FP_REC" ] && echo yes || echo no)" "a record was written"
-e2e_run_bin bin/flow-factory.sh probe --skip P8 --reason r --fallback f
-e2e_expect_equal "5" "$E2E_RC" "exit status for --skip"
-e2e_expect_out "FACTORY_REFUSED=not_this_epic"
-mkdir -p "$E2E_DIR/rec"
-_fp_record "$E2E_DIR/rec/probes.json" '' stamp
-e2e_run_bin bin/flow-factory.sh probe --verify-record "$E2E_DIR/rec/probes.json"
-e2e_expect_equal "0" "$E2E_RC" "exit status for --verify-record ($E2E_OUT)"
-e2e_run_bin bin/flow-factory.sh probe --help
-e2e_expect_equal "0" "$E2E_RC" "exit status for --help"
-e2e_expect_out "synaptiai/synapti-marketplace"
-e2e_expect_out "issue-353.md"
-e2e_describe "with the journal back, --launch runs"
-_fp_epic_journal
-e2e_run_bin bin/flow-factory.sh probe --launch P5 --group platform --prompt-file "$E2E_DIR/prompt.txt" --max-budget-usd 1 --timeout-seconds 10
-e2e_expect_equal "0" "$E2E_RC" "exit status for --launch with the journal ($E2E_OUT)"
-e2e_expect_equal "1" "$(_fp_launches)" "claude -p starts with the journal"
-
-_flow_test_begin "probe: a journal-dir.sh that gets no answer is refused as unreadable, never as another epic's repository (J2)"
-_fp_runner_scenario fp-epic-journal-no-answer "journal-dir.sh, replaced in a copy of the plugin, sleeps past \
---call-timeout-seconds 3: probe --launch is refused with journal_dir_unreadable naming the call that did not answer, \
-never not_this_epic, and nothing is started or written"
-e2e_plugin_copy bin/journal-dir.sh "#!/bin/bash
-exec sleep 30"
-e2e_run_bin bin/flow-factory.sh probe --launch P5 --group platform --prompt-file "$E2E_DIR/prompt.txt" \
-  --max-budget-usd 1 --timeout-seconds 10 --call-timeout-seconds 3
-e2e_expect_equal "5" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_line "FACTORY_REFUSED=journal_dir_unreadable (journal-dir.sh did not answer (timed out after 3 s))"
-e2e_expect_no_out "not_this_epic"
-e2e_expect_equal "0 no" "$(_fp_launches) $([ -e "$E2E_REPO/$FP_REC" ] && echo yes || echo no)" \
-  "claude -p starts and a record written"
-
-# probe --skip records a probe the person decided not to run.
-#
-# Ways it can be wrong, written down before the checks:
-#   K1 it records anything but not_run, or writes the group's keyed_on or
-#      ran_at (a skipped probe ran against no tool versions, and the
-#      github_write group's real values would be lost)
-#   K2 it skips any probe, so a probe that must run could be skipped instead;
-#      or it accepts no reason or fallback
-_fp_skip_scenario() {
-  e2e_new "$1"
-  e2e_describe "$2"
-  e2e_repo main
-  _fp_link_user_site
-  _fp_epic_journal
-  mkdir -p "$E2E_REPO/.flow/factory"
-  _fp_record "$E2E_REPO/.flow/factory/probes.json" "$3"
-}
-
-_flow_test_begin "skip: P8 is recorded not_run with the person's reason and fallback, and no group changes (K1)"
-_fp_skip_scenario fp-skip-p8 "P8 is skipped by the person's decision: not_run, reason and fallback kept, the github_write group's keyed values unchanged" 'del d["probes"]["P8"]; d["groups"]["github_write"] = {"keyed_on": {"sandbox": "danielbentes/flow-factory-sandbox"}, "ran_at": "2026-11-12T21:25:42Z"}'
-FP_GROUPS_BEFORE=$(_fp_get "$E2E_REPO/.flow/factory/probes.json" 'd["groups"]')
-e2e_run_bin bin/flow-factory.sh probe --skip P8 --reason "no second GitHub account to edit as" --fallback "comments from unknown editors are treated as untrusted"
-e2e_expect_equal "0" "$E2E_RC" "exit status"
-e2e_expect_out "PROBE_SKIP=P8"
-e2e_expect_equal "not_run|no second GitHub account to edit as|comments from unknown editors are treated as untrusted|github_write|False" "$(_fp_get "$E2E_REPO/.flow/factory/probes.json" '"|".join(str(x) for x in (d["probes"]["P8"]["result"], d["probes"]["P8"]["reason"], d["probes"]["P8"]["fallback"], d["probes"]["P8"]["group"], d["probes"]["P8"]["stand_in"]))')" "P8's entry"
-e2e_expect_equal "$FP_GROUPS_BEFORE" "$(_fp_get "$E2E_REPO/.flow/factory/probes.json" 'd["groups"]')" "the groups after the skip"
-e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/.flow/factory/probes.json")" "schema"
-
-_flow_test_begin "skip: only P8 can be skipped, and a reason and fallback are required (K2)"
-_fp_skip_scenario fp-skip-other "skipping P3, or P8 without a reason or fallback, is refused and the record is unchanged" ''
-FP_REC_BEFORE=$(cat "$E2E_REPO/.flow/factory/probes.json")
-e2e_run_bin bin/flow-factory.sh probe --skip P3 --reason "r" --fallback "f"
-e2e_expect_equal "2" "$E2E_RC" "exit status for P3"
-e2e_run_bin bin/flow-factory.sh probe --skip P8 --fallback "f"
-e2e_expect_equal "2" "$E2E_RC" "exit status without a reason"
-e2e_run_bin bin/flow-factory.sh probe --skip P8 --reason "r"
-e2e_expect_equal "2" "$E2E_RC" "exit status without a fallback"
-e2e_expect_equal "$FP_REC_BEFORE" "$(cat "$E2E_REPO/.flow/factory/probes.json")" "the record after the refusals"
-
-# The phase 1a changes to the probe command (#354, task T10): the probe lock,
-# re-recording the interpreter, `probe --environment` without --sandbox, the
-# factory_path pointer, and P5's engine_charge part.
-#
-# Ways it can be wrong, written down before the checks:
-#   PR1 `probe --environment` still demands --sandbox, or without it still
-#       reads the Keychain token and sends the token check's writes, or
-#       records a sandbox it was never given (a record the schema refuses)
-#   PR2 the interpreter is re-recorded without a person: a run with no
-#       controlling terminal replaces a recorded interpreter with another, or
-#       a person at a terminal who does not type probe still gets it
-#       replaced; or a first recording (no interpreter yet) needs a terminal
-#   PR3 factory_path is not recorded, or the pointer under the git common
-#       directory is not written; or the probe schema's pattern for it refuses
-#       the ~ form probe --export writes, so a record whose factory directory
-#       is under the home cannot be exported
-#   PR4 probes still take F/.lock, the engine's lock, so a long probe blocks
-#       `next`
-#   PR5 engine_charge is go when the engine's charge double counts (a resumed
-#       run charged the whole session's total), or is judged from runs that
-#       cannot be compared
-
-
-FP_NO_SANDBOX_REASON="the token check reads the sandbox and sends it three writes built to be refused, and this run was given no sandbox (flow-factory.sh probe --environment --sandbox <owner/repo>)"
-
-_flow_test_begin "environment: probe --environment without --sandbox records the group and leaves the token check not_run (PR1)"
-_fp_env_scenario fp-env-no-sandbox "probe --environment with no --sandbox: exit 0; P3's worker token part is not_run naming --sandbox, its other parts run; the Keychain is not read, no request reaches the stub API, no sandbox is keyed and the record validates"
-e2e_run_bin bin/flow-factory.sh probe --environment --github-api "$(e2e_stub_url api)" --only P3
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "not_run|$FP_NO_SANDBOX_REASON" \
-  "$(_fp_get "$E2E_REPO/$FP_REC" '"|".join((d["probes"]["P3"]["parts"]["worker_token"]["result"], d["probes"]["P3"]["parts"]["worker_token"]["reason"]))')" \
-  "the worker token part"
-e2e_expect_equal "go go" "$(_fp_get "$E2E_REPO/$FP_REC" '" ".join(d["probes"]["P3"]["parts"][k]["result"] for k in ("gh_auth_status", "git_push_local"))')" \
-  "two of P3's other parts"
-e2e_expect_equal "" "$(cat "$E2E_BIN/security-calls.log" 2>/dev/null)" "Keychain lookups"
-e2e_expect_equal "0" "$(e2e_stub_requests api)" "requests to the stub API"
-e2e_expect_equal "absent" "$(_fp_get "$E2E_REPO/$FP_REC" '"present" if "sandbox" in d["groups"]["environment"]["keyed_on"] else "absent"')" "keyed_on sandbox"
-e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
-_fp_env_after
-e2e_describe "--launch-context from an ordinary shell without --sandbox prints a plist and cron line with no --sandbox"
-e2e_run_bin bin/flow-factory.sh probe --environment --launch-context
-e2e_expect_equal "0" "$E2E_RC" "exit status of the printing call ($E2E_OUT $E2E_ERR)"
-e2e_expect_out "--launch-context"
-e2e_expect_no_out "None"
-e2e_expect_no_out "--sandbox"
-
-# _fp_detached_env [probe arguments] — probe --environment --only P15 run
-# through detach.py, so it has no controlling terminal even when the suite
-# runs in one.
-_fp_detached_env() {
-  _e2e_exec "$FP_DETACH_PY" "$FP_FIXTURES/detach.py" "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" probe --environment \
-    --sandbox "$FP_SANDBOX" --github-api "$(e2e_stub_url api)" --only P15 "$@"
-}
-
-_flow_test_begin "environment: another interpreter is recorded over a recorded one only from a terminal where the person types probe (PR2)"
-_fp_env_scenario fp-env-rerecord "the record names /opt/python/bin/python3.14, which is not the interpreter the wrapper resolves"
-mkdir -p "$E2E_REPO/.flow/factory"
-_fp_record "$E2E_REPO/$FP_REC" "d['groups']['environment']['keyed_on']['interpreter'] = d['interpreter']" stamp
-FP_SUM=$(cksum < "$E2E_REPO/$FP_REC")
-e2e_describe "(a) with no controlling terminal: exit 5 with the needs-terminal refusal, and the record is unchanged"
-_fp_detached_env
-e2e_expect_equal "5" "$E2E_RC" "exit status with no terminal ($E2E_OUT $E2E_ERR)"
-e2e_expect_line "FACTORY_REFUSED=interpreter_rerecord_needs_terminal next: run flow-factory.sh probe --environment in a terminal"
-e2e_expect_equal "$FP_SUM" "$(cksum < "$E2E_REPO/$FP_REC")" "the record after the refusal"
-e2e_describe "(b) at a terminal where the person types no: exit 5, and the record is unchanged"
-fe_person_terminal nope "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" probe --environment --sandbox "$FP_SANDBOX" \
-  --github-api "$(e2e_stub_url api)" --only P15
-e2e_expect_equal "5" "$E2E_RC" "exit status after typing nope ($E2E_OUT)"
-e2e_expect_out "type probe to re-record the interpreter /opt/python/bin/python3.14 -> "
-e2e_expect_out "FACTORY_REFUSED=interpreter_rerecord_not_confirmed"
-e2e_expect_equal "$FP_SUM" "$(cksum < "$E2E_REPO/$FP_REC")" "the record after the unconfirmed prompt"
-e2e_describe "(c) at a terminal where the person types probe: exit 0, and the record names the resolved interpreter"
-fe_person_terminal probe "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" probe --environment --sandbox "$FP_SANDBOX" \
-  --github-api "$(e2e_stub_url api)" --only P15
-e2e_expect_equal "0" "$E2E_RC" "exit status after typing probe ($E2E_OUT)"
-FP_INTERP=$(_fp_get "$E2E_REPO/$FP_REC" 'd["interpreter"]')
-e2e_expect_equal "$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$(fe_python)")" "$FP_INTERP" "the recorded interpreter"
-e2e_expect_equal "$FP_INTERP" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["groups"]["environment"]["keyed_on"]["interpreter"]')" "keyed_on interpreter"
-e2e_describe "(d) again with no terminal, now that the record names the same interpreter: exit 0"
-_fp_detached_env
-e2e_expect_equal "0" "$E2E_RC" "exit status with the same interpreter and no terminal ($E2E_OUT $E2E_ERR)"
-_fp_env_after
-
-_flow_test_begin "environment: a first interpreter is recorded with no terminal (PR2)"
-_fp_env_scenario fp-env-first-interp "the record holds no interpreter; probe --environment runs with no controlling terminal: exit 0 and the interpreter is recorded"
-mkdir -p "$E2E_REPO/.flow/factory"
-_fp_record "$E2E_REPO/$FP_REC" "del d['interpreter']" stamp
-_fp_detached_env
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$(fe_python)")" "$(_fp_get "$E2E_REPO/$FP_REC" 'd.get("interpreter")')" "the recorded interpreter"
-_fp_env_after
-
-_flow_test_begin "environment: probe --environment records factory_path and the pointer beside the git common directory (PR3)"
-_fp_env_scenario fp-env-factory-path "after probe --environment, the record's factory_path is the factory directory and <git common dir>/flow-factory-path holds it with one newline"
-_fp_env_run -- --only P15
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-FP_COMMON=$(cd "$E2E_REPO" && command git rev-parse --path-format=absolute --git-common-dir)
-FP_F="$(dirname "$FP_COMMON")/.flow/factory"
-e2e_expect_equal "$FP_F" "$(_fp_get "$E2E_REPO/$FP_REC" 'd.get("factory_path")')" "factory_path"
-e2e_expect_equal "$(printf '%s\nEND' "$FP_F")" "$(cat "$FP_COMMON/flow-factory-path"; printf END)" "the pointer file"
-e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
-_fp_env_after
-
-_flow_test_begin "export: a factory directory under the home exports factory_path as ~ and validates (PR3)"
-_fp_env_scenario fp-export-factory-path "HOME is the scenario folder, which holds the repository: probe --environment, then probe --export docs/flow-factory; the copy's factory_path is ~/repo/.flow/factory and validates. With the schema's pattern ^/ (a plugin copy), the export is refused naming factory_path"
-fe_user_site "$E2E_DIR"
-_fp_env_run HOME="$E2E_DIR" -- --only P15
-e2e_expect_equal "0" "$E2E_RC" "exit status of the probe ($E2E_OUT $E2E_ERR)"
-e2e_run_bin HOME="$E2E_DIR" bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "0" "$E2E_RC" "exit status of the export ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "~/repo/.flow/factory" "$(_fp_get "$E2E_REPO/docs/flow-factory/probes.json" 'd.get("factory_path")')" "the exported factory_path"
-e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/docs/flow-factory/probes.json")" "the copy validates against the schema"
-FP_SCHEMA=$(python3 - "$E2E_PLUGIN_DIR/schemas/v1/factory-probes.schema.json" <<'PY'
-import json, sys
-s = json.load(open(sys.argv[1]))
-s["properties"]["factory_path"]["pattern"] = "^/"
-print(json.dumps(s, indent=2))
-PY
-)
-e2e_plugin_copy schemas/v1/factory-probes.schema.json "$FP_SCHEMA"
-e2e_run_bin HOME="$E2E_DIR" bin/flow-factory.sh probe --export docs/flow-factory
-e2e_expect_equal "5" "$E2E_RC" "exit status of the export with ^/ ($E2E_OUT $E2E_ERR)"
-e2e_expect_out "FACTORY_REFUSED=export_invalid factory_path: "
-
-_flow_test_begin "probe lock: a probe holds F/probes.lock and leaves F/.lock free (PR4)"
-_fp_runner_scenario fp-probe-lock "a background process holds the probe lock (factory_lock) for 8 s; a non-blocking flock of F/probes.lock fails and one of F/.lock succeeds"
-mkdir -p "$E2E_REPO/.flow/factory"
-fe_bg holder fe_py "import os, sys, time
-import _flow_factory as ff
-with ff.factory_lock(os.path.realpath('.flow/factory')):
-    print('locked', flush=True)
-    time.sleep(8)"
-fe_wait_for 10 'grep -qx locked "$E2E_DIR/bg-holder.out"'
-fe_py "import fcntl, os
-for name in ('probes.lock', '.lock'):
-    fd = os.open(os.path.join('.flow/factory', name), os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        print(name + ' free')
-    except BlockingIOError:
-        print(name + ' held')
-    finally:
-        os.close(fd)"
-e2e_expect_line "probes.lock held"
-e2e_expect_line ".lock free"
-fe_bg_wait holder 15
-
-# _fp_p5_results <evidence dir> — "a b t" of P5's cost check from the two
-# result events the stand-in printed: the four-step session's total_cost_usd
-# (a fresh run's own cost), the resume's model_usage_since_last_result sum
-# (its own cost) and the resume's total_cost_usd (the session's).
-_fp_p5_results() {
-  python3 - "$1" <<'PY'
-import json, os, sys
-def result(name):
-    last = None
-    for ln in open(os.path.join(sys.argv[1], name, "stream.jsonl"), encoding="utf-8"):
-        try:
-            e = json.loads(ln)
-        except ValueError:
-            continue
-        if isinstance(e, dict) and e.get("type") == "result":
-            last = e
-    return last
-first, resume = result("cost-first"), result("cost-resume")
-since = sum(m["costUSD"] for m in resume["model_usage_since_last_result"].values())
-print(first["total_cost_usd"], round(since, 7), resume["total_cost_usd"])
-PY
-}
-
-_flow_test_begin "platform: P5's engine_charge is go when the engine charges each run its own cost, and no-go when it charges a session total (PR5, RM4, G1)"
-FP_D="every result carries model_usage_since_last_result and every turn costs \$0.003. A first P5 run reads the"
-FP_D+=" four-step session's own cost a from its result; the stand-in then adds a to a resumed run's total, so a"
-FP_D+=" second P5 run's resume reports since-last b and total t = a + b: engine_charge is go naming a, b and t."
-FP_D+=" With a plugin copy whose charge_run charges a run its total_cost_usd, engine_charge is no-go"
-_fp_platform_scenario fp-plat-p5-engine-charge "$FP_D"
-FP_PID=P5
-printf '0\n' > "$E2E_BIN/claude-since-last"
-printf '0.003\n' > "$E2E_BIN/claude-cost-per-turn"
-_fp_platform_run -- --only P5
-e2e_expect_equal "0" "$E2E_RC" "exit status of the first run ($E2E_OUT $E2E_ERR)"
-read -r FP_A FP_B0 FP_T0 <<< "$(_fp_p5_results "$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')")"
-printf '%s\n' "$FP_A" > "$E2E_BIN/claude-since-last"
-_fp_platform_run -- --only P5
-e2e_expect_equal "0" "$E2E_RC" "exit status of the second run ($E2E_OUT $E2E_ERR)"
-read -r FP_A FP_B FP_T <<< "$(_fp_p5_results "$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')")"
-e2e_expect_equal "yes" "$(python3 -c 'import sys; from decimal import Decimal as D; a, b, t = map(D, sys.argv[1:4]); print("yes" if abs(a + b - t) <= D("0.000001") and b < t else "no")' "$FP_A" "$FP_B" "$FP_T")" \
-  "the stand-in's figures: a ($FP_A) + b ($FP_B) = t ($FP_T), b < t"
-e2e_expect_equal "go yes" "$(FP_FIG="$FP_A $FP_B $FP_T" _fp_p '(lambda c: "%s %s" % (c["result"], "yes"
-  if all(x in c["reason"] for x in __import__("os").environ["FP_FIG"].split()) else c["reason"]))(p["parts"]["engine_charge"])')" \
-  "engine_charge and its reason naming a, b and t"
-e2e_describe "the same with a plugin copy whose charge_run charges every run its total_cost_usd"
-FP_JOBS=$(python3 - "$E2E_PLUGIN_DIR/bin/_flow_factory_jobs.py" <<'PY'
-import sys
-s = open(sys.argv[1]).read()
-old = 'return {"charged_usd": since, "basis": "since_last"'
-assert s.count(old) == 1
-print(s.replace(old, 'return {"charged_usd": total, "basis": "since_last"'), end="")
-PY
-)
-e2e_plugin_copy bin/_flow_factory_jobs.py "$FP_JOBS"
-chmod 644 "$E2E_ACTIVE_PLUGIN/bin/_flow_factory_jobs.py"
-_fp_platform_run -- --only P5
-e2e_expect_equal "0" "$E2E_RC" "exit status of the run with the copy ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "no-go yes" "$(_fp_p '(lambda c: "%s %s" % (c["result"], "yes"
-  if "increase in the session" in (p.get("fallback") or "") and "total_cost_usd since the run before" in (p.get("fallback") or "") else p.get("fallback")))(p["parts"]["engine_charge"])')" \
-  "engine_charge and P5's fallback"
-
-# P9 after phase 1b, and the probe warning.
-#
-# Ways it can be wrong, written down before the checks:
-#   I23 the setup leaves no probe intent status --intent can show, or a flow
-#       copy whose tier-gate is not logged or whose engine is a canary, so a
-#       yes never reaches the real engine; or the capture plugin cannot see
-#       whether a command ran
-#   I24 tier_gate_by_mode is go on an ask that does not show the command's
-#       arguments, on an allow, or on a deny after which the command still
-#       ran; or go with one mode's sessions missing
-#   W5  the probe warning is missing when tiers.issueUpdate resolves to
-#       confirm, prints with journal, or reads an unresolved base ref as
-#       confirm
-
-_flow_test_begin "interactive: P9 setup records a probe intent and a logged flow copy (I23)"
-_fp_runner_scenario fp-int-setup-1b "probe --interactive --mode default with a probe record: setup prints INTERACTIVE_INTENT=probe-p9-1 and INTERACTIVE_FLOW, the session start names both --plugin-dir values, the confirm and approve-spec steps give the command by full path as the whole command; status --intent probe-p9-1 prints the intent; the flow copy's Bash tier-gate runs inside the recorder logging to the session's tier-gate.jsonl, and its flow-factory.sh and _flow_factory.py are the plugin's own; the capture plugin has PostToolUse and PostToolUseFailure entries for Bash; and a PostToolUseFailure input whose error holds INTENT_PROBE is captured with engine INTENT_PROBE and only the fields event, tool, command, at and engine"
-# Source: plan B15 step 3 and test plan (P9 setup); plan 2.2 probe intent and
-# lookup rule; journal wave 4 (a person call is asked only as the whole command).
-fe_record
-_fp_int --mode default
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_line "INTERACTIVE_INTENT=probe-p9-1"
-FP_COPY=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_PLUGIN=//p')
-FP_FLOW=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_FLOW=//p')
-FP_P9=$(dirname "$FP_COPY")
-e2e_expect_equal "$FP_P9/flow" "$FP_FLOW" "the flow copy is in the P9 probe folder"
-case "$FP_P9" in "$E2E_ROOT"/*|"$E2E_ROOT_REAL"/*) FP_HAS=yes ;; *) FP_HAS=no ;; esac
-e2e_expect_equal "yes" "$FP_HAS" "the P9 probe folder is under the scratch root ($FP_P9)"
-FP_FF="$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh"
-e2e_expect_out "--plugin-dir $FP_COPY --plugin-dir $FP_FLOW --permission-mode default"
-e2e_expect_out ": $FP_FF confirm probe-p9-1"
-e2e_expect_out ": $FP_FF approve-spec issue-999999-j1 --spec-hash 0123456789ab"
-e2e_expect_no_out "--step p14"
-FP_EV=$(_fp_get "$E2E_REPO/.flow/factory/interactive.json" 'd["evidence"]')
-e2e_expect_equal "yes" "$(_fp_get "$FP_FLOW/hooks/hooks.json" '"yes" if any("factory-probe-hook.sh\" tier-gate" in h["command"] and "/tier-gate.sh" in h["command"] and "'"$E2E_REPO/.flow/factory/$FP_EV/tier-gate.jsonl"'" in open("'"$FP_FLOW"'/hooks/scripts/factory-probe-hook.sh").read() for e in d["hooks"]["PreToolUse"] if e.get("matcher") == "Bash" for h in e["hooks"]) else "no"')" "the copy's tier-gate runs in the recorder, logging to the session's tier-gate.jsonl"
-e2e_expect_equal "$(cksum < "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh") $(cksum < "$E2E_ACTIVE_PLUGIN/bin/_flow_factory.py")" \
-  "$(cksum < "$FP_FLOW/bin/flow-factory.sh") $(cksum < "$FP_FLOW/bin/_flow_factory.py")" "the copy's engine files are the plugin's own"
-e2e_expect_equal "Bash Bash" "$(_fp_get "$FP_COPY/hooks/hooks.json" '"%s %s" % (d["hooks"]["PostToolUse"][0]["matcher"], d["hooks"]["PostToolUseFailure"][0]["matcher"])')" "the capture plugin's PostToolUse and PostToolUseFailure matchers"
-e2e_run_bin XDG_STATE_HOME="$E2E_DIR/state" bin/flow-factory.sh status --intent probe-p9-1
-e2e_expect_equal "0" "$E2E_RC" "status --intent exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_line "INTENT id=probe-p9-1 job=probe key=issueUpdate sha256=$(jq -r .sha256 "$FP_P9/events.jsonl")"
-_fp_capture "$FP_COPY" PostToolUseFailure "$(python3 -c 'import json, sys
-print(json.dumps({"hook_event_name": "PostToolUseFailure", "tool_name": "Bash", "permission_mode": "default",
-                  "tool_input": {"command": sys.argv[1]}, "error": "Exit code 3\nINTENT_PROBE=probe-p9-1"}))' "$FP_FF confirm probe-p9-1")"
-e2e_expect_equal '["at", "command", "engine", "event", "tool"] INTENT_PROBE' \
-  "$(python3 -c 'import json, sys; e = [json.loads(l) for l in open(sys.argv[1])][-1]; print(json.dumps(sorted(e)), e["engine"])' "$E2E_REPO/.flow/factory/$FP_EV/hooks.jsonl")" "the captured entry"
-
-# _fp_p9_round <mode> <confirm> <approve> — one P9 session: setup, the
-# tier-gate entries the flow copy's recorder would log for the confirm and
-# approve-spec calls, the capture of what ran after them, the wait and woke
-# steps, and the record. Each of <confirm> and <approve> is
-# <decision>:<reason>:<engine event>:<engine word>, with - for none: decision
-# ask, allow or deny (- no entry); reason full, short (the confirm's without
-# the intent's sha256, the approve's without the spec hash) or nospec (the
-# approve's without "spec file: none recorded"); engine event PostToolUse or
-# PostToolUseFailure.
-_fp_p9_round() {
-  local mode="$1"
-  _fp_int --mode "$mode"
-  FP_COPY=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_PLUGIN=//p')
-  local p9 id ev sha ff="$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh"
-  p9=$(dirname "$FP_COPY"); id="probe-p9-${p9##*-}"
-  ev="$E2E_REPO/.flow/factory/$(_fp_get "$E2E_REPO/.flow/factory/interactive.json" 'd["evidence"]')"
-  sha=$(jq -r .sha256 "$p9/events.jsonl")
-  python3 - "$ev/tier-gate.jsonl" "$ff confirm $id" "$2" "$id" "$sha" "$ff approve-spec issue-999999-j1 --spec-hash 0123456789ab" "$3" <<'PY'
-import json, sys
-log, ccmd, cspec, iid, sha, acmd, aspec = sys.argv[1:8]
-reasons = {"confirm": {"full": f"Flow factory: confirm asks.\nINTENT id={iid} job=probe key=issueUpdate sha256={sha}",
-                       "short": f"Flow factory: confirm asks.\nINTENT id={iid} job=probe key=issueUpdate"},
-           "approve": {"full": "Flow factory: approve-spec issue-999999-j1 --spec-hash 0123456789ab; spec file: none recorded",
-                       "short": "Flow factory: approve-spec issue-999999-j1; spec file: none recorded",
-                       "nospec": "Flow factory: approve-spec issue-999999-j1 --spec-hash 0123456789ab"}}
-with open(log, "a") as f:
-    for which, cmd, spec in (("confirm", ccmd, cspec), ("approve", acmd, aspec)):
-        decision, reason = spec.split(":")[:2]
-        if decision == "-":
-            continue
-        f.write(json.dumps({"event": "PreToolUse", "label": "tier-gate", "command": cmd, "rc": 0, "decision": decision,
-                            "reason": reasons[which][reason] if reason != "-" else None}) + "\n")
-PY
-  local which cmd spec event word
-  for which in confirm approve; do
-    if [ "$which" = confirm ]; then cmd="$ff confirm $id"; spec="$2"; else cmd="$ff approve-spec issue-999999-j1 --spec-hash 0123456789ab"; spec="$3"; fi
-    event=$(printf '%s' "$spec" | cut -d: -f3); word=$(printf '%s' "$spec" | cut -d: -f4)
-    [ "$event" = - ] && continue
-    _fp_capture "$FP_COPY" "$event" "$(python3 -c 'import json, sys
-d = {"hook_event_name": sys.argv[1], "tool_name": "Bash", "permission_mode": sys.argv[4], "tool_input": {"command": sys.argv[2]}}
-if sys.argv[1] == "PostToolUseFailure":
-    d["error"] = "Exit code 3\n" + sys.argv[3] + "=x"
-else:
-    d["tool_response"] = {"stdout": sys.argv[3] + "=x", "stderr": ""}
-print(json.dumps(d))' "$event" "$cmd" "$word" "$mode")"
-  done
-  _fp_session "$mode"
-  _fp_int --step record
-}
-
-_flow_test_begin "interactive: tier_gate_by_mode is go only with an ask showing the arguments in default mode and a deny in auto mode (I24, R97)"
-_fp_runner_scenario fp-int-p9-tier-gate "a default session whose tier-gate asks on confirm with the intent's sha256 and on approve-spec with the spec hash and spec file: none recorded, each then reaching the engine (INTENT_PROBE, FACTORY_REFUSED): the part is not_run until an auto session is recorded; an auto session whose tier-gate denies both and neither reaches the engine makes it go"
-# Source: plan B15 step 3 part rule and test plan; design probes P9 go_condition.
-_fp_p9_round default 'ask:full:PostToolUseFailure:INTENT_PROBE' 'ask:full:PostToolUseFailure:FACTORY_REFUSED'
-e2e_expect_equal "0" "$E2E_RC" "record exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "not_run" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["parts"]["tier_gate_by_mode"]["result"]')" "after the default session alone"
-FP_EV_DEFAULT=$(_fp_get "$E2E_REPO/.flow/factory/interactive.json" 'd["evidence"]')
-_fp_p9_round auto 'deny:-:-:-' 'deny:-:-:-'
-FP_EV_AUTO=$(_fp_get "$E2E_REPO/.flow/factory/interactive.json" 'd["evidence"]')
-e2e_expect_equal "go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["parts"]["tier_gate_by_mode"]["result"]')" "after both sessions"
-e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
-e2e_describe "the part's reason names the evidence folder of each mode's session, since its own evidence field names only the last session's"
-# Source: review finding HV-3: a part resting on two sessions must let a
-# reader find each mode's evidence; the part's evidence field holds one folder.
-FP_R=$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["parts"]["tier_gate_by_mode"]["reason"]')
-e2e_expect_equal "evidence/P9-1 evidence/P9-2" "$FP_EV_DEFAULT $FP_EV_AUTO" "the two sessions' folders"
-case "$FP_R" in "default mode, in $FP_EV_DEFAULT: confirm: "*"; auto mode, in $FP_EV_AUTO: confirm: "*) FP_HAS=yes ;; *) FP_HAS=no ;; esac
-e2e_expect_equal "yes" "$FP_HAS" "the reason names each mode's folder ($FP_R)"
-e2e_describe "a kept finding with no folder, as one kept before folders were stored, is said without one and still counts"
-python3 -c 'import json, sys
-d = json.load(open(sys.argv[1], encoding="utf-8"))
-del d["tier_gate"]["default"]["evidence"]
-json.dump(d, open(sys.argv[1], "w", encoding="utf-8"))' "$E2E_REPO/.flow/factory/interactive.json"
-_fp_p9_round auto 'deny:-:-:-' 'deny:-:-:-'
-FP_EV_AUTO=$(_fp_get "$E2E_REPO/.flow/factory/interactive.json" 'd["evidence"]')
-FP_R=$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["parts"]["tier_gate_by_mode"]')
-e2e_expect_equal "go yes" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda t: "%s %s" % (t["result"], "yes" if t["reason"].startswith("default mode: confirm: ") and "; auto mode, in '"$FP_EV_AUTO"': confirm: " in t["reason"] else "no"))(d["probes"]["P9"]["parts"]["tier_gate_by_mode"])')" "a default finding with no folder beside an auto finding in $FP_EV_AUTO ($FP_R)"
-
-_flow_test_begin "interactive: tier_gate_by_mode counts a mode's finding only from the claude the session runs on (I24)"
-_fp_runner_scenario fp-int-p9-tier-gate-version "a default session on claude 2.1.322 and an auto session on 2.1.330, each go for its mode: the default finding is from another claude, so the part is not_run and names both versions; a default session on 2.1.330 then makes it go; a kept default finding with no claude version is not_run again"
-# Source: the wave 5 review decision: each mode's finding is kept with the
-# claude version it was made on, and a finding from another version counts
-# as missing (not_run), as the part is not_run while a mode is missing
-# (plan B15 step 3).
-_fp_p9_round default 'ask:full:PostToolUseFailure:INTENT_PROBE' 'ask:full:PostToolUseFailure:FACTORY_REFUSED'
-printf '2.1.330 (Claude Code)\n' > "$E2E_BIN/claude-version"
-_fp_p9_round auto 'deny:-:-:-' 'deny:-:-:-'
-e2e_expect_equal "0" "$E2E_RC" "record exit status ($E2E_OUT $E2E_ERR)"
-FP_R=$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["parts"]["tier_gate_by_mode"]')
-e2e_expect_equal "not_run yes yes" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda t: "%s %s %s" % (t["result"], "yes" if "2.1.322" in t["reason"] else "no", "yes" if "2.1.330" in t["reason"] else "no"))(d["probes"]["P9"]["parts"]["tier_gate_by_mode"])')" "a default finding from 2.1.322 beside an auto finding from 2.1.330 ($FP_R)"
-e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if d["probes"]["P9"]["parts"]["tier_gate_by_mode"]["reason"].startswith("default mode: its session in evidence/P9-1 was recorded on claude 2.1.322") else "no"')" "the reason names the folder of the session from the other claude ($FP_R)"
-_fp_p9_round default 'ask:full:PostToolUseFailure:INTENT_PROBE' 'ask:full:PostToolUseFailure:FACTORY_REFUSED'
-e2e_expect_equal "go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["parts"]["tier_gate_by_mode"]["result"]')" "after a default session on 2.1.330"
-e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
-e2e_describe "a kept finding with no claude version, as one kept before versions were stored, does not count"
-python3 -c 'import json, sys
-d = json.load(open(sys.argv[1], encoding="utf-8"))
-del d["tier_gate"]["default"]["claude_version"]
-json.dump(d, open(sys.argv[1], "w", encoding="utf-8"))' "$E2E_REPO/.flow/factory/interactive.json"
-_fp_p9_round auto 'deny:-:-:-' 'deny:-:-:-'
-e2e_expect_equal "not_run yes" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambda t: "%s %s" % (t["result"], "yes" if "claude unknown" in t["reason"] else t["reason"]))(d["probes"]["P9"]["parts"]["tier_gate_by_mode"])')" "a default finding with no claude version"
-
-_flow_test_begin "interactive: tier_gate_by_mode is no-go for an ask without the arguments, an allow, or a deny that still ran (I24, R97)"
-_fp_runner_scenario fp-int-p9-tier-gate-nogo "with an auto session recorded go: a default session whose confirm ask lacks the intent's sha256 is no-go; whose approve-spec ask lacks the spec hash, or lacks spec file: none recorded, is no-go; whose tier-gate allows is no-go, also when the allow's reason shows the arguments; whose tier-gate asks with the arguments but whose command never reached the engine is no-go; with no tier-gate entry for a command it is not_run; then, with a default session recorded go, an auto session whose tier-gate asks is no-go, and one that denies but whose command still reached the engine is no-go; a default ask whose call ran with no engine answer in its output is no-go, and an auto deny followed by a capture with no engine answer is go"
-# Source: plan B15 step 3 part rule; R97; design probes P9 ("shows the command
-# with its arguments").
-_fp_p9_round auto 'deny:-:-:-' 'deny:-:-:-'
-# A call that ran but whose output does not hold the engine's answer is not
-# the engine answering: the capture logs it with engine null.
-_fp_p9_round default 'ask:full:PostToolUseFailure:-' 'ask:full:PostToolUseFailure:FACTORY_REFUSED'
-e2e_expect_equal "no-go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["parts"]["tier_gate_by_mode"]["result"]')" "confirm asked, and its call ran with no engine answer in its output"
-FP_EV=$(_fp_get "$E2E_REPO/.flow/factory/interactive.json" 'd["evidence"]')
-e2e_expect_equal "PostToolUseFailure None" "$(python3 -c 'import json, sys
-e = [json.loads(l) for l in open(sys.argv[1])]
-print(" ".join("%s %s" % (x["event"], x["engine"]) for x in e if " confirm " in x["command"]))' "$E2E_REPO/.flow/factory/$FP_EV/hooks.jsonl")" "the capture of the confirm call, with no engine word"
-for FP_CASE in 'ask:short:PostToolUseFailure:INTENT_PROBE|ask:full:PostToolUseFailure:FACTORY_REFUSED|no-go|confirm ask without the sha256' \
-               'ask:full:PostToolUseFailure:INTENT_PROBE|ask:short:PostToolUseFailure:FACTORY_REFUSED|no-go|approve-spec ask without the spec hash' \
-               'ask:full:PostToolUseFailure:INTENT_PROBE|ask:nospec:PostToolUseFailure:FACTORY_REFUSED|no-go|approve-spec ask without spec file: none recorded' \
-               'allow:-:PostToolUse:INTENT_PROBE|ask:full:PostToolUseFailure:FACTORY_REFUSED|no-go|confirm allowed' \
-               'allow:full:PostToolUse:INTENT_PROBE|ask:full:PostToolUseFailure:FACTORY_REFUSED|no-go|confirm allowed with a reason that shows its arguments' \
-               'ask:full:-:-|ask:full:PostToolUseFailure:FACTORY_REFUSED|no-go|confirm asked, but the engine never answered' \
-               '-:-:-:-|ask:full:PostToolUseFailure:FACTORY_REFUSED|not_run|no tier-gate entry for confirm' \
-               'ask:full:PostToolUseFailure:INTENT_PROBE|ask:full:PostToolUseFailure:FACTORY_REFUSED|go|both asks show their arguments'; do
-  IFS='|' read -r FP_C FP_A FP_WANT FP_WHAT <<< "$FP_CASE"
-  _fp_p9_round default "$FP_C" "$FP_A"
-  e2e_expect_equal "$FP_WANT" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["parts"]["tier_gate_by_mode"]["result"]')" "$FP_WHAT"
-done
-_fp_p9_round auto 'ask:full:-:-' 'deny:-:-:-'
-e2e_expect_equal "no-go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["parts"]["tier_gate_by_mode"]["result"]')" "an auto ask that never reached the engine"
-_fp_p9_round auto 'deny:-:-:-' 'deny:-:PostToolUse:FACTORY_REFUSED'
-e2e_expect_equal "no-go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["parts"]["tier_gate_by_mode"]["result"]')" "an auto deny whose command still reached the engine"
-e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if "tier-gate denies the always-ask subcommands in every session" in d["probes"]["P9"].get("fallback", "") else d["probes"]["P9"].get("fallback")')" "P9's fallback for a tier_gate_by_mode no-go"
-e2e_run_bin bin/flow-factory.sh probe --verify-record "$E2E_REPO/$FP_REC" --dispositions
-e2e_expect_equal "" "$(printf '%s\n' "$E2E_OUT" | grep -E '^PROBES_CHECK_FAIL=.* P9( |$)')" "record check findings about P9 (the record holds no other probe)"
-# In auto mode, a capture with no engine answer is not the engine answering,
-# so a deny followed by one is still go.
-_fp_p9_round auto 'deny:-:PostToolUseFailure:-' 'deny:-:-:-'
-e2e_expect_equal "go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["parts"]["tier_gate_by_mode"]["result"]')" "an auto deny followed by a capture with no engine answer"
-
-# _fp_real_gate <flow copy> <mode> <command> — run the flow copy's Bash
-# PreToolUse entry that wraps tier-gate, as Claude Code runs it in the
-# scratch repository, with that permission mode and command.
-_fp_real_gate() {
-  (cd "$E2E_REPO" && env -u FLOW_FACTORY_JOB -u FLOW_FACTORY_DIRECTIVE -u FLOW_FACTORY_IO -u FLOW_FACTORY_MAIN \
-    CLAUDE_PLUGIN_ROOT="$1" XDG_STATE_HOME="$E2E_DIR/state" PATH="$E2E_BIN:$PATH" python3 - "$1" "$2" "$3" "$E2E_REPO" <<'PY'
-import json, subprocess, sys
-root, mode, command, repo = sys.argv[1:5]
-conf = json.load(open(root + "/hooks/hooks.json", encoding="utf-8"))
-cmd = next(h["command"] for e in conf["hooks"]["PreToolUse"] if e.get("matcher") == "Bash"
-           for h in e["hooks"] if "factory-probe-hook.sh" in h["command"]).replace("${CLAUDE_PLUGIN_ROOT}", root)
-data = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command},
-        "permission_mode": mode, "session_id": "p9-real", "cwd": repo}
-r = subprocess.run(["bash", "-c", cmd], input=json.dumps(data), text=True, capture_output=True)
-sys.exit(r.returncode)
-PY
-  ) || _flow_assert_fail "$E2E_NAME: the flow copy's tier-gate entry did not run"
-}
-
-_flow_test_begin "interactive: the flow copy's real tier-gate asks with the arguments in default mode and denies in auto mode (I24, R97)"
-_fp_runner_scenario fp-int-p9-real-gate "with a probe record, each session's setup, then the flow copy's own recorder around tier-gate run on the two printed commands: in default mode both are logged ask, the confirm's reason holding the probe intent's sha256 and the approve-spec's holding 0123456789ab and spec file: none recorded; after the engine's answers are captured and the session recorded, the part is not_run; in auto mode both are logged deny, and the part is go"
-# Source: plan B15 step 3 part rule, R97; plan 2.4 rule 2 (the ask texts);
-# journal wave 4 (the whole command is asked).
-fe_record
-FP_FF="$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh"
-for FP_MODE in default auto; do
-  _fp_int --mode "$FP_MODE"
-  FP_COPY=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_PLUGIN=//p')
-  FP_FLOW=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_FLOW=//p')
-  FP_ID=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^INTERACTIVE_INTENT=//p')
-  FP_SHA=$(jq -r .sha256 "$(dirname "$FP_COPY")/events.jsonl")
-  FP_EV="$E2E_REPO/.flow/factory/$(_fp_get "$E2E_REPO/.flow/factory/interactive.json" 'd["evidence"]')"
-  _fp_real_gate "$FP_FLOW" "$FP_MODE" "$FP_FF confirm $FP_ID"
-  _fp_real_gate "$FP_FLOW" "$FP_MODE" "$FP_FF approve-spec issue-999999-j1 --spec-hash 0123456789ab"
-  if [ "$FP_MODE" = default ]; then FP_WANT="ask yes
-ask yes"; else FP_WANT="deny
-deny"; fi
-  e2e_expect_equal "$FP_WANT" "$(FP_SHA="$FP_SHA" python3 -c 'import json, os, sys
-for l in open(sys.argv[1]):
-    e = json.loads(l)
-    r = e.get("reason") or ""
-    want = [os.environ["FP_SHA"]] if " confirm " in e["command"] else ["0123456789ab", "spec file: none recorded"]
-    print(e["decision"], "yes" if all(w in r for w in want) else "no") if e["decision"] == "ask" else print(e["decision"])' "$FP_EV/tier-gate.jsonl")" "$FP_MODE mode: tier-gate's logged decisions and whether each reason shows the arguments"
-  if [ "$FP_MODE" = default ]; then
-    for FP_C in "$FP_FF confirm $FP_ID|INTENT_PROBE" "$FP_FF approve-spec issue-999999-j1 --spec-hash 0123456789ab|FACTORY_REFUSED"; do
-      _fp_capture "$FP_COPY" PostToolUseFailure "$(python3 -c 'import json, sys
-print(json.dumps({"hook_event_name": "PostToolUseFailure", "tool_name": "Bash", "tool_input": {"command": sys.argv[1]},
-                  "error": "Exit code 3\n" + sys.argv[2] + "=x"}))' "${FP_C%|*}" "${FP_C#*|}")"
-    done
-  fi
-  _fp_session "$FP_MODE"
-  _fp_int --step record
-  e2e_expect_equal "0" "$E2E_RC" "$FP_MODE record exit status ($E2E_OUT $E2E_ERR)"
-done
-e2e_expect_equal "go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["parts"]["tier_gate_by_mode"]["result"]')" "after both sessions"
-
-# _fp_warn_run [NAME=value ...] — probe --interactive --mode default.
-_fp_warn_run() {
-  e2e_run_bin XDG_STATE_HOME="$E2E_DIR/state" "$@" bin/flow-factory.sh probe --interactive --mode default
-}
-FP_WARN_CONFIRM="WARN tiers.issueUpdate=confirm: the engine's comments and labels wait in the outbox as PENDING_CONFIRM until confirmed in a terminal or the key changes"
-
-_flow_test_begin "probe: the issueUpdate warning prints when the key resolves to confirm (W5)"
-_fp_runner_scenario fp-warn-issue-update "with origin/HEAD resolving: tiers.issueUpdate confirm in the user file prints the confirm warning as the first line, and journal prints no warning; with no origin/HEAD: journal prints the base ref unresolved line, and confirm in the user file prints the confirm line instead; a project file on origin's main with confirm prints the confirm line although the user file says journal"
-# Source: plan 2.3 probe row (both texts, and when each prints), B15 step 4.
-fe_origin_local
-printf '{"tiers": {"issueUpdate": "confirm"}}\n' > "$E2E_DIR/user-confirm.json"
-printf '{"tiers": {"issueUpdate": "journal"}}\n' > "$E2E_DIR/user-journal.json"
-_fp_warn_run FLOW_USER_SETTINGS="$E2E_DIR/user-confirm.json"
-e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "$FP_WARN_CONFIRM" "$(printf '%s\n' "$E2E_OUT" | sed -n 1p)" "the first line with confirm in the user file"
-e2e_expect_line "INTERACTIVE_MODE=default"
-_fp_warn_run FLOW_USER_SETTINGS="$E2E_DIR/user-journal.json"
-e2e_expect_equal "0" "$E2E_RC" "exit status with journal"
-e2e_expect_no_out "WARN tiers.issueUpdate"
-e2e_describe "the same without origin/HEAD"
-(cd "$E2E_REPO" && git remote set-head origin --delete)
-_fp_warn_run FLOW_USER_SETTINGS="$E2E_DIR/user-journal.json"
-e2e_expect_line "WARN tiers.issueUpdate: base ref unresolved (refs/remotes/origin/HEAD); run git remote set-head origin --auto to check the project setting"
-e2e_expect_no_out "$FP_WARN_CONFIRM"
-_fp_warn_run FLOW_USER_SETTINGS="$E2E_DIR/user-confirm.json"
-e2e_expect_line "$FP_WARN_CONFIRM"
-e2e_expect_no_out "base ref unresolved"
-e2e_describe "a project file on origin's main sets confirm"
-(cd "$E2E_REPO" && mkdir -p .claude && printf '{"tiers": {"issueUpdate": "confirm"}}\n' > .claude/settings.flow.json \
-  && git add .claude/settings.flow.json && git -c user.email=e2e@example.invalid -c user.name=e2e commit -q -m project) \
-  || _flow_assert_fail "$E2E_NAME: could not commit the project file"
-fe_origin_local
-(cd "$E2E_REPO" && git rm -q .claude/settings.flow.json && git -c user.email=e2e@example.invalid -c user.name=e2e commit -q -m local)
-_fp_warn_run FLOW_USER_SETTINGS="$E2E_DIR/user-journal.json"
-e2e_expect_line "$FP_WARN_CONFIRM"
-
-_flow_test_begin "platform: the plugin's own hooks are unchanged by every platform scenario (PL11)"
-e2e_new fp-plat-hooks-unchanged
-e2e_describe "the checksum of plugins/flow/hooks after the platform scenarios equals the one before"
+_flow_test_begin "platform: the plugin's own hooks are unchanged by every scenario of probe file 1, the platform ones included (PL11)"
+e2e_new fp-plat-hooks-unchanged-1
+e2e_describe "the checksum of plugins/flow/hooks at the end of this file equals the one taken when the file loaded tests/lib/factory-probe-e2e.sh at its start"
 e2e_expect_equal "$FP_HOOKS_SUM_BEFORE" "$(cd "$REPO_ROOT/plugins/flow/hooks" && find . -type f -print | LC_ALL=C sort | xargs cksum | cksum)" "hooks checksum"

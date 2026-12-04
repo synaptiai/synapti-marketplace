@@ -35,8 +35,14 @@ row allocates the slot, creates the directive and sets job.directive under
 both locks, so a second `next` sees it; the launcher
 (`flow-factory.sh launch <id>`) is started after the locks are released.
 
-Output: {"status": ...} JSON lines, then one of wait, idle or done. Exit 0,
-or 3 when the table refused a move in the pass.
+Output: {"status": ...} JSON lines, then the person items for the
+interactive executor (plan 1c B15: `ask <qid>` and the fenced question,
+`confirm <intent>` and the confirm-notice block, or `run in a terminal:
+flow-factory.sh confirm <intent>`), then one of wait, idle or done. Exit 0,
+or 3 when the table refused a move in the pass. Inside a sandboxed Bash
+(_flow_factory_caller.sandbox_sign) next prints only
+FACTORY_REFUSED=session_sandboxed sign=<variable> next: <the fix>, exit 5,
+before any GitHub call or launch (decisions O5; plan 1c B18).
 
 The facts 1a computes come from this module (Context.built): probes_stale,
 clone_config_changed and tree_dirty (in that order: tree_dirty is not run
@@ -93,6 +99,8 @@ import _flow_factory_jobs as jobs
 import _flow_factory_schema as schema
 import _flow_factory_git as fgit
 import _flow_factory_caller as fcaller
+import _flow_factory_executor as fexec
+import _flow_factory_questions as fquestions
 import _flow_factory_staleness as staleness
 import _flow_factory_issue as fissue
 import _flow_factory_text as ftext
@@ -105,6 +113,10 @@ import _flow_factory_table as ftable
 from _journal_atomic import JournalAtomicError, _atomic_write, _read_with_no_follow
 
 PROG = "flow-factory.sh next"
+# The prepare failure kinds a retry cannot change (T:facts.failure_needs_person:
+# bootstrap failed, a copy entry was refused, the tree is dirty), as
+# bin/_flow_factory_prepare.py writes them in terminal_reason.
+PREPARE_PERSON_KINDS = ("bootstrap_failed", "copy_refused", "tree_dirty")
 MIN_LEFT = 2.0
 # The rows after which a worker stage may resume its session (row 66b's
 # launch effect; T11 Phase C step 3).
@@ -127,8 +139,21 @@ BODY_OUTCOMES = {
     "judge_escalate": ("completed", None, "judge_escalate"),
 }
 DEFAULT_TIMEOUT_SECONDS = 1800
+# The prepare directive's timeout for each bootstrap command (plan 1c B7
+# step 1; value Inferred: no settings key, design-step "Does not add"). The
+# launcher runs prepare in another interpreter, so the value travels in the
+# directive's timeout_seconds; the test entry point E sets this constant
+# (fixture key timeouts.bootstrap_seconds).
+BOOTSTRAP_TIMEOUT_SECONDS = 1800
 # The 1b caller handlers next runs in JobPass.apply (plan B13 table, B14 step 7).
 CALLER_1B = ("pr_close", "answer", "notice", "refuse_note", "issue_md", "intake_record", "hold_intent", "write")
+# The 1c caller handlers (plan 1c B7 step 4; B13, B14 and B15 add theirs).
+CALLER_1C = ("prepare_reuse", "prepared", "rebootstrap",
+             "question_hold", "question_park", "question_answer", "question_refuse", "question_wait",
+             "blocked_questions", "question_ask", "confirm_item", "confirm_at_write")
+# The pending events that carry a run's result: the stage events, the
+# judges' (judge_*) and a park the launcher decided (plan 1c B13 step 3).
+RESULT_EVENTS = STAGE_EVENTS + ("worker_parked",)
 # Rows whose handlers change a spec-input source outside the sync, so
 # J/sync/issue-set.json is deleted with them (plan 2.2, B14 step 7).
 ANSWER_FILE_ROWS = ("8a", "9a", "44v", "44u", "44w", "44x", "44q", "44")
@@ -149,6 +174,16 @@ class FactFailed(Exception):
     clone failed); the event is left for the next pass."""
 
 
+class QuestionRefused(Exception):
+    """A question handler refused (row 67c: the clone's config changed, the
+    store write failed): its line is printed, nothing is written and the
+    stored event is dropped, so it is not tried again every pass."""
+
+    def __init__(self, line):
+        super().__init__(line)
+        self.line = line
+
+
 class IntentUnknown(Refused):
     """The pending intent's outbox item is not found: J/outbox is a link, or
     the item does not read or validate (plan 2.3, INTENT_UNKNOWN=<id>)."""
@@ -167,9 +202,16 @@ def _utc_at(epoch):
     return datetime.fromtimestamp(epoch, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _number(value, default, minimum=0):
+def _number(value, default, minimum=0, maximum=None, clamp=False):
+    """A settings number checked against its schema bounds, since
+    jobs.setting returns values unchecked: not a number (true included) or
+    below minimum gives default; above maximum gives maximum when clamp is
+    set (concurrency, design settings_keys "maximum 4"), else default (a port
+    or hold key)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)) or value < minimum:
         return default
+    if maximum is not None and value > maximum:
+        return maximum if clamp else default
     return value
 
 
@@ -317,6 +359,9 @@ class Pass:
         self.sync_error = None
         self.moved = set()
         self.skipped = set()
+        # Jobs this pass did not reach: out of budget, or another process
+        # held their lock. They may have work, so the pass is not idle.
+        self.not_reached = set()
         self.fresh_changes = {}
         self.env_failed = False
         self._platform = None
@@ -338,6 +383,69 @@ class Pass:
         self._repo = False
         # The tier resolver of each job, after its base fetch (B14 step 3).
         self.tier_memo = {}
+        # The interactive executor's reads for the 1c facts (plan 1c B12),
+        # each read once per pass: the heartbeat while present, the
+        # caller's own mode record and whether the interactive group is
+        # stale.
+        self._exec_reads = {}
+        # The person items the handlers recorded this pass (plan 1c B15):
+        # ("ask", n, qid) for row 67, ("confirm", n, intent id) for rows 40
+        # and 40g. person_items reads them again, with every other item the
+        # jobs' state holds, at the end of the pass.
+        self.items = []
+        # wait's read-only sync (plan 1c B16): the labelled open issues with
+        # no open job for which creation row 1 would win.
+        self.wake_issues = []
+
+    # the interactive executor (plan 1c B12) ----------------------------------
+    def _exec_read(self, name, fn):
+        if name not in self._exec_reads:
+            try:
+                self._exec_reads[name] = fn()
+            except (OSError, ValueError, Refused):
+                self._exec_reads[name] = None
+        return self._exec_reads[name]
+
+    def presence(self):
+        """The heartbeat record while an interactive executor is present
+        (fexec.presence), or None."""
+        return self._exec_read("presence", lambda: fexec.presence(self.paths, time.time()))
+
+    def interactive_stale(self):
+        return self._exec_read("stale", lambda: staleness.interactive_stale(self.paths.fdir)) is not False
+
+    def own_session(self):
+        """The caller's own session mode record (fexec.own_session), or None."""
+        return self._exec_read("own", lambda: fexec.own_session(self.paths))
+
+    def interactive_presence(self):
+        """T:facts.interactive_presence: a present executor whose heartbeat
+        says P14 passed, while the interactive group is not stale, whatever
+        executor runs this pass (decisions "Settled"). The P14 result is the
+        heartbeat's own (the record T:facts names), which the writer copied
+        from the probe record."""
+        hb = self.presence()
+        return isinstance(hb, dict) and hb.get("p14") == "go" and not self.interactive_stale()
+
+    def executor_can_confirm(self, state):
+        """T:facts.executor_can_confirm: this pass runs the interactive
+        executor; the present heartbeat (P14 not needed) is the caller's own
+        session's (its claude pid and start are those of the caller's own
+        mode record, so another session's heartbeat never vouches for this
+        pass); both say default mode; the interactive group is not stale;
+        and the job is not in approve, where no row launches with a confirm
+        ask (map-seams R3). Anything that cannot be read gives false."""
+        if self.executor != "interactive" or state == "approve":
+            return False
+        hb = self.presence()
+        own = self.own_session()
+        if not isinstance(hb, dict) or not isinstance(own, dict):
+            return False
+        if hb.get("claude_pid") != own.get("claude_pid") or hb.get("claude_start") != own.get("claude_start"):
+            return False
+        if hb.get("permission_mode") != "default" or own.get("permission_mode") != "default":
+            return False
+        return not self.interactive_stale()
 
     # time and settings ---------------------------------------------------
     def left(self):
@@ -352,8 +460,8 @@ class Pass:
     def setting(self, key, default=None):
         return jobs.setting(key, default)
 
-    def num(self, key, default, minimum=0):
-        return _number(self.setting(f"flow.factory.{key}", default), default, minimum)
+    def num(self, key, default, minimum=0, maximum=None, clamp=False):
+        return _number(self.setting(f"flow.factory.{key}", default), default, minimum, maximum, clamp)
 
     def status(self, group, line):
         if line not in self.lines[group]:
@@ -436,7 +544,11 @@ class Pass:
             self.sync_error = self.sync_error or "gh printed output that is not JSON"
             return False, None
 
-    def sync(self):
+    def sync(self, read_only=False):
+        """The GitHub sync's reads (plan 3.2). read_only (wait, plan 1c B16):
+        the same reads, but no job is created (the issues creation row 1
+        would create go to wake_issues) and last_sync_at is not written, so
+        the next `next` still finds the sync due and raises what it reads."""
         if not self.sync_due or not self.enough():
             return
         repo = self.repo()
@@ -477,7 +589,7 @@ class Pass:
             ok, pages = self.gh(["api", "--paginate", "--slurp",
                                  f"repos/{repo}/issues?labels={label}&state=open&per_page=100"])
             if ok and isinstance(pages, list) and all(isinstance(pg, list) for pg in pages):
-                if not self.create_jobs(repo, [i for pg in pages for i in pg]):
+                if not self.create_jobs(repo, [i for pg in pages for i in pg], read_only=read_only):
                     complete = False
             else:
                 complete = False
@@ -489,7 +601,7 @@ class Pass:
             # refused says why, every pass, until it completes.
             self.status("sync", f"PAUSED sync_failed {self.sync_error} next: check gh auth status in "
                                 f"{self.paths.main}")
-        if complete:
+        if complete and not read_only:
             with jobs.global_lock(self.paths, timeout=self.lock_wait()):
                 state = jobs.read_state(self.paths)
                 state["last_sync_at"] = ff.utc_now()
@@ -521,9 +633,10 @@ class Pass:
         return True
 
     # creation (row 1) ------------------------------------------------------
-    def create_jobs(self, repo, issues):
+    def create_jobs(self, repo, issues, read_only=False):
         """Creation row 1 for each labelled open issue; False when a read
-        it needed did not answer (the issue waits for the next sync)."""
+        it needed did not answer (the issue waits for the next sync).
+        read_only: decide only, and list the winners in wake_issues."""
         complete = True
         for item in issues:
             if not self.enough():
@@ -534,7 +647,7 @@ class Pass:
             if not isinstance(n, int) or isinstance(n, bool) or n < 1:
                 continue
             try:
-                if self.create_one(repo, n, item) is False:
+                if self.create_one(repo, n, item, read_only=read_only) is False:
                     complete = False
             except Refused as r:
                 self.status("other", f"FACTORY_REFUSED={r} job=issue-{n}")
@@ -602,7 +715,7 @@ class Pass:
         except (AttributeError, IndexError, ValueError):
             return 0
 
-    def create_one(self, repo, n, item):
+    def create_one(self, repo, n, item, read_only=False):
         existing = jobs.read_job(self.paths, n)
         if isinstance(existing, jobs.Unreadable):
             return None
@@ -630,6 +743,9 @@ class Pass:
                                    f"phase={d.phase}")
             return None
         if not isinstance(d, ftable.Winner):
+            return None
+        if read_only:
+            self.wake_issues.append(n)
             return None
         base = self.base_branch(repo)
         if base is None:
@@ -709,6 +825,7 @@ class Pass:
                 continue
             if not self.enough():
                 self.skipped.add(n)
+                self.not_reached.add(n)
                 continue
             try:
                 with jobs.job_lock(self.paths, n, timeout=self.lock_wait()):
@@ -722,7 +839,9 @@ class Pass:
                         self.moved.add(n)
             except Refused as r:
                 self.skipped.add(n)
-                if not str(r).startswith("lock_timeout"):
+                if str(r).startswith("lock_timeout"):
+                    self.not_reached.add(n)
+                else:
                     self.status("other", f"FACTORY_REFUSED={r} job=issue-{n}")
 
     # phase C ---------------------------------------------------------------
@@ -739,6 +858,7 @@ class Pass:
             if job.get("state") not in due_states:
                 continue
             if not self.enough():
+                self.not_reached.add(n)
                 return
             try:
                 with jobs.global_lock(self.paths, timeout=self.lock_wait()):
@@ -753,25 +873,48 @@ class Pass:
                             # waits for the next pass's replay (B14 step 10):
                             # the stage it finished is not launched again.
                             continue
-                        jp = JobPass(self, n, current, holds=holds, open_jobs=open_jobs)
+                        jp = JobPass(self, n, current, holds=holds, open_jobs=open_jobs, holders=all_jobs)
                         did = jp.launch_due()
                 if did:
-                    self.spawn_launch(did)
+                    self.spawn_launch(n, did)
             except Refused as r:
-                if not str(r).startswith("lock_timeout"):
+                if str(r).startswith("lock_timeout"):
+                    self.not_reached.add(n)
+                else:
                     self.status("other", f"FACTORY_REFUSED={r} job=issue-{n}")
 
-    def spawn_launch(self, did):
+    def spawn_launch(self, n, did):
         """`flow-factory.sh launch <id>`, cwd the main checkout, in a session
-        of its own with the standard streams on /dev/null; not waited for
-        (it double-forks the launcher and ends)."""
+        of its own, stdin on /dev/null; not waited for (it double-forks the
+        launcher and ends). Its stdout and stderr go to
+        J/results/<id>.launch.log and its pid and start time to
+        J/results/<id>.launch (launch_record_path), so a later pass can tell a
+        launch that ended without claiming the directive (refused before it
+        read it, so it wrote no event) from one still running
+        (JobPass.unclaimed_restart). A linked J/results, or a log that cannot
+        be opened without following a link, gets /dev/null and no record."""
         wrapper = os.path.join(ff.BIN_DIR, "flow-factory.sh")
+        log = launch_log_open(self.paths, n, did)
         try:
-            subprocess.Popen([wrapper, "launch", did], cwd=self.paths.main, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-                             close_fds=True)
+            proc = subprocess.Popen([wrapper, "launch", did], cwd=self.paths.main, stdin=subprocess.DEVNULL,
+                                    stdout=log if log is not None else subprocess.DEVNULL,
+                                    stderr=log if log is not None else subprocess.DEVNULL,
+                                    start_new_session=True, close_fds=True)
         except OSError as e:
             self.status("other", f"LAUNCH_NOT_STARTED directive={did} {e.strerror or e}")
+            return
+        finally:
+            if log is not None:
+                os.close(log)
+        if log is None:
+            return
+        start = fcaller.lstart(proc.pid)
+        record = {"pid": proc.pid, "start": start, "exit": proc.poll() if start is None else None,
+                  "spawned_at": ff.utc_now(), "pass": self.pass_id}
+        try:
+            _atomic_write(launch_record_path(self.paths, n, did), json.dumps(record, sort_keys=True) + "\n")
+        except (JournalAtomicError, OSError):
+            pass
 
     # output ----------------------------------------------------------------
     def final_word(self):
@@ -779,6 +922,10 @@ class Pass:
         if not any(isinstance(j, jobs.Unreadable) or self.table.kind(j.get("state")) != "terminal"
                    for _, j in found):
             return "done"
+        if self.not_reached:
+            # Another pass may hold the job and be launching it: its state
+            # read now is not the state this pass would have left.
+            return "wait"
         if _live_lease_found(self.paths):
             return "wait"
         for n, job in found:
@@ -884,18 +1031,126 @@ class Pass:
                                      f"keys={','.join(job.get('pending_keys') or [])} next: change the key, or "
                                      f"confirm from an interactive executor in default mode")
 
-    def output(self):
+    # person items (plan 1c B15) ------------------------------------------
+    def person_items(self):
+        """The lines of the person items for the interactive executor, none
+        for the headless one (Inferred). An item is read from the jobs' state
+        as it is at the end of the pass: the ones the handlers recorded first,
+        then each held question (fquestions.held_ids) and each waiting_operator
+        job's pending intent, so an item a headless pass or an earlier pass
+        made is shown too, and one a later step settled is not. The notices a
+        drain parked for a confirm outside waiting_operator are listed as
+        confirm items too. An item that cannot be read is left out, so the
+        pass's lines still print."""
+        if self.executor != "interactive":
+            return []
+        found = [(n, j) for n, j in jobs.jobs(self.paths) if isinstance(j, dict)
+                 and self.table.kind(j.get("state")) != "terminal"]
+        cands = list(self.items)
+        for n, job in found:
+            try:
+                cands += [("ask", n, q) for q in fquestions.held_ids(self.paths, job)]
+                pi = job.get("pending_intent")
+                if job.get("state") == "waiting_operator" and isinstance(pi, dict) and isinstance(pi.get("id"), str):
+                    cands.append(("confirm", n, pi["id"]))
+                cands += [("confirm", n, i) for i in self.confirm_notice_ids(n, job)]
+            except Exception:
+                # An item that cannot be read is left out; the pass has
+                # already written its state, and its lines must still print.
+                continue
+        by_n = dict(found)
+        out, seen = [], set()
+        for kind, n, ident in cands:
+            job = by_n.get(n)
+            if (kind, ident) in seen or job is None:
+                continue
+            try:
+                lines = self.ask_lines(job, ident) if kind == "ask" else self.confirm_lines(job, ident)
+            except Exception:
+                lines = None
+            if lines:
+                seen.add((kind, ident))
+                out += lines
+        return out
+
+    def ask_lines(self, job, qid):
+        """`ask <qid>` and the question as the clone's store holds it, fenced
+        as worker text and capped (fquestions.notice_lines; T:67), while its
+        hold is held for the job's current directive; the hold record's text
+        when the store cannot be read."""
+        if qid not in fquestions.held_ids(self.paths, job):
+            return None
+        stored = fquestions.read_store(self.paths, job, only=qid).records.get(qid)
+        if not isinstance(stored, dict):
+            rec = fquestions.hold_of(self.paths, job["key"], qid) or {}
+            stored = {"situation": rec.get("text") or "", "options": []}
+        return [f"ask {qid}"] + fquestions.notice_lines(stored)
+
+    def confirm_notice_ids(self, n, job):
+        """The ids of the job's outbox notices that wait for a confirm outside
+        waiting_operator (the person module's "notice" case: a non-blocking
+        item the drain parked, not confirmed, sent or dropped, in a state
+        that is not terminal), in name order. A linked or missing J/outbox
+        gives none."""
+        import _flow_factory_person as fperson
+        jdir = jobs.job_dir(self.paths, n)
+        odir = os.path.join(jdir, "outbox")
+        if _linked_dir(odir) or not os.path.isdir(odir):
+            return []
+        out = []
+        for name in sorted(os.listdir(odir)):
+            iid = name[:-len(".json")] if name.endswith(".json") else None
+            if not iid or not fperson.ITEM_ID.match(iid):
+                continue
+            where = fperson._Intent(iid, os.path.join(odir, name), os.path.join(jdir, "events.jsonl"), n, job)
+            changed, item, _rec, _body, h = fperson._check_intent(where)
+            if changed is None and fperson._confirm_case(self.table, job, iid, item, h) == "notice":
+                out.append(iid)
+        return out
+
+    def confirm_lines(self, job, iid):
+        """For an intent the person can confirm now (the person module's
+        _confirm_case gives release, the job's pending intent while it waits
+        in waiting_operator, or notice): `confirm <intent>` and the
+        confirm-notice template filled with the intent block status --intent
+        prints (the stored literal and body, fenced, and the recorded
+        sha256), when this pass's executor can confirm (T:40,
+        executor_can_confirm); otherwise one `run in a terminal:` line
+        (design interactive_executor L5, L45). An intent that no longer
+        matches its recorded hash gives no item."""
+        import _flow_factory_person as fperson
+        where = fperson._find_intent(self.paths, iid)
+        if where.n is None or where.job.get("key") != job.get("key"):
+            return None
+        changed, item, recorded, body, h = fperson._check_intent(where)
+        if changed is not None or fperson._confirm_case(self.table, job, iid, item, h) not in ("release", "notice"):
+            return None
+        if not self.executor_can_confirm(job.get("state")):
+            return [f"run in a terminal: flow-factory.sh confirm {iid}"]
+        block = "\n".join(fperson.intent_block(where, item, recorded, body))
+        values = {"intent": block, "id": iid, "job": job["key"]}
+        text = fintake._PLACEHOLDER.sub(lambda m: values.get(m.group(1), m.group(0)),
+                                        fintake._load_template("confirm-notice"))
+        return [f"confirm {iid}"] + text.rstrip("\n").split("\n")
+
+    # output ----------------------------------------------------------------
+    def result(self):
+        """(final word, status lines, person item lines) of the pass, in the
+        order next prints them (plan 1c B15: B17's run reads them in
+        process)."""
         try:
             self.lines["probe"] = staleness.status_lines(self.paths.fdir, jobs.setting) + self.lines["probe"]
         except Refused as r:
             self.status("probe", f"FACTORY_REFUSED={r}")
         self.orphan_lines()
         word = self.final_word()
-        for g in GROUPS:
-            for line in self.lines[g]:
-                print(json.dumps({"status": line}, separators=(",", ":")))
-        print(word)
-        sys.stdout.flush()
+        items = self.person_items()
+        return word, [line for g in GROUPS for line in self.lines[g]], items
+
+    def output(self):
+        """Print the pass's result; the exit status: 3 when the table refused
+        a move in the pass, else 0."""
+        print_result(self.result())
         return 3 if self.refused else 0
 
 
@@ -951,6 +1206,93 @@ def _live_lease_found(paths):
     return False
 
 
+# The job-level launch refusals that may clear without a person's action in
+# the engine (plan B8 step 3a): a job whose current directive was refused for
+# one of them gets a new directive only syncIntervalSeconds after it.
+BOUNDED_REFUSALS = ("worker_config_loading", "worker_token_missing", "worker_token_unchecked", "sandbox_unavailable",
+                    "fetch_failed", "worker_tmp_refused")
+
+
+def last_refusal(paths, n, did):
+    """(time, detail) of the last launch_not_started event of directive did
+    in J/events.jsonl, or None."""
+    path = os.path.join(jobs.job_dir(paths, n), "events.jsonl")
+    found = None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if '"launch_not_started"' not in line or did not in line:
+                    continue
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(e, dict) and e.get("type") == "launch_not_started" and e.get("directive") == did:
+                    found = (e.get("time"), e.get("detail") or e.get("reason") or "")
+    except OSError:
+        return None
+    return found
+
+
+def launch_record_path(paths, n, did):
+    return os.path.join(jobs.job_dir(paths, n), "results", did + ".launch")
+
+
+def launch_log_path(paths, n, did):
+    return os.path.join(jobs.job_dir(paths, n), "results", did + ".launch.log")
+
+
+def launch_log_open(paths, n, did):
+    """A write descriptor for J/results/<id>.launch.log, emptied, opened
+    without following a link; None when J/results is linked or cannot be
+    made, or the log cannot be opened."""
+    rdir = os.path.join(jobs.job_dir(paths, n), "results")
+    try:
+        if _linked_dir(jobs.job_dir(paths, n)) or _linked_dir(rdir):
+            return None
+        jobs._ensure(paths, rdir)
+        return os.open(launch_log_path(paths, n, did),
+                       os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), 0o600)
+    except (OSError, Refused):
+        return None
+
+
+def launch_log_line(paths, n, did):
+    """The launch's last non-empty output line (its refusal), at most 300
+    characters with control characters replaced, or "no output"."""
+    path = launch_log_path(paths, n, did)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return "no output"
+    try:
+        size = os.fstat(fd).st_size
+        os.lseek(fd, max(0, size - 65536), os.SEEK_SET)
+        data = os.read(fd, 65536)
+    except OSError:
+        data = b""
+    finally:
+        os.close(fd)
+    lines = [x.strip() for x in data.decode("utf-8", "replace").splitlines() if x.strip()]
+    if not lines:
+        return "no output"
+    return re.sub(r"[\x00-\x1f\x7f]", "?", lines[-1])[:300]
+
+
+def launch_ended(record):
+    """Whether the launch a launch record names has ended: its exit status was
+    seen at spawn, or its pid no longer runs with the recorded start time.
+    False when the record cannot tell (no record, no start time)."""
+    if not isinstance(record, dict):
+        return False
+    if isinstance(record.get("exit"), int) and not isinstance(record.get("exit"), bool):
+        return True
+    pid, start = record.get("pid"), record.get("start")
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1 or not isinstance(start, str):
+        return False
+    return fcaller.lstart(pid) != start
+
+
 def directive_open(paths, n, did):
     """Whether the job's current directive is still running or about to: it
     exists, has no result, its lease (when there is one) is not revoked, and
@@ -975,7 +1317,7 @@ def directive_open(paths, n, did):
 class JobPass:
     """One job's share of the pass, under its job lock."""
 
-    def __init__(self, p, n, job, holds=None, open_jobs=None):
+    def __init__(self, p, n, job, holds=None, open_jobs=None, holders=None):
         self.p = p
         self.paths = p.paths
         self.n = n
@@ -985,6 +1327,9 @@ class JobPass:
         self.moved = False
         self.holds = p.holds if holds is None else holds
         self.open_jobs = p.open_jobs if open_jobs is None else open_jobs
+        # Phase C's rescan under the global lock, whose slot indexes a launch
+        # takes the lowest free one from (create_directive).
+        self.holders = holders
         self._clone = None
         self._clone_event = False
         self.group_gone = True
@@ -1228,9 +1573,33 @@ class JobPass:
         del job
         return out
 
-    def built(self, sync=None):
+    def held_question(self, args):
+        """T:facts.held_question: the hold record of this job for the
+        pending answer's qid is held, and its directive is the job's current
+        one (plan 1c B12)."""
+        rec = fquestions.hold_of(self.paths, self.key, (args or {}).get("qid"))
+        did = self.job.get("directive")
+        return isinstance(rec, dict) and rec.get("hold") == "held" and isinstance(did, str) \
+            and rec.get("directive") == did
+
+    def failure_needs_person(self, result):
+        """T:facts.failure_needs_person: the result is a prepare directive's
+        (the directive it names has kind directive and stage prepare) and its
+        terminal_reason is a kind a retry cannot change (design step
+        invariant 10). The result's kind is read, never the live tree
+        (map-seams R5)."""
+        if not isinstance(result, dict) or result.get("terminal_reason") not in PREPARE_PERSON_KINDS:
+            return False
+        did = result.get("directive")
+        if not isinstance(did, str) or did != self.job.get("directive"):
+            return False
+        directive = _read_json(_directive_path(self.paths, self.n, did))
+        return isinstance(directive, dict) and directive.get("kind") == "directive" \
+            and directive.get("stage") == "prepare"
+
+    def built(self, sync=None, args=None, result=None):
         job = self.job
-        concurrency = self.p.num("concurrency", 1, 1)
+        concurrency = self.p.num("concurrency", 1, 1, maximum=4, clamp=True)
         max_open = self.p.num("maxOpenJobs", 5, 1)
         changes = job.get("pending_changes") or []
         return dict(self.built_1b(sync if sync is not None else {"pending_keys": None}), **{
@@ -1246,13 +1615,17 @@ class JobPass:
             "pr_merged_by_person": lambda: "pr_merged_by_person" in changes,
             "pr_closed_by_person": lambda: "pr_closed_by_person" in changes,
             "foreign_head_change": lambda: "foreign_head_change" in changes,
+            "interactive_presence": self.p.interactive_presence,
+            "executor_can_confirm": lambda: self.p.executor_can_confirm(job.get("state")),
+            "held_question": lambda: self.held_question(args),
+            "failure_needs_person": lambda: self.failure_needs_person(result),
         })
 
     def ctx(self, channel, caller, args=None, facts=None, result=None):
         """The one place next builds a job's Context: every 1b callable,
         confirm_writes and ctx.sync in every decision (plan 5.3)."""
         sync = self.sync_values()
-        return ftable.Context(built=self.built(sync), setting=jobs.setting, pass_id=self.p.pass_id,
+        return ftable.Context(built=self.built(sync, args, result), setting=jobs.setting, pass_id=self.p.pass_id,
                               channel=channel, caller=caller, now=ff.utc_now(), confirm_writes=self.confirm_writes,
                               sync=sync, args=dict(args or {}), facts=dict(facts or {}), result=result)
 
@@ -1317,13 +1690,14 @@ class JobPass:
             # Carry item 2: the handled caller effects run inside the same
             # try, after kill_current, so a failure keeps what the kill did.
             self.caller_effects(d, ctx, new, line, to_run)
-        except (fgit.GitFailed, fgit.CloneConfigChanged, Refused, ValueError, OSError) as e:
+        except (fgit.GitFailed, fgit.CloneConfigChanged, Refused, QuestionRefused, ValueError, OSError,
+                subprocess.SubprocessError) as e:
             # No write of a decision that did not apply may be sent: every
             # outbox item this decision recorded is dropped, and what the
             # kill did is kept (B14 steps 7 and 9).
             self.drop_recorded(before)
             self.keep_kill(new, killed or "snapshot" in handlers)
-            if isinstance(e, fgithub.IntentNotPending) or \
+            if isinstance(e, (fgithub.IntentNotPending, QuestionRefused)) or \
                     (d.row == "41" and isinstance(e, (fgithub.IntentChanged, IntentUnknown))):
                 # R68, R32: a confirm that names another intent, or an
                 # intent whose item is not found or not the one recorded,
@@ -1436,7 +1810,7 @@ class JobPass:
         # line), so a decision that fails leaves nothing but items
         # drop_recorded drops. The dropped intent and the labels_set line come
         # last, after every handler ran.
-        labels_line = self.parked_notices(d, new, frm, to) if frm != to else None
+        labels_line = self.parked_notices(d, new, frm, to, ctx) if frm != to else None
         names = set(h for h, _ in to_run) | set(ftable.EFFECTS[e][1] for e in d.effects
                                                if ftable.EFFECTS[e][0] == "handled")
         args = ctx.args or {}
@@ -1445,7 +1819,14 @@ class JobPass:
         # file before the job resumes (journal wave 3, open for B14).
         row44 = d.row == "44" and d.event == "person_answer" and "answer" not in names \
             and isinstance(args.get("qid"), str) and args["qid"].startswith("NI-") and isinstance(args.get("text"), str)
-        answers = "answer" in names or row44
+        # A worker question's answer (a q- id) goes to the clone's question
+        # store, never to the answers file, so the issue set stays (plan 1c
+        # B14 step 3; decisions Q1). Row 44 has no "record the answer"
+        # effect, so its store write runs after the handlers.
+        worker_answer = d.event == "person_answer" and isinstance(args.get("qid"), str) \
+            and bool(fquestions.STORE_QID.match(args["qid"]))
+        store44 = worker_answer and d.row == "44" and "answer" not in names
+        answers = ("answer" in names and not worker_answer) or row44
         if "revouch" in names or (answers and (d.row in ANSWER_FILE_ROWS or d.event == "person_answer")):
             # A spec-input source changes outside the sync, so the issue set
             # goes (plan 2.2). Before the answers file is written: deleting
@@ -1456,9 +1837,16 @@ class JobPass:
             path = os.path.join(sdir, "issue-set.json")
             if not _linked_dir(sdir) and os.path.lexists(path):
                 os.unlink(path)
+        ran = set()
         for h, effect in to_run:
-            if h not in CALLER_1B:
+            if h not in CALLER_1B + CALLER_1C:
                 continue
+            if h.startswith("question_") or h == "blocked_questions":
+                # One run per decision: a group may hold two of the row's
+                # effects (rows 67 and 67c).
+                if h in ran:
+                    continue
+                ran.add(h)
             if h == "pr_close":
                 pr = new.get("pr")
                 if isinstance(pr, int) and not isinstance(pr, bool) and pr >= 1:
@@ -1479,13 +1867,211 @@ class JobPass:
                 self.effect_hold(d, ctx, new, fields)
             elif h == "write":
                 self.effect_write(d, new, fields)
+            elif h == "prepare_reuse":
+                self.effect_prepare_reuse(d, fields)
+            elif h == "prepared":
+                self.effect_prepared(ctx, new, fields)
+            elif h == "rebootstrap":
+                self.effect_rebootstrap(new, fields)
+            elif h == "question_hold":
+                self.effect_question_hold(d, ctx)
+            elif h == "question_park":
+                self.effect_question_park(ctx)
+            elif h == "question_answer":
+                self.effect_question_answer(ctx)
+            elif h == "question_refuse":
+                self.effect_question_refuse(d, ctx)
+            elif h == "question_wait":
+                self.effect_question_wait(ctx)
+            elif h == "question_ask":
+                qid = self._qid(ctx)
+                if qid:
+                    self.p.items.append(("ask", self.n, qid))
+            elif h == "blocked_questions":
+                self.effect_blocked_questions(ctx, new, fields)
+        if "confirm_item" in names:
+            # After the handlers: row 40's hold_intent records the intent.
+            pi = new.get("pending_intent")
+            if isinstance(pi, dict) and isinstance(pi.get("id"), str):
+                self.p.items.append(("confirm", self.n, pi["id"]))
         if row44:
             fintake.effect_answer(self.paths, new, args["qid"], args["text"])
+        if store44:
+            self.store_answer(ctx, parked=True)
         old_pi = self.job.get("pending_intent")
         if "intent_clear" in names and isinstance(old_pi, dict) and new.get("pending_intent") is None:
             self.drop_intent(new, old_pi.get("id"))
         if labels_line is not None:
             jobs.append_event(self.paths, self.n, labels_line)
+
+    # 1c caller handlers (plan 1c B7 step 4) -------------------------------------
+    def effect_prepare_reuse(self, d, fields):
+        """Row 66 from prepare: the prepare directive it launches does the
+        snapshot, the reset and the fast-forward of a reused clone (it runs
+        git in the clone under its own lease, and finds a clone a failed first
+        prepare left, which job.json does not name). This handler records
+        which clone that is on the transition line: reuse_clone, the job's
+        worktree when it is a folder, else null (name Inferred)."""
+        if d.state != "prepare":
+            return
+        wt = self.job.get("worktree")
+        fields["reuse_clone"] = wt if isinstance(wt, str) and os.path.isdir(wt) and not os.path.islink(wt) \
+            else None
+
+    def effect_prepared(self, ctx, new, fields):
+        """Row 11: branch, goal_id, worktree and io_dir from the prepare
+        result's `prepared` (the prepare directive wrote the ignore rules, the
+        io folder and in/job.env). A result with no `prepared` (a seam body
+        under E) changes nothing."""
+        prepared = ctx.result.get("prepared") if isinstance(ctx.result, dict) else None
+        if not isinstance(prepared, dict):
+            return
+        for k in ("branch", "goal_id", "worktree", "io_dir"):
+            v = prepared.get(k)
+            if not isinstance(v, str) or not v:
+                raise Refused(f"prepare_result_invalid {k}")
+            new[k] = v
+            fields[k] = v
+
+    def effect_rebootstrap(self, new, fields):
+        """Row 32: the rerunOn re-bootstrap (decisions "The rerunOn
+        re-bootstrap"), the bootstrap commands run again when a file the
+        sync's merge changed matches a rerunOn glob. fields rebootstrap: ran
+        or skipped."""
+        import _flow_factory_prepare as fprepare
+        fields["rebootstrap"] = fprepare.rebootstrap(self.paths, new, self.p.record())
+
+    # 1c question handlers (plan 1c B13 step 2) ---------------------------------
+    def _qid(self, ctx):
+        qid = (ctx.args or {}).get("qid")
+        return qid if isinstance(qid, str) and fquestions.STORE_QID.match(qid) else None
+
+    def effect_question_hold(self, d, ctx):
+        """Row 67: the raised question's hold record becomes held from now,
+        for the job's current directive. The launcher's watch reads it and
+        suspends the stage timeout up to askHoldSeconds (B13 step 3). An
+        event with no qid (stored by hand, as B12's tests store one) has no
+        record to mark."""
+        qid = self._qid(ctx)
+        rec = fquestions.hold_of(self.paths, self.key, qid) if qid else None
+        if rec is None or rec.get("hold") is not None:
+            return
+        fquestions.set_hold(self.paths, self.job, qid, hold="held", held_since=ctx.now,
+                            directive=rec.get("directive") or self.job.get("directive"))
+
+    def effect_question_park(self, ctx):
+        """Row 67b: await must print PARK. With no heartbeat record await
+        already parks a null hold; beside a heartbeat record (a stale one:
+        no presence) it waits for the engine's decision, so the hold is
+        parked here (Inferred; plan B13 EX4 keeps it null with no heartbeat)."""
+        qid = self._qid(ctx)
+        rec = fquestions.hold_of(self.paths, self.key, qid) if qid else None
+        if rec is None or rec.get("hold") is not None:
+            return
+        if os.path.lexists(os.path.join(self.paths.fdir, "executors", "interactive.json")):
+            fquestions.set_hold(self.paths, self.job, qid, hold="parked")
+
+    def effect_question_answer(self, ctx):
+        """Row 67c: the held question's answer, through store_answer."""
+        self.store_answer(ctx)
+
+    def store_answer(self, ctx, parked=False):
+        """The one writer of a worker question's answer (rows 67c, 44 and the
+        rows that record the answer in needs_human; plan 1c B13 contract and
+        B14 step 3): the clone-config compare, then flow-question.sh answer
+        <qid> --choice <n> --journal with cwd the clone, the guarded
+        environment with the worker's settings tier and F/python-bin first
+        on PATH; then the hold answered, with the engine's answer_event,
+        which await compares with the store's answer. On the parked path
+        (parked) the qid must be one the job waits for (blocked_ids). A store
+        that already reads answered with the chosen option (a pass that
+        stopped after its store write) is not answered again, since
+        flow-question.sh refuses a question that is not open."""
+        args = ctx.args or {}
+        qid, choice = self._qid(ctx), args.get("choice")
+        if qid is None or not isinstance(choice, int) or isinstance(choice, bool) or choice < 1:
+            raise QuestionRefused(f"ANSWER_REFUSED=choice_invalid job={self.key} qid={args.get('qid')}")
+        if parked and qid not in fquestions.blocked_ids(self.job):
+            raise QuestionRefused(f"ANSWER_REFUSED=question_not_waiting job={self.key} qid={qid}")
+        if fquestions.hold_of(self.paths, self.key, qid) is None:
+            raise QuestionRefused(f"ANSWER_REFUSED=question_store_unwritable job={self.key} qid={qid} (no hold record)")
+        wt = self.job.get("worktree")
+        if not isinstance(wt, str) or not os.path.isdir(wt) or os.path.islink(wt):
+            raise QuestionRefused(f"ANSWER_REFUSED=question_store_unwritable job={self.key} qid={qid} (no clone)")
+        changed = fgit.config_changed(wt, os.path.join(self.jdir, "clone-config"))
+        if changed:
+            raise QuestionRefused(f"ANSWER_REFUSED=clone_config_changed job={self.key} qid={qid} "
+                                  f"file={changed[0]} key={changed[1]}")
+        stored = fquestions.read_store(self.paths, self.job, only=qid).records.get(qid)
+        if not self._store_answered(stored, choice):
+            interpreter = self.p.record().get("interpreter")
+            if not isinstance(interpreter, str) or not os.path.isabs(interpreter):
+                raise QuestionRefused(f"ANSWER_REFUSED=question_store_unwritable job={self.key} qid={qid} "
+                                      f"(no interpreter)")
+            env = fquestions.worker_tier_env(self.paths.fdir)
+            env["PATH"] = fquestions.python_bin(self.paths, interpreter) + os.pathsep + env.get("PATH", "")
+            try:
+                r = subprocess.run([os.path.join(ff.BIN_DIR, "flow-question.sh"), "answer", qid, "--choice",
+                                    str(choice), "--journal"], cwd=wt, env=env, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120, check=False)
+            except subprocess.TimeoutExpired:
+                raise QuestionRefused(f"ANSWER_REFUSED=question_store_unwritable job={self.key} qid={qid} (timed out)")
+            if r.returncode != 0:
+                raise QuestionRefused(f"ANSWER_REFUSED=question_store_unwritable job={self.key} qid={qid} "
+                                      f"(exit {r.returncode})")
+            stored = fquestions.read_store(self.paths, self.job, only=qid).records.get(qid)
+        answer = stored.get("answer") if isinstance(stored, dict) else None
+        if not isinstance(answer, str) or stored.get("status") != "answered":
+            raise QuestionRefused(f"ANSWER_REFUSED=question_store_unwritable job={self.key} qid={qid} "
+                                  f"(the store does not read answered)")
+        fquestions.set_hold(self.paths, self.job, qid, hold="answered",
+                            answer_event={"event": "person_answer", "choice": choice, "answer": answer, "at": ctx.now})
+
+    @staticmethod
+    def _store_answered(stored, choice):
+        """The store record already reads answered with option choice."""
+        if not isinstance(stored, dict) or stored.get("status") != "answered":
+            return False
+        options = stored.get("options")
+        return isinstance(options, list) and 1 <= choice <= len(options) \
+            and isinstance(stored.get("answer"), str) and stored["answer"] == options[choice - 1]
+
+    def effect_question_wait(self, ctx):
+        """Row 44q: the job stays parked until every blocked question has an
+        answer (open_questions_remaining comes from the seam until 1g); the
+        line names the ids still waiting."""
+        left = [q for q in fquestions.blocked_ids(self.job)
+                if (fquestions.hold_of(self.paths, self.key, q) or {}).get("hold") != "answered"
+                and q != self._qid(ctx)]
+        self.p.status("other", f"QUESTIONS_WAITING job={self.key} remaining={','.join(left) if left else 'none'}")
+
+    def effect_question_refuse(self, d, ctx):
+        """Row 67d: no held question of the current directive has that id;
+        the line is printed and nothing else changes."""
+        qid = (ctx.args or {}).get("qid")
+        self.p.status("refused", f"EVENT_REFUSED={d.event} job={self.key} row={d.row} no held question with that id "
+                                 f"qid={qid if isinstance(qid, str) and fquestions.QID.match(qid) else '?'}")
+
+    def effect_blocked_questions(self, ctx, new, fields):
+        """Rows 43 and 43qr: blocked_questions, the park's qid and every other
+        parked hold of the parked run's directive."""
+        new["blocked_questions"] = self.blocked_ids(ctx) or None
+        fields["blocked_questions"] = new["blocked_questions"]
+
+    def blocked_ids(self, ctx):
+        """The ids a park blocks on: the park's qid plus every other parked
+        hold of the parked run's directive, sorted."""
+        args = ctx.args or {}
+        ids = set()
+        qid = self._qid(ctx)
+        if qid:
+            ids.add(qid)
+        did = args.get("directive")
+        for rec in fquestions._records(self.paths, self.key, self.n):
+            if rec.get("hold") == "parked" and did and rec.get("directive") == did \
+                    and fquestions.STORE_QID.match(rec["id"]):
+                ids.add(rec["id"])
+        return sorted(ids)
 
     def judge(self, ctx):
         judge = (ctx.result or {}).get("judge") if isinstance(ctx.result, dict) else None
@@ -1500,6 +2086,9 @@ class JobPass:
                                                    "comments": ids})
             return
         args = ctx.args or {}
+        if isinstance(args.get("qid"), str) and fquestions.STORE_QID.match(args["qid"]):
+            self.store_answer(ctx, parked=True)
+            return
         fintake.effect_answer(self.paths, new, args.get("qid"), args.get("text") if isinstance(args.get("text"), str)
                               else "")
 
@@ -1645,7 +2234,7 @@ class JobPass:
         fgithub._sent(self.paths, self.n, path, item, effect)
         lines.append(f"WRITE_SKIPPED job={self.key} intent={iid} found={fgithub._found_text(effect)}")
 
-    def parked_notices(self, d, new, frm, to):
+    def parked_notices(self, d, new, frm, to, ctx=None):
         """B14 step 8: on entry to needs_info a label_add of labels.needsInfo;
         on entry to needs_human the needs-human notice and a label_add of
         labels.needsHuman; on entry to waiting_operator with reason
@@ -1664,6 +2253,8 @@ class JobPass:
             labels = []
         if to == "needs_human":
             fintake.effect_needs_human(self.paths, new, repo=repo, row=d.row)
+            if new.get("reason") == "question" and ctx is not None:
+                self.question_notice(d, ctx, new, repo)
         elif to == "waiting_operator" and new.get("reason") == "tier_confirm" and new.get("pending_keys"):
             fintake.effect_tier_confirm(self.paths, new, list(new["pending_keys"]), repo=repo, row=d.row)
         if to in LABELLED_PARKS:
@@ -1678,6 +2269,31 @@ class JobPass:
             # Appended by caller_effects once every other effect ran.
             return {"type": "labels_set", "job": self.key, "time": ff.utc_now(), "labels_set": list(labels)}
         return None
+
+    def question_notice(self, d, ctx, new, repo):
+        """Plan 1c B14: on entry to needs_human with reason question, one
+        question notice for the ids rows 43 and 43qr block on (the same ids
+        effect_blocked_questions sets, computed here because this notice is
+        recorded before the handlers run): each qid, its question and
+        options as the clone's store holds them, fenced as worker text by
+        fquestions.notice_lines, and the answer form of design runner L14.
+        Posted alongside the needs-human notice (Inferred: the plan names the
+        question notice and does not drop the other)."""
+        ids = self.blocked_ids(ctx)
+        if not ids:
+            return
+        parts = []
+        for qid in ids:
+            stored = fquestions.read_store(self.paths, self.job, only=qid).records.get(qid)
+            if not isinstance(stored, dict):
+                rec = fquestions.hold_of(self.paths, self.key, qid) or {}
+                stored = {"situation": rec.get("text") or "", "options": []}
+            parts.append(f"Question {qid}:")
+            parts += fquestions.notice_lines(stored)
+            parts.append(f"To answer it, comment /flow-factory answer {qid} followed by the number of the option "
+                         f"you choose.")
+            parts.append("")
+        fintake.effect_question_notice(self.paths, new, "\n".join(parts).rstrip("\n"), repo=repo, row=d.row)
 
     def replay(self):
         """B14 step 10: decide held_result's event once in the resume state,
@@ -1742,6 +2358,19 @@ class JobPass:
         self._clone = None
 
     def terminal(self, new):
+        # The job's questions are copied into J/questions-final before the
+        # clone can be reused (plan 1c B13 step 4). The copy never stops the
+        # terminal move: whatever goes wrong is a status line.
+        try:
+            for line in fquestions.copy_on_terminal(self.paths, self.job):
+                self.p.status("other", line)
+        except Exception as e:  # noqa: BLE001 - the job still ends
+            self.p.status("other", f"QUESTION_STORE_UNREADABLE job={self.key} question_copy_failed "
+                                   f"({' '.join(str(e).split())}) at=terminal")
+        # The read-only token leaves the job's gh folder (plan 1c B9 step 2).
+        jobs.remove_worker_token(self.job)
+        # The worker's temp folder goes too (lead decisions after waves 5-7).
+        jobs.remove_worker_tmp(self.job)
         try:
             fgit.copy_refs_to_main(self.paths.fdir, self.job.get("worktree"), self.paths.main, self.n)
         except (fgit.GitFailed, fgit.CloneConfigChanged) as e:
@@ -1786,6 +2415,9 @@ class JobPass:
             jobs.append_event(self.paths, self.n, dict({"type": "orphan_group", "job": self.key,
                                                         "pass": self.p.pass_id, "directive": did},
                                                        **entry, orphan_groups=new["orphan_groups"]))
+        # A killed launcher could not remove the read-only token; the job
+        # waits without it (plan 1c B9 step 2).
+        jobs.remove_worker_token(self.job)
         return gone
 
     def charged(self, job, did):
@@ -1868,7 +2500,7 @@ class JobPass:
         try:
             repo, login = self.repo(), self.login()
             reads = fcommands.marker_reads(self.paths, self.n, self.key)
-            for cmd in fcommands.scan(snap, self.job, self.p.perms, login, self.p.table, reads=reads):
+            for cmd in fcommands.scan(snap, self.job, self.p.perms, login, self.p.table, reads=reads, paths=self.paths):
                 for line in fcommands.store(self.paths, self.job, cmd, repo=repo, caller=self.p.me):
                     self.p.status("sync", line)
             # Only now has every command of this read been judged, so only
@@ -1877,13 +2509,7 @@ class JobPass:
             label = jobs.setting("flow.factory.label", "flow:factory")
             for note in fcommands.label_notes(snap, self.job, label):
                 fcommands.store_label_note(self.paths, self.job, note, repo=repo)
-            answers = _read_json(os.path.join(self.jdir, "answers.json")) \
-                if os.path.lexists(os.path.join(self.jdir, "answers.json")) else []
-            if not isinstance(answers, list):
-                raise Refused(f"answers_unreadable {os.path.join(self.jdir, 'answers.json')}")
-            data = ftext.issue_set(dict(snap, answers=[{"qid": a.get("qid"), "text": a.get("text")}
-                                                       for a in answers if isinstance(a, dict)]),
-                                   self.job.get("needs_info"), self.job.get("revouched_replies"))
+            data = self.issue_set_data(snap)
             sdir = os.path.join(self.jdir, "sync")
             jobs._ensure(self.paths, sdir)
             _atomic_write(os.path.join(sdir, "issue-set.json"),
@@ -1896,15 +2522,30 @@ class JobPass:
             self.job = dict(self.job, issue_digest=data["digest"], priority_high=high, updated_at=ff.utc_now())
             jobs.write_job(self.paths, self.job)
 
-    def sync_fingerprint(self):
+    def issue_set_data(self, snap):
+        """ftext.issue_set of the snapshot with the answers file read now
+        (sync_writes; wait computes the digest from it in memory, plan 1c
+        B16). An answers file that is not a list raises Refused."""
+        answers = _read_json(os.path.join(self.jdir, "answers.json")) \
+            if os.path.lexists(os.path.join(self.jdir, "answers.json")) else []
+        if not isinstance(answers, list):
+            raise Refused(f"answers_unreadable {os.path.join(self.jdir, 'answers.json')}")
+        return ftext.issue_set(dict(snap, answers=[{"qid": a.get("qid"), "text": a.get("text")}
+                                                   for a in answers if isinstance(a, dict)]),
+                               self.job.get("needs_info"), self.job.get("revouched_replies"))
+
+    def sync_fingerprint(self, digest=None):
         """sync_seen's value (plan 3.1, the github_change raise rule): a
         sha256 over the job's state, the 1b issue facts, issue_digest and the
-        ids of the comments and events observed; None with no entry."""
+        ids of the comments and events observed; None with no entry. digest
+        replaces job.json's issue_digest (wait's in-memory digest, plan 1c
+        B16; None: job.json's value)."""
         entry = self.p.issue_sync.get(self.n)
         if entry is None:
             return None
         snap = entry["snapshot"]
-        data = {"state": self.job.get("state"), "facts": self.issue_facts(), "issue_digest": self.job.get("issue_digest"),
+        data = {"state": self.job.get("state"), "facts": self.issue_facts(),
+                "issue_digest": self.job.get("issue_digest") if digest is None else digest,
                 "comments": sorted(c.get("id") for c in snap.get("comments") or [] if isinstance(c.get("id"), int)),
                 "events": sorted(e.get("id") for e in snap.get("events") or [] if isinstance(e.get("id"), int))}
         return hashlib.sha256(json.dumps(data, sort_keys=True).encode("utf-8")).hexdigest()
@@ -1930,6 +2571,9 @@ class JobPass:
             jobs.write_job(self.paths, self.job)
             jobs.append_event(self.paths, self.n, {"type": "pending_changes", "job": self.key, "pass": self.p.pass_id,
                                                    "added": added, "pending_changes": changes + added})
+        # The engine's poll count, before any event (plan 1c B13 contract):
+        # a hold that must park is parked before an answer to it is decided.
+        self.hold_count()
         pending = self.load_pending()
         order = self.p.table.data["event_order"]
         seen = self.sync_fingerprint()
@@ -1962,10 +2606,67 @@ class JobPass:
                     self.run_engine_event("sync_tick")
             elif event == "launch_due":
                 continue
+            elif event == "question_stored":
+                self.question_scan()
             for name, rec in pending.get(event, []):
                 if self.moved:
                     return
                 self.apply_pending(event, name, rec)
+
+    def _worker_state(self):
+        """Whether the job is in a state question_stored occurs in and names
+        a clone that is a real folder (no clone yet: no store to read)."""
+        occurs = self.p.table.events.get("question_stored", {}).get("occurs_in", [])
+        wt = self.job.get("worktree")
+        return self.job.get("state") in occurs and isinstance(wt, str) and os.path.isdir(wt) \
+            and not os.path.islink(wt)
+
+    def hold_count(self):
+        """count_polls for the job's held questions, with this pass's
+        interactive_presence; one status line per park or refused read."""
+        if not self._worker_state():
+            return
+        for line in fquestions.count_polls(self.paths, self.job, self.p.interactive_presence()):
+            word, _, rest = line.partition(" ")
+            self.p.status("other", f"{word.upper()} {rest}")
+
+    def question_scan(self):
+        """T:events.question_stored, raised by the scan of the job's clone
+        store (plan 1c B13 contract): for each blocking open question of the
+        job's issue with no J/questions/<qid>.json, the hold record is written
+        under the job lock, then the event is decided; one decided later (a
+        fact failed or is unbuilt) is stored for the next pass, since the
+        record keeps the scan from raising it again."""
+        if not self._worker_state():
+            return
+        s = fquestions.scan(self.paths, self.job)
+        for name, why in s.refused:
+            self.p.status("other", f"QUESTION_STORE_REFUSED job={self.key} file={name} reason={why}")
+        if s.unreadable:
+            self.p.status("other", f"QUESTION_STORE_UNREADABLE job={self.key} {s.unreadable}")
+        for q in s.questions:
+            if self.moved:
+                return
+            qid = q["id"]
+            if os.path.lexists(os.path.join(self.jdir, "questions", qid + ".json")):
+                continue
+            try:
+                fquestions.write_raised(self.paths, self.job, q)
+            except Refused as r:
+                self.p.status("other", f"QUESTION_STORE_REFUSED job={self.key} {' '.join(str(r).split()[1:])}")
+                continue
+            if self.decide("question_stored", "engine", None, args={"qid": qid}) in ("failed", "blocked"):
+                jobs.store_pending(self.paths, self.n, "question_stored", {"qid": qid}, "engine",
+                                   {"pid": os.getpid(), "start": "", "ancestry": []}, {})
+
+    def result_lines(self, did, result):
+        """The question line a run's result names (the launcher's
+        question_store_refused or question_unanswered detail), printed by the
+        pass that applies the result."""
+        detail = result.get("detail") if isinstance(result, dict) else None
+        if isinstance(detail, str) and detail.startswith("question_"):
+            word, _, rest = detail.partition(" ")
+            self.p.status("other", f"{word.upper()} job={self.key} directive={did} {rest}")
 
     def run_engine_event(self, event):
         self.unvouched = True
@@ -2010,7 +2711,7 @@ class JobPass:
 
     def apply_pending(self, event, name, rec):
         args = rec.get("args") or {}
-        is_result = event in STAGE_EVENTS or event.startswith("judge_")
+        is_result = event in RESULT_EVENTS or event.startswith("judge_")
         if is_result:
             did = args.get("directive")
             why = self.directive_check(did)
@@ -2029,6 +2730,8 @@ class JobPass:
         comment = rec.get("comment") if isinstance(rec.get("comment"), dict) else {}
         self.event_at = comment.get("created_at") or rec.get("raised_at")
         result = _read_json(_result_path(self.paths, self.n, args.get("directive"))) if is_result else None
+        if is_result:
+            self.result_lines(args.get("directive"), result)
         outcome = self.decide(event, rec.get("channel"), rec.get("caller"), args=args, facts=facts,
                               result=result if isinstance(result, dict) else None)
         if outcome in ("applied", "nomove", "refused"):
@@ -2169,13 +2872,15 @@ class JobPass:
                                                "directive": did, "outcome": record.get("outcome"),
                                                "event": record.get("event")})
         event = record.get("event")
-        if event in STAGE_EVENTS:
+        if event in RESULT_EVENTS:
             self.unvouched = True
-            if self.decide(event, "launcher", None, args={"directive": did, "outcome": record.get("outcome")},
-                           facts={}, result=record) in ("failed", "blocked"):
+            args = {"directive": did, "outcome": record.get("outcome")}
+            if event == "worker_parked":
+                args["qid"] = record.get("parked_qid")
+            self.result_lines(did, record)
+            if self.decide(event, "launcher", None, args=args, facts={}, result=record) in ("failed", "blocked"):
                 caller = {"pid": line["caller_pid"], "start": line["caller_start"], "ancestry": []}
-                jobs.store_pending(self.paths, self.n, event, {"directive": did, "outcome": record.get("outcome")},
-                                   "launcher", caller, {})
+                jobs.store_pending(self.paths, self.n, event, args, "launcher", caller, {})
         elif record.get("outcome") == "usage_limit":
             self.pause_usage()
         return "drop"
@@ -2194,7 +2899,7 @@ class JobPass:
         grace (A+11). A claimed directive whose launcher never wrote a lease
         within leaseSeconds expires the same way, with nothing to kill."""
         did = self.job.get("directive")
-        if not did or not directive_open(self.paths, self.n, did):
+        if not did or not self.current_open(did):
             if self.job.get("lease_grace"):
                 self.write_grace(None)
             return
@@ -2208,6 +2913,7 @@ class JobPass:
             if since is None or now - since < lease_seconds:
                 return
             self.group_gone = True
+            jobs.remove_worker_token(self.job)
         else:
             beat = _epoch(lease.get("heartbeat_at"))
             if beat is not None and now - beat < lease_seconds:
@@ -2233,6 +2939,52 @@ class JobPass:
             self.job["updated_at"] = ff.utc_now()
             jobs.write_job(self.paths, self.job)
 
+    def current_open(self, did):
+        """directive_open, except that a directive with no lease is not open
+        once the engine has decided the stage's relaunch (job.relaunch, which
+        any relaunch row sets; with no lease it is the expiry of a directive
+        whose launcher never wrote one): the relaunch is the stage's next
+        directive, and the expired one is not expired again by every later
+        pass."""
+        if not directive_open(self.paths, self.n, did):
+            return False
+        if self.job.get("relaunch") and not os.path.lexists(_lease_path(self.paths, self.n, did)):
+            return False
+        return True
+
+    def unclaimed_ended(self, did):
+        """Whether the current directive's launch ended without claiming it:
+        started_at null, no lease, and its launch record shows the process
+        gone. A launch refused before it read the directive writes no event;
+        such a directive takes launch_due again (unclaimed_restart). False
+        when the launch still runs, it claimed the directive, or no record
+        tells (that directive is left to the lease expiry)."""
+        directive = _read_json(_directive_path(self.paths, self.n, did))
+        if not isinstance(directive, dict) or directive.get("started_at") is not None:
+            return False
+        if os.path.lexists(_lease_path(self.paths, self.n, did)):
+            return False
+        return launch_ended(_read_json(launch_record_path(self.paths, self.n, did)))
+
+    def unclaimed_restart(self, did):
+        """After launch_due chose a launching row for a directive whose launch
+        ended unclaimed: remove its launch record (a second pass then sees
+        none and starts nothing), record the launch's last output line as a
+        launch_not_started event, and return the same id, which phase C
+        starts again. No attempt is counted and the slot stays. None when the
+        record cannot be removed."""
+        try:
+            os.unlink(launch_record_path(self.paths, self.n, did))
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return None
+        line = launch_log_line(self.paths, self.n, did)
+        jobs.append_event(self.paths, self.n, {"type": "launch_not_started", "job": self.key, "pass": self.p.pass_id,
+                                               "directive": did, "reason": "launch_ended_unclaimed", "detail": line})
+        self.p.status("other", f"LAUNCH_RESTARTED directive={did} after: {line}")
+        return did
+
     def write_grace(self, value):
         self.job = dict(self.job, lease_grace=value, updated_at=ff.utc_now())
         jobs.write_job(self.paths, self.job)
@@ -2242,8 +2994,14 @@ class JobPass:
         """launch_due for this job, under the global and the job lock. Returns
         the directive id to start once the locks are released, or None."""
         did = self.job.get("directive")
-        if did and directive_open(self.paths, self.n, did):
-            return None
+        # A directive whose launch ended without claiming it takes the same
+        # choice as a new launch (the tier, cost and protected guards and the
+        # worker pre-check), and a launching row starts it again.
+        reuse = None
+        if did and self.current_open(did):
+            if not self.unclaimed_ended(did):
+                return None
+            reuse = did
         if self.unapplied_results():
             return None
         state = self.job["state"]
@@ -2271,19 +3029,25 @@ class JobPass:
             line = self.worker_precheck(state)
             if line:
                 return None
-        elif body is None and not (kind == "judge" and state == "intake"):
-            # The intake judge is launched for real (B14 step 11); other
-            # judges and engine directives keep the seam body until their
-            # phase.
+        elif body is None and not (kind == "judge" and state == "intake") \
+                and not (kind == "directive" and state == "prepare"):
+            # The intake judge (B14 step 11) and the prepare directive (1c
+            # B7) are launched for real; other judges and engine directives
+            # keep the seam body until their phase.
             sys.stderr.write(f"SEAM_MISSING=bodies:{kind}:{state} state={state} event=launch_due\n")
             return None
         made = {}
 
         def launch(new):
+            if reuse is not None:
+                made["id"] = reuse
+                return
             made["id"] = self.create_directive(new, state, kind, body)
 
         if self.apply(d, ctx, launch=launch) != "applied":
             return None
+        if reuse is not None:
+            return self.unclaimed_restart(reuse) if body is None else None
         return made.get("id") if body is None else None
 
     def record_decision(self, d, state):
@@ -2321,17 +3085,20 @@ class JobPass:
             if not jobs.PENDING_NAME.match(x):
                 continue
             event = x.split("-", 1)[1][:-len(".json")]
-            if event in STAGE_EVENTS or event.startswith("judge_"):
+            if event in RESULT_EVENTS or event.startswith("judge_"):
                 return True
         return False
 
     def worker_precheck(self, stage):
         """A status line when a worker launch would only be refused: the stage
         budget is unset (missing or not positive) or has no room for another
-        run, or the prompt template is missing. None when the launch may go
-        ahead."""
+        run, the prompt template is missing, a record-level sandbox refusal
+        holds (jobs.worker_launch_refusal: P16, the settings fingerprint,
+        allowedHosts, mcpConfig), or the job's current directive was refused
+        for a job-level reason less than syncIntervalSeconds ago (plan B8 step
+        3a). None when the launch may go ahead."""
         budget = self.p.setting(f"flow.factory.worker.stages.{stage}.maxBudgetUsd")
-        line = jobs.worker_budget_paused(self.key, stage, budget, self.job)
+        line = jobs.worker_budget_paused(self.key, stage, budget, self.job, jobs.hold_reserve(self.p.record()))
         if line:
             self.p.status("budget", line)
             return line
@@ -2341,6 +3108,23 @@ class JobPass:
                     f"{template}.prompt.md to the plugin")
             self.p.status("other", line)
             return line
+        refusal = jobs.worker_launch_refusal(self.p.record())
+        if refusal:
+            reason, words, nxt = refusal
+            line = f"PAUSED {reason} job={self.key} stage={stage}{' ' + words if words else ''} next: {nxt}"
+            self.p.status("other", line)
+            return line
+        did = self.job.get("directive")
+        directive = _read_json(_directive_path(self.paths, self.n, did)) if did else None
+        reason = directive.get("not_started_reason") if isinstance(directive, dict) else None
+        if reason in BOUNDED_REFUSALS:
+            last = last_refusal(self.paths, self.n, did)
+            at = _epoch(last[0]) if last else None
+            if at is not None and time.time() - at < self.p.num("syncIntervalSeconds", 60):
+                first = (last[1] or reason).splitlines()
+                line = f"PAUSED {reason} job={self.key} stage={stage} next: {' '.join(first)}"
+                self.p.status("other", line)
+                return line
         return None
 
     def start_mode(self, stage, job=None):
@@ -2384,7 +3168,8 @@ class JobPass:
             "prompt_template": (f"templates/factory/{'resume' if mode == 'resume' else stage}.prompt.md"
                                 if worker else None),
             "model": None,
-            "timeout_seconds": int(_number(timeout, DEFAULT_TIMEOUT_SECONDS, 1)) if worker else None,
+            "timeout_seconds": int(_number(timeout, DEFAULT_TIMEOUT_SECONDS, 1)) if worker
+            else (int(BOOTSTRAP_TIMEOUT_SECONDS) if kind == "directive" and stage == "prepare" else None),
             "allowed_tools": ([t for t in tools if isinstance(t, str)] if isinstance(tools, list) else [])
             if worker else None,
             "max_budget_usd": None, "snapshot_ref": snapshot_ref, "started_at": None, "not_started_reason": None}
@@ -2395,10 +3180,14 @@ class JobPass:
         new["directive"] = did
         new["relaunch"] = None
         new["lease_grace"] = None
-        if new.get("holds_slot") is not True:
+        if new.get("holds_slot") is not True or jobs.slot_index(new) is None:
+            # The lowest index no other holder has, from the rescan under the
+            # global lock (decisions "A slot number is the lowest free
+            # number"); a holder recorded with no index takes one here too.
             new["holds_slot"] = True
+            new["slot"] = jobs.free_slot(self.holders if self.holders is not None else [], self.n)
             jobs.append_event(self.paths, self.n, {"type": "slot", "job": self.key, "pass": self.p.pass_id,
-                                                   "taken": True})
+                                                   "taken": True, "index": new["slot"]})
         if body is not None:
             self.inline_body(did, body)
         return did
@@ -2427,25 +3216,29 @@ def _usage(message):
     return 2
 
 
-def cmd_next(argv):
-    executor = None
-    args = list(argv)
-    while args:
-        a = args.pop(0)
-        if a == "--executor":
-            if not args:
-                return _usage("--executor needs interactive or headless")
-            executor = args.pop(0)
-        elif a.startswith("--executor="):
-            executor = a.split("=", 1)[1]
-        else:
-            return _usage(f"unknown argument {a}")
-    if executor is None:
-        return _usage("--executor interactive|headless is required")
-    if executor not in ("interactive", "headless"):
-        return _usage(f"--executor must be interactive or headless, not {executor}")
-    started = time.time()
+def print_result(result):
+    """next's stdout: each status line as {"status": ...} JSON, then the
+    person item lines, then the final word."""
+    word, lines, items = result
+    for line in lines:
+        print(json.dumps({"status": line}, separators=(",", ":")))
+    for line in items:
+        print(line)
+    print(word)
+    sys.stdout.flush()
+
+
+def next_pass(executor, started=None):
+    """One pass of next for the executor, printing nothing; returns the
+    Pass, whose result() gives the final word, the status lines and the
+    person items, and whose refused says whether the table refused a move
+    (plan 1c B15 step 1; B17's run calls it in process)."""
+    started = time.time() if started is None else started
     paths = jobs.resolve()
+    if executor == "interactive":
+        # The session's presence (design interactive_executor L20): one
+        # heartbeat per pass, never from a worker's claude (plan B11 step 3).
+        fexec.write_heartbeat(paths)
     p = Pass(paths, executor, started)
     # The read-only git commands that compute this pass's facts end by the
     # pass's deadline; commands that change a clone are not cut off.
@@ -2468,4 +3261,34 @@ def cmd_next(argv):
             jobs.write_state(paths, state)
         p.paused_until = p.pending_pause
     p.phase_c()
-    return p.output()
+    return p
+
+
+def cmd_next(argv):
+    # Inside a sandboxed Bash, before any GitHub call or launch (decisions
+    # O5; plan 1c B18 step 1): the launcher it would start could stay in the
+    # session's sandbox.
+    line = fcaller.sandboxed_refusal()
+    if line:
+        raise Refused(line)
+    executor = None
+    args = list(argv)
+    while args:
+        a = args.pop(0)
+        if a == "--executor":
+            if not args:
+                return _usage("--executor needs interactive or headless")
+            executor = args.pop(0)
+        elif a.startswith("--executor="):
+            executor = a.split("=", 1)[1]
+        elif a == "--scheduled":
+            # Claims the launch context FLOW_FACTORY_LAUNCH_CONTEXT names; main
+            # checked the claim before the enabled gate (plan 1c B17 step 3a).
+            pass
+        else:
+            return _usage(f"unknown argument {a}")
+    if executor is None:
+        return _usage("--executor interactive|headless is required")
+    if executor not in ("interactive", "headless"):
+        return _usage(f"--executor must be interactive or headless, not {executor}")
+    return next_pass(executor).output()

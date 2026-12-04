@@ -232,15 +232,16 @@ AGENTS (10)
   ├── verdict-judge (independent acceptance criteria evaluation; sees test inputs, never the diff)
   └── goal-evaluator-judge (loop-time verdict for FlowGoals)
 
-COMMANDS (23)
-  Work / intent (17) — the commands you drive:
+COMMANDS (24)
+  Work / intent (18) — the commands you drive:
   ├── flow (universal dispatcher)
   ├── start, commit, pr, issue
   ├── review, address
   ├── merge, release, resolve
   ├── status, learn
   ├── setup, explain
-  └── brainstorm, debug, design
+  ├── brainstorm, debug, design
+  └── factory (the interactive executor of the flow factory)
   Runtime / admin (6) — inspect & debug the layer Flow manages for you:
   └── goal, workflow, trigger, run, resume, watch
 
@@ -446,6 +447,7 @@ Per-command tier tables make the safety boundary explicit at the point of use. R
 | `/flow:brainstorm [topic]` | Explore approaches before implementation |
 | `/flow:debug [error]` | Structured debugging with root cause analysis |
 | `/flow:design [feature]` | Architecture discussion and design validation |
+| `/flow:factory run\|loop\|runner start` | Drive the flow factory from the session: `run` starts the due workers, asks a worker's blocking question at once and confirms held writes; `loop` writes a `/loop` prompt; `runner start` starts the headless runner |
 
 ### Advanced / runtime internals
 

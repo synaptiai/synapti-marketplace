@@ -3095,10 +3095,17 @@ if _want tg-fac-sourcing; then
   _tg_fac_traced FLOW_FACTORY_JOB=job-1 "$(TG_FAC_PAYLOAD 'gh issue comment 5 --body hi')"
   _expect_ask "(tiers.issueUpdate)"
   e2e_expect_equal no "$(_tg_trace_has_lib)" "sourced for a command without factory text"
-  # Factory text, no variable, no factory directory: not sourced.
-  for C in 'flow-factory.sh status' 'python3 bin/_flow_factory.py next' 'ls docs/factory' 'gh issue comment 5 --body "/flow-factory retry"'; do
+  # Factory text, no variable, no factory directory: not sourced, unless
+  # the text names the engine or a sessions folder, for the session rules
+  # that run in every repository (plan B11 step 2: the mode record, the
+  # sessions folder, and the person-call rule outside a factory).
+  for C in 'ls docs/factory' 'ls bin/flow-fac*.sh'; do
     _tg_fac_traced "$(TG_FAC_PAYLOAD "$C")"
     e2e_expect_equal no "$(_tg_trace_has_lib)" "sourced outside a factory for: $C"
+  done
+  for C in 'flow-factory.sh status' 'python3 bin/_flow_factory.py next' 'gh issue comment 5 --body "/flow-factory retry"'; do
+    _tg_fac_traced "$(TG_FAC_PAYLOAD "$C")"
+    e2e_expect_equal yes "$(_tg_trace_has_lib)" "sourced outside a factory, for the session rules: $C"
   done
   _expect_ask "(tiers.issueUpdate)"
   # Factory text and each variable: sourced.
@@ -3107,8 +3114,9 @@ if _want tg-fac-sourcing; then
     e2e_expect_equal yes "$(_tg_trace_has_lib)" "sourced with $V set"
     _expect_silent_allow
   done
-  # An empty variable is not set.
-  _tg_fac_traced FLOW_FACTORY_JOB= "$(TG_FAC_PAYLOAD 'flow-factory.sh status')"
+  # An empty variable is not set: no factory rules, only the session rules
+  # for a text naming the engine, and nothing for one with other factory text.
+  _tg_fac_traced FLOW_FACTORY_JOB= "$(TG_FAC_PAYLOAD 'ls docs/factory')"
   e2e_expect_equal no "$(_tg_trace_has_lib)" "sourced with FLOW_FACTORY_JOB empty"
   # The factory directory of the repository: sourced for factory text only.
   mkdir -p "$E2E_REPO/.flow/factory"
@@ -3194,10 +3202,12 @@ EOF"
     || _flow_assert_fail "tg-fac-sourcing: could not add the worktree"
   _tg_fac_traced "$(TG_FAC_PAYLOAD 'flow-factory.sh status' "$E2E_DIR/linked")"
   e2e_expect_equal yes "$(_tg_trace_has_lib)" "sourced from a linked worktree of a factory repository"
-  # Another repository without one: not sourced.
+  # Another repository without one: not sourced, except for the session rules.
   ( _e2e_git_env; cd "$E2E_DIR" && git init -q other ) || _flow_assert_fail "tg-fac-sourcing: could not make the other repository"
-  _tg_fac_traced "$(TG_FAC_PAYLOAD 'flow-factory.sh status' "$E2E_DIR/other")"
+  _tg_fac_traced "$(TG_FAC_PAYLOAD 'ls docs/factory' "$E2E_DIR/other")"
   e2e_expect_equal no "$(_tg_trace_has_lib)" "sourced in a repository without a factory directory"
+  _tg_fac_traced "$(TG_FAC_PAYLOAD 'flow-factory.sh status' "$E2E_DIR/other")"
+  e2e_expect_equal yes "$(_tg_trace_has_lib)" "sourced in a repository without a factory directory, for the session rules"
   e2e_expect_clean_edges
 fi
 
@@ -3221,8 +3231,10 @@ if _want tg-fac-call-site; then
   _tg_run FLOW_FACTORY_JOB=job-1 'gh pr merge 7 --repo o/r --squash && git push && flow-factory.sh status'
   e2e_expect_equal deny "$(_tg_fac_decision)" "decision for a command that also merges and pushes"
   e2e_expect_equal "" "$(_tg_trail)" "trail files"
-  # Without a variable or a factory directory the rules are not reached.
-  _tg_run 'flow-factory.sh confirm issue-5-j1-note-1'
+  # Without a variable or a factory directory the factory rules are not
+  # reached, and a command that names neither the engine nor a sessions
+  # folder does not load the file at all.
+  _tg_run 'ls docs/factory'
   _expect_silent_allow
   e2e_expect_clean_edges
 fi
@@ -3244,13 +3256,15 @@ fi
 # --- T46: the suite's own environment does not reach a scenario -------------
 if _want tg-suite-env; then
   _tg_setup tg-suite-env feature/issue-42-x '{"tiers":{"issueUpdate":"confirm"}}' \
-    "FLOW_FACTORY_JOB, _DIRECTIVE, _IO, _MAIN and XDG_STATE_HOME exported in the shell that runs the test: an ordinary gh issue comment with factory text is decided as without them (it asks, and lib/tier-factory.sh is not sourced), and none of them is in a scenario's environment (T46)"
+    "FLOW_FACTORY_JOB, _DIRECTIVE, _IO, _MAIN and XDG_STATE_HOME exported in the shell that runs the test: an ordinary gh issue comment with factory text (/factory) is decided as without them (it asks, and lib/tier-factory.sh is not sourced), and none of them is in a scenario's environment (T46)"
   TG_SAVE=""
   for V in FLOW_FACTORY_JOB FLOW_FACTORY_DIRECTIVE FLOW_FACTORY_IO FLOW_FACTORY_MAIN XDG_STATE_HOME; do
     if [ -n "${!V+x}" ]; then TG_SAVE="$TG_SAVE $V=$(printf '%q' "${!V}")"; fi
   done
   export FLOW_FACTORY_JOB=job-1 FLOW_FACTORY_DIRECTIVE=d-1 FLOW_FACTORY_IO="$E2E_DIR/io" FLOW_FACTORY_MAIN="$E2E_REPO" XDG_STATE_HOME="$E2E_DIR/state"
-  _tg_run SHELLOPTS=xtrace 'gh issue comment 5 --body "/flow-factory retry"'
+  # /factory is factory text that loads the rules only in a factory (the
+  # session rules need flow-factory or _flow_factory, plan B11 step 2).
+  _tg_run SHELLOPTS=xtrace 'gh issue comment 5 --body "/factory retry"'
   _expect_ask "(tiers.issueUpdate)"
   case "$E2E_ERR" in *lib/tier-factory.sh*) _e2e_result fail "lib/tier-factory.sh not sourced" ;; *) _e2e_result pass "lib/tier-factory.sh not sourced" ;; esac
   _e2e_exec env

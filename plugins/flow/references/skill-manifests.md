@@ -17,6 +17,7 @@ Commands cannot preload skills from frontmatter, so each command with Required S
 | `/flow:debug` | debugging-patterns, change-classification, goal-contract-capture, goal-evaluator, goal-lifecycle, run-state-management | 0 | 6 | 631 |
 | `/flow:design` | architecture-patterns, capability-discovery, specification-capture | 0 | 3 | 297 |
 | `/flow:explain` | (none) | 0 | 0 | 0 |
+| `/flow:factory` | (none) | 0 | 0 | 0 |
 | `/flow:flow` | (none) | 0 | 0 | 0 |
 | `/flow:goal` | goal-contract-capture, goal-evaluator, goal-lifecycle, goal-evidence-ledger | 0 | 4 | 400 |
 | `/flow:issue` | issue-crafting | 0 | 1 | 110 |
@@ -66,12 +67,12 @@ Commands cannot preload skills from frontmatter, so each command with Required S
 | pr-lifecycle | dispatched · reference-only | 596 | Reference document describing PR lifecycle: pre-flight gates (4 conditions), verification gate (5 conditi... |
 | preflight-checks | dispatched · reference-only | 543 | Reference document describing six pre-flight checks (clean git state, not detached HEAD, gh auth, issue e... |
 | run-state-management | dispatched | 588 | Manage FlowRun state at `<runtime dir>/runs/<ISO-timestamp-id>/run.yaml` — create runs at command entry... |
-| runtime-verification | dispatched | 599 | Verify code works at runtime through build verification (mandatory), LSP diagnostics, ad-hoc verification... |
+| runtime-verification | dispatched | 600 | Verify code works at runtime through build verification (mandatory), LSP diagnostics, ad-hoc verification... |
 | specification-capture | dispatched | 600 | Capture the four specification elements (non-goals, failure modes, interface contracts, risk map) for an... |
 | tdd-patterns | dispatched | 576 | Guide test-driven development through the mandatory Red-Green-Refactor cycle: a test is RED only when it... |
 | team-coordination | dispatched · reference-only | 589 | Coordinate agent teams for adversarial review (paired skeptic/verifier per facet, disposition-only challe... |
 | trigger-policy | dispatched | 596 | Enforce FlowTrigger safety rules — no autonomous merge, no recursive trigger creation, max active trigger... |
-| visual-verification | dispatched | 595 | Verify UI-facing changes by running a screenshot-analyze-verify loop across configured viewports, with a... |
+| visual-verification | dispatched | 600 | Verify UI-facing changes by running a screenshot-analyze-verify loop across configured viewports, with a... |
 | workflow-validation | dispatched | 587 | Validate a FlowWorkflow YAML at `plugins/flow/workflows/<id>.workflow.yaml` against `schemas/v1/workflow.... |
 <!-- END GENERATED: skills -->
 

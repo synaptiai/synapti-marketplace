@@ -19,6 +19,27 @@
       "type": "string",
       "pattern": "^(/|~/|\\$TMPDIR/)"
     },
+    "worker_area": {
+      "description": "This repository's worker area, <worktreeRoot>/<owner>_<repo>-<hash of the main checkout's path>, written once by the first prepare or probe that needs it; the engine refuses to prepare a job when the area it resolves is another. Removed only by probe --environment --reset-worker-area. A copy made by probe --export writes the user's home as ~ and a temporary folder as $TMPDIR.",
+      "type": "string",
+      "pattern": "^(/|~/|\\$TMPDIR/)"
+    },
+    "sessions_root": {
+      "description": "The state root that holds the sessions' permission-mode records (<root>/flow-factory/sessions/modes), written with worker_area and removed with it; the engine reads mode records only under it. probe --export leaves it out.",
+      "type": "string",
+      "pattern": "^/"
+    },
+    "launch_context_approval": {
+      "description": "The one-time approval of a new launch context (decisions O11), written by probe --environment --approve-launch-context from a person's terminal: the sha256 of the plist and of the cron line runner print-launchd and print-cron print there, and when. P13's paid part in that context uses it up; one older than 3600 s is ignored and removed. probe --export leaves it out.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["launchd_sha256", "cron_sha256", "written_at"],
+      "properties": {
+        "launchd_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "cron_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "written_at": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$" }
+      }
+    },
     "groups": {
       "description": "Each probe group, with the values its results were keyed on and when it ran. A group whose keyed values change is out of date.",
       "type": "object",
@@ -60,7 +81,7 @@
       "additionalProperties": false,
       "properties": {
         "keyed_on": {
-          "description": "Tool versions and other values the results depend on, for example claude_version, gh_version, git_version, interpreter, permission_mode, sandbox.",
+          "description": "Tool versions and other values the results depend on, for example claude_version, gh_version, git_version, interpreter, permission_mode, sandbox; the environment group's worker_token_sha256 (a prefix of the read-only token's sha256, never the token) and the platform group's worker_settings_sha256 (the fingerprint of the worker sandbox settings).",
           "type": "object",
           "minProperties": 1,
           "additionalProperties": { "type": "string", "minLength": 1 }
@@ -94,6 +115,23 @@
           "type": "boolean"
         },
         "evidence": { "type": "string" },
+        "facts": {
+          "description": "What a run saw that the engine reads back, never a token: P3's worker_token (the repository and API base a go token check sent its writes to, for the automatic environment re-run's write check), P16's hooks_sandboxed, and P14's polls (the await calls its run made, for polls_within_limit) and per_poll_usd (the run's cost_usd over its num_turns, rounded up to the millionth, which the hold reserve reads).",
+          "type": "object",
+          "properties": {
+            "worker_token": {
+              "type": "object",
+              "required": ["repo", "api"],
+              "additionalProperties": false,
+              "properties": {
+                "repo": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$" },
+                "api": { "type": "string", "pattern": "^https?://" }
+              }
+            },
+            "polls": { "type": "integer", "minimum": 1 },
+            "per_poll_usd": { "type": "number", "minimum": 0 }
+          }
+        },
         "evidence_history": {
           "description": "The earlier evidence folders this entry still draws on: a later run that keeps parts or writes an earlier run recorded points evidence at its own folder and lists the earlier ones here. The export copies them all.",
           "type": "array",

@@ -29,6 +29,23 @@
 #      has another default, or takes a value the plan refuses (a tier value
 #      outside the three, a trust bar below write, zero intake rounds, a
 #      budget or tools key on the intake stage)
+#   S12 a phase 1c settings key is missing from settings.json, schema.json or
+#      the Settings Reference, has another default in the two files, has a
+#      default entry where the plan gives none (worktreeRoot, the Keychain
+#      service, bootstrap), or takes a value the plan refuses (a relative
+#      worktreeRoot, a port step below 3, a port above 65535, a hold or
+#      presence key below 1, an allowed host that is not a DNS host name:
+#      localhost, an IP literal, a wildcard, an empty label)
+#   S13 a phase 1c user-only key is read some other way than through
+#      jobs.setting (a direct read of a settings file, or of the cascade), so
+#      the user-only rule does not hold for it; or the check that looks for
+#      such a read finds nothing because it looks at nothing
+#   S13b a bootstrap.* key is read some other way than through the view-B
+#      reader, ftiers.bootstrap_settings (through jobs.setting, which skips
+#      the project file, or by a direct read of a settings file); or the
+#      check finds nothing because it looks at nothing
+#   S14 a worker question id field takes intake's NI-<n> ids, or its pattern
+#      drifts from the one flow-question.sh mints
 #
 # The stdlib validator has no propertyNames, patternProperties, minItems or
 # if/then, so three rules of plan 2.2 and 5.3 are not in the schemas and are
@@ -361,9 +378,9 @@ e2e_expect_equal "$FS_ID_STAGES" "$FS_DSTAGES" "directive stage enum"
 e2e_expect_equal "$(jq -r '.properties.directive.pattern' "$FS_JOB")" "$(jq -r '."$defs".directive_id.pattern' "$FS_DIR_SCHEMA")" \
   "the job's directive pattern is the directive schema's"
 
-_flow_test_begin "factory schema: the shapes the job, directive and outbox schemas share are equal (S10)"
+_flow_test_begin "factory schema: the shapes the job, directive and outbox schemas share are equal (S10, S14)"
 e2e_new fs-shared-shapes
-e2e_describe "the job's held event uses the stored event's event, channel, caller and facts; the job's pending intent uses the outbox item's kinds and job intent id; every tier key list is the settings schema's tiers keys; the outbox item's state list is the job's; the job's intake object has the judge's risk, surfaces and scope"
+e2e_describe "the job's held event uses the stored event's event, channel, caller and facts; the job's pending intent uses the outbox item's kinds and job intent id; every tier key list is the settings schema's tiers keys; the outbox item's state list is the job's; the job's intake object has the judge's risk, surfaces and scope; the stored event's channel takes engine; the directive's not_started_reason list is the 1c spec's; the worker question id pattern of both schemas is the one flow-question.sh mints (S14)"
 FS_JOB="$FS_SCHEMAS/factory-job.schema.json"
 FS_DIR_SCHEMA="$FS_SCHEMAS/factory-directive.schema.json"
 FS_OUT_SCHEMA="$FS_SCHEMAS/factory-outbox.schema.json"
@@ -392,8 +409,22 @@ for FS_PART in event channel caller facts; do
   e2e_expect_equal "$(jq -c --arg k "$FS_PART" '."$defs".pending_event.properties[$k]' "$FS_DIR_SCHEMA")" \
     "$(jq -c --arg k "$FS_PART" '.properties.held_result.properties[$k]' "$FS_JOB")" "job held_result.$FS_PART is the stored event's"
 done
-# Source: plan 2.2, the widened channel pattern.
-e2e_expect_equal '^(terminal|launcher|session:.+|comment:[0-9]+)$' "$(jq -r '."$defs".pending_event.properties.channel.pattern' "$FS_DIR_SCHEMA")" "the stored event's channel pattern"
+# Source: 1b plan 2.2, the widened channel pattern, and 1c spec "Record
+# shapes", which adds engine for question_stored.
+e2e_expect_equal '^(terminal|launcher|engine|session:.+|comment:[0-9]+)$' "$(jq -r '."$defs".pending_event.properties.channel.pattern' "$FS_DIR_SCHEMA")" "the stored event's channel pattern"
+# Source: 1c spec "Record shapes" (the directive's not_started_reason list);
+# impl-notes "Lead decisions after waves 5-7" (B8 temp folder) adds
+# worker_tmp_refused.
+e2e_expect_equal '["fetch_failed","kind_not_built","probes_stale","prompt_missing","sandbox_unavailable","sandbox_unchecked","stage_budget_exhausted","worker_config_loading","worker_mcp_unchecked","worker_signing_unavailable","worker_tmp_refused","worker_token_missing","worker_token_unchecked",null]' \
+  "$(jq -c '.properties.not_started_reason.enum | (map(select(. != null)) | sort) + [null]' "$FS_DIR_SCHEMA")" "the directive's not_started_reason list"
+# S14. Source: bin/flow-question.sh ID_RE, the ids the clone's store mints.
+FS_QID_RE=$(sed -n 's/^ID_RE = re.compile(r"\(.*\)")$/\1/p' "$FS_BIN/flow-question.sh")
+printf 'flow-question.sh id pattern: %s\n' "$FS_QID_RE" >> "$E2E_ARTIFACT"
+e2e_expect_equal '^q-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$' "$FS_QID_RE" "flow-question.sh's id pattern"
+e2e_expect_equal "$FS_QID_RE" "$(jq -r '."$defs".worker_question_id.pattern' "$FS_JOB")" "the job's worker question id pattern"
+e2e_expect_equal "$FS_QID_RE" "$(jq -r '."$defs".worker_question_id.pattern' "$FS_DIR_SCHEMA")" "the directive's worker question id pattern"
+e2e_expect_equal '{"$ref":"#/$defs/worker_question_id"}' "$(jq -c '.properties.blocked_questions.items' "$FS_JOB")" "job blocked_questions items"
+e2e_expect_equal '{"$ref":"#/$defs/worker_question_id"}' "$(jq -c '.properties.questions_at_start.items' "$FS_DIR_SCHEMA")" "directive questions_at_start items"
 e2e_expect_equal "$(jq -c '."$defs".judge.properties | {risk, surfaces, scope}' "$FS_DIR_SCHEMA")" "$(jq -c '.properties.intake.properties' "$FS_JOB")" \
   "job intake holds the judge's risk, surfaces and scope"
 
@@ -479,3 +510,325 @@ else
   _flow_test_begin "factory schema: the phase 1b settings keys, their defaults and the values schema.json refuses (S11)"
   _flow_assert_pass "SKIP: python3 has no jsonschema; CI installs it from plugins/flow/requirements.txt"
 fi
+
+if [ "$FS_HAVE_JSONSCHEMA" = 1 ]; then
+  _flow_test_begin "factory schema: the phase 1c settings keys, their defaults, the Settings Reference and the values schema.json refuses (S12)"
+  e2e_new fs-settings-1c
+  e2e_describe "settings.json validates against schema.json; every flow.factory key with a default in schema.json has the same value in settings.json and the other way round; the Settings Reference names every flow.factory key schema.json lists; ports, the presence and hold keys and worker.allowedHosts have the 1c spec's defaults; worktreeRoot, worker.ghTokenKeychainService and bootstrap have no default entry; schema.json refuses a relative worktreeRoot, a port step below 3, a port base outside 1024-65535, a hold or presence key below 1, worker.ghTokenEnv, and an allowed host that is localhost, an IP literal, a wildcard or has an empty label; the factory description names bootstrap as the one view-B exception"
+  cat > "$E2E_DIR/settings-1c.py" <<'PY'
+import copy, json, sys
+sys.path[:] = [p for p in sys.path if p not in ("", ".")]
+import jsonschema
+P = sys.argv[1]
+schema = json.load(open(P + "/schema.json"))
+settings = json.load(open(P + "/settings.json"))
+ref = open(P + "/references/gate-configuration.md").read()
+V = jsonschema.Draft7Validator(schema)
+def check(label, doc):
+    print("%s %s" % (label, "invalid" if list(V.iter_errors(doc)) else "valid"))
+check("shipped", settings)
+fs = schema["properties"]["flow"]["properties"]["factory"]
+f = settings["flow"]["factory"]
+# Every key schema.json lists under flow.factory, as a dotted path, with its
+# schema node; the per-stage keys are one row each in the reference, with
+# <stage> for the stage name.
+def keys(prefix, node):
+    props = node.get("properties")
+    if isinstance(props, dict) and props:
+        for k, sub in props.items():
+            if prefix.endswith(".worker") and k == "stages":
+                for leaf in sorted(set(x for st in sub["properties"].values() for x in st.get("properties", {}))):
+                    yield prefix + ".stages.<stage>." + leaf, None
+                continue
+            yield from keys(prefix + "." + k, sub)
+    else:
+        yield prefix, node
+def setting_at(path):
+    node = settings
+    for part in path.split(".")[0:]:
+        if not isinstance(node, dict) or part not in node:
+            return "<absent>"
+        node = node[part]
+    return node
+mismatch, missing = [], []
+for path, node in keys("flow.factory", fs):
+    if "`" + path + "`" not in ref:
+        missing.append(path)
+    if node is None:
+        continue
+    have = setting_at(path)
+    if "default" in node and have != node["default"]:
+        mismatch.append("%s schema=%s settings=%s" % (path, json.dumps(node["default"]), json.dumps(have)))
+    if "default" not in node and have != "<absent>":
+        mismatch.append("%s schema=none settings=%s" % (path, json.dumps(have)))
+print("default mismatch: " + ("; ".join(mismatch) or "none"))
+print("reference missing: " + (",".join(missing) or "none"))
+print("ports", json.dumps(f.get("ports"), sort_keys=True))
+print("presence hold", f.get("presenceTimeoutSeconds"), f.get("askHoldSeconds"), f.get("askHoldPolls"))
+print("allowedHosts", json.dumps(f["worker"].get("allowedHosts")))
+print("no default entry", " ".join(k for k in ("worktreeRoot", "bootstrap") if k not in f),
+      " ".join(k for k in ("ghTokenKeychainService", "ghTokenEnv") if k not in f["worker"]))
+print("factory description names bootstrap", "bootstrap" in fs["description"])
+print("bootstrap description names the base ref", "base ref" in fs["properties"].get("bootstrap", {}).get("description", ""))
+def fac(d):
+    return d["flow"]["factory"]
+def ports(d):
+    return fac(d).setdefault("ports", {})
+def worker(d):
+    return fac(d)["worker"]
+def boot(d):
+    return fac(d).setdefault("bootstrap", {})
+for label, edit in (
+        ("worktreeRoot number", lambda d: fac(d).update(worktreeRoot=5)),
+        ("worktreeRoot relative", lambda d: fac(d).update(worktreeRoot="state/flow-factory")),
+        ("worktreeRoot tilde", lambda d: fac(d).update(worktreeRoot="~/state")),
+        ("worktreeRoot absolute", lambda d: fac(d).update(worktreeRoot="/Users/someone/state")),
+        ("ports.step 2", lambda d: ports(d).update(step=2)),
+        ("ports.step 3", lambda d: ports(d).update(step=3)),
+        ("ports.base 1023", lambda d: ports(d).update(base=1023)),
+        ("ports.base 1024", lambda d: ports(d).update(base=1024)),
+        ("ports.base 65535", lambda d: ports(d).update(base=65535)),
+        ("ports.base 65536", lambda d: ports(d).update(base=65536)),
+        ("ports unknown key", lambda d: ports(d).update(count=3)),
+        ("presenceTimeoutSeconds 0", lambda d: fac(d).update(presenceTimeoutSeconds=0)),
+        ("presenceTimeoutSeconds 1", lambda d: fac(d).update(presenceTimeoutSeconds=1)),
+        ("askHoldSeconds 0", lambda d: fac(d).update(askHoldSeconds=0)),
+        ("askHoldPolls 0", lambda d: fac(d).update(askHoldPolls=0)),
+        ("askHoldPolls 1", lambda d: fac(d).update(askHoldPolls=1)),
+        ("concurrency 4", lambda d: fac(d).update(concurrency=4)),
+        ("concurrency 5", lambda d: fac(d).update(concurrency=5)),
+        ("ghTokenKeychainService set", lambda d: worker(d).update(ghTokenKeychainService="flow-factory-readonly")),
+        ("ghTokenKeychainService empty", lambda d: worker(d).update(ghTokenKeychainService="")),
+        ("ghTokenEnv", lambda d: worker(d).update(ghTokenEnv="FLOW_RO_TOKEN")),
+        ("allowedHosts string", lambda d: worker(d).update(allowedHosts="x")),
+        ("allowedHosts localhost", lambda d: worker(d).update(allowedHosts=["localhost"])),
+        ("allowedHosts ipv4", lambda d: worker(d).update(allowedHosts=["127.0.0.1"])),
+        ("allowedHosts ipv6", lambda d: worker(d).update(allowedHosts=["::1"])),
+        ("allowedHosts star", lambda d: worker(d).update(allowedHosts=["*"])),
+        ("allowedHosts star.com", lambda d: worker(d).update(allowedHosts=["*.com"])),
+        ("allowedHosts star.npmjs.org", lambda d: worker(d).update(allowedHosts=["*.npmjs.org"])),
+        ("allowedHosts empty label", lambda d: worker(d).update(allowedHosts=["a..b"])),
+        ("allowedHosts trailing dot", lambda d: worker(d).update(allowedHosts=["npmjs.org."])),
+        ("allowedHosts leading hyphen", lambda d: worker(d).update(allowedHosts=["-a.example.com"])),
+        ("allowedHosts digit tld", lambda d: worker(d).update(allowedHosts=["example.1com"])),
+        ("allowedHosts with port", lambda d: worker(d).update(allowedHosts=["registry.npmjs.org:443"])),
+        ("allowedHosts registry", lambda d: worker(d).update(allowedHosts=["registry.npmjs.org"])),
+        ("allowedHosts two", lambda d: worker(d).update(allowedHosts=["pypi.org", "files.pythonhosted.org"])),
+        ("allowedHosts punycode", lambda d: worker(d).update(allowedHosts=["xn--bcher-kva.example"])),
+        ("bootstrap all three", lambda d: boot(d).update(commands=["npm ci"], copy=[".env"], rerunOn=["package-lock.json"])),
+        ("bootstrap commands string", lambda d: boot(d).update(commands="npm ci")),
+        ("bootstrap empty command", lambda d: boot(d).update(commands=[""])),
+        ("bootstrap unknown key", lambda d: boot(d).update(timeoutSeconds=600))):
+    d = copy.deepcopy(settings)
+    edit(d)
+    check(label, d)
+PY
+  cd "$E2E_DIR" || exit 1
+  FS_SET_OUT=$(python3 "$E2E_DIR/settings-1c.py" "$E2E_PLUGIN_DIR" 2>&1)
+  FS_SET_RC=$?
+  cd "$REPO_ROOT" || exit 1
+  printf '%s\n' "$FS_SET_OUT" >> "$E2E_ARTIFACT"
+  e2e_expect_equal 0 "$FS_SET_RC" "settings check exit status"
+  # Source of every expected line: 1c spec "Settings keys" (keys, types,
+  # defaults, the host pattern without the wildcard prefix, which waits on
+  # plan B5 step 1) and design step "Invariants" (port step at least 3, ports
+  # at most 65535, hold and presence keys at least 1, concurrency at most 4,
+  # design settings_keys L15) and "Does not add" (no ghTokenEnv, no bootstrap
+  # timeout key, no worktreeRoot default). The port base's lower bound 1024
+  # is plan B2's Inferred value.
+  for FS_LINE in "shipped valid" "default mismatch: none" "reference missing: none" \
+      'ports {"base": 5100, "step": 10}' "presence hold 300 1800 18" "allowedHosts []" \
+      "no default entry worktreeRoot bootstrap ghTokenKeychainService ghTokenEnv" \
+      "factory description names bootstrap True" "bootstrap description names the base ref True" \
+      "worktreeRoot number invalid" "worktreeRoot relative invalid" "worktreeRoot tilde invalid" "worktreeRoot absolute valid" \
+      "ports.step 2 invalid" "ports.step 3 valid" "ports.base 1023 invalid" "ports.base 1024 valid" \
+      "ports.base 65535 valid" "ports.base 65536 invalid" "ports unknown key invalid" \
+      "presenceTimeoutSeconds 0 invalid" "presenceTimeoutSeconds 1 valid" "askHoldSeconds 0 invalid" \
+      "askHoldPolls 0 invalid" "askHoldPolls 1 valid" "concurrency 4 valid" "concurrency 5 invalid" \
+      "ghTokenKeychainService set valid" "ghTokenKeychainService empty invalid" "ghTokenEnv invalid" \
+      "allowedHosts string invalid" "allowedHosts localhost invalid" "allowedHosts ipv4 invalid" "allowedHosts ipv6 invalid" \
+      "allowedHosts star invalid" "allowedHosts star.com invalid" "allowedHosts star.npmjs.org invalid" \
+      "allowedHosts empty label invalid" "allowedHosts trailing dot invalid" "allowedHosts leading hyphen invalid" \
+      "allowedHosts digit tld invalid" "allowedHosts with port invalid" "allowedHosts registry valid" \
+      "allowedHosts two valid" "allowedHosts punycode valid" "bootstrap all three valid" \
+      "bootstrap commands string invalid" "bootstrap empty command invalid" "bootstrap unknown key invalid"; do
+    if printf '%s\n' "$FS_SET_OUT" | grep -qxF -- "$FS_LINE"; then
+      _e2e_result pass "settings line: $FS_LINE"
+    else
+      _e2e_result fail "settings line: $FS_LINE"
+    fi
+  done
+else
+  _flow_test_begin "factory schema: the phase 1c settings keys, their defaults, the Settings Reference and the values schema.json refuses (S12)"
+  _flow_assert_pass "SKIP: python3 has no jsonschema; CI installs it from plugins/flow/requirements.txt"
+fi
+
+# _fs_user_only_reads <plugin dir> — one line per place in <plugin dir>/bin
+# and hooks/ that names a phase 1c user-only key as a settings path (a string
+# that is a dotted name ending in the key, or holding it between dots)
+# without reading it through jobs.setting: a call of setting(...) or num(...)
+# (Pass.setting and Pass.num are jobs.setting) whose first argument is that
+# string. Python files are parsed, so a docstring or a message with spaces
+# does not count; shell files are searched for flow.factory.<key>.
+_fs_user_only_reads() {
+  python3 -I - "$1" <<'PY'
+import ast, os, re, sys
+root = sys.argv[1]
+KEYS = ("worktreeRoot", "ports.base", "ports.step", "ports", "presenceTimeoutSeconds", "askHoldSeconds",
+        "askHoldPolls", "worker.ghTokenKeychainService", "worker.allowedHosts")
+# A segment that names a key on its own; "ports" alone is too common a word
+# (a record field), so the ports keys count only in their dotted forms.
+NAMES = ("worktreeRoot", "presenceTimeoutSeconds", "askHoldSeconds", "askHoldPolls",
+         "ghTokenKeychainService", "allowedHosts")
+DOTTED = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
+def names_key(text):
+    if not DOTTED.match(text):
+        return False
+    parts = text.split(".")
+    return any(n in parts for n in NAMES) or "ports.base" in text or "ports.step" in text \
+        or text.endswith("factory.ports")
+def through_setting(text):
+    return text in ["flow.factory." + k for k in KEYS] + list(KEYS)
+for top in ("bin", "hooks"):
+    for d, _, files in os.walk(os.path.join(root, top)):
+        for name in sorted(files):
+            path = os.path.join(d, name)
+            rel = os.path.relpath(path, root)
+            if name.endswith(".py"):
+                tree = ast.parse(open(path, encoding="utf-8").read(), path)
+                ok = set()
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Call) and node.args:
+                        fn = node.func
+                        fname = fn.attr if isinstance(fn, ast.Attribute) else fn.id if isinstance(fn, ast.Name) else ""
+                        a = node.args[0]
+                        if fname in ("setting", "num") and isinstance(a, ast.Constant) and isinstance(a.value, str) \
+                                and through_setting(a.value):
+                            ok.add(id(a))
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Constant) and isinstance(node.value, str) and names_key(node.value) \
+                            and id(node) not in ok:
+                        print("%s:%d %s" % (rel, node.lineno, node.value))
+            elif name.endswith(".sh") or "." not in name:
+                try:
+                    text = open(path, encoding="utf-8").read()
+                except (UnicodeDecodeError, OSError):
+                    continue
+                for n, line in enumerate(text.splitlines(), 1):
+                    if any(("flow.factory." + k) in line for k in KEYS):
+                        print("%s:%d %s" % (rel, n, line.strip()))
+PY
+}
+
+_flow_test_begin "factory schema: every phase 1c user-only key is read only through jobs.setting (S13)"
+e2e_new fs-user-only-reads
+e2e_describe "the shipped bin/ and hooks/ hold no settings path of a 1c user-only key outside a setting() or num() call; in a plugin copy with one planted direct read of flow.factory.worktreeRoot from a settings file and one planted jobs.setting read, the check names the direct read and only it"
+cd "$E2E_DIR" || exit 1
+FS_READS=$(_fs_user_only_reads "$E2E_PLUGIN_DIR" 2>&1); FS_READS_RC=$?
+printf 'shipped reads outside jobs.setting:\n%s\n' "${FS_READS:-none}" >> "$E2E_ARTIFACT"
+e2e_expect_equal 0 "$FS_READS_RC" "check exit status on the shipped plugin"
+e2e_expect_equal "" "$FS_READS" "reads outside jobs.setting in the shipped plugin"
+FS_COPY="$E2E_DIR/plugin"
+e2e_copy_plugin "$E2E_PLUGIN_DIR" "$FS_COPY" || _flow_assert_fail "fs-user-only-reads: cannot copy the plugin"
+cat > "$FS_COPY/bin/_flow_factory_planted.py" <<'PY'
+"""A planted reader: worktreeRoot named in a docstring is not a read."""
+import json
+import _flow_factory_jobs as jobs
+
+
+def direct(path):
+    return json.load(open(path))["flow"]["factory"]["worktreeRoot"]
+
+
+def through():
+    return jobs.setting("flow.factory.worktreeRoot"), jobs.setting("flow.factory.worker.allowedHosts", [])
+PY
+FS_READS=$(_fs_user_only_reads "$FS_COPY" 2>&1); FS_READS_RC=$?
+printf 'planted copy reads outside jobs.setting:\n%s\n' "${FS_READS:-none}" >> "$E2E_ARTIFACT"
+e2e_expect_equal 0 "$FS_READS_RC" "check exit status on the planted copy"
+e2e_expect_equal "bin/_flow_factory_planted.py:7 worktreeRoot" "$FS_READS" "reads outside jobs.setting in the planted copy"
+cd "$REPO_ROOT" || exit 1
+
+# _fs_bootstrap_reads <plugin dir> — every place in bin/ and hooks/ that
+# names a bootstrap settings key outside the view-B reader: a Python string
+# constant that is a dotted key path with a "bootstrap" part, outside the
+# body of bootstrap_settings in bin/_flow_factory_tiers.py; a shell line
+# naming factory.bootstrap. One "<file>:<line> <text>" per place.
+_fs_bootstrap_reads() {
+  python3 -I - "$1" <<'PY'
+import ast, os, re, sys
+root = sys.argv[1]
+DOTTED = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
+READER = (os.path.join("bin", "_flow_factory_tiers.py"), "bootstrap_settings")
+for top in ("bin", "hooks"):
+    for d, _, files in os.walk(os.path.join(root, top)):
+        for name in sorted(files):
+            path = os.path.join(d, name)
+            rel = os.path.relpath(path, root)
+            if name.endswith(".py"):
+                tree = ast.parse(open(path, encoding="utf-8").read(), path)
+                inside = set()
+                if rel == READER[0]:
+                    for node in ast.walk(tree):
+                        if isinstance(node, ast.FunctionDef) and node.name == READER[1]:
+                            inside.update(id(n) for n in ast.walk(node))
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Constant) and isinstance(node.value, str) and DOTTED.match(node.value) \
+                            and "bootstrap" in node.value.split(".") and id(node) not in inside:
+                        print("%s:%d %s" % (rel, node.lineno, node.value))
+            elif name.endswith(".sh") or "." not in name:
+                try:
+                    text = open(path, encoding="utf-8").read()
+                except (UnicodeDecodeError, OSError):
+                    continue
+                for n, line in enumerate(text.splitlines(), 1):
+                    if "factory.bootstrap" in line:
+                        print("%s:%d %s" % (rel, n, line.strip()))
+PY
+}
+
+_flow_test_begin "factory schema: bootstrap.* is read only through the view-B reader (S13b)"
+e2e_new fs-bootstrap-reads
+# Source: design-step "Invariants" ("bootstrap.* is read only through the
+# base-ref reader. A test greps the callers"); the risk row "Bootstrap
+# settings (view B)" (a read through jobs.setting skips the project file).
+e2e_describe "the shipped bin/ and hooks/ name no bootstrap key outside bootstrap_settings; with the reader renamed in a plugin copy, the check names the reader's own bootstrap constant (so it looks inside the function); in a plugin copy with a planted jobs.setting read of flow.factory.bootstrap.commands, a planted direct read of a settings file's bootstrap object and a planted call of bootstrap_settings, the check names the two reads and not the call"
+cd "$E2E_DIR" || exit 1
+FS_READS=$(_fs_bootstrap_reads "$E2E_PLUGIN_DIR" 2>&1); FS_READS_RC=$?
+printf 'shipped bootstrap reads outside bootstrap_settings:\n%s\n' "${FS_READS:-none}" >> "$E2E_ARTIFACT"
+e2e_expect_equal 0 "$FS_READS_RC" "check exit status on the shipped plugin"
+e2e_expect_equal "" "$FS_READS" "bootstrap reads outside bootstrap_settings in the shipped plugin"
+FS_COPY="$E2E_DIR/plugin"
+e2e_copy_plugin "$E2E_PLUGIN_DIR" "$FS_COPY" || _flow_assert_fail "fs-bootstrap-reads: cannot copy the plugin"
+sed 's/^def bootstrap_settings(/def bootstrap_settings_renamed(/' "$E2E_PLUGIN_DIR/bin/_flow_factory_tiers.py" \
+  > "$FS_COPY/bin/_flow_factory_tiers.py"
+FS_READS=$(_fs_bootstrap_reads "$FS_COPY" 2>&1)
+printf 'renamed reader:\n%s\n' "${FS_READS:-none}" >> "$E2E_ARTIFACT"
+FS_NAMED=no
+case "$FS_READS" in *"bin/_flow_factory_tiers.py:"*" bootstrap"*) FS_NAMED=yes ;; esac
+e2e_expect_equal yes "$FS_NAMED" "the renamed reader's bootstrap constant is named"
+cp "$E2E_PLUGIN_DIR/bin/_flow_factory_tiers.py" "$FS_COPY/bin/_flow_factory_tiers.py"
+cat > "$FS_COPY/bin/_flow_factory_planted.py" <<'PY'
+"""A planted reader: bootstrap.commands named in a docstring is not a read."""
+import json
+import _flow_factory_jobs as jobs
+import _flow_factory_tiers as ftiers
+
+
+def through_setting():
+    return jobs.setting("flow.factory.bootstrap.commands")
+
+
+def direct(path):
+    return json.load(open(path))["flow"]["factory"]["bootstrap"]
+
+
+def through_reader(paths):
+    return ftiers.bootstrap_settings(paths, "main")["commands"]
+PY
+FS_READS=$(_fs_bootstrap_reads "$FS_COPY" 2>&1); FS_READS_RC=$?
+printf 'planted copy bootstrap reads outside bootstrap_settings:\n%s\n' "${FS_READS:-none}" >> "$E2E_ARTIFACT"
+e2e_expect_equal 0 "$FS_READS_RC" "check exit status on the planted copy"
+e2e_expect_equal "bin/_flow_factory_planted.py:8 flow.factory.bootstrap.commands
+bin/_flow_factory_planted.py:12 bootstrap" "$FS_READS" "bootstrap reads outside bootstrap_settings in the planted copy"
+cd "$REPO_ROOT" || exit 1

@@ -105,6 +105,8 @@ Also ignore the auto-log trail, `<journal.dir>/auto-log/`. The PostToolUse hooks
 
 Also ignore `<runtime dir>/watch/` (the runtime directory, `flow.runtime.stateDir`, default `.flow`, as `bin/flow-runtime-dir.sh` resolves it), where `/flow:watch issue <N>` keeps the issue snapshot of each loop iteration. It is local state; `/flow:watch` also writes a `.gitignore` of `*` inside it.
 
+Also ignore `<journal dir>/*.lock` and `<runtime dir>/goals/*.lock`: `bin/journal-append.sh` leaves `<journal dir>/issue-N.md.lock` beside a journal it writes, and `bin/flow-goal-record.sh` leaves `<id>.goal.yaml.lock` beside a goal file. Neither should be committed.
+
 The lines go in the `.gitignore` at the repository top, beside the `.claude` directory `SETTINGS_FILE` is in, so they name the files Flow reads wherever setup runs. The block changes to the top inside a subshell, so the session stays in the directory it was in.
 
 ```bash
@@ -127,7 +129,8 @@ RESOLVER="$(__fr="${CLAUDE_PLUGIN_ROOT:-}";[ -x "$__fr/bin/cascade-resolve.sh" ]
   if [ -z "$SETTINGS_FILE" ]; then
     printf '%s\n' "GITIGNORE=skipped (the repository top could not be found)"
   else
-    for IGNORE in '.claude/settings.flow.local.json' '.claude/*.lock' "$RUNTIME_DIR/watch/" "$JOURNAL_DIR/auto-log/"; do
+    for IGNORE in '.claude/settings.flow.local.json' '.claude/*.lock' "$RUNTIME_DIR/watch/" "$JOURNAL_DIR/auto-log/" \
+        "$JOURNAL_DIR/*.lock" "$RUNTIME_DIR/goals/*.lock"; do
       if [ -f .gitignore ]; then
         grep -qxF "$IGNORE" .gitignore || printf '%s\n' "$IGNORE" >> .gitignore
       else
@@ -579,7 +582,7 @@ Any key set at a higher layer overrides lower layers. See [`references/gate-conf
 {If any servers need manual steps, Phase 1 printed TIMEOUT_BIN=missing, or Phase 5 printed RULESETS=unavailable, RULESETS=unreadable or a FAILED= line:}
 ### Manual Steps Required
 - [ ] {each UNREAD_SETTINGS only} `{path}` is not read: Flow reads its settings at the repository top; move its keys into `{SETTINGS_FILE}` (a `.local` file's into `settings.flow.local.json` beside it)
-- [ ] {GITIGNORE=skipped only} Add `.claude/settings.flow.local.json`, `.claude/*.lock`, `<runtime dir>/watch/` and `<journal dir>/auto-log/` to the `.gitignore` at the repository top
+- [ ] {GITIGNORE=skipped only} Add `.claude/settings.flow.local.json`, `.claude/*.lock`, `<runtime dir>/watch/`, `<journal dir>/auto-log/`, `<journal dir>/*.lock` and `<runtime dir>/goals/*.lock` to the `.gitignore` at the repository top
 - [ ] {TIMEOUT_BIN=missing only} Install GNU coreutils (`brew install coreutils` on macOS) so the verdict judge and the goal judge can run
 - [ ] Add `export ENABLE_LSP_TOOL=1` to shell profile and restart Claude Code
 - [ ] Run `{install command}` to install {server}
@@ -612,6 +615,7 @@ Any key set at a higher layer overrides lower layers. See [`references/gate-conf
 | `/flow:trigger` | Manage FlowTriggers |
 | `/flow:run trigger <id>` | Run one FlowTrigger's target once |
 | `/flow:watch` | Generate a `/loop` prompt for hands-off iteration |
+| `/flow:factory run` | Drive the flow factory from this session (also `loop`, `runner start`) |
 
 ### Next Steps
 - Assign an issue and run `/flow:start <number>`

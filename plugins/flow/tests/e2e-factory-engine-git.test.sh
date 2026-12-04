@@ -626,3 +626,246 @@ fg_nested_driver
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status (mutant: untracked folders not walked)"
 e2e_expect_no_line "nested=['deep/inner/r2', 'nocommit', 'src/vendored', 'withcommit']"
 e2e_expect_line "nested=['nocommit', 'src/vendored', 'withcommit']"
+
+# --- The engine's fetch (phase 1c, plan B4; decisions Q4; design
+# worker_github_access L10; worktrees_ports_bootstrap_auth L49). Ways it can
+# be wrong, written down before the checks:
+#   GT1 fetch_origin leaves out fetch_base's flags or the explicit refspec (so
+#       the main checkout's own remote.origin.fetch decides where refs go),
+#       runs git for a name that is not a branch name, or does not get a
+#       private origin with the person's gh login
+#   GT2 a credential helper from the repository's own config still runs
+#       (no empty reset before the gh helper)
+#   GT3 a held ref lock is not retried once after a second, or is retried
+#       more than once
+#   GT4 a gh that is logged out is read as a fetch that worked
+#   GT5 fetch_into_clone runs git in the clone without the clone-config
+#       compare (a planted url.<x>.insteadOf with protocol.ext.allow runs a
+#       program), runs with no prepare copy outside the first fetch, or takes
+#       the first-fetch path for a clone that already has its copy
+#
+# fg_fetch_setup <name> — fg_setup, then origin.git as the main checkout's
+# origin, origin's main one commit ahead of refs/remotes/origin/main (that
+# commit in FG_MOVED), a dev branch on origin, and in $E2E_DIR/wrap a git that
+# logs each argv (fields joined by \037) to git-calls.log and runs
+# $FG_REAL_GIT, and a gh stand-in whose `auth git-credential get` prints
+# username=x and password=p (exit 1 while $E2E_DIR/gh-logged-out exists),
+# logging each call to gh-calls.log. With $E2E_DIR/lock-mode holding
+# "first" the wrapper fails its first call with git's ref-lock error, with
+# "always" every call.
+fg_fetch_setup() {
+  fg_setup "$1"
+  fe_origin_local
+  _fe_in_scratch sh -c 'o="$1/origin.git" && c=$(git --git-dir="$o" -c user.name=e2e -c user.email=e2e@example.invalid commit-tree -p main -m moved "main^{tree}") \
+      && git --git-dir="$o" update-ref refs/heads/main "$c" && printf "%s\n" "$c" > "$1/moved-sha" \
+      && git --git-dir="$o" update-ref refs/heads/dev "$c"' _ "$E2E_DIR" \
+    || _e2e_result fail "fg_fetch_setup: origin's main moved one commit ahead, and a dev branch"
+  FG_MOVED=$(cat "$E2E_DIR/moved-sha")
+  fe_mask_text "$FG_MOVED" "<commit moved>"
+  mkdir -p "$E2E_DIR/wrap"
+  cat > "$E2E_DIR/wrap/git" <<SH
+#!/bin/sh
+{ for a in "\$@"; do printf '%s\037' "\$a"; done; printf '\n'; } >> "$E2E_DIR/git-calls.log"
+mode=\$(cat "$E2E_DIR/lock-mode" 2>/dev/null)
+if [ "\$mode" = always ] || { [ "\$mode" = first ] && [ ! -e "$E2E_DIR/lock-failed" ]; }; then
+  : > "$E2E_DIR/lock-failed"
+  echo "error: cannot lock ref 'refs/remotes/origin/main': Unable to create '/x/refs/remotes/origin/main.lock': File exists." >&2
+  exit 1
+fi
+exec "\$FG_REAL_GIT" "\$@"
+SH
+  cat > "$E2E_DIR/wrap/gh" <<SH
+#!/bin/sh
+printf 'gh %s\n' "\$*" >> "$E2E_DIR/gh-calls.log"
+cat > /dev/null
+[ -e "$E2E_DIR/gh-logged-out" ] && exit 1
+[ "\$3" = get ] && printf 'username=x\npassword=p\n'
+exit 0
+SH
+  chmod +x "$E2E_DIR/wrap/git" "$E2E_DIR/wrap/gh"
+  printf 'origin.git served over HTTP on 127.0.0.1 by the driver (Basic auth x:p, git http-backend); git and gh stand-ins in wrap/\n' | _e2e_art
+}
+
+# The statements every fetch driver starts with: the real git kept in
+# FG_REAL_GIT, wrap/ first on PATH, origin.git served over HTTP and made the
+# main checkout's origin URL, and helpers to read the logs.
+FG_FETCH_PRE="import sys, time
+sys.path.insert(0, '$FE_FIXTURES')
+import git_http_auth
+E = os.environ['E2E_DIR']
+REAL = g.real_git()
+os.environ['FG_REAL_GIT'] = REAL
+os.environ['PATH'] = os.path.join(E, 'wrap') + os.pathsep + os.environ['PATH']
+server, log = git_http_auth.serve(REAL, E)
+subprocess.run([REAL, 'config', 'remote.origin.url', 'http://127.0.0.1:%d/origin.git' % server.server_address[1]],
+               cwd=MAIN, check=True)
+MOVED = open(os.path.join(E, 'moved-sha')).read().strip()
+def lines(name):
+    try:
+        return open(os.path.join(E, name)).read().splitlines()
+    except OSError:
+        return []
+def calls():
+    return [' '.join(line.split('\x1f')[:-1]).replace(F, '<F>') for line in lines('git-calls.log')]
+def argv(n=0):
+    return lines('git-calls.log')[n].split('\x1f')[:-1]
+def reset():
+    for name in ('git-calls.log', 'gh-calls.log', 'lock-failed'):
+        if os.path.exists(os.path.join(E, name)):
+            os.remove(os.path.join(E, name))
+    del log[:]
+def ref(r, where=None):
+    return subprocess.run([REAL, 'rev-parse', '-q', '--verify', r], cwd=where or MAIN, capture_output=True,
+                          text=True).stdout.strip()
+"
+# GT5 runs the real git first on PATH: the clone-config compare runs git
+# config --file with its own environment, which the stand-in cannot run in.
+FG_NO_WRAP="
+os.environ['PATH'] = os.environ['PATH'].split(os.pathsep, 1)[1]
+"
+FG_FETCH_ARGV='-c core.hooksPath=<F>/git/empty-hooks -c core.fsmonitor=false -c credential.helper= -c credential.helper=!gh auth git-credential fetch -q --no-write-fetch-head --no-tags --no-recurse-submodules --no-auto-gc origin'
+
+_flow_test_begin "factory git: fetch_origin gets a private origin over HTTP through the person's gh login, with fetch_base's flags and one refspec per branch, and refuses a name that is not a branch with no git run (GT1, decisions Q4)"
+fg_fetch_setup fg-fetch-origin
+# Expected argv: git_argv's two pairs (bin/_flow_factory_git.py git_argv),
+# then the empty helper reset and the gh helper (decisions Q4, plan B4
+# contract), then fetch_base's flags and refspec form (plan B4; design
+# worker_github_access L10). gh is asked with `get`, and with `store` after
+# the server took the answer (gitcredentials(7)).
+e2e_describe "origin.git over HTTP answers 401 without x:p; refs/remotes/origin/main is one commit behind origin's main. fetch_origin(MAIN, ['main'], F), then ['main', 'dev'], then a list holding a name that is not a branch name"
+fg_py "$FG_FETCH_PRE
+ok, why = g.fetch_origin(MAIN, ['main'], F)
+print('fetch main %s %r moved=%s' % (ok, why, ref('refs/remotes/origin/main') == MOVED))
+print('calls=%d' % len(calls()))
+for c in calls():
+    print('argv ' + c)
+print('gh: ' + ' | '.join(lines('gh-calls.log')))
+print('auth: ' + ' '.join(sorted(set(a for _, _, a in log))))
+reset()
+ok, why = g.fetch_origin(MAIN, ['main', 'dev'], F)
+print('fetch two %s %r dev=%s' % (ok, why, ref('refs/remotes/origin/dev') == MOVED))
+for c in calls():
+    print('argv2 ' + c)
+reset()
+for b in ('a..b', '-x', ''):
+    ok, why = g.fetch_origin(MAIN, ['main', b], F)
+    print('refused %r %s %s calls=%d' % (b, ok, why, len(calls())))
+server.shutdown()"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "fetch main True '' moved=True"
+e2e_expect_line "calls=1"
+e2e_expect_line "argv $FG_FETCH_ARGV +refs/heads/main:refs/remotes/origin/main"
+e2e_expect_line "gh: gh auth git-credential get | gh auth git-credential store"
+e2e_expect_line "auth: good none"
+e2e_expect_line "fetch two True '' dev=True"
+e2e_expect_line "argv2 $FG_FETCH_ARGV +refs/heads/main:refs/remotes/origin/main +refs/heads/dev:refs/remotes/origin/dev"
+e2e_expect_line "refused 'a..b' False branch_invalid 'a..b' calls=0"
+e2e_expect_line "refused '-x' False branch_invalid '-x' calls=0"
+e2e_expect_line "refused '' False branch_invalid '' calls=0"
+
+_flow_test_begin "factory git: a credential helper in the main checkout's own config is reset before the gh helper (GT2, decisions Q4)"
+fg_fetch_setup fg-fetch-reset
+# Expected: the engine's git reads no global or system file (git_env), but
+# still the repository's own config, so `store` there is listed first; the
+# -c pairs come after it, and git uses only the helpers after the last empty
+# value (gitcredentials(7): an empty helper value clears the list).
+e2e_describe "the main checkout's .git/config holds credential.helper=store; fetch_origin(MAIN, ['main'], F); then git config --show-origin --get-all credential.helper run under git_env(F) with the -c pairs the logged fetch argv carried; whether HOME/.git-credentials was written"
+_fe_in_scratch git config credential.helper store || _e2e_result fail "credential.helper=store in the main checkout"
+fg_py "$FG_FETCH_PRE
+ok, why = g.fetch_origin(MAIN, ['main'], F)
+print('fetch %s %r' % (ok, why))
+a = argv(0)
+pairs = a[:a.index('fetch')]
+p = subprocess.run([REAL] + pairs + ['config', '--show-origin', '--get-all', 'credential.helper'], cwd=MAIN,
+                   env=g.git_env(F), capture_output=True, text=True)
+helpers = [line.split('\t', 1)[1] for line in p.stdout.splitlines()]
+for line in p.stdout.splitlines():
+    print('helper ' + line.replace('\t', ' | '))
+print('after the last reset: %r' % (helpers[len(helpers) - helpers[::-1].index(''):] if '' in helpers else None,))
+print('git-credentials written=%s' % os.path.exists(os.path.join(os.environ['HOME'], '.git-credentials')))
+server.shutdown()"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "fetch True ''"
+e2e_expect_line "helper file:.git/config | store"
+e2e_expect_line "after the last reset: ['!gh auth git-credential']"
+e2e_expect_line "git-credentials written=False"
+
+_flow_test_begin "factory git: a held ref lock is tried once more after a second, and only once (GT3, design worker_github_access L10)"
+fg_fetch_setup fg-fetch-lock
+e2e_describe "the git stand-in fails its first call with git's ref-lock error: fetch_origin(MAIN, ['main'], F); then it fails every call"
+fg_py "$FG_FETCH_PRE
+open(os.path.join(E, 'lock-mode'), 'w').write('first')
+t0 = time.time()
+ok, why = g.fetch_origin(MAIN, ['main'], F)
+print('lock once %s %r calls=%d waited=%s moved=%s' % (ok, why, len(calls()), time.time() - t0 >= 1,
+                                                       ref('refs/remotes/origin/main') == MOVED))
+reset()
+open(os.path.join(E, 'lock-mode'), 'w').write('always')
+t0 = time.time()
+ok, why = g.fetch_origin(MAIN, ['main'], F)
+print('lock held %s lock-named=%s calls=%d waited=%s' % (ok, 'lock' in why, len(calls()), time.time() - t0 >= 1))
+server.shutdown()"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "lock once True '' calls=2 waited=True moved=True"
+e2e_expect_line "lock held False lock-named=True calls=2 waited=True"
+
+_flow_test_begin "factory git: with gh logged out the fetch fails and says so, through fetch_origin and fetch_base (GT4)"
+fg_fetch_setup fg-fetch-logged-out
+# Expected: plan B4 failure modes ("with gh logged out the fetch fails");
+# fetch_base keeps its fetch_failed text, which next prints as
+# BASE_FETCH_FAILED (pinned in e2e-factory-engine-next).
+e2e_describe "the gh stand-in exits 1 for every call; fetch_origin(MAIN, ['main'], F), then fetch_base(MAIN, 'main', F)"
+: > "$E2E_DIR/gh-logged-out"
+fg_py "$FG_FETCH_PRE
+import _flow_factory_tiers as ft
+ok, why = g.fetch_origin(MAIN, ['main'], F)
+print('fetch_origin %s failed-text=%s moved=%s' % (ok, why.startswith('fetch_failed git fetch exited '),
+                                                   ref('refs/remotes/origin/main') == MOVED))
+print('gh asked=%s' % ('gh auth git-credential get' in lines('gh-calls.log')))
+print('auth: ' + ' '.join(sorted(set(a for _, _, a in log))))
+ok, why = ft.fetch_base(MAIN, 'main', F)
+print('fetch_base %s failed-text=%s' % (ok, why.startswith('fetch_failed git fetch exited ')))
+server.shutdown()"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "fetch_origin False failed-text=True moved=False"
+e2e_expect_line "gh asked=True"
+e2e_expect_line "auth: none"
+e2e_expect_line "fetch_base False failed-text=True"
+
+_flow_test_begin "factory git: fetch_into_clone copies origin's refs from the main checkout, compares the clone's config first, and keeps the first fetch for a clone with no copy (GT5, design worktrees_ports_bootstrap_auth L49)"
+fg_fetch_setup fg-fetch-into-clone
+# Expected: design worker_github_access L10 ("then into the job clone"),
+# worktrees_ports_bootstrap_auth L49 (the compare before every git command
+# in the clone, fetch included); plan B4 contract (first=True is the one call
+# without the compare, and only for a clone with no copy).
+e2e_describe "the main checkout's refs/remotes/origin/main moved to origin's main; fetch_into_clone(C, MAIN, CD, fdir=F). Then the clone's config gains protocol.ext.allow=always and url.<ext command touching ext-ran>.insteadOf=MAIN: raw git fetch MAIN in the clone runs it (control), fetch_into_clone refuses; first=True with the copy present and no copy_dir without first=True both raise. A fresh clone with no copy: first=True copies the refs"
+_fe_in_scratch git fetch -q origin +refs/heads/main:refs/remotes/origin/main || _e2e_result fail "moved origin/main in the main checkout"
+fg_py "$FG_FETCH_PRE$FG_NO_WRAP
+print('into clone: ' + refused(g.fetch_into_clone, C, MAIN, CD, False, F))
+print('clone origin/main moved=%s' % (ref('refs/remotes/origin/main', C) == MOVED))
+server.shutdown()"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "into clone: ran None"
+e2e_expect_line "clone origin/main moved=True"
+_fe_in_scratch sh -c 'git -C "$1" config protocol.ext.allow always && git -C "$1" config "url.ext::sh -c touch% $2/ext-ran.insteadOf" "$3"' \
+  _ "$FG_C" "$E2E_DIR" "$FG_MAIN" || _e2e_result fail "planted protocol.ext.allow and url.<ext>.insteadOf in the clone"
+_fe_in_scratch git -C "$FG_C" fetch -q "$FG_MAIN" >/dev/null 2>&1
+fg_expect_present ext-ran
+rm -f "$E2E_DIR/ext-ran"
+fg_py "$FG_FETCH_PRE$FG_NO_WRAP
+r = refused(g.fetch_into_clone, C, MAIN, CD, False, F)
+print('planted: %s planted-key=%s' % (' '.join(r.split(' ')[:2]), r.split(' ', 2)[-1].lower().startswith(('protocol.ext.allow', 'url.ext::'))))
+print('first with copy: ' + refused(g.fetch_into_clone, C, MAIN, CD, True, F))
+print('no copy_dir: ' + refused(g.fetch_into_clone, C, MAIN, None, False, F))
+fresh = os.path.join(E, 'fresh')
+subprocess.run([REAL, 'clone', '-q', '--no-checkout', '--no-hardlinks', MAIN, fresh], check=True, env=g.git_env(F))
+print('first fresh: ' + refused(g.fetch_into_clone, fresh, MAIN, None, True, F))
+print('fresh origin/main moved=%s' % (ref('refs/remotes/origin/main', fresh) == MOVED))
+server.shutdown()"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "planted: refused config planted-key=True"
+e2e_expect_line "first with copy: failed first_fetch_has_copy: $FG_CD"
+e2e_expect_line "no copy_dir: failed fetch_into_clone_without_copy: $FG_C"
+e2e_expect_line "first fresh: ran None"
+e2e_expect_line "fresh origin/main moved=True"
+fg_expect_absent ext-ran

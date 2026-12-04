@@ -56,7 +56,7 @@ from _journal_atomic import JournalAtomicError, _atomic_write, _read_with_no_fol
 
 DECISION_EVENTS = {"ACCEPT": "judge_accept", "NEEDS_INFO": "judge_needs_info", "REJECT": "judge_reject"}
 FAILED = "stage_failed"
-QID = re.compile(r"^NI-[1-9][0-9]*$")
+QID = re.compile(r"^NI-[1-9][0-9]*\Z")
 NOTICE_KEY = ["issueUpdate"]
 TEMPLATES = os.path.join(ff.PLUGIN_ROOT, "templates", "factory")
 QUESTION_LOCK_SECONDS = 30
@@ -338,6 +338,17 @@ def effect_needs_human(paths, job, *, repo, row):
     # The reason is the table's own text ('reason <x>' effects), so its code
     # spans are kept.
     return _notice(paths, job, row, _template("needs-human", {"reason": G.EngineText(reason)}), "needs_human", repo)
+
+
+def effect_question_notice(paths, job, questions, *, repo, row):
+    """The question notice on entry to needs_human with reason question
+    (plan 1c B14), recorded for the row that parked. questions is worker
+    text already fenced, quoted and with the token replaced; it is passed as
+    a plain string, so its backticks are escaped."""
+    _locked(job)
+    if not isinstance(questions, str) or not questions:
+        raise ValueError("a question notice has no questions")
+    return _notice(paths, job, row, _template("question", {"questions": questions}), "needs_human", repo)
 
 
 def effect_tier_confirm(paths, job, keys, *, repo, row):

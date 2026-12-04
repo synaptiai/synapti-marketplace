@@ -783,7 +783,7 @@
         "factory": {
           "type": "object",
           "additionalProperties": false,
-          "description": "The factory engine (bin/flow-factory.sh): jobs that take labelled issues through the stages of references/factory-transitions.json. Every key is read from the user's settings or this plugin's defaults only (cascade-resolve.sh --no-repo-settings), so a repository's own settings cannot set any of them.",
+          "description": "The factory engine (bin/flow-factory.sh): jobs that take labelled issues through the stages of references/factory-transitions.json. Every key except bootstrap.* is read from the user's settings or this plugin's defaults only (cascade-resolve.sh --no-repo-settings), so a repository's own settings cannot set any of them. bootstrap.* is the one exception: it is read from the repository's .claude/settings.flow.json at the job's base ref and from the user's settings, never from the local settings file.",
           "properties": {
             "enabled": {
               "type": "boolean",
@@ -839,6 +839,49 @@
               "default": 3,
               "description": "Review rounds a job may take before it parks for a person (round_limit = round + maxRounds)."
             },
+            "worktreeRoot": {
+              "type": "string",
+              "pattern": "^/",
+              "description": "The folder that holds every repository's worker area, an absolute path. Not set by default: the engine uses ${XDG_STATE_HOME:-~/.local/state}/flow-factory. A root under ~/.claude, $CLAUDE_CONFIG_DIR or the main checkout is refused. Each repository's area is <root>/<owner>_<repo>-<hash of the main checkout's path>."
+            },
+            "ports": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "The ports a job's worker may use: slot s gets base + step * s and the two ports after it.",
+              "properties": {
+                "base": {
+                  "type": "integer",
+                  "minimum": 1024,
+                  "maximum": 65535,
+                  "default": 5100,
+                  "description": "The first port of slot 0. A value outside 1024-65535 reads as the default."
+                },
+                "step": {
+                  "type": "integer",
+                  "minimum": 3,
+                  "default": 10,
+                  "description": "The distance between two slots' first ports; at least 3, since each slot has three ports. A smaller value, or one that puts a port above 65535, reads as the default."
+                }
+              }
+            },
+            "presenceTimeoutSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 300,
+              "description": "How long after the interactive session's last heartbeat the engine still counts a person as present to answer a worker's question."
+            },
+            "askHoldSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1800,
+              "description": "How long a worker may hold its run open waiting for the answer to a question before it parks."
+            },
+            "askHoldPolls": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 18,
+              "description": "How many times a waiting worker may ask for the answer before it parks; the poll that reaches this number parks."
+            },
             "labels": {
               "type": "object",
               "additionalProperties": false,
@@ -889,6 +932,28 @@
                 }
               }
             },
+            "bootstrap": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "How the engine prepares a job's clone after making it. The one factory section read in view B: the repository's .claude/settings.flow.json at the base ref (refs/remotes/origin/<base> after the engine's fetch) and the user's settings, never the local settings file, the clone or the job branch; each array is the project's entries, then the user's, without duplicates. Not set by default.",
+              "properties": {
+                "commands": {
+                  "type": "array",
+                  "items": { "type": "string", "minLength": 1 },
+                  "description": "Commands run in the new clone, in order and with a timeout, under the worker sandbox with network to the allowed hosts only."
+                },
+                "copy": {
+                  "type": "array",
+                  "items": { "type": "string", "minLength": 1 },
+                  "description": "Ignored files copied from the main checkout into the clone. A symbolic link, a path outside the repository, a protected or config-loading path and a file that is not ignored are refused."
+                },
+                "rerunOn": {
+                  "type": "array",
+                  "items": { "type": "string", "minLength": 1 },
+                  "description": "Globs of paths in the clone; a change to a matching file makes the engine run the bootstrap commands again before the next stage."
+                }
+              }
+            },
             "worker": {
               "type": "object",
               "additionalProperties": false,
@@ -912,6 +977,20 @@
                   },
                   "default": [],
                   "description": "Names of further environment variables passed from the engine's environment to each worker."
+                },
+                "ghTokenKeychainService": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "The service name of the macOS Keychain item that holds the workers' read-only GitHub token. Not set by default, and no worker launches while it is unset: workers never get the person's own GitHub token."
+                },
+                "allowedHosts": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\\.)+[A-Za-z]([A-Za-z0-9-]*[A-Za-z0-9])?$"
+                  },
+                  "default": [],
+                  "description": "Host names the worker sandbox may reach besides api.github.com and github.com, such as a package registry. Each is a DNS host name with at least one dot; localhost, IP addresses and wildcards are refused."
                 },
                 "stages": {
                   "type": "object",

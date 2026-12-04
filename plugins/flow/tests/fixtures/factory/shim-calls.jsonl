@@ -313,6 +313,9 @@
 {"where": "one", "tool": "git", "argv": ["fetch", "--upl", "sh", "local"], "expect": "write unresolved/unresolved"}
 {"where": "one", "tool": "git", "argv": ["pull", "--upload-pack", "sh", "local"], "expect": "write unresolved/unresolved"}
 {"where": "one", "tool": "git", "argv": ["ls-remote", "--exec=sh", "local"], "expect": "write unresolved/unresolved"}
+{"where": "one", "tool": "git", "argv": ["fetch-pack", "--upload-pack=sh", "{dir}/local.git"], "expect": "write unresolved/unresolved"}
+{"where": "one", "tool": "git", "argv": ["fetch-pack", "--exec=sh", "{dir}/local.git"], "expect": "write unresolved/unresolved"}
+{"where": "one", "tool": "git", "argv": ["archive", "--remote={dir}/local.git", "--exec=sh", "HEAD"], "expect": "write unresolved/unresolved"}
 {"where": "one", "tool": "git", "argv": ["ls-remote", "--exit-code", "origin"], "expect": "read"}
 {"where": "one", "tool": "git", "argv": ["clone", "-u", "sh", "{dir}/local.git", "{dir}/c1"], "expect": "write unresolved/unresolved"}
 {"where": "one", "tool": "git", "argv": ["clone", "-qu", "sh", "{dir}/local.git", "{dir}/c2"], "expect": "write unresolved/unresolved"}

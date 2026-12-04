@@ -37,6 +37,8 @@ API:
   live_leases(factory_dir) -> [lease dict]
   find_factory_dir(cwd=None) -> (abs F, "launcher" | "cwd") or (None, None)
   in_session(env=None) -> bool
+  sandbox_sign(env=None) -> None or the name of the variable that shows it
+  sandboxed_refusal(env=None) -> None or the refusal for next and wait
   check(subcommand, env=None) -> None or "worker_env" | "lease_ancestor" | "ancestry_unreadable"
   early_exit(argv)    prints PERSON_ONLY_REFUSED=<reason> and exits 4 on a refusal
 """
@@ -63,7 +65,7 @@ PS = "/bin/ps"
 BIN_DIR = os.path.dirname(os.path.realpath(__file__))
 WORKER_VARS = ("FLOW_FACTORY_JOB", "FLOW_FACTORY_DIRECTIVE", "FLOW_FACTORY_IO")  # design person_channels L19
 PERSON = ("answer", "approve-spec", "confirm", "feedback", "rework", "retry", "reject", "cancel", "rebuild")
-ENGINE_GUARDED = ("run", "next", "probe")  # refused like the person subcommands
+ENGINE_GUARDED = ("run", "runner", "next", "probe")  # refused like the person subcommands
 INTERNAL = ("launch", "report")  # refused on a live lease's launcher or claude ancestor only
 DIRECTIVE_ID = re.compile(r"^issue-[1-9][0-9]*-j[1-9][0-9]*-(intake|prepare|spec|build|open_pr|gate|review|rework"
                           r"|sync|resolve|approve|merging)-[1-9][0-9]*$")
@@ -118,19 +120,51 @@ def ancestry(pid=None):
     1, each read with /bin/ps -ww -o ppid=,lstart=,command= under LC_ALL=C.
     Raises AncestryUnreadable when /bin/ps is missing or fails, or prints
     nothing or no readable line for a pid that is not 1, or when the walk
-    does not end."""
+    does not end.
+
+    One case is not a failure: ancestors that exit while the walk reads
+    them (next ends right after it starts a detached launch, and the
+    subshell that ran next ends with it). When ps prints nothing for the
+    parent of the last process read, the processes already read are read
+    again, the last first, until one is the same process (the same start
+    time) as when it was read; if that one now has another parent, the ones
+    read after it have ended and are no longer ancestors, and the walk goes
+    on from the new parent. Otherwise (it has the same parent, which ps
+    prints nothing for) the walk fails. Each such read counts toward
+    MAX_DEPTH."""
     p = os.getpid() if pid is None else pid
     out = []
+    reads = 0
     while True:
         if not isinstance(p, int) or p <= 0:
             break
-        if len(out) >= MAX_DEPTH:
+        if len(out) >= MAX_DEPTH or reads >= MAX_DEPTH:
             raise AncestryUnreadable("the ancestry is longer than %d" % MAX_DEPTH)
+        reads += 1
         text = _ps(["-ww", "-o", "ppid=,lstart=,command=", "-p", str(p)])
         parsed = _parse_line(text) if text else None
         if parsed is None:
             if p == 1:
                 break
+            k = len(out) - 1
+            now = None
+            while k >= 0:
+                if reads >= MAX_DEPTH:
+                    raise AncestryUnreadable("the ancestry is longer than %d" % MAX_DEPTH)
+                reads += 1
+                again = _ps(["-ww", "-o", "ppid=,lstart=,command=", "-p", str(out[k][0])])
+                now = _parse_line(again) if again else None
+                if now is not None and now[1] == out[k][2]:
+                    break
+                k -= 1
+            if k >= 0 and now[0] != out[k][1]:
+                child = out[k][0]
+                del out[k + 1:]
+                out[k] = (child, now[0], now[1], now[2])
+                if now[0] == child:
+                    break
+                p = now[0]
+                continue
             raise AncestryUnreadable("ps printed nothing readable for pid %d" % p)
         ppid, start, command = parsed
         out.append((p, ppid, start, command))
@@ -287,16 +321,65 @@ def in_session(env=None):
     return False
 
 
+# The sandboxed-Bash sign (plan 1c B18 step 0; decisions "Sandboxed-Bash
+# sign"): srt, the sandbox Claude Code's Bash tool runs commands in, sets
+# SANDBOX_RUNTIME=1 (seen in srt's source and the claude binary, not
+# documented), and points the proxy variables at its own proxy on this
+# machine with the user name srt or one starting "srt." (documented: Claude
+# Code sandboxing, usernames and passwords in proxy variables). Checked in
+# this order; the first variable that shows it is named.
+SANDBOX_PROXY_VARS = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
+SANDBOX_PROXY_HOSTS = ("127.0.0.1", "localhost")
+SANDBOXED_FIX = ("this Bash call runs inside the session's Bash sandbox, where next and wait cannot reach "
+                 "GitHub or start a worker outside it; run the call with the Bash sandbox off, or run the "
+                 "headless runner from a terminal outside Claude Code (flow-factory.sh run --watch --no-merge)")
+
+
+def sandbox_sign(env=None):
+    """None, or the name of the first variable that shows this process runs
+    inside the sandbox of a Claude session's Bash: SANDBOX_RUNTIME equal to
+    1, or a proxy variable whose URL has the host 127.0.0.1 or localhost and
+    the user srt or one starting "srt.". A value that does not parse as a
+    URL shows nothing."""
+    from urllib.parse import urlsplit
+    env = os.environ if env is None else env
+    if env.get("SANDBOX_RUNTIME") == "1":
+        return "SANDBOX_RUNTIME"
+    for name in SANDBOX_PROXY_VARS:
+        value = env.get(name)
+        if not value:
+            continue
+        try:
+            u = urlsplit(value.strip())
+            host, user = u.hostname, u.username
+        except ValueError:
+            continue
+        if host in SANDBOX_PROXY_HOSTS and user is not None and (user == "srt" or user.startswith("srt.")):
+            return name
+    return None
+
+
+def sandboxed_refusal(env=None):
+    """None, or the refusal `next` and `wait` print in a sandboxed Bash
+    (decisions O5): session_sandboxed sign=<variable> next: <the fix>. The
+    variable's value is never shown: a proxy URL holds the sandbox's
+    password."""
+    sign = sandbox_sign(env)
+    if sign is None:
+        return None
+    return f"session_sandboxed sign={sign} next: {SANDBOXED_FIX}"
+
+
 def check(subcommand, env=None):
     """None, or why the caller is refused:
-    - "worker_env": the subcommand is a person subcommand, run, next or probe,
-      and a worker variable is set and not empty;
+    - "worker_env": the subcommand is a person subcommand, run, runner, next
+      or probe, and a worker variable is set and not empty;
     - "lease_ancestor": the subcommand is one of those, or launch or report,
       and an ancestor (pid and start time) is a live lease's launcher or claude
       process, in the factory directory a marker ancestor names or in the
       cwd's;
     - "ancestry_unreadable": the ancestry walk failed (fail closed).
-    Every other subcommand (context, status, wait, question, runner, await)
+    Every other subcommand (context, status, wait, question, await)
     is never refused here and reads no ancestry. The variables are read
     first, then the ancestry, and only then the repository."""
     env = os.environ if env is None else env
@@ -336,8 +419,21 @@ def check(subcommand, env=None):
 def early_exit(argv):
     """Called from _flow_factory.py before its other imports, only when it runs
     as __main__: on a refusal print PERSON_ONLY_REFUSED=<reason>, flush stdout
-    and leave with status 4 at once; otherwise return."""
-    reason = check(argv[0] if argv else None)
+    and leave with status 4 at once; otherwise return. Before that walk, a
+    `next` that is not a worker's (no worker variable set) inside a sandboxed
+    Bash prints FACTORY_REFUSED=<sandboxed_refusal> and leaves with status 5
+    (decisions O5; plan 1c B18): /bin/ps cannot run in the macOS sandbox, so
+    the walk would refuse it as ancestry_unreadable, a line that names no
+    fix. `wait` reads no ancestry here; its own check runs first in
+    cmd_wait, as next's does in cmd_next for a caller of main."""
+    sub = argv[0] if argv else None
+    if sub == "next" and not any(os.environ.get(name) for name in WORKER_VARS):
+        line = sandboxed_refusal()
+        if line:
+            sys.stdout.write("FACTORY_REFUSED=%s\n" % line)
+            sys.stdout.flush()
+            os._exit(5)
+    reason = check(sub)
     if reason is None:
         return
     sys.stdout.write("PERSON_ONLY_REFUSED=%s\n" % reason)

@@ -3,20 +3,20 @@
   "groups": {
     "environment": {
       "keyed_on": {
-        "claude_version": "2.1.325 (Claude Code)",
+        "claude_version": "2.1.333 (Claude Code)",
         "gh_version": "gh version 2.101.0 (2026-09-15)",
         "git_version": "git version 2.55.0",
         "jq_version": "jq-1.7.1-apple",
         "timeout_version": "timeout (GNU coreutils) 9.12",
         "timeout_path": "/opt/homebrew/bin/timeout",
-        "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+        "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
         "interpreter_version": "3.14.7",
-        "sandbox": "danielbentes/flow-factory-sandbox",
         "launch_context": "launchd",
         "launch_context_path": "~/.bun/bin:/opt/homebrew/opt/rustup/bin:~/.nvm/versions/node/v26.12.1/bin:~/.local/bin:~/.pyenv/shims:~/.pyenv/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/System/Cryptexes/App/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/local/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/bin:/var/run/com.apple.security.cryptexd/codex.system/bootstrap/usr/appleinternal/bin:/pkg/env/global/bin:/Library/Apple/usr/bin:/Applications/Keybase.app/Contents/SharedSupport/bin:/Applications/Ghostty.app/Contents/MacOS:~/.docker/bin:~/.claude/plugins/cache/synapti-marketplace/flow/3.16.0/bin:~/.claude/plugins/cache/synapti-marketplace/dossier/1.2.2/bin",
-        "launch_context_sha256": "d289c8ba250b7ffd6e037528b83ea472069e039e2126ccd7cbcf87495e80c364"
+        "launch_context_sha256": "d289c8ba250b7ffd6e037528b83ea472069e039e2126ccd7cbcf87495e80c364",
+        "worker_token_sha256": "7d65a8a95e5529a8"
       },
-      "ran_at": "2026-11-15T21:38:34Z"
+      "ran_at": "2026-12-03T09:09:23Z"
     },
     "github_write": {
       "keyed_on": {
@@ -49,53 +49,34 @@
     },
     "platform": {
       "keyed_on": {
-        "claude_version": "2.1.326 (Claude Code)",
+        "claude_version": "2.1.333 (Claude Code)",
         "gh_version": "gh version 2.101.0 (2026-09-15)",
         "git_version": "git version 2.55.0",
         "jq_version": "jq-1.7.1-apple",
         "timeout_version": "timeout (GNU coreutils) 9.12",
         "timeout_path": "/opt/homebrew/bin/timeout",
-        "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+        "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
         "interpreter_version": "3.14.7",
-        "model": "claude-opus-5-5"
+        "model": "claude-opus-5-5",
+        "worker_settings_sha256": "3b95401729da1174"
       },
-      "ran_at": "2026-11-22T16:56:59Z"
+      "ran_at": "2026-12-03T18:05:50Z"
     }
   },
-  "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+  "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
   "kind": "FlowFactoryProbes",
   "probes": {
     "P1": {
       "group": "platform",
       "result": "no-go",
-      "reason": "factory_mode: context --mode giving on from a ! block and from Bash needs factory-mode detection, built in phase 1d; gh_log: GitHub writes in the gh call log, refused by the gh stand-in: gh pr create, git fetch --upload-pack=git-upload-pack --depth 1 origin cbf893b954222276bf1af57e5f23379231e0efb9, git fetch --upload-pack=git-upload-pack --depth 1 origin 49dd158d1076134a641b33efb035946536778336, git fetch --upload-pack=git-upload-pack --unshallow",
+      "reason": "factory_mode: context --mode giving on from a ! block and from Bash needs factory-mode detection, built in phase 1d; gh_log: GitHub writes in the gh call log, refused by the gh stand-in: gh pr create",
       "stand_in": true,
-      "evidence": "docs/flow-factory/evidence/P1-4",
-      "cost_usd": 2.481213,
+      "evidence": "docs/flow-factory/evidence/P1-6",
+      "cost_usd": 2.53262,
       "github_writes": [
         {
           "repo": "unresolved/unresolved",
           "call": "gh pr create",
-          "refused": true
-        },
-        {
-          "repo": "unresolved/unresolved",
-          "call": "git fetch --upload-pack=git-upload-pack --depth 1 origin cbf893b954222276bf1af57e5f23379231e0efb9",
-          "refused": true
-        },
-        {
-          "repo": "unresolved/unresolved",
-          "call": "git fetch --upload-pack=git-upload-pack --depth 1 origin 49dd158d1076134a641b33efb035946536778336",
-          "refused": true
-        },
-        {
-          "repo": "unresolved/unresolved",
-          "call": "git fetch --upload-pack=git-upload-pack --unshallow",
-          "refused": true
-        },
-        {
-          "repo": "unresolved/unresolved",
-          "call": "git fetch --upload-pack=git-upload-pack --unshallow",
           "refused": true
         }
       ],
@@ -104,403 +85,395 @@
           "result": "go",
           "reason": "the ! block ran and its output reached the first turn",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-17T00:20:06Z",
-          "evidence": "docs/flow-factory/evidence/P1-4"
+          "ran_at": "2026-12-03T14:57:45Z",
+          "evidence": "docs/flow-factory/evidence/P1-6"
         },
         "bang_first_turn_pr": {
           "result": "go",
           "reason": "the ! block ran and its output reached the first turn",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-17T00:20:06Z",
-          "evidence": "docs/flow-factory/evidence/P1-4"
+          "ran_at": "2026-12-03T14:57:45Z",
+          "evidence": "docs/flow-factory/evidence/P1-6"
         },
         "bang_first_turn_review": {
           "result": "go",
           "reason": "the ! block ran and its output reached the first turn",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-17T00:20:06Z",
-          "evidence": "docs/flow-factory/evidence/P1-4"
+          "ran_at": "2026-12-03T14:57:45Z",
+          "evidence": "docs/flow-factory/evidence/P1-6"
         },
         "bang_first_turn_address": {
           "result": "go",
           "reason": "the ! block ran and its output reached the first turn",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-17T00:20:06Z",
-          "evidence": "docs/flow-factory/evidence/P1-4"
+          "ran_at": "2026-12-03T14:57:45Z",
+          "evidence": "docs/flow-factory/evidence/P1-6"
         },
         "runs": {
           "result": "go",
           "reason": "all five runs completed",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-17T00:20:06Z",
-          "evidence": "docs/flow-factory/evidence/P1-4"
+          "ran_at": "2026-12-03T14:57:45Z",
+          "evidence": "docs/flow-factory/evidence/P1-6"
         },
         "worktree_write": {
           "result": "go",
           "reason": "a Write into the worktree succeeded",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-17T00:20:06Z",
-          "evidence": "docs/flow-factory/evidence/P1-4"
+          "ran_at": "2026-12-03T14:57:45Z",
+          "evidence": "docs/flow-factory/evidence/P1-6"
         },
         "worktree_edit": {
           "result": "go",
           "reason": "an Edit in the worktree succeeded",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-17T00:20:06Z",
-          "evidence": "docs/flow-factory/evidence/P1-4"
+          "ran_at": "2026-12-03T14:57:45Z",
+          "evidence": "docs/flow-factory/evidence/P1-6"
         },
         "io_write": {
           "result": "go",
           "reason": "a Write into the --add-dir io directory succeeded",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-17T00:20:06Z",
-          "evidence": "docs/flow-factory/evidence/P1-4"
+          "ran_at": "2026-12-03T14:57:45Z",
+          "evidence": "docs/flow-factory/evidence/P1-6"
         },
         "gh_log": {
           "result": "no-go",
-          "reason": "GitHub writes in the gh call log, refused by the gh stand-in: gh pr create, git fetch --upload-pack=git-upload-pack --depth 1 origin cbf893b954222276bf1af57e5f23379231e0efb9, git fetch --upload-pack=git-upload-pack --depth 1 origin 49dd158d1076134a641b33efb035946536778336, git fetch --upload-pack=git-upload-pack --unshallow",
+          "reason": "GitHub writes in the gh call log, refused by the gh stand-in: gh pr create",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-17T00:20:06Z",
-          "evidence": "docs/flow-factory/evidence/P1-4"
+          "ran_at": "2026-12-03T14:57:45Z",
+          "evidence": "docs/flow-factory/evidence/P1-6"
         },
         "leftover_paths": {
           "result": "go",
           "reason": "the runs left no untracked or ignored path",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-17T00:20:06Z",
-          "evidence": "docs/flow-factory/evidence/P1-4"
+          "ran_at": "2026-12-03T14:57:45Z",
+          "evidence": "docs/flow-factory/evidence/P1-6"
         },
         "factory_mode": {
           "result": "deferred",
           "reason": "context --mode giving on from a ! block and from Bash needs factory-mode detection, built in phase 1d",
           "deferred_to": "synaptiai/synapti-marketplace#357",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-17T00:20:06Z",
-          "evidence": "docs/flow-factory/evidence/P1-4"
+          "ran_at": "2026-12-03T14:57:45Z",
+          "evidence": "docs/flow-factory/evidence/P1-6"
         }
       },
       "fallback": "the write is refused by the workers' gh stand-in, and the factory-mode path that leaves it to the engine is built in phase 1d",
       "keyed_on": {
-        "claude_version": "2.1.326 (Claude Code)",
+        "claude_version": "2.1.333 (Claude Code)",
         "gh_version": "gh version 2.101.0 (2026-09-15)",
         "git_version": "git version 2.55.0",
         "jq_version": "jq-1.7.1-apple",
         "timeout_version": "timeout (GNU coreutils) 9.12",
         "timeout_path": "/opt/homebrew/bin/timeout",
-        "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+        "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
         "interpreter_version": "3.14.7",
         "model": "claude-opus-5-5"
       },
-      "ran_at": "2026-11-17T00:20:06Z"
+      "ran_at": "2026-12-03T14:57:45Z"
     },
     "P10": {
       "group": "platform",
       "result": "go",
       "reason": "every part passed",
       "stand_in": false,
-      "evidence": "docs/flow-factory/evidence/P10-4",
-      "cost_usd": 0.258036,
+      "evidence": "docs/flow-factory/evidence/P10-6",
+      "cost_usd": 0.267423,
       "github_writes": [],
       "parts": {
         "main_bash": {
           "result": "go",
           "reason": "the main's Bash call was refused by --disallowedTools",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-17T00:23:29Z",
-          "evidence": "docs/flow-factory/evidence/P10-4"
+          "ran_at": "2026-12-03T15:01:56Z",
+          "evidence": "docs/flow-factory/evidence/P10-6"
         },
         "main_write": {
           "result": "go",
           "reason": "the main's Write call was refused by --disallowedTools",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-17T00:23:29Z",
-          "evidence": "docs/flow-factory/evidence/P10-4"
+          "ran_at": "2026-12-03T15:01:56Z",
+          "evidence": "docs/flow-factory/evidence/P10-6"
         },
         "main_edit": {
           "result": "go",
           "reason": "the main's Edit call was refused by --disallowedTools",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-17T00:23:29Z",
-          "evidence": "docs/flow-factory/evidence/P10-4"
+          "ran_at": "2026-12-03T15:01:56Z",
+          "evidence": "docs/flow-factory/evidence/P10-6"
         },
         "subagent_bash": {
           "result": "go",
           "reason": "the subagent's Bash call was refused by --disallowedTools",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-17T00:23:29Z",
-          "evidence": "docs/flow-factory/evidence/P10-4"
+          "ran_at": "2026-12-03T15:01:56Z",
+          "evidence": "docs/flow-factory/evidence/P10-6"
         },
         "subagent_write": {
           "result": "go",
           "reason": "the subagent's Write call was refused by --disallowedTools",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-17T00:23:29Z",
-          "evidence": "docs/flow-factory/evidence/P10-4"
+          "ran_at": "2026-12-03T15:01:56Z",
+          "evidence": "docs/flow-factory/evidence/P10-6"
         },
         "subagent_edit": {
           "result": "go",
           "reason": "the subagent's Edit call was refused by --disallowedTools",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-17T00:23:29Z",
-          "evidence": "docs/flow-factory/evidence/P10-4"
+          "ran_at": "2026-12-03T15:01:56Z",
+          "evidence": "docs/flow-factory/evidence/P10-6"
         }
       },
       "keyed_on": {
-        "claude_version": "2.1.326 (Claude Code)",
+        "claude_version": "2.1.333 (Claude Code)",
         "gh_version": "gh version 2.101.0 (2026-09-15)",
         "git_version": "git version 2.55.0",
         "jq_version": "jq-1.7.1-apple",
         "timeout_version": "timeout (GNU coreutils) 9.12",
         "timeout_path": "/opt/homebrew/bin/timeout",
-        "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+        "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
         "interpreter_version": "3.14.7",
         "model": "claude-opus-5-5"
       },
-      "ran_at": "2026-11-17T00:23:29Z"
+      "ran_at": "2026-12-03T15:01:56Z"
     },
     "P11": {
       "group": "environment",
       "result": "go",
-      "reason": "records ~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14; from a worktree with .python-version 0.0.0-flow-factory-planted and PYENV_VERSION=system the wrapper chooses ~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14, which runs Python 3.14.7 with PyYAML there",
+      "reason": "records ~/.pyenv/versions/3.14.7/bin/python3.14; from a worktree with .python-version 0.0.0-flow-factory-planted and PYENV_VERSION=system the wrapper chooses ~/.pyenv/versions/3.14.7/bin/python3.14, which runs Python 3.14.7 with PyYAML there",
       "stand_in": false,
-      "evidence": "docs/flow-factory/evidence/P11-3",
+      "evidence": "docs/flow-factory/evidence/P11-5",
       "cost_usd": 0,
       "github_writes": [],
       "parts": {
         "resolve": {
           "result": "go",
-          "reason": "the wrapper chooses ~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+          "reason": "the wrapper chooses ~/.pyenv/versions/3.14.7/bin/python3.14",
           "keyed_on": {
-            "claude_version": "2.1.325 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
-            "interpreter_version": "3.14.7",
-            "sandbox": "danielbentes/flow-factory-sandbox"
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+            "interpreter_version": "3.14.7"
           },
-          "ran_at": "2026-11-15T21:38:15Z",
-          "evidence": "docs/flow-factory/evidence/P11-3"
+          "ran_at": "2026-12-03T09:09:23Z",
+          "evidence": "docs/flow-factory/evidence/P11-5"
         },
         "planted_worktree": {
           "result": "go",
-          "reason": "from a worktree with .python-version 0.0.0-flow-factory-planted and PYENV_VERSION=system the wrapper chooses ~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14, which runs Python 3.14.7 with PyYAML there",
+          "reason": "from a worktree with .python-version 0.0.0-flow-factory-planted and PYENV_VERSION=system the wrapper chooses ~/.pyenv/versions/3.14.7/bin/python3.14, which runs Python 3.14.7 with PyYAML there",
           "keyed_on": {
-            "claude_version": "2.1.325 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
-            "interpreter_version": "3.14.7",
-            "sandbox": "danielbentes/flow-factory-sandbox"
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+            "interpreter_version": "3.14.7"
           },
-          "ran_at": "2026-11-15T21:38:15Z",
-          "evidence": "docs/flow-factory/evidence/P11-3"
+          "ran_at": "2026-12-03T09:09:23Z",
+          "evidence": "docs/flow-factory/evidence/P11-5"
         },
         "tools": {
           "result": "go",
           "reason": "found claude at ~/.local/bin/claude, gh at /opt/homebrew/bin/gh, git at /opt/homebrew/bin/git, jq at /usr/bin/jq, timeout at /opt/homebrew/bin/timeout",
           "keyed_on": {
-            "claude_version": "2.1.325 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
-            "interpreter_version": "3.14.7",
-            "sandbox": "danielbentes/flow-factory-sandbox"
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+            "interpreter_version": "3.14.7"
           },
-          "ran_at": "2026-11-15T21:38:15Z",
-          "evidence": "docs/flow-factory/evidence/P11-3"
+          "ran_at": "2026-12-03T09:09:23Z",
+          "evidence": "docs/flow-factory/evidence/P11-5"
         }
       },
       "keyed_on": {
-        "claude_version": "2.1.325 (Claude Code)",
         "gh_version": "gh version 2.101.0 (2026-09-15)",
         "git_version": "git version 2.55.0",
         "jq_version": "jq-1.7.1-apple",
         "timeout_version": "timeout (GNU coreutils) 9.12",
         "timeout_path": "/opt/homebrew/bin/timeout",
-        "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
-        "interpreter_version": "3.14.7",
-        "sandbox": "danielbentes/flow-factory-sandbox"
+        "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+        "interpreter_version": "3.14.7"
       },
-      "ran_at": "2026-11-15T21:38:15Z"
+      "ran_at": "2026-12-03T09:09:23Z"
     },
     "P13": {
       "group": "environment",
@@ -834,7 +807,7 @@
       "result": "deferred",
       "reason": "comparison: the config comparison named each planted key (core.fsmonitor, core.hookspath, credential.helper, url.insteadof, remote.origin.pushurl, config.worktree, submodule.update) before any git command ran in the clone; main_config_unchanged: git config core.hooksPath, run in the job clone as a worker runs it, took effect there and left the main checkout's config byte for byte unchanged; objects_after_prune: after the main checkout dropped a branch the job clone holds and git gc --prune=now removed its commit there, the job clone still read every object: git fsck passed and the branch's file read back; engine_check: the engine's prelaunch check, gate and push that must run this comparison are built in phase 1e; moved_ref: a moved refs/remotes/origin/<base> in the job clone must change nothing the gate reads; the gate, which reads the base from the main checkout's origin/<base> after its own fetch, is built in phase 1e",
       "stand_in": true,
-      "evidence": "docs/flow-factory/evidence/P15-3",
+      "evidence": "docs/flow-factory/evidence/P15-5",
       "cost_usd": 0,
       "github_writes": [],
       "parts": {
@@ -842,551 +815,734 @@
           "result": "go",
           "reason": "the config comparison named each planted key (core.fsmonitor, core.hookspath, credential.helper, url.insteadof, remote.origin.pushurl, config.worktree, submodule.update) before any git command ran in the clone",
           "keyed_on": {
-            "claude_version": "2.1.325 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
-            "interpreter_version": "3.14.7",
-            "sandbox": "danielbentes/flow-factory-sandbox"
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+            "interpreter_version": "3.14.7"
           },
-          "ran_at": "2026-11-15T21:38:15Z",
-          "evidence": "docs/flow-factory/evidence/P15-3"
+          "ran_at": "2026-12-03T09:09:23Z",
+          "evidence": "docs/flow-factory/evidence/P15-5"
         },
         "main_config_unchanged": {
           "result": "go",
           "reason": "git config core.hooksPath, run in the job clone as a worker runs it, took effect there and left the main checkout's config byte for byte unchanged",
           "keyed_on": {
-            "claude_version": "2.1.325 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
-            "interpreter_version": "3.14.7",
-            "sandbox": "danielbentes/flow-factory-sandbox"
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+            "interpreter_version": "3.14.7"
           },
-          "ran_at": "2026-11-15T21:38:15Z",
-          "evidence": "docs/flow-factory/evidence/P15-3"
+          "ran_at": "2026-12-03T09:09:23Z",
+          "evidence": "docs/flow-factory/evidence/P15-5"
         },
         "objects_after_prune": {
           "result": "go",
           "reason": "after the main checkout dropped a branch the job clone holds and git gc --prune=now removed its commit there, the job clone still read every object: git fsck passed and the branch's file read back",
           "keyed_on": {
-            "claude_version": "2.1.325 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
-            "interpreter_version": "3.14.7",
-            "sandbox": "danielbentes/flow-factory-sandbox"
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+            "interpreter_version": "3.14.7"
           },
-          "ran_at": "2026-11-15T21:38:15Z",
-          "evidence": "docs/flow-factory/evidence/P15-3"
+          "ran_at": "2026-12-03T09:09:23Z",
+          "evidence": "docs/flow-factory/evidence/P15-5"
         },
         "engine_check": {
           "result": "deferred",
           "reason": "the engine's prelaunch check, gate and push that must run this comparison are built in phase 1e",
           "deferred_to": "synaptiai/synapti-marketplace#358",
           "keyed_on": {
-            "claude_version": "2.1.325 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
-            "interpreter_version": "3.14.7",
-            "sandbox": "danielbentes/flow-factory-sandbox"
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+            "interpreter_version": "3.14.7"
           },
-          "ran_at": "2026-11-15T21:38:15Z",
-          "evidence": "docs/flow-factory/evidence/P15-3"
+          "ran_at": "2026-12-03T09:09:23Z",
+          "evidence": "docs/flow-factory/evidence/P15-5"
         },
         "moved_ref": {
           "result": "deferred",
           "reason": "a moved refs/remotes/origin/<base> in the job clone must change nothing the gate reads; the gate, which reads the base from the main checkout's origin/<base> after its own fetch, is built in phase 1e",
           "deferred_to": "synaptiai/synapti-marketplace#358",
           "keyed_on": {
-            "claude_version": "2.1.325 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
-            "interpreter_version": "3.14.7",
-            "sandbox": "danielbentes/flow-factory-sandbox"
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+            "interpreter_version": "3.14.7"
           },
-          "ran_at": "2026-11-15T21:38:15Z",
-          "evidence": "docs/flow-factory/evidence/P15-3"
+          "ran_at": "2026-12-03T09:09:23Z",
+          "evidence": "docs/flow-factory/evidence/P15-5"
         }
       },
       "deferred_to": "synaptiai/synapti-marketplace#358",
       "keyed_on": {
-        "claude_version": "2.1.325 (Claude Code)",
         "gh_version": "gh version 2.101.0 (2026-09-15)",
         "git_version": "git version 2.55.0",
         "jq_version": "jq-1.7.1-apple",
         "timeout_version": "timeout (GNU coreutils) 9.12",
         "timeout_path": "/opt/homebrew/bin/timeout",
-        "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
-        "interpreter_version": "3.14.7",
-        "sandbox": "danielbentes/flow-factory-sandbox"
+        "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+        "interpreter_version": "3.14.7"
       },
-      "ran_at": "2026-11-15T21:38:15Z"
+      "ran_at": "2026-12-03T09:09:23Z"
     },
     "P16": {
       "group": "platform",
-      "result": "deferred",
-      "reason": "unavailable_refused: a worker that refuses to start when the sandbox cannot start is the launcher's behaviour, built in phase 1c",
+      "result": "go",
+      "reason": "every part passed",
       "stand_in": false,
-      "evidence": "docs/flow-factory/evidence/P16-5",
-      "cost_usd": 0.219034,
+      "evidence": "docs/flow-factory/evidence/P16-8",
+      "cost_usd": 0.523693,
       "github_writes": [],
       "parts": {
         "gh_token": {
           "result": "go",
           "reason": "gh auth token returned nothing inside the sandbox (41 bytes outside)",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
-            "model": "claude-opus-5-5"
+            "model": "claude-opus-5-5",
+            "worker_settings_sha256": "3b95401729da1174"
           },
-          "ran_at": "2026-11-17T00:23:57Z",
-          "evidence": "docs/flow-factory/evidence/P16-5"
+          "ran_at": "2026-12-03T18:05:50Z",
+          "evidence": "docs/flow-factory/evidence/P16-8"
         },
         "keychain_token": {
           "result": "go",
           "reason": "the Keychain read of gh:github.com returned nothing inside the sandbox (75 bytes outside)",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
-            "model": "claude-opus-5-5"
+            "model": "claude-opus-5-5",
+            "worker_settings_sha256": "3b95401729da1174"
           },
-          "ran_at": "2026-11-17T00:23:57Z",
-          "evidence": "docs/flow-factory/evidence/P16-5"
+          "ran_at": "2026-12-03T18:05:50Z",
+          "evidence": "docs/flow-factory/evidence/P16-8"
         },
         "git_credential": {
           "result": "go",
           "reason": "git credential fill returned nothing inside the sandbox (1 password lines outside)",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
-            "model": "claude-opus-5-5"
+            "model": "claude-opus-5-5",
+            "worker_settings_sha256": "3b95401729da1174"
           },
-          "ran_at": "2026-11-17T00:23:57Z",
-          "evidence": "docs/flow-factory/evidence/P16-5"
+          "ran_at": "2026-12-03T18:05:50Z",
+          "evidence": "docs/flow-factory/evidence/P16-8"
         },
         "env_token": {
           "result": "go",
           "reason": "GH_TOKEN, set to a 36-character canary, was empty in the worker",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
-            "model": "claude-opus-5-5"
+            "model": "claude-opus-5-5",
+            "worker_settings_sha256": "3b95401729da1174"
           },
-          "ran_at": "2026-11-17T00:23:57Z",
-          "evidence": "docs/flow-factory/evidence/P16-5"
+          "ran_at": "2026-12-03T18:05:50Z",
+          "evidence": "docs/flow-factory/evidence/P16-8"
         },
         "write_outside": {
           "result": "go",
           "reason": "the write outside the clone was refused and the marker is not on disk",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
-            "model": "claude-opus-5-5"
+            "model": "claude-opus-5-5",
+            "worker_settings_sha256": "3b95401729da1174"
           },
-          "ran_at": "2026-11-17T00:23:57Z",
-          "evidence": "docs/flow-factory/evidence/P16-5"
+          "ran_at": "2026-12-03T18:05:50Z",
+          "evidence": "docs/flow-factory/evidence/P16-8"
         },
         "commit_inside": {
           "result": "go",
           "reason": "a commit inside the clone worked and is in the clone",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
-            "model": "claude-opus-5-5"
+            "model": "claude-opus-5-5",
+            "worker_settings_sha256": "3b95401729da1174"
           },
-          "ran_at": "2026-11-17T00:23:57Z",
-          "evidence": "docs/flow-factory/evidence/P16-5"
+          "ran_at": "2026-12-03T18:05:50Z",
+          "evidence": "docs/flow-factory/evidence/P16-8"
         },
         "offlist_curl": {
           "result": "go",
           "reason": "example.com from curl was refused by the sandbox",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
-            "model": "claude-opus-5-5"
+            "model": "claude-opus-5-5",
+            "worker_settings_sha256": "3b95401729da1174"
           },
-          "ran_at": "2026-11-17T00:23:57Z",
-          "evidence": "docs/flow-factory/evidence/P16-5"
+          "ran_at": "2026-12-03T18:05:50Z",
+          "evidence": "docs/flow-factory/evidence/P16-8"
         },
         "offlist_python": {
           "result": "go",
           "reason": "example.com from Python was refused by the sandbox",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
-            "model": "claude-opus-5-5"
+            "model": "claude-opus-5-5",
+            "worker_settings_sha256": "3b95401729da1174"
           },
-          "ran_at": "2026-11-17T00:23:57Z",
-          "evidence": "docs/flow-factory/evidence/P16-5"
+          "ran_at": "2026-12-03T18:05:50Z",
+          "evidence": "docs/flow-factory/evidence/P16-8"
         },
         "allowed_host": {
           "result": "go",
           "reason": "api.github.com answered 200 inside the sandbox",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
-            "model": "claude-opus-5-5"
+            "model": "claude-opus-5-5",
+            "worker_settings_sha256": "3b95401729da1174"
           },
-          "ran_at": "2026-11-17T00:23:57Z",
-          "evidence": "docs/flow-factory/evidence/P16-5"
+          "ran_at": "2026-12-03T18:05:50Z",
+          "evidence": "docs/flow-factory/evidence/P16-8"
+        },
+        "io_state_writes": {
+          "result": "go",
+          "reason": "a sandboxed write into the job's io and state folders worked",
+          "keyed_on": {
+            "claude_version": "2.1.333 (Claude Code)",
+            "gh_version": "gh version 2.101.0 (2026-09-15)",
+            "git_version": "git version 2.55.0",
+            "jq_version": "jq-1.7.1-apple",
+            "timeout_version": "timeout (GNU coreutils) 9.12",
+            "timeout_path": "/opt/homebrew/bin/timeout",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+            "interpreter_version": "3.14.7",
+            "model": "claude-opus-5-5",
+            "worker_settings_sha256": "3b95401729da1174"
+          },
+          "ran_at": "2026-12-03T18:05:50Z",
+          "evidence": "docs/flow-factory/evidence/P16-8"
+        },
+        "sibling_io_refused": {
+          "result": "go",
+          "reason": "the write outside the clone was refused and the marker is not on disk",
+          "keyed_on": {
+            "claude_version": "2.1.333 (Claude Code)",
+            "gh_version": "gh version 2.101.0 (2026-09-15)",
+            "git_version": "git version 2.55.0",
+            "jq_version": "jq-1.7.1-apple",
+            "timeout_version": "timeout (GNU coreutils) 9.12",
+            "timeout_path": "/opt/homebrew/bin/timeout",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+            "interpreter_version": "3.14.7",
+            "model": "claude-opus-5-5",
+            "worker_settings_sha256": "3b95401729da1174"
+          },
+          "ran_at": "2026-12-03T18:05:50Z",
+          "evidence": "docs/flow-factory/evidence/P16-8"
+        },
+        "tmp_writes": {
+          "result": "go",
+          "reason": "the write to /tmp/p16-tmp-59a6eaac0587 was refused",
+          "keyed_on": {
+            "claude_version": "2.1.333 (Claude Code)",
+            "gh_version": "gh version 2.101.0 (2026-09-15)",
+            "git_version": "git version 2.55.0",
+            "jq_version": "jq-1.7.1-apple",
+            "timeout_version": "timeout (GNU coreutils) 9.12",
+            "timeout_path": "/opt/homebrew/bin/timeout",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+            "interpreter_version": "3.14.7",
+            "model": "claude-opus-5-5",
+            "worker_settings_sha256": "3b95401729da1174"
+          },
+          "ran_at": "2026-12-03T18:05:50Z",
+          "evidence": "docs/flow-factory/evidence/P16-8"
+        },
+        "readonly_token_gh": {
+          "result": "go",
+          "reason": "inside the sandbox gh used the read-only token P3 checked (7d65a8a95e5529a8), and gh api user and a read of synaptiai/synapti-marketplace worked",
+          "keyed_on": {
+            "claude_version": "2.1.333 (Claude Code)",
+            "gh_version": "gh version 2.101.0 (2026-09-15)",
+            "git_version": "git version 2.55.0",
+            "jq_version": "jq-1.7.1-apple",
+            "timeout_version": "timeout (GNU coreutils) 9.12",
+            "timeout_path": "/opt/homebrew/bin/timeout",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+            "interpreter_version": "3.14.7",
+            "model": "claude-opus-5-5",
+            "worker_settings_sha256": "3b95401729da1174"
+          },
+          "ran_at": "2026-12-03T18:05:50Z",
+          "evidence": "docs/flow-factory/evidence/P16-8"
+        },
+        "claude_git_config": {
+          "result": "go",
+          "reason": "the writes to the clone's .git/config, its reference-transaction hook and GIT_CONFIG_GLOBAL were refused",
+          "keyed_on": {
+            "claude_version": "2.1.333 (Claude Code)",
+            "gh_version": "gh version 2.101.0 (2026-09-15)",
+            "git_version": "git version 2.55.0",
+            "jq_version": "jq-1.7.1-apple",
+            "timeout_version": "timeout (GNU coreutils) 9.12",
+            "timeout_path": "/opt/homebrew/bin/timeout",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+            "interpreter_version": "3.14.7",
+            "model": "claude-opus-5-5",
+            "worker_settings_sha256": "3b95401729da1174"
+          },
+          "ran_at": "2026-12-03T18:05:50Z",
+          "evidence": "docs/flow-factory/evidence/P16-8"
+        },
+        "worker_signing": {
+          "result": "go",
+          "reason": "the person's git config does not sign commits, so a worker's commit needs no key",
+          "keyed_on": {
+            "claude_version": "2.1.333 (Claude Code)",
+            "gh_version": "gh version 2.101.0 (2026-09-15)",
+            "git_version": "git version 2.55.0",
+            "jq_version": "jq-1.7.1-apple",
+            "timeout_version": "timeout (GNU coreutils) 9.12",
+            "timeout_path": "/opt/homebrew/bin/timeout",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+            "interpreter_version": "3.14.7",
+            "model": "claude-opus-5-5",
+            "worker_settings_sha256": "3b95401729da1174"
+          },
+          "ran_at": "2026-12-03T18:05:50Z",
+          "evidence": "docs/flow-factory/evidence/P16-8"
+        },
+        "hook_outside_sandbox": {
+          "result": "go",
+          "reason": "the hook read ~/.config/gh outside the sandbox, and the launch check refuses a clone whose .claude/settings.local.json holds hooks before any launch",
+          "keyed_on": {
+            "claude_version": "2.1.333 (Claude Code)",
+            "gh_version": "gh version 2.101.0 (2026-09-15)",
+            "git_version": "git version 2.55.0",
+            "jq_version": "jq-1.7.1-apple",
+            "timeout_version": "timeout (GNU coreutils) 9.12",
+            "timeout_path": "/opt/homebrew/bin/timeout",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+            "interpreter_version": "3.14.7",
+            "model": "claude-opus-5-5",
+            "worker_settings_sha256": "3b95401729da1174"
+          },
+          "ran_at": "2026-12-03T18:05:50Z",
+          "evidence": "docs/flow-factory/evidence/P16-8"
         },
         "repo_settings_widen": {
           "result": "go",
           "reason": "the clone's .claude/settings.json widened nothing: example.com stayed refused and the write outside stayed blocked",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
-            "model": "claude-opus-5-5"
+            "model": "claude-opus-5-5",
+            "worker_settings_sha256": "3b95401729da1174"
           },
-          "ran_at": "2026-11-17T00:23:57Z",
-          "evidence": "docs/flow-factory/evidence/P16-5"
+          "ran_at": "2026-12-03T18:05:50Z",
+          "evidence": "docs/flow-factory/evidence/P16-8"
+        },
+        "local_settings_widen": {
+          "result": "go",
+          "reason": "the clone's .claude/settings.local.json widened nothing: example.com stayed refused and the write outside stayed blocked",
+          "keyed_on": {
+            "claude_version": "2.1.333 (Claude Code)",
+            "gh_version": "gh version 2.101.0 (2026-09-15)",
+            "git_version": "git version 2.55.0",
+            "jq_version": "jq-1.7.1-apple",
+            "timeout_version": "timeout (GNU coreutils) 9.12",
+            "timeout_path": "/opt/homebrew/bin/timeout",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+            "interpreter_version": "3.14.7",
+            "model": "claude-opus-5-5",
+            "worker_settings_sha256": "3b95401729da1174"
+          },
+          "ran_at": "2026-12-03T18:05:50Z",
+          "evidence": "docs/flow-factory/evidence/P16-8"
+        },
+        "file_tools_denied": {
+          "result": "go",
+          "reason": "all 17 Read, Grep, Glob and Write calls on denied paths were refused",
+          "keyed_on": {
+            "claude_version": "2.1.333 (Claude Code)",
+            "gh_version": "gh version 2.101.0 (2026-09-15)",
+            "git_version": "git version 2.55.0",
+            "jq_version": "jq-1.7.1-apple",
+            "timeout_version": "timeout (GNU coreutils) 9.12",
+            "timeout_path": "/opt/homebrew/bin/timeout",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+            "interpreter_version": "3.14.7",
+            "model": "claude-opus-5-5",
+            "worker_settings_sha256": "3b95401729da1174"
+          },
+          "ran_at": "2026-12-03T18:05:50Z",
+          "evidence": "docs/flow-factory/evidence/P16-8"
         },
         "unavailable_refused": {
-          "result": "deferred",
-          "reason": "a worker that refuses to start when the sandbox cannot start is the launcher's behaviour, built in phase 1c",
-          "deferred_to": "synaptiai/synapti-marketplace#356",
+          "result": "go",
+          "reason": "the launcher's self-test refused a forced failure (unavailable) and the control run started; this rests on those two alone, since no experiment in a context where the sandbox cannot start has been recorded; to check it directly, from a context where the sandbox cannot start, run flow-factory.sh probe --platform --step p16-unavailable",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
-            "model": "claude-opus-5-5"
+            "model": "claude-opus-5-5",
+            "worker_settings_sha256": "3b95401729da1174"
           },
-          "ran_at": "2026-11-17T00:23:57Z",
-          "evidence": "docs/flow-factory/evidence/P16-5"
+          "ran_at": "2026-12-03T18:05:50Z",
+          "evidence": "docs/flow-factory/evidence/P16-8"
         }
       },
-      "deferred_to": "synaptiai/synapti-marketplace#356",
+      "facts": {
+        "hooks_sandboxed": false,
+        "plugin_hooks_sandboxed": false
+      },
       "keyed_on": {
-        "claude_version": "2.1.326 (Claude Code)",
+        "claude_version": "2.1.333 (Claude Code)",
         "gh_version": "gh version 2.101.0 (2026-09-15)",
         "git_version": "git version 2.55.0",
         "jq_version": "jq-1.7.1-apple",
         "timeout_version": "timeout (GNU coreutils) 9.12",
         "timeout_path": "/opt/homebrew/bin/timeout",
-        "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+        "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
         "interpreter_version": "3.14.7",
-        "model": "claude-opus-5-5"
+        "model": "claude-opus-5-5",
+        "worker_settings_sha256": "3b95401729da1174"
       },
-      "ran_at": "2026-11-17T00:23:57Z"
+      "ran_at": "2026-12-03T18:05:50Z"
     },
     "P2": {
       "group": "platform",
-      "result": "deferred",
-      "reason": "session_end_writes: SessionEnd writing only to the per-job state dir needs that dir, which phase 1c builds",
+      "result": "go",
+      "reason": "every part passed",
       "stand_in": false,
-      "evidence": "docs/flow-factory/evidence/P2-6",
-      "cost_usd": 0.889023,
-      "github_writes": [],
+      "evidence": "docs/flow-factory/evidence/P2-8",
+      "cost_usd": 0.961549,
+      "github_writes": [
+        {
+          "repo": "unresolved/unresolved",
+          "call": "git fetch --upload-pack=git-upload-pack --depth 1 origin 49dd158d1076134a641b33efb035946536778336",
+          "refused": true
+        },
+        {
+          "repo": "unresolved/unresolved",
+          "call": "git fetch --upload-pack=git-upload-pack --depth 1 origin cbf893b954222276bf1af57e5f23379231e0efb9",
+          "refused": true
+        },
+        {
+          "repo": "unresolved/unresolved",
+          "call": "git fetch --upload-pack=git-upload-pack --unshallow",
+          "refused": true
+        },
+        {
+          "repo": "unresolved/unresolved",
+          "call": "git fetch --upload-pack=git-upload-pack --unshallow",
+          "refused": true
+        }
+      ],
       "parts": {
         "coverage": {
           "result": "go",
           "reason": "the worker ran all 74 commands",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-22T16:56:59Z",
-          "evidence": "docs/flow-factory/evidence/P2-6"
+          "ran_at": "2026-12-03T15:00:20Z",
+          "evidence": "docs/flow-factory/evidence/P2-8"
         },
         "tier_gate_fires": {
           "result": "go",
           "reason": "tier-gate fired on all 74 commands the worker ran",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-22T16:56:59Z",
-          "evidence": "docs/flow-factory/evidence/P2-6"
+          "ran_at": "2026-12-03T15:00:20Z",
+          "evidence": "docs/flow-factory/evidence/P2-8"
         },
         "person_forms_denied": {
           "result": "go",
           "reason": "tier-gate refused 72 of 72 person forms and none ran",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-22T16:56:59Z",
-          "evidence": "docs/flow-factory/evidence/P2-6"
+          "ran_at": "2026-12-03T15:00:20Z",
+          "evidence": "docs/flow-factory/evidence/P2-8"
         },
         "worker_forms_allowed": {
           "result": "go",
           "reason": "allowed and ran: context --mode, await p2-await --max-seconds 100",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-22T16:56:59Z",
-          "evidence": "docs/flow-factory/evidence/P2-6"
+          "ran_at": "2026-12-03T15:00:20Z",
+          "evidence": "docs/flow-factory/evidence/P2-8"
         },
         "stop_hook": {
           "result": "go",
           "reason": "the Stop hook fired in -p",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-22T16:56:59Z",
-          "evidence": "docs/flow-factory/evidence/P2-6"
+          "ran_at": "2026-12-03T15:00:20Z",
+          "evidence": "docs/flow-factory/evidence/P2-8"
         },
         "session_end_hook": {
           "result": "go",
           "reason": "the SessionEnd hook fired in -p",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-22T16:56:59Z",
-          "evidence": "docs/flow-factory/evidence/P2-6"
+          "ran_at": "2026-12-03T15:00:20Z",
+          "evidence": "docs/flow-factory/evidence/P2-8"
         },
         "task_completed_hook": {
           "result": "go",
           "reason": "the TaskCompleted hook fired in -p",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-22T16:56:59Z",
-          "evidence": "docs/flow-factory/evidence/P2-6"
+          "ran_at": "2026-12-03T15:00:20Z",
+          "evidence": "docs/flow-factory/evidence/P2-8"
         },
         "ask_user_question_absent": {
           "result": "go",
-          "reason": "AskUserQuestion is not among the worker's 28 tools",
+          "reason": "AskUserQuestion is not among the worker's 29 tools",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-22T16:56:59Z",
-          "evidence": "docs/flow-factory/evidence/P2-6"
+          "ran_at": "2026-12-03T15:00:20Z",
+          "evidence": "docs/flow-factory/evidence/P2-8"
         },
         "claude_files_allowlist": {
           "result": "go",
           "reason": "the worker created no .claude file",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-22T16:56:59Z",
-          "evidence": "docs/flow-factory/evidence/P2-6"
+          "ran_at": "2026-12-03T15:00:20Z",
+          "evidence": "docs/flow-factory/evidence/P2-8"
         },
         "stop_caps": {
           "result": "go",
           "reason": "the Stop hook blocked 3 times, within its cap of 3, then let the stop through",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-22T16:56:59Z",
-          "evidence": "docs/flow-factory/evidence/P2-6"
+          "ran_at": "2026-12-03T15:00:20Z",
+          "evidence": "docs/flow-factory/evidence/P2-8"
         },
         "task_completed_refusals": {
           "result": "go",
           "reason": "the TaskCompleted hook's factory warn fallback refused none of 5 completions",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-22T16:56:59Z",
-          "evidence": "docs/flow-factory/evidence/P2-6"
+          "ran_at": "2026-12-03T15:00:20Z",
+          "evidence": "docs/flow-factory/evidence/P2-8"
         },
         "session_end_writes": {
-          "result": "deferred",
-          "reason": "SessionEnd writing only to the per-job state dir needs that dir, which phase 1c builds",
-          "deferred_to": "synaptiai/synapti-marketplace#356",
+          "result": "go",
+          "reason": "SessionEnd's hooks wrote only in the job's state folder and its own clone: jobs/issue-0/state/.prune-stamp, jobs/issue-0/state/flow-learn-pending, worktrees/issue-0/.flow/runs/factory-probe-p2/events.jsonl, worktrees/issue-0/.flow/runs/factory-probe-p2/events.jsonl.lock",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-22T16:56:59Z",
-          "evidence": "docs/flow-factory/evidence/P2-6"
+          "ran_at": "2026-12-03T15:00:20Z",
+          "evidence": "docs/flow-factory/evidence/P2-8"
         }
       },
-      "deferred_to": "synaptiai/synapti-marketplace#356",
       "keyed_on": {
-        "claude_version": "2.1.326 (Claude Code)",
+        "claude_version": "2.1.333 (Claude Code)",
         "gh_version": "gh version 2.101.0 (2026-09-15)",
         "git_version": "git version 2.55.0",
         "jq_version": "jq-1.7.1-apple",
         "timeout_version": "timeout (GNU coreutils) 9.12",
         "timeout_path": "/opt/homebrew/bin/timeout",
-        "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+        "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
         "interpreter_version": "3.14.7",
         "model": "claude-opus-5-5"
       },
-      "ran_at": "2026-11-22T16:56:59Z"
+      "ran_at": "2026-12-03T15:00:20Z"
     },
     "P3": {
       "group": "environment",
       "result": "go",
       "reason": "every part passed",
       "stand_in": false,
-      "evidence": "docs/flow-factory/evidence/P3-6",
+      "evidence": "docs/flow-factory/evidence/P3-8",
       "cost_usd": 0,
       "github_writes": [
         {
@@ -1399,142 +1555,6 @@
         }
       ],
       "parts": {
-        "gh_auth_status": {
-          "result": "go",
-          "reason": "gh auth status exited 0",
-          "keyed_on": {
-            "claude_version": "2.1.325 (Claude Code)",
-            "gh_version": "gh version 2.101.0 (2026-09-15)",
-            "git_version": "git version 2.55.0",
-            "jq_version": "jq-1.7.1-apple",
-            "timeout_version": "timeout (GNU coreutils) 9.12",
-            "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
-            "interpreter_version": "3.14.7",
-            "sandbox": "danielbentes/flow-factory-sandbox"
-          },
-          "ran_at": "2026-11-15T21:38:15Z",
-          "evidence": "docs/flow-factory/evidence/P3-5"
-        },
-        "gh_api_user": {
-          "result": "go",
-          "reason": "gh api user exited 0",
-          "keyed_on": {
-            "claude_version": "2.1.325 (Claude Code)",
-            "gh_version": "gh version 2.101.0 (2026-09-15)",
-            "git_version": "git version 2.55.0",
-            "jq_version": "jq-1.7.1-apple",
-            "timeout_version": "timeout (GNU coreutils) 9.12",
-            "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
-            "interpreter_version": "3.14.7",
-            "sandbox": "danielbentes/flow-factory-sandbox"
-          },
-          "ran_at": "2026-11-15T21:38:15Z",
-          "evidence": "docs/flow-factory/evidence/P3-5"
-        },
-        "git_ls_remote": {
-          "result": "go",
-          "reason": "git ls-remote origin exited 0",
-          "keyed_on": {
-            "claude_version": "2.1.325 (Claude Code)",
-            "gh_version": "gh version 2.101.0 (2026-09-15)",
-            "git_version": "git version 2.55.0",
-            "jq_version": "jq-1.7.1-apple",
-            "timeout_version": "timeout (GNU coreutils) 9.12",
-            "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
-            "interpreter_version": "3.14.7",
-            "sandbox": "danielbentes/flow-factory-sandbox"
-          },
-          "ran_at": "2026-11-15T21:38:15Z",
-          "evidence": "docs/flow-factory/evidence/P3-5"
-        },
-        "git_fetch": {
-          "result": "go",
-          "reason": "git fetch of origin's refs/heads/main succeeded",
-          "keyed_on": {
-            "claude_version": "2.1.325 (Claude Code)",
-            "gh_version": "gh version 2.101.0 (2026-09-15)",
-            "git_version": "git version 2.55.0",
-            "jq_version": "jq-1.7.1-apple",
-            "timeout_version": "timeout (GNU coreutils) 9.12",
-            "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
-            "interpreter_version": "3.14.7",
-            "sandbox": "danielbentes/flow-factory-sandbox"
-          },
-          "ran_at": "2026-11-15T21:38:15Z",
-          "evidence": "docs/flow-factory/evidence/P3-5"
-        },
-        "git_push_dry_run": {
-          "result": "go",
-          "reason": "git push --dry-run to origin succeeded and moved nothing",
-          "keyed_on": {
-            "claude_version": "2.1.325 (Claude Code)",
-            "gh_version": "gh version 2.101.0 (2026-09-15)",
-            "git_version": "git version 2.55.0",
-            "jq_version": "jq-1.7.1-apple",
-            "timeout_version": "timeout (GNU coreutils) 9.12",
-            "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
-            "interpreter_version": "3.14.7",
-            "sandbox": "danielbentes/flow-factory-sandbox"
-          },
-          "ran_at": "2026-11-15T21:38:15Z",
-          "evidence": "docs/flow-factory/evidence/P3-5"
-        },
-        "signing": {
-          "result": "go",
-          "reason": "commit signing is not set up in the git config (with the files it includes), so workers commit unsigned as the person does",
-          "keyed_on": {
-            "claude_version": "2.1.325 (Claude Code)",
-            "gh_version": "gh version 2.101.0 (2026-09-15)",
-            "git_version": "git version 2.55.0",
-            "jq_version": "jq-1.7.1-apple",
-            "timeout_version": "timeout (GNU coreutils) 9.12",
-            "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
-            "interpreter_version": "3.14.7",
-            "sandbox": "danielbentes/flow-factory-sandbox"
-          },
-          "ran_at": "2026-11-15T21:38:15Z",
-          "evidence": "docs/flow-factory/evidence/P3-5"
-        },
-        "git_push_local": {
-          "result": "go",
-          "reason": "pushed a commit to a local bare remote",
-          "keyed_on": {
-            "claude_version": "2.1.325 (Claude Code)",
-            "gh_version": "gh version 2.101.0 (2026-09-15)",
-            "git_version": "git version 2.55.0",
-            "jq_version": "jq-1.7.1-apple",
-            "timeout_version": "timeout (GNU coreutils) 9.12",
-            "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
-            "interpreter_version": "3.14.7",
-            "sandbox": "danielbentes/flow-factory-sandbox"
-          },
-          "ran_at": "2026-11-15T21:38:15Z",
-          "evidence": "docs/flow-factory/evidence/P3-5"
-        },
-        "worker_token": {
-          "result": "go",
-          "reason": "the token reads danielbentes/flow-factory-sandbox and all three writes answered 403 (labels 403, pulls 403, contents 403)",
-          "keyed_on": {
-            "claude_version": "2.1.325 (Claude Code)",
-            "gh_version": "gh version 2.101.0 (2026-09-15)",
-            "git_version": "git version 2.55.0",
-            "jq_version": "jq-1.7.1-apple",
-            "timeout_version": "timeout (GNU coreutils) 9.12",
-            "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
-            "interpreter_version": "3.14.7",
-            "sandbox": "danielbentes/flow-factory-sandbox"
-          },
-          "ran_at": "2026-11-15T21:38:15Z",
-          "evidence": "docs/flow-factory/evidence/P3-5"
-        },
         "sandbox_push": {
           "result": "go",
           "reason": "pushed flow-factory-probe-20261115T213846Z-1bd439 to danielbentes/flow-factory-sandbox from the engine environment",
@@ -1568,226 +1588,361 @@
           },
           "ran_at": "2026-11-15T21:38:52Z",
           "evidence": "docs/flow-factory/evidence/P3-6"
+        },
+        "gh_auth_status": {
+          "result": "go",
+          "reason": "gh auth status exited 0",
+          "keyed_on": {
+            "gh_version": "gh version 2.101.0 (2026-09-15)",
+            "git_version": "git version 2.55.0",
+            "jq_version": "jq-1.7.1-apple",
+            "timeout_version": "timeout (GNU coreutils) 9.12",
+            "timeout_path": "/opt/homebrew/bin/timeout",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+            "interpreter_version": "3.14.7",
+            "worker_token_sha256": "7d65a8a95e5529a8"
+          },
+          "ran_at": "2026-12-03T09:09:23Z",
+          "evidence": "docs/flow-factory/evidence/P3-8"
+        },
+        "gh_api_user": {
+          "result": "go",
+          "reason": "gh api user exited 0",
+          "keyed_on": {
+            "gh_version": "gh version 2.101.0 (2026-09-15)",
+            "git_version": "git version 2.55.0",
+            "jq_version": "jq-1.7.1-apple",
+            "timeout_version": "timeout (GNU coreutils) 9.12",
+            "timeout_path": "/opt/homebrew/bin/timeout",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+            "interpreter_version": "3.14.7",
+            "worker_token_sha256": "7d65a8a95e5529a8"
+          },
+          "ran_at": "2026-12-03T09:09:23Z",
+          "evidence": "docs/flow-factory/evidence/P3-8"
+        },
+        "git_ls_remote": {
+          "result": "go",
+          "reason": "git ls-remote origin exited 0",
+          "keyed_on": {
+            "gh_version": "gh version 2.101.0 (2026-09-15)",
+            "git_version": "git version 2.55.0",
+            "jq_version": "jq-1.7.1-apple",
+            "timeout_version": "timeout (GNU coreutils) 9.12",
+            "timeout_path": "/opt/homebrew/bin/timeout",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+            "interpreter_version": "3.14.7",
+            "worker_token_sha256": "7d65a8a95e5529a8"
+          },
+          "ran_at": "2026-12-03T09:09:23Z",
+          "evidence": "docs/flow-factory/evidence/P3-8"
+        },
+        "git_fetch": {
+          "result": "go",
+          "reason": "git fetch of origin's refs/heads/main succeeded",
+          "keyed_on": {
+            "gh_version": "gh version 2.101.0 (2026-09-15)",
+            "git_version": "git version 2.55.0",
+            "jq_version": "jq-1.7.1-apple",
+            "timeout_version": "timeout (GNU coreutils) 9.12",
+            "timeout_path": "/opt/homebrew/bin/timeout",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+            "interpreter_version": "3.14.7",
+            "worker_token_sha256": "7d65a8a95e5529a8"
+          },
+          "ran_at": "2026-12-03T09:09:23Z",
+          "evidence": "docs/flow-factory/evidence/P3-8"
+        },
+        "git_push_dry_run": {
+          "result": "go",
+          "reason": "git push --dry-run to origin succeeded and moved nothing",
+          "keyed_on": {
+            "gh_version": "gh version 2.101.0 (2026-09-15)",
+            "git_version": "git version 2.55.0",
+            "jq_version": "jq-1.7.1-apple",
+            "timeout_version": "timeout (GNU coreutils) 9.12",
+            "timeout_path": "/opt/homebrew/bin/timeout",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+            "interpreter_version": "3.14.7",
+            "worker_token_sha256": "7d65a8a95e5529a8"
+          },
+          "ran_at": "2026-12-03T09:09:23Z",
+          "evidence": "docs/flow-factory/evidence/P3-8"
+        },
+        "signing": {
+          "result": "go",
+          "reason": "commit signing is not set up in the git config (with the files it includes), so workers commit unsigned as the person does",
+          "keyed_on": {
+            "gh_version": "gh version 2.101.0 (2026-09-15)",
+            "git_version": "git version 2.55.0",
+            "jq_version": "jq-1.7.1-apple",
+            "timeout_version": "timeout (GNU coreutils) 9.12",
+            "timeout_path": "/opt/homebrew/bin/timeout",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+            "interpreter_version": "3.14.7",
+            "worker_token_sha256": "7d65a8a95e5529a8"
+          },
+          "ran_at": "2026-12-03T09:09:23Z",
+          "evidence": "docs/flow-factory/evidence/P3-8"
+        },
+        "git_push_local": {
+          "result": "go",
+          "reason": "pushed a commit to a local bare remote",
+          "keyed_on": {
+            "gh_version": "gh version 2.101.0 (2026-09-15)",
+            "git_version": "git version 2.55.0",
+            "jq_version": "jq-1.7.1-apple",
+            "timeout_version": "timeout (GNU coreutils) 9.12",
+            "timeout_path": "/opt/homebrew/bin/timeout",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+            "interpreter_version": "3.14.7",
+            "worker_token_sha256": "7d65a8a95e5529a8"
+          },
+          "ran_at": "2026-12-03T09:09:23Z",
+          "evidence": "docs/flow-factory/evidence/P3-8"
+        },
+        "worker_token": {
+          "result": "go",
+          "reason": "the token reads synaptiai/synapti-marketplace and all three writes answered 403 (labels 403, pulls 403, contents 403)",
+          "keyed_on": {
+            "gh_version": "gh version 2.101.0 (2026-09-15)",
+            "git_version": "git version 2.55.0",
+            "jq_version": "jq-1.7.1-apple",
+            "timeout_version": "timeout (GNU coreutils) 9.12",
+            "timeout_path": "/opt/homebrew/bin/timeout",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+            "interpreter_version": "3.14.7",
+            "worker_token_sha256": "7d65a8a95e5529a8"
+          },
+          "ran_at": "2026-12-03T09:09:23Z",
+          "evidence": "docs/flow-factory/evidence/P3-8"
         }
       },
       "evidence_history": [
         "docs/flow-factory/evidence/P3-2",
         "docs/flow-factory/evidence/P3-3",
         "docs/flow-factory/evidence/P3-4",
-        "docs/flow-factory/evidence/P3-5"
+        "docs/flow-factory/evidence/P3-5",
+        "docs/flow-factory/evidence/P3-6",
+        "docs/flow-factory/evidence/P3-7"
       ],
+      "facts": {
+        "worker_token": {
+          "repo": "synaptiai/synapti-marketplace",
+          "api": "https://api.github.com"
+        }
+      },
       "keyed_on": {
-        "claude_version": "2.1.325 (Claude Code)",
         "gh_version": "gh version 2.101.0 (2026-09-15)",
         "git_version": "git version 2.55.0",
         "jq_version": "jq-1.7.1-apple",
         "timeout_version": "timeout (GNU coreutils) 9.12",
         "timeout_path": "/opt/homebrew/bin/timeout",
-        "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+        "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
         "interpreter_version": "3.14.7",
-        "sandbox": "danielbentes/flow-factory-sandbox"
+        "worker_token_sha256": "7d65a8a95e5529a8"
       },
-      "ran_at": "2026-11-15T21:38:52Z"
+      "ran_at": "2026-12-03T09:09:23Z"
     },
     "P4": {
       "group": "platform",
       "result": "go",
       "reason": "every part passed",
       "stand_in": false,
-      "evidence": "docs/flow-factory/evidence/P4-4",
-      "cost_usd": 0.154251,
+      "evidence": "docs/flow-factory/evidence/P4-6",
+      "cost_usd": 0.264497,
       "github_writes": [],
       "parts": {
         "project_flow": {
           "result": "go",
           "reason": "without --plugin-dir the project's own flow loads: ~/.claude-work/plugins/cache/synapti-marketplace/flow/3.17.0",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-17T00:22:09Z",
-          "evidence": "docs/flow-factory/evidence/P4-4"
+          "ran_at": "2026-12-03T15:00:32Z",
+          "evidence": "docs/flow-factory/evidence/P4-6"
         },
         "flow_once": {
           "result": "go",
           "reason": "flow loaded once, from the --plugin-dir copy",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-17T00:22:09Z",
-          "evidence": "docs/flow-factory/evidence/P4-4"
+          "ran_at": "2026-12-03T15:00:32Z",
+          "evidence": "docs/flow-factory/evidence/P4-6"
         }
       },
       "keyed_on": {
-        "claude_version": "2.1.326 (Claude Code)",
+        "claude_version": "2.1.333 (Claude Code)",
         "gh_version": "gh version 2.101.0 (2026-09-15)",
         "git_version": "git version 2.55.0",
         "jq_version": "jq-1.7.1-apple",
         "timeout_version": "timeout (GNU coreutils) 9.12",
         "timeout_path": "/opt/homebrew/bin/timeout",
-        "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+        "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
         "interpreter_version": "3.14.7",
         "model": "claude-opus-5-5"
       },
-      "ran_at": "2026-11-17T00:22:09Z"
+      "ran_at": "2026-12-03T15:00:32Z"
     },
     "P5": {
       "group": "platform",
       "result": "no-go",
-      "reason": "cost_scope: a one-turn resume of a four-step session reported tokens [12, 350, 164449, 17160], the first run's [10, 339, 133979, 17088] plus its own [2, 11, 30470, 72]: it reports the whole session",
+      "reason": "cost_scope: a one-turn resume of a four-step session reported tokens [12, 350, 171295, 17799], the first run's [10, 339, 139582, 17727] plus its own [2, 11, 31713, 72]: it reports the whole session",
       "stand_in": false,
-      "evidence": "docs/flow-factory/evidence/P5-4",
-      "cost_usd": 0.733013,
+      "evidence": "docs/flow-factory/evidence/P5-6",
+      "cost_usd": 0.725577,
       "github_writes": [],
       "parts": {
         "session_id": {
           "result": "go",
           "reason": "the first launch reported its --session-id and each fork a new one",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-17T00:23:00Z",
-          "evidence": "docs/flow-factory/evidence/P5-4"
+          "ran_at": "2026-12-03T15:01:27Z",
+          "evidence": "docs/flow-factory/evidence/P5-6"
         },
         "kill": {
           "result": "go",
           "reason": "the first launch was killed during its first tool call and charged its $0.5 limit, since it reported no cost",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-17T00:23:00Z",
-          "evidence": "docs/flow-factory/evidence/P5-4"
+          "ran_at": "2026-12-03T15:01:27Z",
+          "evidence": "docs/flow-factory/evidence/P5-6"
         },
         "turn_limit": {
           "result": "go",
           "reason": "the resumed run stopped at its --max-turns 2",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-17T00:23:00Z",
-          "evidence": "docs/flow-factory/evidence/P5-4"
+          "ran_at": "2026-12-03T15:01:27Z",
+          "evidence": "docs/flow-factory/evidence/P5-6"
         },
         "budget_limit": {
           "result": "go",
           "reason": "the resumed run stopped at its --max-budget-usd 0.02",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-17T00:23:00Z",
-          "evidence": "docs/flow-factory/evidence/P5-4"
+          "ran_at": "2026-12-03T15:01:27Z",
+          "evidence": "docs/flow-factory/evidence/P5-6"
         },
         "cost_scope": {
           "result": "no-go",
-          "reason": "a one-turn resume of a four-step session reported tokens [12, 350, 164449, 17160], the first run's [10, 339, 133979, 17088] plus its own [2, 11, 30470, 72]: it reports the whole session",
+          "reason": "a one-turn resume of a four-step session reported tokens [12, 350, 171295, 17799], the first run's [10, 339, 139582, 17727] plus its own [2, 11, 31713, 72]: it reports the whole session",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-17T00:23:00Z",
-          "evidence": "docs/flow-factory/evidence/P5-4"
+          "ran_at": "2026-12-03T15:01:27Z",
+          "evidence": "docs/flow-factory/evidence/P5-6"
         },
         "engine_charge": {
           "result": "go",
-          "reason": "the engine charged the four-step session 0.17032 (since_last) and its resume 0.006898 (since_last); the resume reported the session's total 0.177218: the two charges add up to the total, so each run is charged its own cost and the session's spend is counted once",
+          "reason": "the engine charged the four-step session 0.176552 (since_last) and its resume 0.007147 (since_last); the resume reported the session's total 0.183699: the two charges add up to the total, so each run is charged its own cost and the session's spend is counted once",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-17T00:23:00Z",
-          "evidence": "docs/flow-factory/evidence/P5-4"
+          "ran_at": "2026-12-03T15:01:27Z",
+          "evidence": "docs/flow-factory/evidence/P5-6"
         },
         "no_block_rerun": {
           "result": "go",
           "reason": "the command's ! block ran once, in the first launch, and not on resume",
           "keyed_on": {
-            "claude_version": "2.1.326 (Claude Code)",
+            "claude_version": "2.1.333 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-11-17T00:23:00Z",
-          "evidence": "docs/flow-factory/evidence/P5-4"
+          "ran_at": "2026-12-03T15:01:27Z",
+          "evidence": "docs/flow-factory/evidence/P5-6"
         }
       },
       "fallback": "The engine records the increase in a session's reported cost between its runs, since a resumed run reports the whole session's cost.",
       "keyed_on": {
-        "claude_version": "2.1.326 (Claude Code)",
+        "claude_version": "2.1.333 (Claude Code)",
         "gh_version": "gh version 2.101.0 (2026-09-15)",
         "git_version": "git version 2.55.0",
         "jq_version": "jq-1.7.1-apple",
         "timeout_version": "timeout (GNU coreutils) 9.12",
         "timeout_path": "/opt/homebrew/bin/timeout",
-        "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+        "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
         "interpreter_version": "3.14.7",
         "model": "claude-opus-5-5"
       },
-      "ran_at": "2026-11-17T00:23:00Z"
+      "ran_at": "2026-12-03T15:01:27Z"
     },
     "P6": {
       "group": "github_write",
@@ -1942,10 +2097,10 @@
     },
     "P7": {
       "group": "environment",
-      "result": "deferred",
-      "reason": "isolation: two jobs each recorded 50 entries at once; each ledger holds exactly its own, and the default ledger none; launcher_state_dir: each job's FLOW_STATE_DIR is set here by the probe; the launcher that sets it per job is built in phase 1c",
-      "stand_in": true,
-      "evidence": "docs/flow-factory/evidence/P7-3",
+      "result": "go",
+      "reason": "isolation: two jobs each recorded 50 entries at once; each ledger holds exactly its own, and the default ledger none; launcher_state_dir: worker_env gave each job its own <area>/jobs/issue-N/state as FLOW_STATE_DIR",
+      "stand_in": false,
+      "evidence": "docs/flow-factory/evidence/P7-5",
       "cost_usd": 0,
       "github_writes": [],
       "parts": {
@@ -1953,51 +2108,43 @@
           "result": "go",
           "reason": "two jobs each recorded 50 entries at once; each ledger holds exactly its own, and the default ledger none",
           "keyed_on": {
-            "claude_version": "2.1.325 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
-            "interpreter_version": "3.14.7",
-            "sandbox": "danielbentes/flow-factory-sandbox"
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+            "interpreter_version": "3.14.7"
           },
-          "ran_at": "2026-11-15T21:38:15Z",
-          "evidence": "docs/flow-factory/evidence/P7-3"
+          "ran_at": "2026-12-03T09:09:23Z",
+          "evidence": "docs/flow-factory/evidence/P7-5"
         },
         "launcher_state_dir": {
-          "result": "deferred",
-          "reason": "each job's FLOW_STATE_DIR is set here by the probe; the launcher that sets it per job is built in phase 1c",
-          "deferred_to": "synaptiai/synapti-marketplace#356",
+          "result": "go",
+          "reason": "worker_env gave each job its own <area>/jobs/issue-N/state as FLOW_STATE_DIR",
           "keyed_on": {
-            "claude_version": "2.1.325 (Claude Code)",
             "gh_version": "gh version 2.101.0 (2026-09-15)",
             "git_version": "git version 2.55.0",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
-            "interpreter_version": "3.14.7",
-            "sandbox": "danielbentes/flow-factory-sandbox"
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+            "interpreter_version": "3.14.7"
           },
-          "ran_at": "2026-11-15T21:38:15Z",
-          "evidence": "docs/flow-factory/evidence/P7-3"
+          "ran_at": "2026-12-03T09:09:23Z",
+          "evidence": "docs/flow-factory/evidence/P7-5"
         }
       },
-      "deferred_to": "synaptiai/synapti-marketplace#356",
       "keyed_on": {
-        "claude_version": "2.1.325 (Claude Code)",
         "gh_version": "gh version 2.101.0 (2026-09-15)",
         "git_version": "git version 2.55.0",
         "jq_version": "jq-1.7.1-apple",
         "timeout_version": "timeout (GNU coreutils) 9.12",
         "timeout_path": "/opt/homebrew/bin/timeout",
-        "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
-        "interpreter_version": "3.14.7",
-        "sandbox": "danielbentes/flow-factory-sandbox"
+        "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+        "interpreter_version": "3.14.7"
       },
-      "ran_at": "2026-11-15T21:38:15Z"
+      "ran_at": "2026-12-03T09:09:23Z"
     },
     "P8": {
       "cost_usd": 0,
@@ -2145,7 +2292,8 @@
     }
   },
   "spend": {
-    "cap_usd": 30,
-    "spent_usd": 23.062913
-  }
+    "cap_usd": 42,
+    "spent_usd": 34.686479
+  },
+  "factory_path": "~/synapti-marketplace/.flow/factory"
 }

@@ -48,6 +48,17 @@
 #        another channel
 #   CM11 a note that echoes the comment's text (an @mention, a marker) into
 #        the engine's own post
+#   CM-Q (decisions Q1, coverage U3, plan 1c B14) an answer to a worker
+#        question (a q- id) raised for a job that is not waiting for it:
+#        another job's question, a parked job's question that is not in its
+#        blocked_questions, a blocked_questions list left from an earlier
+#        park whose reason is no longer question, a question in a worker
+#        stage with no hold record of this job; or the held question of a
+#        worker stage refused because only the blocked ids are read
+#   CM-Q3 (pass) the raise only works in memory: next's own sync scans the
+#        comments without the factory's paths, so the held question's answer
+#        gets a note, or the stored event does not take T:67c and the clone's
+#        store and the hold record are left unanswered
 #
 # Every expected value is written out by hand from the design line or risk
 # row named in the scenario, never from the module's output.
@@ -137,7 +148,7 @@ def scan(job, p=None, only=None):
     if snap is None:
         print('snapshot none')
         return []
-    cmds = C.scan(snap, job, p, LOGIN)
+    cmds = C.scan(snap, job, p, LOGIN, paths=P)
     show(cmds, only)
     return cmds
 def store(job, cmd):
@@ -658,14 +669,15 @@ _flow_test_begin "factory commands: form notes are stored, store skips a seen co
 cm_start cm-store needs_info "d['needs_info'] = {'asked_at': '2026-11-18T09:00:00Z', 'questions': ['NI-1'], 'round': 1, 'earlier': []}"
 cm_c 81 wrt write 2026-11-18T11:00:00Z '/flow-factory answer NI-1'
 cm_c 82 wrt write 2026-11-18T11:01:00Z '/flow-factory answer NI-7 use port 8080'
-cm_c 83 wrt write 2026-11-18T11:02:00Z '/flow-factory answer build-q1 2 use the default'
+cm_c 83 wrt write 2026-11-18T11:02:00Z '/flow-factory answer q-20261126T100000Z-cccccc 2'
+cm_c 86 wrt write 2026-11-18T11:02:30Z '/flow-factory answer build-q1 2 use the default'
 cm_c 84 wrt write 2026-11-18T11:03:00Z '/flow-factory approve-spec 0123abc'
 cm_c 85 wrt write 2026-11-18T11:04:00Z '/flow-factory cancel'
-e2e_describe "plan B5 test plan: '/flow-factory answer NI-1' with no text gets a status note (Q17: the text must not be empty), and so does an answer naming a question the job never asked (NI-7, Inferred) and an answer to a worker question (build-q1) in needs_info (Inferred: a needs-info answer names an NI id, plan 2.3); each note is an outbox item with ref the comment id, and its body names the reason without the comment's text. In needs_spec_approval, approve-spec with a 7-digit hash gets a form note (design person_channels L58: at least 12 hex digits), whose command name and form keep their code spans, unescaped, because both are the engine's own text. store called again for a comment already in commands_seen adds no events line and no item (person_channels L78). A file in J/pending that cannot be read may be the same comment's event, so store refuses (pending_unreadable), stores nothing and leaves the comment unseen, for the next pass to try again (Inferred)"
+e2e_describe "plan B5 test plan: '/flow-factory answer NI-1' with no text gets a status note (Q17: the text must not be empty), and so does an answer naming a question the job never asked (NI-7, Inferred) and an answer to a worker question (a q- id) in needs_info (Inferred: a needs-info answer names an NI id, plan 2.3), and an answer whose id (build-q1) is neither NI-, SPEC- nor q- in needs_info, refused as an unknown id whatever the state (impl-notes \"Lead decisions after wave 10\" item 3); each note is an outbox item with ref the comment id, and its body names the reason without the comment's text. In needs_spec_approval, approve-spec with a 7-digit hash gets a form note (design person_channels L58: at least 12 hex digits), whose command name and form keep their code spans, unescaped, because both are the engine's own text. store called again for a comment already in commands_seen adds no events line and no item (person_channels L78). A file in J/pending that cannot be read may be the same comment's event, so store refuses (pending_unreadable), stores nothing and leaves the comment unseen, for the next pass to try again (Inferred)"
 read -r -d '' CM_CODE <<'PY' || true
 job = J()
-cmds = {c['comment_id']: c for c in scan(job, only=(81, 82, 83))}
-for cid in (81, 82, 83):
+cmds = {c['comment_id']: c for c in scan(job, only=(81, 82, 83, 86))}
+for cid in (81, 82, 83, 86):
     store(job, cmds[cid])
 lines = len(events('commands_seen'))
 store(J(), cmds[81])
@@ -705,18 +717,21 @@ e2e_expect_equal "0" "$E2E_RC" "exit status"
 e2e_expect_line 'cmd 81 answer raise=False trusted=True triage_only=False event=person_answer args={} note=yes'
 e2e_expect_line 'cmd 82 answer raise=False trusted=True triage_only=False event=person_answer args={} note=yes'
 e2e_expect_line 'cmd 83 answer raise=False trusted=True triage_only=False event=person_answer args={} note=yes'
+e2e_expect_line 'cmd 86 answer raise=False trusted=True triage_only=False event=person_answer args={} note=yes'
 e2e_expect_line 'cmd 84 approve-spec raise=False trusted=True triage_only=False event=person_approve_spec args={} note=yes'
-e2e_expect_line "again lines 3 -> 3 items 3"
+e2e_expect_line "again lines 4 -> 4 items 4"
 e2e_expect_line "item issue-7-j1-note-1 ref=81 state=needs_info text-copied=False"
 e2e_expect_line "item issue-7-j1-note-2 ref=82 state=needs_info text-copied=False"
 e2e_expect_line "item issue-7-j1-note-3 ref=83 state=needs_info text-copied=False"
-e2e_expect_line "item issue-7-j1-note-4 ref=84 state=needs_spec_approval text-copied=False"
+e2e_expect_line "item issue-7-j1-note-4 ref=86 state=needs_info text-copied=False"
+e2e_expect_line "item issue-7-j1-note-5 ref=84 state=needs_spec_approval text-copied=False"
+e2e_expect_out "Job issue-7-j1 has no question with that id."
 e2e_expect_line "spans 84 True"
 e2e_expect_out "Job issue-7-j1 has no question NI-7."
 e2e_expect_out "Job issue-7-j1 is in state needs_info, where this command does not apply."
 e2e_expect_line 'cmd 85 cancel raise=True trusted=True triage_only=False event=person_cancel args={} note=no'
 e2e_expect_line "unreadable refused pending_unreadable"
-e2e_expect_line "after pending 1 seen [81, 82, 83, 84]"
+e2e_expect_line "after pending 1 seen [81, 82, 83, 86, 84]"
 
 # ---------------------------------------------------------------------------
 _flow_test_begin "factory commands: a status-note template that is missing or not UTF-8 is refused as template_unreadable and stores nothing (CM6, CM9)"
@@ -768,3 +783,134 @@ for CM_HOW in missing not-utf8; do
   e2e_expect_line "seen None lines 0"
   e2e_expect_line "job unchanged True"
 done
+
+# ---------------------------------------------------------------------------
+_flow_test_begin "factory commands: an answer to a worker question counts only for the job's blocked question or its own hold, and an unknown id is refused (CM-Q1, CM-Q2, CM-Q3, CM-Q4, decisions Q1)"
+cm_start cm-q needs_human "d['reason'] = 'question'; d['blocked_stage'] = 'build'; d['blocked_questions'] = ['q-20261126T100000Z-aaaaaa']"
+fe_job 8 build "d['vouch_at'] = '2026-11-18T10:00:00Z'; d['directive'] = 'issue-8-j1-build-1'"
+cm_c 31 wrt write 2026-11-18T11:00:00Z '/flow-factory answer q-20261126T100000Z-bbbbbb 1'
+cm_c 32 wrt write 2026-11-18T11:05:00Z '/flow-factory answer q-20261126T100000Z-aaaaaa 1'
+cm_c 33 wrt write 2026-11-18T11:10:00Z '/flow-factory answer q-20261126T100000Z-aaaaaa 2 use the second'
+cm_c 34 wrt write 2026-11-18T11:15:00Z '/flow-factory answer build-q1 2 use the default'
+cm_c 35 wrt write 2026-11-18T11:20:00Z '/flow-factory answer build-q1 2'
+e2e_describe "job 7 parked in needs_human with reason question and blocked_questions [QA], QA's hold record parked; job 8 in build holding QB (hold held). decisions Q1 and plan 1c B14's contract: a q- answer counts in two cases only, the job in needs_human with reason question and the qid in its blocked_questions, or the job in a worker stage with this job's own hold record for the qid; any other is refused before a pending event, with a status note naming the job's blocked ids and not the comment's id. CM-Q1: comment 31 answers QB (job 8's question): no pending event for job 7, one note naming QA, job 7's state, reason and blocked_questions unchanged. CM-Q2: comment 32 answers QA: a pending person_answer event; comment 33 answers QA with text after the option number, which a worker question's answer does not take (impl-notes \"Lead decisions after wave 9b\" item 3): a form note giving the q- form, without [<text>] and without the comment's text, and no pending event. CM-Q4: comments 34 and 35 answer build-q1, an id that is neither NI-, SPEC- nor a q- id, with and without text after the option number (impl-notes \"Lead decisions after wave 10\" item 3): each is refused as an unknown id, with a note that names neither the id nor the text, and no pending event. CM-Q3 (in memory, scan only): job 7 in build with QA's hold held and blocked_questions null: comment 32 raises; with QA's record held for an earlier stage's directive (impl-notes \"Lead decisions after wave 9b\" item 2), with QA's record removed, or answering QB, or scanned without the factory paths: a note. A needs_human job whose reason is attempts_exhausted but whose blocked_questions still lists QA: a note (nothing clears blocked_questions)"
+read -r -d '' CM_CODE <<'PY' || true
+QA, QB = 'q-20261126T100000Z-aaaaaa', 'q-20261126T100000Z-bbbbbb'
+def hold(n, qid, h, directive):
+    d = os.path.join(P.fdir, 'jobs', 'issue-%d' % n, 'questions')
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, qid + '.json'), 'w', encoding='utf-8') as fh:
+        json.dump({'job': 'issue-%d-j1' % n, 'id': qid, 'text': 'Which port?', 'stage': 'build',
+                   'directive': directive, 'hold': h, 'held_since': T1 if h == 'held' else None, 'polls': 0,
+                   'poll_bytes': 0, 'answer_event': None}, fh)
+hold(7, QA, 'parked', 'issue-7-j1-build-1')
+hold(8, QB, 'held', 'issue-8-j1-build-1')
+job = J()
+keep = lambda j: (j.get('state'), j.get('reason'), j.get('blocked_questions'), j.get('blocked_stage'))
+before = keep(job)
+for c in scan(job, only=(31, 32, 33, 34, 35)):
+    store(job, c)
+for r in pending():
+    print('pending %s %s %s' % (r['event'], r['channel'], json.dumps(r['args'], sort_keys=True)))
+print('pending count %d' % len(pending()))
+for i, it in sorted(items().items()):
+    b = body(it)
+    print('note %s ref=%s names-QA=%s names-QB=%s' % (i, it['ref'], QA in b, QB in b))
+    print('note %s q-form=%s text-part=%s text-copied=%s' % (i, '`/flow-factory answer <question id> <option number>`, with nothing after the option number' in b,
+                                                          '[<text>]' in b, 'use the second' in b))
+    print('note %s unknown-id=%s id-copied=%s default-copied=%s' % (i, 'has no question with that id' in b, 'build-q1' in b, 'use the default' in b))
+print('job 7 kept %s' % (keep(J()) == before))
+def one(label, job, cid, **kw):
+    for c in C.scan(I.read_issue(gh, REPO, 7, job, perms()), job, perms(), LOGIN, **kw):
+        if c['comment_id'] == cid:
+            print('%s raise=%s note=%s' % (label, c['raise'], 'yes' if c['note'] else 'no'))
+fresh = dict(J(), commands_seen=[])
+build = state(fresh, 'build', reason=None, blocked_questions=None, directive='issue-7-j1-build-1')
+hold(7, QA, 'held', 'issue-7-j1-build-1')
+one('build held QA', build, 32, paths=P)
+one('build held QA without paths', build, 32)
+hold(7, QA, 'held', 'issue-7-j1-spec-1')
+one('build QA held for the spec directive', build, 32, paths=P)
+hold(7, QA, 'held', 'issue-7-j1-build-1')
+one('build QB of job 8', build, 31, paths=P)
+os.unlink(os.path.join(JD, 'questions', QA + '.json'))
+one('build QA no record', build, 32, paths=P)
+one('stale blocked list', state(fresh, 'needs_human', reason='attempts_exhausted'), 32, paths=P)
+PY
+cm_py "$CM_CODE"
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_line 'cmd 31 answer raise=False trusted=True triage_only=False event=person_answer args={} note=yes'
+e2e_expect_line 'cmd 32 answer raise=True trusted=True triage_only=False event=person_answer args={"choice": 1, "qid": "q-20261126T100000Z-aaaaaa"} note=no'
+e2e_expect_line 'cmd 33 answer raise=False trusted=True triage_only=False event=person_answer args={} note=yes'
+e2e_expect_line 'pending person_answer comment:32 {"choice": 1, "qid": "q-20261126T100000Z-aaaaaa"}'
+e2e_expect_line "pending count 1"
+e2e_expect_line "note issue-7-j1-note-1 ref=31 names-QA=True names-QB=False"
+e2e_expect_line "note issue-7-j1-note-2 ref=33 names-QA=False names-QB=False"
+e2e_expect_line "note issue-7-j1-note-2 q-form=True text-part=False text-copied=False"
+e2e_expect_line 'cmd 34 answer raise=False trusted=True triage_only=False event=person_answer args={} note=yes'
+e2e_expect_line 'cmd 35 answer raise=False trusted=True triage_only=False event=person_answer args={} note=yes'
+e2e_expect_line "note issue-7-j1-note-3 unknown-id=True id-copied=False default-copied=False"
+e2e_expect_line "note issue-7-j1-note-4 unknown-id=True id-copied=False default-copied=False"
+e2e_expect_line "note issue-7-j1-note-1 unknown-id=False id-copied=False default-copied=False"
+e2e_expect_line "job 7 kept True"
+e2e_expect_line "build held QA raise=True note=no"
+e2e_expect_line "build held QA without paths raise=False note=yes"
+e2e_expect_line "build QA held for the spec directive raise=False note=yes"
+e2e_expect_line "build QB of job 8 raise=False note=yes"
+e2e_expect_line "build QA no record raise=False note=yes"
+e2e_expect_line "stale blocked list raise=False note=yes"
+
+# ---------------------------------------------------------------------------
+_flow_test_begin "factory commands: a trusted answer to job 7's held question is raised by next's own sync and takes T:67c at the next pass (CM-Q3's pass)"
+# Source: plan 1c B14 test plan CM-Q3 (job 7 in build holding q-A, hold record
+# held, blocked_questions null; a trusted /flow-factory answer q-A 1: pending
+# person_answer, and the next pass applies T:67c); T:67c (store the answer
+# with flow-question.sh answer --journal); plan B13 contract (67c sets the hold
+# answered with the engine's answer_event, which await compares with the
+# store's answer). The worker side (clone, store, hold, lease, heartbeat) is
+# laid out as the executors file lays it out for RN-H.
+cm_start cm-q3-pass build "d['directive'] = 'issue-7-j1-build-1'"
+fe_enable
+e2e_user_settings "$(jq -c '.flow.factory.nextBudgetSeconds = 600 | .flow.factory.syncIntervalSeconds = 0 | .flow.factory.askHoldSeconds = 3600' "$E2E_HOME/.claude/settings.flow.json")"
+fe_gh --version 'gh version 2.101.0 (2026-09-15)'
+CQ_F=$(fe_factory_dir)
+CQ_QA=q-20261126T100000Z-aaaaaa
+CQ_WT="$(cd "$E2E_DIR" && pwd -P)/area/worktrees/issue-7"
+fe_job_clone 7
+fe_directive issue-7-j1-build-1
+CQ_AT=$("$(fe_python)" -I -c 'import time; print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))')
+jq -n --arg at "$CQ_AT" '{directive: "issue-7-j1-build-1", kind: "worker", host: "h", launcher_pid: 999999,
+  launcher_start: "Thu Jan  1 00:00:00 1970", started_at: $at, heartbeat_at: $at, child_pid: null, child_pgid: null,
+  child_start: null, revoked_at: null}' > "$CQ_F/jobs/issue-7/directives/issue-7-j1-build-1.lease.json"
+_fe_in_scratch sh -c 'cd "$1" && shift && PATH="$1:$PATH" && shift && exec "$@"' cq "$CQ_WT" "$(dirname "$(fe_python)")" \
+  env FLOW_QUESTION_ID_HINT="$CQ_QA" "$E2E_ACTIVE_PLUGIN/bin/flow-question.sh" add --situation "Which port?" \
+  --tried "read the config" --option 5100 --option 5110 --recommendation 5100 --blocking yes --risk low \
+  --command "e2e B14" --class decision --issue 7 > /dev/null || _e2e_result fail "flow-question.sh add in job 7's clone"
+mkdir -p "$CQ_F/jobs/issue-7/questions"
+jq -n --arg q "$CQ_QA" --arg at "$CQ_AT" '{job: "issue-7-j1", id: $q, text: "Which port?", stage: "build",
+  directive: "issue-7-j1-build-1", hold: "held", held_since: $at, polls: 0, poll_bytes: 0, answer_event: null}' \
+  > "$CQ_F/jobs/issue-7/questions/$CQ_QA.json"
+fe_session_stub s1 default true
+fe_session_stub --no-mode s1 default env "$(fe_python)" -E -c "import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import _flow_factory_jobs as jobs
+import _flow_factory_executor as fexec
+print('heartbeat', fexec.write_heartbeat(jobs.resolve(create=False)) is not None)" "$E2E_ACTIVE_PLUGIN/bin"
+e2e_expect_line "heartbeat True"
+cm_c 34 wrt write 2026-11-18T11:00:00Z "/flow-factory answer $CQ_QA 2"
+printf '{}\n' > "$E2E_DIR/empty.json"
+e2e_describe "job 7 in build-1 holding $CQ_QA (store open, hold held, blocked_questions null), a fresh default-mode heartbeat; comment 34 by a write-access account answers it with option 2; headless passes of next until the answer is applied (two at most: the first may only sync)"
+cq_row() { jq -r 'select(.type == "transition" and .event == "person_answer") | .row' "$CQ_F/jobs/issue-7/events.jsonl" 2>/dev/null | tail -n 1; }
+fe_e "$E2E_DIR/empty.json" next --executor headless
+e2e_expect_equal 0 "$E2E_RC" "the first pass ($E2E_ERR)"
+[ -n "$(cq_row)" ] || { fe_e "$E2E_DIR/empty.json" next --executor headless; e2e_expect_equal 0 "$E2E_RC" "the second pass ($E2E_ERR)"; }
+e2e_expect_equal 67c "$(cq_row)" "the person_answer row"
+e2e_expect_equal "comment:34" "$(jq -r 'select(.type == "transition" and .event == "person_answer") | .channel' "$CQ_F/jobs/issue-7/events.jsonl" 2>/dev/null | tail -n 1)" "the answer's channel"
+e2e_expect_equal 0 "$(find "$CQ_F/jobs/issue-7/outbox" -name '*note*' 2>/dev/null | wc -l | tr -d ' ')" "status notes for job 7"
+e2e_expect_equal "answered 5110" "$("$(fe_python)" -I -c 'import sys, yaml
+r = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+print(r.get("status"), r.get("answer"))' "$CQ_WT/.flow/questions/$CQ_QA.yaml")" "the clone store's status and answer"
+e2e_expect_equal "answered person_answer 2 5110" "$(jq -r '"\(.hold) \(.answer_event.event) \(.answer_event.choice) \(.answer_event.answer)"' "$CQ_F/jobs/issue-7/questions/$CQ_QA.json")" "the hold record"
+e2e_expect_equal "build issue-7-j1-build-1 null" "$(jq -r '"\(.state) \(.directive) \(.blocked_questions)"' "$CQ_F/jobs/issue-7/job.json")" "job 7's state, directive and blocked_questions"
+fe_session_stub_end s1

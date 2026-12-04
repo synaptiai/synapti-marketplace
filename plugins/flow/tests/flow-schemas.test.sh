@@ -286,3 +286,40 @@ for st in $DOC_STATUSES; do
 done
 assert_contains "completed" "$DOC_STATUSES" "the status comments were read"
 assert_equal "" "$UNKNOWN" "no documented run status is missing from the schema enum"
+
+# The factory's probe record gains the worker area and the session-mode root
+# in phase 1c (spec "Record shapes"): worker_area takes factory_path's
+# pattern (an absolute path, or ~/ and $TMPDIR/ in an exported copy);
+# sessions_root is written only to the live record, so it is absolute. The
+# base is the record exported into this branch.
+_flow_test_begin "factory-probes.schema.json: worker_area and sessions_root take absolute paths and refuse relative ones"
+PROBES_RESULT=$(python3 - "$SCHEMA_DIR/factory-probes.schema.json" "$REPO_ROOT/docs/flow-factory/probes.json" <<'PYEOF' 2>&1
+import sys
+sys.path[:] = [p for p in sys.path if p not in ("", ".")]
+import copy, json
+import jsonschema
+schema = json.load(open(sys.argv[1], encoding="utf-8"))
+base = json.load(open(sys.argv[2], encoding="utf-8"))
+V = jsonschema.Draft202012Validator(schema)
+def check(label, edit):
+    d = copy.deepcopy(base)
+    edit(d)
+    errs = sorted(V.iter_errors(d), key=lambda e: list(e.path))
+    print("%s %s%s" % (label, "invalid" if errs else "valid",
+                       (" " + "/".join(str(p) for p in errs[0].path)) if errs else ""))
+check("exported record", lambda d: None)
+check("worker_area absolute", lambda d: d.update(worker_area="/Users/someone/.local/state/flow-factory/octo_repo-0123456789ab"))
+check("worker_area home", lambda d: d.update(worker_area="~/.local/state/flow-factory/octo_repo-0123456789ab"))
+check("worker_area tmpdir", lambda d: d.update(worker_area="$TMPDIR/flow-factory/octo_repo-0123456789ab"))
+check("worker_area relative", lambda d: d.update(worker_area=".local/state/flow-factory/octo_repo-0123456789ab"))
+check("worker_area number", lambda d: d.update(worker_area=5))
+check("sessions_root absolute", lambda d: d.update(sessions_root="/Users/someone/.local/state"))
+check("sessions_root relative", lambda d: d.update(sessions_root=".local/state"))
+check("sessions_root home", lambda d: d.update(sessions_root="~/.local/state"))
+PYEOF
+)
+for PROBES_LINE in "exported record valid" "worker_area absolute valid" "worker_area home valid" "worker_area tmpdir valid" \
+    "worker_area relative invalid worker_area" "worker_area number invalid worker_area" \
+    "sessions_root absolute valid" "sessions_root relative invalid sessions_root" "sessions_root home invalid sessions_root"; do
+  assert_contains "$PROBES_LINE" "$PROBES_RESULT" "probe record: $PROBES_LINE"
+done

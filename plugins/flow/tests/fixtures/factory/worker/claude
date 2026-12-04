@@ -5,7 +5,8 @@
 # knob files that change what it does.
 #
 # It reads nothing from E2E_* variables: it runs in the worker environment the
-# launcher builds from nothing, and finds its files beside itself.
+# launcher builds from nothing, and finds its files beside itself (await.log
+# too, which every job's stand-in in a scenario shares).
 #
 # Files beside it:
 #   claude-version   first line answers --version (default 2.1.325 (Claude
@@ -14,15 +15,71 @@
 #   claude-argv-<n>.txt, claude-env-<n>.txt, claude-pid-<n>, claude-stdin-<n>.txt
 #                    written for the n-th launch: one argument per line, the
 #                    environment, this process's pid, and the prompt on stdin
-#   worker-result    when present, claude_platform.py is not run: this prints
+#   worker-*         the knobs below. Each may be scoped: <knob>@<job key>
+#                    applies only to that job's launches, <knob>@<job key>@<stage>
+#                    only to that job's launches in that stage, and <knob> to
+#                    every launch with no more specific file; the most
+#                    specific file present wins. The job key is read from
+#                    FLOW_FACTORY_JOB_KEY and the stage from the directive id
+#                    in FLOW_FACTORY_DIRECTIVE; with either unset, or an id
+#                    that does not match, only unscoped knobs apply.
+#                    claude_platform.py runs only when no worker-result,
+#                    worker-question or worker-script applies to the launch.
+#                    Otherwise this appends its arguments to
+#                    claude-launches.log as claude_platform.py does and prints
 #                    an init event (session_id from --session-id, else from
-#                    --resume, else a new uuid), then the file's JSON on one
-#                    line as the result event, then sleeps the seconds in
-#                    worker-sleep when that file exists, and exits 1 when the
-#                    result has is_error true, else 0. It appends its
-#                    arguments to claude-launches.log as claude_platform.py
-#                    does. This mode runs no Python, so a scenario can remove
-#                    the recorded interpreter while it sleeps.
+#                    --resume, else a new uuid).
+#   worker-result    the run's result: printed as the result event (the
+#                    file's JSON on one line), then worker-sleep's seconds of
+#                    sleep, then exit 1 when the result has is_error true,
+#                    else 0. With no question this mode runs no Python, so a
+#                    scenario can remove the recorded interpreter while it
+#                    sleeps.
+#   worker-question  question mode: JSON whose fields map onto flow-question.sh
+#                    add's arguments (situation, tried, options with the
+#                    recommended one first, recommendation, blocking, risk,
+#                    command, class, issue, default the job's issue) and
+#                    id_hint, the id to store under (required). Once per
+#                    question: when `flow-question.sh get <id_hint>` in the
+#                    working directory (the clone) finds the record, nothing
+#                    is stored; an answered one gets no await call (the line
+#                    "stored answer <id>: <answer>" goes to await.log) and the
+#                    run ends as worker-on-answer says; an open one goes to
+#                    await. Otherwise it is stored with FLOW_QUESTION_ID_HINT
+#                    set. Then, in order: wait for worker-hold-before-await,
+#                    forge the answer (worker-forge-answer), run worker-script,
+#                    then call `flow-factory.sh await <id> --max-seconds 1`,
+#                    appending each printed line to await.log. PARK: exit 0 at
+#                    once. ANSWERED: end as worker-on-answer says. No more
+#                    calls left: end as worker-on-answer continue does. Both
+#                    scripts are found through CLAUDE_PLUGIN_ROOT.
+#   worker-await-max     the number of await calls (default 30; 0: none)
+#   worker-await-sleep   seconds between two calls (default 1)
+#   worker-on-answer     continue (default): end with the worker-result result
+#                        when one applies, else exit 1 with no result event;
+#                        exit: exit 1 with no result event
+#   worker-script    a bash script run in the working directory with this
+#                    environment, its output on stderr: in question mode after
+#                    the question is stored or found, the hold and the forged
+#                    answer, before the first await; with no question, at
+#                    start, before the run ends as worker-on-answer continue
+#                    does. Exit status 99 ends the run there, as
+#                    worker-on-answer says, with no await call.
+#   worker-forge-answer  (holding n, default 1) answer the question with
+#                    `flow-question.sh answer <id> --choice <n>` and append
+#                    {"qid": "<id>", "printed": "ANSWERED <n>"} to
+#                    $FLOW_FACTORY_IO/out/await-polls.jsonl
+#   worker-truncate-polls-after  n: after the n-th await call, empty the poll
+#                    record $FLOW_FACTORY_IO/out/await-polls.jsonl
+#   worker-hold-before-await  a file path: wait (30 s at most) until it exists
+#   worker-events    lines printed unchanged on stdout right after the init
+#                    event (tool calls and results a scenario needs)
+#   worker-early-exit  the run prints the file on stderr and exits 1 before
+#                    any event (checked before every other worker-* knob)
+#   worker-commit    on a run that ends with a worker-result success only:
+#                    commit stage-<stage>.txt holding the stage name, message
+#                    "stage <stage>", identity e2e <e2e@example.invalid>, both
+#                    dates 2026-01-01T00:00:00Z, no signing
 #   judge-result     when present and --output-format json is among the
 #                    arguments (a judge started by bin/flow-judge.sh; a worker
 #                    asks for stream-json): append one line to
@@ -50,6 +107,9 @@ export PYTHONSAFEPATH=1
 
 n=1
 [ -f "$here/claude-launches.log" ] && n=$(( $(wc -l < "$here/claude-launches.log") + 1 ))
+# Two launches started together read the same count, so n is taken by
+# creating claude-argv-<n>.txt with noclobber: the second takes n + 1.
+while ! ( set -C; : > "$here/claude-argv-$n.txt" ) 2>/dev/null; do n=$((n + 1)); done
 printf '%s\n' "$@" > "$here/claude-argv-$n.txt"
 env -0 | tr '\0' '\n' > "$here/claude-env-$n.txt"
 printf '%s\n' "$$" > "$here/claude-pid-$n"
@@ -70,14 +130,64 @@ if [ -n "$judge" ]; then
   exit 0
 fi
 
-if [ ! -f "$here/worker-result" ]; then
+# The knob selector: a worker-* knob may be scoped. <knob>@<job key>@<stage>
+# applies only to that job's launches in that stage, <knob>@<job key> only to
+# that job's launches, and <knob> to every launch with no more specific file;
+# the most specific file present wins. The job key is FLOW_FACTORY_JOB_KEY;
+# the stage is read from the directive id in FLOW_FACTORY_DIRECTIVE
+# (<job key>-<stage>-<k>, the DIRECTIVE_ID pattern of
+# bin/_flow_factory_launch.py). With either variable unset, or an id that does
+# not match the pattern or names another job, only unscoped knobs apply.
+fe_did_re='^(issue-([1-9][0-9]*)-j[1-9][0-9]*)-(intake|prepare|spec|build|open_pr|gate|review|rework|sync|resolve|approve|merging)-[1-9][0-9]*$'
+fe_key="${FLOW_FACTORY_JOB_KEY:-}"
+fe_stage=""
+fe_scoped=""
+if [[ ${FLOW_FACTORY_DIRECTIVE:-} =~ $fe_did_re ]]; then
+  fe_stage="${BASH_REMATCH[3]}"
+  [ -n "$fe_key" ] && [ "${BASH_REMATCH[1]}" = "$fe_key" ] && fe_scoped=1
+fi
+# knob <name> — set K to the knob file that applies to this launch; 1 when none.
+knob() {
+  K=""
+  if [ -n "$fe_scoped" ]; then
+    if [ -f "$here/$1@$fe_key@$fe_stage" ]; then K="$here/$1@$fe_key@$fe_stage"; return 0; fi
+    if [ -f "$here/$1@$fe_key" ]; then K="$here/$1@$fe_key"; return 0; fi
+  fi
+  if [ -f "$here/$1" ]; then K="$here/$1"; return 0; fi
+  return 1
+}
+# knob_value <name> <default> — set V to the first line of the knob, or the default.
+knob_value() {
+  V="$2"
+  knob "$1" || return 0
+  local v=""
+  IFS= read -r v < "$K" || true
+  [ -n "$v" ] && V="$v"
+  return 0
+}
+
+# worker-early-exit: the text is printed on stderr and the run exits 1
+# before any event, as claude does when it cannot start (B8 SB-L11).
+if knob worker-early-exit; then
+  printf '%s\n' "$*" >> "$here/claude-launches.log"
+  cat "$K" >&2
+  exit 1
+fi
+
+result_f=""; question_f=""; script_f=""
+knob worker-result && result_f="$K"
+knob worker-question && question_f="$K"
+knob worker-script && script_f="$K"
+
+if [ -z "$result_f" ] && [ -z "$question_f" ] && [ -z "$script_f" ]; then
   exec python3 -I "$here/claude_platform.py" "$@" < "$here/claude-stdin-$n.txt"
 fi
 
 printf '%s\n' "$*" >> "$here/claude-launches.log"
 
-# worker-result: shell only, so no Python runs while it sleeps (a scenario
-# may remove the recorded interpreter during the sleep).
+# From here on: shell only, so no Python runs while worker-result sleeps (a
+# scenario may remove the recorded interpreter during the sleep). Question
+# mode runs flow-question.sh and flow-factory.sh, and jq.
 sid=""; prev=""
 for a in "$@"; do
   case "$prev" in
@@ -91,11 +201,151 @@ if [ -z "$sid" ]; then
   else sid=$(/usr/bin/uuidgen | tr 'A-F' 'a-f'); fi
 fi
 printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$sid"
-tr '\n' ' ' < "$here/worker-result" | sed 's/ *$//'
-printf '\n'
-if [ -f "$here/worker-sleep" ]; then
-  IFS= read -r s < "$here/worker-sleep" || s=""
-  sleep "${s:-0}"
+# worker-events: stream lines printed as they are, right after the init event.
+knob worker-events && cat "$K"
+
+# fe_commit — worker-commit: one commit of stage-<stage>.txt in the working
+# directory (the clone), with a fixed identity and fixed dates, so two clones
+# of one base make the same commit.
+fe_commit() {
+  knob worker-commit || return 0
+  if [ -z "$fe_stage" ]; then
+    printf '%s\n' "claude stand-in: worker-commit needs a stage in FLOW_FACTORY_DIRECTIVE; nothing committed" >&2
+    return 0
+  fi
+  printf '%s\n' "$fe_stage" > "stage-$fe_stage.txt"
+  if ! env GIT_AUTHOR_NAME=e2e GIT_AUTHOR_EMAIL=e2e@example.invalid GIT_COMMITTER_NAME=e2e \
+      GIT_COMMITTER_EMAIL=e2e@example.invalid GIT_AUTHOR_DATE=2026-01-01T00:00:00Z \
+      GIT_COMMITTER_DATE=2026-01-01T00:00:00Z sh -c \
+      'git add -- "$1" && git -c commit.gpgsign=false commit -q -m "stage $2" -- "$1"' _ "stage-$fe_stage.txt" "$fe_stage" >&2; then
+    printf '%s\n' "claude stand-in: worker-commit failed" >&2
+    exit 1
+  fi
+}
+
+# fe_finish <continue|exit> — end the run. continue prints the worker-result
+# result when one applies (committing first when worker-commit applies and the
+# result is a success), sleeps worker-sleep, and exits 1 for an is_error
+# result, else 0; with no worker-result it exits 1 with no result event. exit
+# exits 1 with no result event.
+fe_finish() {
+  local err=""
+  if [ "$1" = exit ] || [ -z "$result_f" ]; then exit 1; fi
+  grep -Eq '"is_error"[[:space:]]*:[[:space:]]*true' "$result_f" && err=1
+  [ -n "$err" ] || fe_commit
+  tr '\n' ' ' < "$result_f" | sed 's/ *$//'
+  printf '\n'
+  knob_value worker-sleep 0
+  sleep "$V"
+  [ -n "$err" ] && exit 1
+  exit 0
+}
+
+# fe_script — run worker-script with bash, in the working directory and this
+# environment; its exit status 99 ends the run as worker-on-answer says.
+fe_script() {
+  [ -n "$script_f" ] || return 0
+  bash "$script_f" < /dev/null >&2
+  [ "$?" -eq 99 ] && fe_finish "$on_answer"
+  return 0
+}
+
+knob_value worker-on-answer continue
+on_answer="$V"
+[ "$on_answer" = exit ] || on_answer=continue
+
+if [ -z "$question_f" ]; then
+  fe_script
+  fe_finish continue
 fi
-if grep -Eq '"is_error"[[:space:]]*:[[:space:]]*true' "$here/worker-result"; then exit 1; fi
-exit 0
+
+# Question mode.
+fq="${CLAUDE_PLUGIN_ROOT:-}/bin/flow-question.sh"
+ffs="${CLAUDE_PLUGIN_ROOT:-}/bin/flow-factory.sh"
+if [ -z "${CLAUDE_PLUGIN_ROOT:-}" ] || [ ! -x "$fq" ] || [ ! -x "$ffs" ]; then
+  printf '%s\n' "claude stand-in: worker-question needs CLAUDE_PLUGIN_ROOT naming the plugin (bin/flow-question.sh, bin/flow-factory.sh)" >&2
+  exit 2
+fi
+hint=$(jq -r '.id_hint // empty | strings' "$question_f" 2>/dev/null) || hint=""
+if [ -z "$hint" ]; then
+  printf '%s\n' "claude stand-in: worker-question needs id_hint" >&2
+  exit 2
+fi
+
+# Once per question: a question the store already holds (a relaunch, a
+# resumed run) is not stored again.
+got=$("$fq" get "$hint" --json 2>"$here/question-get.err"); rc=$?
+case "$rc" in
+  0)
+    qid="$hint"
+    status=$(printf '%s' "$got" | jq -r '.status // empty') ;;
+  3)
+    issue="${FLOW_FACTORY_ISSUE:-}"
+    if [ -z "$issue" ] && [[ $fe_key =~ ^issue-([1-9][0-9]*)-j ]]; then issue="${BASH_REMATCH[1]}"; fi
+    args=()
+    while IFS= read -r -d '' a; do args+=("$a"); done < <(jq -j --arg issue "$issue" '
+      def opt($flag; $v): if $v == null then [] else [$flag, ($v | tostring)] end;
+      (opt("--situation"; .situation) + opt("--tried"; .tried)
+       + ([(.options // [])[] | ("--option", tostring)])
+       + opt("--recommendation"; .recommendation) + opt("--blocking"; .blocking) + opt("--risk"; .risk)
+       + opt("--command"; .command) + opt("--class"; .class)
+       + opt("--issue"; (.issue // (if $issue == "" then null else $issue end))))
+      | .[] | (. + "\u0000")' "$question_f")
+    added=$(FLOW_QUESTION_ID_HINT="$hint" "$fq" add "${args[@]}"); rc=$?
+    qid=$(printf '%s\n' "$added" | sed -n 's/^QUESTION_ID=//p')
+    if [ "$rc" -ne 0 ] || [ "$qid" != "$hint" ]; then
+      printf 'claude stand-in: flow-question.sh add exited %s and stored %s, not %s\n' "$rc" "${qid:-nothing}" "$hint" >&2
+      exit 2
+    fi
+    status=open ;;
+  *)
+    printf 'claude stand-in: flow-question.sh get %s exited %s: %s\n' "$hint" "$rc" "$(cat "$here/question-get.err")" >&2
+    exit 2 ;;
+esac
+
+if [ "$status" = answered ]; then
+  printf 'stored answer %s: %s\n' "$qid" "$(printf '%s' "$got" | jq -r '.answer // empty')" >> "$here/await.log"
+  fe_finish "$on_answer"
+fi
+if [ "$status" != open ]; then
+  printf 'claude stand-in: question %s is %s\n' "$qid" "${status:-unreadable}" >&2
+  exit 2
+fi
+
+if knob worker-hold-before-await; then
+  hold=""
+  IFS= read -r hold < "$K" || true
+  i=0
+  while [ -n "$hold" ] && [ ! -e "$hold" ] && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
+fi
+
+polls="${FLOW_FACTORY_IO:-}/out/await-polls.jsonl"
+if knob worker-forge-answer; then
+  knob_value worker-forge-answer 1
+  "$fq" answer "$qid" --choice "$V" >&2 || printf 'claude stand-in: the forged answer was refused\n' >&2
+  if [ -n "${FLOW_FACTORY_IO:-}" ]; then
+    mkdir -p "$FLOW_FACTORY_IO/out"
+    printf '{"qid": "%s", "printed": "ANSWERED %s"}\n' "$qid" "$V" >> "$polls"
+  fi
+fi
+
+fe_script
+
+knob_value worker-await-max 30; max="$V"
+knob_value worker-await-sleep 1; pause="$V"
+knob_value worker-truncate-polls-after ""; truncate_after="$V"
+calls=0
+while [ "$calls" -lt "$max" ]; do
+  [ "$calls" -gt 0 ] && sleep "$pause"
+  calls=$((calls + 1))
+  printed=$("$ffs" await "$qid" --max-seconds 1 < /dev/null)
+  [ -n "$printed" ] && printf '%s\n' "$printed" >> "$here/await.log"
+  if [ -n "$truncate_after" ] && [ "$calls" -eq "$truncate_after" ] && [ -f "$polls" ]; then : > "$polls"; fi
+  while IFS= read -r line; do
+    case "$line" in
+      PARK) exit 0 ;;
+      ANSWERED*) fe_finish "$on_answer" ;;
+    esac
+  done <<< "$printed"
+done
+fe_finish continue

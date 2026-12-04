@@ -18,6 +18,13 @@
 #      you set it, or ~/.claude (bin/flow-mine-corrections.sh lists every root
 #      it probes).
 #
+# The flag is <user home>/.claude/flow-learn-pending. In a flow factory worker
+# (FLOW_FACTORY_JOB set and not empty) it is written in the job's state folder
+# instead, FLOW_STATE_DIR as bin/cascade-resolve.sh --state-dir accepts it, so
+# a worker never writes in the person's home folder. When that folder cannot
+# be used there (FLOW_STATE_DIR unset or refused, the folder missing, or a
+# link at the flag's name), nothing is written.
+#
 # SessionEnd hooks have a ~1.5 s budget. The transcript scan is capped with
 # `timeout 1` when coreutils timeout is available and is skipped silently on
 # timeout or any error — this hook never blocks session end.
@@ -119,7 +126,25 @@ if [ "$PENDING" = "0" ] && [ -x "$MINER" ] && _transcripts_enabled; then
   [ -n "$FOUND" ] && PENDING=1
 fi
 
-if [ "$PENDING" = "1" ]; then
+if [ "$PENDING" = "1" ] && [ -n "${FLOW_FACTORY_JOB:-}" ]; then
+  # A factory worker: the job's state folder or nothing. When FLOW_STATE_DIR
+  # is unset or refused, the resolver prints its default under the user's
+  # home, so an answer in the home's .claude folder is not the job's state
+  # folder and gets no flag. Only the resolver reads FLOW_STATE_DIR
+  # (tests/user-state-sources.test.sh).
+  STATE_DIR=""
+  [ -x "$HELPER" ] && { STATE_DIR=$("${BASH:-bash}" "$HELPER" --state-dir 2>/dev/null) || STATE_DIR=""; }
+  case "$STATE_DIR" in
+    /*) ;;
+    *) STATE_DIR="" ;;
+  esac
+  case "$STATE_DIR" in
+    "$USER_HOME/.claude"|"$USER_HOME/.claude/"*) STATE_DIR="" ;;
+  esac
+  if [ -n "$STATE_DIR" ] && [ -d "$STATE_DIR" ] && [ ! -L "$STATE_DIR/flow-learn-pending" ]; then
+    date +%Y-%m-%d > "$STATE_DIR/flow-learn-pending" 2>/dev/null || true
+  fi
+elif [ "$PENDING" = "1" ]; then
   PENDING_DIR="${USER_HOME}/.claude"
   # A home that cannot be made (no user database entry: /nonexistent) leaves
   # no flag; the hook still succeeds.

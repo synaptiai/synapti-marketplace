@@ -20,6 +20,11 @@
 #        imitates one chooses the factory directory (R30)
 #   RF6  an ancestry that cannot be read passes (fails open), or a traceback
 #        exits 1; or a subcommand that is never refused still runs ps
+#   RF6b an ancestor that exits while the walk reads it (next ending right
+#        after it starts a detached launch) refuses the caller; or the walk
+#        passes over a live ancestor ps prints nothing for
+#   RF6c two ancestors in a row that exit while the walk reads them (next and
+#        the subshell that ran it) refuse the caller
 #   RF7  any live lease refuses everyone, also a process that is not below
 #        its launcher (A+10)
 #   RF8  the early check's import fails when the cwd is bin/ (the sys.path
@@ -52,7 +57,7 @@
 # and the claude pid among its ancestors. A worker script waits until the
 # lease names its launcher before it runs anything, and records that it did.
 #
-# FR_ONLY=<id> (RF1 ... RF16) runs only that scenario.
+# FR_ONLY=<id> (RF1 ... RF16, RF6b, RF6c) runs only that scenario.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -225,12 +230,15 @@ fr_rewrite_lease() {
 if fr_run RF1; then
 _flow_test_begin "factory refusal: every person subcommand in every wrapped form from a worker exits 4 (RF1)"
 fe_new fr-forms
-e2e_describe "9 person subcommands x 8 wrapped forms x 2 variants: (i) the worker variables set, no lease, cwd the main checkout with a record; (ii) every FLOW_FACTORY_* cleared, below a live fake launcher, cwd a clone with no record. Every run exits 4 with exactly PERSON_ONLY_REFUSED=worker_env (i) or lease_ancestor (ii). Also run, next and probe, and the module's own answer for every subcommand class."
+e2e_describe "9 person subcommands x 8 wrapped forms x 2 variants: (i) the worker variables set, no lease, cwd the main checkout with a record; (ii) every FLOW_FACTORY_* cleared, below a live fake launcher, cwd a clone with no record. Every run exits 4 with exactly PERSON_ONLY_REFUSED=worker_env (i) or lease_ancestor (ii). Also run --once --no-merge and runner start in every form (RN13), next and probe, and the module's own answer for every subcommand class."
 e2e_repo main
 fe_record
 FR_F=$(fe_factory_dir)
 FR_W="$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh"
 FR_OTHER=$(fr_clone)
+# run and runner start in every wrapped form too (plan 1c B17 RN13).
+FR_RUNNER='run --once --no-merge
+runner start'
 FR_GUARDED="$FR_PERSON
 next --executor headless
 run --once
@@ -243,12 +251,13 @@ while IFS= read -r FR_LINE; do
   for FR_FORM in $FR_FORMS; do
     printf '%s__%s\t%s\n' "${FR_WORDS[0]}" "$FR_FORM" "$(fr_form "$FR_FORM" ii "$FR_W" "${FR_WORDS[@]}")" >> "$E2E_DIR/forms-ii"
   done
-done <<<"$FR_PERSON"
+done <<<"$FR_PERSON
+$FR_RUNNER"
 printf 'next__plain\t%s\nrun__plain\t%s\nprobe__plain\t%s\n' "$(fr_form plain ii "$FR_W" next --executor headless)" \
   "$(fr_form plain ii "$FR_W" run --once)" "$(fr_form plain ii "$FR_W" probe --verify-record "$FR_F/probes.json")" >> "$E2E_DIR/forms-ii"
 fr_worker_script "$E2E_DIR/worker.sh" "$FR_F/jobs/issue-7/directives/$FR_ID.lease.json" "
 while IFS=\$'\\t' read -r tag cmd; do fr_sh \"\$tag\" $(printf %q "$FR_OTHER") -- \"\$cmd\"; done < $(printf %q "$E2E_DIR/forms-ii")
-fr_py module $(printf %q "$FR_OTHER") -- 'for s in c.PERSON + (\"run\", \"next\", \"probe\", \"launch\", \"report\", \"context\", \"status\", \"wait\", \"question\", \"runner\", \"await\"):
+fr_py module $(printf %q "$FR_OTHER") -- 'for s in c.PERSON + (\"run\", \"next\", \"probe\", \"launch\", \"report\", \"runner\", \"context\", \"status\", \"wait\", \"question\", \"await\"):
     print(s, c.check(s))'"
 FR_LPID=$(fe_fake_launcher "$FR_F" "$FR_ID" "$E2E_DIR/worker.sh")
 [ -n "$FR_LPID" ] && fe_mask_pid "$FR_LPID" launcher
@@ -263,7 +272,8 @@ while IFS= read -r FR_LINE; do
     FR_LIST="$FR_LIST${FR_WORDS[0]} $FR_FORM i: exit $E2E_RC $E2E_OUT"$'\n'
     fr_expect_refused worker_env "${FR_WORDS[0]} $FR_FORM (i)"
   done
-done <<<"$FR_PERSON"
+done <<<"$FR_PERSON
+$FR_RUNNER"
 for FR_LINE in "next --executor headless" "run --once" "probe --verify-record $FR_F/probes.json"; do
   read -r -a FR_WORDS <<<"$FR_LINE"
   _e2e_exec env FLOW_FACTORY_IO="$E2E_DIR/io" bash -c "$(fr_form plain i "$FR_W" "${FR_WORDS[@]}")"
@@ -281,19 +291,19 @@ printf -- '--- every run\n%s' "$FR_LIST" | _e2e_art
 # The module, from the same tree and from the test shell with the variables.
 fr_result module 5
 FR_WANT=""
-for FR_S in answer approve-spec confirm feedback rework retry reject cancel rebuild run next probe launch report; do
+for FR_S in answer approve-spec confirm feedback rework retry reject cancel rebuild run next probe launch report runner; do
   FR_WANT="$FR_WANT$FR_S lease_ancestor"$'\n'
 done
-for FR_S in context status wait question runner await; do FR_WANT="$FR_WANT$FR_S None"$'\n'; done
+for FR_S in context status wait question await; do FR_WANT="$FR_WANT$FR_S None"$'\n'; done
 e2e_expect_equal "${FR_WANT%$'\n'}" "$E2E_OUT" "(module, ii) check() of every subcommand below the launcher"
 fr_mpy "for v in c.WORKER_VARS:
-    for s in c.PERSON + ('run', 'next', 'probe', 'launch', 'report', 'context', 'status', 'wait', 'await'):
+    for s in c.PERSON + ('run', 'runner', 'next', 'probe', 'launch', 'report', 'context', 'status', 'wait', 'await'):
         print(v, s, c.check(s, {v: 'x'}))
 print('empty', c.check('cancel', {'FLOW_FACTORY_JOB': ''}))
 print('main', c.check('cancel', {'FLOW_FACTORY_MAIN': 'x'}))"
 FR_WANT=""
 for FR_V in FLOW_FACTORY_JOB FLOW_FACTORY_DIRECTIVE FLOW_FACTORY_IO; do
-  for FR_S in answer approve-spec confirm feedback rework retry reject cancel rebuild run next probe; do
+  for FR_S in answer approve-spec confirm feedback rework retry reject cancel rebuild run runner next probe; do
     FR_WANT="$FR_WANT$FR_V $FR_S worker_env"$'\n'
   done
   for FR_S in launch report context status wait await; do FR_WANT="$FR_WANT$FR_V $FR_S None"$'\n'; done
@@ -469,6 +479,184 @@ print('returned')"
 e2e_expect_equal 4 "$E2E_RC" "(module) early_exit(['cancel', '7']): exit status"
 e2e_expect_equal "AncestryUnreadable
 PERSON_ONLY_REFUSED=ancestry_unreadable" "$E2E_OUT" "(module) ancestry() raises, then early_exit's stdout"
+fi
+
+if fr_run RF6b; then
+_flow_test_begin "factory refusal: an ancestor that exits during the walk is passed over; a live one ps prints nothing for is refused (RF6b)"
+fe_new fr-ancestor-exits
+# Source: the race next's detached launches hit (plan 1c, CL9 in
+# e2e-factory-clones): `next` spawns `flow-factory.sh launch <id>` and exits;
+# when it exits between the launch's ps read of its parent and its ps read of
+# next, ps prints nothing for next and the launch was refused
+# ancestry_unreadable (exit 4, no event, the directive never claimed).
+# Inferred: the walk then reads the last process it read again; when that
+# process (same start time) now has another parent, the one that exited is no
+# longer an ancestor and the walk goes on from the new parent. A live
+# ancestor ps prints nothing for still fails closed (RF6).
+e2e_describe "a plugin copy whose PS is a stand-in ps that, for the parent process P only, either waits until P has exited and then runs /bin/ps (exits) or prints nothing while P stays alive (blank); P starts flow-factory.sh launch $FR_ID in a subshell of its own and, in exits, ends when the stand-in asks; no job exists, so a launch that passes the early check is refused later with exit 5"
+e2e_repo main
+fe_record
+e2e_copy_plugin "$E2E_PLUGIN_DIR" "$E2E_DIR/plugin" || _e2e_result fail "copied the plugin"
+E2E_ACTIVE_PLUGIN="$E2E_DIR/plugin"
+FR_D="$E2E_DIR/rf6b"
+mkdir -p "$FR_D"
+sed -i.bak "s|^PS = \"/bin/ps\"$|PS = \"$FR_D/ps\"|" "$E2E_ACTIVE_PLUGIN/bin/_flow_factory_caller.py"
+rm -f "$E2E_ACTIVE_PLUGIN/bin/_flow_factory_caller.py.bak"
+e2e_expect_equal 1 "$(grep -c "^PS = \"$FR_D/ps\"\$" "$E2E_ACTIVE_PLUGIN/bin/_flow_factory_caller.py")" "the copy names the stand-in ps"
+# The caller runs ps with LC_ALL=C as its whole environment: no PATH, so the
+# stand-in uses builtins and absolute paths only. Its wait (5 s at most) stays
+# below the caller's PS_TIMEOUT (10 s).
+cat > "$FR_D/ps" <<EOF
+#!/bin/bash
+D='$FR_D'
+pid=""; prev=""
+for a in "\$@"; do [ "\$prev" = -p ] && pid="\$a"; prev="\$a"; done
+watch=""; IFS= read -r watch < "\$D/watch-pid" 2>/dev/null
+mode=""; IFS= read -r mode < "\$D/ps-mode" 2>/dev/null
+if [ -n "\$pid" ] && [ "\$pid" = "\$watch" ]; then
+  printf '%s\n' "\$mode" >> "\$D/ps-watched.log"
+  case "\$mode" in
+    exits)
+      : > "\$D/go"
+      i=0
+      while /bin/kill -0 "\$pid" 2>/dev/null && [ "\$i" -lt 50 ]; do /bin/sleep 0.1; i=\$((i + 1)); done ;;
+    blank) exit 1 ;;
+  esac
+fi
+exec /bin/ps "\$@"
+EOF
+chmod +x "$FR_D/ps"
+cat > "$FR_D/parent.sh" <<EOF
+#!/bin/bash
+D='$FR_D'
+printf '%s\n' "\$\$" > "\$D/watch-pid"
+( "\$1" launch '$FR_ID' < /dev/null > "\$D/child.out" 2> "\$D/child.err"; printf '%s\n' "\$?" > "\$D/child.rc" ) &
+if [ "\$(cat "\$D/ps-mode")" = exits ]; then
+  i=0
+  while [ ! -e "\$D/go" ] && [ "\$i" -lt 150 ]; do sleep 0.1; i=\$((i + 1)); done
+  exit 0
+fi
+wait
+EOF
+printf 'stand-in ps and parent: %s and %s (written by this scenario)\n' "$FR_D/ps" "$FR_D/parent.sh" | _e2e_art
+for FR_MODE in exits blank; do
+  rm -f "$FR_D/go" "$FR_D/child.out" "$FR_D/child.err" "$FR_D/child.rc" "$FR_D/ps-watched.log" "$FR_D/watch-pid"
+  printf '%s\n' "$FR_MODE" > "$FR_D/ps-mode"
+  _e2e_exec bash "$FR_D/parent.sh" "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh"
+  e2e_expect_equal 0 "$E2E_RC" "$FR_MODE: P's exit status"
+  fe_wait_for 60 "[ -s '$FR_D/child.rc' ]"
+  e2e_expect_equal "$FR_MODE" "$(sort -u "$FR_D/ps-watched.log" 2>/dev/null)" "$FR_MODE: the stand-in was asked for P"
+  FR_OUT=$(cat "$FR_D/child.out" 2>/dev/null)
+  if [ "$FR_MODE" = exits ]; then
+    e2e_expect_equal "present" "$([ -e "$FR_D/go" ] && echo present || echo absent)" "exits: P was told to end during the walk"
+    e2e_expect_equal "5|FACTORY_REFUSED=directive_unknown directive=$FR_ID" "$(cat "$FR_D/child.rc")|$FR_OUT" \
+      "exits: launch passes the early check (P is no longer an ancestor) and is refused later"
+  else
+    e2e_expect_equal "4|PERSON_ONLY_REFUSED=ancestry_unreadable" "$(cat "$FR_D/child.rc")|$FR_OUT" \
+      "blank: a live ancestor ps prints nothing for is refused"
+    e2e_expect_equal 1 "$(wc -l < "$FR_D/ps-watched.log" | tr -d ' ')" \
+      "blank: P was asked for once (the walk does not keep reading a parent that did not change)"
+  fi
+done
+fi
+
+if fr_run RF6c; then
+_flow_test_begin "factory refusal: two ancestors in a row that exit during the walk are passed over (RF6c)"
+fe_new fr-two-ancestors-exit
+# Source: the race CL9 in e2e-factory-clones still lost after RF6b's fix
+# (check of be634b2b..68e8feaa): the scenarios run next in a subshell, and
+# bash 3.2 forks for the last command of ( ... ), so the launch's ancestry is
+# launch -> next -> the subshell -> the test shell. When the walk has read
+# next while it still ran and next and the subshell end before the walk
+# reads the subshell, ps prints nothing for the subshell and nothing for
+# next either, so reading next again (RF6b's rule) cannot show a new parent.
+# Inferred, as RF6b: the walk goes back to the nearest process it read that
+# still runs (the same start time); when that one now has another parent,
+# the ones after it have ended and are no longer ancestors, and the walk goes
+# on from the new parent. A live ancestor ps prints nothing for still fails
+# closed (RF6b's blank twin).
+e2e_describe "a plugin copy whose PS is a stand-in ps that, asked for Y, tells X and Y to end, waits until neither runs, then runs /bin/ps; Y starts X, X starts a subshell R that runs flow-factory.sh launch $FR_ID and records its exit status, so the walk reads launch, R, X (running) and then Y; no job exists, so a launch that passes the early check is refused later with exit 5"
+e2e_repo main
+fe_record
+e2e_copy_plugin "$E2E_PLUGIN_DIR" "$E2E_DIR/plugin" || _e2e_result fail "copied the plugin"
+E2E_ACTIVE_PLUGIN="$E2E_DIR/plugin"
+FR_D="$E2E_DIR/rf6c"
+mkdir -p "$FR_D"
+sed -i.bak "s|^PS = \"/bin/ps\"$|PS = \"$FR_D/ps\"|" "$E2E_ACTIVE_PLUGIN/bin/_flow_factory_caller.py"
+rm -f "$E2E_ACTIVE_PLUGIN/bin/_flow_factory_caller.py.bak"
+e2e_expect_equal 1 "$(grep -c "^PS = \"$FR_D/ps\"\$" "$E2E_ACTIVE_PLUGIN/bin/_flow_factory_caller.py")" "the copy names the stand-in ps"
+# As in RF6b: builtins and absolute paths only (the caller's ps environment
+# is LC_ALL=C alone), and the wait (5 s at most) stays below PS_TIMEOUT. A
+# process that has ended but is not reaped yet still answers kill -0 and ps,
+# so the stand-in waits until ps prints nothing for X and Y, as for next and
+# its subshell, which the subshell and the test shell reap at once.
+cat > "$FR_D/ps" <<EOF
+#!/bin/bash
+D='$FR_D'
+pid=""; prev=""
+for a in "\$@"; do [ "\$prev" = -p ] && pid="\$a"; prev="\$a"; done
+y=""; IFS= read -r y < "\$D/y-pid" 2>/dev/null
+x=""; IFS= read -r x < "\$D/x-pid" 2>/dev/null
+if [ -n "\$pid" ] && [ "\$pid" = "\$y" ]; then
+  printf '%s\n' Y >> "\$D/ps-watched.log"
+  : > "\$D/go"
+  gone=""
+  while [ "\$SECONDS" -lt 5 ]; do
+    s=\$(/bin/ps -o stat= -p "\$x" -p "\$y" 2>/dev/null)
+    [ -z "\$s" ] && { gone=1; break; }
+    /bin/sleep 0.1
+  done
+  [ -n "\$gone" ] && printf '%s\n' ended >> "\$D/ps-watched.log"
+fi
+exec /bin/ps "\$@"
+EOF
+chmod +x "$FR_D/ps"
+cat > "$FR_D/x.sh" <<EOF
+#!/bin/bash
+D='$FR_D'
+printf '%s\n' "\$\$" > "\$D/x-pid"
+( "\$@" < /dev/null > "\$D/child.out" 2> "\$D/child.err"; printf '%s\n' "\$?" > "\$D/child.rc" ) &
+i=0
+while [ ! -e "\$D/go" ] && [ "\$i" -lt 300 ]; do sleep 0.1; i=\$((i + 1)); done
+exit 0
+EOF
+cat > "$FR_D/y.sh" <<EOF
+#!/bin/bash
+D='$FR_D'
+printf '%s\n' "\$\$" > "\$D/y-pid"
+bash "\$D/x.sh" "\$@" &
+i=0
+while [ ! -e "\$D/go" ] && [ "\$i" -lt 300 ]; do sleep 0.1; i=\$((i + 1)); done
+exit 0
+EOF
+printf 'stand-in ps, X and Y: %s, %s and %s (written by this scenario)\n' "$FR_D/ps" "$FR_D/x.sh" "$FR_D/y.sh" | _e2e_art
+# Run 1, launch: R runs flow-factory.sh launch. Run 2, walk: R runs
+# ancestry() of the copy's caller module and prints the pids it walked, so a
+# walk that kept the ended X and Y in its list (and would then judge their
+# commands as ancestors) is caught.
+FR_WALK="import sys; sys.path.insert(0, '$E2E_ACTIVE_PLUGIN/bin'); import _flow_factory_caller as c; print(' '.join(str(e[0]) for e in c.ancestry()))"
+for FR_MODE in launch walk; do
+  rm -f "$FR_D/go" "$FR_D/child.out" "$FR_D/child.err" "$FR_D/child.rc" "$FR_D/ps-watched.log" "$FR_D/x-pid" "$FR_D/y-pid"
+  if [ "$FR_MODE" = launch ]; then
+    _e2e_exec bash "$FR_D/y.sh" "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" launch "$FR_ID"
+  else
+    _e2e_exec bash "$FR_D/y.sh" "$(fe_python)" -E -c "$FR_WALK"
+  fi
+  e2e_expect_equal 0 "$E2E_RC" "$FR_MODE: Y's exit status"
+  fe_wait_for 60 "[ -s '$FR_D/child.rc' ]"
+  e2e_expect_equal "Y
+ended" "$(cat "$FR_D/ps-watched.log" 2>/dev/null)" "$FR_MODE: the stand-in was asked for Y once, after X was read, and X and Y had both ended when it answered"
+  if [ "$FR_MODE" = launch ]; then
+    e2e_expect_equal "5|FACTORY_REFUSED=directive_unknown directive=$FR_ID" "$(cat "$FR_D/child.rc")|$(cat "$FR_D/child.out" 2>/dev/null)" \
+      "launch: launch passes the early check (X and Y are no longer ancestors) and is refused later"
+  else
+    FR_PIDS=" $(cat "$FR_D/child.out" 2>/dev/null) "
+    FR_X=absent; case "$FR_PIDS" in *" $(cat "$FR_D/x-pid") "*) FR_X=present ;; esac
+    FR_Y=absent; case "$FR_PIDS" in *" $(cat "$FR_D/y-pid") "*) FR_Y=present ;; esac
+    e2e_expect_equal "0 absent absent 1" "$(cat "$FR_D/child.rc") $FR_X $FR_Y $(awk '{print $NF}' "$FR_D/child.out" 2>/dev/null)" \
+      "walk: exit status, X in the walk, Y in the walk, and the last pid walked (R's new parent, 1)"
+  fi
+done
 fi
 
 if fr_run RF7; then

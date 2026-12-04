@@ -1,0 +1,66 @@
+{
+  "block_runs": 1,
+  "cost_first": 0.1765524,
+  "cost_resume": 0.183699,
+  "cost_resume_reply": "echo p5-cost-4",
+  "cost_tokens": {
+    "first_reported": [
+      10,
+      339,
+      139582,
+      17727
+    ],
+    "resume_own": [
+      2,
+      11,
+      31713,
+      72
+    ],
+    "resume_reported": [
+      12,
+      350,
+      171295,
+      17799
+    ]
+  },
+  "costs": {
+    "cost-first": {
+      "charged_usd": 0.176552,
+      "since_last_result_usd": 0.1765524,
+      "total_cost_usd": 0.1765524
+    },
+    "cost-resume": {
+      "charged_usd": 0.007147,
+      "since_last_result_usd": 0.0071466,
+      "total_cost_usd": 0.183699
+    },
+    "first": {
+      "charged_usd": 0.5,
+      "since_last_result_usd": null,
+      "total_cost_usd": null
+    },
+    "resume-budget": {
+      "charged_usd": 0.02085,
+      "since_last_result_usd": 0.020849600000000003,
+      "total_cost_usd": 0.17847439999999998
+    },
+    "resume-turns": {
+      "charged_usd": 0.021029,
+      "since_last_result_usd": 0.0210288,
+      "total_cost_usd": 0.1786536
+    }
+  },
+  "outcomes": {
+    "cost-first": "completed",
+    "cost-resume": "completed",
+    "first": "killed",
+    "resume-budget": "error",
+    "resume-turns": "error"
+  },
+  "reported": {
+    "first": "d91a22ca-f5a9-4f76-a7d7-1eaa6a2eae10",
+    "resume-budget": "576a3907-6726-4c5d-bbdb-012158c5124c",
+    "resume-turns": "bc9f7485-74ea-438c-bb08-167661a8f25e"
+  },
+  "session_id": "d91a22ca-f5a9-4f76-a7d7-1eaa6a2eae10"
+}

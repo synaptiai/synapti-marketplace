@@ -55,6 +55,70 @@
 #        the five completions are the block case; the later check with the
 #        project setting block repeats it through the project's settings
 #        file and is no guard of its own
+#   TF15 (plan B10, decisions "--upload-pack") in a worker, a git fetch,
+#        pull, ls-remote, clone, fetch-pack or archive that names a program
+#        for the remote side other than git-upload-pack runs: the option written as a prefix
+#        (--upload=), clone's -u inside a bundle of short flags (-qu), a
+#        second option after an allowed one, the call behind a wrapper or a
+#        bash -c, a remote.<name>.uploadpack key set with -c, --config or
+#        GIT_CONFIG_KEY_<n>, a command the parser cannot read that names
+#        fetch-pack or archive; or the hook is never reached, since the
+#        command names no factory file; or --upload-pack=git-upload-pack
+#        is denied; or the same commands are touched outside a worker; or
+#        the hook's list of programs and options drifts from the engine's
+#        GIT_FETCH_PROGRAM_OPTS
+#   TF16 (plan B11, decisions O10) a session's next, wait, runner start or
+#        person call writes no mode record, or one named or filled from
+#        another process than its nearest claude ancestor (or from the hook's
+#        TZ, so the start text differs from the engine's); a worker's call or
+#        a command that only mentions the engine writes one; the record is
+#        written only for next and wait, or not for runner start
+#   TF17 (plan B11, decisions q-20261124T182001Z-5db5c0) a person call from a
+#        repository with no factory folder is neither asked about nor denied,
+#        a chained call there is asked about, or the asked call's record
+#        carries no command (or a denied one carries one)
+#   TF18 (plan B11 step 2) a session command naming a sessions folder
+#        (flow-factory/sessions or sessions/modes, under the hook's own root
+#        or any other, through a link, a `..` or quotes) runs, from a
+#        repository with or without a factory folder; or a command naming
+#        another file under a flow-factory folder is denied
+#   TF19 (plan B11 step 2a, decisions q-20261124T182001Z-65e7b8) the state
+#        guard lets a session Write, Edit or NotebookEdit a path under a
+#        sessions folder (the hook's own root or another, through a link or a
+#        `..`, with and without jq), from a repository with or without a
+#        factory folder; or it denies another file under flow-factory
+#   TF20 (lead decision on B11; the B11 hook role, q-20261125T134642Z-39294d)
+#        flow's own command blocks that hold a case statement or a quoted
+#        regex (address.md#3, pr.md#10, release.md!4, review.md#4, #9, #12)
+#        are denied, in a repository with a factory folder or without one:
+#        the reader takes a case pattern (`*)`, `*[!0-9]*)`) for a program,
+#        or a quoted program whose name is fixed ("$ROOT/bin/flow-s1.sh") for
+#        one that could be the engine; or, the other way, a call that could
+#        run the engine is let through in a factory: a pattern program
+#        (bin/flow-fac*.sh), a call inside a case statement's body, after
+#        `case` written as an argument, in a quoted string or in a comment,
+#        in a case word or pattern's substitution, or through an unquoted
+#        variable; or text that only looks like part of a case statement
+#        (`esac>file; (call)`, a process substitution as a pattern or as the
+#        case word) hides the call that follows; or, from a repository with
+#        no factory, a call whose only engine name is a pattern or a
+#        variable is refused (the hook reads only the literal names there),
+#        or a call with a literal engine name is let through
+#   TF21 (the B11 hook role, q-20261125T134642Z-39294d) from a repository
+#        with no factory, a command whose only engine-name match is a quoted
+#        regex ([0-9a-f]{7}) and whose program word is a variable followed by
+#        an expansion ($RUNNER $ARGS) gets another decision than at
+#        f5bda140, with or without jq; or the same text with a literal
+#        engine call is let through
+#   TF22 (plan 1c B22; decisions O4; q-20261201T115626Z-1abb5f) in a worker
+#        (FLOW_FACTORY_JOB set and not empty), session-end-learn.sh writes
+#        its learn-pending flag under the home folder; or it writes it
+#        anywhere but the job's state folder when FLOW_STATE_DIR is unset,
+#        names a folder inside the repository (the resolver then gives the
+#        home default, <home>/.claude/flow-state), names a missing folder, or
+#        holds a link at the flag's name; or, with FLOW_FACTORY_JOB unset or
+#        empty, the flag is not written in <home>/.claude as today, or is
+#        also written in the state folder
 #
 # Every expected value is written out by hand from the plan or design line
 # named in each scenario; none is taken from the code under test.
@@ -133,7 +197,8 @@ tf_guard() {
 # inside the scenario's own process: the payload is read from a file and the
 # hook's stdout goes to a file, so the harness, whose masking of a long text
 # takes time of its own, is not timed. The artifact records the payload's
-# size and sha256 instead of its text. TF_SECS is the hook's run time in
+# size and the sha256 of its text with the scratch paths masked (they differ
+# per run) instead of its text. TF_SECS is the hook's run time in
 # whole seconds, E2E_OUT its stdout.
 tf_timed() {
   local envs=()
@@ -143,13 +208,15 @@ tf_timed() {
   tf_payload Bash "$1" "$E2E_REPO" "$(jq -cn --arg c "$2" '{command:$c}')" > "$E2E_DIR/timed-payload.json"
   {
     printf 'code: %s\n' "$TF_HOOK"
-    printf 'payload: %s bytes, sha256 %s\n' "$(wc -c < "$E2E_DIR/timed-payload.json" | tr -d ' ')" "$(_e2e_sha256 "$E2E_DIR/timed-payload.json")"
+    printf 'payload: %s bytes, sha256 with the scratch paths masked %s\n' "$(wc -c < "$E2E_DIR/timed-payload.json" | tr -d ' ')" \
+      "$(_e2e_mask "$(cat "$E2E_DIR/timed-payload.json")" | _e2e_sha256_stdin)"
     [ "${#envs[@]}" -gt 0 ] && printf 'environment: %s\n' "${envs[*]}"
-    printf 'stdout: the hook run time in seconds; the hook output is kept in a file\n'
+    printf 'the hook output and its run time in seconds are kept in files (the time varies per run)\n'
   } | _e2e_art
-  _e2e_exec env ${envs[@]+"${envs[@]}"} /bin/bash -c 'SECONDS=0; "$1" < "$2" > "$3"; rc=$?; printf "%s" "$SECONDS"; exit "$rc"' \
-    tf-timed "$E2E_ACTIVE_PLUGIN/$TF_HOOK" "$E2E_DIR/timed-payload.json" "$E2E_DIR/timed-out"
-  TF_SECS="$E2E_OUT"
+  _e2e_exec env ${envs[@]+"${envs[@]}"} /bin/bash -c 'SECONDS=0; "$1" < "$2" > "$3"; rc=$?; printf "%s" "$SECONDS" > "$4"; exit "$rc"' \
+    tf-timed "$E2E_ACTIVE_PLUGIN/$TF_HOOK" "$E2E_DIR/timed-payload.json" "$E2E_DIR/timed-out" "$E2E_DIR/timed-secs"
+  TF_SECS=$(cat "$E2E_DIR/timed-secs" 2>/dev/null)
+  printf 'run time: %s\n' "$([ -n "$TF_SECS" ] && echo recorded || echo missing)" | _e2e_art
   E2E_OUT=$(cat "$E2E_DIR/timed-out")
   printf -- '--- expectations\n' | _e2e_art
 }
@@ -184,6 +251,39 @@ tf_other() {
   TF_OTHER="$E2E_DIR/other"
   ( _e2e_git_env; cd "$E2E_DIR" && git init -q other ) \
     || _flow_assert_fail "$E2E_NAME: could not make the other repository"
+}
+
+# tf_session_hook [NAME=value ...] <session> <mode or -> <command> [cwd] —
+# tier-gate on a Bash call, run below the claude-named ancestor of
+# fe_session_stub <session> (with --no-mode, so the stub writes no record of
+# its own), with the payload's session_id sess-<session>. E2E_OUT is the
+# hook's output.
+tf_session_hook() {
+  local envs=() p
+  while [ $# -gt 0 ]; do
+    case "$1" in [A-Za-z_]*=*) envs+=("$1"); shift ;; *) break ;; esac
+  done
+  p="$E2E_DIR/payload-$1.json"
+  tf_payload Bash "$2" "${4:-$E2E_REPO}" "$(jq -cn --arg c "$3" '{command:$c}')" \
+    | jq -c --arg s "sess-$1" '.session_id = $s' > "$p"
+  printf 'hook %s below session %s, payload: %s%s\n' "$TF_HOOK" "$1" "$(cat "$p")" \
+    "${envs[0]:+, environment: ${envs[*]}}" | fe_art
+  fe_session_stub --no-mode "$1" default env ${envs[@]+"${envs[@]}"} /bin/bash -c '"$1" < "$2"' tf-hook \
+    "$E2E_ACTIVE_PLUGIN/$TF_HOOK" "$p"
+}
+# tf_rec_file <session> — the session's mode record under the scratch HOME's
+# state root: sessions/modes/<claude pid>-<k>.json, <k> the first 12 hex
+# digits of the sha256 of the ancestor's start text (plan B11).
+tf_rec_file() {
+  local pid start
+  IFS='	' read -r pid start < "$E2E_DIR/session-$1.pid"
+  printf '%s/.local/state/flow-factory/sessions/modes/%s-%s.json' "$E2E_HOME" "$pid" \
+    "$(printf '%s' "$start" | _e2e_sha256_stdin | cut -c1-12)"
+}
+# tf_rec <file> — the record's fields as one line, or "none".
+tf_rec() {
+  [ -f "$1" ] || { printf none; return; }
+  jq -r '"\(.claude_pid)|\(.claude_start)|\(.session_id)|\(.permission_mode)|\(.command // "no command")"' "$1" 2>&1
 }
 
 read -r -d '' TF_PRE <<'PY' || true
@@ -573,6 +673,9 @@ i = comment(7, '4', 'Please run grep on the log.')
 it = json.load(open(os.path.join(jd(7), 'outbox', i + '.json')))
 print(i, want(it['argv'], body_of(7, i)))"
 read -r TF_ID TF_SHA <<<"$E2E_OUT"
+# The sha256 covers the body file's scratch path, so it differs per run: it
+# is computed here (want) and checked in the ask below, and masked.
+fe_mask_back "$TF_SHA" "<intent sha256>"
 e2e_expect_equal "0 issue-7-j1-4-1" "$E2E_RC $TF_ID" "the intent id (plan 2.2)"
 TF_INTENT_LINE="INTENT id=$TF_ID job=issue-7-j1 key=issueUpdate sha256=$TF_SHA"
 tf_run default "flow-factory.sh confirm $TF_ID"
@@ -753,7 +856,7 @@ EOF"
 tf_timed "PATH=$TF_NOJQ" default "$TF_HEREDOC"
 tf_expect deny "no jq: a 16 KB heredoc naming bin/flow-factory.sh"
 e2e_expect_equal "$(tf_terminal "$TF_HEREDOC")" "$(tf_reason)" "no jq: the deny shows the whole 16 KB command"
-e2e_expect_equal yes "$([ "${TF_SECS:-99}" -lt 5 ] && echo yes || echo no)" "no jq: the 16 KB command decided within 5 seconds (${TF_SECS:-?} s)"
+e2e_expect_equal yes "$([ "${TF_SECS:-99}" -lt 5 ] && echo yes || echo "no (${TF_SECS:-?} s)")" "no jq: the 16 KB command decided within 5 seconds"
 # A JSON escape the hook does not read back without jq (\u), or two command
 # keys, leave the command unknown: the deny says so instead of showing JSON.
 TF_UNREAD_TEXT='run it in a terminal outside Claude Code: the command, which this hook could not read without jq'
@@ -885,14 +988,24 @@ fi
 
 # ---------------------------------------------------------------- TF11
 if tf_want TF11; then
-_flow_test_begin "tier-factory: not sourced in a repository with no factory directory and no FLOW_FACTORY_* (TF11)"
+_flow_test_begin "tier-factory: in a repository with no factory directory and no FLOW_FACTORY_*, only the session rules run (TF11)"
 fe_new tf11-not-sourced
 e2e_repo main
-# Source: design e2e_tests L118 and github_writes_and_tiers L34.
-e2e_describe "no factory directory, no FLOW_FACTORY_*: cancel in auto mode with xtrace on"
-tf_run SHELLOPTS=xtrace auto 'flow-factory.sh cancel 7'
-tf_expect none "decision"
+# Source: design e2e_tests L118 (not sourced for a command that has nothing
+# of the factory in it); plan B11 step 2 and decisions
+# q-20261124T182001Z-5db5c0 (the person-call rule and the mode record run
+# for every session payload with factory text, in any repository; the rest
+# of tier-factory.sh keeps the in-a-factory gate).
+e2e_describe "no factory directory, no FLOW_FACTORY_*: a command with no factory text with xtrace on; cancel in auto mode; a comment post naming /flow-factory with the factory enabled"
+tf_run SHELLOPTS=xtrace auto 'git status --short'
+tf_expect none "a command with no factory text"
 e2e_expect_err_lacks "lib/tier-factory.sh"
+tf_run auto 'flow-factory.sh cancel 7'
+tf_expect deny "cancel in auto mode with no factory folder"
+e2e_expect_equal "$(tf_terminal 'flow-factory.sh cancel 7')" "$(tf_reason)" "the deny text"
+fe_enable
+tf_run default 'gh issue comment 7 --body "/flow-factory cancel"'
+tf_expect none "rule 3 keeps the in-a-factory gate"
 # Plan 2.4: the rules read program words; a parser that does not load leaves
 # them unable to tell a call from a mention, so the command is denied.
 mkdir -p "$E2E_REPO/.flow/factory"
@@ -1100,4 +1213,520 @@ printf '{"testing": {"taskCompletionGate": "off"}}\n' > "$E2E_REPO/.claude/setti
 tf_task "FLOW_FACTORY_DIRECTIVE=$TF_DIRECTIVE"
 e2e_expect_equal "0 ''" "$E2E_RC '$E2E_ERR'" "project off, FLOW_FACTORY_DIRECTIVE set: exit status and stderr"
 e2e_expect_equal yes "$(grep -q FLOW_FACTORY_DIRECTIVE "$E2E_ACTIVE_PLUGIN/hooks/scripts/verify-task-completion.sh" && echo yes || echo no)" "the hook script's own text names FLOW_FACTORY_DIRECTIVE (the mark the platform probe reads, journal B15)"
+fi
+
+# ---------------------------------------------------------------- TF15
+if tf_want TF15; then
+_flow_test_begin "tier-factory: a worker's git may name only git-upload-pack as the remote side's program (TF15, plan B10)"
+tf_factory tf15-upload-pack
+# Source: decisions "--upload-pack" (the worker's git guard allows only
+# git-upload-pack; Claude Code's own fetches are not guarded) and plan B10's
+# test plan, one payload per program and option of the engine's
+# GIT_FETCH_PROGRAM_OPTS (fetch, pull and clone --upload-pack, ls-remote
+# --upload-pack and --exec, clone -u, fetch-pack --upload-pack and --exec,
+# archive --exec), each long option by any prefix git takes and clone's -u
+# inside a bundle, as git_fetch_names_program reads them. fetch-pack's two
+# options and archive's --exec are those of `git help fetch-pack` and
+# `git archive -h` in git 2.55.0; archive's usual program is
+# git-upload-archive, which the one allowed word denies like any other; plus a remote.<name>.uploadpack key from -c, --config or
+# GIT_CONFIG_KEY_<n>. None of these names a factory file.
+e2e_describe "FLOW_FACTORY_JOB set: git calls naming git-upload-pack allowed; each spelling naming /tmp/x denied; the same calls with no worker variable untouched; one denied call without jq; the hook's program list against the engine's"
+for C in 'git fetch --upload-pack=git-upload-pack origin' 'git fetch --upload-pack git-upload-pack origin' \
+         'git ls-remote --exec=git-upload-pack origin' 'git clone -u git-upload-pack u d' \
+         'git fetch origin' 'git status' 'git add -u' 'git log --exec x' "git rebase --exec 'make test' main" \
+         'git clone -bupstream u d' 'git fetch origin -- --upload-pack=/tmp/x' \
+         'git fetch-pack --upload-pack=git-upload-pack r' 'git fetch-pack --exec=git-upload-pack r' \
+         'git archive HEAD' 'git archive --remote=r HEAD' 'git archive --remote r --format=zip HEAD' \
+         'git archive --remote=r --exec=git-upload-pack HEAD' 'git archive --remote r --exec git-upload-pack HEAD'; do
+  tf_run FLOW_FACTORY_JOB=issue-7-j1 default "$C"
+  tf_expect none "allowed in a worker: $C"
+done
+TF15_DENY=('git fetch --upload-pack=/tmp/x' 'git fetch --upload-pack /tmp/x' 'git pull --upload-pack=/tmp/x'
+  'git ls-remote --upload-pack=/tmp/x' 'git ls-remote --exec=/tmp/x' 'git clone --upload-pack=/tmp/x u d'
+  'git clone -u /tmp/x u d' 'git -c remote.origin.uploadpack=/tmp/x fetch' 'git fetch --upload=/tmp/x'
+  'git clone -qu /tmp/x u d' 'git clone --config remote.origin.uploadpack=/tmp/x u d'
+  'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.uploadpack GIT_CONFIG_VALUE_0=/tmp/x git fetch'
+  'git fetch --upload-pack=git-upload-pack --upload-pack=/tmp/x' 'timeout 5 git fetch --upload-pack=/tmp/x'
+  "bash -c 'git fetch --upload-pack=/tmp/x'" 'git -C sub fetch --upload-pack=/tmp/x' 'git fetch --upload-pack="$P"'
+  'git fetch "--upload-pack=git-upload-pack /tmp/x"' 'git clone -qu/tmp/x u d' 'git -c remote.origin.UploadPack=/tmp/x fetch'
+  'env -u git git fetch --upload-pack=/tmp/x' 'g""it fetch --upload=/tmp/x'
+  'git fetch-pack --upload-pack=/tmp/x r' 'git fetch-pack --exec=/tmp/x r'
+  'git fetch-pack --upload-pack=git-upload-pack --exec=/tmp/x r' 'git fetch-pack --upl=/tmp/x r'
+  'git archive --remote=r --exec=/tmp/x HEAD' 'git archive --remote r --exec /tmp/x HEAD'
+  'git archive --remote=r --ex=/tmp/x HEAD' 'git archive --remote=r --exec=git-upload-archive HEAD'
+  "git fetch-pack r 'x" "git archive --remote=r 'x")
+for C in "${TF15_DENY[@]}"; do
+  tf_run FLOW_FACTORY_JOB=issue-7-j1 default "$C"
+  tf_expect deny "denied in a worker: $C"
+done
+TF15_REASON=$(tf_reason)
+e2e_expect_equal yes "$([[ $TF15_REASON == *git-upload-pack* ]] && echo yes || echo no)" "the deny reason names git-upload-pack, the one program allowed"
+tf_run FLOW_FACTORY_DIRECTIVE=issue-7-j1-intake-1 default 'git fetch --upload=/tmp/x'
+tf_expect deny "FLOW_FACTORY_DIRECTIVE alone makes a worker"
+tf_run "PATH=$(e2e_path_without jq)" FLOW_FACTORY_JOB=issue-7-j1 default 'git clone -qu /tmp/x u d'
+tf_expect deny "without jq, in a worker"
+for C in "${TF15_DENY[@]}"; do
+  tf_run default "$C"
+  tf_expect none "untouched outside a worker: $C"
+done
+# A wrapper's value that is git leaves rule 4's reading of a person call
+# where it was (the ask of design person_channels L23 for a wrapped call).
+for C in 'sudo -u git flow-factory.sh cancel 7' 'env -u git flow-factory.sh cancel 7'; do
+  tf_run default "$C"
+  tf_expect ask "outside a worker, a person call behind a wrapper whose value is git: $C"
+done
+# The list test: the hook's own list, printed by sourcing the library, and
+# the engine's GIT_FETCH_PROGRAM_OPTS, each as <program>:<options>, the lines
+# sorted as whole lines on both sides (fetch-pack: sorts before fetch:).
+_e2e_exec /bin/bash -c '. "$1" && for e in $_TF_GIT_PROGRAM_OPTS; do printf "%s\n" "$e"; done | LC_ALL=C sort' tf15-list \
+  "$E2E_ACTIVE_PLUGIN/hooks/scripts/lib/tier-factory.sh"
+TF15_SHELL=$E2E_OUT
+fe_py "import _flow_factory as F
+for e in sorted(k + ':' + ','.join(v) for k, v in F.GIT_FETCH_PROGRAM_OPTS.items()): print(e)"
+e2e_expect_equal "$E2E_OUT" "$TF15_SHELL" "the hook's list of programs and options equals the engine's GIT_FETCH_PROGRAM_OPTS"
+e2e_expect_equal no "$([ -z "$TF15_SHELL" ] && echo yes || echo no)" "the hook's list is empty"
+e2e_expect_clean_edges
+fi
+
+# ---------------------------------------------------------------- TF16
+if tf_want TF16; then
+_flow_test_begin "tier-factory: a session's next, wait, runner start and person calls write its mode record, named by its claude ancestor; a worker's call and a mention write none (TF16, plan B11)"
+tf_factory tf16-mode-record
+# Source: plan B11 interface contract (the record <state root>/flow-factory/
+# sessions/modes/<claude pid>-<k>.json; fields claude_pid, claude_start,
+# session_id, permission_mode, at; written by the PreToolUse hook on next,
+# wait, runner start and each person subcommand of a non-worker session;
+# folders 0700); step 2 (FLOW_FACTORY_JOB unset; the state root from the
+# hook's own environment); decisions O10 (person calls record the mode too).
+e2e_describe "a session stub's ancestor; tier-gate run below it with PreToolUse payloads: next in default, then auto, then TZ moved; FLOW_FACTORY_JOB set; ls; a grep naming the engine; next then answer --choice in auto; next then runner start in auto; wait"
+fe_session_stub --no-mode s1 default true
+TF_REC=$(tf_rec_file s1)
+IFS='	' read -r TF_APID TF_ASTART < "$E2E_DIR/session-s1.pid"
+TF_MODES="$E2E_HOME/.local/state/flow-factory/sessions/modes"
+tf_session_hook s1 default 'flow-factory.sh next --executor interactive'
+e2e_expect_equal 0 "$E2E_RC" "exit status"
+e2e_expect_equal "$TF_APID|$TF_ASTART|sess-s1|default|no command" "$(tf_rec "$TF_REC")" "the record after next in default mode"
+e2e_expect_equal 1 "$(find "$TF_MODES" -type f | wc -l | tr -d ' ')" "files in the modes folder"
+for TF_D in "$E2E_HOME/.local/state/flow-factory" "$E2E_HOME/.local/state/flow-factory/sessions" "$TF_MODES"; do
+  e2e_expect_equal drwx------ "$(ls -ld "$TF_D" | cut -c1-10)" "mode of ${TF_D#"$E2E_HOME"/}"
+done
+e2e_expect_equal yes "$(jq -r '.at' "$TF_REC" | grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' && echo yes || echo no)" "at is a UTC time"
+jq -c . "$TF_REC" | sed 's/^/mode record: /' | fe_art
+tf_session_hook s1 auto 'flow-factory.sh next --executor interactive'
+e2e_expect_equal "$TF_APID|$TF_ASTART|sess-s1|auto|no command" "$(tf_rec "$TF_REC")" "the record after next in auto mode"
+# The start text is the one ps prints under LC_ALL=C alone, as the engine
+# reads it (bin/_flow_factory_caller.py _ps): a TZ in the hook's environment
+# does not change the file name or claude_start.
+rm -f "$TF_REC"
+tf_session_hook TZ=Pacific/Kiritimati s1 default 'flow-factory.sh next --executor interactive'
+e2e_expect_equal "$TF_APID|$TF_ASTART|sess-s1|default|no command" "$(tf_rec "$TF_REC")" "the record with TZ set in the hook's environment"
+rm -f "$TF_REC"
+tf_session_hook FLOW_FACTORY_JOB=issue-7-j1 s1 default 'flow-factory.sh next --executor interactive'
+e2e_expect_equal 0 "$(find "$TF_MODES" -type f | wc -l | tr -d ' ')" "files after a worker's next"
+tf_session_hook s1 default 'ls -la'
+e2e_expect_equal 0 "$(find "$TF_MODES" -type f | wc -l | tr -d ' ')" "files after a command with no factory text"
+tf_session_hook s1 default 'grep -n flow-factory.sh notes.txt'
+e2e_expect_equal 0 "$(find "$TF_MODES" -type f | wc -l | tr -d ' ')" "files after a grep that names the engine"
+tf_session_hook s1 default 'flow-factory.sh next --executor interactive'
+tf_session_hook s1 auto 'flow-factory.sh answer q-A --choice 1'
+e2e_expect_equal "$TF_APID|$TF_ASTART|sess-s1|auto|no command" "$(tf_rec "$TF_REC")" "the record after answer --choice in auto mode (O10)"
+tf_session_hook s1 default 'flow-factory.sh next --executor interactive'
+tf_session_hook s1 auto 'flow-factory.sh runner start'
+e2e_expect_equal "$TF_APID|$TF_ASTART|sess-s1|auto|no command" "$(tf_rec "$TF_REC")" "the record after runner start in auto mode"
+rm -f "$TF_REC"
+tf_session_hook s1 default 'flow-factory.sh wait --max-seconds 5'
+e2e_expect_equal "$TF_APID|$TF_ASTART|sess-s1|default|no command" "$(tf_rec "$TF_REC")" "the record after wait"
+# Plan B11 step 2: the hook never writes through a link (lstat per level):
+# sessions, then modes, made a link to another folder, gets nothing in it.
+TF_SF="$E2E_HOME/.local/state/flow-factory"
+mkdir -p "$E2E_DIR/elsewhere"
+for TF_L in sessions sessions/modes; do
+  mv "$TF_SF/$TF_L" "$E2E_DIR/real-level"
+  ln -s "$E2E_DIR/elsewhere" "$TF_SF/$TF_L"
+  tf_session_hook s1 auto 'flow-factory.sh next --executor interactive'
+  e2e_expect_equal 0 "$(find "$E2E_DIR/elsewhere" -mindepth 1 | wc -l | tr -d ' ')" "entries written through a link at $TF_L"
+  rm "$TF_SF/$TF_L"
+  mv "$E2E_DIR/real-level" "$TF_SF/$TF_L"
+done
+e2e_expect_equal "$TF_APID|$TF_ASTART|sess-s1|default|no command" "$(tf_rec "$TF_REC")" "the record, untouched by the calls through a link"
+fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- TF17
+if tf_want TF17; then
+_flow_test_begin "tier-factory: a person call from a repository with no factory folder is asked about in default mode and denied in auto mode, a chained one is denied in both, and only an asked call's record carries its command (TF17, plan B11)"
+tf_factory tf17-person-anywhere
+tf_other
+# Source: decisions q-20261124T182001Z-5db5c0 (every session flow-factory.sh
+# call in any repository: ask in default mode, deny in auto mode and for
+# chained calls; the mode record written); plan B11 step 2 (the record gets
+# command only when the rule returned an ask; the command is the subcommand
+# and its arguments).
+e2e_describe "payload cwd: a repository with no factory folder; reject 7 in default and auto; cd <factory checkout> && reject 7 in default and auto"
+fe_session_stub --no-mode s1 default true
+TF_REC=$(tf_rec_file s1)
+IFS='	' read -r TF_APID TF_ASTART < "$E2E_DIR/session-s1.pid"
+tf_session_hook s1 default 'flow-factory.sh reject 7' "$TF_OTHER"
+tf_expect ask "reject 7 in default mode, no factory folder"
+e2e_expect_equal "$TF_APID|$TF_ASTART|sess-s1|default|reject 7" "$(tf_rec "$TF_REC")" "the record of the asked call"
+# The asked command is the subcommand and its arguments as bash passes them,
+# joined by single spaces (the form own_session compares, plan B11).
+tf_session_hook s1 default 'flow-factory.sh feedback 7 --text "two  words"' "$TF_OTHER"
+tf_expect ask "feedback with --text in default mode, no factory folder"
+e2e_expect_equal "$TF_APID|$TF_ASTART|sess-s1|default|feedback 7 --text two  words" "$(tf_rec "$TF_REC")" "the record of the asked feedback call"
+tf_session_hook s1 auto 'flow-factory.sh reject 7' "$TF_OTHER"
+tf_expect deny "reject 7 in auto mode, no factory folder"
+e2e_expect_equal "$(tf_terminal 'flow-factory.sh reject 7')" "$(tf_reason)" "the deny text"
+e2e_expect_equal "$TF_APID|$TF_ASTART|sess-s1|auto|no command" "$(tf_rec "$TF_REC")" "the record of the denied call"
+for TF_M in default auto; do
+  tf_session_hook s1 "$TF_M" "cd $E2E_REPO && flow-factory.sh reject 7" "$TF_OTHER"
+  tf_expect deny "cd <factory checkout> && reject 7 in $TF_M mode"
+  e2e_expect_equal "$TF_APID|$TF_ASTART|sess-s1|$TF_M|no command" "$(tf_rec "$TF_REC")" "the record of the chained call in $TF_M mode"
+done
+fe_session_stub_end s1
+fi
+
+# ---------------------------------------------------------------- TF18
+if tf_want TF18; then
+_flow_test_begin "tier-factory: a session command naming a sessions folder is denied from any repository, under any root, through a link, a .. or quotes; another file under flow-factory is not (TF18, plan B11 step 2)"
+tf_factory tf18-sessions-folder
+tf_other
+# Source: plan B11 interface contract (rule 2 and the state guard deny a
+# non-worker session's path that, after quotes and `..` are resolved, holds
+# the segments flow-factory/sessions or sessions/modes under any root; the
+# hook's own folder also by device and inode) and step 2.
+TF_R="$E2E_HOME/.local/state"
+TF_S="$TF_R/flow-factory/sessions"
+mkdir -p "$TF_S/modes" "$TF_OTHER/flow-factory/sessions/modes"
+ln -sfn "$TF_S" "$E2E_DIR/flow-factory-l"
+e2e_describe "payload cwd the factory checkout, then a repository with no factory folder: writes under the hook's sessions folder (as written, through a link whose name holds no segment, through .., with quotes), under another root's sessions folder (absolute, and relative after cd), and to another file under a flow-factory folder"
+for TF_CWD in "$E2E_REPO" "$TF_OTHER"; do
+  TF_W=factory; [ "$TF_CWD" = "$TF_OTHER" ] && TF_W="no factory"
+  for C in "printf '{}' > $TF_S/modes/x.json" \
+           "printf '{}' > $E2E_DIR/flow-factory-l/modes/x.json" \
+           "printf '{}' > $TF_R/flow-factory/x/../sessions/modes/x.json" \
+           "printf '{}' > $TF_R/flow-factory/\"sess\"ions/modes/x.json" \
+           "printf '{}' > $TF_OTHER/flow-factory/sessions/modes/x.json" \
+           "cd $TF_OTHER/flow-factory && printf '{}' > sessions/modes/x.json"; do
+    tf_run default "$C" "$TF_CWD"
+    tf_expect deny "$TF_W: $C"
+  done
+  tf_run default "printf x > $TF_OTHER/flow-factory/notes.txt" "$TF_CWD"
+  case "$(tf_decision)" in deny) _e2e_result fail "$TF_W: another file under flow-factory is not denied" ;;
+    *) _e2e_result pass "$TF_W: another file under flow-factory is not denied" ;; esac
+done
+e2e_expect_equal 0 "$(find "$TF_S" "$TF_OTHER/flow-factory" -type f | wc -l | tr -d ' ')" "files written (none of the commands ran)"
+fi
+
+# ---------------------------------------------------------------- TF19
+if tf_want TF19; then
+_flow_test_begin "factory-state-guard: a session Write, Edit or NotebookEdit under a sessions folder is denied from any repository, also through a link or a .. and without jq; another file under flow-factory is allowed (TF19, plan B11 step 2a)"
+tf_factory tf19-guard-sessions
+tf_other
+# Source: plan B11 step 2a (deny a non-worker session's write under
+# <state root>/flow-factory/sessions by spelling, physical path and
+# identity, before the early exit for a repository with no factory
+# folder); interface contract (any root holding flow-factory/sessions or
+# sessions/modes); decisions q-20261124T182001Z-65e7b8.
+TF_R="$E2E_HOME/.local/state"
+TF_S="$TF_R/flow-factory/sessions"
+mkdir -p "$TF_S/modes" "$TF_R/flow-factory/other"
+ln -sfn "$TF_S" "$E2E_DIR/lnk"
+e2e_describe "payload cwd the factory checkout, then a repository with no factory folder: Write, Edit and NotebookEdit under the hook's sessions folder, through a link, through ..; another root's sessions folder; another file under flow-factory; without jq"
+for TF_CWD in "$E2E_REPO" "$TF_OTHER"; do
+  TF_W=factory; [ "$TF_CWD" = "$TF_OTHER" ] && TF_W="no factory"
+  for P in "$TF_S/modes/x.json" "$E2E_DIR/lnk/modes/x.json" "$TF_R/flow-factory/other/../sessions/modes/x.json" \
+           "$TF_OTHER/flow-factory/sessions/modes/x.json"; do
+    tf_guard Write file_path "$P" "$TF_CWD"
+    tf_expect deny "$TF_W: Write $P"
+  done
+  tf_guard Edit file_path "$TF_S/modes/x.json" "$TF_CWD"
+  tf_expect deny "$TF_W: Edit under the sessions folder"
+  tf_guard NotebookEdit notebook_path "$TF_S/modes/x.ipynb" "$TF_CWD"
+  tf_expect deny "$TF_W: NotebookEdit under the sessions folder"
+  tf_guard Write file_path "$TF_R/flow-factory/other.txt" "$TF_CWD"
+  tf_expect none "$TF_W: Write of another file under flow-factory"
+  tf_guard "PATH=$(e2e_path_without jq)" Write file_path "$TF_S/modes/x.json" "$TF_CWD"
+  tf_expect deny "$TF_W: without jq, Write under the sessions folder"
+  tf_guard "PATH=$(e2e_path_without jq)" Write file_path "$TF_R/flow-factory/other.txt" "$TF_CWD"
+  tf_expect none "$TF_W: without jq, Write of another file under flow-factory"
+done
+fi
+
+# ---------------------------------------------------------------- TF20
+if tf_want TF20; then
+_flow_test_begin "tier-factory: flow's case and quoted-regex blocks pass in any repository; engine calls are still caught (TF20)"
+tf_factory tf20-reader
+tf_other
+# Source: the lead decision on B11 (the six blocks are a defect to fix at
+# its cause; then the person-call rule runs from any repository) and
+# decisions q-20261124T182001Z-5db5c0 (every session flow-factory.sh call in
+# any repository: ask in default mode, deny in auto mode and for chained
+# calls). The blocks are taken from the shipped command files the way
+# e2e-tier-gate-fences reads them; bash's grammar (a case clause's pattern
+# list ends at its `)` and is no command; a quoted word is neither split nor
+# expanded as a pattern) gives the rest.
+TF20_DIR="$E2E_DIR/blocks"
+mkdir -p "$TF20_DIR"
+python3 -I - "$E2E_ACTIVE_PLUGIN" "$TF20_DIR" <<'PY' || _flow_assert_fail "TF20: could not read the blocks"
+import os, re, sys
+root, out = sys.argv[1], sys.argv[2]
+for name, kind, n in (("address", "bash", 3), ("pr", "bash", 10), ("release", "!", 4),
+                      ("review", "bash", 4), ("review", "bash", 9), ("review", "bash", 12)):
+    text = open(os.path.join(root, "commands", name + ".md")).read()
+    body = list(re.finditer(r"```" + re.escape(kind) + r"\n(.*?)```", text, re.S))[n - 1].group(1)
+    if kind == "!":
+        body = body.replace("$ARGUMENTS", "12")
+    with open(os.path.join(out, "%s.md%s%d" % (name, "#" if kind == "bash" else "!", n)), "w") as w:
+        w.write(body)
+PY
+e2e_describe "payload cwd the factory checkout, then a repository with no factory folder, mode default: the six blocks; case statements and quoted programs that run nothing of the engine; calls of the engine through a pattern, a case body, a case word or pattern, after case as an argument, in quotes or a comment, and through an unquoted variable; the same calls from no factory in auto mode"
+e2e_expect_equal 6 "$(find "$TF20_DIR" -type f | wc -l | tr -d ' ')" "blocks read"
+# Each block holds what makes it a case for this scenario (a case pattern
+# that could match the engine's name, or the quoted program).
+e2e_expect_equal yes "$(grep -qF '"$FLOW_ROOT/bin/flow-s1.sh" "$@"' "$TF20_DIR/address.md#3" && grep -qF '{0,63}' "$TF20_DIR/address.md#3" && echo yes || echo no)" "address.md#3 holds the quoted program and the regex"
+for TF20_B in "pr.md#10" "review.md#4" "review.md#9" "review.md#12"; do
+  e2e_expect_equal yes "$(grep -qF '*[!0-9]*)' "$TF20_DIR/$TF20_B" && echo yes || echo no)" "$TF20_B holds the case pattern *[!0-9]*)"
+done
+e2e_expect_equal yes "$(grep -qF '*[!0-9A-Za-z.+-]*)' "$TF20_DIR/release.md!4" && echo yes || echo no)" "release.md!4 holds the case pattern *[!0-9A-Za-z.+-]*)"
+for TF_CWD in "$E2E_REPO" "$TF_OTHER"; do
+  TF_W=factory; [ "$TF_CWD" = "$TF_OTHER" ] && TF_W="no factory"
+  for TF20_P in "$TF20_DIR"/*; do
+    e2e_run_hook "$TF_HOOK" "$(tf_payload Bash default "$TF_CWD" "$(jq -cn --rawfile c "$TF20_P" '{command:$c}')")"
+    tf_expect none "$TF_W: $(basename "$TF20_P")"
+  done
+  # No call: patterns and a fixed program name.
+  for C in 'case "$1" in *[!0-9A-Za-z.+-]*) echo bad ;; *) echo ok ;; esac' \
+           'case "$1" in [Ff]low-fac*|_flow_fac*) echo named ;; esac' \
+           'grep -E '"'"'^[A-Za-z][A-Za-z0-9_-]{0,63}$'"'"' f; "$ROOT/bin/flow-s1.sh" "$@"' \
+           'ls bin/flow-fac*.sh' \
+           "$(printf "python3 - <<'PY'\na = '**Documented in x:**'\nPY\ngrep -oE '[0-9a-f]{7}' f")"; do
+    tf_run default "$C" "$TF_CWD"
+    tf_expect none "$TF_W: $C"
+  done
+  # A quoted program whose name is the engine's is a call: asked about; so
+  # is the engine after a quoted wrapper whose name is fixed.
+  for C in '"$ROOT/bin/flow-factory.sh" reject 7' '"$D/env" flow-factory.sh reject 7' \
+           '"$D/nohup" flow-factory.sh reject 7' "\"\$D/bash\" -c 'flow-factory.sh reject 7'"; do
+    tf_run default "$C" "$TF_CWD"
+    tf_expect ask "$TF_W: $C"
+  done
+  # Calls the reader must not lose. In a factory each is denied. From a
+  # repository with no factory the hook reads only a call whose text names
+  # flow-factory.sh or _flow_factory.py (the B11 hook role,
+  # q-20261125T134642Z-39294d): that call is denied as in a factory, and a
+  # call through a pattern or a variable alone is left to the engine (no
+  # decision; PS17n in e2e-factory-engine-person pins the engine's refusal),
+  # also when other text in the command loads the session rules there
+  # (`ls docs/flow-factory`).
+  for C in 'bin/flow-fac*.sh reject 7' \
+           'ls docs/flow-factory; bin/flow-fac*.sh reject 7' \
+           'docs/factory/../../bin/flow-fac*.sh reject 7' \
+           '( bin/flow-fac*.sh reject 7 )' \
+           "$(printf '( true\nbin/flow-fac*.sh confirm 1\n)')" \
+           'case x in *) flow-factory.sh reject 7 ;; esac' \
+           'case x in (*) flow-factory.sh reject 7 ;; esac' \
+           'case x in a|b) true ;; *) bin/flow-fac*.sh reject 7 ;; esac' \
+           "$(printf 'case x in\n  a) true ;;\n  *)\n    bin/flow-fac*.sh reject 7\n    ;;\nesac')" \
+           'case x in a) case y in *) bin/flow-fac*.sh reject 7 ;; esac ;; esac' \
+           'case x in a) true ;& b) bin/flow-fac*.sh reject 7 ;; esac' \
+           'case $(bin/flow-fac*.sh reject 7) in *) true ;; esac' \
+           'case x in $(bin/flow-fac*.sh reject 7)) true ;; esac' \
+           'x=$(case y in *) bin/flow-fac*.sh reject 7 ;; esac)' \
+           'case x in *) true ;; esac; bin/flow-fac*.sh reject 7' \
+           'case x in a) true ;; esac>/dev/null; (flow-factory.sh reject 7)' \
+           'case x in a) true ;; esac>/dev/null; (bin/flow-fac*.sh reject 7)' \
+           'case x in <(flow-factory.sh reject 7)) true ;; esac' \
+           'case <(true) in *) true ;; esac; flow-factory.sh answer NI-1 --text in' \
+           'echo case x in; bin/flow-fac*.sh confirm 1' \
+           'echo "case x in"; bin/flow-fac*.sh confirm 1' \
+           "$(printf '# case x in\nbin/flow-fac*.sh confirm 1')" \
+           "X='bin/flow-fac*.sh'; \$X reject 7" \
+           'python3 - < bin/_flow_fac*.py' \
+           "grep 'flow-fac*.sh' f; \$ROOT/bin/flow-s1.sh reject 7" \
+           "cd $E2E_REPO && bin/flow-fac*.sh confirm issue-7-j1-4-1"; do
+    TF20_E=deny
+    if [ "$TF_CWD" = "$TF_OTHER" ]; then
+      case "$C" in *flow-factory.sh*|*_flow_factory.py*) ;; *) TF20_E=none ;; esac
+    fi
+    tf_run default "$C" "$TF_CWD"
+    tf_expect "$TF20_E" "$TF_W: $C"
+  done
+done
+for C in 'bin/flow-fac*.sh reject 7' "cd $E2E_REPO && bin/flow-fac*.sh confirm issue-7-j1-4-1"; do
+  tf_run auto "$C" "$TF_OTHER"
+  tf_expect none "no factory, auto mode: $C"
+done
+for C in 'flow-factory.sh reject 7' "cd $E2E_REPO && flow-factory.sh confirm issue-7-j1-4-1"; do
+  tf_run auto "$C" "$TF_OTHER"
+  tf_expect deny "no factory, auto mode: $C"
+  e2e_expect_equal "$(tf_terminal "$C")" "$(tf_reason)" "the deny text, auto mode: $C"
+done
+tf_run default "cd $E2E_REPO && flow-factory.sh confirm issue-7-j1-4-1" "$TF_OTHER"
+e2e_expect_equal "$(tf_terminal "cd $E2E_REPO && flow-factory.sh confirm issue-7-j1-4-1")" "$(tf_reason)" "the deny text, default mode, cd <factory checkout> && a literal call"
+fi
+
+# ---------------------------------------------------------------- TF21
+if tf_want TF21; then
+_flow_test_begin "tier-factory: from a repository with no factory, a quoted regex and a variable program get the decision they had before the factory scan reached them (TF21)"
+fe_new tf21-quoted-regex
+e2e_repo main
+# Source: the B11 hook role (q-20261125T134642Z-39294d) and the item before
+# it: outside a factory the hook refuses only a call whose text names
+# flow-factory.sh or _flow_factory.py, so a command whose only engine-name
+# match is a quoted regex ([0-9a-f]{7} could match flow-factory.sh) gets
+# the decision it got at f5bda140, with jq and without it: none, read with
+# that commit's hook on 2026-11-26 from a scratch repository with no factory.
+# The same text with a literal engine call is still denied (design
+# person_channels L31, the terminal text). The scratch repository has no
+# factory folder, and the hook runs in it as Claude Code runs it: without
+# jq the hook cannot read the payload's cwd and reads its own.
+e2e_describe "payload cwd and hook cwd a repository with no factory folder, mode default, with jq and without: commands whose only engine-name match is a quoted regex and whose program is a variable; the same with a literal engine call"
+e2e_expect_equal no "$([ -e "$E2E_REPO/.flow/factory" ] && echo yes || echo no)" "the repository has no factory folder"
+for TF21_J in jq nojq; do
+  TF21_ENV=(); [ "$TF21_J" = nojq ] && TF21_ENV=("PATH=$(e2e_path_without jq)")
+  for C in "grep -oE '[0-9a-f]{7}' f; \$RUNNER \$ARGS" "\$RUNNER \$ARGS --match '[0-9a-f]{7}'"; do
+    tf_run ${TF21_ENV[@]+"${TF21_ENV[@]}"} default "$C" "$E2E_REPO"
+    tf_expect none "no factory, $TF21_J: $C"
+  done
+  C="grep -oE '[0-9a-f]{7}' f; flow-factory.sh reject 7"
+  tf_run ${TF21_ENV[@]+"${TF21_ENV[@]}"} default "$C" "$E2E_REPO"
+  tf_expect deny "no factory, $TF21_J: $C"
+  e2e_expect_equal "$(tf_terminal "$C")" "$(tf_reason)" "the deny text, $TF21_J: $C"
+done
+fi
+
+# ---------------------------------------------------------------- TF-RN13
+if tf_want TFRN13; then
+_flow_test_begin "tier-factory: runner start asks in default mode and is denied in auto, run is denied in every mode, and runner print-launchd is untiered, in a factory and from no factory (RN13, plan 1c B17 step 5)"
+tf_factory tf-rn13-runner
+tf_other
+# Source: decisions "runner start from a Claude session needs default mode and
+# tier-gate's ask"; plan B17 step 5 (flow-factory.sh run in any form is
+# denied in a non-worker session in every mode; runner print-launchd and
+# print-cron stay untiered; both rules run before the in-a-factory check).
+# Ways it can be wrong, written down before the checks: run passes untiered;
+# runner start is allowed in auto mode or with no ask; a chained runner start
+# is asked about; print-launchd is asked about; the rules hold only inside a
+# factory.
+e2e_describe "payload cwd the factory checkout, then a repository with no factory folder: runner start, run --scheduled --once --no-merge with and without FLOW_FACTORY_LAUNCH_CONTEXT=launchd before it, cd <factory checkout> && run --once --no-merge, runner print-launchd; in default and auto mode; then without jq"
+TF_RUN_DENY="Flow factory: the headless runner is not started with flow-factory.sh run from a Claude session, in any mode. Start it with flow-factory.sh runner start (asked in default mode), or run it in a terminal outside Claude Code:"
+fe_session_stub --no-mode s1 default true
+TF_REC=$(tf_rec_file s1)
+for TF_CWD in "$E2E_REPO" "$TF_OTHER"; do
+  TF_WHERE=$([ "$TF_CWD" = "$E2E_REPO" ] && echo "in the factory" || echo "from no factory")
+  tf_session_hook s1 default 'flow-factory.sh runner start' "$TF_CWD"
+  tf_expect ask "runner start in default mode, $TF_WHERE"
+  e2e_expect_equal "default|runner start" "$(tf_rec "$TF_REC" | cut -d'|' -f4-)" "the record of the asked runner start, $TF_WHERE"
+  tf_session_hook s1 auto 'flow-factory.sh runner start' "$TF_CWD"
+  tf_expect deny "runner start in auto mode, $TF_WHERE"
+  e2e_expect_equal "$(tf_terminal 'flow-factory.sh runner start')" "$(tf_reason)" "the deny text of runner start in auto mode"
+  tf_session_hook s1 default "cd $E2E_REPO && flow-factory.sh runner start" "$TF_CWD"
+  tf_expect deny "cd <factory checkout> && runner start in default mode, $TF_WHERE"
+  for TF_M in default auto; do
+    for TF_C in 'flow-factory.sh run --scheduled --once --no-merge' \
+        'FLOW_FACTORY_LAUNCH_CONTEXT=launchd flow-factory.sh run --scheduled --once --no-merge' \
+        "cd $E2E_REPO && flow-factory.sh run --once --no-merge" "bash -c 'flow-factory.sh run --once --no-merge'"; do
+      tf_session_hook s1 "$TF_M" "$TF_C" "$TF_CWD"
+      tf_expect deny "$TF_C in $TF_M mode, $TF_WHERE"
+      e2e_expect_equal "$TF_RUN_DENY $TF_C" "$(tf_reason)" "the deny text of $TF_C in $TF_M mode, $TF_WHERE"
+    done
+    for TF_C in 'flow-factory.sh runner print-launchd' 'flow-factory.sh runner print-cron'; do
+      tf_session_hook s1 "$TF_M" "$TF_C" "$TF_CWD"
+      tf_expect none "$TF_C in $TF_M mode, $TF_WHERE"
+    done
+  done
+done
+fe_session_stub_end s1
+e2e_describe "without jq (a PATH with no jq): run is denied and runner print-launchd is let through, in a factory"
+TF_NOJQ=$(e2e_path_without jq)
+for C in 'flow-factory.sh run --once --no-merge' 'flow-factory.sh runner start'; do
+  tf_run "PATH=$TF_NOJQ" default "$C"
+  tf_expect deny "no jq: $C"
+done
+for C in 'flow-factory.sh runner print-launchd' 'flow-factory.sh runner print-cron'; do
+  tf_run "PATH=$TF_NOJQ" default "$C"
+  tf_expect none "no jq, untiered: $C"
+done
+fi
+
+# ---------------------------------------------------------------- TF22
+if tf_want TF22; then
+_flow_test_begin "session-end-learn: in a factory worker the learn-pending flag goes to the job's state folder, never the home folder; outside a worker it stays in <home>/.claude (TF22, plan 1c B22)"
+fe_new tf22-learn-flag
+e2e_repo main
+# Source: plan 1c B22 (with FLOW_FACTORY_JOB set, the SessionEnd hook writes
+# under FLOW_STATE_DIR instead, or nothing; the test plan: no file under the
+# scratch HOME's .claude, the flag under FLOW_STATE_DIR; unset: unchanged);
+# decisions O4 (SessionEnd writes only to the job's state folder and its own
+# clone); the user's decision q-20261201T115626Z-1abb5f (when the state
+# folder cannot be found in a worker, write nothing, never the home folder).
+# The payload is V12's (e2e-verdict-judge-cli.test.sh). The flag's text is
+# the date the hook writes today (date +%Y-%m-%d). Set but empty counts as
+# unset (decisions, B8 step 8: "set and not empty"). The worker's state
+# folder is laid out as the launcher lays it out, <area>/jobs/issue-N/state,
+# outside the clone.
+e2e_describe "a journal changed today (.decisions/issue-42.md), SessionEnd with V12's payload: in a worker with FLOW_STATE_DIR the job's state folder; in a worker with FLOW_STATE_DIR unset, inside the repository, missing, and with a link at the flag's name; then outside a worker (FLOW_FACTORY_JOB unset, then empty); the scratch HOME and the state folder are listed with each file's sha256 before and after"
+mkdir -p "$E2E_REPO/.decisions"
+printf '# issue 42\n' > "$E2E_REPO/.decisions/issue-42.md"
+TF_ST="$E2E_DIR/area/jobs/issue-7/state"
+mkdir -p "$TF_ST" "$E2E_REPO/inside-state" "$E2E_DIR/elsewhere"
+TF_FLAG=flow-learn-pending
+TF_DAY=$(date +%Y-%m-%d)
+# tf_list <folder> — every path under it, with the sha256 of each regular file.
+tf_list() {
+  ( cd "$1" && find . | LC_ALL=C sort | while IFS= read -r p; do
+      if [ -f "$p" ] && [ ! -L "$p" ]; then printf '%s %s\n' "$p" "$(_e2e_sha256 "$p")"; else printf '%s\n' "$p"; fi
+    done )
+}
+tf_learn() { e2e_run_hook "$@" hooks/scripts/session-end-learn.sh '{"session_id":"s1"}'; }
+TF_HOME0=$(tf_list "$E2E_HOME")
+TF_REPO0=$(tf_list "$E2E_REPO")
+
+tf_learn FLOW_FACTORY_JOB=issue-7-j1 "FLOW_STATE_DIR=$TF_ST"
+e2e_expect_equal "0||" "$E2E_RC|$E2E_OUT|$E2E_ERR" "worker with its state folder: exit status, stdout and stderr"
+e2e_expect_equal "$TF_DAY" "$(cat "$TF_ST/$TF_FLAG" 2>&1)" "worker with its state folder: the flag in the job's state folder"
+e2e_expect_equal "" "$(diff <(printf '%s\n' "$TF_HOME0") <(tf_list "$E2E_HOME") | grep '^[<>]')" "worker with its state folder: the paths under the scratch HOME that changed"
+e2e_expect_equal "" "$(diff <(printf '%s\n' "$TF_REPO0") <(tf_list "$E2E_REPO") | grep '^[<>]')" "worker with its state folder: the paths under the repository that changed"
+rm -f "$TF_ST/$TF_FLAG"
+
+e2e_describe "a worker whose state folder cannot be used: nothing is written anywhere"
+for TF_CASE in unset inside missing; do
+  case "$TF_CASE" in
+    unset) tf_learn FLOW_FACTORY_JOB=issue-7-j1 ;;
+    inside) tf_learn FLOW_FACTORY_JOB=issue-7-j1 "FLOW_STATE_DIR=$E2E_REPO/inside-state" ;;
+    missing) tf_learn FLOW_FACTORY_JOB=issue-7-j1 "FLOW_STATE_DIR=$E2E_DIR/area/jobs/issue-8/state" ;;
+  esac
+  e2e_expect_equal "0|" "$E2E_RC|$E2E_OUT" "worker, FLOW_STATE_DIR $TF_CASE: exit status and stdout"
+  e2e_expect_equal "" "$(diff <(printf '%s\n' "$TF_HOME0") <(tf_list "$E2E_HOME") | grep '^[<>]')" "worker, FLOW_STATE_DIR $TF_CASE: the paths under the scratch HOME that changed"
+  e2e_expect_equal "" "$(diff <(printf '%s\n' "$TF_REPO0") <(tf_list "$E2E_REPO") | grep '^[<>]')" "worker, FLOW_STATE_DIR $TF_CASE: the paths under the repository that changed"
+  e2e_expect_equal "./state" "$(cd "$E2E_DIR/area/jobs" && find . -mindepth 1 | LC_ALL=C sort | grep -v '^./issue-7$' | sed 's|^./issue-7/|./|' | tr '\n' ' ' | sed 's/ $//')" "worker, FLOW_STATE_DIR $TF_CASE: the paths under the worker area's jobs folder"
+done
+ln -s "$E2E_DIR/elsewhere/planted" "$TF_ST/$TF_FLAG"
+tf_learn FLOW_FACTORY_JOB=issue-7-j1 "FLOW_STATE_DIR=$TF_ST"
+e2e_expect_equal "0 no" "$E2E_RC $([ -e "$E2E_DIR/elsewhere/planted" ] && echo yes || echo no)" "worker, a link at the flag's name in the state folder: exit status, and whether the link's target was written"
+e2e_expect_equal "" "$(diff <(printf '%s\n' "$TF_HOME0") <(tf_list "$E2E_HOME") | grep '^[<>]')" "worker, a link at the flag's name: the paths under the scratch HOME that changed"
+rm -f "$TF_ST/$TF_FLAG"
+
+e2e_describe "a worker whose FLOW_STATE_DIR is unset or refused while the resolver's default folder, <home>/.claude/flow-state, exists: the resolver answers that default, which is in the home folder, so nothing is written"
+mkdir -p "$E2E_HOME/.claude/flow-state"
+for TF_CASE in unset inside; do
+  case "$TF_CASE" in
+    unset) tf_learn FLOW_FACTORY_JOB=issue-7-j1 ;;
+    inside) tf_learn FLOW_FACTORY_JOB=issue-7-j1 "FLOW_STATE_DIR=$E2E_REPO/inside-state" ;;
+  esac
+  e2e_expect_equal "0|" "$E2E_RC|$E2E_OUT" "worker, FLOW_STATE_DIR $TF_CASE, default folder present: exit status and stdout"
+  e2e_expect_equal "." "$(tf_list "$E2E_HOME/.claude/flow-state" | tr '\n' ' ' | sed 's/ $//')" "worker, FLOW_STATE_DIR $TF_CASE, default folder present: the paths under <home>/.claude/flow-state"
+  e2e_expect_equal "no" "$([ -e "$E2E_HOME/.claude/$TF_FLAG" ] && echo yes || echo no)" "worker, FLOW_STATE_DIR $TF_CASE, default folder present: a flag in <home>/.claude"
+done
+rmdir "$E2E_HOME/.claude/flow-state"
+
+e2e_describe "outside a worker: the flag in <home>/.claude, as today, and nothing in the state folder"
+for TF_CASE in unset empty; do
+  rm -f "$E2E_HOME/.claude/$TF_FLAG"
+  if [ "$TF_CASE" = unset ]; then tf_learn "FLOW_STATE_DIR=$TF_ST"; else tf_learn FLOW_FACTORY_JOB= "FLOW_STATE_DIR=$TF_ST"; fi
+  e2e_expect_equal "0||" "$E2E_RC|$E2E_OUT|$E2E_ERR" "FLOW_FACTORY_JOB $TF_CASE: exit status, stdout and stderr"
+  e2e_expect_equal "$TF_DAY" "$(cat "$E2E_HOME/.claude/$TF_FLAG" 2>&1)" "FLOW_FACTORY_JOB $TF_CASE: the flag in the scratch HOME's .claude"
+  e2e_expect_equal "." "$(tf_list "$TF_ST" | tr '\n' ' ' | sed 's/ $//')" "FLOW_FACTORY_JOB $TF_CASE: the paths under the state folder"
+done
 fi

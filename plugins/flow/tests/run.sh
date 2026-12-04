@@ -17,7 +17,9 @@
 # recorded in FLOW_TEST_TIMES (default ~/.cache/flow-tests/times).
 # A file with a line `# flow-test: alone` runs after the others, by itself:
 # for a file that measures its own speed or works to a time budget.
-# FLOW_TEST_SHARD=K/N runs part K of N (below).
+# FLOW_TEST_SHARD=K/N runs part K of N (below). With FLOW_TEST_OWN_PARTS=1
+# as well, a file with a line `# flow-test: own-part` runs in a part of its
+# own: for a file too long to share a part inside CI's time limit.
 #
 # Exit:
 #   0 — all assertions passed
@@ -156,10 +158,23 @@ if [ "${#TEST_FILES[@]}" -eq 0 ]; then
 fi
 
 # FLOW_TEST_SHARD=K/N runs part K of N: the files at 0-based positions i in
-# the list above with i mod N = K-1. CI splits the Linux suite this way so
-# each part finishes well inside its time limit. A malformed value runs
+# the list above with i mod N = K-1. CI splits the suite into parts so each
+# part finishes well inside its time limit: macOS this way, Linux with
+# FLOW_TEST_OWN_PARTS=1 (below). A malformed value runs
 # nothing: a typo must not pass by running a part of the suite, or none of it.
 # The suites never see the variable.
+#
+# FLOW_TEST_OWN_PARTS=1 changes the rule (CI's Linux rows set it; macOS rows
+# do not). The M files of the list with a line that is exactly
+# `# flow-test: own-part`, in list order, run one per part in parts 1 to M;
+# the other files run in parts M+1 to N, the one at 0-based position i of
+# that remainder in part M+1+(i mod (N-M)). When M > N, or M = N with other
+# files left, some files would have no part, and nothing runs. Any value but
+# 1 runs nothing. Without FLOW_TEST_SHARD it changes nothing, and the suites
+# never see it.
+_flow_own=${FLOW_TEST_OWN_PARTS-}
+_flow_own_set=${FLOW_TEST_OWN_PARTS+x}
+unset FLOW_TEST_OWN_PARTS
 if [ -n "${FLOW_TEST_SHARD+x}" ]; then
   _flow_shard=$FLOW_TEST_SHARD
   unset FLOW_TEST_SHARD
@@ -177,21 +192,60 @@ if [ -n "${FLOW_TEST_SHARD+x}" ]; then
     echo "run.sh: FLOW_TEST_SHARD must be K/N with whole numbers 1 <= K <= N, got '$_flow_shard'" >&2
     exit 2
   fi
+  if [ -n "$_flow_own_set" ] && [ "$_flow_own" != 1 ]; then
+    echo "run.sh: FLOW_TEST_OWN_PARTS must be 1 or unset, got '$_flow_own'" >&2
+    exit 2
+  fi
   _flow_part=()
-  _flow_i=0
-  for _flow_f in "${TEST_FILES[@]}"; do
-    [ $((_flow_i % _flow_n)) -ne $((_flow_k - 1)) ] || _flow_part+=("$_flow_f")
-    _flow_i=$((_flow_i + 1))
-  done
+  _flow_ownf=""
+  if [ "$_flow_own" = 1 ]; then
+    _flow_o=()
+    _flow_r=()
+    for _flow_f in "${TEST_FILES[@]}"; do
+      _flow_p=$_flow_f
+      if [ ! -f "$_flow_p" ] && [ -f "$TESTS_DIR/$_flow_p" ]; then
+        _flow_p="$TESTS_DIR/$_flow_p"
+      fi
+      if grep -qx '# flow-test: own-part' "$_flow_p" 2>/dev/null; then
+        _flow_o+=("$_flow_f")
+      else
+        _flow_r+=("$_flow_f")
+      fi
+    done
+    _flow_m=${#_flow_o[@]}
+    if [ "$_flow_m" -gt "$_flow_n" ] || { [ "$_flow_m" -eq "$_flow_n" ] && [ "${#_flow_r[@]}" -gt 0 ]; }; then
+      echo "run.sh: FLOW_TEST_SHARD=$_flow_shard leaves no part for the ${#_flow_r[@]} files not marked own-part" >&2
+      exit 2
+    fi
+    if [ "$_flow_k" -le "$_flow_m" ]; then
+      _flow_ownf=${_flow_o[$((_flow_k - 1))]}
+      _flow_part=("$_flow_ownf")
+    elif [ "${#_flow_r[@]}" -gt 0 ]; then
+      _flow_i=0
+      for _flow_f in "${_flow_r[@]}"; do
+        [ $((_flow_i % (_flow_n - _flow_m))) -ne $((_flow_k - _flow_m - 1)) ] || _flow_part+=("$_flow_f")
+        _flow_i=$((_flow_i + 1))
+      done
+    fi
+    unset _flow_o _flow_r _flow_m _flow_p
+  else
+    _flow_i=0
+    for _flow_f in "${TEST_FILES[@]}"; do
+      [ $((_flow_i % _flow_n)) -ne $((_flow_k - 1)) ] || _flow_part+=("$_flow_f")
+      _flow_i=$((_flow_i + 1))
+    done
+  fi
   echo "run.sh: shard $_flow_k/$_flow_n runs ${#_flow_part[@]} of ${#TEST_FILES[@]} files"
+  [ -z "$_flow_ownf" ] || echo "run.sh: shard $_flow_k/$_flow_n runs the own part of ${_flow_ownf##*/}"
   # A part with no file would pass having tested nothing.
   if [ "${#_flow_part[@]}" -eq 0 ]; then
     echo "run.sh: FLOW_TEST_SHARD=$_flow_shard selects no file; use fewer parts" >&2
     exit 2
   fi
   TEST_FILES=("${_flow_part[@]}")
-  unset _flow_part _flow_i _flow_f _flow_k _flow_n _flow_ok _flow_shard
+  unset _flow_part _flow_i _flow_f _flow_k _flow_n _flow_ok _flow_shard _flow_ownf
 fi
+unset _flow_own _flow_own_set
 
 # FLOW_TEST_JOBS=N runs up to N files at once. The default is the number of
 # CPUs; 1 runs them one after another in this process, as a single file

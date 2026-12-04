@@ -262,7 +262,14 @@ _run_report() {
   # callers reported "goal evidence complete" about a goal nobody could read.
   # Keep the exit, and let the callers say what actually happened.
   REPORT_ERROR=""
-  REPORT=$("${PLUGIN_ROOT}/hooks/scripts/flow-run-deterministic-checks.sh" "${ACTIVE_GOAL}" 2>/dev/null); REPORT_EXIT=$?
+  # A factory worker (FLOW_FACTORY_JOB set) can write the goal and the trust
+  # ledger, and this hook runs outside its sandbox: the checks report each
+  # command not_executed there (plan 1c B8 step 8).
+  if [ -n "${FLOW_FACTORY_JOB:-}" ]; then
+    REPORT=$(FLOW_CHECKS_NO_EXEC=1 "${PLUGIN_ROOT}/hooks/scripts/flow-run-deterministic-checks.sh" "${ACTIVE_GOAL}" 2>/dev/null); REPORT_EXIT=$?
+  else
+    REPORT=$(FLOW_CHECKS_NO_EXEC= "${PLUGIN_ROOT}/hooks/scripts/flow-run-deterministic-checks.sh" "${ACTIVE_GOAL}" 2>/dev/null); REPORT_EXIT=$?
+  fi
   if [ "$REPORT_EXIT" -ne 0 ]; then
     REPORT_ERROR=$(printf '%s' "$REPORT" | jq -r '.error // empty' 2>/dev/null)
     [ -n "$REPORT_ERROR" ] || REPORT_ERROR="the deterministic checks exited ${REPORT_EXIT}"

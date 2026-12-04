@@ -96,3 +96,12 @@ outbox-invalid-effect-two.json effect
 outbox-invalid-effect-empty.json effect
 outbox-invalid-effect-sha.json effect
 outbox-invalid-extra-key.json posted_at
+job-invalid-slot-4.json slot
+job-invalid-slot-negative.json slot
+job-invalid-blocked-questions-intake-id.json blocked_questions[1]
+job-invalid-blocked-questions-string.json blocked_questions
+directive-invalid-questions-at-start-string.json questions_at_start
+directive-invalid-max-budget-cap-string.json max_budget_cap_usd
+directive-invalid-max-budget-cap-zero.json max_budget_cap_usd
+directive-invalid-not-started-reason-1c.json not_started_reason
+pending_event-invalid-channel-engin.json channel

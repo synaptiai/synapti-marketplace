@@ -104,7 +104,7 @@ OUTBOX_SCHEMA = os.path.join(ff.PLUGIN_ROOT, "schemas", "v1", "factory-outbox.sc
 KINDS = ("comment", "label_add", "label_remove", "assign_label", "pr_close")
 TIER_KEYS = ("push", "prCreate", "issueAssign", "issueCreate", "issueUpdate", "merge", "release")
 # The terminal states of references/factory-transitions.json.
-TERMINAL = ("merged", "rejected", "cancelled")
+TERMINAL = jobs.TERMINAL_STATES
 # The probe intent's marker names the probes' job key (_flow_factory.py
 # PROBE_JOB_MARKER).
 PROBE_JOB = "issue-0-j1"
@@ -116,11 +116,11 @@ GH_TIMEOUT = 15
 # run_literal and lookup act on none of them until they equal the line's.
 RECORD_FIELDS = ("job", "row", "state_at_write", "ref", "kind", "blocking", "key")
 
-_ROW = re.compile(r"^[0-9]+[a-z]*$")
+_ROW = re.compile(r"^[0-9]+[a-z]*\Z")
 _REPO = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
-_ISSUE_PATH = re.compile(r"^repos/(" + _REPO + r")/issues/([1-9][0-9]*)/(comments|labels)$")
-_LABEL_PATH = re.compile(r"^repos/(" + _REPO + r")/issues/([1-9][0-9]*)/labels/([^/]+)$")
-_PULL_PATH = re.compile(r"^repos/(" + _REPO + r")/pulls/([1-9][0-9]*)$")
+_ISSUE_PATH = re.compile(r"^repos/(" + _REPO + r")/issues/([1-9][0-9]*)/(comments|labels)\Z")
+_LABEL_PATH = re.compile(r"^repos/(" + _REPO + r")/issues/([1-9][0-9]*)/labels/([^/\s]+)\Z")
+_PULL_PATH = re.compile(r"^repos/(" + _REPO + r")/pulls/([1-9][0-9]*)\Z")
 # A GitHub login or team after @, not right after a word character (an
 # address such as a@b.com). _MENTION_AT is the same mention with no rule
 # about the character before it: _mentions uses it right after a mention it

@@ -1,0 +1,359 @@
+apiVersion: flow.synapti.ai/v1
+kind: FlowGoal
+metadata:
+  id: issue-356
+  created_at: '2026-11-24T19:32:19Z'
+  created_by: /flow:start
+  owner: '@me'
+scope:
+  repo: synaptiai/synapti-marketplace
+  branch: feature/issue-356-factory-job-clones
+  issue: 356
+  journal: .decisions/issue-356.md
+  run_id: 2026-11-24T080439Z-issue-356
+objective:
+  outcome: 'Issue #356 is implemented and verified.'
+  source:
+    issue_title: 'flow factory: each job runs in its own clone, under a headless runner
+      or an interactive session'
+  acceptance_criteria:
+  - id: AC1
+    text: Each job's clone sits in the worker area outside the repository; a git config
+      change made in it leaves the main checkout's configuration unchanged.
+    verification_command: plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-clones.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC2
+    text: Workers receive none of the person's GitHub tokens; with the read-only token
+      configured they receive it, and no worker launches when it is unset or can write.
+    verification_command: plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch.test.sh
+      && plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-staleness.test.sh
+      && { [ ! -f plugins/flow/tests/e2e-factory-probe.test.sh ] || plugins/flow/tests/run.sh
+      plugins/flow/tests/e2e-factory-probe.test.sh; } && { [ ! -f plugins/flow/tests/e2e-factory-probe-2.test.sh
+      ] || plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-probe-2.test.sh;
+      } && { [ ! -f plugins/flow/tests/e2e-factory-probe-3.test.sh ] || plugins/flow/tests/run.sh
+      plugins/flow/tests/e2e-factory-probe-3.test.sh; }
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC3
+    text: 'Every worker runs in the sandbox P16 checked: no route to the person''s
+      GitHub credential, no writes outside its clone, no off-list hosts, no widening
+      by the clone''s settings, and no start when the sandbox cannot.'
+    verification_command: plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch.test.sh
+      && test "$(jq -r '.probes.P16.result' docs/flow-factory/probes.json | paste
+      -sd' ' -)" = 'go'
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC4
+    text: Two jobs at concurrency 2 get different ports, and a job leaving a park
+      does not launch while another holds the only slot.
+    verification_command: plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-clones.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC5
+    text: flow-factory.sh run --until-idle drains the labelled issues of a fixture
+      repository with no person present; a blocking question is posted on GitHub and
+      the job parks.
+    verification_command: plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-executors.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC6
+    text: flow-factory.sh runner print-launchd and print-cron print working templates;
+      a scheduled run whose launch context check fails starts nothing and prints why.
+    verification_command: plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-executors.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC7
+    text: Under /flow:factory run, a worker's blocking question is asked in the session,
+      and after the answer the same worker continues with no relaunch; an unanswered
+      question parks the job when the hold expires.
+    verification_command: plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-executors.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC8
+    text: The headless and interactive executors give the same defined result set
+      on the same fixtures.
+    verification_command: plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-executors.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC9
+    text: In auto permission mode, the interactive executor parks confirm items before
+      launch, as the headless runner does.
+    verification_command: plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-executors.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC10
+    text: Every change in this phase ships with E2E tests run through the flow E2E
+      harness, each scenario keeps a repeatable artifact, the full suite passes before
+      the push, and every Linux CI part of the PR's run takes 30 minutes or less.
+    verification_command: plugins/flow/tests/run.sh plugins/flow/tests/run-shard.test.sh
+      && plugins/flow/tests/run.sh plugins/flow/tests/flow-ci-workflow.test.sh &&
+      plugins/flow/tests/run.sh && pr="$(gh pr view --json number -q .number)" &&
+      test -n "$pr" && gh pr checks "$pr" && test "$(gh pr checks "$pr" --json name,startedAt,completedAt
+      --jq '[.[] | select(.name | startswith("test (ubuntu-latest")) | ((.completedAt
+      | fromdateiso8601) - (.startedAt | fromdateiso8601))] | (length > 0 and max
+      <= 1800)')" = true
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC11
+    text: The phase merges to main without a release and leaves the flow version unchanged.
+    verification_command: git diff --quiet origin/main -- plugins/flow/.claude-plugin/plugin.json
+      .claude-plugin/marketplace.json
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC12
+    text: 'P7 launcher state dir: the launcher sets each job''s FLOW_STATE_DIR, so
+      each job keeps its own trust ledger (part launcher_state_dir go, not a stand-in).'
+    verification_command: '{ [ ! -f plugins/flow/tests/e2e-factory-probe.test.sh ]
+      || plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-probe.test.sh; }
+      && { [ ! -f plugins/flow/tests/e2e-factory-probe-2.test.sh ] || plugins/flow/tests/run.sh
+      plugins/flow/tests/e2e-factory-probe-2.test.sh; } && { [ ! -f plugins/flow/tests/e2e-factory-probe-3.test.sh
+      ] || plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-probe-3.test.sh;
+      } && test "$(jq -r ''.probes.P7.parts.launcher_state_dir.result, .probes.P7.stand_in''
+      docs/flow-factory/probes.json | paste -sd'' '' -)" = ''go false'''
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC13
+    text: 'P2 SessionEnd writes: SessionEnd in a worker writes only to that job''s
+      state directory and the job''s own clone (part session_end_writes go).'
+    verification_command: test "$(jq -r '.probes.P2.parts.session_end_writes.result'
+      docs/flow-factory/probes.json | paste -sd' ' -)" = 'go'
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC14
+    text: 'Moved to #361 (decision q-20261203T224236Z-41c62f): not run live in 1c.
+      P13 unmatched context refused: run, and next and probe when they claim a launch
+      context, started from a context that does not match the recorded plist or cron
+      line are refused (part unmatched_context_refused go, not a stand-in).'
+    verification_command: test "$(jq -r '.probes.P13.parts.unmatched_context_refused.result,
+      .probes.P13.stand_in' docs/flow-factory/probes.json | paste -sd' ' -)" = 'go
+      false'
+    must_pass: false
+    status: pending
+    evidence_ref: null
+  - id: AC15
+    text: 'Moved to #361 (decision q-20261203T224236Z-41c62f): not run live in 1c.
+      P14 real await: the real await, its presence check, the stage timeout suspension
+      and row 43 hold while a question waits for the person (part real_await go, not
+      a stand-in).'
+    verification_command: test "$(jq -r '.probes.P14.parts.real_await.result, .probes.P14.stand_in'
+      docs/flow-factory/probes.json | paste -sd' ' -)" = 'go false'
+    must_pass: false
+    status: pending
+    evidence_ref: null
+  - id: AC16
+    text: 'Moved to #361 (decision q-20261203T224236Z-41c62f): not run live in 1c.
+      P9 executor: a detached directive outlives its Bash call, and next, wait, question,
+      status and answer work from the interactive executor (part executor go; the
+      auto-mode merge and push part stays deferred).'
+    verification_command: test "$(jq -r '.probes.P9.parts.executor.result' docs/flow-factory/probes.json
+      | paste -sd' ' -)" = 'go' && test "$(jq -r '.probes.P9.parts.auto_mode_merge_push_asks.result,
+      .probes.P9.result' docs/flow-factory/probes.json | paste -sd' ' -)" = 'deferred
+      deferred'
+    must_pass: false
+    status: pending
+    evidence_ref: null
+  - id: AC17
+    text: 'P16 sandbox unavailable: a worker does not start when Claude Code''s sandbox
+      cannot start, the worker settings deny ~/Library/Keychains, and every P16 part
+      is go.'
+    verification_command: test "$(jq -r '.probes.P16.parts.unavailable_refused.result'
+      docs/flow-factory/probes.json | paste -sd' ' -)" = 'go' && test "$(jq -r '[.probes.P16.parts
+      | to_entries[] | select(.value.result != "go") | .key] | length' docs/flow-factory/probes.json
+      | paste -sd' ' -)" = '0'
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC18
+    text: 'Blocked hosts in the interactive executor: a host the sandbox blocks never
+      becomes a network permission prompt to the person.'
+    verification_command: plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-executors.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC19
+    text: 'Claude Code''s own git fetch: the worker''s git guard allows git fetch
+      --upload-pack=git-upload-pack and denies any other value; Claude Code''s own
+      fetches are not guarded, and probe-results.md says so.'
+    verification_command: plugins/flow/tests/run.sh plugins/flow/tests/e2e-tier-factory.test.sh
+      && grep -q 'upload-pack' docs/flow-factory/probe-results.md
+    must_pass: true
+    status: pending
+    evidence_ref: null
+specification:
+  non_goals:
+  - 'The shipped `next` launches no worker or judge after 1c: every launching row
+    still reads `cost_cap_reached` (1g). AC5, AC7 and AC8 are shown through the test
+    entry point, and #356 gets a scope note (Q1).'
+  - 'No 1d-1g fact is built: `open_questions_remaining`, `resolve_repeat_blocked`,
+    `cost_cap_reached` and `prelaunch_protected_failed` come from the seam in tests.'
+  - 'No merge path: `run` without `--no-merge` is refused, naming phase 2.'
+  - No spec item from `next` and no escalation-format change (1d); no `/flow:factory`
+    verbs beyond `run`, `loop` and `runner start` (1h).
+  - No change to any SessionEnd hook unless P2 measures no-go (O4).
+  - No guard on Claude Code's own fetches; only the worker's Bash git is guarded for
+    `--upload-pack`.
+  - Workers never get the engine's credential helper, and no worker runs inside the
+    person's session; workers stay `claude -p`.
+  - 'No 1c check that merge and push asks reach the person in auto mode: P9 gets a
+    deferred part.'
+  - No launch while P16 is no-go or its `unavailable_refused` part is not go.
+  - No probe spend above the 40 USD cap, and no paid probe run without the user's
+    go-ahead, except the scheduled runner's P13 re-run within `P13_BUDGET_USD` in
+    an approved or already-go context (O6, O11).
+  - No `worker.ghTokenEnv`, no token in an environment variable, plist or crontab;
+    no runner, bootstrap-timeout or later-phase settings keys; no new schema file.
+  - No release and no version change (AC11).
+  failure_modes:
+  - '**Timeouts** — a bootstrap command past the fixed timeout fails `bootstrap_failed`
+    and T:12 parks the job in needs_human; an unanswered worker question parks when
+    askHoldSeconds pass since `held_since` or when `await`''s poll count reaches askHoldPolls
+    (call 18), giving `worker_parked` and T:43; a heartbeat older than presenceTimeoutSeconds
+    (300 s) counts the session absent, and the engine''s hold record holds the one
+    decision `await` reads; the hold reserve that does not fit the stage budget refuses
+    the launch `stage_budget_exhausted`.'
+  - '**Partial failures** — prepare failing after the clone exists: the next prepare
+    reuses the clone, snapshots a dirty tree to `refs/flow-factory/issue-N/snapshot-<k>`
+    and resets it; bootstrap failing writes no assignment and no label; a worker that
+    changed the clone''s config makes the next engine git command raise `clone_config_changed`
+    (T:43x) and run nothing; the worker exiting after `PARK` is mapped to `worker_parked`
+    only after the launcher re-validates the qid and the park condition from engine
+    state; a stage that ends with an unanswered blocking question stored during the
+    run fails; a SIGKILLed runner frees runner.lock at once; an `answer` with no `next`
+    yet waits in J/pending.'
+  - '**Invalid input** — a `worktreeRoot` that is relative or resolves under `~/.claude`,
+    `$CLAUDE_CONFIG_DIR` or the main checkout is refused and no clone is made; a `bootstrap.copy`
+    entry that is a link, outside the repository, config-loading or not ignored fails
+    `copy_refused`; a `worker.allowedHosts` entry that is not a DNS host name refuses
+    every worker launch `sandbox_unchecked` naming `allowed_host`; `worker.mcpConfig`
+    set refuses `worker_mcp_unchecked`; a config-loading file in the clone, or project
+    settings that widen the file tools, refuse `worker_config_loading`; a question
+    file that is a link, over 64 KiB, misnamed or another job''s qid is not raised
+    (`question_store_refused`); an `answer` for a qid not in the job''s `blocked_questions`
+    or hold record is refused with the job unchanged; `run` with none or two of `--once`,
+    `--until-idle`, `--watch` exits 2.'
+  - '**Missing context** — Keychain token setting unset or item empty: no launch,
+    `worker_token_missing`, no attempt counted; token differs from the one P3 checked:
+    `worker_token_unchecked`; write check 401, 422 or no answer: no launch; the sandbox
+    cannot start: `sandbox_unavailable`; the worker settings builder changed since
+    P16: every worker launch refused `sandbox_unchecked` naming `worker_settings_changed`;
+    gh logged out on a private origin: `fetch_failed`, no launch; `run --scheduled`
+    from an unmatched launch context: `RUNNER_STOPPED probes_failed=launch_context
+    ...`, exit 5, nothing started; `next` or `wait` inside a sandboxed Bash: one refusal
+    line, exit 5; the interpreter or factory gone at `await`: `PARK`, exit 0; the
+    interactive probe group stale: in-session person actions refused, no question
+    held.'
+  interface_contracts:
+  - '`flow-factory.sh run --once|--until-idle|--watch [--detach] --no-merge [--scheduled]`:
+    status and runner.log lines; exit 0 at idle and when runner.lock is held; exit
+    5 `RUNNER_STOPPED probes_failed=launch_context check=<name> next: <fix>` on a
+    failed scheduled check.'
+  - '`runner start` (`run --watch --detach --no-merge`; from a session only in default
+    mode behind tier-gate''s ask); `runner print-launchd` (plistlib-parsable, ProgramArguments
+    `/bin/bash <wrapper> run --watch --scheduled --no-merge`, no shims on PATH) and
+    `print-cron` (escapes `%`).'
+  - '`next --executor interactive|headless [--scheduled]`: interactive adds `ask <qid>`,
+    `confirm <intent>` when executor_can_confirm, else `run in a terminal: <command>`;
+    writes the heartbeat once per pass.'
+  - '`wait --max-seconds <n>`, `question <qid> --prompt` (fenced `UNTRUSTED_WORKER_TEXT`,
+    4,000-character cap), `await <qid> --max-seconds <n>` (prints exactly one of `ANSWERED
+    <choice>`, `WAITING`, `PARK`; exit 0), `answer <qid> --choice <n>`.'
+  - '`probe --environment --approve-launch-context` and `--reset-worker-area`: terminal-only,
+    exit 5 otherwise.'
+  - 'Worker launch refusals: `FACTORY_REFUSED=<reason>`, a `launch_not_started` event,
+    no attempt counted, status line `PAUSED <reason> job=<key> stage=<stage> next:
+    <fix>`; reasons `worker_token_missing`, `worker_token_unchecked`, `sandbox_unchecked`,
+    `sandbox_unavailable`, `worker_config_loading`, `worker_mcp_unchecked`, `worker_signing_unavailable`,
+    `fetch_failed`.'
+  - Exit codes are 1a's; 1c adds none (0 done, 2 usage, 3 refused action, 4 person-only
+    or confirm required, 5 refused factory call).
+  - 'Records: job.json `slot` (0-3 or null), `blocked_questions`, `branch`, `goal_id`,
+    `worktree`, `io_dir`; events `{"type":"slot",...,"index":<s>}`; `J/questions/<qid>.json`
+    hold record (`hold` held, parked, answered or null; `held_since`, `polls`, `answer_event`);
+    `F/executors/interactive.json` heartbeat; mode record `<state root>/flow-factory/sessions/modes/<pid>-<k>.json`;
+    `J/sandbox-settings.json` per launch; per-job gh folder with `hosts.yml` (0600)
+    and `gitconfig`; `J/questions-final/` at a terminal state; probes.json `worker_area`,
+    `sessions_root`, `launch_context_approval`, `keyed_on.worker_token_sha256`, `keyed_on.worker_settings_sha256`
+    and the new P16, P13 and P9 parts.'
+  - 'Settings under `flow.factory`: `worktreeRoot`, `ports.base` 5100, `ports.step`
+    10, `presenceTimeoutSeconds` 300, `askHoldSeconds` 1800, `askHoldPolls` 18, `worker.ghTokenKeychainService`,
+    `worker.allowedHosts` [] (view U, through `jobs.setting`); `bootstrap.commands`,
+    `bootstrap.copy`, `bootstrap.rerunOn` (view B, read at origin/<base>, project
+    then user).'
+  - 'Worker environment, set after extraEnv: FLOW_STATE_DIR, PORT `base + step*slot`,
+    FLOW_FACTORY_PORT_BASE, FLOW_FACTORY_SLOT, COMPOSE_PROJECT_NAME `<repo>-issue-<N>`,
+    GH_CONFIG_DIR, XDG_CONFIG_HOME, GIT_CONFIG_GLOBAL.'
+  - 'Test runner: a `# flow-test: own-part` line gives a file its own Linux part under
+    `FLOW_TEST_OWN_PARTS=1` with `FLOW_TEST_SHARD=K/N`; any value other than `1` or
+    unset exits 2.'
+  risk_map:
+  - area: Slot index and ports
+    plausible_wrong_version: slot is the count of holders, not the lowest free index
+    discriminating_check: 'concurrency 2: A holds 0, B holds 1, A parks, C launches
+      → right: C gets slot 0, PORT 5100; wrong: slot 1, PORT 5110'
+  - area: Bootstrap settings (view B)
+    plausible_wrong_version: read through `jobs.setting` or from the clone or job
+      branch
+    discriminating_check: 'origin/main sets marker A, job branch sets marker B → right:
+      A only; wrong: neither, or B'
+  - area: executor_can_confirm under headless
+    plausible_wrong_version: computed from the heartbeat alone
+    discriminating_check: 'live default-mode heartbeat, `tiers.push=confirm`, `next
+      --executor headless` → right: T:40b, tier_confirm; wrong: T:66bp'
+  - area: Worker token
+    plausible_wrong_version: person's GH_TOKEN survives, or the read-only token misses
+      GH_CONFIG_DIR
+    discriminating_check: 'GH_TOKEN=t1, GITHUB_TOKEN=t2, Keychain r1 → right: no t1
+      or t2 in env or gh folder, r1 in it; wrong: t1 present or no r1'
+  - area: Question hold and answer
+    plausible_wrong_version: '`await` takes ANSWERED or the poll count from a worker-writable
+      file'
+    discriminating_check: 'worker writes its own store answer and poll record → right:
+      no ANSWERED, stage fails; wrong: ANSWERED'
+  - area: Launch-context check
+    plausible_wrong_version: every caller without a terminal is refused, `next` included
+    discriminating_check: '`next` from a claude ancestor with no terminal, `run --once`
+      detached with no record → right: `next` runs, `run` refused; wrong: both refused
+      or both run'
+constraints:
+  tdd_required: true
+  require_all_pass: true
+  no_calendar_estimates: true
+  no_tier3_without_confirmation: true
+evaluator:
+  type: deterministic
+  command: /flow:goal evaluate
+  judge_agent: goal-evaluator-judge
+  evidence_bundle_format: plugins/flow/references/evidence-bundle-format.md
+  denied_context:
+  - implementation_rationale
+  - self_review_findings
+continuation:
+  mode: flow_managed
+  on_incomplete: continue_next_activity
+  on_blocked: six_field_escalation
+  on_complete: mark_achieved
+  max_iterations: 20
+lifecycle:
+  status: achieved
+  current_phase: verify
+  current_activity: final evaluation on f3d99fdf
+  turns_evaluated: 1
+  last_evaluation:
+    result: pass
+    reason: all 16 must-pass criteria exit 0 at f3d99fdf; full suite from CI run 47222227065;
+      AC14-16 moved to 361
+    at: '2026-12-04T17:58:20Z'

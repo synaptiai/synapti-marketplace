@@ -60,9 +60,23 @@
       "pattern": "^refs/flow-factory/issue-[1-9][0-9]*/snapshot-[1-9][0-9]*$"
     },
     "started_at": { "$ref": "#/$defs/utc_or_null" },
+    "questions_at_start": {
+      "description": "For a worker directive: the ids in the job clone's question store when the run started, so a question the run stores later is told apart from one left by an earlier run. Null until the run starts.",
+      "type": ["array", "null"],
+      "items": { "$ref": "#/$defs/worker_question_id" }
+    },
+    "max_budget_cap_usd": {
+      "description": "An upper bound on the run's --max-budget-usd: the launcher passes the smaller of the run's limit plus its hold reserve and this. Written only on the probes' scratch directives; absent otherwise. At least 0.01, as max_budget_usd is: the validator has no exclusiveMinimum.",
+      "type": "number",
+      "minimum": 0.01
+    },
     "not_started_reason": {
       "type": ["string", "null"],
-      "enum": ["probes_stale", "stage_budget_exhausted", "prompt_missing", "kind_not_built", null]
+      "enum": [
+        "probes_stale", "stage_budget_exhausted", "prompt_missing", "kind_not_built", "worker_token_missing",
+        "worker_token_unchecked", "sandbox_unchecked", "sandbox_unavailable", "worker_config_loading",
+        "worker_mcp_unchecked", "worker_signing_unavailable", "fetch_failed", "worker_tmp_refused", null
+      ]
     }
   },
   "$defs": {
@@ -85,6 +99,11 @@
     "kind": {
       "type": "string",
       "enum": ["worker", "judge", "directive"]
+    },
+    "worker_question_id": {
+      "description": "The id of a question in a job clone's question store, as bin/flow-question.sh mints it.",
+      "type": "string",
+      "pattern": "^q-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$"
     },
     "lease": {
       "description": "<id>.lease.json: the launcher's claim on a directive. Live while revoked_at is null and launcher_pid is alive with launcher_start.",
@@ -128,9 +147,14 @@
         },
         "written_at": { "$ref": "#/$defs/utc" },
         "event": {
-          "description": "Null for usage_limit and not_started, which raise no event.",
+          "description": "Null for usage_limit and not_started, which raise no event; worker_parked when the worker exited after await printed PARK and one of await's PARK conditions held from the engine's records.",
           "type": ["string", "null"],
-          "enum": ["stage_succeeded", "stage_failed", null]
+          "enum": ["stage_succeeded", "stage_failed", "worker_parked", null]
+        },
+        "parked_qid": {
+          "description": "The question a worker_parked run parked on (plan 1c B13; name Inferred).",
+          "type": "string",
+          "pattern": "^q-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$"
         },
         "session_id": { "type": ["string", "null"] },
         "num_turns": { "type": ["integer", "null"], "minimum": 0 },
@@ -152,6 +176,22 @@
         "judge": {
           "description": "An intake judge's validated reply, written only when it maps to judge_accept, judge_needs_info or judge_reject; event stays null, since the pending event carries the judge_* name.",
           "$ref": "#/$defs/judge"
+        },
+        "detail": {
+          "description": "A prepare directive's failure, in words: the refusal line, the refused host, the refused write or the path that made the tree dirty (plan 1c B7; name Inferred). For a worker run, the question rule that changed or kept its mapping: question_unanswered, question_store_unreadable or question_store_refused (plan 1c B13; names Inferred).",
+          "type": "string"
+        },
+        "prepared": {
+          "description": "What a completed prepare directive made, which row 11 writes into job.json (plan 1c B7; name Inferred).",
+          "type": "object",
+          "required": ["branch", "goal_id", "worktree", "io_dir"],
+          "additionalProperties": false,
+          "properties": {
+            "branch": { "type": "string", "pattern": "^feature/issue-[1-9][0-9]*-" },
+            "goal_id": { "type": "string", "pattern": "^issue-[1-9][0-9]*(-f[1-9][0-9]*)?$" },
+            "worktree": { "type": "string", "pattern": "^/" },
+            "io_dir": { "type": "string", "pattern": "^/" }
+          }
         }
       }
     },
@@ -183,7 +223,7 @@
         },
         "channel": {
           "type": "string",
-          "pattern": "^(terminal|launcher|session:.+|comment:[0-9]+)$"
+          "pattern": "^(terminal|launcher|engine|session:.+|comment:[0-9]+)$"
         },
         "comment": {
           "description": "For an event read from a /flow-factory issue comment: the comment, its author and the author's repository role at the sync that read it. The writer sets it on every comment-channel event.",

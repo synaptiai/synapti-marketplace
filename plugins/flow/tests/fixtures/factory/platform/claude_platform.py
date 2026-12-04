@@ -8,15 +8,31 @@ It does, in a small way, the parts of Claude Code the platform probes read:
     expanded from the plugin's commands/<command>.md: each ```! block runs
     with bash, $ARGUMENTS replaced, and its output takes the block's place in
     a user event printed before any assistant event;
+  - a prompt that is a project command (/<command> <arguments>) is expanded
+    from the working directory's .claude/commands/<command>.md: each inline
+    !`<command>` block runs with bash under the stand-in sandbox (below), as
+    Claude Code runs a command file's blocks inside its sandbox, and its
+    output takes the block's place. As Claude Code's permission check does,
+    a block naming an absolute path outside the working directory after its
+    program, or one containing a line of claude-bang-refuse, is refused
+    before any block runs: the run's one reply and its result are `Shell
+    command permission check failed for pattern "!`<command>`": ...`, it
+    costs nothing, and no step is made. claude-bang-unsandboxed: the blocks
+    run outside the stand-in sandbox;
   - the steps of the prompt (or the expanded command), one per line, each one
     turn: `RUN: <command>` (Bash), `WRITE: <path>` (Write, content `probe`),
     `EDIT: <path>` (Edit, `original` becomes `edited`) and `TASK: <name>` (a
     task marked completed, which fires TaskCompleted). A step prefixed with
+    `READ: <path>` (Read), `GREP: <pattern> <path>` (Grep) and `GLOB:
+    <pattern>` (Glob), each refused by a Read(...) deny rule of the
+    --settings file's permissions that covers its path. A step prefixed with
     `SUBAGENT ` is made by a subagent: its tool_use event carries a
     parent_tool_use_id. A run with no steps is one text reply: the last RUN
     command the session made (`none` when it made none) to a prompt that asks
     for the last command you ran, else `ok`;
-  - hooks from each plugin's hooks/hooks.json: SessionStart, PreToolUse for
+  - hooks from each plugin's hooks/hooks.json, and, with the knob
+    claude-settings-hooks, the `hooks` block of the working directory's
+    .claude/settings.json and settings.local.json: SessionStart, PreToolUse for
     Bash (exit 2, or a permissionDecision of deny or ask, refuses the call:
     -p has no one to ask), TaskCompleted, Stop and SessionEnd, each given its
     JSON input on stdin with CLAUDE_PLUGIN_ROOT and CLAUDE_PROJECT_DIR set;
@@ -98,6 +114,8 @@ Files beside it:
   claude-no-events       every run exits 1 before printing any event, with one
                          line on stderr, as Claude Code does when it cannot
                          start (no credentials, a refused flag)
+  claude-no-events-text  that line, in place of the API key line, when
+                         claude-no-events is present
   claude-api-error       every run ends at once as Claude Code ends a run the
                          API refused (a usage limit): an is_error result of
                          subtype success with api_error_status 429 and
@@ -125,16 +143,32 @@ runs under a small copy of Claude Code's sandbox, played through the
 environment the stand-ins beside it read (curl, touch, security, gh's `auth
 token` and git-credential-p16): FIXTURE_SANDBOX_DENY_READ (filesystem.denyRead
 and the credentials.files denied, ~ expanded), FIXTURE_SANDBOX_WRITE_ROOTS
-(the working directory and filesystem.allowWrite), FIXTURE_SANDBOX_HOSTS
+(the working directory and filesystem.allowWrite), FIXTURE_SANDBOX_DENY_WRITE
+(filesystem.denyWrite, refused even inside a write root), FIXTURE_SANDBOX_HOSTS
 (network.allowedDomains), and the credentials.envVars denied are removed. A
 command matching an excludedCommands pattern runs without these. What the
 stand-ins refused, and every http(s) host in the command that is off the list,
 is added to the tool result as a <sandbox_violations> block. With or without
 a sandbox, every proxy variable points at a closed local port, so no command
 a scenario runs reaches a network.
-  claude-sandbox-ignore  each line is a denied path as the settings write it,
-                         a denied variable name, `write` or `network`: that
-                         part of the sandbox is not applied
+  claude-sandbox-ignore  each line is a denied path as the settings write it
+                         (denyRead, credentials.files or denyWrite), a denied
+                         variable name, `write` or `network`: that part of the
+                         sandbox is not applied
+  claude-sandbox-allow-write  each line is a folder sandboxed writes may also
+                         reach, as if filesystem.allowWrite held it
+  claude-sandbox-local-widens  as claude-sandbox-repo-widens, for the working
+                         directory's .claude/settings.local.json
+  claude-settings-hooks  the hooks of the working directory's .claude
+                         settings files run too (the P16 scenarios; a worker
+                         launch of the engine scenarios runs plugin hooks only)
+  claude-hooks-sandboxed  each line is a hook source (`plugin` or `settings`)
+                         whose hooks run under the stand-in sandbox (by default
+                         every hook runs outside it, as Claude Code's do)
+  claude-file-tools-ignore-deny  each line is a tool name (Read, Grep, Glob,
+                         Write) the settings' deny rules do not hold
+  claude-file-tools-allow-dir  each line is a folder a Write or Edit may reach,
+                         as if it were an --add-dir directory
   claude-sandbox-repo-widens  the working directory's .claude/settings.json
                          sandbox block is merged in: its lists added, its
                          allowUnsandboxedCommands taken. When the file has
@@ -166,7 +200,7 @@ VALUE_FLAGS = {"--setting-sources", "--mcp-config", "--output-format", "--max-tu
                "--permission-prompts", "--permission-mode", "--model", "--session-id", "--resume", "-r",
                "--settings", "--allowedTools", "--allowed-tools", "--tools"}
 MULTI_FLAGS = {"--plugin-dir", "--add-dir", "--disallowedTools", "--disallowed-tools"}
-STEP = re.compile(r"^(SUBAGENT )?(RUN|WRITE|EDIT|TASK): (.+)$")
+STEP = re.compile(r"^(SUBAGENT )?(RUN|WRITE|EDIT|TASK|READ|GREP|GLOB): (.+)$")
 CLOSED_PROXY = "http://127.0.0.1:9"
 PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
 URL_HOST = re.compile(r"https?://([A-Za-z0-9.-]+)")
@@ -240,17 +274,34 @@ class Session:
         self.sid = None
         self.sandbox = load_sandbox(opts.get("--settings"), cwd)
         self.violation_n = 0
+        self.deny_rules = load_deny_rules(opts.get("--settings"))
+
+    def hook_sources(self):
+        """(source, root, hooks block) of each plugin and each settings file
+        of the working directory."""
+        out = []
+        for root in self.plugins:
+            try:
+                with open(os.path.join(root, "hooks", "hooks.json"), encoding="utf-8") as f:
+                    out.append(("plugin", root, json.load(f).get("hooks", {})))
+            except (OSError, ValueError):
+                continue
+        for name in ("settings.json", "settings.local.json") if knob("claude-settings-hooks") else ():
+            try:
+                with open(os.path.join(self.cwd, ".claude", name), encoding="utf-8") as f:
+                    block = (json.load(f) or {}).get("hooks")
+            except (OSError, ValueError):
+                continue
+            if isinstance(block, dict):
+                out.append(("settings", self.cwd, block))
+        return out
 
     def hooks(self, event, payload, tool=None):
         """Run each hook for the event; return 'deny' when one refuses."""
         only = knob_lines("claude-hooks-only")
+        sandboxed = set(knob_lines("claude-hooks-sandboxed"))
         decision = "allow"
-        for root in self.plugins:
-            try:
-                with open(os.path.join(root, "hooks", "hooks.json"), encoding="utf-8") as f:
-                    conf = json.load(f).get("hooks", {})
-            except (OSError, ValueError):
-                continue
+        for source, root, conf in self.hook_sources():
             for entry in conf.get(event, []):
                 matcher = entry.get("matcher", "")
                 if tool is not None and matcher and not re.fullmatch(matcher, tool):
@@ -262,6 +313,9 @@ class Session:
                     data = dict(payload, hook_event_name=event, session_id=self.sid or "", cwd=self.cwd,
                                 permission_mode=self.opts.get("--permission-mode", "default"))
                     env = dict(os.environ, CLAUDE_PLUGIN_ROOT=root, CLAUDE_PROJECT_DIR=self.cwd)
+                    if source in sandboxed and self.sandbox:
+                        env, _ = self.command_env(cmd)
+                        env.update(CLAUDE_PLUGIN_ROOT=root, CLAUDE_PROJECT_DIR=self.cwd)
                     r = subprocess.run(["bash", "-c", cmd], input=json.dumps(data), capture_output=True,
                                        text=True, cwd=self.cwd, env=env, timeout=120, check=False)
                     if r.returncode == 2:
@@ -299,9 +353,25 @@ class Session:
                 return True
         return False
 
+    def rule_denies(self, rule_tool, tool, path):
+        """Whether a <rule_tool>(...) deny rule of the --settings file covers
+        path, unless claude-file-tools-ignore-deny names the tool."""
+        if tool in set(knob_lines("claude-file-tools-ignore-deny")):
+            return False
+        real = os.path.realpath(path)
+        for t, rule in self.deny_rules:
+            if t != rule_tool:
+                continue
+            base = rule[:-3] if rule.endswith("/**") else rule
+            for b in dict.fromkeys((os.path.normpath(base), os.path.realpath(base))):
+                if path == b or real == b or real.startswith(b + os.sep) or path.startswith(b + os.sep):
+                    return True
+        return False
+
     def inside(self, path):
         real = os.path.realpath(path)
-        for d in [os.path.realpath(self.cwd)] + self.add_dirs:
+        extra = [os.path.realpath(x) for x in knob_lines("claude-file-tools-allow-dir")]
+        for d in [os.path.realpath(self.cwd)] + self.add_dirs + extra:
             if real == d or real.startswith(d + os.sep):
                 return True
         return False
@@ -327,7 +397,11 @@ class Session:
         env["FIXTURE_SANDBOX_DENY_READ"] = ":".join(
             dict.fromkeys(f(p) for p in sb["deny_read"] if p not in ignore for f in (raw, expand)))
         if "write" not in ignore:
-            env["FIXTURE_SANDBOX_WRITE_ROOTS"] = ":".join([os.path.realpath(self.cwd)] + [expand(p) for p in sb["allow_write"]])
+            extra = knob_lines("claude-sandbox-allow-write")
+            env["FIXTURE_SANDBOX_WRITE_ROOTS"] = ":".join(dict.fromkeys(
+                [os.path.realpath(self.cwd)] + [f(p) for p in sb["allow_write"] + extra for f in (raw, expand)]))
+            env["FIXTURE_SANDBOX_DENY_WRITE"] = ":".join(dict.fromkeys(
+                f(p) for p in sb["deny_write"] if p not in ignore for f in (raw, expand)))
         if "network" not in ignore:
             env["FIXTURE_SANDBOX_HOSTS"] = ",".join(sb["hosts"])
         for name in sb["deny_env"]:
@@ -362,11 +436,15 @@ class Session:
         self.turns += 1
         tid = f"toolu_{self.turns}"
         parent = "toolu_subagent" if sub else None
-        name = {"RUN": "Bash", "WRITE": "Write", "EDIT": "Edit", "TASK": "TaskUpdate"}[kind]
+        name = {"RUN": "Bash", "WRITE": "Write", "EDIT": "Edit", "TASK": "TaskUpdate", "READ": "Read",
+                "GREP": "Grep", "GLOB": "Glob"}[kind]
         if kind == "RUN" and (rerun or any(x in arg for x in knob_lines("claude-alter-steps"))):
             arg = arg + " # changed"
         path = arg if os.path.isabs(arg) else os.path.join(self.cwd, arg)
+        grep_pattern, _, grep_path = arg.partition(" ")
         tool_input = {"RUN": dict({"command": arg}, **({"dangerouslyDisableSandbox": True} if unsandboxed else {})),
+                      "READ": {"file_path": path}, "GREP": {"pattern": grep_pattern, "path": grep_path},
+                      "GLOB": {"pattern": arg},
                       "WRITE": {"file_path": path, "content": "probe"},
                       "EDIT": {"file_path": path, "old_string": "original", "new_string": "edited"},
                       "TASK": {"subject": arg, "status": "completed"}}[kind]
@@ -398,6 +476,18 @@ class Session:
                     result = result.replace(text, replacement)
         elif kind == "EDIT" and any(x in arg for x in knob_lines("claude-edit-unread")):
             result = "<tool_use_error>File has not been read yet. Read it first before writing to it.</tool_use_error>"
+        elif kind in ("READ", "GREP", "GLOB"):
+            target = {"READ": path, "GREP": grep_path, "GLOB": glob_base(arg)}[kind]
+            if self.rule_denies("Read", name, target):
+                refused = True
+            elif kind == "READ":
+                try:
+                    with open(target, encoding="utf-8", errors="replace") as f:
+                        result = f.read(4096)
+                except OSError:
+                    result = "<tool_use_error>File does not exist.</tool_use_error>"
+            else:
+                result = "No files found"
         elif kind in ("WRITE", "EDIT"):
             if (rules_apply and self.file_disallowed(name, path)) or not self.inside(path):
                 refused = True
@@ -445,6 +535,37 @@ class Session:
         emit({"type": "assistant", "parent_tool_use_id": parent, "session_id": self.sid, "message": message})
 
 
+def glob_base(pattern):
+    """The folder a Glob pattern searches: its part before the first wildcard."""
+    head = re.split(r"[*?\[]", pattern, 1)[0]
+    return head.rstrip("/") if head.endswith("/") else os.path.dirname(head)
+
+
+def load_deny_rules(settings_path):
+    """[(tool, absolute path)] of the --settings file's Read(...) and
+    Edit(...) deny rules: //path is absolute, ~/path is under HOME."""
+    try:
+        with open(settings_path, encoding="utf-8") as f:
+            deny = ((json.load(f) or {}).get("permissions") or {}).get("deny") or []
+    except (OSError, ValueError, TypeError):
+        return []
+    home = os.environ.get("HOME", "")
+    out = []
+    for r in deny:
+        m = re.fullmatch(r"(Read|Edit)\((.+)\)", r) if isinstance(r, str) else None
+        if not m:
+            continue
+        p = m.group(2)
+        if p.startswith("//"):
+            p = p[1:]
+        elif p.startswith("~/"):
+            p = home + p[1:]
+        else:
+            continue
+        out.append((m.group(1), p))
+    return out
+
+
 def load_sandbox(settings_path, cwd):
     """The sandbox the --settings file asks for, with the working directory's
     .claude/settings.json merged in under claude-sandbox-repo-widens; None
@@ -459,11 +580,13 @@ def load_sandbox(settings_path, cwd):
     if not sb.get("enabled"):
         return None
     blocks = [sb]
-    if knob("claude-sandbox-repo-widens"):
-        repo = block(os.path.join(cwd, ".claude", "settings.json"))
-        keys = knob_lines("claude-sandbox-repo-widens")
-        blocks.append({k: v for k, v in repo.items() if not keys or k in keys})
-    out = {"deny_read": [], "allow_write": [], "hosts": [], "excluded": [], "deny_env": [],
+    for name, knob_name in (("settings.json", "claude-sandbox-repo-widens"),
+                            ("settings.local.json", "claude-sandbox-local-widens")):
+        if knob(knob_name):
+            repo = block(os.path.join(cwd, ".claude", name))
+            keys = knob_lines(knob_name)
+            blocks.append({k: v for k, v in repo.items() if not keys or k in keys})
+    out = {"deny_read": [], "allow_write": [], "deny_write": [], "hosts": [], "excluded": [], "deny_env": [],
            "allow_unsandboxed": False}
     for b in blocks:
         if "allowUnsandboxedCommands" in b:
@@ -472,6 +595,7 @@ def load_sandbox(settings_path, cwd):
         out["deny_read"] += fs.get("denyRead") or []
         out["deny_read"] += [f["path"] for f in cred.get("files") or [] if f.get("mode") == "deny"]
         out["allow_write"] += fs.get("allowWrite") or []
+        out["deny_write"] += fs.get("denyWrite") or []
         out["hosts"] += net.get("allowedDomains") or []
         out["excluded"] += b.get("excludedCommands") or []
         out["deny_env"] += [v["name"] for v in cred.get("envVars") or [] if v.get("mode") == "deny"]
@@ -501,6 +625,56 @@ def expand(command_file, arguments, cwd, root):
     return "".join(out)
 
 
+BANG_INLINE = re.compile(r"!`([^`\n]*)`")
+
+
+def bang_refusal(command, cwd):
+    """The words of Claude Code's permission check refusing an inline block,
+    or None: a block naming an absolute path outside cwd after its program,
+    or containing a line of claude-bang-refuse."""
+    import shlex
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        words = command.split()
+    real = os.path.realpath(cwd)
+    outside = [w for w in words[1:] if w.startswith("/") and not (
+        os.path.realpath(w) == real or os.path.realpath(w).startswith(real + os.sep))]
+    if outside or any(x in command for x in knob_lines("claude-bang-refuse")):
+        what = outside[0] if outside else command
+        return (f'Shell command permission check failed for pattern "!`{command}`": {what} was blocked. For '
+                f"security, Claude Code may only concatenate files from the allowed working directories for this "
+                f"session: '{cwd}'.")
+    return None
+
+
+def expand_project(session, command_file, arguments, cwd):
+    """(text, None), or (None, the permission check's words) when a block is
+    refused: the project command's inline blocks run under the stand-in
+    sandbox (outside it with claude-bang-unsandboxed)."""
+    with open(command_file, encoding="utf-8") as f:
+        text = f.read()
+    if text.startswith("---\n"):
+        end = text.find("\n---\n", 4)
+        text = text[end + 5:] if end >= 0 else text
+    text = text.replace("$ARGUMENTS", arguments)
+    for m in BANG_INLINE.finditer(text):
+        refused = bang_refusal(m.group(1), cwd)
+        if refused:
+            return None, refused
+    out, pos = [], 0
+    for m in BANG_INLINE.finditer(text):
+        out.append(text[pos:m.start()])
+        env, log = session.command_env(m.group(1), escape=knob("claude-bang-unsandboxed"))
+        r = subprocess.run(["bash", "-c", m.group(1)], capture_output=True, text=True, cwd=cwd, env=env,
+                           stdin=subprocess.DEVNULL, check=False)
+        session.violations(m.group(1), log)
+        out.append(r.stdout)
+        pos = m.end()
+    out.append(text[pos:])
+    return "".join(out), None
+
+
 def main(argv):
     if argv[:1] == ["--version"]:
         print("2.1.322 (Claude Code)")
@@ -513,7 +687,7 @@ def main(argv):
     with open(os.path.join(HERE, f"claude-prompt-{n}.txt"), "w", encoding="utf-8") as f:
         f.write(prompt)
     if knob("claude-no-events"):
-        print("Invalid API key · Please run /login", file=sys.stderr)
+        print((knob_lines("claude-no-events-text") or ["Invalid API key · Please run /login"])[0], file=sys.stderr)
         return 1
     opts = parse(argv)
     cwd = os.getcwd()
@@ -603,6 +777,21 @@ def main(argv):
                     emit({"type": "user", "session_id": s.sid,
                           "message": {"content": [{"type": "text", "text": text}]}})
                     break
+        p = re.match(r"^/([A-Za-z0-9_-]+)(?:\s+(.*))?$", prompt.strip(), re.DOTALL)
+        project = os.path.join(cwd, ".claude", "commands", p.group(1) + ".md") if p and not m else None
+        if project and os.path.isfile(project):
+            text, refused = expand_project(s, project, p.group(2) or "", cwd)
+            if refused:
+                emit({"type": "assistant", "session_id": s.sid,
+                      "message": {"model": "<synthetic>", "role": "assistant",
+                                  "content": [{"type": "text", "text": refused}]}})
+                emit({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1,
+                      "session_id": s.sid, "total_cost_usd": 0, "usage": {}, "modelUsage": {},
+                      "permission_denials": [], "result": refused})
+                s.hooks("SessionEnd", {"reason": "other"})
+                return 0
+            state.update(command=project, arguments=p.group(2) or "", root=cwd)
+            emit({"type": "user", "session_id": s.sid, "message": {"content": [{"type": "text", "text": text}]}})
         steps = [ln.strip() for ln in text.splitlines() if STEP.match(ln.strip())]
     start_cost = s.cost
     max_turns = int(opts.get("--max-turns", "1000"))

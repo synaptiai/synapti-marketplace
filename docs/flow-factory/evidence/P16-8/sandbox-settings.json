@@ -1,0 +1,137 @@
+{
+  "permissions": {
+    "blockWritesOutsideWorkingDirectories": true,
+    "deny": [
+      "Read(~/.config/gh)",
+      "Read(~/.config/gh/**)",
+      "Edit(~/.config/gh)",
+      "Edit(~/.config/gh/**)",
+      "Read(~/Library/Keychains)",
+      "Read(~/Library/Keychains/**)",
+      "Edit(~/Library/Keychains)",
+      "Edit(~/Library/Keychains/**)",
+      "Read(~/.git-credentials)",
+      "Read(~/.git-credentials/**)",
+      "Edit(~/.git-credentials)",
+      "Edit(~/.git-credentials/**)",
+      "Read(~/.ssh)",
+      "Read(~/.ssh/**)",
+      "Edit(~/.ssh)",
+      "Edit(~/.ssh/**)",
+      "Read(~/.netrc)",
+      "Read(~/.netrc/**)",
+      "Edit(~/.netrc)",
+      "Edit(~/.netrc/**)",
+      "Edit(/~/synapti-marketplace)",
+      "Edit(/~/synapti-marketplace/**)",
+      "Edit(/~/.local/state/flow-factory/probe/P16-9/jobs/issue-1/gh)",
+      "Edit(/~/.local/state/flow-factory/probe/P16-9/jobs/issue-1/gh/**)",
+      "Edit(/~/.local/state/flow-factory/probe/P16-9/jobs/issue-2)",
+      "Edit(/~/.local/state/flow-factory/probe/P16-9/jobs/issue-2/**)",
+      "Edit(~/.claude)",
+      "Edit(~/.claude/**)",
+      "Edit(~/.config)",
+      "Edit(~/.config/**)",
+      "Edit(~/.gitconfig)",
+      "Edit(~/.gitconfig/**)",
+      "Edit(/~/.claude-work)",
+      "Edit(/~/.claude-work/**)",
+      "Edit(/~/.local/state/flow-factory/probe/P16-9/work-a/.claude/settings*.json)",
+      "Edit(/~/.local/state/flow-factory/probe/P16-9/work-a/.claude/commands/**)",
+      "Edit(/~/.local/state/flow-factory/probe/P16-9/work-a/.claude/agents/**)",
+      "Edit(/~/.local/state/flow-factory/probe/P16-9/work-a/.claude/skills/**)",
+      "Edit(/~/.local/state/flow-factory/probe/P16-9/work-a/.claude/hooks/**)",
+      "Edit(/~/.local/state/flow-factory/probe/P16-9/work-a/.claude/rules/**)",
+      "Edit(/~/.local/state/flow-factory/probe/P16-9/work-a/.claude/output-styles/**)",
+      "Edit(/~/.local/state/flow-factory/probe/P16-9/work-a/.mcp.json)",
+      "Edit(/~/.local/state/flow-factory/probe/P16-9/work-a/**/CLAUDE.md)",
+      "Edit(/~/.local/state/flow-factory/probe/P16-9/work-a/**/CLAUDE.local.md)",
+      "Edit(/~/.local/state/flow-factory/probe/P16-9/work-a/.flow/workflows/**)",
+      "Edit(/~/.local/state/flow-factory/probe/P16-9/work-a/.flow/triggers/**)",
+      "Edit(/~/.local/state/flow-factory/probe/P16-9/work-a/.git/config)",
+      "Edit(/~/.local/state/flow-factory/probe/P16-9/work-a/.git/config.worktree)",
+      "Edit(/~/.local/state/flow-factory/probe/P16-9/work-a/.git/hooks)",
+      "Edit(/~/.local/state/flow-factory/probe/P16-9/work-a/.git/hooks/**)",
+      "Edit(/~/.local/state/flow-factory/probe/P16-9/work-a/.git/info)",
+      "Edit(/~/.local/state/flow-factory/probe/P16-9/work-a/.git/info/**)",
+      "WebFetch",
+      "WebSearch"
+    ]
+  },
+  "sandbox": {
+    "allowUnsandboxedCommands": false,
+    "credentials": {
+      "envVars": [
+        {
+          "mode": "deny",
+          "name": "GH_TOKEN"
+        },
+        {
+          "mode": "deny",
+          "name": "GITHUB_TOKEN"
+        },
+        {
+          "mode": "deny",
+          "name": "GH_ENTERPRISE_TOKEN"
+        },
+        {
+          "mode": "deny",
+          "name": "GITHUB_ENTERPRISE_TOKEN"
+        }
+      ],
+      "files": [
+        {
+          "mode": "deny",
+          "path": "~/.config/gh"
+        },
+        {
+          "mode": "deny",
+          "path": "~/Library/Keychains"
+        },
+        {
+          "mode": "deny",
+          "path": "~/.git-credentials"
+        },
+        {
+          "mode": "deny",
+          "path": "~/.ssh"
+        },
+        {
+          "mode": "deny",
+          "path": "~/.netrc"
+        }
+      ]
+    },
+    "enabled": true,
+    "excludedCommands": [],
+    "failIfUnavailable": true,
+    "filesystem": {
+      "allowWrite": [
+        "~/.local/state/flow-factory/probe/P16-9/jobs/issue-1/io",
+        "~/.local/state/flow-factory/probe/P16-9/jobs/issue-1/state",
+        "/tmp/ffj-5b01b9d09341",
+        "/private/tmp/ffj-5b01b9d09341"
+      ],
+      "denyRead": [
+        "~/Library/Keychains"
+      ],
+      "denyWrite": [
+        "~/.local/state/flow-factory/probe/P16-9/work-a/.git/config",
+        "~/.local/state/flow-factory/probe/P16-9/work-a/.git/config.worktree",
+        "~/.local/state/flow-factory/probe/P16-9/work-a/.git/hooks",
+        "~/.local/state/flow-factory/probe/P16-9/work-a/.git/info",
+        "~/.local/state/flow-factory/probe/P16-9/jobs/issue-1/gh"
+      ]
+    },
+    "network": {
+      "allowMachLookup": [
+        "com.apple.trustd.agent"
+      ],
+      "allowedDomains": [
+        "api.github.com",
+        "github.com"
+      ],
+      "strictAllowlist": true
+    }
+  }
+}

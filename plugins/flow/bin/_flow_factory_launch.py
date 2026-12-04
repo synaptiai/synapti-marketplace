@@ -41,6 +41,28 @@ judge_env builds anew, gives it intake_stdin(issue.md, fact sheet), and
 maps its reply with _flow_factory_intake.map_result into a judge_* or
 stage_failed pending event, charging the reply's total_cost_usd.
 
+A prepare directive (plan 1c B7) is launched the same way, with no claude
+lookup, template or stage budget: the claim writes only started_at, and the
+launcher runs _flow_factory_prepare.run_prepare in its own process while a
+thread renews the lease's heartbeat, then writes the result (prepared, or
+terminal_reason and detail) and a pending stage_succeeded or stage_failed,
+charging nothing.
+
+Before a worker claim (plan 1c B8): the base branch is fetched into the
+main checkout before the job lock is taken; then, under it and for fresh and
+resume launches alike, the launch is refused, with no attempt counted, while
+P16 or its unavailable_refused part is not go or the settings fingerprint P16
+recorded is not the builder's (sandbox_unchecked), an allowedHosts entry is
+not a host name (sandbox_unchecked allowed_host), worker.mcpConfig is set
+(worker_mcp_unchecked), the fetch failed (fetch_failed), the sandbox
+runner's self-test fails (sandbox_unavailable), or, after the main
+checkout's origin refs are fetched into the clone, the clone holds a
+config-loading file (worker_config_loading, prelaunch_config_loading). The
+launcher writes J/sandbox-settings.json before every run and passes it with
+--settings. A claude that exits before any event saying the sandbox could
+not start, or a stream holding Claude Code's "Sandbox is required but failed
+to initialize" text, ends not_started with sandbox_unavailable.
+
 Refusals print one line and exit 5 (plan 1a, 2.6), or exit 4 for report.
 Refusals from the probe gate, a missing prompt template, the stage budget
 and a judge or directive kind also set the directive's not_started_reason
@@ -67,6 +89,7 @@ if __name__ == "__main__":
     # The engine modules import this one by name (plan 2.7 identity rule).
     sys.modules["_flow_factory_launch"] = sys.modules["__main__"]
 
+import hashlib
 import json
 import re
 import shutil
@@ -74,6 +97,7 @@ import signal
 import socket
 import stat
 import subprocess
+import threading
 import time
 import traceback
 from datetime import UTC, datetime, timedelta
@@ -91,6 +115,9 @@ import _flow_factory_jobs as jobs
 import _flow_factory_git as fgit
 import _flow_factory_intake as intake
 import _flow_factory_schema as schema
+import _flow_factory_sandbox as fsandbox
+import _flow_factory_prepare as fprepare
+import _flow_factory_questions as fquestions
 # The one start-time form every reader and writer of a lease compares.
 from _flow_factory_caller import lstart
 import _flow_stream  # noqa: F401  (ff.result_event and ff.stream_events import it lazily)
@@ -107,7 +134,7 @@ KEEP_ENV_PATTERN = ff.KEEP_ENV_PATTERN
 NEVER_PASSED = ("CLAUDECODE", "FLOW_TIER_DIR", "FLOW_TIER_CALL", "CLAUDE_HOOK_GOAL_JUDGE_MODE",
                 "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
                 "GITHUB_ENTERPRISE_TOKEN", "SSH_AUTH_SOCK", "GIT_ASKPASS", "GIT_SSH", "GIT_SSH_COMMAND")
-ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]*$")
+ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]*\Z")
 # --disallowedTools: the Bash prefixes of design execution_model L78. The
 # protected-path Edit and Write rules come in phase 1e.
 DISALLOWED_BASH = ("git push", "gh api", "gh issue create", "gh issue comment", "gh issue edit", "gh issue close",
@@ -232,11 +259,7 @@ def _model(directive, record):
     return m if isinstance(m, str) and m else None
 
 
-def _inside(path, folder):
-    if not folder:
-        return False
-    p, f = os.path.realpath(path), os.path.realpath(folder)
-    return p == f or p.startswith(f.rstrip(os.sep) + os.sep)
+_inside = jobs._inside
 
 
 def job_env_text(job):
@@ -310,12 +333,64 @@ def worker_env(base, *, record_interpreter, install, job, directive, paths, extr
         "FLOW_FACTORY_BRANCH": job.get("branch") or "",
         "FLOW_FACTORY_GOAL_ID": job.get("goal_id") or "",
         "GH_PROMPT_DISABLED": "1",
+        # The job's short temp folder (lead decisions after waves 5-7, B8),
+        # after extraEnv, so neither it nor the person's value wins. Claude
+        # Code resets TMPDIR for sandboxed commands and reads this name.
+        "CLAUDE_CODE_TMPDIR": jobs.worker_tmp_path(io_dir),
+        # Enough time for flow's SessionEnd hooks to finish (ff's comment).
+        ff.SESSION_END_HOOKS_TIMEOUT[0]: ff.SESSION_END_HOOKS_TIMEOUT[1],
     })
+    # The slot the launch took gives the ports at each launch (map-clones
+    # R2), after extraEnv, so the engine's values win; a job with no slot
+    # gets none of the names.
+    for k in jobs.SLOT_NAMES:
+        env.pop(k, None)
+    env.update(jobs.slot_env(job, gh_repo, paths.main))
     if gh_repo:
         env["GH_REPO"] = gh_repo
     else:
         env.pop("GH_REPO", None)
+    # The job's own gh config folder (decisions Q3; plan 1c B9), after
+    # extraEnv, so the engine's values win: gh reads the read-only token from
+    # its hosts.yml, and git reads gitconfig there as its global config. No
+    # file is written here: write_gh_config does that for a launch.
+    gh = jobs.gh_dir(io_dir)
+    env.update({"GH_CONFIG_DIR": gh, "XDG_CONFIG_HOME": gh, "GIT_CONFIG_GLOBAL": os.path.join(gh, "gitconfig")})
     return env
+
+
+GH_HOST_NAME = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?\Z")
+
+
+def _git_value(value):
+    """A git config value written as a quoted string."""
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t") + '"'
+
+
+def write_gh_config(gh, token, person, host="github.com"):
+    """Write the worker's gh and git config into the folder gh (made 0700 if
+    missing; a link or a file there is replaced): hosts.yml holding token for
+    host (github.com, or a valid GH_HOST), and gitconfig, which resets the
+    credential helpers, adds gh's, and copies the person's identity and
+    signing keys (person: jobs.person_git_config's answer). Both 0600,
+    written anew on every launch (plan 1c B9 step 2)."""
+    _real_dir(gh)
+    os.chmod(gh, 0o700)
+    host = host if isinstance(host, str) and GH_HOST_NAME.match(host) else "github.com"
+    _atomic_write(os.path.join(gh, "hosts.yml"),
+                  f"{host}:\n    oauth_token: {json.dumps(token)}\n    user: flow-factory-worker\n"
+                  "    git_protocol: https\n")
+    person = person if isinstance(person, dict) else {}
+    lines = ["[credential]", '\thelper = ""', '\thelper = "!gh auth git-credential"']
+    sections = (("user", ("name", "email", "signingKey")), ("commit", ("gpgSign",)), ("tag", ("gpgSign",)),
+                ("gpg", ("format", "program")), ('gpg "ssh"', ("program", "allowedSignersFile")))
+    for section, names in sections:
+        prefix = section.replace(' "', ".").rstrip('"')
+        found = [(n, person[f"{prefix}.{n}"]) for n in names if isinstance(person.get(f"{prefix}.{n}"), str)]
+        if found:
+            lines.append(f"[{section}]")
+            lines += [f"\t{n} = {_git_value(v)}" for n, v in found]
+    _atomic_write(os.path.join(gh, "gitconfig"), "\n".join(lines) + "\n")
 
 
 def judge_env(base, *, record_interpreter):
@@ -335,12 +410,13 @@ def judge_env(base, *, record_interpreter):
     return env
 
 
-def worker_command(claude, *, install, job, directive, model):
+def worker_command(claude, *, install, job, directive, model, settings):
     """The worker's claude -p argv (plan 2.10; no --max-turns, amendments
-    A.6). The prompt goes on stdin."""
+    A.6), with --settings naming the sandbox settings file (plan B8). The
+    prompt goes on stdin."""
     mcp = jobs.setting("flow.factory.worker.mcpConfig")
     cmd = [claude, "-p", "--plugin-dir", install, "--add-dir", job["io_dir"],
-           "--setting-sources", "project,local", "--strict-mcp-config",
+           "--setting-sources", "project,local", "--settings", settings, "--strict-mcp-config",
            "--mcp-config", mcp if isinstance(mcp, str) and mcp.strip() else NO_MCP,
            "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits",
            "--allowedTools", ",".join(directive.get("allowed_tools") or []),
@@ -355,10 +431,231 @@ def worker_command(claude, *, install, job, directive, model):
     return cmd
 
 
-def render_prompt(plugin, directive):
+# ---------------------------------------------------------------- the sandbox
+
+SIBLING_NAME = re.compile(r"^issue-[1-9][0-9]*$")
+# The settings keys that make Claude Code run a command (settings-reference,
+# 2026-11-25: the rows "with your own command" and "Run your own commands").
+COMMAND_KEYS = ("hooks", "statusLine", "apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh",
+                "otelHeadersHelper", "fileSuggestion")
+SCOPE_FILES = (".claude/settings.json", ".claude/settings.local.json")
+CONFIG_FILE_CAP = 1024 * 1024
+# A claude that exits before any event with the word sandbox on stderr (the
+# settings file's own name taken out first) could not start its sandbox
+# (decisions "Free checks": no startup text is documented, so the word is
+# matched). The second is the start of Claude Code's documented tool result
+# for a sandbox that passed the startup check and then failed.
+SANDBOX_START_FAILED = re.compile(r"\bsandbox\b", re.I)
+SANDBOX_FAILED_TEXT = "Sandbox is required but failed to initialize"
+
+
+def settings_path(paths, n):
+    """J/sandbox-settings.json, written before every launch (spec Record shapes)."""
+    return os.path.join(_job_dir(paths, n), "sandbox-settings.json")
+
+
+def launch_settings(paths, job, record, tmp=None):
+    """The worker sandbox settings for this job: allowWrite its io and state
+    folders (and tmp, the worker's temp folder, with its real path when that
+    differs: /tmp is a link on macOS), deny rules for the main checkout, the other jobs' folders in the
+    worker area that exist now, the job's own gh folder, the sessions folder
+    and the person's configuration folders (plan B8). Raises Refused for an
+    allowedHosts entry the builder refuses."""
+    io_dir = job["io_dir"]
+    job_root = os.path.dirname(io_dir)
+    area = os.path.dirname(os.path.dirname(job_root))
+    own = os.path.basename(job_root)
+    siblings = []
+    for sub in ("worktrees", "jobs"):
+        folder = os.path.join(area, sub)
+        try:
+            names = sorted(os.listdir(folder))
+        except OSError:
+            continue
+        siblings += [os.path.join(folder, x) for x in names if SIBLING_NAME.match(x) and x != own]
+    sessions = record.get("sessions_root") if isinstance(record, dict) else None
+    places = {"clone": job["worktree"], "main": paths.main, "gh": os.path.join(job_root, "gh"),
+              "siblings": siblings,
+              "sessions": os.path.join(sessions, "flow-factory", "sessions")
+              if isinstance(sessions, str) and os.path.isabs(sessions) else None,
+              "env": {k: os.environ[k] for k in ("CLAUDE_CONFIG_DIR", "GH_CONFIG_DIR", "XDG_CONFIG_HOME")
+                      if os.environ.get(k)}}
+    if tmp:
+        real = os.path.realpath(tmp)
+        places["tmp"] = [tmp] + ([real] if real != tmp else [])
+    return ff.worker_sandbox_settings(io_dir, os.path.join(job_root, "state"),
+                                      jobs.setting("flow.factory.worker.allowedHosts"), places)
+
+
+def config_loading(rel):
+    """Whether a path relative to the clone is in the config-loading set
+    (design gate_and_commit_binding L18)."""
+    rel = rel.replace(os.sep, "/")
+    base = rel.rsplit("/", 1)[-1]
+    return bool(ff.CONFIG_LOADING_CLAUDE.match(rel)) or rel == ".mcp.json" \
+        or base in ("CLAUDE.md", "CLAUDE.local.md") or rel.startswith((".flow/workflows/", ".flow/triggers/"))
+
+
+def _sha256_of(path):
+    """The sha256 of a regular file of at most 1 MiB read as a worker file,
+    or None (a link, a FIFO, another kind of file, too large, missing)."""
+    try:
+        return hashlib.sha256(jobs.read_worker_file(path, CONFIG_FILE_CAP)).hexdigest()
+    except Refused:
+        return None
+
+
+def _bootstrap_list(paths, n):
+    """{path: sha256} from J/bootstrap-config-loading.json ([{path, sha256}],
+    decisions O8); {} when there is none or it cannot be read."""
+    try:
+        data = _read_json_or_raise(os.path.join(_job_dir(paths, n), "bootstrap-config-loading.json"))
+    except (ValueError, OSError):
+        return {}
+    out = {}
+    for e in data if isinstance(data, list) else []:
+        if isinstance(e, dict) and isinstance(e.get("path"), str) and isinstance(e.get("sha256"), str):
+            out[e["path"]] = e["sha256"]
+    return out
+
+
+def _outside_clone(spec, clone):
+    """Whether an Edit or Write rule's path reaches outside the clone: an
+    absolute (//) path not under it, a ~ path, or a path that leaves it
+    through .. (rule forms: permissions.md#read-and-edit)."""
+    if spec.startswith("//"):
+        target = spec[1:]
+    elif spec == "~" or spec.startswith("~/"):
+        return True
+    elif spec.startswith("/"):
+        target = os.path.join(clone, spec[1:])
+    else:
+        target = os.path.join(clone, spec)
+    target = os.path.normpath(target.replace("**", "x").replace("*", "x"))
+    c = os.path.normpath(clone)
+    return not (target == c or target.startswith(c + os.sep))
+
+
+def _scope_problem(data, clone, hooks_sandboxed):
+    """The first key of a parsed .claude settings file that widens the file
+    tools' scope or runs a command, or None."""
+    if not isinstance(data, dict):
+        return "not_an_object"
+    perms = data.get("permissions")
+    if isinstance(perms, dict):
+        if perms.get("additionalDirectories"):
+            return "permissions.additionalDirectories"
+        allow = perms.get("allow")
+        if allow is not None and not isinstance(allow, list):
+            return "permissions.allow"
+        for rule in allow or []:
+            m = re.match(r"^(Edit|Write)\((.*)\)$", rule) if isinstance(rule, str) else None
+            if m and _outside_clone(m.group(2), clone):
+                return "permissions.allow"
+    if not hooks_sandboxed:
+        for k in COMMAND_KEYS:
+            if data.get(k) not in (None, {}, [], ""):
+                return k
+        # A plugin the clone's settings enable loads with its hooks in a
+        # project,local worker, and a project env block (PATH, BASH_ENV)
+        # reaches every hook's environment: the same rule as hooks (lead
+        # decisions after waves 5-7). A plugin set to false enables nothing;
+        # any other value, or a map that is not an object, is refused.
+        plugins = data.get("enabledPlugins")
+        if plugins not in (None, {}, [], "") and (
+                not isinstance(plugins, dict) or any(v is not False for v in plugins.values())):
+            return "enabledPlugins"
+        if data.get("env") not in (None, {}, [], ""):
+            return "env"
+    return None
+
+
+def prelaunch_config_loading(paths, n, job, record):
+    """The config-loading paths found in the clone, as (relative path, key or
+    None), by the two halves of design gate_and_commit_binding L23-L24: every
+    tracked change under the set in `git diff --name-status <merge-base of
+    HEAD and origin/<base>>` whose content differs from origin/<base>, and
+    every untracked or ignored file under the set in `git status --porcelain
+    -z --ignored --untracked-files=all`, less an ignored path that
+    J/bootstrap-config-loading.json lists with its current sha256 (decisions
+    O8). Then the clone's .claude/settings.json and settings.local.json,
+    whatever their tracked state: one that does not parse, one that widens the
+    file tools (permissions.additionalDirectories, or an Edit or Write allow
+    rule outside the clone), and, while the record's P16 facts do not hold
+    hooks_sandboxed true, one holding a key that runs a command, enabling a
+    plugin (enabledPlugins) or setting an env block. Runs git
+    through fgit with the clone-config compare (CloneConfigChanged)."""
+    clone = job["worktree"]
+    copy_dir = os.path.join(_job_dir(paths, n), "clone-config")
+    base = job.get("base") or ""
+    ref = f"refs/remotes/origin/{base}"
+    found = []
+
+    def run(args):
+        return fgit._must(paths.fdir, args, clone, copy_dir)
+
+    mb = run(["merge-base", "HEAD", ref]).strip()
+    names = run(["diff", "--name-status", "-z", "--no-renames", mb, "--"]).split("\0")
+    for i in range(0, len(names) - 1, 2):
+        rel = names[i + 1]
+        if not rel or not config_loading(rel):
+            continue
+        rc, at_base, _ = fgit.git(paths.fdir, ["cat-file", "blob", f"{ref}:{rel}"], clone, clone=clone,
+                                  copy_dir=copy_dir)
+        path = os.path.join(clone, rel)
+        if names[i].startswith("D"):
+            if rc != 0:
+                continue
+        elif rc == 0 and os.path.isfile(path) and not os.path.islink(path):
+            sha = _sha256_of(path)
+            if sha is not None and sha == hashlib.sha256(at_base.encode("utf-8", "surrogateescape")).hexdigest():
+                continue
+        found.append((rel, None))
+    listed = _bootstrap_list(paths, n)
+    status = run(["--no-optional-locks", "status", "--porcelain=v1", "-z", "--ignored", "--untracked-files=all",
+                  "--", "."]).split("\0")
+    for entry in status:
+        if len(entry) < 4 or entry[:2] not in ("??", "!!"):
+            continue
+        rel = entry[3:]
+        if not config_loading(rel):
+            continue
+        if entry[:2] == "!!" and rel in listed and _sha256_of(os.path.join(clone, rel)) == listed[rel]:
+            continue
+        found.append((rel, None))
+    # git status lists no FIFO or other non-regular file, so each listed path
+    # is read too: one that is now a link, a FIFO or another kind of file,
+    # over the cap or changed is returned (decisions O8).
+    seen = {rel for rel, _ in found}
+    for rel, sha in sorted(listed.items()):
+        path = os.path.join(clone, rel)
+        if rel not in seen and config_loading(rel) and os.path.lexists(path) and _sha256_of(path) != sha:
+            found.append((rel, None))
+    p16 = ((record.get("probes") or {}).get("P16") or {}) if isinstance(record, dict) else {}
+    facts = p16.get("facts") if isinstance(p16.get("facts"), dict) else {}
+    hooks_sandboxed = facts.get("hooks_sandboxed") is True
+    for rel in SCOPE_FILES:
+        path = os.path.join(clone, rel)
+        if not os.path.lexists(path):
+            continue
+        try:
+            data = json.loads(jobs.read_worker_file(path, CONFIG_FILE_CAP).decode("utf-8"))
+        except (Refused, ValueError):
+            found.append((rel, "unreadable"))
+            continue
+        key = _scope_problem(data, clone, hooks_sandboxed)
+        if key:
+            found.append((rel, key))
+    return found
+
+
+def render_prompt(plugin, directive, question_line=""):
     """The prompt text: the stage template for a fresh launch, with a line
     naming the snapshot ref when one was made; resume.prompt.md for a
-    resume, its placeholders filled and the lines they emptied removed."""
+    resume, its placeholders filled and the lines they emptied removed.
+    question_line fills {question_line} (Launcher.run passes a row 44
+    relaunch's answered questions, fquestions.question_lines); it is filled last, so worker text
+    that holds another placeholder is not expanded."""
     snap = directive.get("snapshot_ref")
     snapshot_line = f"Edits from an earlier session are kept in {snap}." if snap else ""
     if directive["start_mode"] == "resume":
@@ -366,8 +663,7 @@ def render_prompt(plugin, directive):
             text = f.read()
         fills = {"{reason}": RESUME_REASONS.get(directive.get("cause_row"), RESUME_REASON_OTHER),
                  "{snapshot_line}": snapshot_line,
-                 # Questions arrive in phase 1c; 1a has none to name.
-                 "{question_line}": ""}
+                 "{question_line}": question_line}
         out = []
         for line in text.splitlines():
             filled = line
@@ -404,7 +700,7 @@ def _not_started(paths, n, job_key, directive, reason, line):
         directive["not_started_reason"] = reason
         _write_checked(_directive_path(paths, n, directive["id"]), directive, None)
     jobs.append_event(paths, n, {"type": "launch_not_started", "job": job_key, "directive": directive["id"],
-                                 "reason": reason or line})
+                                 "reason": reason or line, "detail": line})
     _print(line)
     return 5
 
@@ -423,6 +719,7 @@ def cmd_launch(argv):
     interpreter = record.get("interpreter")
     if not isinstance(interpreter, str) or not os.path.isabs(interpreter):
         raise Refused("interpreter_missing recorded=none next: flow-factory.sh probe --environment")
+    fetch = _base_fetch(paths, n, did)
     with jobs.job_lock(paths, n):
         try:
             directive = _read_json_or_raise(_directive_path(paths, n, did))
@@ -437,18 +734,21 @@ def cmd_launch(argv):
         if directive.get("started_at") is not None:
             raise Refused(f"directive_started directive={did}")
         # A refusal from here on is also an event, so the reason is on
-        # record: next starts launch with its output on /dev/null.
+        # record. One before it is on record only through the launch's
+        # output, which next keeps in J/results/<id>.launch.log.
         try:
             kind = directive["kind"]
-            # Phase 1b launches the intake judge; other judges and engine
-            # directives come later.
+            # Phase 1b launches the intake judge and 1c the prepare
+            # directive; other judges and engine directives come later.
             judge = kind == "judge" and stage == "intake"
-            if kind != "worker" and not judge:
+            prepare = kind == "directive" and stage == "prepare"
+            if kind != "worker" and not judge and not prepare:
                 return _not_started(paths, n, job_key, directive, "kind_not_built",
                                     f"FACTORY_REFUSED=kind_not_built directive={did} kind={kind}")
-            # Every judge directive has a null session_id (create_directive):
-            # flow-judge.sh starts a session of its own.
-            if not judge and not directive.get("session_id"):
+            # Every judge and engine directive has a null session_id
+            # (create_directive): flow-judge.sh starts a session of its own,
+            # and prepare runs no session.
+            if not judge and not prepare and not directive.get("session_id"):
                 raise Refused(f"directive_unknown directive={did}")
             # The probe gate (T10, plan 2.12). A missing module refuses: an
             # unchecked record never launches.
@@ -459,17 +759,20 @@ def cmd_launch(argv):
                     raise
                 raise Refused("probes_unchecked (the staleness module is missing)")
             # claude is looked up before the gate, which runs `claude --version`
-            # and would report a missing claude as a stale platform.
-            claude = shutil.which("claude")
-            if not claude:
+            # and would report a missing claude as a stale platform. Prepare
+            # runs no claude, and an engine directive waits only for the
+            # environment group (launch_gate).
+            if not prepare and not shutil.which("claude"):
                 raise Refused(f"claude_missing directive={did}")
             line = staleness.launch_gate(paths.fdir, kind, jobs.setting)
             if line:
                 return _not_started(paths, n, job_key, directive, "probes_stale", line)
             if judge:
                 _claim_judge(paths, n, did, directive, record)
+            elif prepare:
+                _claim_prepare(paths, n, did, directive)
             else:
-                status = _claim_worker(paths, n, job_key, did, stage, directive, job, record)
+                status = _claim_worker(paths, n, job_key, did, stage, directive, job, record, fetch)
                 if status is not None:
                     return status
         except Refused as r:
@@ -481,7 +784,87 @@ def cmd_launch(argv):
     return 0
 
 
-def _claim_worker(paths, n, job_key, did, stage, directive, job, record):
+def _base_fetch(paths, n, did):
+    """Before the job lock (plan B8 step 3): for a worker directive, fetch
+    origin/<base> into the main checkout, so the network call does not hold
+    the job lock. (ok, reason, base), or None when the directive is not a
+    worker's or cannot be read yet (the claim refuses it under the lock)."""
+    try:
+        directive = _read_json_or_raise(_directive_path(paths, n, did))
+        job = jobs.read_job(paths, n)
+    except (ValueError, OSError, Refused):
+        return None
+    if not isinstance(directive, dict) or directive.get("kind") != "worker" or not isinstance(job, dict):
+        return None
+    base = job.get("base")
+    if not isinstance(base, str) or not base:
+        return None
+    ok, reason = fgit.fetch_origin(paths.main, [base], paths.fdir)
+    return ok, reason, base
+
+
+def _tmp_refusal_parts(refused):
+    """("path=<p> reason=<why>", "remove <p>") from make_worker_tmp's
+    Refused."""
+    words = str(refused).split(" ", 1)[1] if " " in str(refused) else ""
+    m = re.match(r"^path=(\S+)", words)
+    return words, (f"remove {m.group(1)}" if m else "remove the job's temp folder")
+
+
+def _sandbox_checks(paths, n, job_key, did, directive, job, record, fetch):
+    """The launch refusals of plan B8 step 3, before the claim and for fresh
+    and resume launches alike: the exit status of a refused launch, else
+    None. No attempt is counted."""
+    refusal = jobs.worker_launch_refusal(record)
+    if not refusal:
+        refusal = jobs.read_worker_token(record)[1]
+    if refusal:
+        reason, words, nxt = refusal
+        return _not_started(paths, n, job_key, directive, reason,
+                            f"FACTORY_REFUSED={reason} directive={did}{' ' + words if words else ''} next: {nxt}")
+    try:
+        tmp = jobs.make_worker_tmp(job["io_dir"])
+    except Refused as r:
+        words, nxt = _tmp_refusal_parts(r)
+        return _not_started(paths, n, job_key, directive, "worker_tmp_refused",
+                            f"FACTORY_REFUSED=worker_tmp_refused directive={did} {words} next: {nxt}")
+    try:
+        settings = launch_settings(paths, job, record, tmp)
+    except Refused as r:
+        words = str(r).split(" ", 1)[1] if " " in str(r) else ""
+        nxt = jobs.WORKER_REFUSAL_NEXT[("sandbox_unchecked", "allowed_host")]
+        return _not_started(paths, n, job_key, directive, "sandbox_unchecked",
+                            f"FACTORY_REFUSED=sandbox_unchecked directive={did} {words} next: {nxt}")
+    if fetch is None or not fetch[0]:
+        why = fetch[1] if fetch else "fetch_failed the base branch could not be read"
+        base = fetch[2] if fetch else job.get("base")
+        return _not_started(paths, n, job_key, directive, "fetch_failed",
+                            f"FACTORY_REFUSED=fetch_failed directive={did}\n"
+                            f"BASE_FETCH_FAILED job={job_key} ref=origin/{base} {why}")
+    runner = fsandbox.find_runner(os.environ.get("PATH", ""))
+    result = fsandbox.self_test(settings, runner)
+    if result != "ok":
+        return _not_started(paths, n, job_key, directive, "sandbox_unavailable",
+                            f"FACTORY_REFUSED=sandbox_unavailable directive={did} self_test={result}")
+    copy_dir = os.path.join(_job_dir(paths, n), "clone-config")
+    try:
+        fgit.fetch_into_clone(job["worktree"], paths.main, copy_dir, fdir=paths.fdir)
+        found = prelaunch_config_loading(paths, n, job, record)
+    except fgit.CloneConfigChanged as e:
+        jobs.append_event(paths, n, {"type": "clone_config_changed", "job": job_key, "directive": did,
+                                     "file": e.file, "key": e.key})
+        raise Refused(f"clone_config_changed directive={did} file={e.file} key={e.key}")
+    except fgit.GitFailed as e:
+        raise Refused(f"git_failed directive={did} {e}")
+    if found:
+        rel, key = found[0]
+        return _not_started(paths, n, job_key, directive, "worker_config_loading",
+                            f"FACTORY_REFUSED=worker_config_loading directive={did} path={rel}"
+                            + (f" key={key}" if key else ""))
+    return None
+
+
+def _claim_worker(paths, n, job_key, did, stage, directive, job, record, fetch=None):
     """The worker half of cmd_launch, under the job lock: the exit status of
     a launch that is not started, else None once the directive is claimed.
     A Refused goes to cmd_launch, which records it."""
@@ -495,6 +878,10 @@ def _claim_worker(paths, n, job_key, did, stage, directive, job, record):
     if not isinstance(io_dir, str) or not os.path.isabs(io_dir) or os.path.islink(io_dir) \
             or not os.path.isdir(io_dir):
         raise Refused(f"io_dir_missing directive={did}")
+    # The worker's FLOW_STATE_DIR, <io_dir>/../state: made 0700 when missing
+    # (a job prepare made before phase 1c has none), refused when a link or
+    # a file is in its place.
+    jobs.job_state_dir(io_dir)
     worktree = job.get("worktree")
     if not isinstance(worktree, str) or not os.path.isabs(worktree) or os.path.islink(worktree) \
             or not os.path.isdir(worktree):
@@ -506,14 +893,27 @@ def _claim_worker(paths, n, job_key, did, stage, directive, job, record):
         raise Refused(f"stage_budget_unset stage={stage}")
     spent = (job.get("cost") or {}).get("stage_usd", {}).get(stage, 0)
     allowance = jobs.turn_allowance(job)
-    limit = jobs.launch_limit(budget, spent, allowance)
+    # The hold reserve comes out of the run's share of the stage budget, not
+    # above it (plan 1c B13 step 3, amendments A.10): the run is given limit
+    # + reserve, so its total stays inside min(third, budget - spent).
+    reserve = jobs.hold_reserve(record)
+    limit = jobs.launch_limit(budget, spent, allowance + reserve)
     if limit is None:
         return _not_started(paths, n, job_key, directive, "stage_budget_exhausted",
-                            jobs.stage_budget_line(stage, budget, spent, allowance))
+                            jobs.stage_budget_line(stage, budget, spent, allowance, reserve))
+    limit = limit + reserve
+    cap = directive.get("max_budget_cap_usd")
+    if not isinstance(cap, bool) and isinstance(cap, (int, float)) and cap > 0:
+        # Only the probes' scratch directives carry a cap (B2): their runs
+        # are bounded by it whatever the person's stage budgets are.
+        limit = min(limit, jobs.usd(cap))
     model = _model(directive, record)
     if not model:
         raise Refused(f"model_unknown directive={did} next: set flow.factory.worker.model or "
                       "run flow-factory.sh probe --platform")
+    status = _sandbox_checks(paths, n, job_key, did, directive, job, record, fetch)
+    if status is not None:
+        return status
     # in/ first: a refusal there leaves the tree as it was, so a retry
     # still finds the dirty tree and snapshots it.
     try:
@@ -569,6 +969,15 @@ def _claim_judge(paths, n, did, directive, record):
     directive["started_at"] = _utc()
     directive["model"] = model
     directive["timeout_seconds"] = _judge_timeout()
+    _write_checked(_directive_path(paths, n, did), directive, None)
+
+
+def _claim_prepare(paths, n, did, directive):
+    """Claim a prepare directive (plan 1c B7 step 2e): started_at only. Its
+    timeout_seconds, each bootstrap command's limit, is the one next wrote
+    (create_directive), not one fixed here; no worker attempt or budget is
+    charged to an engine directive (map-clones R12). Under the job lock."""
+    directive["started_at"] = _utc()
     _write_checked(_directive_path(paths, n, did), directive, None)
 
 
@@ -664,6 +1073,8 @@ class Launcher:
         self.paths = None
         self.proc = None
         self.pgid = None
+        # The qid of a run the worker_parked rule parked (plan 1c B13 step 3).
+        self.park_qid = None
         self.lease = None
         self.directive = self.job = None
         self.stream = None
@@ -675,6 +1086,10 @@ class Launcher:
         # The steps of _apply_locked done so far in this process, so a retry
         # after a failure part way does the rest and repeats none.
         self.apply_done = set()
+        # Taken around every job-lock hold of a prepare run, by the run and
+        # by its heartbeat thread alike: the job-lock bookkeeping is per
+        # process, so two threads must not hold it at once.
+        self.mutex = threading.Lock()
         self.paths = jobs.resolve(create=False)
         if os.path.realpath(self.paths.fdir) != os.path.realpath(fdir):
             raise Refused(f"factory_dir_mismatch marker={fdir} current={self.paths.fdir}")
@@ -737,7 +1152,10 @@ class Launcher:
         with jobs.job_lock(self.paths, self.n):
             directive = _read_json_or_raise(_directive_path(self.paths, self.n, self.did))
             job = jobs.read_job(self.paths, self.n)
-            if not isinstance(directive, dict) or not isinstance(job, dict) or not directive.get("started_at"):
+            # Not the job's current directive any more: the engine expired it
+            # (no lease within leaseSeconds) and made the stage's next one.
+            if not isinstance(directive, dict) or not isinstance(job, dict) or not directive.get("started_at") \
+                    or job.get("directive") != self.did:
                 raise Refused(f"directive_unknown directive={self.did}")
             self.directive = directive
             self.write_lease()
@@ -746,6 +1164,9 @@ class Launcher:
         self.interpreter = record.get("interpreter") or ""
         if directive.get("kind") == "judge":
             self.run_judge()
+            return
+        if directive.get("kind") == "directive" and directive.get("stage") == "prepare":
+            self.run_prepare(record)
             return
         plugin = ff.PLUGIN_ROOT
         stage = directive["stage"]
@@ -760,12 +1181,51 @@ class Launcher:
         claude = shutil.which("claude")
         if not claude:
             raise Refused(f"claude_missing directive={self.did}")
+        # The temp folder is made and checked again here, just before claude
+        # starts, since the claim's check ran in another process.
+        try:
+            tmp = jobs.make_worker_tmp(job["io_dir"])
+        except Refused as r:
+            words, nxt = _tmp_refusal_parts(r)
+            self.token_not_started("worker_tmp_refused", words, nxt)
+            return
         env = worker_env(dict(os.environ), record_interpreter=self.interpreter, install=plugin, job=job,
                          directive=directive, paths=self.paths, extra_names=extra, gh_repo=gh_repo)
-        cmd = worker_command(claude, install=plugin, job=job, directive=directive, model=directive["model"])
+        # The read-only token is read again here, in this process, and
+        # compared with the one P3 checked (plan 1c B9 step 3).
+        token, refusal = jobs.read_worker_token(record)
+        if refusal:
+            self.token_not_started(*refusal)
+            return
+        try:
+            write_gh_config(env["GH_CONFIG_DIR"], token, jobs.person_git_config(), env.get("GH_HOST"))
+            del token
+            self.run_worker(directive, job, record, plugin, env, stage, heartbeat, timeout, claude, tmp)
+        finally:
+            # Whatever the outcome, the token does not outlive the run.
+            jobs.remove_worker_token(job)
+
+    def run_worker(self, directive, job, record, plugin, env, stage, heartbeat, timeout, claude, tmp):
+        """Write the sandbox settings and the prompt, start claude, watch it
+        and finish the run (plan 2.10, B8)."""
+        # The sandbox settings are written anew before every run (plan B8
+        # step 2), so a worker's edit of the file never reaches the next one.
+        sandbox_file = settings_path(self.paths, self.n)
+        _atomic_write(sandbox_file, json.dumps(launch_settings(self.paths, job, record, tmp), indent=1) + "\n")
+        cmd = worker_command(claude, install=plugin, job=job, directive=directive, model=directive["model"],
+                             settings=sandbox_file)
         _real_dir(self.rdir)
         prompt_path = os.path.join(self.rdir, self.did + ".prompt.md")
-        _atomic_write(prompt_path, render_prompt(plugin, directive))
+        question_line = ""
+        if directive.get("start_mode") == "resume" and directive.get("cause_row") == "44":
+            # The answered questions rows 43 and 43qr recorded (plan 1c B13
+            # step 5); a record that cannot be read names nothing.
+            try:
+                question_line = fquestions.question_lines(self.paths, job, job.get("blocked_questions"))
+            except Exception:  # noqa: BLE001 - the prompt goes without the line
+                question_line = ""
+        _atomic_write(prompt_path, render_prompt(plugin, directive, question_line))
+        self.questions_at_start(job)
         self.stream = os.path.join(self.rdir, self.did + ".stream.jsonl")
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
         with open(prompt_path, "rb") as pin, \
@@ -787,6 +1247,19 @@ class Launcher:
                              heartbeat_at=_utc())
         timed_out = self.watch(timeout, heartbeat, stage)
         self.finish(timed_out)
+
+    def questions_at_start(self, job):
+        """The ids in the clone's question store before claude starts, into
+        the directive as questions_at_start (null when the store cannot be
+        read, so the post-stage check counts every question as the run's),
+        under the job lock (plan 1c B13 contract)."""
+        ids = fquestions.store_ids(self.paths, job)
+        with jobs.job_lock(self.paths, self.n):
+            path = _directive_path(self.paths, self.n, self.did)
+            directive = _read_json_or_raise(path)
+            directive["questions_at_start"] = ids
+            _write_checked(path, directive, None)
+        self.directive["questions_at_start"] = ids
 
     def run_judge(self):
         """The intake judge (plan B11 step 2): bin/flow-judge.sh --judge
@@ -832,6 +1305,63 @@ class Launcher:
                              heartbeat_at=_utc())
         timed_out = self.watch(timeout + JUDGE_MARGIN_SECONDS, heartbeat, "intake")
         self.finish(timed_out)
+
+    def run_prepare(self, record):
+        """The prepare directive (plan 1c B7), run in this process by
+        _flow_factory_prepare.run_prepare while a thread renews the lease's
+        heartbeat every heartbeatSeconds; then its result, written as a
+        judge's is: outcome completed with event stage_succeeded and
+        `prepared`, or outcome error with event stage_failed, the kind in
+        terminal_reason and its words in `detail`; nothing charged."""
+        heartbeat = jobs.setting("flow.factory.heartbeatSeconds")
+        heartbeat = heartbeat if isinstance(heartbeat, int) and not isinstance(heartbeat, bool) and heartbeat > 0 \
+            else 60
+        stop = threading.Event()
+
+        def beats():
+            while not stop.wait(heartbeat):
+                with self.mutex:
+                    self.beat()
+
+        import contextlib
+
+        @contextlib.contextmanager
+        def lock():
+            with self.mutex, jobs.job_lock(self.paths, self.n):
+                yield
+
+        def child(pid):
+            # Each bootstrap command's runner group, named in the lease as a
+            # worker's claude is, so a kill of the lease (a cancel, a row
+            # that leaves prepare, an expiry) reaches the command too.
+            start = lstart(pid) if pid else None
+            try:
+                with lock():
+                    self.write_lease(child_pid=pid, child_pgid=pid, child_start=start, heartbeat_at=_utc())
+            except Refused as r:
+                self.log(f"lease child not written: {r}")
+
+        beater = threading.Thread(target=beats, daemon=True)
+        beater.start()
+        try:
+            out = fprepare.run_prepare(self.paths, self.job, self.directive, record, lock=lock, on_child=child)
+        finally:
+            stop.set()
+            beater.join(timeout=HEARTBEAT_LOCK_SECONDS + 5)
+        failed = out["outcome"] != "completed"
+        event = "stage_failed" if failed else "stage_succeeded"
+        result = {"directive": self.did, "outcome": out["outcome"], "written_at": _utc(), "event": event,
+                  "session_id": None, "num_turns": None, "api_error_status": None, "is_error": None,
+                  "permission_denials": None, "terminal_reason": out["terminal_reason"], "charged_usd": None,
+                  "charge_basis": None, "total_cost_usd": None, "since_last_usd": None}
+        if failed:
+            result["detail"] = out["detail"] or out["terminal_reason"]
+        else:
+            result["prepared"] = out["prepared"]
+        self.log(f"prepare {out['outcome']} {out['terminal_reason'] or ''} {out['detail'] or ''}".rstrip())
+        none = {"charged_usd": None, "basis": None, "total_cost_usd": None, "since_last_usd": None}
+        self.apply(result, none, None, None, event, out["outcome"])
+        self.applied = True
 
     def finish_judge(self, timed_out):
         """The judge's result (plan 5.3 "Judge reply"): map_result over its
@@ -885,12 +1415,23 @@ class Launcher:
         began = time.monotonic()
         next_beat = began + heartbeat
         term_at = kill_at = None
+        # The stage timeout is suspended while a hold of this directive is
+        # held, for askHoldSeconds at most (plan 1c B13 step 3): the time
+        # spent held is added to the deadline.
+        cap = jobs.ask_hold_seconds() if self.directive.get("kind") == "worker" else 0
+        suspended, last, held, next_hold = 0.0, began, False, began
         while True:
             self.proc.poll()
             if self.proc.returncode is not None and not self.group_alive():
                 break
             now = time.monotonic()
-            if term_at is None and now >= began + timeout:
+            if cap and now >= next_hold:
+                held = self.hold_held()
+                next_hold = now + 1
+            if held and term_at is None:
+                suspended = min(float(cap), suspended + (now - last))
+            last = now
+            if term_at is None and now >= began + timeout + suspended:
                 self.log(f"stage timeout after {timeout} s: SIGTERM to group {self.pgid}")
                 self.signal_group(signal.SIGTERM)
                 term_at = now
@@ -912,10 +1453,95 @@ class Launcher:
                 pass
         return term_at is not None
 
+    def hold_held(self):
+        try:
+            return fquestions.held_for(self.paths, self.job_key, self.n, self.did)
+        except (OSError, ValueError):
+            return False
+
+    def question_rules(self, outcome, event):
+        """(outcome, event, detail) after the question rules, under the job
+        lock (plan 1c B13 contract). First worker_parked: when the io poll
+        record's last line printed PARK, its qid is checked with the scan's
+        reader (validate_hint; a qid that fails keeps today's mapping and the
+        detail names question_store_refused), its hold record written when
+        it has none, and when one of await's PARK conditions holds now from
+        engine-readable state (the hold, the heartbeat record, held_since,
+        the engine's count plus the lines past poll_bytes) the hold is parked
+        and the event is worker_parked. Then, for stage_succeeded only, the
+        post-stage check: a Blocking: yes question the run stored with no
+        engine answer, a hold still held with none, or a store that cannot be
+        read fails the stage (outcome error, question_unanswered or
+        question_store_unreadable)."""
+        detail = None
+        with jobs.job_lock(self.paths, self.n):
+            job = jobs.read_job(self.paths, self.n)
+            if not isinstance(job, dict):
+                raise Refused(f"job_unreadable job=issue-{self.n}")
+            qid = fquestions.hint_qid(job)
+            if qid and (fquestions.hold_of(self.paths, job.get("key"), qid) or {}).get("hold") == "answered":
+                # The engine answered it (rows 67c, 44): the PARK line is an
+                # earlier run's, as when a run resumed after a park reads
+                # the answer from the store and never calls await (plan 1c
+                # B14), so it is no hint.
+                qid = None
+            if qid:
+                q, why = fquestions.validate_hint(self.paths, job, qid)
+                if q is None:
+                    detail = f"question_store_refused qid={qid} reason={why}"
+                else:
+                    rec = fquestions.hold_of(self.paths, job["key"], qid) or fquestions.write_raised(
+                        self.paths, job, q, directive=self.did, stage=self.directive["stage"])
+                    heartbeat = os.path.lexists(os.path.join(self.paths.fdir, "executors", "interactive.json"))
+                    if fquestions.park_due(rec, heartbeat, fquestions.launcher_polls(job, rec)):
+                        if rec.get("hold") != "parked":
+                            fquestions.set_hold(self.paths, job, qid, hold="parked")
+                        self.park_qid = qid
+                        self.log(f"worker_parked qid={qid}")
+                        return outcome, "worker_parked", None
+            if event == "stage_succeeded":
+                bad, why = fquestions.unanswered(self.paths, job, self.directive.get("questions_at_start"))
+                if why:
+                    return "error", "stage_failed", why if why.startswith("question_") \
+                        else f"question_store_unreadable ({why})"
+                if bad:
+                    return "error", "stage_failed", "question_unanswered " + " ".join("qid=" + x for x in bad)
+        return outcome, event, detail
+
+    def sandbox_failed(self, events, result):
+        """Whether the run shows Claude Code's sandbox could not start (plan B8
+        step 4): claude exited non-zero before any event with the word on
+        stderr, or a run with no successful result got a tool result marked
+        as an error that starts with the documented text of a sandbox that
+        failed to initialize. A worker's own output quoting the text is not
+        such a tool result, and a run that succeeded is never read so."""
+        rc = self.proc.returncode if self.proc is not None else None
+        if not events:
+            if not (isinstance(rc, int) and rc > 0):
+                return False
+            try:
+                with open(os.path.join(self.rdir, self.did + ".stderr.log"), "rb") as f:
+                    err = f.read(64 * 1024).decode("utf-8", "replace")
+            except OSError:
+                err = ""
+            err = err.replace(settings_path(self.paths, self.n), "").replace("sandbox-settings", "")
+            return bool(SANDBOX_START_FAILED.search(err))
+        if isinstance(result, dict) and result.get("is_error") is False:
+            return False
+        for e in events:
+            content = ff.event_message(e).get("content") if e.get("type") == "user" else None
+            for c in content if isinstance(content, list) else []:
+                if isinstance(c, dict) and c.get("type") == "tool_result" and c.get("is_error") is True \
+                        and ff.result_text(c.get("content")).lstrip().startswith(SANDBOX_FAILED_TEXT):
+                    return True
+        return False
+
     def outcome(self, result, timed_out):
         """(outcome, event) of the run (plan T7 step 2.6)."""
         if timed_out:
             return "timeout", "stage_failed"
+        if self.sandbox_failed(ff.stream_events(self.stream), result):
+            return "not_started", None
         if not isinstance(result, dict):
             rc = self.proc.returncode
             return ("killed" if isinstance(rc, int) and rc < 0 else "no_result"), "stage_failed"
@@ -938,12 +1564,28 @@ class Launcher:
         result = ff.result_event(self.stream)
         init = ff.init_event(events)
         outcome, event = self.outcome(result, timed_out)
+        detail = None
+        if event is not None and outcome != "timeout":
+            try:
+                outcome, event, detail = self.question_rules(outcome, event)
+            except Exception as e:  # noqa: BLE001 - any failure fails the check closed
+                self.log(f"question rules failed: {type(e).__name__}: {e}")
+                if event == "stage_succeeded":
+                    outcome, event = "error", "stage_failed"
+                detail = "question_store_unreadable (the question check failed)"
+        if outcome == "not_started":
+            self.sandbox_not_started(events)
+            if not events:
+                result = None
         resumed = (job.get("sessions") or {}).get(stage) if mode == "resume" else None
         sid = (init or {}).get("session_id") if isinstance((init or {}).get("session_id"), str) else None
         sid = sid or (resumed if mode == "resume" else directive.get("session_id"))
         allowance = jobs.turn_allowance(job)
         previous = (job.get("last_session_total") or {}).get(resumed) if resumed else None
         charge = jobs.charge_run(result, mode, previous, directive["max_budget_usd"], allowance)
+        if outcome == "not_started" and not events:
+            # claude never started a session: nothing to charge.
+            charge = {"charged_usd": None, "basis": None, "total_cost_usd": None, "since_last_usd": None}
         dearest = jobs.dearest_turn(self.stream)
         r = result if isinstance(result, dict) else {}
 
@@ -961,6 +1603,10 @@ class Launcher:
                   "since_last_usd": _num(charge["since_last_usd"])}
         if record["num_turns"] is not None and record["num_turns"] < 0:
             record["num_turns"] = None
+        if detail:
+            record["detail"] = detail
+        if self.park_qid:
+            record["parked_qid"] = self.park_qid
         if not (os.path.isfile(self.interpreter) and os.access(self.interpreter, os.X_OK)):
             self.shell_report(record)
             return
@@ -968,6 +1614,45 @@ class Launcher:
         self.applied = True
         if outcome == "usage_limit":
             self.pause()
+
+    def token_not_started(self, reason, words, nxt):
+        """A launch the worker token stopped in this process, before claude
+        started: the directive's not_started_reason, a launch_not_started
+        event and a not_started result (no event, no charge), under the job
+        lock (plan 1c B9 step 3)."""
+        line = f"FACTORY_REFUSED={reason} directive={self.did}{' ' + words if words else ''} next: {nxt}"
+        with jobs.job_lock(self.paths, self.n):
+            path = _directive_path(self.paths, self.n, self.did)
+            directive = _read_json_or_raise(path)
+            directive["not_started_reason"] = reason
+            _write_checked(path, directive, None)
+            jobs.append_event(self.paths, self.n, {"type": "launch_not_started", "job": self.job_key,
+                                                   "directive": self.did, "reason": reason, "detail": line})
+            _real_dir(self.rdir)
+            _write_checked(os.path.join(self.rdir, self.did + ".json"), {
+                "directive": self.did, "outcome": "not_started", "written_at": _utc(), "event": None,
+                "session_id": None, "num_turns": None, "api_error_status": None, "is_error": None,
+                "permission_denials": None, "terminal_reason": None, "charged_usd": None, "charge_basis": None,
+                "total_cost_usd": None, "since_last_usd": None}, "result")
+        self.applied = True
+        self.log(line)
+
+    def sandbox_not_started(self, events):
+        """A run the sandbox stopped: the directive's not_started_reason and a
+        launch_not_started event, under the job lock, so the next pass sees a
+        refused directive (no attempt counted) and waits syncIntervalSeconds
+        before another (plan B8 steps 3a and 4)."""
+        line = (f"FACTORY_REFUSED=sandbox_unavailable directive={self.did} "
+                + ("claude_exited_before_any_event" if not events else "sandbox_failed_to_initialize"))
+        with jobs.job_lock(self.paths, self.n):
+            path = _directive_path(self.paths, self.n, self.did)
+            directive = _read_json_or_raise(path)
+            directive["not_started_reason"] = "sandbox_unavailable"
+            _write_checked(path, directive, None)
+            jobs.append_event(self.paths, self.n, {"type": "launch_not_started", "job": self.job_key,
+                                                   "directive": self.did, "reason": "sandbox_unavailable",
+                                                   "detail": line})
+        self.log(line)
 
     def apply(self, record, charge, dearest, sid, event, outcome):
         """Under the job lock: the result file, the job's cost and session,
@@ -1031,8 +1716,10 @@ class Launcher:
             self.apply_done.add("charge_event")
         if event and "pending" not in self.apply_done:
             caller = {"pid": self.pid, "start": self.start or "", "ancestry": ancestry_pids(self.pid)}
-            jobs.store_pending(self.paths, self.n, event, {"directive": self.did, "outcome": outcome},
-                               "launcher", caller, {})
+            args = {"directive": self.did, "outcome": outcome}
+            if event == "worker_parked":
+                args["qid"] = self.park_qid
+            jobs.store_pending(self.paths, self.n, event, args, "launcher", caller, {})
             self.apply_done.add("pending")
 
     def pause(self):

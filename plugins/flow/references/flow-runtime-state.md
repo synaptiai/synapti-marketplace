@@ -32,7 +32,11 @@ The flow plugin's runtime layer stores project-local execution state in the runt
 .claude/*.lock
 .flow/watch/
 <journal dir>/auto-log/
+<journal dir>/*.lock
+.flow/goals/*.lock
 ```
+
+The two lock lines cover the `<journal dir>/issue-N.md.lock` that `bin/journal-append.sh` leaves beside a journal and the `<id>.goal.yaml.lock` that `bin/flow-goal-record.sh` leaves beside a goal file.
 
 It does not ignore `.flow/runs/`. Add that line yourself to keep run records out of commits:
 
@@ -54,6 +58,20 @@ Rationale:
 - **`triggers/`** holds `<id>.trigger.yaml` files, the shared trigger configs. Flow reads only files with that suffix; it has no per-developer trigger file.
 
 Teams wanting fully-private goals add `.flow/goals/` to their personal `.gitignore`. The helper writes don't depend on git state.
+
+## The factory's job clones
+
+The factory (`bin/flow-factory.sh`) runs each job in a clone of its own, outside the repository, in the worker area: `<root>/<owner>_<repo>-<12 hex digits>/`, where the root is `flow.factory.worktreeRoot`, else `$XDG_STATE_HOME/flow-factory`, else `~/.local/state/flow-factory`, and the hex digits are the start of the sha256 of the main checkout's real path. Below it, `worktrees/issue-N/` is job N's clone and `jobs/issue-N/` holds its `io/in`, `io/out` and `state` folders (mode 0700). A worker also gets a short temp folder of its own outside the worker area, `/tmp/ffj-<12 hex digits>` (the start of the sha256 of the job's `io` folder path, mode 0700), named by `CLAUDE_CODE_TMPDIR`; a launch is refused while a link, a file or another user's folder is in its place, and the folder is removed when the job ends. The prepare step writes two ignore rules into each clone, so the files flow leaves there never make its tree dirty: `<runtime dir>/runs/.gitignore` holding `*`, and these lines in the clone's `.git/info/exclude`, each added once:
+
+```
+<runtime dir>/goals/*.lock
+<runtime dir>/watch/
+.claude/*.lock
+<journal dir>/*.lock
+<journal dir>/auto-log/
+```
+
+Neither is a tracked file, so neither reaches a commit.
 
 ## Atomic writes
 
@@ -88,6 +106,15 @@ The decision journal at `.decisions/issue-{N}.md` remains the primary audit trai
 | When did the goal transition from active to achieved? | `.decisions/issue-{N}.md` manifest (`goal-evaluation` artifact) |
 
 Every `.flow/` mutation that has long-term significance ALSO writes a journal manifest artifact (`goal-created`, `goal-evaluation`, `workflow-run`, `evidence-captured`, `trigger-fired`). The journal is the cross-PR, multi-session source of truth; `.flow/` is the in-flight working state.
+
+## The factory's session folder (outside `.flow/`)
+
+The flow factory keeps one folder per user outside any repository: `<state root>/flow-factory/sessions/modes/`, where `<state root>` is `$XDG_STATE_HOME` when it is an absolute path, else `~/.local/state`. It holds one record per Claude Code session, `<claude pid>-<k>.json`: the session's `claude` process id and start time, the session id, its permission mode, when the record was written, and, for a person command the session asked about, that command. `<k>` is the first 12 hex digits of the sha256 of the start time as `ps -o lstart=` prints it.
+
+- **Writers.** flow's PreToolUse hook for Bash (`hooks/scripts/tier-gate.sh`) writes a session's record on each `flow-factory.sh next`, `wait`, `runner start` and person command of that session, from any repository, before it decides on the command. The factory's engine (`bin/_flow_factory_executor.py`) rewrites a record only to remove the asked command once that call has used it. These are the only writers of a factory record that run outside the engine's own folder. The folders are made with mode 0700.
+- **Reader.** The engine reads the record of the session it runs in, found by its nearest `claude` ancestor process, under the root the factory's probe record names (`sessions_root`), never under its caller's `XDG_STATE_HOME` or `HOME`.
+- **Kept out.** A session's Bash command, Write, Edit or NotebookEdit naming a path that holds `flow-factory/sessions` or `sessions/modes` is denied in every repository; a factory worker is kept out by its sandbox settings.
+- **What remains.** A command that builds the path at run time is not seen by the hook's text match. A session that moves `HOME` or `XDG_STATE_HOME` for the first factory call that records the worker area records that root, and the hook then writes where the engine does not read, so no session counts as able to confirm until `flow-factory.sh probe --environment --reset-worker-area` is run in a terminal.
 
 ## What `.flow/` is NOT
 

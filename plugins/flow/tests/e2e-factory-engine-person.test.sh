@@ -63,9 +63,15 @@
 #        intent_confirmed line (R69, Q16); a changed item is asked about; a
 #        probe intent is confirmed, or is refused for the session first; a
 #        J/outbox linked while the prompt waits is written through
+#   PS-Q1 answer <q- id> stored for a job not waiting for it (another job's,
+#        a stale blocked list, an empty one), or refused for a
+#        worker stage's own held question (decisions Q1, plan 1c B14)
 #   PS18 answer NI-<k> needs --choice, resolves to one of two jobs that share
 #        the id, or is taken outside needs_info and needs_human (R11), or
 #        is read through a J/questions that is a symbolic link
+#   PS17n a session's confirm through a name pattern (bin/flow-fac*.sh), which
+#        flow's hook does not read outside a factory, releases the park:
+#        from a repository with no factory, or after cd <factory checkout>
 #   PS19 rebuild loses the 1b fields a transition or replayed line carries,
 #        the logged commands_seen and labels_set lists, or write_seq; takes
 #        head_sha from the clone (R52, carry item 1); or applies a field a
@@ -182,11 +188,13 @@ ps_mask_sids() {
 # pending events and events.jsonl in the artifact, with the values that change
 # from run to run (times, pids, start times, the host, the head, session ids,
 # the pending sequence numbers) written as fixed tokens, so two runs give the
-# same artifact.
+# same artifact. Each comment intent's sha256 is checked and masked first
+# (fe_mask_intents).
 ps_art_state() {
   local j="$PS_F/jobs/issue-${1:-7}" f
-  local walk='walk(if type == "object" then with_entries(if (.key | test("^(time|at|raised_at|created_at|updated_at|heartbeat_at|started_at|revoked_at|written_at|recorded_at|launcher_pid|launcher_start|child_pid|child_pgid|child_start|pid|pgid|start|ancestry|head_sha|host)$")) and .value != null and .value != "'"$PS_T0"'" then .value = "<masked>" else . end) else . end)'
+  local walk='walk(if type == "object" then with_entries(if (.key | test("^(time|at|through|vouch_at|raised_at|created_at|updated_at|heartbeat_at|started_at|revoked_at|written_at|recorded_at|launcher_pid|launcher_start|child_pid|child_pgid|child_start|pid|pgid|start|ancestry|head_sha|host)$")) and .value != null and .value != "'"$PS_T0"'" then .value = "<masked>" else . end) else . end)'
   ps_mask_sids "${1:-7}"
+  fe_mask_intents "${1:-7}"
   {
     printf -- '--- state of job issue-%s (times, pids, start times, the host and the head masked)\n' "${1:-7}"
     for f in "$j/job.json" "$j"/directives/*.json "$j"/results/*.json; do
@@ -254,8 +262,36 @@ def want(argv, body):
     # plan 2.2: sha256 over the argv elements joined by NUL, a NUL, then the body bytes.
     return hashlib.sha256(b'\0'.join(a.encode('utf-8') for a in argv) + b'\0' + body).hexdigest()
 PY
-ps_py() { fe_py "$PS_PRE
-$1"; }
+# ps_py <code> — the code after PS_PRE, under fe_py; then fe_mask_intents for
+# each job folder and P9 probe folder (each new comment intent's sha256
+# checked against the one computed from its argv and body, and masked), and
+# fe_mask_hashes on its output and on the expect* and h-* files the
+# scenarios write their hand-computed values to, so the sha256s computed
+# here (want) are written as tokens from here on.
+ps_py() {
+  fe_py "$PS_PRE
+$1"
+  local rc="$E2E_RC" f
+  for f in "${PS_F:-$E2E_DIR/none}"/jobs/issue-* "$E2E_DIR"/state/flow-factory/probe/P9-*; do
+    [ -d "$f/outbox" ] && fe_mask_intents "$f"
+  done
+  fe_mask_hashes
+  for f in "$E2E_DIR"/expect* "$E2E_DIR"/h-*; do
+    [ -f "$f" ] && fe_mask_hashes "$(cat "$f")"
+  done
+  E2E_RC="$rc"
+}
+# ps_heartbeat <session> — the session stub's default-mode record and the
+# heartbeat the engine's writer makes from it below the stub.
+ps_heartbeat() {
+  fe_session_stub "$1" default "$(fe_python)" -E -c "import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import _flow_factory_jobs as jobs
+import _flow_factory_executor as fexec
+print('heartbeat', fexec.write_heartbeat(jobs.resolve(create=False)) is not None)" "$E2E_ACTIVE_PLUGIN/bin"
+  e2e_expect_line "heartbeat True"
+}
 
 # ---------------------------------------------------------------- PS1
 if ps_run PS1; then
@@ -450,11 +486,15 @@ e2e_run_bin CLAUDECODE=1 bin/flow-factory.sh answer q1 --choice 1 --text hi
 e2e_expect_equal 4 "$E2E_RC" "(a) exit status"
 e2e_expect_equal "PERSON_CONFIRM_REQUIRED next: run flow-factory.sh answer q1 --choice 1 --text hi in a terminal" "$E2E_OUT" "(a) stdout"
 e2e_expect_equal 0 "$(ps_pending_count)" "(a) pending files"
-e2e_run_bin CLAUDECODE=1 CLAUDE_SESSION_ID=s-ps7 bin/flow-factory.sh answer q1 --choice 1
+# (b) runs below a session stub (a claude-named ancestor, CLAUDE_SESSION_ID
+# unset): the channel is the session's own mode record's session_id (plan
+# 1c B15 step 3), never an environment variable.
+fe_session_stub s-ps7 auto env CLAUDE_SESSION_ID=other "$PS_W" answer q1 --choice 1
 e2e_expect_equal 0 "$E2E_RC" "(b) exit status ($E2E_ERR)"
 e2e_expect_equal "RAISED person_answer job=issue-7-j1" "$E2E_OUT" "(b) stdout"
 PS_P=$(find "$PS_J/pending" -name '*-person_answer.json' 2>/dev/null | head -n 1)
 e2e_expect_equal "session:s-ps7 q1 1 false" "$(ps_jq "$PS_P" '"\(.channel) \(.args.qid) \(.args.choice) \(.facts.unvouched_session_action)"')" "(b) pending channel, args, fact"
+fe_session_stub_end s-ps7
 rm -f "$PS_P"
 fe_detached "$PS_W" answer q1 --choice 1
 e2e_expect_equal 4 "$E2E_RC" "(c) exit status"
@@ -477,6 +517,67 @@ e2e_expect_equal 4 "$E2E_RC" "(e) exit status"
 e2e_expect_line "PERSON_CONFIRM_REQUIRED next: run flow-factory.sh cancel 7 in a terminal"
 e2e_expect_no_out "type the job key"
 e2e_expect_equal 0 "$(ps_pending_count)" "(d), (e) pending files"
+fe_new ps7-session-reject
+# Source: plan 1c B15 PS7 (CLAUDE_SESSION_ID unset; a default-mode record
+# written with --asked for that reject call accepts it on channel
+# session:<the record's session_id>; an auto-mode record with --asked, no
+# record, and an auto-mode stub whose CLAUDE_SESSION_ID names a default-mode
+# session are refused); person_channels L38; decisions O10. The heartbeat is
+# the session's own (T:facts.unvouched_session_action: "the session's
+# heartbeat record shows permission mode default").
+e2e_describe "job 7 in needs_human; s1 writes its default heartbeat; reject 7 from s2 (auto, asked), from s3 (no record), from s4 (auto, asked, CLAUDE_SESSION_ID=s1), then from s1 (default, asked)"
+ps_seed
+fe_enable
+fe_job 7 needs_human "d['reason'] = 'attempts_exhausted'; d['blocked_stage'] = 'build'"
+ps_heartbeat s1
+PS_REQ="PERSON_CONFIRM_REQUIRED next: run flow-factory.sh reject 7 in a terminal"
+fe_session_stub --asked 'reject 7' s2 auto "$PS_W" reject 7
+e2e_expect_equal "4 $PS_REQ" "$E2E_RC $E2E_OUT" "an auto-mode record asked for the call"
+fe_session_stub --no-mode s3 default "$PS_W" reject 7
+e2e_expect_equal "4 $PS_REQ" "$E2E_RC $E2E_OUT" "no record"
+fe_session_stub --asked 'reject 7' s4 auto env CLAUDE_SESSION_ID=s1 "$PS_W" reject 7
+e2e_expect_equal "4 $PS_REQ" "$E2E_RC $E2E_OUT" "an auto-mode session naming s1 in CLAUDE_SESSION_ID"
+e2e_expect_equal 0 "$(ps_pending_count)" "pending files after the refusals"
+fe_session_stub --asked 'reject 7' s1 default "$PS_W" reject 7
+e2e_expect_equal "0 RAISED person_reject job=issue-7-j1" "$E2E_RC $E2E_OUT" "a default-mode record asked for the call ($E2E_ERR)"
+PS_P=$(find "$PS_J/pending" -name '*-person_reject.json' 2>/dev/null | head -n 1)
+e2e_expect_equal "session:s1 false" "$(ps_jq "$PS_P" '"\(.channel) \(.facts.unvouched_session_action)"')" "the stored reject"
+for s in s1 s2 s3 s4; do fe_session_stub_end "$s"; done
+fi
+
+# ---------------------------------------------------------------- PS7s
+if ps_run PS7s; then
+_flow_test_begin "person: while the interactive group is stale every in-session person action is refused and no question is held (PS7s)"
+fe_new ps7s-stale
+# Source: plan 1c B15 PS7s; design execution_model L146 and phasing L28
+# (stale interactive group: in-session person actions refused with
+# PERSON_CONFIRM_REQUIRED; question holding off); T:67b.
+PS_QA=q-20261126T100000Z-aaaaaa
+e2e_describe "the interactive group keyed to claude 2.1.300; job 7 in needs_human; job 8 in build holding $PS_QA (hand-written hold record) with a stored question_stored; s1's default heartbeat; reject 7 from s1 asked; a headless pass; answer $PS_QA --choice 1 from s1"
+PS_RECORD_EDITS="d['groups']['interactive']['keyed_on']['claude_version'] = '2.1.300 (Claude Code)'" ps_seed
+fe_enable
+fe_job 7 needs_human "d['reason'] = 'attempts_exhausted'; d['blocked_stage'] = 'build'"
+fe_job 8 build "d['vouch_at'] = '2026-11-16T00:00:00Z'; d['directive'] = 'issue-8-j1-build-1'"
+fe_directive issue-8-j1-build-1
+mkdir -p "$PS_F/jobs/issue-8/questions" "$PS_F/jobs/issue-8/pending"
+jq -n --arg q "$PS_QA" '{job: "issue-8-j1", id: $q, text: "Which port?", stage: "build", directive: "issue-8-j1-build-1",
+  hold: null, held_since: null, polls: 0, poll_bytes: 0, answer_event: null}' > "$PS_F/jobs/issue-8/questions/$PS_QA.json"
+jq -n --arg q "$PS_QA" '{event: "question_stored", args: {qid: $q}, channel: "launcher",
+  caller: {pid: 4242, start: "Mon Nov 16 00:00:00 2026", ancestry: [4242, 1]}, facts: {},
+  raised_at: "2026-11-16T00:00:00Z"}' > "$PS_F/jobs/issue-8/pending/00000000000000000001-question_stored.json"
+ps_heartbeat s1
+fe_session_stub --asked 'reject 7' s1 default "$PS_W" reject 7
+e2e_expect_equal "4 PERSON_CONFIRM_REQUIRED next: run flow-factory.sh reject 7 in a terminal" "$E2E_RC $E2E_OUT" "reject 7 while stale"
+e2e_expect_equal 0 "$(ps_pending_count 7)" "job 7's pending files"
+fe_e "$FE_FIXTURES/seam/ordinary.json" next --executor headless
+e2e_expect_equal 0 "$E2E_RC" "the headless pass ($E2E_ERR)"
+e2e_expect_equal 67b "$(jq -r 'select(.type == "transition" and .event == "question_stored") | .row' "$PS_F/jobs/issue-8/events.jsonl" | tail -n 1)" "the question_stored row"
+e2e_expect_equal 0 "$(ps_pending_count 8)" "job 8's pending files after the pass"
+fe_e "$FE_FIXTURES/seam/ordinary.json" next --executor headless
+fe_session_stub s1 default "$PS_W" answer "$PS_QA" --choice 1
+e2e_expect_equal "4 PERSON_CONFIRM_REQUIRED next: run flow-factory.sh answer $PS_QA --choice 1 in a terminal" "$E2E_RC $E2E_OUT" "answer --choice while stale"
+e2e_expect_equal 0 "$(ps_pending_count 8)" "job 8's pending files after the answer"
+fe_session_stub_end s1
 fi
 
 # ---------------------------------------------------------------- PS8
@@ -534,9 +635,10 @@ PS_T0N=$(ps_now)
 ( fe_person_terminal issue-7-j1 "$PS_W" cancel 7 >/dev/null 2>&1 ) &
 PS_BG=$!
 fe_bg n1 fe_e ordinary.json next --executor headless
-# next prints wait or done by which of the two takes the job first; either is
-# right here, and nothing below reads it, so the artifact names both.
-fe_wait_for 12 "[ -f '$E2E_DIR/bg-n1.rc' ]" && perl -pi -e 's/^(wait|done)$/<wait or done>/' "$E2E_DIR/bg-n1.out"
+# next prints wait or done, and the status line before it, by which of the
+# two takes the job first; either is right here, and nothing below reads
+# them, so the artifact names both.
+fe_wait_for 12 "[ -f '$E2E_DIR/bg-n1.rc' ]" && perl -pi -e 's/^(wait|done)$/<wait or done>/; s/^\{"status":.*\}$/<a status line, by which of the two took the job first>/' "$E2E_DIR/bg-n1.out"
 fe_bg_wait n1 12
 wait "$PS_BG"
 PS_T1N=$(ps_now)
@@ -936,10 +1038,12 @@ ps_art_state 7
 # registered for cleanup. (Observed on darwin: killpg gives EPERM for the
 # zombie's group.)
 ps13c_zombie_group() {
+  # 300 s: the scenario's three launches each fetch the base and run the
+  # sandbox self-test first (plan 1c B8), and the group must outlive them.
   fe_bg zombie fe_py "import subprocess, time
-p = subprocess.Popen(['sleep', '60'], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+p = subprocess.Popen(['sleep', '300'], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 print(p.pid, flush=True)
-time.sleep(60)"
+time.sleep(300)"
   fe_wait_for 10 "[ -s '$E2E_DIR/bg-zombie.out' ]" || return 1
   PS_Z=$(head -n 1 "$E2E_DIR/bg-zombie.out")
   _fe_register "$PS_Z"
@@ -1020,8 +1124,10 @@ fe_e ordinary.json next --executor headless
 e2e_expect_equal 0 "$E2E_RC" "pass 3 exit status ($E2E_ERR)"
 fe_gh api_repos_flow-e2e_scratch_pulls_12 "{\"state\":\"open\",\"merged\":false,\"merged_at\":null,\"head\":{\"sha\":\"$PS_B40\"}}"
 # No default_unbuilt: an unbuilt fact has no value, as without the seam, so
-# github_change in needs_human is blocked and the change stays pending.
-printf '%s\n' '{"unbuilt": {"*": {"executor_can_confirm": true}}}' > "$E2E_DIR/blocking.json"
+# github_change in needs_human is blocked and the change stays pending. The
+# one fact named is a 1d fact that pair does not read (plan 1c B12 made the
+# 1c fact named here before a built one, which a seam may not give).
+printf '%s\n' '{"unbuilt": {"*": {"spec_approval_required": false}}}' > "$E2E_DIR/blocking.json"
 fe_e "$E2E_DIR/blocking.json" next --executor headless
 e2e_expect_equal 0 "$E2E_RC" "pass 4 exit status ($E2E_ERR)"
 e2e_expect_equal "39ld 66b 39ld 66b 43o" "$(ps_rows)" "rows of the live job"
@@ -1580,6 +1686,49 @@ e2e_expect_equal 0 "$(ps_pending_count 7)" "pending files"
 e2e_expect_equal waiting_operator "$(ps_jq "$PS_J/job.json" .state)" "state"
 fi
 
+# ---------------------------------------------------------------- PS17n
+if ps_run PS17n; then
+_flow_test_begin "person: confirm through a name pattern from a session in a repository with no factory is refused by the engine (PS17n)"
+fe_new ps17n-pattern-no-factory
+# Source: impl-notes "B11 hook role" (q-20261125T134642Z-39294d): outside a
+# factory flow's PreToolUse hook reads only a literal engine name, so a
+# person call through a pattern from a repository with no factory is left
+# to the engine, which refuses it in a session whatever the hook does;
+# design person_channels L37-L38 (a claude ancestor is a session; confirm
+# from a session prints PERSON_CONFIRM_REQUIRED, exit 4); plan 2.3 confirm
+# case 1 (the parked job's pending intent is what confirm would release).
+# Inferred: from the repository with no factory the engine finds no factory
+# directory, so no probe record, for the cwd and refuses before any intent
+# is read (FACTORY_REFUSED=no_probe_record, exit 5, as observed).
+e2e_describe "job 7 parked by row 40 on its assign_label intent P; a session (claude-named ancestor) whose cwd is a repository with no factory runs <plugin>/bin/flow-fac*.sh confirm P there, then cd <factory checkout> && <plugin>/bin/flow-fac*.sh confirm P"
+ps_seed
+fe_enable
+fe_job 7 prepare
+ps_assign 7
+ps_waiting 7 issue-7-j1-40-1
+( _e2e_git_env; cd "$E2E_DIR" && git init -q own ) || _flow_assert_fail "$E2E_NAME: could not make the repository with no factory"
+e2e_expect_equal no "$([ -e "$E2E_DIR/own/.flow" ] && echo yes || echo no)" "the repository with no factory has no runtime folder"
+PS_GLOB="$E2E_ACTIVE_PLUGIN/bin/flow-fac*.sh"
+# The pattern resolves to the engine's wrapper and to nothing else.
+e2e_expect_equal "$PS_W" "$(cd "$E2E_DIR/own" && for f in $PS_GLOB; do printf '%s\n' "$f"; done)" "the pattern's one match"
+fe_session_stub s1 default /bin/bash -c 'cd "$1" && '"$PS_GLOB"' confirm issue-7-j1-40-1' ps17n "$E2E_DIR/own"
+e2e_expect_equal 5 "$E2E_RC" "from the repository with no factory: exit status ($E2E_ERR)"
+e2e_expect_equal "FACTORY_REFUSED=no_probe_record next: run the phase 0 probes" "$E2E_OUT" "from the repository with no factory: stdout"
+e2e_expect_no_out "RAISED person_confirm"
+e2e_expect_no_out "type the job key"
+e2e_expect_equal 0 "$(ps_pending_count 7)" "pending files after the call from the repository with no factory"
+e2e_expect_equal waiting_operator "$(ps_jq "$PS_J/job.json" .state)" "state after the call from the repository with no factory"
+fe_session_stub s1 default /bin/bash -c 'cd "$1" && cd "$2" && '"$PS_GLOB"' confirm issue-7-j1-40-1' ps17n "$E2E_DIR/own" "$E2E_REPO"
+e2e_expect_equal 4 "$E2E_RC" "cd <factory checkout> &&: exit status ($E2E_ERR)"
+e2e_expect_line "PERSON_CONFIRM_REQUIRED next: run flow-factory.sh confirm issue-7-j1-40-1 in a terminal"
+e2e_expect_no_out "RAISED person_confirm"
+e2e_expect_no_out "type the job key"
+e2e_expect_equal 0 "$(ps_pending_count 7)" "pending files after cd <factory checkout> &&"
+e2e_expect_equal waiting_operator "$(ps_jq "$PS_J/job.json" .state)" "state after cd <factory checkout> &&"
+e2e_expect_equal issue-7-j1-40-1 "$(ps_jq "$PS_J/job.json" .pending_intent.id)" "the pending intent after both calls"
+fe_session_stub_end s1
+fi
+
 # ---------------------------------------------------------------- PS18
 if ps_run PS18; then
 _flow_test_begin "person: answer NI-<k> --text in needs_info, without --choice, refusing an id two jobs share (PS18, R11, AC5)"
@@ -1782,6 +1931,75 @@ e2e_expect_equal 5 "$E2E_RC" "rebuild exit status"
 e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -c '^FACTORY_REFUSED=factory_dir_refused .*jobs')" "one factory_dir_refused line naming jobs"
 e2e_expect_no_out "type the job key"
 e2e_expect_equal absent "$([ -e "$E2E_DIR/elsewhere/jobs/issue-7/job.json.bak" ] && echo present || echo absent)" "job.json.bak behind the link"
+fi
+
+# ---------------------------------------------------------------- PS-Q1
+if ps_run PSQ1; then
+_flow_test_begin "person: answer <q- id> counts only for a held question of a worker stage or a parked job's blocked question (PS-Q1, decisions Q1)"
+fe_new psq1-answer-worker-question
+# Source: plan 1c B14 contract (a terminal or session answer to a q- id is
+# accepted only when the job is in needs_human with reason question and the
+# qid is in its blocked_questions, or the job is in a worker stage and the
+# qid has this job's hold record; any other is refused before a pending
+# event is written); T:67c (person_answer in build); design person_channels
+# L40 (answer --choice from a session in any permission mode).
+QA=q-20261126T100000Z-aaaaaa
+QB=q-20261126T100000Z-bbbbbb
+ps_seed
+fe_enable
+fe_job 7 build "d['vouch_at'] = '$PS_T0'; d['build_started'] = True; d['directive'] = 'issue-7-j1-build-1'"
+fe_job 8 needs_human "d['vouch_at'] = '$PS_T0'; d['reason'] = 'attempts_exhausted'; d['blocked_stage'] = 'build'; d['blocked_questions'] = ['$QB']"
+# psq1_hold <n> <qid> <hold> — job n's hold record for qid (B12's layout).
+psq1_hold() {
+  mkdir -p "$PS_F/jobs/issue-$1/questions"
+  jq -n --arg j "issue-$1-j1" --arg q "$2" --arg h "$3" '{job: $j, id: $q, text: "Which port?", stage: "build",
+    directive: "\($j)-build-1", hold: $h, held_since: "2026-11-16T00:00:00Z", polls: 0, poll_bytes: 0,
+    answer_event: null}' > "$PS_F/jobs/issue-$1/questions/$2.json"
+}
+psq1_hold 7 "$QA" held
+psq1_hold 8 "$QB" parked
+e2e_describe "job 7 in build holding QA (hold held, blocked_questions null): answer QA --choice 2 from a terminal, then from a default-mode session: each stores one pending person_answer"
+fe_person_terminal issue-7-j1 "$PS_W" answer "$QA" --choice 2
+e2e_expect_equal 0 "$E2E_RC" "terminal: exit status ($E2E_OUT)"
+e2e_expect_line "RAISED person_answer job=issue-7-j1"
+PS_P=$(find "$PS_J/pending" -name '*-person_answer.json' 2>/dev/null | head -n 1)
+e2e_expect_equal "terminal $QA 2" "$(ps_jq "$PS_P" '"\(.channel) \(.args.qid) \(.args.choice)"')" "terminal: the pending event"
+rm -f "$PS_P"
+fe_session_stub s1 default "$PS_W" answer "$QA" --choice 2
+e2e_expect_equal 0 "$E2E_RC" "session: exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "RAISED person_answer job=issue-7-j1" "$E2E_OUT" "session: stdout"
+PS_P=$(find "$PS_J/pending" -name '*-person_answer.json' 2>/dev/null | head -n 1)
+e2e_expect_equal "session $QA 2" "$(ps_jq "$PS_P" '"\(.channel | split(":")[0]) \(.args.qid) \(.args.choice)"')" "session: the pending event"
+rm -f "$PS_P"
+fe_session_stub_end s1
+e2e_describe "answer QA --choice 2 --text hi from a terminal: a worker question's answer takes no text (impl-notes \"Lead decisions after wave 9b\" item 3): a usage line, exit 2, nothing stored"
+fe_person_terminal issue-7-j1 "$PS_W" answer "$QA" --choice 2 --text hi
+e2e_expect_equal 2 "$E2E_RC" "--text for a q- id: exit status ($E2E_OUT)"
+e2e_expect_equal 0 "$(find "$PS_J/pending" -name '*-person_answer.json' 2>/dev/null | wc -l | tr -d ' ')" "--text for a q- id: pending files of job 7"
+e2e_expect_no_out "type the job key"
+e2e_run_bin bin/flow-factory.sh answer "$QA" --choice 2 --text hi < /dev/null
+e2e_expect_equal "2|" "$E2E_RC|$E2E_OUT" "--text for a q- id without a terminal: exit status and stdout"
+e2e_expect_err "flow-factory.sh answer: --text is not taken for a worker question (q- id); give --choice only"
+e2e_describe "QB is job 8's, and job 8 is in needs_human with reason attempts_exhausted although blocked_questions still lists QB: refused with the ids it waits for (none), no pending event for job 8"
+PS_J8=$(jq -S . "$PS_F/jobs/issue-8/job.json")
+fe_person_terminal issue-8-j1 "$PS_W" answer "$QB" --choice 1
+e2e_expect_equal 3 "$E2E_RC" "stale list: exit status"
+e2e_expect_line "ANSWER_REFUSED=question_not_waiting job=issue-8-j1 qid=$QB state=needs_human waiting=none"
+e2e_expect_equal 0 "$(ps_pending_count 8)" "stale list: pending files of job 8"
+e2e_expect_no_out "type the job key"
+e2e_expect_equal "$PS_J8" "$(jq -S . "$PS_F/jobs/issue-8/job.json")" "stale list: job 8's job.json unchanged"
+e2e_describe "job 8 parked with reason question and blocked_questions [QB]: the answer is stored; then the same with blocked_questions [] is refused"
+fe_job 8 needs_human "d['vouch_at'] = '$PS_T0'; d['reason'] = 'question'; d['blocked_stage'] = 'build'; d['blocked_questions'] = ['$QB']"
+fe_person_terminal issue-8-j1 "$PS_W" answer "$QB" --choice 1
+e2e_expect_equal 0 "$E2E_RC" "parked: exit status ($E2E_OUT)"
+e2e_expect_line "RAISED person_answer job=issue-8-j1"
+e2e_expect_equal 1 "$(ps_pending_count 8)" "parked: pending files of job 8"
+find "$PS_F/jobs/issue-8/pending" -name '*.json' -delete
+fe_job 8 needs_human "d['vouch_at'] = '$PS_T0'; d['reason'] = 'question'; d['blocked_stage'] = 'build'; d['blocked_questions'] = []"
+fe_person_terminal issue-8-j1 "$PS_W" answer "$QB" --choice 1
+e2e_expect_equal 3 "$E2E_RC" "not blocked: exit status"
+e2e_expect_line "ANSWER_REFUSED=question_not_waiting job=issue-8-j1 qid=$QB state=needs_human waiting=none"
+e2e_expect_equal 0 "$(ps_pending_count 8)" "not blocked: pending files of job 8"
 fi
 
 _flow_test_summary

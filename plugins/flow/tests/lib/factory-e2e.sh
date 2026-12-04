@@ -27,6 +27,12 @@ if ! declare -F e2e_new >/dev/null 2>&1; then
 fi
 
 FE_FIXTURES="$REPO_ROOT/plugins/flow/tests/fixtures/factory"
+# The workers' read-only token the harness gives every scenario (plan 1c B9
+# step 6): the security stand-in fe_new installs answers it, fe_settings and
+# fe_enable name its Keychain service, and fe_record records its sha256
+# prefix as the one P3 checked.
+FE_TOKEN="fe-readonly-token-r1-3c9d71"
+FE_TOKEN_SERVICE="flow-e2e-readonly-token"
 # Processes the helpers started in the background: one `<pid>\t<start>` line
 # each. A file, because helpers called as $(...) run in a subshell.
 FE_PROCS="$E2E_ROOT/fe-procs"
@@ -79,6 +85,7 @@ _fe_scratch_env() {
   # scenario that wants its own state folder sets it in the command it runs.
   unset CLAUDE_CONFIG_DIR FLOW_USER_SETTINGS FLOW_STATE_DIR CLAUDE_HOOK_GOAL_JUDGE_MODE XDG_STATE_HOME
   unset HTTP_PROXY http_proxy HTTPS_PROXY https_proxy ALL_PROXY all_proxy NO_PROXY no_proxy
+  unset SANDBOX_RUNTIME
   unset TYPESAFE_API_KEY
   export CLAUDE_PLUGIN_ROOT="$E2E_ACTIVE_PLUGIN" PATH="$E2E_BIN:$PATH"
   export E2E_GH E2E_DIR
@@ -143,7 +150,8 @@ _fe_kill_group() {
 # its start time is the one recorded (a lease that records none is left
 # alone); then wait up to 5 s for them to be gone.
 _fe_cleanup() {
-  local f lpid lstart cpgid cstart pid start i alive
+  local f lpid lstart cpgid cstart pid start i alive t
+  FE_TMP_LEFT=()
   [ -n "${E2E_ROOT:-}" ] && [ -d "$E2E_ROOT" ] || return 0
   : > "$E2E_ROOT/fe-killed"
   while IFS= read -r -d '' f; do
@@ -169,8 +177,63 @@ _fe_cleanup() {
     [ -z "$alive" ] && break
     sleep 0.1
   done
+  # Each job's temp folder in /tmp (plan 1c B8), listed here while the job
+  # files exist and removed by _fe_tmp_cleanup after _e2e_cleanup: a launch
+  # that next started detached is in no lease, and one still running could
+  # make the folder again until the scratch folder it reads is gone.
+  while IFS= read -r -d '' f; do
+    t=$(fe_job_tmp "$(jq -r '.io_dir // empty' "$f" 2>/dev/null)")
+    [ -n "$t" ] && FE_TMP_LEFT+=("$t")
+  done < <(find "$E2E_ROOT" -name job.json -type f -print0 2>/dev/null)
+  # And each folder fe_job named when it seeded a job, whatever job.json
+  # holds by now.
+  if [ -f "$E2E_ROOT/fe-tmp-seeded" ]; then
+    while IFS= read -r t; do
+      case "$t" in /tmp/ffj-*) FE_TMP_LEFT+=("$t") ;; esac
+    done < "$E2E_ROOT/fe-tmp-seeded"
+  fi
 }
-trap '_fe_cleanup; _e2e_cleanup' EXIT
+
+# _fe_tmp_cleanup — remove each listed temp folder by its exact path: a link
+# or a file is removed, never followed; a folder of this user's is deleted
+# with find, which does not follow links inside it.
+_fe_tmp_cleanup() {
+  local t
+  for t in ${FE_TMP_LEFT[@]+"${FE_TMP_LEFT[@]}"}; do
+    if [ -L "$t" ] || [ -f "$t" ]; then rm -f "$t"
+    elif [ -d "$t" ] && [ -O "$t" ]; then find "$t" -delete 2>/dev/null
+    fi
+  done
+  return 0
+}
+
+# _fe_exit_cleanup — _fe_cleanup for the EXIT trap, run in a new bash, then
+# FE_TMP_LEFT read back from the list it writes. When the runner reading a
+# test file's output is killed (the goal Stop hook's 30 s timeout kills
+# `run.sh <file>`), the file's shell next writes into a pipe no one reads and
+# runs its EXIT trap while dying of that. In that shell bash 3.2 gives a
+# pipeline in a command substitution no output and status 141, and every
+# command substitution first prints the text the failed write left in the
+# output buffer, so _fe_kill_tree found no process to kill and _fe_lstart
+# matched no recorded start: the session stubs and their commands kept
+# running while _e2e_cleanup still removed the scratch root (the nine loops
+# of 2026-11-30). A new bash started from the trap has neither problem.
+_fe_exit_cleanup() {
+  local t list
+  FE_TMP_LEFT=()
+  [ -n "${E2E_ROOT:-}" ] && [ -d "$E2E_ROOT" ] || return 0
+  list="$E2E_ROOT/fe-tmp-left"
+  export -f _fe_cleanup _fe_kill_tree _fe_kill_group _fe_lstart _fe_is_ours fe_job_tmp
+  E2E_ROOT="$E2E_ROOT" FE_PROCS="$FE_PROCS" FE_TMP_LIST="$list" "${BASH:-bash}" -c \
+    '_fe_cleanup; printf "%s\n" ${FE_TMP_LEFT[@]+"${FE_TMP_LEFT[@]}"} > "$FE_TMP_LIST"' \
+    < /dev/null > /dev/null 2>&1
+  [ -f "$list" ] || return 0
+  while IFS= read -r t; do
+    [ -n "$t" ] && FE_TMP_LEFT+=("$t")
+  done < "$list"
+  return 0
+}
+trap '_fe_exit_cleanup; _e2e_cleanup; _fe_tmp_cleanup' EXIT
 
 # The interpreter the probe record names: the PYTHON= line of
 # `flow-factory.sh probe --resolve-python`, resolved once per test file with
@@ -219,8 +282,10 @@ fe_user_site() {
 # fe_new <name> — start a scenario: kill what the previous one left running,
 # e2e_new, unset the worker variables and the last scenario's world
 # (FE_WORLD), link the user site, and install the factory gh stub (with
-# gh_world.py and the interpreter it runs under, fe-gh-python) and the worker
-# claude stand-in (no knobs) over e2e.sh's.
+# gh_world.py and the interpreter it runs under, fe-gh-python), the worker
+# claude stand-in (no knobs) over e2e.sh's, the sandbox runner stand-in
+# (srt, normal mode), and the Keychain stand-in (security) answering
+# FE_TOKEN, so the real macOS security is never reached and Linux has one.
 fe_new() {
   _fe_cleanup
   e2e_new "$1"
@@ -232,7 +297,14 @@ fe_new() {
   mkdir -p "$E2E_BIN/fe-gh"
   cp "$FE_FIXTURES/worker/claude" "$E2E_BIN/claude"
   cp "$FE_FIXTURES/platform/claude_platform.py" "$E2E_BIN/claude_platform.py"
-  chmod +x "$E2E_BIN/gh" "$E2E_BIN/claude"
+  # The sandbox runner a worker launch's self-test finds by name on the PATH
+  # (plan 1c B8 step 5), in its normal mode; fe_sandbox_runner changes it.
+  local f
+  for f in srt srt_standin.py srt_gate.sh; do cp "$FE_FIXTURES/sandbox/$f" "$E2E_BIN/$f"; done
+  cp "$FE_FIXTURES/bin/security" "$E2E_BIN/security"
+  printf '%s\n' "$FE_TOKEN" > "$E2E_BIN/security-token"
+  chmod +x "$E2E_BIN/gh" "$E2E_BIN/claude" "$E2E_BIN/srt" "$E2E_BIN/security"
+  fe_mask_text "$FE_TOKEN" '<r1>'
 }
 
 # fe_wait_for <seconds> <shell test> — poll every 0.1 s until the test
@@ -356,6 +428,83 @@ fe_mask_random() {
   fe_mask_text "$(printf '%s' "$r" | tr '[:lower:]' '[:upper:]')" XXXXXX
 }
 
+# fe_mask_intents <n | folder> — for each comment intent in job issue-<n>'s
+# outbox (or in <folder>/outbox, with <folder>/events.jsonl: a P9 probe
+# folder) not checked yet in this scenario: compute its sha256 here, from the
+# item's argv and its body file (plan 2.2: the argv elements each followed by
+# a NUL, then the body), expect it to equal the item's sha256 and the sha256
+# of the intent_recorded line for that id, and mask it in the artifact as
+# <sha256 of <id>>, also in what the artifact already holds. An intent whose
+# item's sha256 is masked already was checked by an earlier call, before a
+# scenario could edit it on purpose. A comment's argv names its body file's
+# scratch path, so its sha256 differs per run; other kinds' do not, and are
+# left.
+fe_mask_intents() {
+  local j line id rec sha
+  case "$1" in
+    */*) j="$1" ;;
+    *) j="$(fe_factory_dir)/jobs/issue-$1" ;;
+  esac
+  [ -d "$j/outbox" ] || return 0
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    read -r id rec sha <<<"$line"
+    grep -qF "$rec	" "$E2E_DIR/masks" 2>/dev/null && continue
+    e2e_expect_equal "$sha $sha" "$rec $(jq -r --arg i "$id" 'select(.type == "intent_recorded" and .id == $i) | .sha256' "$j/events.jsonl" 2>&1 | tail -n 1)" \
+      "intent $id: the item's sha256 and its intent_recorded line's, against the sha256 of its argv and body computed here"
+    fe_mask_back "$sha" "<sha256 of $id>"
+  done < <("$(fe_python)" -I -c 'import glob, hashlib, json, os, sys
+for f in sorted(glob.glob(os.path.join(sys.argv[1], "*.json"))):
+    try:
+        it = json.load(open(f))
+        if it.get("kind") != "comment" or not it.get("body_file"):
+            continue
+        body = open(os.path.join(sys.argv[1], it["body_file"]), "rb").read()
+        sha = hashlib.sha256(b"\0".join(a.encode("utf-8") for a in it["argv"]) + b"\0" + body).hexdigest()
+    except Exception:
+        continue
+    print(it.get("id"), it.get("sha256"), sha)' "$j/outbox")
+}
+
+# fe_mask_hashes [text] — each sha256 (64 hex) in the text (default: the last
+# command's stdout and stderr) that the scenario has not masked yet is
+# masked in the artifact (also in what it already holds) as <sha256 #k>, k
+# counting from 1 in order of first appearance, so equal values keep equal
+# tokens. For a file whose
+# scenarios compute an intent's sha256 themselves (plan 2.2) and print it,
+# then compare the engine's output with it: a comment intent's sha256 covers
+# its body file's scratch path and differs per run, and the expectations
+# compare the values themselves.
+fe_mask_hashes() {
+  local h k
+  k=$(grep -c '<sha256 #' "$E2E_DIR/masks" 2>/dev/null) || k=0
+  while IFS= read -r h; do
+    [ -n "$h" ] || continue
+    grep -qF "$h	" "$E2E_DIR/masks" 2>/dev/null && continue
+    k=$((k + 1))
+    fe_mask_back "$h" "<sha256 #$k>"
+  done < <(if [ $# -gt 0 ]; then printf '%s\n' "$1"; else printf '%s\n%s\n' "${E2E_OUT:-}" "${E2E_ERR:-}"; fi \
+    | grep -oE '[0-9a-f]{64}' | awk '!seen[$0]++')
+}
+
+# fe_mask_approval — after the approval step (probe --environment
+# --approve-launch-context): expect its LAUNCH_CONTEXT_APPROVED line in the
+# last command's stdout to name the launchd_sha256 and cron_sha256 the probe
+# record's launch_context_approval holds, and mask both in the artifact (also
+# in what it already holds) as <launchd sha256> and <cron sha256>: the texts
+# they hash name scratch paths, so they differ per run.
+fe_mask_approval() {
+  local rec l c
+  rec="$(fe_factory_dir)/probes.json"
+  l=$(jq -r '.launch_context_approval.launchd_sha256 // empty' "$rec" 2>/dev/null)
+  c=$(jq -r '.launch_context_approval.cron_sha256 // empty' "$rec" 2>/dev/null)
+  fe_mask_back "$l" "<launchd sha256>"
+  fe_mask_back "$c" "<cron sha256>"
+  e2e_expect_equal "LAUNCH_CONTEXT_APPROVED launchd_sha256=$l cron_sha256=$c" \
+    "$(printf '%s\n' "${E2E_OUT:-}" | grep '^LAUNCH_CONTEXT_APPROVED ' | sed -n 1p)" \
+    "the approval step's line names the sha256s its record holds"
+}
+
 # _fe_in_scratch <command...> — run a command in the scratch environment in
 # the foreground, its output as the command's own. For the helpers' own
 # git and Python steps.
@@ -379,7 +528,16 @@ fe_factory_dir() {
 # Every probe group, entry and part is stamped with claude 2.1.325 (Claude
 # Code), model claude-opus-5-5 (platform and interactive groups), the gh
 # stub's version, the real git's version and fe_python's realpath and
-# version; every result is go except P8, which never ran. The probes and
+# version; every result is go except P8, which never ran. The platform group,
+# P16 and its parts carry keyed_on.worker_settings_sha256, the plugin under
+# test's worker_settings_fingerprint(). The environment group, P3 and its
+# parts carry keyed_on.worker_token_sha256, FE_TOKEN's prefix (plan 1c B9
+# step 6); P3 has no facts.worker_token, so the automatic environment re-run
+# sends no write check (fe_record_token_check adds one). sessions_root is
+# the scratch $HOME/.local/state, where a session's hook, run with the
+# scratch HOME and no XDG_STATE_HOME, writes its mode records; no worker_area
+# is written, so the first area call records the area (and sessions_root
+# again). The probes and
 # their parts are those of docs/flow-factory/probes.json. The statements edit
 # the dict d before it is written. Also gives the scratch repository its local
 # origin (fe_origin_local) when it has no origin or already has that one; an
@@ -392,6 +550,134 @@ fe_record_link() {
   mkdir -p "$E2E_DIR/py"
   ln -sfn "$(fe_python)" "$E2E_DIR/py/python3.14"
   _fe_record "$E2E_DIR/py/python3.14" "${1:-}"
+}
+
+# fe_record_edit <python statements on d> — edit the scratch record
+# $(fe_factory_dir)/probes.json in place with fe_python.
+fe_record_edit() {
+  local rec
+  rec="$(fe_factory_dir)/probes.json" || return 1
+  if ! _fe_in_scratch "$(fe_python)" -I - "$rec" "$1" <<'PY'
+import json, os, sys
+path, edits = sys.argv[1:3]
+with open(path, encoding="utf-8") as f:
+    d = json.load(f)
+exec(edits)
+with open(path + ".t", "w", encoding="utf-8") as f:
+    json.dump(d, f, indent=1)
+    f.write("\n")
+os.replace(path + ".t", path)
+PY
+  then
+    _e2e_result fail "fe_record_edit edited $rec"
+    return 1
+  fi
+  printf 'probe record edited: %s\n' "$1" | fe_art
+}
+
+# fe_record_token_check <url> [<repo>] — give P3 the facts the automatic
+# environment re-run's write check reads: facts.worker_token.repo (default
+# flow-e2e/scratch) and .api, the URL (plan 1c B9 step 6).
+fe_record_token_check() {
+  fe_record_edit "d['probes']['P3']['facts'] = {'worker_token': {'repo': '${2:-flow-e2e/scratch}', 'api': '$1'}}"
+}
+
+# fe_record_context [--path <PATH>] <launchd|cron> [other] [--tool-changed]
+# — key the scratch record to the launch context a fe_detached call (or a
+# fe_session_stub call) that follows will compute (plan 1c B17 step 7): the
+# environment group's keyed_on and P13's entry, and each of its parts, get
+# the context, the sha256 of the product's plist or cron text
+# (launch_context_texts) and the PATH, with the tool and interpreter keys
+# that call will find (tool_versions, as P13 records them), computed by the
+# plugin under test in the scratch environment (fixture setup, not an
+# expected value). --path gives that call's PATH, when it sets one; P13's
+# result is go. With other the hash is of a different text; with
+# --tool-changed P13's own timeout_path (entry and parts) is another path, so
+# the call re-runs P13 in a context the record already holds.
+fe_record_context() {
+  local path="" ctx other="" tool=""
+  if [ "${1:-}" = --path ]; then path="$2"; shift 2; fi
+  ctx="$1"; shift
+  while [ $# -gt 0 ]; do
+    case "$1" in other) other=1 ;; --tool-changed) tool=1 ;; esac
+    shift
+  done
+  if ! _fe_in_scratch env ${path:+PATH="$path"} "$(fe_python)" -I - "$E2E_ACTIVE_PLUGIN/bin" "$ctx" "$other" "$tool" 2> "$E2E_DIR/fe-record-context.err" <<'PY'
+import hashlib, json, os, sys
+bin_dir, ctx, other, tool = sys.argv[1:5]
+sys.path.insert(0, bin_dir)
+import _flow_factory as ff
+import _flow_factory_jobs as jobs
+paths = jobs.resolve(create=False)
+wanted = dict(ff.tool_versions(ff.find_tools()), interpreter=os.path.realpath(sys.executable))
+wanted.update(ff.launch_context_keys(ctx, paths.main, paths.fdir))
+if other:
+    wanted["launch_context_sha256"] = hashlib.sha256(b"another plist").hexdigest()
+rec_path = os.path.join(paths.fdir, "probes.json")
+with open(rec_path, encoding="utf-8") as f:
+    d = json.load(f)
+d["groups"]["environment"]["keyed_on"].update(wanted)
+own = dict(wanted)
+if tool:
+    own["timeout_path"] = "/elsewhere/bin/timeout"
+p13 = d["probes"]["P13"]
+p13["result"] = "go"
+p13["keyed_on"] = dict(own)
+for part in (p13.get("parts") or {}).values():
+    part["result"] = "go"
+    part["keyed_on"] = dict(own)
+with open(rec_path + ".t", "w", encoding="utf-8") as f:
+    json.dump(d, f, indent=1)
+    f.write("\n")
+os.replace(rec_path + ".t", rec_path)
+PY
+  then
+    _e2e_result fail "fe_record_context $ctx${other:+ other}${tool:+ --tool-changed} keyed the record ($(tail -n 3 "$E2E_DIR/fe-record-context.err" | tr '\n' ' '))"
+    return 1
+  fi
+  printf 'probe record keyed to the %s context%s%s%s\n' "$ctx" "${path:+ (a given PATH)}" "${other:+, another hash}" \
+    "${tool:+, P13 under another timeout path}" | fe_art
+}
+
+# fe_record_approval [--path <PATH>] [other] [--age <s>] — write the record's
+# launch_context_approval for the scratch environment (or the given PATH):
+# launchd_sha256 and cron_sha256 of the product's texts, written_at now (or
+# <s> seconds ago), as the approval step writes it (fixture setup). With
+# other, hashes of a different text.
+fe_record_approval() {
+  local path="" other="" age=""
+  if [ "${1:-}" = --path ]; then path="$2"; shift 2; fi
+  while [ $# -gt 0 ]; do
+    case "$1" in other) other=1 ;; --age) age="$2"; shift ;; esac
+    shift
+  done
+  if ! _fe_in_scratch env ${path:+PATH="$path"} "$(fe_python)" -I - "$E2E_ACTIVE_PLUGIN/bin" "$other" "${age:-0}" 2> "$E2E_DIR/fe-record-approval.err" <<'PY'
+import hashlib, json, os, sys, time
+bin_dir, other, age = sys.argv[1:4]
+sys.path.insert(0, bin_dir)
+import _flow_factory as ff
+import _flow_factory_jobs as jobs
+paths = jobs.resolve(create=False)
+plist, cron = ff.launch_context_texts(paths.main, paths.fdir)
+if other:
+    plist, cron = plist + "other", cron + "other"
+rec_path = os.path.join(paths.fdir, "probes.json")
+with open(rec_path, encoding="utf-8") as f:
+    d = json.load(f)
+d["launch_context_approval"] = {
+    "launchd_sha256": hashlib.sha256(plist.encode()).hexdigest(),
+    "cron_sha256": hashlib.sha256(cron.encode()).hexdigest(),
+    "written_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - int(age)))}
+with open(rec_path + ".t", "w", encoding="utf-8") as f:
+    json.dump(d, f, indent=1)
+    f.write("\n")
+os.replace(rec_path + ".t", rec_path)
+PY
+  then
+    _e2e_result fail "fe_record_approval wrote the approval ($(tail -n 3 "$E2E_DIR/fe-record-approval.err" | tr '\n' ' '))"
+    return 1
+  fi
+  printf 'launch-context approval written%s%s\n' "${other:+ for another text}" "${age:+, $age s old}" | fe_art
 }
 
 _fe_record() {
@@ -407,9 +693,9 @@ _fe_record() {
   common=$(_fe_in_scratch git rev-parse --path-format=absolute --git-common-dir) || return 1
   printf '%s\n' "$fdir" > "$common/flow-factory-path"
   if ! _fe_in_scratch "$(fe_python)" -I - "$REPO_ROOT/docs/flow-factory/probes.json" "$fdir/probes.json" \
-      "$named" "$gitv" "$edits" <<'PY'
-import json, os, platform, sys
-base, dst, named, gitv, edits = sys.argv[1:6]
+      "$named" "$gitv" "$edits" "$E2E_HOME/.local/state" "$E2E_ACTIVE_PLUGIN" "$FE_TOKEN" <<'PY'
+import hashlib, json, os, platform, sys
+base, dst, named, gitv, edits, sessions, plugin, token = sys.argv[1:9]
 real = os.path.realpath(sys.executable)
 common = {"claude_version": "2.1.325 (Claude Code)", "gh_version": "gh version 2.101.0 (2026-09-15)",
           "git_version": gitv, "interpreter": real, "interpreter_version": platform.python_version()}
@@ -419,7 +705,7 @@ for g in ("platform", "interactive"):
 at = "2026-11-16T00:00:00Z"
 with open(base, encoding="utf-8") as f:
     src = json.load(f)
-d = {"apiVersion": "flow.synapti.ai/v1", "kind": "FlowFactoryProbes", "interpreter": named,
+d = {"apiVersion": "flow.synapti.ai/v1", "kind": "FlowFactoryProbes", "interpreter": named, "sessions_root": sessions,
      "groups": {g: {"keyed_on": dict(k), "ran_at": at} for g, k in keyed.items()},
      "probes": {}, "spend": {"cap_usd": 25, "spent_usd": 0}}
 for pid, p in sorted(src["probes"].items()):
@@ -434,6 +720,36 @@ for pid, p in sorted(src["probes"].items()):
         entry["parts"] = {n: {"result": "go", "reason": "fe_record fixture", "keyed_on": dict(keyed[p["group"]]),
                               "ran_at": at} for n in p["parts"]}
     d["probes"][pid] = entry
+# The worker settings fingerprint P16 records (plan B8 step 7), from the
+# plugin under test's builder, so a worker launch is not refused
+# worker_settings_changed; none when the plugin has no fingerprint.
+sys.path.insert(0, os.path.join(plugin, "bin"))
+try:
+    import _flow_factory as p0
+    fp = p0.worker_settings_fingerprint()
+except (ImportError, AttributeError):
+    fp = None
+if fp:
+    d["groups"]["platform"]["keyed_on"]["worker_settings_sha256"] = fp
+    p16 = d["probes"].get("P16") or {}
+    if isinstance(p16.get("keyed_on"), dict):
+        p16["keyed_on"]["worker_settings_sha256"] = fp
+    for part in (p16.get("parts") or {}).values():
+        if isinstance(part.get("keyed_on"), dict):
+            part["keyed_on"]["worker_settings_sha256"] = fp
+# The read-only token P3 checked (plan 1c B9), for a plugin whose probe_keys
+# keeps the key for P3.
+try:
+    token_key = p0.WORKER_TOKEN_KEY
+except (NameError, AttributeError):
+    token_key = None
+if token_key:
+    tfp = hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
+    d["groups"]["environment"]["keyed_on"][token_key] = tfp
+    p3 = d["probes"].get("P3") or {}
+    for e in [p3] + list((p3.get("parts") or {}).values()):
+        if isinstance(e.get("keyed_on"), dict):
+            e["keyed_on"][token_key] = tfp
 exec(edits)
 with open(dst + ".t", "w", encoding="utf-8") as f:
     json.dump(d, f, indent=1)
@@ -635,15 +951,25 @@ fe_world_posts() {
   jq -c '.posts[]' "$FE_WORLD"
 }
 
-# fe_settings <json> — the scratch user settings (e2e_user_settings).
-fe_settings() { e2e_user_settings "$1"; }
+# _fe_token_setting <json> — the JSON with
+# flow.factory.worker.ghTokenKeychainService set to FE_TOKEN_SERVICE, unless
+# it names the key already (null included, which leaves it unset).
+_fe_token_setting() {
+  printf '%s' "$1" | jq -c --arg s "$FE_TOKEN_SERVICE" \
+    'if ((.flow.factory.worker // {}) | has("ghTokenKeychainService")) then . else .flow.factory.worker.ghTokenKeychainService = $s end'
+}
+
+# fe_settings <json> — the scratch user settings (e2e_user_settings), with
+# the harness's Keychain service merged in unless the JSON names the key.
+fe_settings() { e2e_user_settings "$(_fe_token_setting "$1")"; }
 
 # fe_enable — set flow.factory.enabled true in the scratch user settings,
-# keeping what is there.
+# keeping what is there, with the harness's Keychain service merged in unless
+# the file names the key.
 fe_enable() {
   local f="$E2E_HOME/.claude/settings.flow.json" cur='{}'
   [ -f "$f" ] && cur=$(cat "$f")
-  e2e_user_settings "$(printf '%s' "$cur" | jq -c '.flow.factory.enabled = true')"
+  e2e_user_settings "$(_fe_token_setting "$(printf '%s' "$cur" | jq -c '.flow.factory.enabled = true')")"
 }
 
 # fe_job <n> <state> [python statements] — write J/job.json, valid per plan
@@ -652,7 +978,7 @@ fe_enable() {
 # $E2E_DIR/area/jobs/issue-<n>/io (with in/ and out/), as physical paths. The
 # statements edit the dict d before it is written.
 fe_job() {
-  local n="$1" state="$2" edits="${3:-}" fdir area
+  local n="$1" state="$2" edits="${3:-}" fdir area t
   _fe_need_repo || return 97
   fdir=$(fe_factory_dir) || return 1
   area="$(cd "$E2E_DIR" && pwd -P)/area"
@@ -680,6 +1006,21 @@ PY
     return 1
   fi
   printf 'job: fe_job %s %s%s\n' "$n" "$state" "${edits:+, edited by: $edits}" | fe_art
+  t=$(fe_job_tmp "$(jq -r '.io_dir // empty' "$fdir/jobs/issue-$n/job.json" 2>/dev/null)")
+  if [ -n "$t" ]; then
+    fe_mask_text "$t" "/tmp/ffj-<issue-$n>"
+    # Listed now as well as at the exit: a scenario may leave job.json
+    # unreadable (la23b), and the exit's listing reads io_dir from it.
+    printf '%s\n' "$t" >> "$E2E_ROOT/fe-tmp-seeded"
+  fi
+  return 0
+}
+
+# fe_job_tmp <io_dir> — the job's temp folder the launcher makes for a worker
+# (plan 1c B8): /tmp/ffj- and the first 12 hex of the sha256 of the io_dir.
+fe_job_tmp() {
+  [ -n "$1" ] || return 0
+  printf '/tmp/ffj-%s' "$(printf '%s' "$1" | { shasum -a 256 2>/dev/null || sha256sum; } | cut -c1-12)"
 }
 
 # fe_job_clone <n> — clone $E2E_REPO into job.json's worktree with
@@ -746,19 +1087,24 @@ PY
 # claude stand-in (worker/claude and claude_platform.py) into $E2E_BIN with
 # these knob files beside it: a bare name is an empty file, name=content a
 # file holding the content and a newline. The knobs are claude_platform.py's
-# (its docstring) plus the stand-in's own: worker-result, worker-sleep and
-# claude-version. Without --hooks it also writes claude-hooks-only holding
-# __fe_no_hook__, which no hook command contains, so the plugin's hooks never
-# run inside the stand-in.
+# (its docstring) plus the stand-in's own (worker/claude's header): the
+# worker-* knobs, which may be scoped to a job (<knob>@<job key>) or to a job
+# and stage (<knob>@<job key>@<stage>), and claude-version. Only the name may
+# not hold a /; the content may (a script, a path, a question naming a path).
+# A knob file left from an earlier call stays. Without --hooks it also writes
+# claude-hooks-only holding __fe_no_hook__, which no hook command contains,
+# so the plugin's hooks never run inside the stand-in.
 fe_worker_says() {
   local hooks="" k
   cp "$FE_FIXTURES/worker/claude" "$E2E_BIN/claude"
   cp "$FE_FIXTURES/platform/claude_platform.py" "$E2E_BIN/claude_platform.py"
   chmod +x "$E2E_BIN/claude"
   for k in "$@"; do
+    [ "$k" = --hooks ] && { hooks=1; continue; }
+    case "${k%%=*}" in
+      */*|'') _e2e_result fail "fe_worker_says: a knob name without a /: '${k%%=*}'"; return 1 ;;
+    esac
     case "$k" in
-      --hooks) hooks=1 ;;
-      */*|'') _e2e_result fail "fe_worker_says: a knob name without a /: '$k'"; return 1 ;;
       *=*) printf '%s\n' "${k#*=}" > "$E2E_BIN/${k%%=*}" ;;
       *) : > "$E2E_BIN/$k" ;;
     esac
@@ -766,6 +1112,21 @@ fe_worker_says() {
   if [ -n "$hooks" ]; then rm -f "$E2E_BIN/claude-hooks-only"
   else printf '%s\n' "__fe_no_hook__" > "$E2E_BIN/claude-hooks-only"; fi
   printf 'worker stand-in: %s\n' "${*:-no knobs}" | _e2e_art
+}
+
+# fe_sandbox_runner [<mode>] — the srt stand-in (fixtures/factory/sandbox:
+# srt, srt_standin.py, srt_gate.sh) into $E2E_BIN, which comes first on the
+# scenario's PATH, so `shutil.which("srt", path=<that PATH>)` finds it on
+# macOS and on Linux. <mode> (unavailable, leak or leak-write) is written to
+# srt-mode beside it; none removes the file. Each call it gets is a line of
+# $E2E_BIN/sandbox-runner.log, and the settings file of call n is copied to
+# $E2E_BIN/sandbox-settings-<n>.json.
+fe_sandbox_runner() {
+  local f
+  for f in srt srt_standin.py srt_gate.sh; do cp "$FE_FIXTURES/sandbox/$f" "$E2E_BIN/$f"; done
+  chmod +x "$E2E_BIN/srt"
+  if [ -n "${1:-}" ]; then printf '%s\n' "$1" > "$E2E_BIN/srt-mode"; else rm -f "$E2E_BIN/srt-mode"; fi
+  printf 'sandbox runner stand-in: srt, mode %s\n' "${1:-normal}" | _e2e_art
 }
 
 # fe_judge_says [--cost <usd>] <reply>... — the intake judge's replies, one
@@ -903,22 +1264,186 @@ _fe_record_outcome() {
   } | fe_art
 }
 
-# fe_detached <command...> — run the command with no controlling terminal and
-# no ancestor of the test (double fork with setsid; its parent is pid 1 on
-# macOS), with CLAUDECODE unset, in the scratch environment. Waits up to 60 s
-# for it. Its stdout, stderr and exit status are in $E2E_DIR/detached-<n>/
-# and in E2E_OUT, E2E_ERR and E2E_RC.
+# fe_detached [--timeout <s>] <command...> — run the command with no
+# controlling terminal and no ancestor of the test (double fork with setsid;
+# its parent is pid 1 on macOS), with CLAUDECODE unset, in the scratch
+# environment. Waits up to <s> seconds (default 60) for it; a command still
+# running then has its group killed and records 124. Its stdout, stderr and
+# exit status are in $E2E_DIR/detached-<n>/ and in E2E_OUT, E2E_ERR and
+# E2E_RC.
 fe_detached() {
-  local n d
+  local n d bound=60
+  if [ "${1:-}" = --timeout ]; then
+    case "${2:-}" in ''|*[!0-9]*) _e2e_result fail "fe_detached: --timeout takes a whole number of seconds: '${2:-}'"; return 1 ;; esac
+    bound="$2"; shift 2
+  fi
   _fe_need_repo || return 97
   n=$(_fe_next detached); d="$E2E_DIR/detached-$n"
   mkdir -p "$d"
   ( _fe_scratch_env || exit 97
-    exec "$(fe_python)" -I "$FE_FIXTURES/worker/fe_spawn.py" detached "$d" 60 "$FE_PROCS" -- "$@" ) < /dev/null > "$d/spawn.log" 2>&1
+    exec "$(fe_python)" -I "$FE_FIXTURES/worker/fe_spawn.py" detached "$d" "$bound" "$FE_PROCS" -- "$@" ) < /dev/null > "$d/spawn.log" 2>&1
   E2E_RC=$(cat "$d/rc" 2>/dev/null || printf 'none')
   E2E_OUT=$(cat "$d/out" 2>/dev/null)
   E2E_ERR=$(cat "$d/err" 2>/dev/null)
   _fe_record_outcome "fe_detached $*"
+}
+
+# fe_session_stub [--bg] [--no-mode] [--asked <text>] <session id> <mode>
+# <command...> — run the command below a long-lived ancestor whose program
+# name is exactly claude, as a Claude Code session's Bash tool runs it: no
+# controlling terminal, CLAUDECODE=1, CLAUDE_SESSION_ID unset, in the scratch
+# environment and repository. The first call for an id starts the ancestor,
+# $E2E_DIR/session-<id>/claude (a link to /bin/bash), running a loop that
+# starts each command file queued in session-<id>/queue/ as a background job
+# of its own (its own process group), so several commands of one session can
+# run at once; every later call for that id runs below the same live ancestor.
+# The ancestor's pid and start time are in $E2E_DIR/session-<id>.pid.
+# Before the command, unless --no-mode, it writes the session's mode record
+# <scratch HOME>/.local/state/flow-factory/sessions/modes/<pid>-<k>.json (<k>
+# the first 12 hex digits of the sha256 of the ancestor's start text) with
+# claude_pid, claude_start, session_id, permission_mode (<mode>) and at, plus
+# command when --asked gives the subcommand and arguments tier-gate asked
+# about. It waits for the command up to 60 s (FE_SESSION_STUB_BOUND seconds
+# when set), then kills the command's group and records 124; the outcome is in
+# E2E_OUT, E2E_ERR and E2E_RC. With --bg it queues the command and returns at
+# once, its number in FE_SESSION_LAST, for fe_session_stub_wait.
+# fe_session_stub_end <id> stops the loop and kills what it runs; the
+# scenario's cleanup does the same.
+fe_session_stub() {
+  local bg="" nomode="" asked="" has_asked="" id mode d q n pid start
+  while :; do
+    case "${1:-}" in
+      --bg) bg=1; shift ;;
+      --no-mode) nomode=1; shift ;;
+      --asked) asked="${2:-}"; has_asked=1; shift 2 ;;
+      *) break ;;
+    esac
+  done
+  id="${1:-}"; mode="${2:-}"
+  shift 2 2>/dev/null || true
+  case "$id" in ''|*[!A-Za-z0-9_.-]*) _e2e_result fail "fe_session_stub: a session id of letters, digits, . _ and -: '$id'"; return 1 ;; esac
+  if [ -z "$mode" ] || [ "$#" -eq 0 ]; then
+    _e2e_result fail "fe_session_stub: a mode and a command"; return 1
+  fi
+  _fe_need_repo || return 97
+  _fe_session_start "$id" || return 1
+  IFS='	' read -r pid start < "$E2E_DIR/session-$id.pid"
+  if [ -z "$nomode" ]; then
+    _fe_session_mode "$id" "$mode" "$pid" "$start" "$has_asked" "$asked" || return 1
+  fi
+  d="$E2E_DIR/session-$id"; q="$d/queue"
+  n=$(_fe_next "session-$id-cmd")
+  {
+    printf 'exec > %q 2> %q < /dev/null\n' "$q/$n.out" "$q/$n.err"
+    printf 'cd %q || exit 97\n' "$E2E_REPO"
+    printf '%q ' "$@"
+    printf '\nrc=$?\n'
+    printf 'printf "%%s\\n" "$rc" > %q && mv -f %q %q\n' "$q/$n.rc.t" "$q/$n.rc.t" "$q/$n.rc"
+  } > "$q/.$n.sh.t"
+  mv -f "$q/.$n.sh.t" "$q/$n.sh"
+  FE_SESSION_LAST="$n"
+  printf 'session %s: command %s queued%s%s%s: %s\n' "$id" "$n" "${bg:+ in the background}" \
+    "${nomode:+, no mode record}" "${has_asked:+, asked: $asked}" "$*" | fe_art
+  [ -n "$bg" ] && return 0
+  fe_session_stub_wait "$id" "$n"
+}
+
+# fe_session_stub_wait <id> <n> — wait for the session's command n as
+# fe_session_stub does, and set E2E_OUT, E2E_ERR and E2E_RC.
+fe_session_stub_wait() {
+  local id="$1" n="$2" q="$E2E_DIR/session-$1/queue" bound="${FE_SESSION_STUB_BOUND:-60}" end g
+  end=$((SECONDS + bound))
+  while [ ! -f "$q/$n.rc" ] && [ "$SECONDS" -le "$end" ]; do sleep 0.1; done
+  if [ -f "$q/$n.rc" ]; then
+    E2E_RC=$(cat "$q/$n.rc")
+  else
+    g=$(cat "$q/$n.pid" 2>/dev/null) || g=""
+    _fe_kill_group "$g" "$(_fe_lstart "$g")"
+    printf '124\n' > "$q/$n.rc"
+    E2E_RC=124
+  fi
+  E2E_OUT=$(cat "$q/$n.out" 2>/dev/null)
+  E2E_ERR=$(cat "$q/$n.err" 2>/dev/null)
+  _fe_record_outcome "fe_session_stub $id command $n"
+}
+
+# fe_session_stub_end <id> — stop the session's loop and kill the commands it
+# still runs and the ancestor.
+fe_session_stub_end() {
+  local id="$1" d="$E2E_DIR/session-$1" f g pid start
+  [ -f "$E2E_DIR/session-$id.pid" ] || return 0
+  : > "$d/stop"
+  for f in "$d"/queue/*.pid; do
+    [ -f "$f" ] || continue
+    [ -f "${f%.pid}.rc" ] && continue
+    g=$(cat "$f" 2>/dev/null) || continue
+    _fe_kill_group "$g" "$(_fe_lstart "$g")"
+  done
+  IFS='	' read -r pid start < "$E2E_DIR/session-$id.pid"
+  _fe_kill_tree "$pid" "$start"
+  printf 'session %s: ended\n' "$id" | fe_art
+}
+
+# _fe_session_start <id> — start the session's ancestor unless one is running
+# with the start time session-<id>.pid records.
+_fe_session_start() {
+  local id="$1" d="$E2E_DIR/session-$1" pid="" start="" k loop
+  if [ -f "$E2E_DIR/session-$id.pid" ]; then
+    IFS='	' read -r pid start < "$E2E_DIR/session-$id.pid"
+    [ -n "$start" ] && [ "$(_fe_lstart "$pid")" = "$start" ] && return 0
+  fi
+  mkdir -p "$d/queue"
+  rm -f "$d/stop" "$d/ancestor.pid"
+  ln -sfn /bin/bash "$d/claude"
+  # One line, so ps shows the ancestor's command on one line. Each command
+  # file is started as one simple background command, never a subshell: a
+  # forked subshell would keep the program name claude and be a nearer
+  # claude ancestor with a pid of its own. The loop also ends when its
+  # folder is gone, so a run whose cleanup could not kill it does not leave
+  # it polling forever.
+  # shellcheck disable=SC2016
+  loop='set -m; d=$1; while [ -d "$d" ] && [ ! -e "$d/stop" ]; do for f in "$d"/queue/*.sh; do [ -f "$f" ] || continue; n=${f##*/}; n=${n%.sh}; mkdir "$d/queue/$n.started" 2>/dev/null || continue; bash "$f" & printf "%s\n" "$!" > "$d/queue/$n.pid.t"; mv -f "$d/queue/$n.pid.t" "$d/queue/$n.pid"; done; sleep 0.1; done'
+  ( _fe_scratch_env || exit 97
+    exec "$(fe_python)" -I "$FE_FIXTURES/worker/fe_spawn.py" session "$d" "$FE_PROCS" -- "$d/claude" -c "$loop" fe-session "$d"
+  ) < /dev/null > "$d/spawn.log" 2>&1
+  pid=$(cat "$d/ancestor.pid" 2>/dev/null) || pid=""
+  start=$(_fe_lstart "$pid")
+  if [ -z "$start" ]; then
+    _e2e_result fail "fe_session_stub started the ancestor of session $id ($(cat "$d/spawn.log" "$d/ancestor.err" 2>/dev/null | tr '\n' ' '))"
+    return 1
+  fi
+  printf '%s\t%s\n' "$pid" "$start" > "$E2E_DIR/session-$id.pid"
+  k=$(printf '%s' "$start" | _e2e_sha256_stdin | cut -c1-12)
+  # The mode record's name <pid>-<k>, whole, at the top of the masks (they
+  # apply in order): two sessions started in the same second share k, and
+  # the first one's mask of k alone would otherwise name the other's record.
+  { printf '%s\t%s\n' "$pid-$k" "<pid session-$id>-<k session-$id>"; cat "$E2E_DIR/masks"; } > "$E2E_DIR/masks.t" \
+    && mv -f "$E2E_DIR/masks.t" "$E2E_DIR/masks"
+  fe_mask_pid "$pid" "session-$id"
+  fe_mask_text "$k" "<k session-$id>"
+  fe_mask_text "$start" "<lstart>"
+  printf 'session %s: ancestor started, %s/claude (a link to /bin/bash)\n' "$id" "$d" | fe_art
+}
+
+# _fe_session_mode <id> <mode> <pid> <start> <has asked> <asked> — write the
+# session's mode record (fe_session_stub) with an atomic rename, its folders
+# mode 0700.
+_fe_session_mode() {
+  local id="$1" mode="$2" pid="$3" start="$4" has="$5" asked="$6" root k at f
+  root="$E2E_HOME/.local/state/flow-factory/sessions/modes"
+  mkdir -p "$root" && chmod 700 "$E2E_HOME/.local/state/flow-factory" "$E2E_HOME/.local/state/flow-factory/sessions" "$root" \
+    || { _e2e_result fail "fe_session_stub made $root"; return 1; }
+  k=$(printf '%s' "$start" | _e2e_sha256_stdin | cut -c1-12)
+  at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  f="$root/$pid-$k.json"
+  if ! jq -n --argjson pid "$pid" --arg start "$start" --arg sid "$id" --arg mode "$mode" --arg at "$at" \
+      --arg has "$has" --arg cmd "$asked" \
+      '{claude_pid: $pid, claude_start: $start, session_id: $sid, permission_mode: $mode, at: $at}
+       + (if $has == "1" then {command: $cmd} else {} end)' > "$f.t" || ! mv -f "$f.t" "$f"; then
+    _e2e_result fail "fe_session_stub wrote the mode record $f"
+    return 1
+  fi
+  printf 'session %s: mode record %s: %s\n' "$id" "${f#"$E2E_HOME"/}" "$(jq -c . "$f")" | fe_art
 }
 
 # fe_person_terminal [--delay <s>] <word> <command...> — run the command
@@ -943,6 +1468,43 @@ fe_person_terminal() {
   E2E_OUT=$(tr -d '\r' < "$out")
   E2E_ERR=""
   _fe_record_outcome "fe_person_terminal (typing '$word') $*"
+}
+
+# fe_runner_pid — wait up to 10 s for F/runner.pid (the runner writes it once
+# it holds runner.lock, plan 1c B17), print its pid, and register the pid with
+# the start the file records, so _fe_cleanup kills a runner the product
+# double-forked away from every helper. The pid is masked in the artifact.
+fe_runner_pid() {
+  local f pid start i
+  f="$(fe_factory_dir)/runner.pid" || return 1
+  for i in $(seq 1 100); do
+    [ -s "$f" ] && break
+    sleep 0.1
+  done
+  pid=$(jq -r '.pid // empty | tostring' "$f" 2>/dev/null) || pid=""
+  start=$(jq -r '.start // empty' "$f" 2>/dev/null) || start=""
+  case "$pid" in ''|*[!0-9]*)
+    printf 'factory-e2e: fe_runner_pid: no runner.pid with a pid at %s within 10 s\n' "$f" >&2
+    return 1 ;;
+  esac
+  printf '%s\t%s\n' "$pid" "$start" >> "$FE_PROCS"
+  fe_mask_pid "$pid" runner
+  printf '%s\n' "$pid"
+}
+
+# fe_runner_stop <pid> — kill the runner's tree (only while the pid runs with
+# the start time fe_runner_pid registered) and wait up to 5 s for it to be
+# gone.
+fe_runner_stop() {
+  local pid="$1" start i
+  start=$(awk -F'\t' -v p="$pid" '$1 == p { s = $2 } END { print s }' "$FE_PROCS" 2>/dev/null)
+  [ -n "$start" ] || { printf 'factory-e2e: fe_runner_stop: pid %s was not registered by fe_runner_pid\n' "$pid" >&2; return 1; }
+  _fe_kill_tree "$pid" "$start"
+  for i in $(seq 1 50); do
+    case "$(/bin/ps -o stat= -p "$pid" 2>/dev/null)" in ''|Z*) return 0 ;; esac
+    sleep 0.1
+  done
+  return 1
 }
 
 # fe_fake_launcher <F> <directive-id> <worker script> — start
@@ -976,9 +1538,12 @@ fe_fake_launcher() {
 # the gh stub's call log, and the stand-in's argv files; of each env file all
 # the names, and the values only of FLOW_FACTORY_*, CLAUDE_PLUGIN_ROOT,
 # FLOW_STATE_DIR, GH_REPO, GH_PROMPT_DISABLED and PATH's first entry.
+# First fe_mask_intents: each comment intent's sha256 is checked against the
+# one computed here and masked, so the events lines repeat between runs.
 fe_art_state() {
   local j f
   j="$(fe_factory_dir)/jobs/issue-$1"
+  fe_mask_intents "$1"
   {
     printf -- '--- state of job issue-%s\n' "$1"
     for f in "$j/job.json" "$j"/pending/* "$j"/directives/* "$j"/results/*; do
@@ -1014,4 +1579,42 @@ fe_digest() {
       [ -f "$f" ] && printf 'sha256 %s: %s\n' "${f#"$p"/}" "$(_e2e_sha256 "$f")"
     done
   } | _e2e_art
+}
+
+# fe_result_set <n> — job issue-<n>'s result set (design interactive_executor
+# L32-L33, plan 1c B19), printed as one line of JSON with sorted keys:
+#   state     job.json's state
+#   branch    job.json's branch
+#   head      the commit the job branch names in the job's clone (job.json's
+#             head_sha is written only by the push, a later phase)
+#   labels    the issue's labels in the gh world, sorted
+#   answered  every record of the clone's question store (.flow/questions),
+#             as {id, status, answer}, sorted by id (the store's times left out)
+#   pr        job.json's pr, null when absent: no 1c code writes it, so both
+#             sides must show null
+# The other fields design L32 names (gate record, ledger, spec_hash, decisions
+# taken on a recommendation) have no key in the job schema
+# (schemas/v1/factory-job.schema.json, additionalProperties false), so a
+# check on them could not fail; they join the set with the phase that adds
+# their key.
+# Timestamps, pids, session ids, attempt counts, cost and events.jsonl are
+# not in it (L33). A value that cannot be read prints as the string
+# "unreadable: <why>", so it cannot compare equal to a real one by accident.
+fe_result_set() {
+  local j wt head labels answered
+  j="$(fe_factory_dir)/jobs/issue-$1/job.json"
+  wt=$(jq -r '.worktree // empty' "$j" 2>/dev/null)
+  if [ -n "$wt" ] && head=$(git -C "$wt" rev-parse -q --verify "refs/heads/$(jq -r '.branch // ""' "$j")" 2>&1); then :
+  else head="unreadable: no job branch in ${wt:-no clone}"; fi
+  labels=$(jq -c --arg n "$1" '(.issues[$n].labels // []) | sort' "$FE_WORLD" 2>/dev/null) || labels='"unreadable: world"'
+  answered=$("$(fe_python)" -I -c 'import glob, json, os, sys, yaml
+out = []
+for p in sorted(glob.glob(os.path.join(sys.argv[1], ".flow", "questions", "*.yaml"))):
+    d = yaml.safe_load(open(p, encoding="utf-8")) or {}
+    out.append({"id": d.get("id"), "status": d.get("status"), "answer": d.get("answer")})
+print(json.dumps(sorted(out, key=lambda r: str(r["id"]))))' "${wt:-/nonexistent}" 2>&1) || answered=$(jq -cn --arg e "$answered" '"unreadable: " + $e')
+  jq -cS --arg head "$head" --argjson labels "$labels" --argjson answered "$answered" \
+    '{state, branch, head: $head, labels: $labels, answered: $answered,
+      pr: (.pr // null)}' "$j" 2>/dev/null \
+    || printf '"unreadable: %s"\n' "$j"
 }

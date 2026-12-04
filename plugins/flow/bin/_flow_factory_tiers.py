@@ -23,6 +23,9 @@ API:
   VALUES, WRITE_KINDS
   base_ref(job) -> "refs/remotes/origin/<base>" or None
   fetch_base(main, base, fdir=None) -> (ok, reason)
+  read_at(main, ref, path, fdir=None) -> (bytes or None, problem or None)
+  bootstrap_settings(paths, base) -> {"commands", "copy", "rerunOn": [str]}
+      (BootstrapUnreadable)
   resolver(main, base_ref, fdir=None) -> Tiers, a callable tiers(key) with
       .base_problem: None, "no_base", "ref_unresolved <ref>" or
       "project_unreadable <reason>" (the caller prints BASE_REF_UNRESOLVED or
@@ -59,7 +62,6 @@ import re
 import shutil
 import subprocess
 import tempfile
-import time
 import unicodedata
 
 import _flow_factory as ff
@@ -105,24 +107,9 @@ WRITE_KINDS = {
     "undo of ready": "issueUpdate",
 }
 
-# A branch name the engine fetches and reads: letters, digits, '.', '_',
-# '-' and '/', not starting with '-' or '/', with no '..', '//' or '@{', not
-# ending in '/' or '.', no part starting with '.', and no part ending in
-# '.lock'. A name git would allow beyond this is refused, which reads as
-# confirm.
-_BRANCH = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._/-]*$")
-
-
-# git's refusal when another process holds a ref's lock file.
-_LOCK_HELD = re.compile(r"cannot lock ref|\.lock'?: File exists|Unable to create '[^']*\.lock'")
-
-
-def _branch_ok(base):
-    # git refuses a ref with any slash-separated part ending in .lock, not
-    # only the last one.
-    return (isinstance(base, str) and bool(_BRANCH.match(base)) and ".." not in base and "//" not in base
-            and not base.endswith(("/", ".")) and "/." not in base and len(base) <= 200
-            and not any(part.endswith(".lock") for part in base.split("/")))
+# The branch name check lives in the git module beside the fetch that uses
+# it; _branch_ok stays as its name here (bin/_flow_factory.py calls it).
+_branch_ok = fgit.branch_ok
 
 
 def base_ref(job):
@@ -138,31 +125,25 @@ def _fdir(main, fdir):
 
 def fetch_base(main, base, fdir=None):
     """Fetch origin's <base> into refs/remotes/origin/<base> of the main
-    checkout with the engine's git (design worker_github_access L10).
-    (True, "") or (False, reason); a name that is not a branch name is
-    refused with no git run."""
+    checkout with the engine's git, through fgit.fetch_origin (design
+    worker_github_access L10). (True, "") or (False, reason); a name that is
+    not a branch name is refused with no git run."""
     if not _branch_ok(base):
         return False, f"base_invalid {base!r}"
-    args = ["fetch", "-q", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules", "--no-auto-gc",
-            "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}"]
-    try:
-        F = _fdir(main, fdir)
-        rc, _, err = fgit.git(F, args, main)
-        if rc != 0 and _LOCK_HELD.search(err or ""):
-            # Another fetch holds the ref's lock: try once more after a
-            # second (design worker_github_access L10).
-            time.sleep(1)
-            rc, _, err = fgit.git(F, args, main)
-    except (fgit.GitFailed, ff.Refused) as e:
-        return False, f"fetch_failed {e}"
-    if rc != 0:
-        why = ff.first_text(err)
-        return False, f"fetch_failed git fetch {ff.exit_text(rc)}" + (f": {why}" if why else "")
-    return True, ""
+    return fgit.fetch_origin(main, [base], _fdir(main, fdir))
 
 
 class _Unreadable(Exception):
     pass
+
+
+# The name callers outside this module catch (read_at's refusals).
+Unreadable = _Unreadable
+
+
+class BootstrapUnreadable(Exception):
+    """bootstrap_settings could not read a source; the text says which and
+    why."""
 
 
 def _tiers_of(text, name):
@@ -270,66 +251,162 @@ def _checkout_paths(F, main, commit, ref):
     return entries
 
 
-def _project_at(main, ref, fdir):
-    """The tiers of the project file in commit ref, through the engine's git
-    in the main checkout; {} when the commit has no such file. Returns
-    (tiers, problem): problem "ref_unresolved <ref>" when ref does not
-    resolve to a commit; _Unreadable for anything else that fails."""
+def _entry_at(parts, want, ref, label):
+    """True when the checkout entry parts is the file want, None when it is
+    unrelated; _Unreadable when a checkout could find another entry under
+    want's name, or want's place holds no regular file (see read_at)."""
+    shown = "/".join(want)
+    for i, w in enumerate(want):
+        if _folded(parts[i]) != _folded(w):
+            return None
+        if i == len(parts) - 1 and i < len(want) - 1:
+            if parts == want[:i + 1]:
+                raise _Unreadable(f"{label}: {'/'.join(want[:i + 1])} at {ref} is not a directory")
+            raise _Unreadable(f"{label}: an entry at {ref} is named {'/'.join(want[:i + 1])} only on a "
+                              "case-insensitive file system")
+    if parts[:len(want)] != want:
+        raise _Unreadable(f"{label}: an entry at {ref} is named {shown} only on a case-insensitive file system")
+    if len(parts) > len(want):
+        raise _Unreadable(f"{label}: {shown} at {ref} is not a regular file")
+    return True
+
+
+def read_at(main, ref, path, fdir=None, label="project"):
+    """The bytes of the file at path (relative, '/'-separated) in commit ref,
+    through the engine's git in the main checkout. Returns (data, problem):
+    (None, None) when the commit has no such file; (None, "ref_unresolved
+    <ref>") when ref does not resolve to a commit. _Unreadable (text starting
+    with label) for anything else that fails.
+
+    The file is the entry a checkout writes at exactly path
+    (_checkout_paths), and only a regular file (mode 100644 or 100755) is
+    read: a symbolic link would be read as its target's text, a submodule as
+    no file. Refused instead:
+    - an entry at one of path's folders itself (a symbolic link, file or
+      submodule): git lists nothing under it, while a checkout can find the
+      file through a link;
+    - an entry below path (a directory there);
+    - any other entry whose names fold to path's names, or to the names of
+      one of its folders: a checkout on a file system that ignores case
+      (macOS by default) finds it under the expected name. _folded
+      normalises Unicode as well.
+    read-tree of one commit lists each path once, at stage 0: two entries at
+    one path (two '.claude' trees that both hold the file, or the
+    slash-named entry beside a '.claude' tree) leave the one a checkout
+    writes."""
+    want = path.split("/")
+    if not want or any(not w or w in (".", "..") for w in want):
+        raise ValueError(f"read_at path {path!r}")
     try:
         F = _fdir(main, fdir)
         rc, out, err = fgit.git(F, ["rev-parse", "--verify", "-q", f"{ref}^{{commit}}"], main)
         if rc is None:
-            raise _Unreadable(f"project: git rev-parse {ff.exit_text(rc, ff.first_text(err))}")
+            raise _Unreadable(f"{label}: git rev-parse {ff.exit_text(rc, ff.first_text(err))}")
         commit = out.strip()
         if rc != 0 or not re.fullmatch(r"[0-9a-f]{40,64}", commit):
-            return {}, f"ref_unresolved {ref}"
-        # The project file is the entry a checkout writes at exactly
-        # .claude/settings.flow.json (_checkout_paths), and only a regular
-        # file (mode 100644 or 100755) is read: a symbolic link would be read
-        # as its target's text, a submodule as no file. Refused instead:
-        # - an entry at .claude itself (a symbolic link, file or submodule):
-        #   git lists nothing under it, while a checkout can find the file
-        #   through a link;
-        # - an entry below .claude/settings.flow.json (a directory there);
-        # - any other entry whose first two names fold to .claude and
-        #   settings.flow.json, or whose only name folds to .claude: a
-        #   checkout on a file system that ignores case (macOS by default)
-        #   finds it under the expected name. The expected names are ASCII,
-        #   so a difference in Unicode normalisation alone cannot match them;
-        #   _folded normalises anyway.
-        # read-tree of one commit lists each path once, at stage 0: two
-        # entries at one path (two '.claude' trees that both hold the file,
-        # or the slash-named entry beside a '.claude' tree) leave the one a
-        # checkout writes.
-        top, name = PROJECT_PATH.split("/")
+            return None, f"ref_unresolved {ref}"
         found = None
-        for mode, oid, _stage, path in _checkout_paths(F, main, commit, ref):
-            parts = path.split("/")
-            if _folded(parts[0]) != top:
-                continue
-            if len(parts) == 1:
-                if parts[0] == top:
-                    raise _Unreadable(f"project: {top} at {ref} is not a directory")
-                raise _Unreadable(f"project: an entry at {ref} is named {top} only on a case-insensitive file system")
-            if _folded(parts[1]) != name:
-                continue
-            if parts[0] != top or parts[1] != name:
-                raise _Unreadable(f"project: an entry at {ref} is named {PROJECT_PATH} only on a case-insensitive "
-                                  "file system")
-            if len(parts) > 2:
-                raise _Unreadable(f"project: {PROJECT_PATH} at {ref} is not a regular file")
-            found = (mode, oid)
+        for mode, oid, _stage, entry in _checkout_paths(F, main, commit, ref):
+            if _entry_at(entry.split("/"), want, ref, label):
+                found = (mode, oid)
         if found is None:
-            return {}, None
+            return None, None
         mode, oid = found
         if mode not in ("100644", "100755"):
-            raise _Unreadable(f"project: {PROJECT_PATH} at {ref} is not a regular file")
+            raise _Unreadable(f"{label}: {path} at {ref} is not a regular file")
         rc, out, err = fgit.git(F, ["cat-file", "blob", oid], main)
         if rc != 0:
-            raise _Unreadable(f"project: git cat-file {ff.exit_text(rc, ff.first_text(err))}")
+            raise _Unreadable(f"{label}: git cat-file {ff.exit_text(rc, ff.first_text(err))}")
     except (fgit.GitFailed, ff.Refused) as e:
-        raise _Unreadable(f"project: {e}")
-    return _tiers_of(out, f"{ref}:{PROJECT_PATH}"), None
+        raise _Unreadable(f"{label}: {e}")
+    return out.encode("utf-8", "surrogateescape"), None
+
+
+def _project_at(main, ref, fdir):
+    """The tiers of the project file in commit ref (read_at); {} when the
+    commit has no such file. Returns (tiers, problem): problem
+    "ref_unresolved <ref>" when ref does not resolve to a commit;
+    _Unreadable for anything else that fails."""
+    data, problem = read_at(main, ref, PROJECT_PATH, fdir)
+    if problem or data is None:
+        return {}, problem
+    return _tiers_of(data.decode("utf-8", "surrogateescape"), f"{ref}:{PROJECT_PATH}"), None
+
+
+# The three view-B keys and the type each must have: a list of non-empty
+# strings (schema.json flow.factory.bootstrap).
+BOOTSTRAP_KEYS = ("commands", "copy", "rerunOn")
+
+
+def bootstrap_settings(paths, base):
+    """The bootstrap settings of view B (design settings_keys L43): the
+    project file at refs/remotes/origin/<base> in the main checkout (after
+    the engine's fetch) and the user file, never the local file, the clone
+    or the job branch. {"commands": [...], "copy": [...], "rerunOn": [...]},
+    each the project's entries, then the user's, without duplicates. The one
+    reader of bootstrap.* (design-step invariants). BootstrapUnreadable when
+    base is not a branch name, the ref does not resolve, either file cannot
+    be read or is not a JSON object, or a value is not a list of non-empty
+    strings; a file or section that is absent gives no entries."""
+    # The settings read here, by their full names (the one place in bin/
+    # that names them; references/gate-configuration.md lists them).
+    names = ("flow.factory.bootstrap.commands", "flow.factory.bootstrap.copy", "flow.factory.bootstrap.rerunOn")
+    if tuple(x.rsplit(".", 1)[1] for x in names) != BOOTSTRAP_KEYS:
+        raise BootstrapUnreadable("bootstrap keys out of step")
+    if not _branch_ok(base):
+        raise BootstrapUnreadable(f"base_invalid {base!r}")
+    ref = f"refs/remotes/origin/{base}"
+
+    def section(text, src):
+        try:
+            doc = json.loads(text)
+        except ValueError as e:
+            raise BootstrapUnreadable(f"{src}: not JSON ({e.msg})")
+        node = doc
+        for name in ("flow", "factory", "bootstrap"):
+            if not isinstance(node, dict):
+                raise BootstrapUnreadable(f"{src}: not a JSON object at {name}")
+            node = node.get(name)
+            if node is None:
+                return {}
+        if not isinstance(node, dict):
+            raise BootstrapUnreadable(f"{src}: bootstrap is not an object")
+        for key, value in node.items():
+            if key not in BOOTSTRAP_KEYS:
+                raise BootstrapUnreadable(f"{src}: bootstrap.{key} is not a bootstrap key")
+            if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
+                raise BootstrapUnreadable(f"{src}: bootstrap.{key} is not a list of non-empty strings")
+        return node
+
+    try:
+        data, problem = read_at(paths.main, ref, PROJECT_PATH, paths.fdir)
+    except _Unreadable as e:
+        raise BootstrapUnreadable(str(e))
+    if problem:
+        raise BootstrapUnreadable(problem)
+    try:
+        project = {} if data is None else section(data.decode("utf-8"), f"{ref}:{PROJECT_PATH}")
+    except UnicodeDecodeError:
+        raise BootstrapUnreadable(f"{ref}:{PROJECT_PATH}: not UTF-8")
+    try:
+        user_path = _user_path(paths.main)
+    except _Unreadable as e:
+        raise BootstrapUnreadable(str(e))
+    user = {}
+    if user_path and os.path.lexists(user_path):
+        try:
+            with open(user_path, encoding="utf-8") as f:
+                user = section(f.read(), "user")
+        except (OSError, UnicodeDecodeError) as e:
+            raise BootstrapUnreadable(f"user: {type(e).__name__}")
+    out = {}
+    for key in BOOTSTRAP_KEYS:
+        joined = []
+        for value in project.get(key, []) + user.get(key, []):
+            if value not in joined:
+                joined.append(value)
+        out[key] = joined
+    return out
 
 
 class Tiers:

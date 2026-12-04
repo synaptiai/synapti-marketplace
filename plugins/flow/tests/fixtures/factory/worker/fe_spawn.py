@@ -2,10 +2,11 @@
 
     fe_spawn.py detached <out dir> <timeout s> <procs file> -- <command...>
     fe_spawn.py terminal <out file> <rc file> <word> <delay s> <timeout s> <procs file> -- <command...>
+    fe_spawn.py session <dir> <procs file> -- <command...>
 
-Both double-fork, the first child calling os.setsid(), so what runs is
+All three double-fork, the first child calling os.setsid(), so what runs is
 re-parented to pid 1 and is in a session of its own. CLAUDECODE is removed
-from the command's environment. Every process started is appended to the
+from the command's environment (session sets it to 1). Every process started is appended to the
 procs file as `<pid>\t<start>` (the trimmed `ps -o lstart=` form of plan 2.4),
 so the helpers' cleanup can kill what is left.
 
@@ -24,6 +25,13 @@ out file as it arrives. When the text after the last newline starts with
 newline, once. When the command ends, its exit status goes to the rc file; at
 the timeout its group is killed and the status is 124. This process waits for
 the rc file and exits 0; the shell helper reads the two files.
+
+session: the re-parented process is the command, with stdin /dev/null and
+its stdout and stderr in <dir>/ancestor.out and ancestor.err, CLAUDECODE=1
+and CLAUDE_SESSION_ID removed. Its pid goes to <dir>/ancestor.pid and the
+procs file, and this process exits without waiting for it: the command is
+the long-lived claude-named ancestor of tests/lib/factory-e2e.sh
+fe_session_stub.
 """
 import os
 import re
@@ -190,6 +198,38 @@ def terminal(outfile, rcfile, word, delay, timeout, procs, cmd):
     return 0
 
 
+def session(d, procs, cmd):
+    os.makedirs(d, exist_ok=True)
+    pid_r, pid_w = os.pipe()
+    first = os.fork()
+    if first == 0:
+        os.setsid()
+        second = os.fork()
+        if second == 0:
+            os.close(pid_r)
+            os.close(pid_w)
+            os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+            os.dup2(os.open(os.path.join(d, "ancestor.out"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644), 1)
+            os.dup2(os.open(os.path.join(d, "ancestor.err"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644), 2)
+            env = command_env()
+            env["CLAUDECODE"] = "1"
+            env.pop("CLAUDE_SESSION_ID", None)
+            try:
+                os.execvpe(cmd[0], cmd, env)
+            except OSError as e:
+                os.write(2, ("fe_spawn: %s: %s\n" % (cmd[0], e)).encode())
+                os._exit(127)
+        os.write(pid_w, str(second).encode())
+        os._exit(0)
+    os.waitpid(first, 0)
+    os.close(pid_w)
+    target = int(os.read(pid_r, 32))
+    register(procs, target)
+    write_text(os.path.join(d, "ancestor.pid.t"), "%d\n" % target)
+    os.replace(os.path.join(d, "ancestor.pid.t"), os.path.join(d, "ancestor.pid"))
+    return 0
+
+
 def main(argv):
     if "--" not in argv:
         print(__doc__, file=sys.stderr)
@@ -203,6 +243,8 @@ def main(argv):
         return detached(head[1], float(head[2]), head[3], cmd)
     if head and head[0] == "terminal" and len(head) == 7:
         return terminal(head[1], head[2], head[3], float(head[4]), float(head[5]), head[6], cmd)
+    if head and head[0] == "session" and len(head) == 3:
+        return session(head[1], head[2], cmd)
     print(__doc__, file=sys.stderr)
     return 2
 

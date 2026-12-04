@@ -17,11 +17,18 @@ if [ -f "$here/gh-no-answer" ]; then
   done < "$here/gh-no-answer"
 fi
 # `auth token`, for the P16 scenarios, when gh-token (the keyring token) or
-# gh-no-token is beside it: GH_TOKEN first, as gh does; then nothing when the
-# stand-in sandbox (claude_platform.py) denies gh's config or the Keychain.
+# gh-no-token is beside it: GH_TOKEN first, as gh does, then GH_CONFIG_DIR's
+# hosts.yml; then nothing when the stand-in sandbox (claude_platform.py)
+# denies gh's config or the Keychain.
 if [ "${1:-} ${2:-}" = "auth token" ] && { [ -f "$here/gh-token" ] || [ -f "$here/gh-no-token" ]; }; then
   if [ -n "${GH_TOKEN:-}" ]; then
     printf '%s\n' "$GH_TOKEN"
+    exit 0
+  fi
+  # Then the oauth_token of $GH_CONFIG_DIR/hosts.yml, the job's own gh
+  # folder the launcher writes (plan 1c B9), when GH_CONFIG_DIR names one.
+  if [ -n "${GH_CONFIG_DIR:-}" ] && [ -f "$GH_CONFIG_DIR/hosts.yml" ]; then
+    sed -n 's/^ *oauth_token: *"\{0,1\}\([^"]*\)"\{0,1\} *$/\1/p' "$GH_CONFIG_DIR/hosts.yml" | head -1
     exit 0
   fi
   IFS=:

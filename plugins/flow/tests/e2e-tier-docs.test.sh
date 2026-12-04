@@ -24,10 +24,13 @@
 #      strictest of four sources) against the hook's cascade (the first
 #      value), the fail-closed base fetch and its status lines, a person
 #      subcommand that the hook asks about or denies, or that a comment
-#      posted with your GitHub token counts as yours; or it promises the
-#      worker sandbox, names it by a planning phase instead of "a later
-#      release", or drops that the sandbox would not cover other programs
-#      running as you (the CHANGELOG likewise); or it says the hook's
+#      posted with your GitHub token counts as yours; or it still calls the
+#      worker sandbox planned, names it by a planning phase, or drops that
+#      no worker launches until the platform probe shows the sandbox holds
+#      or that the sandbox does not cover other programs running as you
+#      (the CHANGELOG likewise); or it says the engine's fetch gets no
+#      credential helper, or leaves out that the person-call and session
+#      rules run in every repository; or it says the hook's
 #      factory rules turn on for a
 #      variable they do not read, or that a job parks with a status line;
 #      or it says no hold applies yet when the outbox hold on the
@@ -167,7 +170,12 @@ _td_fac_has "the first source that has a value" "the hook takes the first value"
 _td_fac_has "BASE_FETCH_FAILED" "the fetch failure line"
 _td_fac_has "BASE_REF_UNRESOLVED" "the unresolved base line"
 _td_fac_has "credential helper" "the engine's git loads no credential helper"
-_td_fac_has "A later release adds fetching from an origin that needs credentials." "a later release adds the authenticated fetch"
+# The engine's fetch from origin gets the person's gh login as its one
+# credential helper (decisions Q4; _flow_factory_git.py ORIGIN_CREDENTIAL),
+# which workers never get.
+_td_fac_has "Its fetch from \`origin\` is given one credential helper, your gh login (\`gh auth git-credential\`), so an origin that needs credentials fetches while gh is logged in." "the engine's fetch uses your gh login as its one credential helper"
+_td_fac_has "Workers never get this helper." "workers do not get the engine's credential helper"
+_td_fac_lacks "A later release adds fetching from an origin that needs credentials" "no promise of the authenticated fetch, which is built"
 _td_fac_lacks "no workaround is documented" "no sentence about what the documentation leaves out"
 # BASE_FETCH_FAILED is a line next prints; the park reason is tier_confirm,
 # and the job parks before launch only when the session cannot confirm.
@@ -187,17 +195,25 @@ _td_fac_lacks "when a \`FLOW_FACTORY_*\` variable is set" "no claim that any FLO
 # Matched as one fragment: FLOW_FACTORY_JOB and FLOW_FACTORY_DIRECTIVE also
 # appear in the worker bullet, so a check per name would pass without them here.
 _td_fac_has "run only in a factory: when \`FLOW_FACTORY_JOB\`, \`FLOW_FACTORY_DIRECTIVE\`, \`FLOW_FACTORY_IO\` or \`FLOW_FACTORY_MAIN\` is set" "the sentence that turns the rules on names the four variables tier-gate reads"
-# Residual risk (design residual_risks L2 and L3; plan 7.2 item 4): a comment
+# The person-call rules and the session rules run in every repository
+# (tier-factory.sh _tg_session_rules and _tg_person_rules; decisions
+# q-20261124T182001Z-5db5c0 and q-20261125T134642Z-39294d), and there,
+# outside a factory, the hook is advice.
+_td_fac_has "The person-call rules and the session rules (the mode record and the sessions-folder rule) run for a session's command in every repository, with or without a factory." "the person-call and session rules run in every repository"
+_td_fac_has "so there the hook is advice, and the engine's own refusal in a session is what holds" "outside a factory the hook is advice"
+# Residual risk (design residual_risks L1 and L2; plan 7.2 item 4): a comment
 # posted with the person's token counts as the person's. The worker sandbox
-# that would keep the token from a worker's shell commands holds only once
-# probe P16 is go, which has not run, so the docs call it planned, in the
-# reader's words ("a later release", as the base-fetch paragraph says), and
-# say it would not cover other programs running as you (design
-# worker_github_access L13).
+# is built and keeps the token from a worker's shell commands, but the
+# launcher refuses every worker launch until probe P16 is go (design
+# residual_risks L1), so the docs say no worker launches until the probe
+# shows the sandbox holds, and that it does not cover other programs running
+# as you (design worker_github_access L13).
 _td_fac_has "posted with your GitHub token" "the engine cannot tell a comment posted with your token from yours"
 _td_fac_has "\`gh auth token\`" "any process running as you can read the token"
-_td_fac_has "A later release is planned to add a worker sandbox" "the worker sandbox is planned for a later release"
-_td_fac_has "it would not cover other programs running as you" "the worker sandbox would not cover other programs running as you"
+_td_fac_has "A worker's shell commands run in a sandbox that keeps them from that token" "the worker sandbox keeps the token from a worker's shell commands"
+_td_fac_has "The engine launches no worker until the platform probe has shown that the sandbox holds" "no worker launches until the probe shows the sandbox holds"
+_td_fac_has "the sandbox does not cover other programs running as you" "the worker sandbox does not cover other programs running as you"
+_td_fac_lacks "planned to add a worker sandbox" "no claim that the worker sandbox is still planned"
 _td_fac_lacks "phase 1c" "no planning phase name for the worker sandbox"
 _td_fac_lacks "comes with the factory's worker launch" "no promise of when the worker sandbox comes"
 # The CHANGELOG's Unreleased section says the same, wrapped over several
@@ -206,8 +222,13 @@ TD_UNREL=$(awk '/^## Unreleased/{on=1; next} on && /^## /{exit} on' "$TD_P/CHANG
 _td_unrel_has() {   # <fixed text> <what>
   if printf '%s\n' "$TD_UNREL" | grep -qF -- "$1"; then _flow_assert_pass "$2"; else _flow_assert_fail "$2: '$1' not found in the CHANGELOG's Unreleased section"; fi
 }
-_td_unrel_has "a later release is planned to add a worker sandbox" "the CHANGELOG says the worker sandbox is planned for a later release"
-_td_unrel_has "it would not cover other programs running as you" "the CHANGELOG says the worker sandbox would not cover other programs running as you"
+_td_unrel_has "worker's shell commands run in a sandbox that keeps them from that token, and the engine launches no worker until the platform probe has shown that the sandbox holds" "the CHANGELOG says the worker sandbox keeps the token from a worker and no worker launches until the probe shows it holds"
+_td_unrel_has "the sandbox does not cover other programs running as you" "the CHANGELOG says the worker sandbox does not cover other programs running as you"
+if printf '%s\n' "$TD_UNREL" | grep -qiF -- "planned to add a worker sandbox"; then
+  _flow_assert_fail "the CHANGELOG still says the worker sandbox is planned"
+else
+  _flow_assert_pass "the CHANGELOG no longer calls the worker sandbox planned"
+fi
 # tier-gate denies a command that names the factory folder by its absolute
 # path only (tier-factory.sh matches the folder's absolute forms); a
 # relative path such as `ls .flow/factory` gets no decision. The factory
@@ -247,15 +268,15 @@ if [ "$TD_INTAKE_STAGE" = timeoutSeconds ]; then
 else
   _flow_assert_fail "schema.json's worker.stages.intake keys are '$TD_INTAKE_STAGE', not timeoutSeconds only; recheck the CHANGELOG's settings entry and this check"
 fi
-# The opening says the engine has no runner and no worker sandbox, and,
-# separately, that it starts no judge or worker in this release; a relative
-# clause between "a job engine" and "but no runner" reads as if the "but"
-# belonged to it.
-_td_unrel_has "it has a job engine but no runner and no worker sandbox, and in this release the engine starts no judge or worker." "the CHANGELOG's opening says what the factory lacks in one clause and what the engine does not start in another"
-if printf '%s\n' "$TD_UNREL" | grep -qF -- "which in this release starts no judge or worker, but"; then
-  _flow_assert_fail "the CHANGELOG's opening still puts the relative clause between 'a job engine' and 'but no runner'"
+# The opening says what the factory has (an engine, a runner and a worker
+# sandbox) in one clause and, separately, that the engine starts no judge or
+# worker in this release and why: every launch row still reads the 1g cost
+# cap (_flow_factory_table.py _UNBUILT["1g"]; plan 1.3).
+_td_unrel_has "it has a job engine, a runner and a worker sandbox, and in this release the engine starts no judge or worker, because every launch waits on a cost cap that a later release adds." "the CHANGELOG's opening says what the factory has in one clause and why the engine starts no judge or worker in another"
+if printf '%s\n' "$TD_UNREL" | grep -qF -- "no runner and no worker sandbox"; then
+  _flow_assert_fail "the CHANGELOG's opening still says the factory has no runner and no worker sandbox"
 else
-  _flow_assert_pass "the CHANGELOG's opening has no relative clause before 'but no runner'"
+  _flow_assert_pass "the CHANGELOG's opening no longer says the factory has no runner and no worker sandbox"
 fi
 # next adds the needs-info or needs-human label when a job parks there and
 # removes it when the job leaves (the labels.needsInfo and labels.needsHuman

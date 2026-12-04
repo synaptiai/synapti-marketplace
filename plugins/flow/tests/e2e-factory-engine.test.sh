@@ -1,5 +1,6 @@
 # shellcheck shell=bash
 # flow-test: alone
+# flow-test: own-part
 # Every row of the factory's state table driven through `next` (plan 1a T13,
 # AC3): for each row id, a witness from the docs checker (a state and a fact
 # assignment under which that row wins), seeded into a scratch factory
@@ -46,8 +47,11 @@
 # child have ended and whose heartbeat is a day old; launch_due is a stage
 # state with no current directive; sync_tick needs nothing beyond the state.
 # The facts the pair reads come from job.json, the probe record, the clone,
-# a live orphan group, a second job holding the slot, and the seam for the
-# unbuilt ones. Each row's fixture names every unbuilt fact the pair reads
+# a live orphan group, a second job holding the slot, the 1c inputs (a live
+# session stub's heartbeat, the pass run as next --executor interactive
+# below a default-mode session stub, a hold record, the prepare result's
+# terminal_reason; plan 1c B12), and the seam for the unbuilt ones. Each
+# row's fixture names every unbuilt fact the pair reads
 # and sets no default_unbuilt, so a fact the engine reads that the table does
 # not list for the pair would block it (SEAM_MISSING) and fail the row, and
 # a launch_due raised later in the same pass for another pair is blocked
@@ -233,9 +237,10 @@ en_seed() {
     mkdir -p "$j/results"
     jq -n --arg d "$did" --argjson r "$(jq -c .seed.result <<<"$w")" '{directive: $d, outcome: $r.outcome,
       written_at: "2026-11-16T00:00:00Z", event: $r.event, session_id: null, num_turns: null,
-      api_error_status: null, is_error: null, permission_denials: null, terminal_reason: null,
+      api_error_status: null, is_error: null, permission_denials: null, terminal_reason: ($r.terminal_reason // null),
       charged_usd: null, charge_basis: null, total_cost_usd: null, since_last_usd: null}
-      + (if $r.judge then {judge: $r.judge} else {} end)' > "$j/results/$did.json"
+      + (if $r.judge then {judge: $r.judge} else {} end)
+      + (if $r.parked_qid then {parked_qid: $r.parked_qid} else {} end)' > "$j/results/$did.json"
   fi
   if [ "$(jq -r .seed.lease <<<"$w")" = true ]; then
     pid=$(en_dead_pid)
@@ -252,8 +257,48 @@ en_seed() {
       caller: {pid: 4242, start: "Mon Nov 16 00:00:00 2026", ancestry: [4242, 1]}, facts: $p.facts,
       raised_at: "2026-11-16T00:00:00Z"}' > "$j/pending/$now_seq-$(jq -r .event <<<"$pend").json"
   fi
+  # Plan 1c B12 (seed_1c): the hold record of the answered worker question,
+  # as the engine owns it (decisions Q6), seeded by hand, held from now (the
+  # engine's count parks a hold past askHoldSeconds before the answer).
+  if [ "$(jq -r '.seed.hold // empty' <<<"$w")" != "" ]; then
+    mkdir -p "$j/questions"
+    jq -n --arg k "issue-$n-j1" --argjson h "$(jq -c .seed.hold <<<"$w")" '{job: $k, id: $h.qid,
+      text: "Which port?", round: null, stage: $h.stage, directive: $h.directive, hold: "held",
+      held_since: (now | strftime("%Y-%m-%dT%H:%M:%SZ")), polls: 1, poll_bytes: 0, answer_event: null}' > "$j/questions/$(jq -r .seed.hold.qid <<<"$w").json"
+    # The same question in the clone's store, stored by flow-question.sh
+    # with the recorded interpreter first on PATH (row 67c answers it there).
+    wt=$(en_job "$n" .worktree)
+    _fe_in_scratch sh -c 'cd "$1" && PATH="$2:$PATH" FLOW_QUESTION_ID_HINT="$3" exec "$4" add --situation "Which port?" \
+        --tried "read the config" --option 5100 --option 5110 --recommendation 5100 --blocking yes --risk low \
+        --command "e2e EN1" --class decision --issue "$5"' en-ask "$wt" "$(dirname "$(fe_python)")" \
+      "$(jq -r .seed.hold.qid <<<"$w")" "$E2E_ACTIVE_PLUGIN/bin/flow-question.sh" "$n" > /dev/null \
+      || _e2e_result fail "flow-question.sh add in job $n's clone"
+  fi
+  # A present interactive executor: a live session stub's heartbeat, written
+  # by the engine's own writer below it, from the mode record the stub writes
+  # just before.
+  if [ "$(jq -r '.seed.heartbeat // false' <<<"$w")" = true ]; then
+    fe_session_stub en default "$(fe_python)" -E -c "import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import _flow_factory_jobs as jobs, _flow_factory_executor as fexec
+print('heartbeat', fexec.write_heartbeat(jobs.resolve(create=False)) is not None)" "$E2E_ACTIVE_PLUGIN/bin"
+    e2e_expect_line "heartbeat True"
+  fi
   jq -c .fixture <<<"$w" > "$E2E_DIR/fixture.json"
   printf 'witness: %s\n' "$w" | _e2e_art
+}
+
+# en_next <witness json> — the witness's pass: E's next, headless, or
+# interactive below a default-mode session stub when the witness needs
+# executor_can_confirm true (plan 1c B12, seed_1c).
+en_next() {
+  if [ "$(jq -r '.seed.session // empty' <<<"$1")" = default ]; then
+    _fe_py_cmd fe_e "$E2E_DIR/fixture.json" next --executor interactive || return 1
+    fe_session_stub en default "${FE_CMD[@]}"
+  else
+    fe_e "$E2E_DIR/fixture.json" next --executor headless
+  fi
 }
 
 # en_worker_plugin <stage> — a plugin copy with the stage's first-launch
@@ -311,6 +356,8 @@ en_expect_effects() {
   # Source: T:8r, 9r, 44c, 44d, 47, 44r ("re-vouch"): vouch_at = now, carried
   # in the line's fields (plan 2.2).
   if jq -e 'any(.[]; test("^re-vouch"))' <<<"$effects" >/dev/null; then
+    # vouch_at is the time of the pass: compared here, masked in the artifact.
+    fe_mask_found "$(en_job "$n" .vouch_at)"
     e2e_expect_equal "moved $(en_job "$n" .vouch_at)" "$(jq -r 'if .fields.vouch_at == "2026-11-16T00:00:00Z" or .fields.vouch_at == null then "kept" else "moved" end + " " + (.fields.vouch_at // "none")' <<<"$line")" "row $id: vouch_at moved, in the line's fields"
   fi
   # Source: the rows whose refusal text plan B13's table hands to refuse_note
@@ -342,9 +389,15 @@ en_expect_effects() {
     e2e_expect_equal sent "$(jq -r .status "$j/outbox/issue-$n-j1-40-1.json" 2>/dev/null)" "row $id: the pending intent's item is sent" ;;
   esac
   # Source: plan B14 step 8: on entry to needs_human, one needs-human notice
-  # recorded for the row.
+  # recorded for the row; plan 1c B14: with reason question (rows 43, 43qr)
+  # also one question notice, posted alongside it.
   if [ "$(jq -r '.expect.to // empty' <<<"$w")" = needs_human ]; then
-    e2e_expect_equal 1 "$(cat "$j/outbox/"*.json 2>/dev/null | jq -r --arg r "$id" 'select(.row == $r and .kind == "comment" and .state_at_write == "needs_human") | .id' | grep -c .)" "row $id: one needs-human notice"
+    if jq -e 'any(.[]; . == "reason question")' <<<"$effects" >/dev/null; then
+      e2e_expect_equal 2 "$(cat "$j/outbox/"*.json 2>/dev/null | jq -r --arg r "$id" 'select(.row == $r and .kind == "comment" and .state_at_write == "needs_human") | .id' | grep -c .)" "row $id: the needs-human and the question notice"
+      e2e_expect_equal 1 "$(cat "$j/outbox/"*.body.md 2>/dev/null | grep -c 'asked a question it cannot go on without')" "row $id: one question notice body"
+    else
+      e2e_expect_equal 1 "$(cat "$j/outbox/"*.json 2>/dev/null | jq -r --arg r "$id" 'select(.row == $r and .kind == "comment" and .state_at_write == "needs_human") | .id' | grep -c .)" "row $id: one needs-human notice"
+    fi
   fi
 }
 
@@ -389,7 +442,7 @@ while IFS= read -r EN_W; do
   en_seed "$EN_W"
   EN_WL=$(jq -r .seed.worker_launch <<<"$EN_W")
   [ "$EN_WL" = true ] && en_worker_plugin "$(jq -r .state <<<"$EN_W")"
-  fe_e "$E2E_DIR/fixture.json" next --executor headless
+  en_next "$EN_W"
   e2e_expect_equal 0 "$E2E_RC" "next exit status ($(printf '%s' "$E2E_OUT$E2E_ERR" | tr '\n' ' ' | cut -c1-300))"
   en_expect_witness "$EN_W" "$(en_pass)"
   en_expect_effects "$EN_W" "$(en_pass)"

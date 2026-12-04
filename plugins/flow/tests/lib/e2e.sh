@@ -719,6 +719,10 @@ _e2e_exec() {
     # A proxy on the machine running the tests would receive the requests
     # meant for the stub servers.
     unset HTTP_PROXY http_proxy HTTPS_PROXY https_proxy ALL_PROXY all_proxy NO_PROXY no_proxy
+    # A suite started from a sandboxed Bash would carry the sandbox's mark,
+    # under which the factory's next and wait refuse (plan 1c B18). A
+    # scenario that wants it sets it after this line.
+    unset SANDBOX_RUNTIME
     # The System One client reads its key from TYPESAFE_API_KEY by default. A
     # key in the environment of the person running the tests would be sent to
     # the stub servers and would answer the scenarios that expect no key.

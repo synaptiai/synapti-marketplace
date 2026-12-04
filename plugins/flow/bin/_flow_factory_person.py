@@ -35,13 +35,24 @@ enabled gate and the factory path check (plan 2.7).
 
 The confirmation holds no lock while it waits at the terminal (amendment
 A+7). Inside a Claude session (CLAUDECODE set, or an ancestor whose program is
-named claude) phase 1a has no heartbeat record to show the session's
-permission mode, so every always-ask subcommand, rebuild, and answer with
---text are refused with PERSON_CONFIRM_REQUIRED (person_channels L38; rows
-69a-69h); answer with --choice only is taken as the session's answer
-(person_channels L40). Outside a session the subcommand opens /dev/tty,
-prints what it is about to do, and acts only when the job key is typed back
-(person_channels L42).
+named claude) the session is the caller's claude ancestor, never an
+environment variable, and every in-session person action is refused with
+PERSON_CONFIRM_REQUIRED while the interactive probe group is stale
+(execution_model L146, phasing L28). Otherwise (plan 1c B15; person_channels
+L38 and L40; decisions O10):
+- an always-ask subcommand (approve-spec, confirm, feedback, rework, retry,
+  reject, cancel, rebuild) and answer with --text are taken only on the
+  session's own mode record (fexec.own_session) written in default mode for
+  this very call (its command is the subcommand and its arguments, which the
+  hook records only when tier-gate asked the person; one use), beside a
+  heartbeat record of the same session (claude pid, start and session_id) in
+  default mode; the channel is session:<session_id>. Anything else refuses.
+- answer with --choice only is the session's answer in every permission
+  mode, on channel session:<the record's session_id> when the record is in
+  its window, else session:pid-<claude pid>-<k> (<k> as in the record's file
+  name); with no claude ancestor it is refused.
+Outside a session the subcommand opens /dev/tty, prints what it is about to
+do, and acts only when the job key is typed back (person_channels L42).
 """
 
 # The guard below must stay verbatim (tests/syspath-guard.test.sh matches it)
@@ -89,20 +100,20 @@ EVENTS = {"answer": "person_answer", "approve-spec": "person_approve_spec", "con
 PROMPT = "type the job key to confirm: "
 # How long the terminal prompt waits for the typed key before it gives up.
 TTY_WAIT_SECONDS = 600
-JOB_KEY = re.compile(r"^issue-([1-9][0-9]*)-j[1-9][0-9]*$")
-ISSUE_NUMBER = re.compile(r"^[1-9][0-9]*$")
-ITEM_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
-HEX = re.compile(r"^[0-9a-f]{12,64}$")
-PASS_ID = re.compile(r"^p([0-9]+)$")
+JOB_KEY = re.compile(r"^issue-([1-9][0-9]*)-j[1-9][0-9]*\Z")
+ISSUE_NUMBER = re.compile(r"^[1-9][0-9]*\Z")
+ITEM_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
+HEX = re.compile(r"^[0-9a-f]{12,64}\Z")
+PASS_ID = re.compile(r"^p([0-9]+)\Z")
 WORKER_VARS = ("FLOW_FACTORY_JOB", "FLOW_FACTORY_DIRECTIVE")
-PROBE_ID = re.compile(r"^probe-p9-([0-9]+)$")
-NI_ID = re.compile(r"^NI-[0-9]+$")
+PROBE_ID = re.compile(r"^probe-p9-([0-9]+)\Z")
+NI_ID = re.compile(r"^NI-[0-9]+\Z")
 # The states whose person_answer rows take a needs-info answer (qid NI-<k>
 # and its text): 8a and 9a in needs_info, 44v, 44u, 44w, 44x and 44q in
 # needs_human (plan 5.3 Context answer; Inferred over plan 2.3's "needs_info
 # only", which would leave rows 44v-44q no terminal answer).
 NI_STATES = ("needs_info", "needs_human")
-SHA = re.compile(r"^[0-9a-f]{40}$")
+SHA = re.compile(r"^[0-9a-f]{40}\Z")
 FENCE, END_FENCE = "<<<UNTRUSTED_INTENT>>>", "<<<END_UNTRUSTED_INTENT>>>"
 # The outbox statuses status counts as not yet sent (plan 2.3).
 UNSENT = ("recorded", "pending_confirm", "confirmed")
@@ -379,25 +390,56 @@ def _read_typed(fd, seconds):
     return got.splitlines()[0].decode("utf-8", "replace") if got.splitlines() else ""
 
 
-def confirm(sub, argv, job, session_ok=False, shown=()):
-    """The channel the person confirmed on ("terminal", or "session:<id>" for
-    answer --choice from a session), or None after printing
-    PERSON_CONFIRM_REQUIRED. The shown lines (confirm's literal, body and
-    hashes) are written to the terminal just before the prompt, where the
-    person reads it, so stdout keeps one outcome line. Holds no lock."""
+def _session_channel(paths, sub, argv, session_ok):
+    """The channel of an in-session person action, or None to refuse it
+    (module docstring; plan 1c B15). session_ok is answer with --choice
+    only. The asked-call record is read once: own_session clears its command
+    when it serves the call, so a refusal after that point still uses it."""
+    import _flow_factory_executor as fexec
+    if paths is None or staleness.interactive_stale(paths.fdir):
+        return None
+    if session_ok:
+        own = fexec.own_session(paths)
+        sid = own.get("session_id") if isinstance(own, dict) else None
+        if isinstance(sid, str) and sid:
+            return "session:" + sid
+        anc = fexec.claude_ancestor()
+        if anc is None:
+            return None
+        return "session:pid-%d-%s" % (anc[0], fexec.record_key(anc[1]))
+    own = fexec.own_session(paths, command=" ".join([sub] + list(argv)))
+    if not isinstance(own, dict) or own.get("permission_mode") != "default":
+        return None
+    sid = own.get("session_id")
+    if not isinstance(sid, str) or not sid:
+        return None
+    path = fexec.heartbeat_path(paths)
+    hb = None if os.path.islink(os.path.dirname(path)) else fexec._read_json(path)
+    if not isinstance(hb, dict) or hb.get("permission_mode") != "default" or hb.get("session_id") != sid \
+            or hb.get("claude_pid") != own.get("claude_pid") or hb.get("claude_start") != own.get("claude_start"):
+        return None
+    return "session:" + sid
+
+
+def confirm(sub, argv, job, session_ok=False, shown=(), paths=None):
+    """The channel the person confirmed on ("terminal", or "session:<id>" /
+    "session:pid-<pid>-<k>" from a session, _session_channel), or None after
+    printing PERSON_CONFIRM_REQUIRED. The shown lines (confirm's literal,
+    body and hashes) are written to the terminal just before the prompt,
+    where the person reads it, so stdout keeps one outcome line. Holds no
+    lock."""
     required = _required_line(sub, argv)
     try:
         inside = fcaller.in_session()
     except fcaller.AncestryUnreadable:
         inside = True
     if inside:
-        # Phase 1a has no heartbeat record that could show the session's
-        # permission mode (person_channels L38): only answer --choice is taken
-        # from a session (L40). For answer --text this check sits outside the
-        # table (amendment C conflicts 2); for the always-ask subcommands it is
-        # rows 69a-69h with unvouched_session_action true.
-        if session_ok:
-            return "session:" + (os.environ.get("CLAUDE_SESSION_ID") or "unknown")
+        # For answer --text this check sits outside the table (amendment C
+        # conflicts 2); for the always-ask subcommands it is rows 69a-69h
+        # with unvouched_session_action true.
+        channel = _session_channel(paths, sub, argv, session_ok)
+        if channel is not None:
+            return channel
         print(required)
         return None
     try:
@@ -436,6 +478,12 @@ def _person_args(sub, argv):
         need = "text" if NI_ID.match(qid) else "choice"
         if need not in o:
             raise _Usage(f"--{need} is required")
+        # A worker question's answer is its option number alone:
+        # flow-question.sh answer stores no text, so a text would be dropped
+        # without a word (impl-notes, lead decisions after wave 9b, item 3).
+        import _flow_factory_questions as fquestions
+        if "text" in o and fquestions.STORE_QID.match(qid):
+            raise _Usage("--text is not taken for a worker question (q- id); give --choice only")
         args = {"qid": qid}
         for name in ("choice", "text"):
             if name in o:
@@ -460,6 +508,25 @@ def _person_args(sub, argv):
         return job, None, {"text": text}
     (job,), _ = _parse(argv, ["job"], {})
     return job, None, {}
+
+
+def _worker_answer_refused(paths, table, sub, args, job):
+    """For answer <q- id>: print the refusal line and return True unless the
+    answer counts for the job (fquestions.answer_counts: the parked job's
+    blocked question, or a worker stage's own hold record; plan 1c B14,
+    decisions Q1). Checked before the confirmation and again under the job
+    lock, so nothing is stored for a job that is not waiting for it."""
+    import _flow_factory_questions as fquestions
+    qid = args.get("qid") if sub == "answer" else None
+    if not isinstance(qid, str) or not fquestions.STORE_QID.match(qid):
+        return False
+    stages = table.events.get("question_stored", {}).get("occurs_in", [])
+    if fquestions.answer_counts(paths, job, qid, stages):
+        return False
+    waiting = fquestions.blocked_ids(job)
+    print(f"ANSWER_REFUSED=question_not_waiting job={job['key']} qid={qid} state={job['state']} "
+          f"waiting={','.join(waiting) if waiting else 'none'}")
+    return True
 
 
 def cmd_person(sub, argv):
@@ -488,7 +555,9 @@ def cmd_person(sub, argv):
     if not _occurs(table, event, job["state"]) or (ni and job["state"] not in NI_STATES):
         print(f"EVENT_REFUSED={event} state={job['state']}")
         return 3
-    channel = confirm(sub, argv, job, session_ok=(sub == "answer" and "text" not in args))
+    if _worker_answer_refused(paths, table, sub, args, job):
+        return 3
+    channel = confirm(sub, argv, job, session_ok=(sub == "answer" and "text" not in args), paths=paths)
     if channel is None:
         return 4
     caller = _caller()
@@ -500,6 +569,8 @@ def cmd_person(sub, argv):
             raise Refused(f"job_unknown job={job['key']}")
         if not _occurs(table, event, again["state"]) or (ni and again["state"] not in NI_STATES):
             print(f"EVENT_REFUSED={event} state={again['state']}")
+            return 3
+        if _worker_answer_refused(paths, table, sub, args, again):
             return 3
         jobs.store_pending(paths, n, event, args, channel, caller, {"unvouched_session_action": False})
     print(f"RAISED {event} job={job['key']}")
@@ -558,7 +629,7 @@ def _cmd_confirm(argv, iid, paths, table):
     if case not in ("release", "notice"):
         print(_confirm_refusal(case, iid, job))
         return 3
-    channel = confirm("confirm", argv, job, shown=shown)
+    channel = confirm("confirm", argv, job, shown=shown, paths=paths)
     if channel is None:
         return 4
     caller = _caller()
@@ -672,7 +743,7 @@ def _directives(jdir, key):
     """[(stage, k, created_in_pass number or -1)] of J/directives/<key>-<stage>-<k>.json.
     A J/directives that is a symbolic link is read as empty: next's launch
     refuses that folder, so nothing behind it is the job's."""
-    pat = re.compile(r"^" + re.escape(key) + r"-([a-z_]+)-([1-9][0-9]*)\.json$")
+    pat = re.compile(r"^" + re.escape(key) + r"-([a-z_]+)-([1-9][0-9]*)\.json\Z")
     out = []
     if not _real_folder(os.path.join(jdir, "directives")):
         return out
@@ -696,12 +767,14 @@ LOGGED_LISTS = {"orphan_group": "orphan_groups", "snapshot": "snapshots", "pendi
                 "commands_seen": "commands_seen", "labels_set": "labels_set"}
 # The job.json fields a transition or replayed line's fields object may set
 # in rebuild (plan 2.2 "How rebuild restores the 1b fields"): the 1b fields a
-# handler sets from the sync or the clock. A line naming any other field
-# (state, key, cost) changes nothing (Inferred: only the writers of these
-# fields put them in a line).
+# handler sets from the sync or the clock, and the four row 11 sets from the
+# prepare result (plan 1c B7), and blocked_questions from rows 43 and 43qr
+# (plan 1c B13). A line naming any other field (state, key,
+# cost) changes nothing (Inferred: only the writers of these fields put them
+# in a line).
 REPLAYED_FIELDS = ("vouch_at", "vouch_event_id", "base", "revouched_replies", "baseline_digest", "baseline_pending",
                    "intake_inputs", "intake", "needs_info", "pending_keys", "pending_intent", "held_result",
-                   "confirmed_intent")
+                   "confirmed_intent", "branch", "goal_id", "worktree", "io_dir", "blocked_questions")
 
 
 def _apply_fields(job, line):
@@ -813,8 +886,12 @@ def rebuild_job(paths, table, n, lines, now):
         elif kind == "slot":
             if line.get("taken") is True:
                 job["holds_slot"] = True
+                # A taken line from before 1c has no index: the slot is then
+                # unknown, and the job takes one at its next launch.
+                job["slot"] = jobs.slot_index({"slot": line.get("index")})
             elif line.get("freed") is True:
                 job["holds_slot"] = False
+                job["slot"] = None
         elif kind == "charge":
             charged = jobs.usd(line.get("charged_usd")) or Decimal(0)
             stage = line.get("stage")
@@ -915,7 +992,7 @@ def cmd_rebuild(argv):
     if not _occurs(table, "person_rebuild", state):
         print(f"EVENT_REFUSED=person_rebuild state={state}")
         return 3
-    channel = confirm("rebuild", argv, {"key": key, "state": state})
+    channel = confirm("rebuild", argv, {"key": key, "state": state}, paths=paths)
     if channel is None:
         return 4
     caller = _caller()
@@ -983,6 +1060,8 @@ def _engine_lines(paths, table, found, state):
     until = state.get("paused_until")
     if isinstance(until, str) and until > ff.utc_now():
         groups["usage"].append(f"PAUSED usage_limit until={until}")
+    # The hold reserve, read from the probe record once per call (B13 step 3).
+    reserve = jobs.hold_reserve(staleness._record(paths.fdir))
     for n, job in found:
         if not isinstance(job, dict) or table.kind(job.get("state")) == "terminal":
             continue
@@ -994,7 +1073,7 @@ def _engine_lines(paths, table, found, state):
                 _real_folder(os.path.join(jdir, "directives"))
                 and fnext.directive_open(paths, n, job.get("directive"))):
             line = jobs.worker_budget_paused(key, st, jobs.setting(f"flow.factory.worker.stages.{st}.maxBudgetUsd"),
-                                             job)
+                                             job, reserve)
             if line:
                 groups["budget"].append(line)
         for entry in job.get("orphan_groups") or []:

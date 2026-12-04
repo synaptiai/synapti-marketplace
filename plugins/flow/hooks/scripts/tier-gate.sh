@@ -283,8 +283,13 @@
 #   a command naming flow-factory, _flow_factory or   -> the factory rules (lib/tier-factory.sh)
 #     /factory, with FLOW_FACTORY_JOB, _DIRECTIVE,       decide first, before jq is needed; a deny
 #     _IO or _MAIN set or <main checkout>/<runtime       there is the answer, whatever else the
-#     dir>/factory present                               command does. A rules file that does not
-#                                                        load denies the command
+#     dir>/factory present; in a worker session          command does. A rules file that does not
+#     (FLOW_FACTORY_JOB or _DIRECTIVE set), a command    load denies the command
+#     with git in it; in any repository, a session
+#     command naming flow-factory, _flow_factory or   -> the session rules (mode record, sessions
+#     sessions/modes                                     folder) and, with no factory, rule 4 for
+#                                                        a text naming flow-factory.sh or
+#                                                        _flow_factory.py itself
 #   text this hook cannot read: a program, gh         -> no action is named for it: exit 0, no
 #     subcommand, gh api endpoint, method or GraphQL     output. The gh and git wrappers see the
 #     query that is a variable or a substitution         program and its words when it runs, and
@@ -572,25 +577,41 @@ INPUT=$(cat 2>/dev/null) || INPUT=""
 # and would pass the cheap reject, and since they must hold without jq and for
 # a payload jq cannot parse.
 #
-# They apply only in a factory: a FLOW_FACTORY_JOB, _DIRECTIVE, _IO or _MAIN
-# variable is set in this hook's environment, or the directory
+# Most of them apply only in a factory: a FLOW_FACTORY_JOB, _DIRECTIVE, _IO or
+# _MAIN variable is set in this hook's environment, or the directory
 # <main checkout>/<runtime dir>/factory exists for the repository the command
 # runs in (the main checkout is the parent of the common git directory, so a
-# linked worktree finds it). First the payload must have factory text
+# linked worktree finds it). The session rules apply in every repository, to
+# a session payload (no FLOW_FACTORY_JOB or _DIRECTIVE) with factory text:
+# _tg_session_rules writes the session's mode record before any decision
+# and denies a command naming a sessions folder, and outside a factory
+# _tg_person_rules then asks about or denies a person call (plan B11,
+# decisions q-20261124T182001Z-5db5c0); a command such as `cd <factory
+# checkout> && flow-factory.sh confirm <id>` from a repository with no
+# factory is a chained person call, denied. Outside a factory this hook is
+# advice (decisions q-20261125T134642Z-39294d): it reads only a text that
+# names flow-factory.sh or _flow_factory.py itself, and a person call made
+# through a pattern alone (bin/flow-fac*.sh) is left to the engine, which
+# refuses it in a session. First the payload must have factory text
 # (_tg_factory_text below): flow-factory, _flow_factory or /factory in any
 # case, also once quotes and backslashes are removed, or a pattern that
-# could match only names like the engine's. So an ordinary command costs a
-# text match or two and nothing is resolved for it. A link to the factory
+# could match only names like the engine's. In a worker session
+# (FLOW_FACTORY_JOB or _DIRECTIVE set) a payload with git in it, in any case
+# and with quotes and backslashes removed, goes to the rules as well: they
+# read which program a git call names for the remote side (decisions
+# "--upload-pack"), and such a call has no factory text. So an ordinary
+# command costs a text match or two and nothing is resolved for it. A link to the factory
 # directory under another name has no such text and is not seen here.
 #
-# The rules file is sourced and _tg_factory_rules is called with INPUT (the
+# The rules file is sourced and _tg_session_rules, then _tg_factory_rules
+# (in a factory) or _tg_person_rules (elsewhere), are called with INPUT (the
 # raw payload), SCRIPT_DIR and PLUGIN_ROOT set; COMMAND is not read yet, and
 # jq may be missing. It returns to leave the decision to the rest of this
 # hook, or decides by printing one decision and exiting: _tg_deny prints a
 # deny without jq. A deny exits before any ask, breadcrumb or approval
 # record of the same command is written, so it wins over them. A rules file
-# that does not load, or that does not define _tg_factory_rules, denies: the
-# factory's rules would otherwise not apply at all.
+# that does not load, or that does not define the three functions, denies:
+# the factory's rules would otherwise not apply at all.
 
 # The text as a JSON string's contents, without jq: backslash, double quote,
 # line end, carriage return and tab escaped, and any other control character
@@ -713,12 +734,61 @@ _tg_factory_text() {
   return "$r"
 }
 
-if _tg_factory_text && _tg_in_factory; then
-  # shellcheck source=lib/tier-factory.sh
-  if ! . "$SCRIPT_DIR/lib/tier-factory.sh" 2>/dev/null || ! declare -F _tg_factory_rules >/dev/null; then
-    _tg_deny "Flow is in a factory here, and its factory rules (hooks/scripts/lib/tier-factory.sh) could not be loaded, so this command, which names the factory, was not run. Reinstall the flow plugin."
+# _tg_worker_git_text — a worker session (FLOW_FACTORY_JOB or
+# FLOW_FACTORY_DIRECTIVE set) and a payload that, with quotes and backslashes
+# removed, has git in it in any case: the factory rules read what program
+# the call names for git's remote side (decisions "--upload-pack"), which a
+# command can do with no factory text in it.
+_tg_worker_git_text() {
+  [ -n "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}" ] || return 1
+  case "$INPUT" in *[Gg][Ii][Tt]*) return 0 ;; esac
+  case "$(printf '%s' "$INPUT" | LC_ALL=C tr -d "'\"\\\\")" in *[Gg][Ii][Tt]*) return 0 ;; esac
+  return 1
+}
+
+# _tg_session_text — the payload, with quotes and backslashes removed and in
+# any case, has flow-factory, _flow_factory or sessions/modes in it: outside
+# a factory only such a payload loads the factory rules (the session rules),
+# so `ls docs/factory` or a pattern that could match the engine's name costs
+# nothing more in a repository with no factory.
+_tg_session_text() {
+  local t
+  t=$(printf '%s' "$INPUT" | LC_ALL=C tr -d "'\"\\\\" | LC_ALL=C tr 'A-Z' 'a-z') || return 0
+  case "$t" in *flow-factory*|*_flow_factory*|*sessions/modes*) return 0 ;; esac
+  return 1
+}
+
+# The factory rules. A session payload (neither FLOW_FACTORY_JOB nor
+# _DIRECTIVE set) with factory text gets the session rules in every
+# repository, before the in-a-factory check (plan B11 step 2, decisions
+# q-20261124T182001Z-5db5c0): the session's mode record is written before
+# any decision, a command naming a sessions folder is denied, and outside a
+# factory the person-call rule (rule 4) runs on its own. Every other factory
+# rule runs only in a factory, as before. The functions a path calls must be
+# defined, or the command is denied.
+TG_FTEXT=0
+_tg_factory_text && TG_FTEXT=1
+if [ "$TG_FTEXT" = 1 ] || _tg_worker_git_text; then
+  TG_INF=0
+  _tg_in_factory && TG_INF=1
+  TG_SESSION=0
+  if [ "$TG_FTEXT" = 1 ] && [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}" ]; then
+    if [ "$TG_INF" = 1 ] || _tg_session_text; then TG_SESSION=1; fi
   fi
-  _tg_factory_rules
+  if [ "$TG_INF" = 1 ] || [ "$TG_SESSION" = 1 ]; then
+    TG_NEED=""
+    [ "$TG_SESSION" = 1 ] && TG_NEED="_tg_session_rules"
+    if [ "$TG_INF" = 1 ]; then TG_NEED="$TG_NEED _tg_factory_rules"; else TG_NEED="$TG_NEED _tg_person_rules"; fi
+    # shellcheck source=lib/tier-factory.sh
+    . "$SCRIPT_DIR/lib/tier-factory.sh" 2>/dev/null || TG_NEED="$TG_NEED (load)"
+    for TG_F in $TG_NEED; do
+      if [ "$TG_F" = "(load)" ] || ! declare -F "$TG_F" >/dev/null; then
+        _tg_deny "Flow's factory rules (hooks/scripts/lib/tier-factory.sh) could not be loaded, so this command, which names the factory, was not run. Reinstall the flow plugin."
+      fi
+    done
+    [ "$TG_SESSION" = 1 ] && _tg_session_rules
+    if [ "$TG_INF" = 1 ]; then _tg_factory_rules; else _tg_person_rules; fi
+  fi
 fi
 
 if ! command -v jq >/dev/null 2>&1; then

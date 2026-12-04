@@ -9,10 +9,12 @@ design's checker reads them, reimplemented here because an installed plugin
 does not ship the checker.
 
 Facts. Every fact of the table has a provider:
-  built    computed in phase 1a or 1b, through the callables the caller passes
-           in Context.built; the job.json facts (and the four 1b facts
-           computed from the job and the settings) fall back to the job
-           itself
+  built    computed in phase 1a, 1b or 1c, through the callables the caller
+           passes in Context.built; the job.json facts (and the four 1b
+           facts computed from the job and the settings) fall back to the
+           job itself; the four 1c facts (interactive_presence,
+           held_question, executor_can_confirm, failure_needs_person) come
+           only from next's callables
   derived  blocking_write_confirm and prepush_protected_failed, which choose()
            sets from their inputs (Context.confirm_writes and, under a seam,
            the pre-push input); no provider computes them
@@ -32,7 +34,9 @@ the others for the caller to run.
 
 The seam registers inputs for unbuilt facts, for the pre-push derived input
 and for two built facts, plus outcomes of directive and judge bodies a later
-phase builds. It never supplies a built fact or the confirm input. Only
+phase builds. It never supplies a built fact or the confirm input, nor a body
+for the intake judge (1b) or the prepare directive (1c), which run for real.
+Only
 the test entry point registers one; nothing in the shipped
 engine does, and no file, variable or setting turns it on.
 """
@@ -225,9 +229,14 @@ _BUILT_BY_CALLER_1B = ("untrusted_edit", "needs_info_answer", "untrusted_needs_i
                        "untrusted_close", "dependency_open", "via_comment", "retry_by_triage_only",
                        "tier_confirm_blocking", "intent_key_not_confirm", "intent_effect_observed", CREATION_FACT)
 
-# The phase that builds each fact 1a and 1b do not compute.
+# The 1c facts, read only from next's callables (plan 1c B12): the heartbeat
+# and the session's mode (interactive_presence, executor_can_confirm), the
+# hold record (held_question) and the prepare result (failure_needs_person).
+# Without a callable they raise FactUnavailable.
+_BUILT_BY_CALLER_1C = ("interactive_presence", "held_question", "executor_can_confirm", "failure_needs_person")
+
+# The phase that builds each fact 1a, 1b and 1c do not compute.
 _UNBUILT = {
-    "1c": ("interactive_presence", "held_question", "executor_can_confirm", "failure_needs_person"),
     "1d": ("spec_approval_required", "spec_change_needs_approval", "approval_matches_current",
            "spec_rounds_exhausted"),
     "1e": ("protected_change", "gate_commands_missing", "gate_pass", "diff_risk_needs_approval", "gate_at_head",
@@ -265,6 +274,8 @@ def _providers():
         out[fact] = Provider("built", "1a", _built_compute(fact))
     for fact in tuple(_FROM_JOB_1B) + _BUILT_BY_CALLER_1B:
         out[fact] = Provider("built", "1b", _built_compute(fact))
+    for fact in _BUILT_BY_CALLER_1C:
+        out[fact] = Provider("built", "1c", _built_compute(fact))
     out[BWC] = Provider("derived", "1b", None)
     out[PPF] = Provider("derived", "1e", None)
     for phase, facts in _UNBUILT.items():
@@ -319,13 +330,36 @@ SEAM_KEYS = ("unbuilt", "default_unbuilt", "derived_inputs", "built_inputs", "bo
 #   hold_intent   record the pending intent and the held result (row 40)
 #   write         record, run or observe the blocking write
 #   replay        replay the held result after the release (rows 41, 41e, 41k)
+# The 1c question handlers (plan 1c B13 step 2), which next runs too:
+#   question_hold     row 67: the hold record held from now (the launcher's
+#                     stage timeout waits while it is)
+#   question_park     row 67b: a null hold parked when a heartbeat record
+#                     exists (with none, await already prints PARK)
+#   question_answer   row 67c: flow-question.sh answer --journal in the clone,
+#                     then the hold answered with its answer_event
+#   question_refuse   row 67d: the refusal line
+#   blocked_questions rows 43, 43qr: blocked_questions from the park
+#   question_wait     row 44q: a line naming the blocked ids still waiting
+#                     (open_questions_remaining is a 1g fact, from the seam)
+# The 1c person item handlers (plan 1c B15), which next runs too; the items
+# themselves are printed by next --executor interactive after its status
+# lines:
+#   question_ask      row 67: an `ask <qid>` item for the held question
+#   confirm_item      rows 40, 40g: a `confirm <intent>` item for the pending
+#                     intent, or a `run in a terminal:` line when the pass's
+#                     executor cannot confirm
+#   confirm_at_write  rows 66bp, 66p, 41p: nothing at this row; each write the
+#                     launched stage needs is asked through rows 40 and 40g's
+#                     confirm item when it is due
 JOB_HANDLERS = ("reason", "build_started", "counter", "round_limit", "attempt_add", "attempt_reset",
                 "paused_reason", "relaunch_fresh", "relaunch_resume", "records", "noop",
                 "intent_clear", "baseline", "revouch", "pending_keys")
 CALLER_HANDLERS = ("kill", "terminal", "snapshot", "reset", "launch", "no_launch", "write_in", "status_line",
                    "rebuild", "refuse", "create",
                    "pr_close", "answer", "notice", "refuse_note", "issue_md", "intake_record", "hold_intent",
-                   "write", "replay")
+                   "write", "replay", "prepare_reuse", "prepared", "rebootstrap",
+                   "question_hold", "question_park", "question_answer", "question_refuse", "question_wait",
+                   "blocked_questions", "question_ask", "confirm_item", "confirm_at_write")
 
 _EFFECT_GROUPS = {
     ('handled', 'kill'): [
@@ -533,23 +567,45 @@ _EFFECT_GROUPS = {
     ('handled', 'replay'): [
         'replay the held stage result or event',
     ],
-    ('deferred', '1c'): [
-        "emit 'confirm <intent>' only to an executor that can confirm (executor_can_confirm)",
-        "emit 'confirm <intent>' only to an interactive executor that can confirm (executor_can_confirm); otherwise list it for a terminal confirm",
-        "an interactive executor that can confirm (default permission mode) asks for each confirm-tier write in the session, through tier-gate's always-ask on 'flow-factory.sh confirm <intent>'",
-        "the interactive executor that can confirm (default permission mode) asks for each write through tier-gate's always-ask on 'flow-factory.sh confirm <intent>'",
+    ('handled', 'prepare_reuse'): [
         'prepare: before it reuses a job clone (row 50, and the paths into prepare after rows 44c, 44d, 51 and 51b), snapshot a dirty worktree to refs/flow-factory/issue-N/snapshot-<k> and reset it, as before a fresh worker launch; then fetch and fast-forward the reused branch to the PR head when a PR exists',
+    ],
+    ('handled', 'prepared'): [
         'branch, goal id, worktree, ignore rules, io directory and job.env written',
+    ],
+    ('handled', 'rebootstrap'): [
         're-bootstrap on rerunOn',
-        'set the blocked question ids',
+    ],
+    ('handled', 'question_hold'): [
         'mark the question held',
-        "emit 'ask <qid>' to the interactive executor",
         'suspend the stage timeout up to askHoldSeconds',
+    ],
+    ('handled', 'question_park'): [
         'await prints PARK',
+    ],
+    ('handled', 'question_answer'): [
         'store the answer with flow-question.sh answer --journal',
         'await prints ANSWERED; the worker continues in the same context',
+    ],
+    ('handled', 'question_refuse'): [
         'refuse: no held question with that id',
+    ],
+    ('handled', 'blocked_questions'): [
+        'set the blocked question ids',
+    ],
+    ('handled', 'question_wait'): [
         'wait for the remaining questions',
+    ],
+    ('handled', 'confirm_item'): [
+        "emit 'confirm <intent>' only to an executor that can confirm (executor_can_confirm)",
+        "emit 'confirm <intent>' only to an interactive executor that can confirm (executor_can_confirm); otherwise list it for a terminal confirm",
+    ],
+    ('handled', 'confirm_at_write'): [
+        "an interactive executor that can confirm (default permission mode) asks for each confirm-tier write in the session, through tier-gate's always-ask on 'flow-factory.sh confirm <intent>'",
+        "the interactive executor that can confirm (default permission mode) asks for each write through tier-gate's always-ask on 'flow-factory.sh confirm <intent>'",
+    ],
+    ('handled', 'question_ask'): [
+        "emit 'ask <qid>' to the interactive executor",
     ],
     ('deferred', '1d'): [
         'recompute spec_hash at the new head; an approval must name the new spec_hash (row 15s refuses an old one)',
@@ -893,10 +949,12 @@ def set_seam(seam):
     bodies = seam.get("bodies", {})
     if not isinstance(bodies, dict) or not all(isinstance(v, str) for v in bodies.values()):
         raise ValueError("seam bodies is not {kind:stage: outcome}")
-    if "judge:intake" in bodies:
-        # The intake judge is launched for real in 1b (plan B14 step 11); a
-        # seam body would skip the launch and the judge's reply.
-        raise SeamRefused("bodies:judge:intake", "built")
+    for body in ("judge:intake", "directive:prepare"):
+        if body in bodies:
+            # The intake judge is launched for real in 1b (plan B14 step 11)
+            # and the prepare directive in 1c (plan 1c B7, B12); a seam body
+            # would skip the launch and its result.
+            raise SeamRefused("bodies:" + body, "built")
     _seam = copy.deepcopy(seam)
 
 
@@ -1130,8 +1188,8 @@ def _baseline(effect, new, old, decision, ctx, fields, target, now):
         _set(new, fields, "baseline_pending", True)
 
 
-_COMMENT_ID = re.compile(r"^[1-9][0-9]*$")
-_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_COMMENT_ID = re.compile(r"^[1-9][0-9]*\Z")
+_SHA256 = re.compile(r"^[0-9a-f]{64}\Z")
 
 
 def _revouch(effect, new, old, decision, ctx, fields, target, now):
@@ -1253,6 +1311,7 @@ def apply(table, job, decision, ctx):
     new["state"] = to
     if not decision.stay and (to == table.rules.get("goal_state") or table.kind(to) in ("parked", "terminal")):
         new["holds_slot"] = False
+        new["slot"] = None
 
     line = {"type": "transition", "job": job.get("key"), "time": now, "pass": ctx.pass_id,
             "event": decision.event, "from": frm, "row": decision.row, "to": None if decision.stay else to,
