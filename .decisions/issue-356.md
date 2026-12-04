@@ -766,6 +766,66 @@ artifacts:
   - recorded in the journal
   - and say so in the PR body
   question_id: q-20261203T224236Z-41c62f
+- type: escalation-asked
+  captured_at: '2026-12-04T00:08:41Z'
+  question_id: q-20261204T000840Z-17d303
+  blocking: 'yes'
+  class: permission
+  command: flow:start
+  situation:
+  - CI passed on f3d99fdf (run 47222227065
+  - 25 pass
+  - '1 skipped). The PR #384 body draft and a comment for #361 are ready; both are
+    outward-facing.'
+- type: escalation-resolved
+  captured_at: '2026-12-04T08:33:54Z'
+  escalation_field: options
+  outcome: 'Post both: update PR #384''s body and post the comment on #361'
+  question_id: q-20261204T000840Z-17d303
+- type: goal-evaluation
+  captured_at: '2026-12-04T08:34:20Z'
+  goal_id: issue-356
+  result: active
+  reason: resumed for the final evaluation on f3d99fdf
+- type: escalation-asked
+  captured_at: '2026-12-04T10:56:48Z'
+  question_id: q-20261204T105647Z-927765
+  blocking: 'yes'
+  class: decision
+  command: flow:goal
+  situation: AC10's command runs the full suite locally. After 2h20m on f3d99fdf it
+    is far from done; the machine load is about 50 on 8 cores because the suite runs
+    files in parallel and the executors check runs b
+- type: escalation-resolved
+  captured_at: '2026-12-04T10:59:01Z'
+  escalation_field: options
+  outcome:
+  - Stop the local full suite; run AC10's other parts locally (run-shard
+  - flow-ci-workflow
+  - the CI checks and the Linux time limit) and record CI run 47222227065 as the full-suite
+    evidence
+  question_id: q-20261204T105647Z-927765
+- type: escalation-asked
+  captured_at: '2026-12-04T16:13:32Z'
+  question_id: q-20261204T161331Z-bca4d0
+  blocking: 'yes'
+  class: permission
+  command: /flow:goal evaluate issue-356
+  situation:
+  - 'All 16 must-pass criteria pass at f3d99fdf: each test file passed run alone'
+  - 'and the full suite passed on CI run 47222227065. AC14-16 are not must-pass and
+    moved to #361.'
+- type: escalation-resolved
+  captured_at: '2026-12-04T17:58:20Z'
+  escalation_field: options
+  outcome: Mark issue-356 achieved
+  question_id: q-20261204T161331Z-bca4d0
+- type: goal-evaluation
+  captured_at: '2026-12-04T17:58:22Z'
+  goal_id: issue-356
+  result: achieved
+  evidence_bundle: .flow/runs/2026-11-24T080439Z-issue-356
+  failures: none
 ---
 
 ## Specification
