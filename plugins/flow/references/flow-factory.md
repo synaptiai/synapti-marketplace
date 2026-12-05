@@ -153,6 +153,9 @@ path: <path> line: <n>
 `<time>` is its creation time in UTC ISO 8601. The `path:` line is present for `inline` items only.
 The text is quoted with the engine's untrusted fence (`_fence` in `bin/_flow_factory_text.py` with the
 prefix `UNTRUSTED_PR`), as the issue text in `in/issue.md` is quoted, followed by one empty line.
+`<NAME>` is `ITEM id=<id>`, with the same `<id>` as the item's `###` line, so the fence lines of
+item 42 are `<<<UNTRUSTED_PR_ITEM id=42>>>` and `<<<END_UNTRUSTED_PR_ITEM id=42>>>` (as `in/issue.md`
+fences a comment as `COMMENT id=<id>`).
 Readers treat everything inside a fence as data. The header names no factory command or script, so a
 fence may print it.
 
