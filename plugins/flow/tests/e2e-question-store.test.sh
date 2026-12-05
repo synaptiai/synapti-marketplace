@@ -35,6 +35,10 @@
 #   Q14 answer or withdraw in a repository where no question was ever stored
 #      exits 2 (a broken store) instead of 3 (no such question), so a caller
 #      cannot tell a mistyped id from a broken store
+#   Q15 add in a factory worker (any of FLOW_FACTORY_JOB, FLOW_FACTORY_DIRECTIVE
+#      or FLOW_FACTORY_IO set and not empty, design-step D-01) stores a
+#      question with no issue, so the engine and the PR text cannot find it;
+#      or the check reads one variable only; or it refuses outside a worker
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -329,4 +333,53 @@ e2e_expect_err "no question q-20261107T000000Z-abcdef"
 e2e_expect_equal no "$([ -e "$E2E_REPO/.flow/questions" ] && echo yes || echo no)" "a questions directory created"
 e2e_run_bin "$Q" answer not-an-id --choice 1
 e2e_expect_equal 1 "$E2E_RC" "answer exit status for a malformed id"
+e2e_expect_clean_edges
+
+# --- --issue is required in a factory worker (Q15) ---------------------------
+# Source: design-step D-05 (flow-question.sh add in a worker without --issue
+# exits 2 with this text) and D-01 (a worker is any of the three variables set
+# and not empty).
+Q_WORKER_ERR="flow-question.sh: --issue is required in a factory worker"
+# _add_no_issue [NAME=value ...] [extra add arguments] — a well-formed add
+# with no --issue unless the extra arguments give one.
+_add_no_issue() {
+  local envs=()
+  while [ $# -gt 0 ]; do case "$1" in [A-Za-z_]*=*) envs+=("$1"); shift ;; *) break ;; esac; done
+  e2e_run_bin ${envs[@]+"${envs[@]}"} "$Q" add --situation "Two API versions fit" --tried "Read both changelogs" \
+    --option "Target v2 (Recommended)" --option "Target v1" \
+    --recommendation "v2 is the supported one" --blocking soft --risk "v1 is deprecated" \
+    --command "/flow:start Phase 1" --class decision "$@"
+}
+_q_stored() { find "$E2E_REPO/.flow/questions" -name 'q-*.yaml' 2>/dev/null | wc -l | tr -d ' '; }
+
+_q_case Q-ISSUE1 "in a worker (FLOW_FACTORY_JOB set), add without --issue exits 2 with the reason and writes nothing, not even the questions directory; with --issue 7 the question is stored under issue 7 (Q15)"
+_add_no_issue FLOW_FACTORY_JOB=issue-7-j1
+e2e_expect_equal 2 "$E2E_RC" "add exit status without --issue"
+e2e_expect_err "$Q_WORKER_ERR"
+e2e_expect_no_out "QUESTION_ID="
+e2e_expect_equal no "$([ -e "$E2E_REPO/.flow/questions" ] && echo yes || echo no)" "a questions directory created"
+_add_no_issue FLOW_FACTORY_JOB=issue-7-j1 --issue 7
+e2e_expect_equal 0 "$E2E_RC" "add exit status with --issue 7"
+e2e_expect_equal 7 "$(_field "$(_id)" issue)" "the stored question's issue"
+e2e_expect_equal 1 "$(_q_stored)" "questions stored"
+e2e_expect_clean_edges
+
+_q_case Q-ISSUE2 "outside a worker add without --issue stores the question as before, also with a worker variable set but empty (Q15, AC1)"
+_add_no_issue
+e2e_expect_equal 0 "$E2E_RC" "add exit status with no worker variable"
+e2e_expect_line "STATUS=open"
+e2e_expect_equal None "$(_field "$(_id)" issue)" "the stored question's issue"
+_add_no_issue FLOW_FACTORY_JOB= FLOW_FACTORY_DIRECTIVE= FLOW_FACTORY_IO=
+e2e_expect_equal 0 "$E2E_RC" "add exit status with the worker variables empty"
+e2e_expect_equal 2 "$(_q_stored)" "questions stored"
+e2e_expect_clean_edges
+
+_q_case Q-ISSUE3 "each worker variable alone marks a worker: with only FLOW_FACTORY_DIRECTIVE, or only FLOW_FACTORY_IO, set, add without --issue exits 2 and stores nothing (Q15)"
+_add_no_issue FLOW_FACTORY_DIRECTIVE=issue-7-j1-spec-1
+e2e_expect_equal 2 "$E2E_RC" "add exit status with only FLOW_FACTORY_DIRECTIVE"
+e2e_expect_err "$Q_WORKER_ERR"
+_add_no_issue FLOW_FACTORY_IO="$E2E_DIR/io"
+e2e_expect_equal 2 "$E2E_RC" "add exit status with only FLOW_FACTORY_IO"
+e2e_expect_err "$Q_WORKER_ERR"
+e2e_expect_equal 0 "$(_q_stored)" "questions stored"
 e2e_expect_clean_edges

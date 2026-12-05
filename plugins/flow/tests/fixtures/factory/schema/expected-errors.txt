@@ -105,3 +105,17 @@ directive-invalid-max-budget-cap-string.json max_budget_cap_usd
 directive-invalid-max-budget-cap-zero.json max_budget_cap_usd
 directive-invalid-not-started-reason-1c.json not_started_reason
 pending_event-invalid-channel-engin.json channel
+job-invalid-spec-hash-63.json spec_hash
+job-invalid-spec-hash-upper.json spec_hash
+job-invalid-spec-commit-41.json spec_commit
+job-invalid-spec-risk-effective-unknown.json spec_risk.effective
+job-invalid-spec-risk-check-low.json spec_risk.check
+job-invalid-spec-risk-missing-check.json spec_risk.check
+job-invalid-spec-approval-extra-key.json spec_approval.by
+job-invalid-spec-approval-hash-11.json spec_approval.spec_hash
+job-invalid-spec-changed-unapproved-string.json spec_changed_unapproved
+job-invalid-goal-freeze-extra-key.json goal_freeze.surprise
+job-invalid-goal-freeze-commit-39.json goal_freeze.commit
+job-invalid-probe-scratch-string.json probe_scratch
+job-invalid-criteria-unjudged-39.json criteria_unjudged
+job-invalid-spec-file-number.json spec_file

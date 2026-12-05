@@ -28,6 +28,11 @@
 #      tree, counts as a fix to every file
 #   K9 a path with a non-ASCII name never matches git's quoted output
 #   K10 a CODEOWNERS-style pattern (lib/, /src/x, **/) silently matches nothing
+#   K11 --settings-ref is read but not passed to every settings read, so the
+#      working tree's settings decide instead of the ref's (design-step D-17)
+#   K12 a --settings-ref that does not resolve, or a settings read at the ref
+#      that exits 3, reads as empty settings (no risk areas, threshold 3) and
+#      reports RISK=normal instead of STATE=unavailable and RISK=unknown
 #
 # One artifact per scenario goes to $FLOW_E2E_ARTIFACT_DIR.
 # FLOW_E2E_SCENARIOS=a,b runs only the named scenarios.
@@ -207,5 +212,72 @@ if _want pattern-styles; then
   e2e_expect_line "RISK_FILE=config/prod/app.yml|risk area config/"
   e2e_expect_line "RISK_FILE=src/billing.sh|risk area /src/**; 3 fix commits among the last 8 commits"
   e2e_expect_line "RISK_FILE=src/ui.sh|risk area /src/**"
+  e2e_expect_clean_edges
+fi
+
+# _rk_ref_setup <scenario> <purpose> — a repository whose project settings at
+# refs/remotes/origin/main declare src/* a risk area and set the hotspot
+# threshold to 1, while the working tree's settings declare none and set it
+# to 0; src/a.py has one fix commit. The files list names src/a.py only.
+_rk_ref_setup() {
+  e2e_new "$1"
+  e2e_describe "$2"
+  e2e_repo feature/issue-357-x
+  (
+    _e2e_git_env
+    cd "$E2E_REPO" || exit 1
+    mkdir -p src .claude
+    printf 'one\n' > src/a.py; git add src/a.py; git commit -q -m 'fix: a'
+    printf '%s\n' '{"design":{"riskAreas":["src/*"],"hotspotFixCommits":1}}' > .claude/settings.flow.json
+    git add .claude/settings.flow.json; git commit -q -m 'chore: settings'
+    git update-ref refs/remotes/origin/main HEAD
+    printf '%s\n' '{"design":{"riskAreas":[],"hotspotFixCommits":0}}' > .claude/settings.flow.json
+  ) || _flow_assert_fail "$1: could not write the history"
+  printf '%s\n' src/a.py > "$E2E_DIR/files"
+  printf 'settings at origin/main: riskAreas ["src/*"], hotspotFixCommits 1; working tree: riskAreas [], hotspotFixCommits 0; files: src/a.py\n' | _e2e_art
+}
+
+if _want RC-REF1; then
+  _flow_test_begin "RC-REF1"
+  # Expected values: the script header's rule (a file matching a declared
+  # risk area, or with at least hotspotFixCommits fix commits, is risky) over
+  # the settings each run reads (design-step D-17: --settings-ref reads the
+  # project settings at the ref for every setting).
+  _rk_ref_setup RC-REF1 "with --settings-ref refs/remotes/origin/main the project settings are the ref's for both settings: src/a.py is risky by the risk area and by its one fix commit; without it the working tree's settings make it normal (K11)"
+  e2e_run_bin bin/flow-risk-check.sh --files-from "$E2E_DIR/files" --settings-ref refs/remotes/origin/main
+  e2e_expect_equal 0 "$E2E_RC" "exit status with --settings-ref"
+  e2e_expect_line "STATE=ok"
+  e2e_expect_line "RISK=high"
+  e2e_expect_line "RISK_FILE=src/a.py|risk area src/*; 1 fix commits among the last 3 commits"
+  e2e_run_bin bin/flow-risk-check.sh --files-from "$E2E_DIR/files"
+  e2e_expect_equal 0 "$E2E_RC" "exit status without --settings-ref"
+  e2e_expect_line "STATE=ok"
+  e2e_expect_line "RISK=normal"
+  e2e_expect_no_out "RISK_FILE="
+  e2e_expect_clean_edges
+fi
+
+if _want RC-REF2; then
+  _flow_test_begin "RC-REF2"
+  # Expected values: design-step D-17 (a ref that does not resolve, or a
+  # cascade call that exits 3, takes the script's unavailable path).
+  _rk_ref_setup RC-REF2 "a --settings-ref that does not resolve gives STATE=unavailable and RISK=unknown; so does a ref that resolves when the settings read at it exits 3 (a cascade-resolve.sh that always exits 3 with ref_unresolved, in a plugin copy); an empty --settings-ref also does not resolve (K12)"
+  e2e_run_bin bin/flow-risk-check.sh --files-from "$E2E_DIR/files" --settings-ref refs/remotes/origin/nope
+  e2e_expect_equal 0 "$E2E_RC" "exit status with an unresolved ref"
+  e2e_expect_line "STATE=unavailable"
+  e2e_expect_line "RISK=unknown"
+  e2e_expect_no_out "RISK=normal"
+  e2e_run_bin bin/flow-risk-check.sh --files-from "$E2E_DIR/files" --settings-ref ""
+  e2e_expect_equal 0 "$E2E_RC" "exit status with an empty ref"
+  e2e_expect_line "STATE=unavailable"
+  e2e_expect_line "RISK=unknown"
+  e2e_plugin_copy bin/cascade-resolve.sh "#!/usr/bin/env bash
+printf 'cascade-resolve: ref_unresolved %s\\n' stand-in >&2
+exit 3"
+  e2e_run_bin bin/flow-risk-check.sh --files-from "$E2E_DIR/files" --settings-ref refs/remotes/origin/main
+  e2e_expect_equal 0 "$E2E_RC" "exit status when the settings read exits 3"
+  e2e_expect_line "STATE=unavailable"
+  e2e_expect_line "RISK=unknown"
+  e2e_expect_no_out "RISK=normal"
   e2e_expect_clean_edges
 fi

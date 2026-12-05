@@ -16,6 +16,11 @@
 #            missing field, more than three options or fewer than two, a
 #            blocking level other than yes, soft or no, or a class other than
 #            decision, permission or default is refused with the field named.
+#            In a factory worker (any of FLOW_FACTORY_JOB, FLOW_FACTORY_DIRECTIVE
+#            or FLOW_FACTORY_IO set and not empty) --issue is required: without
+#            it add exits 2 with "--issue is required in a factory worker" and
+#            stores nothing, so the engine and the PR text find every question
+#            a worker stored by its issue.
 #   answer   <id> --choice <option number or its exact text> [--by T] [--journal]
 #            Records the answer; only an open question can be answered, and
 #            only with one of its options. An id that names no stored question
@@ -54,7 +59,8 @@
 #
 # Exit codes: 0 done · 1 refused input (the reason names the field) ·
 # 2 infrastructure or refused path (python3/PyYAML missing, a symlink, a
-# lock that cannot be taken) · 3 no such question · 4 the question is not
+# lock that cannot be taken), or add without --issue in a factory worker ·
+# 3 no such question · 4 the question is not
 # open (answer or withdraw on an answered or withdrawn question)
 
 set -uo pipefail
@@ -107,6 +113,8 @@ STATUSES = ("open", "answered", "withdrawn")
 # The [ask: ...] tags of references/ask-policy.md that ask a person.
 CLASSES = ("decision", "permission", "default")
 FIELD_LIMIT = 4000
+# The variables that mark a factory worker: _flow_factory_caller.WORKER_VARS.
+WORKER_VARS = ("FLOW_FACTORY_JOB", "FLOW_FACTORY_DIRECTIVE", "FLOW_FACTORY_IO")
 
 
 def die(msg, code):
@@ -245,6 +253,8 @@ def cmd_add(args):
                       switches=("--journal",))
     if pos:
         die(f"unexpected argument: {pos[0]}", 1)
+    if "--issue" not in opts and any(os.environ.get(name) for name in WORKER_VARS):
+        die("--issue is required in a factory worker", 2)
     rec = {
         "situation": text(opts, "--situation", "situation"),
         "tried": text(opts, "--tried", "what was tried"),
