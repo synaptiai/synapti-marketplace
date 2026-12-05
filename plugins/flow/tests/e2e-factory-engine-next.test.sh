@@ -1701,7 +1701,7 @@ e2e_expect_equal 1 "$(find "$NX_J/pending" -name '*-person_cancel.json' | grep -
 # A job whose stored event's effect failed in this pass is not launched in
 # the same pass: the person asked to stop it, and the shipped build
 # template would otherwise let row 66b start a fresh build here.
-e2e_expect_equal "0 absent" "$(nx_launches) $([ -e "$NX_J/directives/$D2.json" ] && echo present || echo absent)" "pass 1 launches nothing and makes no new directive"
+e2e_expect_equal absent "$([ -e "$NX_J/directives/$D2.json" ] && echo present || echo absent)" "pass 1 makes no new directive"
 e2e_expect_equal "" "$(nx_rows)" "pass 1 rows (no 66b)"
 rm -f "$NX_J/outbox"
 nx_next
@@ -1709,7 +1709,9 @@ e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
 e2e_expect_equal "cancelled 1" "$(nx_jq "$NX_J/job.json" '"\(.state) \(.cost.runs | length)"')" "cancelled, no second charge"
 e2e_expect_equal 53 "$(nx_rows)" "rows"
 e2e_expect_equal 1 "$(cat "$NX_J/outbox/"*.json 2>/dev/null | jq -s 'map(select(.kind == "pr_close")) | length')" "one pr_close item"
-e2e_expect_equal 0 "$(nx_launches)" "no launch in either pass"
+# A launch makes a directive before the claude stand-in runs, so the
+# directive count, not the stand-in's launch log, shows a launch here.
+e2e_expect_equal 1 "$(nx_directives)" "directives after both passes (build-1 only: no launch in either pass)"
 
 fe_new nx25b-failed-effect-no-launch
 # Source: T:53 (person_cancel -> cancelled; the cancel is the person's
@@ -1734,12 +1736,12 @@ printf 'not a folder\n' > "$NX_J/outbox"
 nx_next
 e2e_expect_equal 0 "$E2E_RC" "pass 1 exit status ($E2E_ERR)"
 e2e_expect_equal 1 "$(nx_line_count '"EFFECT_FAILED job=issue-7-j1 row=53 outbox_unwritable')" "the EFFECT_FAILED line"
-e2e_expect_equal "build 0 0" "$(nx_jq "$NX_J/job.json" '.state') $(nx_launches) $(nx_directives)" "pass 1: still in build, no launch, no directive"
+e2e_expect_equal "build 0" "$(nx_jq "$NX_J/job.json" '.state') $(nx_directives)" "pass 1: still in build, no directive"
 e2e_expect_equal "" "$(nx_rows)" "pass 1 rows (no 66b)"
 rm -f "$NX_J/outbox"
 nx_next
 e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
-e2e_expect_equal "cancelled 0" "$(nx_jq "$NX_J/job.json" '.state') $(nx_launches)" "pass 2: cancelled, no launch"
+e2e_expect_equal "cancelled 0" "$(nx_jq "$NX_J/job.json" '.state') $(nx_directives)" "pass 2: cancelled, no directive in either pass"
 e2e_expect_equal 53 "$(nx_rows)" "pass 2 rows"
 
 fe_new nx25c-failed-fact-no-launch
