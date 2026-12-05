@@ -1676,6 +1676,11 @@ fe_new nx25-carry-2
 # factory PR through the outbox); 1a's charge of a run its launcher can no
 # longer charge (basis limit_plus_turn, once per directive).
 e2e_describe "job 7 in build with PR 12 and a current directive whose launcher and child are gone; a stored person_cancel; J/outbox is a regular file, so the PR close cannot be recorded; pass 1 fails the effect, pass 2 (outbox fixed) applies row 53"
+# The plugin ships build.prompt.md from phase 1d; without it the pass does
+# not reach the build launch (row 66b) while the cancel waits, as this
+# scenario was written.
+e2e_plugin_copy templates/factory/build.prompt.md 'placeholder'
+rm -f "$E2E_ACTIVE_PLUGIN/templates/factory/build.prompt.md"
 e2e_repo main
 fe_record
 fe_enable
