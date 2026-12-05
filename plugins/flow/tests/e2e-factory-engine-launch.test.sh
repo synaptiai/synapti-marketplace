@@ -127,7 +127,7 @@
 # 1.2 and 1.20 compare equal and a float's last digit does not matter.
 #
 # LA_ONLY=<id> (LA1 ... LA25, LA-S1 ... LA-S6, SB-L1 ... SB-L24, SB-L5b, SB-L7d, SB-L18b, LA-ATTR1,
-# LA-RENDER1 ... LA-RENDER4, or e.g. LA9vi; SB-L15's cases run with SB-L14) runs only that
+# LA-RENDER1 ... LA-RENDER4, LA-TPL1, or e.g. LA9vi; SB-L15's cases run with SB-L14) runs only that
 # scenario. It matches one id; an id that names no scenario fails the file.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
@@ -2680,6 +2680,65 @@ fe_e ordinary.json next --executor headless
 e2e_expect_out "PAUSED prompt_unfilled job=issue-7-j1 stage=review next: the job has no PR number yet"
 e2e_expect_equal 0 "$(find "$LA_J/directives" -name '*.json' 2>/dev/null | wc -l | tr -d ' ')" "directive files after the pass"
 e2e_expect_equal 0 "$(la_launches)" "claude launches"
+fi
+
+if la_run LA-TPL1; then
+_flow_test_begin "launch: the six shipped stage templates and the plugin files the spec prompt names (LA-TPL1, D-23)"
+fe_new la-tpl1-shipped-templates
+# Source: design-step D-23 (the six stage templates 1d ships, the command
+# line each starts with, and the only placeholders render_prompt fills:
+# {issue}, {job_key} and {pr}); the worker environment
+# (_flow_factory_launch.py worker_env) runs the worker with cwd the job
+# clone and names the plugin through CLAUDE_PLUGIN_ROOT, so a plugin file the
+# spec prompt names by a bare relative path (references/..., bin/...) would
+# be looked for in the clone, where it is not.
+e2e_describe "the six shipped stage templates: each exists, starts with its command line (D-23), holds no placeholder but {issue}, {job_key} and {pr}; the spec prompt names every plugin file through \$CLAUDE_PLUGIN_ROOT and each such file exists in the plugin"
+LA_TPL_OUT=$(python3 - "$E2E_PLUGIN_DIR" <<'LATPL'
+import os, re, sys
+plugin = sys.argv[1]
+first = {
+    "spec": "Draft the specification for issue {issue} (job {job_key}). Follow these steps in order.",
+    "build": "/flow:start {issue}",
+    "open_pr": "/flow:pr",
+    "review": "/flow:review {pr}",
+    "rework": "/flow:address {pr}",
+    "resolve": "/flow:resolve",
+}
+known = {"{issue}", "{job_key}", "{pr}"}
+for stage, line in first.items():
+    path = os.path.join(plugin, "templates", "factory", stage + ".prompt.md")
+    try:
+        text = open(path, encoding="utf-8").read()
+    except OSError as e:
+        print(f"{stage}: missing ({e.__class__.__name__})")
+        continue
+    head = text.split("\n", 1)[0]
+    print(f"{stage}: first line {'ok' if head == line else 'WRONG: ' + head}")
+    extra = sorted(set(re.findall(r"\{[A-Za-z_][A-Za-z0-9_]*\}", text)) - known)
+    print(f"{stage}: unknown placeholders {' '.join(extra) or 'none'}")
+spec = open(os.path.join(plugin, "templates", "factory", "spec.prompt.md"), encoding="utf-8").read()
+bare, named, absent = [], [], []
+for m in re.finditer(r"(\S*?)((?:references|bin|skills|commands|templates|hooks|scripts|agents)/[A-Za-z0-9_./-]*[A-Za-z0-9_])", spec):
+    lead, rel = m.group(1), m.group(2)
+    if lead.endswith("$CLAUDE_PLUGIN_ROOT/") or lead.endswith("${CLAUDE_PLUGIN_ROOT}/"):
+        named.append(rel)
+        if not os.path.exists(os.path.join(plugin, rel)):
+            absent.append(rel)
+    else:
+        bare.append(rel)
+print("spec: plugin files named by a bare relative path " + (" ".join(bare) or "none"))
+print("spec: plugin files named through CLAUDE_PLUGIN_ROOT that do not exist " + (" ".join(absent) or "none"))
+print("spec: plugin files named through CLAUDE_PLUGIN_ROOT " + str(len(named)))
+LATPL
+)
+printf '%s\n' "$LA_TPL_OUT" | _e2e_art
+for LA_S in spec build open_pr review rework resolve; do
+  e2e_expect_equal "$LA_S: first line ok" "$(printf '%s\n' "$LA_TPL_OUT" | grep -F "$LA_S: first line" | head -n 1)" "$LA_S.prompt.md exists and starts with its command line"
+  e2e_expect_equal "$LA_S: unknown placeholders none" "$(printf '%s\n' "$LA_TPL_OUT" | grep -F "$LA_S: unknown placeholders")" "$LA_S.prompt.md holds only {issue}, {job_key} and {pr}"
+done
+e2e_expect_equal "spec: plugin files named by a bare relative path none" "$(printf '%s\n' "$LA_TPL_OUT" | grep -F 'bare relative path')" "the spec prompt names no plugin file by a bare relative path"
+e2e_expect_equal "spec: plugin files named through CLAUDE_PLUGIN_ROOT that do not exist none" "$(printf '%s\n' "$LA_TPL_OUT" | grep -F 'that do not exist')" "every plugin file the spec prompt names exists"
+e2e_expect_equal "spec: plugin files named through CLAUDE_PLUGIN_ROOT 3" "$(printf '%s\n' "$LA_TPL_OUT" | grep -E '^spec: plugin files named through CLAUDE_PLUGIN_ROOT [0-9]+$')" "the spec prompt names its three plugin files (the design step, journal-append.sh, the escalation format) through CLAUDE_PLUGIN_ROOT"
 fi
 
 # ---------------------------------------------------------------- reaping
