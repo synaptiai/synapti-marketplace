@@ -559,7 +559,13 @@ PS_RECORD_EDITS="d['groups']['interactive']['keyed_on']['claude_version'] = '2.1
 fe_enable
 fe_job 7 needs_human "d['reason'] = 'attempts_exhausted'; d['blocked_stage'] = 'build'"
 fe_job 8 build "d['vouch_at'] = '2026-11-16T00:00:00Z'; d['directive'] = 'issue-8-j1-build-1'"
-fe_directive issue-8-j1-build-1
+# The worker that stored the question is still the job's run: its directive
+# was made now and has no result and no revoked lease, so it is open and no
+# pass relaunches the stage (1a's directive_open, as NX27 seeds it). With
+# an old directive and no lease, a pass sees a lost run and, now that 1d
+# ships build.prompt.md, launches build-2, and the question belongs to a
+# directive that is no longer current.
+fe_directive issue-8-j1-build-1 "d['created_at'] = __import__('time').strftime('%Y-%m-%dT%H:%M:%SZ', __import__('time').gmtime())"
 mkdir -p "$PS_F/jobs/issue-8/questions" "$PS_F/jobs/issue-8/pending"
 jq -n --arg q "$PS_QA" '{job: "issue-8-j1", id: $q, text: "Which port?", stage: "build", directive: "issue-8-j1-build-1",
   hold: null, held_since: null, polls: 0, poll_bytes: 0, answer_event: null}' > "$PS_F/jobs/issue-8/questions/$PS_QA.json"
