@@ -1741,6 +1741,32 @@ nx_next
 e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
 e2e_expect_equal "cancelled 0" "$(nx_jq "$NX_J/job.json" '.state') $(nx_launches)" "pass 2: cancelled, no launch"
 e2e_expect_equal 53 "$(nx_rows)" "pass 2 rows"
+
+fe_new nx25c-failed-fact-no-launch
+# Source: T:53c (github_change with pr_closed_by_person -> cancelled);
+# T:66b (launch_due in build launches a stage); every github_change row
+# from build reads cancel_signal, an issue fact, and a job whose issue
+# reads did not answer gets no issue-sync entry, so its issue facts wait
+# for a later pass (plan 3.1, R88); the change stays in pending_changes
+# for the next pass. The job stays in build only because github_change
+# could not be decided: launching it in the same pass would start a build
+# on a PR the person closed.
+e2e_describe "job 7 in build with no directive yet (a launch is due, the shipped build template is used) and PR 12, which the person closed; pass 1: the issue reads fail (list_fails repos/flow-e2e/scratch/issues/7), so github_change cannot be decided, and nothing is launched; pass 2 with the reads answering applies row 53c"
+nx_base build "d['pr'] = 12; d['head_sha'] = 'a' * 40"
+fe_job_clone 7
+fe_world_pull 12 issue-7-j1 flow-e2e-engine write ""
+_fe_world "close pull 12 at head a*40" '.pulls |= map(if .number == 12 then .state = "closed" | .head_sha = ("a" * 40) else . end)'
+fe_world_knob list_fails '["repos/flow-e2e/scratch/issues/7"]'
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "pass 1 exit status ($E2E_ERR)"
+e2e_expect_equal 1 "$(nx_line_count 'ISSUE_READ_FAILED job=issue-7-j1')" "the ISSUE_READ_FAILED line"
+e2e_expect_equal 'build ["pr_closed_by_person"] 0' "$(nx_jq "$NX_J/job.json" '"\(.state) \(.pending_changes | tojson)"') $(nx_directives)" "pass 1: still in build, the change kept, no directive"
+e2e_expect_equal "" "$(nx_rows)" "pass 1 rows (no 66b)"
+fe_world_knob list_fails '[]'
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+e2e_expect_equal "cancelled 0" "$(nx_jq "$NX_J/job.json" '.state') $(nx_directives)" "pass 2: cancelled, no directive"
+e2e_expect_equal 53c "$(nx_rows)" "pass 2 rows"
 fi
 
 # ---------------------------------------------------------------- NX26

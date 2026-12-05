@@ -837,12 +837,14 @@ class Pass:
                     jp.events()
                     if jp.moved:
                         self.moved.add(n)
-                    if jp.effect_failed:
-                        # A stored event whose effect failed is kept for the
-                        # next pass and the job stays where it was only
+                    if jp.failed:
+                        # An event that could not be decided (a fact could
+                        # not be read) or whose effect failed is kept for the
+                        # next pass, and the job stays where it was only
                         # because that event has not applied: phase C must
                         # not launch it now (a person_cancel whose PR close
-                        # failed would otherwise start a fresh stage).
+                        # failed, or a closed PR whose issue reads did not
+                        # answer, would otherwise start a fresh stage).
                         self.skipped.add(n)
             except Refused as r:
                 self.skipped.add(n)
@@ -1332,8 +1334,9 @@ class JobPass:
         self.key = job["key"]
         self.jdir = jobs.job_dir(p.paths, n)
         self.moved = False
-        # True once an event's effect failed in this pass (EFFECT_FAILED).
-        self.effect_failed = False
+        # True once decide() returned "failed" in this pass: a fact could not
+        # be read (FactFailed) or an effect failed (EFFECT_FAILED).
+        self.failed = False
         self.holds = p.holds if holds is None else holds
         self.open_jobs = p.open_jobs if open_jobs is None else open_jobs
         # Phase C's rescan under the global lock, whose slot indexes a launch
@@ -1654,6 +1657,7 @@ class JobPass:
         try:
             d = ftable.choose(self.p.table, self.job, event, ctx)
         except FactFailed:
+            self.failed = True
             return "failed"
         if isinstance(d, ftable.Blocked):
             if (state, event) not in self.blocked:
@@ -1717,7 +1721,7 @@ class JobPass:
                 self.refuse(e.line)
                 return "refused"
             self.p.status("other", f"EFFECT_FAILED job={self.key} row={d.row} {' '.join(str(e).split())}")
-            self.effect_failed = True
+            self.failed = True
             return "failed"
         if launch is not None:
             launch(new)
