@@ -2750,6 +2750,17 @@ e2e_expect_equal "" "$LA_LEFT" "launchers still running"
 
 # The LA_ONLY end check (plan section 4.2): an id that names no scenario
 # fails the file.
+# An id that names no scenario is reported in a scenario of its own, so the
+# failure has an artifact to go to even when no scenario ran.
+_la_unknown=""
 for _la_id in ${LA_ONLY:-}; do
-  case "$_la_ran" in *" $_la_id "*) ;; *) _e2e_result fail "LA_ONLY names $_la_id, which is not a scenario of this file" ;; esac
+  case "$_la_ran" in *" $_la_id "*) ;; *) _la_unknown="$_la_unknown $_la_id" ;; esac
 done
+if [ -n "$_la_unknown" ]; then
+  _flow_test_begin "LA_ONLY names only scenarios of this file"
+  e2e_new la-only-unknown-id
+  e2e_describe "LA_ONLY='${LA_ONLY}' names ids that are not scenarios of this file:$_la_unknown"
+  for _la_id in $_la_unknown; do
+    _e2e_result fail "LA_ONLY names $_la_id, which is not a scenario of this file"
+  done
+fi

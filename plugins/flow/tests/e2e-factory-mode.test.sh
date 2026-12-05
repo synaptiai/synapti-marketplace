@@ -570,6 +570,17 @@ fm_tg d "$(fm_wt 7)" FLOW_FACTORY_JOB=issue-7-j1 FLOW_FACTORY_DIRECTIVE="$FM_D7"
   FLOW_FACTORY_GOAL_ID=issue-7-f2
 fi
 
+# An id that names no scenario is reported in a scenario of its own, so the
+# failure has an artifact to go to even when no scenario ran.
+_fm_unknown=""
 for _fm_id in ${FM_ONLY:-}; do
-  case "$_fm_ran" in *" $_fm_id "*) ;; *) _e2e_result fail "FM_ONLY names $_fm_id, which is not a scenario of this file" ;; esac
+  case "$_fm_ran" in *" $_fm_id "*) ;; *) _fm_unknown="$_fm_unknown $_fm_id" ;; esac
 done
+if [ -n "$_fm_unknown" ]; then
+  _flow_test_begin "FM_ONLY names only scenarios of this file"
+  e2e_new fm-only-unknown-id
+  e2e_describe "FM_ONLY='${FM_ONLY}' names ids that are not scenarios of this file:$_fm_unknown"
+  for _fm_id in $_fm_unknown; do
+    _e2e_result fail "FM_ONLY names $_fm_id, which is not a scenario of this file"
+  done
+fi
