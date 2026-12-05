@@ -161,22 +161,23 @@ HERE=$(cd "$(dirname -- "$0")" && pwd -P) || refuse plugin_unreadable
 # ff_in_clone <dir> — whether the repository of <dir>, or any repository
 # that encloses it, has the git config key flow.factoryClone, which only
 # prepare's _new_clone writes (design-step D-21). After the repository found
-# from <dir>, each enclosing one is found from the folder above the last
-# top, up to /: a worker can git init a repository inside its clone and hide
-# it with a committed .gitignore line. The same rule as
+# from <dir>, every folder from <dir>'s physical path up to / that holds a
+# .git is asked: a worker can git init a repository inside its clone, hide it
+# with a committed .gitignore line, and point its toplevel elsewhere with
+# core.worktree, so the walk goes by the caller's own folders, never by what
+# a nested repository reports. The same rule as
 # _flow_factory_caller._in_job_clone.
 ff_in_clone() {
-  local dir="$1" top up n=0
+  local dir="$1" p n=0
   [ -n "$(cd "$dir" 2>/dev/null && git config --get flow.factoryClone 2>/dev/null)" ] && return 0
-  top=$(cd "$dir" 2>/dev/null && git rev-parse --show-toplevel 2>/dev/null) || top=""
-  [ -n "$top" ] || top="$main_top"
-  while [ "$n" -lt 256 ]; do
+  p=$(cd "$dir" 2>/dev/null && pwd -P) || return 1
+  while [ "$n" -lt 4096 ]; do
     n=$((n + 1))
-    up=$(dirname -- "$top")
-    [ "$up" != "$top" ] || return 1
-    top=$(cd "$up" 2>/dev/null && git rev-parse --show-toplevel 2>/dev/null) || return 1
-    [ -n "$top" ] || return 1
-    [ -n "$(cd "$top" 2>/dev/null && git config --get flow.factoryClone 2>/dev/null)" ] && return 0
+    if [ -e "$p/.git" ] || [ -L "$p/.git" ]; then
+      [ -n "$(cd "$p" 2>/dev/null && git config --get flow.factoryClone 2>/dev/null)" ] && return 0
+    fi
+    [ "$p" != / ] || return 1
+    p=$(dirname -- "$p")
   done
   return 1
 }

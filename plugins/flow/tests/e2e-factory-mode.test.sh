@@ -127,6 +127,9 @@ fm_nops() {
   rm -f "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh.bak" "$E2E_ACTIVE_PLUGIN/bin/_flow_factory_caller.py.bak"
   e2e_expect_equal 0 "$(grep -c ' /bin/ps' "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh")" "the copy's wrapper runs no /bin/ps"
   e2e_expect_equal 1 "$(grep -c "^PS = \"$FM_PS\"\$" "$E2E_ACTIVE_PLUGIN/bin/_flow_factory_caller.py")" "the copy's caller names the refused ps"
+  # The copy's wrapper names the stand-in by its scratch path, so its sha256
+  # differs between runs; the artifact names it by a fixed token.
+  fe_mask_text "$(_e2e_sha256 "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh")" "<sha256 of the ps-refused wrapper>"
   printf 'plugin: a copy whose /bin/ps is refused (exit 126)\n' | _e2e_art
 }
 # fm_in <cwd> [NAME=value ...] <script> [arguments] — e2e_run_bin with <cwd>
@@ -192,7 +195,9 @@ fm_prep() {
   FM_IO=$(jq -r .prepared.io_dir "$res")
   FM_BRANCH=$(jq -r .prepared.branch "$res")
   FM_GOAL=$(jq -r .prepared.goal_id "$res")
+  fe_mask_text "$(printf '%s' "$(fm_phys "$E2E_REPO")" | { shasum -a 256 2>/dev/null || sha256sum; } | cut -c1-12)" "<hash>"
   fe_mask_text "$(fm_phys "$E2E_DIR")" "<scratch>"
+  fe_mask_text "$E2E_DIR" "<scratch>"
   fe_py "import json
 p = '$FM_F/jobs/issue-7/job.json'
 d = json.load(open(p))
@@ -356,9 +361,8 @@ e2e_describe "job 7's clone made by the real prepare directive, then job 7 moved
 fm_prep
 fm_nops
 FM_REAL_WT=$(fm_phys "$FM_WT")
-e2e_expect_equal "issue-7" "$(git -C "$FM_REAL_WT" config --get flow.factoryClone 2>/dev/null)" "the clone's flow.factoryClone"
-e2e_expect_equal "$(git -C "$FM_REAL_WT" config --get flow.factoryClone 2>/dev/null)" \
-  "$(git config -f "$FM_F/jobs/issue-7/clone-config/config" --get flow.factoryClone 2>/dev/null)" "the key in J/clone-config"
+e2e_expect_equal "issue-7" "$(_fe_in_scratch git -C "$FM_REAL_WT" config --get flow.factoryClone 2>/dev/null)" "the clone's flow.factoryClone"
+e2e_expect_equal "issue-7" "$(_fe_in_scratch git config -f "$FM_F/jobs/issue-7/clone-config/config" --get flow.factoryClone 2>/dev/null)" "the key in J/clone-config"
 fm_plant "$FM_REAL_WT"
 e2e_describe "context --mode with job 7's variables from the clone"
 fm_prep_ctx
@@ -407,15 +411,31 @@ e2e_describe "job 7's clone made by the real prepare directive; in it a folder s
 fm_prep
 FM_REAL_WT=$(fm_phys "$FM_WT")
 mkdir -p "$FM_REAL_WT/sub"
-( cd "$FM_REAL_WT/sub" && git init -q ) || _e2e_result fail "git init in the clone's sub folder"
+_fe_in_scratch git -C "$FM_REAL_WT/sub" init -q || _e2e_result fail "git init in the clone's sub folder"
 fm_plant "$FM_REAL_WT/sub"
 printf 'sub/\n' >> "$FM_REAL_WT/.gitignore"
-( cd "$FM_REAL_WT" && git add .gitignore && git -c user.name=e2e -c user.email=e2e@example.invalid -c commit.gpgsign=false commit -q -m "ignore sub" ) \
+{ _fe_in_scratch git -C "$FM_REAL_WT" add .gitignore && _fe_in_scratch git -C "$FM_REAL_WT" -c user.name=e2e -c user.email=e2e@example.invalid -c commit.gpgsign=false commit -q -m "ignore sub"; } \
   || _e2e_result fail "committed the .gitignore line in the clone"
-e2e_expect_equal "" "$(git -C "$FM_REAL_WT/sub" config --get flow.factoryClone 2>/dev/null)" "the nested repository has no key of its own"
+e2e_expect_equal "" "$(_fe_in_scratch git -C "$FM_REAL_WT/sub" config --get flow.factoryClone 2>/dev/null)" "the nested repository has no key of its own"
 fm_in "$FM_WT/sub" bin/flow-factory.sh status --json < /dev/null
 e2e_expect_equal "5 FACTORY_REFUSED=job_clone" "$E2E_RC $E2E_OUT" "status from <clone>/sub ($E2E_ERR)"
 FM_KEEP="$E2E_REPO"; E2E_REPO="$FM_WT/sub"
+fe_py "import _flow_factory_caller as c
+print('cwd factory', c._cwd_factory_dir())"
+E2E_REPO="$FM_KEEP"
+e2e_expect_line "cwd factory None"
+# The nested repository's own config is the worker's to write: core.worktree
+# naming a folder outside the clone moves what git reports as its toplevel
+# there, so a walk that starts from that toplevel never reaches the clone.
+# The walk starts from the caller's own folder instead.
+e2e_describe "the nested repository's config sets core.worktree to a folder outside the clone; status and _cwd_factory_dir from <clone>/sub again"
+mkdir -p "$E2E_DIR/outside"
+_fe_in_scratch git -C "$FM_REAL_WT/sub" config core.worktree "$(fm_phys "$E2E_DIR/outside")" \
+  || _e2e_result fail "set core.worktree in the nested repository"
+e2e_expect_equal "$(fm_phys "$E2E_DIR/outside")" "$(_fe_in_scratch git -C "$FM_REAL_WT/sub" rev-parse --show-toplevel 2>/dev/null)" "the nested repository's toplevel is outside the clone"
+fm_in "$FM_WT/sub" bin/flow-factory.sh status --json < /dev/null
+e2e_expect_equal "5 FACTORY_REFUSED=job_clone" "$E2E_RC $E2E_OUT" "status from <clone>/sub with core.worktree outside ($E2E_ERR)"
+E2E_REPO="$FM_WT/sub"
 fe_py "import _flow_factory_caller as c
 print('cwd factory', c._cwd_factory_dir())"
 E2E_REPO="$FM_KEEP"
