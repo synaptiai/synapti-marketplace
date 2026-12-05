@@ -99,7 +99,11 @@ source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh" || {
   return 1 2>/dev/null; exit 1
 }
 
-in_run() { [ -z "${IN_ONLY:-}" ] || [ "$IN_ONLY" = "$1" ]; }
+_in_ran=" "
+in_run() {
+  [ -z "${IN_ONLY:-}" ] || [ "$IN_ONLY" = "$1" ] || return 1
+  _in_ran="$_in_ran$1 "
+}
 
 IN_ID=issue-7-j1-intake-1
 
@@ -1058,4 +1062,19 @@ if [ -n "$IN_WP" ]; then kill "$IN_WP" 2>/dev/null || true; fi
 IN_LP=$(jq -r '.launcher_pid // empty' "$LI_J/directives/$IN_ID.lease.json" 2>/dev/null)
 if [ -n "$IN_LP" ]; then kill "$IN_LP" 2>/dev/null || true; fi
 rm -f "$IN_FIFO"
+fi
+
+# An id that names no scenario is reported in a scenario of its own, so the
+# failure has an artifact to go to even when no scenario ran.
+_in_unknown=""
+for _in_id in ${IN_ONLY:-}; do
+  case "$_in_ran" in *" $_in_id "*) ;; *) _in_unknown="$_in_unknown $_in_id" ;; esac
+done
+if [ -n "$_in_unknown" ]; then
+  _flow_test_begin "IN_ONLY names only scenarios of this file"
+  e2e_new in-only-unknown-id
+  e2e_describe "IN_ONLY='${IN_ONLY}' names ids that are not scenarios of this file:$_in_unknown"
+  for _in_id in $_in_unknown; do
+    _e2e_result fail "IN_ONLY names $_in_id, which is not a scenario of this file"
+  done
 fi

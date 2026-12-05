@@ -91,7 +91,11 @@
 # shellcheck source=lib/factory-e2e.sh
 source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh"
 
-ps_run() { [ -z "${PS_ONLY:-}" ] || [ "$PS_ONLY" = "$1" ]; }
+_ps_ran=" "
+ps_run() {
+  [ -z "${PS_ONLY:-}" ] || [ "$PS_ONLY" = "$1" ] || return 1
+  _ps_ran="$_ps_ran$1 "
+}
 
 PS_T0="2026-11-16T00:00:00Z"
 PS_CALLER='{"pid":4242,"start":"Mon Nov 16 00:00:00 2026","ancestry":[4242,1]}'
@@ -2014,6 +2018,21 @@ fe_person_terminal issue-8-j1 "$PS_W" answer "$QB" --choice 1
 e2e_expect_equal 3 "$E2E_RC" "not blocked: exit status"
 e2e_expect_line "ANSWER_REFUSED=question_not_waiting job=issue-8-j1 qid=$QB state=needs_human waiting=none"
 e2e_expect_equal 0 "$(ps_pending_count 8)" "not blocked: pending files of job 8"
+fi
+
+# An id that names no scenario is reported in a scenario of its own, so the
+# failure has an artifact to go to even when no scenario ran.
+_ps_unknown=""
+for _ps_id in ${PS_ONLY:-}; do
+  case "$_ps_ran" in *" $_ps_id "*) ;; *) _ps_unknown="$_ps_unknown $_ps_id" ;; esac
+done
+if [ -n "$_ps_unknown" ]; then
+  _flow_test_begin "PS_ONLY names only scenarios of this file"
+  e2e_new ps-only-unknown-id
+  e2e_describe "PS_ONLY='${PS_ONLY}' names ids that are not scenarios of this file:$_ps_unknown"
+  for _ps_id in $_ps_unknown; do
+    _e2e_result fail "PS_ONLY names $_ps_id, which is not a scenario of this file"
+  done
 fi
 
 _flow_test_summary

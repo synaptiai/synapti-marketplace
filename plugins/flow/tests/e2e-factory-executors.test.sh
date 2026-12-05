@@ -62,7 +62,11 @@ source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh" || {
 }
 
 # EX_ONLY=<id> or "<id> <id> ..." runs only those scenarios.
-ex_run() { [ -z "${EX_ONLY:-}" ] || case " $EX_ONLY " in *" $1 "*) true ;; *) false ;; esac; }
+_ex_ran=" "
+ex_run() {
+  [ -z "${EX_ONLY:-}" ] || case " $EX_ONLY " in *" $1 "*) ;; *) return 1 ;; esac
+  _ex_ran="$_ex_ran$1 "
+}
 
 # ex_base — a scratch repository with a probe record (sessions_root the
 # scratch HOME's .local/state), the factory enabled and an empty world.
@@ -5337,4 +5341,19 @@ ex_clone_log 7
 ex_clone_log 8
 ex_drain_art 7
 ex_drain_art 8
+fi
+
+# An id that names no scenario is reported in a scenario of its own, so the
+# failure has an artifact to go to even when no scenario ran.
+_ex_unknown=""
+for _ex_id in ${EX_ONLY:-}; do
+  case "$_ex_ran" in *" $_ex_id "*) ;; *) _ex_unknown="$_ex_unknown $_ex_id" ;; esac
+done
+if [ -n "$_ex_unknown" ]; then
+  _flow_test_begin "EX_ONLY names only scenarios of this file"
+  e2e_new ex-only-unknown-id
+  e2e_describe "EX_ONLY='${EX_ONLY}' names ids that are not scenarios of this file:$_ex_unknown"
+  for _ex_id in $_ex_unknown; do
+    _e2e_result fail "EX_ONLY names $_ex_id, which is not a scenario of this file"
+  done
 fi

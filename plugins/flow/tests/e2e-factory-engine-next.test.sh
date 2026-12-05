@@ -112,7 +112,11 @@
 # shellcheck source=lib/factory-e2e.sh
 source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh"
 
-nx_run() { [ -z "${NX_ONLY:-}" ] || [ "$NX_ONLY" = "$1" ]; }
+_nx_ran=" "
+nx_run() {
+  [ -z "${NX_ONLY:-}" ] || [ "$NX_ONLY" = "$1" ] || return 1
+  _nx_ran="$_nx_ran$1 "
+}
 nx_now() { perl -MTime::HiRes=time -e 'printf "%.3f", time'; }
 nx_secs() { perl -e 'printf "%.2f", $ARGV[1] - $ARGV[0]' "$1" "$2"; }
 # A file's modification time in seconds since the epoch. Not stat: macOS takes
@@ -4286,4 +4290,19 @@ e2e_expect_equal "needs_human attempts_exhausted 2" "$(nx_jq "$NX_J/job.json" '"
 e2e_expect_equal "39l 39l 43l" "$(nx_rows | tr ' ' '\n' | grep -E '^(39l|43l)$' | tr '\n' ' ' | sed 's/ $//')" "the expiry rows in order"
 e2e_expect_equal "3 0" "$(nx_directives) $(nx_launches)" "directives, claude launches"
 fe_art_state 7
+fi
+
+# An id that names no scenario is reported in a scenario of its own, so the
+# failure has an artifact to go to even when no scenario ran.
+_nx_unknown=""
+for _nx_id in ${NX_ONLY:-}; do
+  case "$_nx_ran" in *" $_nx_id "*) ;; *) _nx_unknown="$_nx_unknown $_nx_id" ;; esac
+done
+if [ -n "$_nx_unknown" ]; then
+  _flow_test_begin "NX_ONLY names only scenarios of this file"
+  e2e_new nx-only-unknown-id
+  e2e_describe "NX_ONLY='${NX_ONLY}' names ids that are not scenarios of this file:$_nx_unknown"
+  for _nx_id in $_nx_unknown; do
+    _e2e_result fail "NX_ONLY names $_nx_id, which is not a scenario of this file"
+  done
 fi

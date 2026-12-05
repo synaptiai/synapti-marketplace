@@ -86,7 +86,11 @@ FH_SCHEMAS="$REPO_ROOT/plugins/flow/schemas/v1"
 
 # fh_run <id> — whether this scenario runs. FE_HARNESS_ONLY=<id> runs only that
 # one; H5 uses it to run H2 alone, twice.
-fh_run() { [ -z "${FE_HARNESS_ONLY:-}" ] || [ "$FE_HARNESS_ONLY" = "$1" ]; }
+_fh_ran=" "
+fh_run() {
+  [ -z "${FE_HARNESS_ONLY:-}" ] || [ "$FE_HARNESS_ONLY" = "$1" ] || return 1
+  _fh_ran="$_fh_ran$1 "
+}
 
 # The real main checkout's factory folder: the parent of the common git
 # directory, which for this worktree is the main checkout, not the worktree.
@@ -329,6 +333,7 @@ fi
 # job.json made unreadable, as la23b in e2e-factory-engine-launch does while
 # its worker runs. The file's exit must still remove the folder.
 if [ "${FE_HARNESS_ONLY:-}" = h19-inner ]; then
+_fh_ran="${_fh_ran}h19-inner "
 _flow_test_begin "factory helpers: inner run for H19"
 fe_new fh-tmp-inner
 e2e_describe "fe_job 7 build, its temp folder made, job.json then made unreadable ('{')"
@@ -1160,4 +1165,19 @@ if [ -z "$FH_CHANGED" ] && [ -n "$FH_FACTORY_AFTER" ]; then
 else
   e2e_expect_equal unchanged "changed: ${FH_CHANGED:-no listing}" "the main checkout's factory folder $FH_REAL_FACTORY (another session, such as a probe, may also write there)"
 fi
+fi
+
+# An id that names no scenario is reported in a scenario of its own, so the
+# failure has an artifact to go to even when no scenario ran.
+_fh_unknown=""
+for _fh_id in ${FE_HARNESS_ONLY:-}; do
+  case "$_fh_ran" in *" $_fh_id "*) ;; *) _fh_unknown="$_fh_unknown $_fh_id" ;; esac
+done
+if [ -n "$_fh_unknown" ]; then
+  _flow_test_begin "FE_HARNESS_ONLY names only scenarios of this file"
+  e2e_new fe-harness-only-unknown-id
+  e2e_describe "FE_HARNESS_ONLY='${FE_HARNESS_ONLY}' names ids that are not scenarios of this file:$_fh_unknown"
+  for _fh_id in $_fh_unknown; do
+    _e2e_result fail "FE_HARNESS_ONLY names $_fh_id, which is not a scenario of this file"
+  done
 fi

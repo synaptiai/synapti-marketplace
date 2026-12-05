@@ -67,7 +67,11 @@
 # shellcheck source=lib/factory-e2e.sh
 source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh"
 
-fr_run() { [ -z "${FR_ONLY:-}" ] || [ "$FR_ONLY" = "$1" ]; }
+_fr_ran=" "
+fr_run() {
+  [ -z "${FR_ONLY:-}" ] || [ "$FR_ONLY" = "$1" ] || return 1
+  _fr_ran="$_fr_ran$1 "
+}
 
 FR_ID=issue-7-j1-build-1
 FR_DISABLED="FACTORY_REFUSED=disabled next: set flow.factory.enabled"
@@ -1021,4 +1025,19 @@ else e2e_expect_equal absent absent "the planted argparse.py's marker, with the 
 _e2e_exec env PYTHONPATH="$E2E_DIR/planted-pp" python3 "$E2E_ACTIVE_PLUGIN/bin/_flow_factory.py" status
 if [ -e "$E2E_DIR/argparse-ran" ]; then e2e_expect_equal present present "(control) the planted argparse.py's marker, with no worker variable"
 else e2e_expect_equal present absent "(control) the planted argparse.py's marker, with no worker variable"; fi
+fi
+
+# An id that names no scenario is reported in a scenario of its own, so the
+# failure has an artifact to go to even when no scenario ran.
+_fr_unknown=""
+for _fr_id in ${FR_ONLY:-}; do
+  case "$_fr_ran" in *" $_fr_id "*) ;; *) _fr_unknown="$_fr_unknown $_fr_id" ;; esac
+done
+if [ -n "$_fr_unknown" ]; then
+  _flow_test_begin "FR_ONLY names only scenarios of this file"
+  e2e_new fr-only-unknown-id
+  e2e_describe "FR_ONLY='${FR_ONLY}' names ids that are not scenarios of this file:$_fr_unknown"
+  for _fr_id in $_fr_unknown; do
+    _e2e_result fail "FR_ONLY names $_fr_id, which is not a scenario of this file"
+  done
 fi

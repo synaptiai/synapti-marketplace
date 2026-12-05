@@ -75,7 +75,11 @@
 source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh"
 
 EN_T0=$SECONDS
-en_run() { [ -z "${EN_ONLY:-}" ] || [ "$EN_ONLY" = "$1" ]; }
+_en_ran=" "
+en_run() {
+  [ -z "${EN_ONLY:-}" ] || [ "$EN_ONLY" = "$1" ] || return 1
+  _en_ran="$_en_ran$1 "
+}
 EN_WITNESS="$FE_FIXTURES/witness.py"
 EN_TABLE="$REPO_ROOT/plugins/flow/references/factory-transitions.json"
 
@@ -750,6 +754,21 @@ e2e_run_bin bin/flow-factory.sh status
 e2e_expect_equal 0 "$E2E_RC" "status exit status ($E2E_ERR)"
 e2e_expect_line "$EN_LINE"
 fe_art_state 7
+fi
+
+# An id that names no scenario is reported in a scenario of its own, so the
+# failure has an artifact to go to even when no scenario ran.
+_en_unknown=""
+for _en_id in ${EN_ONLY:-}; do
+  case "$_en_ran" in *" $_en_id "*) ;; *) _en_unknown="$_en_unknown $_en_id" ;; esac
+done
+if [ -n "$_en_unknown" ]; then
+  _flow_test_begin "EN_ONLY names only scenarios of this file"
+  e2e_new en-only-unknown-id
+  e2e_describe "EN_ONLY='${EN_ONLY}' names ids that are not scenarios of this file:$_en_unknown"
+  for _en_id in $_en_unknown; do
+    _e2e_result fail "EN_ONLY names $_en_id, which is not a scenario of this file"
+  done
 fi
 
 printf 'e2e-factory-engine: %s s\n' "$((SECONDS - EN_T0))"

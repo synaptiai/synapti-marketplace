@@ -135,7 +135,11 @@ source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh" || {
 
 TF_HOOK=hooks/scripts/tier-gate.sh
 TF_GUARD=hooks/scripts/factory-state-guard.sh
-tf_want() { [ -z "${TF_ONLY:-}" ] || [ "$TF_ONLY" = "$1" ]; }
+_tf_ran=" "
+tf_want() {
+  [ -z "${TF_ONLY:-}" ] || [ "$TF_ONLY" = "$1" ] || return 1
+  _tf_ran="$_tf_ran$1 "
+}
 
 # The person subcommands of design person_channels item 1 (the Person group),
 # each with arguments as a person types them; answer with --text (design
@@ -1729,4 +1733,19 @@ for TF_CASE in unset empty; do
   e2e_expect_equal "$TF_DAY" "$(cat "$E2E_HOME/.claude/$TF_FLAG" 2>&1)" "FLOW_FACTORY_JOB $TF_CASE: the flag in the scratch HOME's .claude"
   e2e_expect_equal "." "$(tf_list "$TF_ST" | tr '\n' ' ' | sed 's/ $//')" "FLOW_FACTORY_JOB $TF_CASE: the paths under the state folder"
 done
+fi
+
+# An id that names no scenario is reported in a scenario of its own, so the
+# failure has an artifact to go to even when no scenario ran.
+_tf_unknown=""
+for _tf_id in ${TF_ONLY:-}; do
+  case "$_tf_ran" in *" $_tf_id "*) ;; *) _tf_unknown="$_tf_unknown $_tf_id" ;; esac
+done
+if [ -n "$_tf_unknown" ]; then
+  _flow_test_begin "TF_ONLY names only scenarios of this file"
+  e2e_new tf-only-unknown-id
+  e2e_describe "TF_ONLY='${TF_ONLY}' names ids that are not scenarios of this file:$_tf_unknown"
+  for _tf_id in $_tf_unknown; do
+    _e2e_result fail "TF_ONLY names $_tf_id, which is not a scenario of this file"
+  done
 fi
