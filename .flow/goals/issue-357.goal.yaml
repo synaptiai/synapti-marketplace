@@ -583,11 +583,12 @@ continuation:
   on_complete: mark_achieved
   max_iterations: 20
 lifecycle:
-  status: active
-  current_phase: plan
-  current_activity: build wave 1
-  turns_evaluated: 0
+  status: waiting_for_user
+  current_phase: code
+  current_activity: build waves (paused so the Stop hook runs no criteria commands;
+    resume before final evaluation)
+  turns_evaluated: 1
   last_evaluation:
     result: incomplete
-    reason: specification captured, plan passed the stranger test
-    at: '2026-12-05T09:59:50Z'
+    reason: paused by user choice during the build waves (q-20261205T125014Z-29d723)
+    at: '2026-12-05T14:17:33Z'

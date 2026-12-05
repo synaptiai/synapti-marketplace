@@ -154,6 +154,30 @@ artifacts:
   captured_at: '2026-12-05T09:59:51Z'
   goal_id: issue-357
   source: start
+- type: escalation-asked
+  captured_at: '2026-12-05T12:50:14Z'
+  question_id: q-20261205T125014Z-29d723
+  blocking: 'yes'
+  class: permission
+  command: /flow:goal pause issue-357
+  situation:
+  - Each time a turn ends
+  - the goal Stop hook runs issue-357's verification commands (factory test files).
+    They overlap the build agents' tests
+  - 'and when they time out they are left running (open issue #3'
+- type: escalation-resolved
+  captured_at: '2026-12-05T14:17:33Z'
+  escalation_field: options
+  outcome:
+  - Pause the goal (waiting_for_user) during the build waves; resume it before the
+    final evaluation
+  - as in 1c
+  question_id: q-20261205T125014Z-29d723
+- type: goal-evaluation
+  captured_at: '2026-12-05T14:17:35Z'
+  goal_id: issue-357
+  result: waiting_for_user
+  reason: paused-during-build
 ---
 
 ## Design
