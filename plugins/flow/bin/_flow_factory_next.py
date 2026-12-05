@@ -837,6 +837,13 @@ class Pass:
                     jp.events()
                     if jp.moved:
                         self.moved.add(n)
+                    if jp.effect_failed:
+                        # A stored event whose effect failed is kept for the
+                        # next pass and the job stays where it was only
+                        # because that event has not applied: phase C must
+                        # not launch it now (a person_cancel whose PR close
+                        # failed would otherwise start a fresh stage).
+                        self.skipped.add(n)
             except Refused as r:
                 self.skipped.add(n)
                 if str(r).startswith("lock_timeout"):
@@ -1325,6 +1332,8 @@ class JobPass:
         self.key = job["key"]
         self.jdir = jobs.job_dir(p.paths, n)
         self.moved = False
+        # True once an event's effect failed in this pass (EFFECT_FAILED).
+        self.effect_failed = False
         self.holds = p.holds if holds is None else holds
         self.open_jobs = p.open_jobs if open_jobs is None else open_jobs
         # Phase C's rescan under the global lock, whose slot indexes a launch
@@ -1708,6 +1717,7 @@ class JobPass:
                 self.refuse(e.line)
                 return "refused"
             self.p.status("other", f"EFFECT_FAILED job={self.key} row={d.row} {' '.join(str(e).split())}")
+            self.effect_failed = True
             return "failed"
         if launch is not None:
             launch(new)

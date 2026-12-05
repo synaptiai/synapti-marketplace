@@ -1676,11 +1676,6 @@ fe_new nx25-carry-2
 # factory PR through the outbox); 1a's charge of a run its launcher can no
 # longer charge (basis limit_plus_turn, once per directive).
 e2e_describe "job 7 in build with PR 12 and a current directive whose launcher and child are gone; a stored person_cancel; J/outbox is a regular file, so the PR close cannot be recorded; pass 1 fails the effect, pass 2 (outbox fixed) applies row 53"
-# The plugin ships build.prompt.md from phase 1d; without it the pass does
-# not reach the build launch (row 66b) while the cancel waits, as this
-# scenario was written.
-e2e_plugin_copy templates/factory/build.prompt.md 'placeholder'
-rm -f "$E2E_ACTIVE_PLUGIN/templates/factory/build.prompt.md"
 e2e_repo main
 fe_record
 fe_enable
@@ -1703,12 +1698,49 @@ e2e_expect_equal 1 "$(nx_line_count '"EFFECT_FAILED job=issue-7-j1 row=53 outbox
 e2e_expect_equal "build 1 issue-7-j1-build-1 limit_plus_turn" "$(nx_jq "$NX_J/job.json" '"\(.state) \(.cost.runs | length) \(.cost.runs[0].directive) \(.cost.runs[0].basis)"')" "state kept, the lost run charged once"
 e2e_expect_equal yes "$(nx_jq "$NX_J/directives/issue-7-j1-build-1.lease.json" 'if .revoked_at then "yes" else "no" end')" "the lease revoked"
 e2e_expect_equal 1 "$(find "$NX_J/pending" -name '*-person_cancel.json' | grep -c .)" "the cancel kept for the next pass"
+# A job whose stored event's effect failed in this pass is not launched in
+# the same pass: the person asked to stop it, and the shipped build
+# template would otherwise let row 66b start a fresh build here.
+e2e_expect_equal "0 absent" "$(nx_launches) $([ -e "$NX_J/directives/$D2.json" ] && echo present || echo absent)" "pass 1 launches nothing and makes no new directive"
+e2e_expect_equal "" "$(nx_rows)" "pass 1 rows (no 66b)"
 rm -f "$NX_J/outbox"
 nx_next
 e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
 e2e_expect_equal "cancelled 1" "$(nx_jq "$NX_J/job.json" '"\(.state) \(.cost.runs | length)"')" "cancelled, no second charge"
 e2e_expect_equal 53 "$(nx_rows)" "rows"
 e2e_expect_equal 1 "$(cat "$NX_J/outbox/"*.json 2>/dev/null | jq -s 'map(select(.kind == "pr_close")) | length')" "one pr_close item"
+e2e_expect_equal 0 "$(nx_launches)" "no launch in either pass"
+
+fe_new nx25b-failed-effect-no-launch
+# Source: T:53 (person_cancel -> cancelled; the cancel is the person's
+# decision to stop the job); T:66b (launch_due in build launches a stage);
+# the pass applies a stored event before launch_due (event_order), and an
+# event whose effect failed is kept for the next pass (carry item 2), so the
+# job stays in build only because the cancel has not applied yet: launching
+# it in the same pass would start the work the person cancelled.
+e2e_describe "job 7 in build with no directive yet (a launch is due, the shipped build template is used), PR 12, a stored person_cancel, and J/outbox a regular file: pass 1 reports EFFECT_FAILED row=53 and launches nothing; pass 2 with the outbox fixed applies row 53 and launches nothing"
+e2e_repo main
+fe_record
+fe_enable
+fe_gh api_repos_flow-e2e_scratch_pulls_12 '{"number": 12, "state": "open", "merged": false, "merged_at": null, "head": {"sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}'
+fe_job 7 build "d['pr'] = 12; d['head_sha'] = 'a' * 40"
+fe_job_clone 7
+NX_F=$(fe_factory_dir); NX_J="$NX_F/jobs/issue-7"; NX_FIX=""
+mkdir -p "$NX_J/pending"
+jq -n '{event: "person_cancel", args: {}, channel: "terminal",
+  caller: {pid: 4242, start: "Mon Nov 16 00:00:00 2026", ancestry: [4242, 1]},
+  facts: {unvouched_session_action: false}, raised_at: "2026-11-16T00:00:00Z"}' > "$NX_J/pending/00000000000000000001-person_cancel.json"
+printf 'not a folder\n' > "$NX_J/outbox"
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "pass 1 exit status ($E2E_ERR)"
+e2e_expect_equal 1 "$(nx_line_count '"EFFECT_FAILED job=issue-7-j1 row=53 outbox_unwritable')" "the EFFECT_FAILED line"
+e2e_expect_equal "build 0 0" "$(nx_jq "$NX_J/job.json" '.state') $(nx_launches) $(nx_directives)" "pass 1: still in build, no launch, no directive"
+e2e_expect_equal "" "$(nx_rows)" "pass 1 rows (no 66b)"
+rm -f "$NX_J/outbox"
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+e2e_expect_equal "cancelled 0" "$(nx_jq "$NX_J/job.json" '.state') $(nx_launches)" "pass 2: cancelled, no launch"
+e2e_expect_equal 53 "$(nx_rows)" "pass 2 rows"
 fi
 
 # ---------------------------------------------------------------- NX26
