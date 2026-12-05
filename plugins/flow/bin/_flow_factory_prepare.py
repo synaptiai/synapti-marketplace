@@ -377,6 +377,12 @@ def _new_clone(paths, n, wt, copy_dir, base, branch):
     for ref in tgit(["for-each-ref", "--format=%(refname)", "refs/heads/"]).split():
         if ref != f"refs/heads/{branch}":
             tgit(["update-ref", "--no-deref", "-d", ref])
+    # The clone key (design-step D-21): the wrapper's and the caller module's
+    # cwd lookups find no factory in a repository that has it, or in one
+    # nested in such a repository, so a probe record a worker plants in its
+    # clone is never read. Set before the config copy, so the engine's
+    # compare keeps holding.
+    tgit(["config", "flow.factoryClone", f"issue-{int(n)}"])
     os.mkdir(copy_dir, 0o700)
     for name in ff.CLONE_CONFIG_FILES:
         src = os.path.join(gitdir, name)

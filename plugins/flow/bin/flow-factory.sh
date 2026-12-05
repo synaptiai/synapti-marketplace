@@ -4,9 +4,15 @@
 # Usage: flow-factory.sh <subcommand> [arguments]
 #
 # `context --mode` is answered here, in shell, before anything else: every
-# flow command block may call it, so with no factory variable set it prints
-# FACTORY_MODE=off and exits 0 without starting Python or reading the probe
-# record. An ordinary flow run therefore works on a machine that has neither.
+# flow command block may call it, so with none of the worker variables
+# FLOW_FACTORY_JOB, FLOW_FACTORY_DIRECTIVE and FLOW_FACTORY_IO set (the list
+# _flow_factory_caller.WORKER_VARS) it prints FACTORY_MODE=off and exits 0
+# without starting Python or reading the probe record. An ordinary flow run
+# therefore works on a machine that has neither. For a worker it prints
+# exactly one line FACTORY_MODE=on or FACTORY_MODE=invalid and exits 0 in
+# every case: each refusal below prints FACTORY_MODE=invalid, with its
+# FACTORY_REFUSED= line on stderr, and the engine runs as a child whose
+# stdout is passed on only when it is one mode line (design-step D-02).
 # `usage` is answered in shell the same way: it prints the subcommand groups.
 #
 # `probe` runs bin/_flow_factory.py with a Python 3.14 or later that imports
@@ -30,14 +36,18 @@
 #      cannot choose the record by imitating one.
 #   2. Otherwise F is <main checkout>/<runtime dir>/factory for the working
 #      directory's repository; the main checkout is the parent of the common
-#      git directory, also from a linked worktree.
-# No variable chooses F, with one exception: for `await` only, when neither
-# finds a probe record, F is <main checkout>/<runtime dir>/factory for the
-# repository FLOW_FACTORY_MAIN names (an absolute folder; plan 1c B13, user
-# decision q-20261126T134923Z-99b25f), because inside the worker sandbox ps
-# cannot run and the job clone has no factory. So a worker run by a launcher
-# finds the launcher's record from its own clone, or from outside any
-# repository.
+#      git directory, also from a linked worktree. A job clone has no
+#      factory: when that repository, or any repository enclosing it, has
+#      the git config key flow.factoryClone (prepare writes it into every
+#      clone it makes), the lookup refuses job_clone, or, for await and
+#      context --mode, finds no factory (design-step D-21).
+# No variable chooses F, with one exception: for `await` and `context --mode`
+# only, when neither finds a probe record, F is <main checkout>/<runtime
+# dir>/factory for the repository FLOW_FACTORY_MAIN names (an absolute
+# folder; plan 1c B13, user decision q-20261126T134923Z-99b25f; design-step
+# D-03), because inside the worker sandbox ps cannot run and the job clone
+# has no factory. So a worker run by a launcher finds the launcher's record
+# from its own clone, or from outside any repository.
 #
 # First, a person-only subcommand (answer, approve-spec, confirm, feedback,
 # rework, retry, reject, cancel, rebuild) or run, runner, next or probe, from a worker,
@@ -48,6 +58,7 @@
 #
 # Before the exec the wrapper refuses, with exit 5 and one line:
 #   FACTORY_REFUSED=jq_missing next: install jq
+#   FACTORY_REFUSED=job_clone            (the working directory is in a job clone)
 #   FACTORY_REFUSED=no_probe_record next: run the phase 0 probes
 #   FACTORY_REFUSED=factory_path_changed recorded=<path> current=<F>
 #     (no record at F, and <common git dir>/flow-factory-path names another
@@ -83,7 +94,17 @@ set -u
 # captured `cd X && pwd` into two lines.
 unset CDPATH
 
+# ff_ctx is set for `context --mode` and nothing else: then every refusal is
+# the one mode line a caller can read (design-step D-02).
+ff_ctx=""
+[ "${1:-}" = context ] && [ "${2:-}" = --mode ] && [ "$#" -eq 2 ] && ff_ctx=1
+
 refuse() {
+  if [ -n "$ff_ctx" ]; then
+    printf 'flow-factory.sh context: FACTORY_REFUSED=%s\n' "$1" >&2
+    printf '%s\n' "FACTORY_MODE=invalid"
+    exit 0
+  fi
   printf 'FACTORY_REFUSED=%s\n' "$1"
   exit 5
 }
@@ -101,8 +122,7 @@ if [ -n "$ff_guarded" ] && [ -n "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-
   exit 4
 fi
 
-if [ "${1:-}" = context ] && [ "${2:-}" = --mode ] && [ "$#" -eq 2 ] \
-   && [ -z "${FLOW_FACTORY_JOB:-}" ] && [ -z "${FLOW_FACTORY_DIRECTIVE:-}" ]; then
+if [ -n "$ff_ctx" ] && [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ]; then
   printf '%s\n' "FACTORY_MODE=off"
   exit 0
 fi
@@ -138,11 +158,34 @@ fi
 
 HERE=$(cd "$(dirname -- "$0")" && pwd -P) || refuse plugin_unreadable
 
+# ff_in_clone <dir> — whether the repository of <dir>, or any repository
+# that encloses it, has the git config key flow.factoryClone, which only
+# prepare's _new_clone writes (design-step D-21). After the repository found
+# from <dir>, each enclosing one is found from the folder above the last
+# top, up to /: a worker can git init a repository inside its clone and hide
+# it with a committed .gitignore line. The same rule as
+# _flow_factory_caller._in_job_clone.
+ff_in_clone() {
+  local dir="$1" top up n=0
+  [ -n "$(cd "$dir" 2>/dev/null && git config --get flow.factoryClone 2>/dev/null)" ] && return 0
+  top=$(cd "$dir" 2>/dev/null && git rev-parse --show-toplevel 2>/dev/null) || top=""
+  [ -n "$top" ] || top="$main_top"
+  while [ "$n" -lt 256 ]; do
+    n=$((n + 1))
+    up=$(dirname -- "$top")
+    [ "$up" != "$top" ] || return 1
+    top=$(cd "$up" 2>/dev/null && git rev-parse --show-toplevel 2>/dev/null) || return 1
+    [ -n "$top" ] || return 1
+    [ -n "$(cd "$top" 2>/dev/null && git config --get flow.factoryClone 2>/dev/null)" ] && return 0
+  done
+  return 1
+}
+
 # ff_cwd_lookup [<dir> soft] — set main_top, common and F from the
 # repository of <dir> (default the working directory). The runtime directory
 # helper gets no PYTHONPATH, so it starts no python3 to sanitize one. With
-# soft, a folder outside a repository or an unreadable runtime directory
-# returns 1 with F empty instead of refusing.
+# soft, a folder outside a repository, a job clone or an unreadable runtime
+# directory returns 1 with F empty instead of refusing.
 ff_cwd_lookup() {
   local dir="${1:-.}" soft="${2:-}"
   F=""
@@ -151,6 +194,11 @@ ff_cwd_lookup() {
     refuse not_in_repository
   fi
   main_top=$(dirname -- "$common")
+  if ff_in_clone "$dir"; then
+    main_top=""; common=""
+    [ -n "$soft" ] && return 1
+    refuse job_clone
+  fi
   if ! runtime_dir=$(cd "$main_top" && env -u PYTHONPATH "$HERE/flow-runtime-dir.sh" 2>/dev/null); then
     [ -n "$soft" ] && return 1
     refuse runtime_dir_unreadable
@@ -417,14 +465,14 @@ if [ -n "$F" ]; then
   # there names the main checkout whatever the working directory is.
   main_top=$(env -u GIT_DIR -u GIT_WORK_TREE git -C "$F" rev-parse --show-toplevel 2>/dev/null) || main_top=""
   common=$(env -u GIT_DIR -u GIT_WORK_TREE git -C "$F" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || common=""
-elif [ "${1:-}" = await ]; then
+elif [ "${1:-}" = await ] || [ -n "$ff_ctx" ]; then
   ff_cwd_lookup . soft || F=""
 else
   ff_cwd_lookup
 fi
 record="$F/probes.json"
 
-if [ ! -f "$record" ] && [ "${1:-}" = await ]; then
+if [ ! -f "$record" ] && { [ "${1:-}" = await ] || [ -n "$ff_ctx" ]; }; then
   # A worker's await from its clone inside the sandbox: the walk cannot run
   # ps there and the clone has no factory. For await only, F is then the
   # factory of FLOW_FACTORY_MAIN (set by the launcher's worker_env) by the
@@ -432,13 +480,17 @@ if [ ! -f "$record" ] && [ "${1:-}" = await ]; then
   # picks the job by the io folder it can write. With no record there either
   # it is told PARK, as when the interpreter is gone below: a worker stops
   # only on PARK, so a refusal line would leave it polling until the stage
-  # timeout.
+  # timeout. context --mode takes the same F (design-step D-03); with no
+  # record there it goes on to the no_probe_record refusal, which it prints
+  # as FACTORY_MODE=invalid.
   F=""
   case "${FLOW_FACTORY_MAIN:-}" in
     /*) [ -d "$FLOW_FACTORY_MAIN" ] && ff_cwd_lookup "$FLOW_FACTORY_MAIN" soft ;;
   esac
   record="$F/probes.json"
-  [ -n "$F" ] && [ -f "$record" ] || { printf '%s\n' PARK; exit 0; }
+  if [ -z "$ff_ctx" ]; then
+    [ -n "$F" ] && [ -f "$record" ] || { printf '%s\n' PARK; exit 0; }
+  fi
 fi
 
 if [ ! -f "$record" ]; then
@@ -471,4 +523,20 @@ fi
 [ -n "${FLOW_USER_PYTHONPATH+x}" ] || export FLOW_USER_PYTHONPATH="${PYTHONPATH-}" FLOW_USER_PYTHONPATH_SET="${PYTHONPATH+1}" FLOW_USER_PYTHONSAFEPATH="${PYTHONSAFEPATH-}" FLOW_USER_PYTHONSAFEPATH_SET="${PYTHONSAFEPATH+1}"
 unset PYTHONPATH
 export PYTHONSAFEPATH=1
+if [ -n "$ff_ctx" ]; then
+  # For context --mode the engine runs as a child, not by exec: its answer is
+  # passed on only when its stdout is exactly one mode line and it exited 0.
+  # Anything else (the dispatcher's FACTORY_REFUSED=not_built or a Refused
+  # line, a crash) is FACTORY_MODE=invalid, with the child's stdout sent to
+  # stderr (design-step D-02). The child's stderr goes to stderr as it is.
+  ff_out=$("$interp" -E "$HERE/_flow_factory.py" context --mode)
+  ff_rc=$?
+  case "$ff_rc:$ff_out" in
+    "0:FACTORY_MODE=on"|"0:FACTORY_MODE=off"|"0:FACTORY_MODE=invalid") printf '%s\n' "$ff_out" ;;
+    *)
+      printf 'flow-factory.sh context: the engine exited %s and printed: %s\n' "$ff_rc" "$ff_out" >&2
+      printf '%s\n' "FACTORY_MODE=invalid" ;;
+  esac
+  exit 0
+fi
 exec "$interp" -E "$HERE/_flow_factory.py" "$@"

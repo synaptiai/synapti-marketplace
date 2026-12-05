@@ -105,7 +105,6 @@ ISSUE_NUMBER = re.compile(r"^[1-9][0-9]*\Z")
 ITEM_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
 HEX = re.compile(r"^[0-9a-f]{12,64}\Z")
 PASS_ID = re.compile(r"^p([0-9]+)\Z")
-WORKER_VARS = ("FLOW_FACTORY_JOB", "FLOW_FACTORY_DIRECTIVE")
 PROBE_ID = re.compile(r"^probe-p9-([0-9]+)\Z")
 NI_ID = re.compile(r"^NI-[0-9]+\Z")
 # The states whose person_answer rows take a needs-info answer (qid NI-<k>
@@ -1238,29 +1237,57 @@ def cmd_status(argv):
 # ---------------------------------------------------------------- context --mode
 
 def _context_check():
-    """None when every Detection check of design factory_mode_in_commands
-    L5-L10 holds for this process, else the name of the first that fails."""
+    """None when every check of design-step D-03 holds for this process,
+    else the name of the first that fails. The checks, in order: variables,
+    job_key, factory_dir, job, io, lease, worktree and toplevel, then the
+    four FLOW_FACTORY_* values job.json names. None reads the process
+    ancestry: inside the worker sandbox /bin/ps cannot run, and on Linux a
+    sandboxed caller's ancestors are hidden (D-03)."""
+    import _flow_factory_questions as fquestions
     env = os.environ
-    # jobs.resolve below changes into the main checkout; the toplevel check
-    # is about the caller's own folder.
+    # await_paths and jobs.resolve change into the main checkout; the
+    # toplevel check is about the caller's own folder.
     here = os.getcwd()
-    key, did, main = env.get("FLOW_FACTORY_JOB"), env.get("FLOW_FACTORY_DIRECTIVE"), env.get("FLOW_FACTORY_MAIN")
-    if not (key and did and main):
+    key, did, io, main = (env.get("FLOW_FACTORY_JOB"), env.get("FLOW_FACTORY_DIRECTIVE"),
+                          env.get("FLOW_FACTORY_IO"), env.get("FLOW_FACTORY_MAIN"))
+    # 1. variables
+    if not (key and did and io and main):
         return "variables"
+    # 2. job_key
     m = JOB_KEY.match(key)
     if not m:
         return "job_key"
     n = int(m.group(1))
-    fdir, _how = fcaller.find_factory_dir()
-    if not fdir or not os.path.isdir(main):
+    # 3. factory_dir: the factory await serves (the launcher walk when ps can
+    # run, else the cwd's, which a job clone never has, else
+    # FLOW_FACTORY_MAIN's), whose main checkout is FLOW_FACTORY_MAIN.
+    paths = fquestions.await_paths()
+    if paths is None or not os.path.isdir(main) \
+            or os.path.realpath(paths.main) != os.path.realpath(main):
         return "factory_dir"
-    main_paths = jobs.resolve(cwd=main, create=False)
-    if os.path.realpath(main_paths.fdir) != os.path.realpath(fdir):
-        return "main"
-    paths = jobs.Paths(main_paths.main, fdir, main_paths.plugin)
+    # 4. job: job.json of the key's issue names this key.
     job = jobs.read_job(paths, n)
     if not isinstance(job, dict) or job.get("key") != key:
         return "job"
+    # 5. io: FLOW_FACTORY_IO is the job's io folder, and this process can
+    # write it (inside the sandbox only the job's own io folder takes a
+    # write).
+    io_dir = job.get("io_dir")
+    if not isinstance(io_dir, str) or os.path.realpath(io) != os.path.realpath(io_dir) \
+            or not fquestions._io_writable(io_dir):
+        return "io"
+    # 6. lease: this directive's lease names it, is not revoked, is the job's
+    # current directive, and its heartbeat is within leaseSeconds (the rule
+    # live_lease_jobs applies).
+    ddir = os.path.join(jobs.job_dir(paths, n), "directives")
+    lease = _read_item(os.path.join(ddir, did + ".lease.json")) if _real_folder(ddir) else None
+    if not lease or lease.get("directive") != did or lease.get("revoked_at") is not None \
+            or job.get("directive") != did:
+        return "lease"
+    beat, now, window = fquestions._epoch(lease.get("heartbeat_at")), time.time(), fquestions._lease_seconds()
+    if beat is None or now - beat >= window or beat - now > window:
+        return "lease"
+    # 7. worktree and toplevel: the caller's folder is in the job's clone.
     wt = job.get("worktree")
     git = ff.which_real("git")
     if not isinstance(wt, str) or not git:
@@ -1268,14 +1295,7 @@ def _context_check():
     top = ff.git_out(git, here, ["rev-parse", "--show-toplevel"])
     if not top or os.path.realpath(top[0]) != os.path.realpath(wt):
         return "toplevel"
-    ddir = os.path.join(jobs.job_dir(paths, n), "directives")
-    lease = _read_item(os.path.join(ddir, did + ".lease.json")) if _real_folder(ddir) else None
-    if not lease or lease.get("directive") != did or lease.get("revoked_at") is not None:
-        return "lease"
-    child, child_start = lease.get("child_pid"), lease.get("child_start")
-    above = [(p, s) for p, _pp, s, _c in fcaller.ancestry()[1:]]
-    if not isinstance(child, int) or not any(p == child and (child_start is None or s == child_start) for p, s in above):
-        return "claude_ancestor"
+    # 8. the values the launcher set from job.json.
     want = (("FLOW_FACTORY_JOB_KEY", job.get("key")), ("FLOW_FACTORY_ISSUE", str(job.get("issue"))),
             ("FLOW_FACTORY_BRANCH", job.get("branch") or ""), ("FLOW_FACTORY_GOAL_ID", job.get("goal_id") or ""))
     for name, value in want:
@@ -1287,9 +1307,18 @@ def _context_check():
 def cmd_context(argv):
     if list(argv) != ["--mode"]:
         return _usage("context", "takes --mode")
-    if not any(os.environ.get(v) for v in WORKER_VARS):
+    if not any(os.environ.get(v) for v in fcaller.WORKER_VARS):
         print("FACTORY_MODE=off")
         return 0
+    try:
+        failed = _context_check()
+    except Exception as e:
+        # Whatever failed, a worker gets one mode line (design-step D-02).
+        failed = f"error {type(e).__name__} {e}"
+    if failed:
+        sys.stderr.write(f"flow-factory.sh context: check failed: {failed}\n")
+    print("FACTORY_MODE=invalid" if failed else "FACTORY_MODE=on")
+    return 0
     try:
         failed = _context_check()
     except (Refused, fcaller.AncestryUnreadable, OSError, ValueError) as e:

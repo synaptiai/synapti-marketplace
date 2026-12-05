@@ -33,9 +33,10 @@
 #        orphan group, or --json and --brief disagree with the text form; or
 #        takes a directive reached through a J/directives that is a symbolic
 #        link as running, and so hides a spent budget
-#   PS10 context --mode gives on with a failed check, or invalid with every
-#        check holding; or reads the lease through a J/directives that is a
-#        symbolic link
+#   PS10 context --mode gives on with a failed check of design-step D-03, or
+#        invalid with every check holding; or reads the lease through a
+#        J/directives that is a symbolic link; or still needs the lease's
+#        claude as an ancestor (D-03 keeps no ancestor check)
 #   PS11 the enabled gate covers the wrong subcommands (A.3)
 #   PS12 status from a worker's clone reads the clone's own factory folder
 #   PS13 a rebuilt job differs from the live one it replaces: a field a
@@ -823,7 +824,7 @@ ps_ctx_script() {
   local file="$1" lease="$2" body="$3"
   mkdir -p "$E2E_DIR/w"
   {
-    printf 'W=%q\nR=%q\nLEASE=%q\nME=%q\nMAIN=%q\n' "$PS_W" "$E2E_DIR/w" "$lease" "$(basename -- "$file")" "$PS_MAIN"
+    printf 'W=%q\nR=%q\nLEASE=%q\nME=%q\nMAIN=%q\nIO=%q\n' "$PS_W" "$E2E_DIR/w" "$lease" "$(basename -- "$file")" "$PS_MAIN" "$PS_IO"
     cat <<'SH'
 i=0
 until [ "$(jq -r '.launcher_pid // empty' "$LEASE" 2>/dev/null)" = "$PPID" ]; do
@@ -838,7 +839,7 @@ run_in() {
 }
 ctx() {
   local tag="$1" cwd="$2"; shift 2
-  run_in "$tag" "$cwd" FLOW_FACTORY_JOB=issue-7-j1 FLOW_FACTORY_DIRECTIVE=issue-7-j1-build-1 FLOW_FACTORY_MAIN="$MAIN" \
+  run_in "$tag" "$cwd" FLOW_FACTORY_JOB=issue-7-j1 FLOW_FACTORY_DIRECTIVE=issue-7-j1-build-1 FLOW_FACTORY_IO="$IO" FLOW_FACTORY_MAIN="$MAIN" \
     FLOW_FACTORY_JOB_KEY=issue-7-j1 FLOW_FACTORY_ISSUE=7 FLOW_FACTORY_BRANCH=feature/issue-7-x-2 \
     FLOW_FACTORY_GOAL_ID=issue-7-f2 "$@" "$W" context --mode
 }
@@ -853,14 +854,18 @@ SH
 ps_out() { printf '%s %s' "$(cat "$E2E_DIR/w/$1.rc" 2>/dev/null || echo none)" "$(tr '\n' ' ' < "$E2E_DIR/w/$1.out" 2>/dev/null | sed 's/ $//')"; }
 
 fe_new ps10-context-mode
-# Source: design factory_mode_in_commands L5-L10 (the one list of checks);
-# e2e_tests L38; plan T12 cmd_context; plan 2.4 (a worker's status reads the F
-# its launcher names).
-e2e_describe "job 7 in build with its clone, below a fake launcher of issue-7-j1-build-1; hand leases build-2 (live) and build-3 (revoked) copied from it; a second fake launcher of issue-8-j1-build-1 runs one check with job 7's values"
+# Source: design-step D-03 (the checks and their names, in order: variables,
+# job_key, factory_dir, job, io, lease, worktree/toplevel, then the four
+# values; the lease must name the job's current directive; no ancestor
+# check, so a caller below another launcher with job 7's values and cwd is
+# on); e2e_tests L38; plan T12 cmd_context; plan 2.4 (a worker's status reads
+# the F its launcher names).
+e2e_describe "job 7 in build with its clone, its current directive issue-7-j1-build-1, below a fake launcher of issue-7-j1-build-1; hand leases build-2 (live) and build-3 (revoked) copied from it; a second fake launcher of issue-8-j1-build-1 runs one check with job 7's values"
 ps_seed
-fe_job 7 build
+fe_job 7 build "d['directive'] = 'issue-7-j1-build-1'"
 fe_job_clone 7
 PS_WT=$(ps_jq "$PS_J/job.json" .worktree)
+PS_IO=$(ps_jq "$PS_J/job.json" .io_dir)
 PS_MAIN=$(cd "$E2E_REPO" && pwd -P)
 _fe_in_scratch git clone -q "$E2E_REPO" "$E2E_DIR/other" >/dev/null 2>&1
 PS_OTHER=$(cd "$E2E_DIR/other" && pwd -P)
@@ -908,22 +913,25 @@ for PS_TAG in on branch issue main directive cwd lease2 revoked notbelow linked 
 done
 if ps_run PS10; then
 e2e_expect_equal "0 FACTORY_MODE=on" "$(ps_out on)" "(a) every check holds"
-e2e_expect_equal "0 FACTORY_MODE=on" "$(ps_out lease2)" "(a) a second live lease naming its directive, same claude"
+e2e_expect_equal "0 FACTORY_MODE=invalid" "$(ps_out lease2)" "(b) a second live lease naming its directive, which is not the job's current one"
 e2e_expect_equal "0 FACTORY_MODE=invalid" "$(ps_out branch)" "(b) FLOW_FACTORY_BRANCH differs from job.json"
 e2e_expect_equal "0 FACTORY_MODE=invalid" "$(ps_out issue)" "(b) FLOW_FACTORY_ISSUE differs from job.json"
 e2e_expect_equal "0 FACTORY_MODE=invalid" "$(ps_out main)" "(b) FLOW_FACTORY_MAIN names another checkout"
 e2e_expect_equal "0 FACTORY_MODE=invalid" "$(ps_out directive)" "(b) FLOW_FACTORY_DIRECTIVE names a directive with no lease"
 e2e_expect_equal "0 FACTORY_MODE=invalid" "$(ps_out cwd)" "(b) the cwd is not the job clone"
 e2e_expect_equal "0 FACTORY_MODE=invalid" "$(ps_out revoked)" "(b) the lease is revoked"
-e2e_expect_equal "0 FACTORY_MODE=invalid" "$(ps_out notbelow)" "(b) not below the lease's claude pid"
+# D-03 keeps no ancestor check: a process below another launcher, with job
+# 7's values, in job 7's clone and with job 7's lease live, is on (D-03's
+# residual: the binding outside the sandbox rests on checks 6-8).
+e2e_expect_equal "0 FACTORY_MODE=on" "$(ps_out notbelow)" "(a) not below the lease's claude pid (no ancestor check)"
 # Journal wave 3 (linked folders): a J/directives that is a symbolic link is
 # treated as not found, so its lease is not read. The copy behind the link
 # holds the same live lease, so a read through it would give on.
 e2e_expect_equal "0 FACTORY_MODE=invalid" "$(ps_out linked)" "(b) J/directives is a symbolic link to a copy holding the live lease"
 # Each case fails on its own check, so no case passes because another check
 # happens to fail.
-for PS_PAIR in branch:FLOW_FACTORY_BRANCH issue:FLOW_FACTORY_ISSUE main:main directive:lease cwd:toplevel \
-    revoked:lease notbelow:claude_ancestor linked:lease; do
+for PS_PAIR in branch:FLOW_FACTORY_BRANCH issue:FLOW_FACTORY_ISSUE main:factory_dir directive:lease cwd:toplevel \
+    revoked:lease lease2:lease linked:lease; do
   e2e_expect_equal "flow-factory.sh context: check failed: ${PS_PAIR#*:}" "$(cat "$E2E_DIR/w/${PS_PAIR%%:*}.err" 2>/dev/null)" "(b) ${PS_PAIR%%:*}: the check named on stderr"
 done
 fi

@@ -59,12 +59,14 @@ assert_equal "FACTORY_MODE=off" "$E2E_OUT" "stdout is exactly the one line"
 
 _flow_test_begin "factory wrapper: a factory variable without a probe record is refused (W2)"
 e2e_new fp-context-job-set
-e2e_describe "with FLOW_FACTORY_JOB set and no probe record, context --mode is refused, not reported off"
+# Source: design-step D-02 (for context --mode a refusal prints
+# FACTORY_MODE=invalid, the reason on stderr, exit 0).
+e2e_describe "with FLOW_FACTORY_JOB set and no probe record, context --mode is refused as FACTORY_MODE=invalid, not reported off"
 e2e_repo main
 e2e_run_bin FLOW_FACTORY_JOB=issue-7-j1 bin/flow-factory.sh context --mode
-e2e_expect_equal "5" "$E2E_RC" "exit status"
-e2e_expect_line "FACTORY_REFUSED=no_probe_record next: run the phase 0 probes"
-e2e_expect_no_line "FACTORY_MODE=off"
+e2e_expect_equal "0" "$E2E_RC" "exit status"
+assert_equal "FACTORY_MODE=invalid" "$E2E_OUT" "stdout is exactly the invalid line"
+assert_equal "flow-factory.sh context: FACTORY_REFUSED=no_probe_record next: run the phase 0 probes" "$E2E_ERR" "stderr names the refusal"
 
 _flow_test_begin "factory wrapper: other subcommands are refused with exit 5 (W3)"
 for FP_SUB in next run status answer; do

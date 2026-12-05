@@ -245,9 +245,44 @@ def _which_git():
     return None
 
 
+def _git_line(git, cwd, args):
+    """The first line git prints for args run in cwd, or None when it fails
+    or prints nothing."""
+    try:
+        r = subprocess.run([git] + args, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, universal_newlines=True, timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    out = r.stdout.strip()
+    return out.splitlines()[0] if r.returncode == 0 and out else None
+
+
+def _in_job_clone(git, cwd, main_top):
+    """Whether the repository of cwd, or any repository that encloses it, has
+    the git config key flow.factoryClone, which only prepare's _new_clone
+    writes (design-step D-21). After the repository found from cwd, each
+    enclosing one is found from the folder above the last top, up to /: a
+    worker can git init a repository inside its clone and hide it with a
+    committed .gitignore line. The same rule as the wrapper's ff_in_clone."""
+    if _git_line(git, cwd, ["config", "--get", "flow.factoryClone"]):
+        return True
+    top = _git_line(git, cwd, ["rev-parse", "--show-toplevel"]) or main_top
+    for _ in range(256):
+        up = os.path.dirname(top)
+        if up == top:
+            return False
+        top = _git_line(git, up, ["rev-parse", "--show-toplevel"])
+        if not top:
+            return False
+        if _git_line(git, top, ["config", "--get", "flow.factoryClone"]):
+            return True
+    return False
+
+
 def _cwd_factory_dir(cwd=None):
     """<main checkout>/<runtime dir>/factory for the cwd's repository, or None
-    outside a repository or when the runtime directory cannot be read."""
+    outside a repository, in a job clone (or a repository nested in one,
+    D-21), or when the runtime directory cannot be read."""
     git = _which_git()
     if not git:
         return None
@@ -261,6 +296,8 @@ def _cwd_factory_dir(cwd=None):
     if r.returncode != 0 or not common:
         return None
     main_top = os.path.dirname(common)
+    if _in_job_clone(git, cwd, main_top):
+        return None
     env = dict(os.environ)
     env.pop("PYTHONPATH", None)
     try:

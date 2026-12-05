@@ -237,6 +237,13 @@ fw_wr2() {
     e2e_expect_equal PARK "$E2E_OUT" "stdout of $*"
     return
   fi
+  # context --mode prints one mode line, exit 0, the refusal on stderr
+  # (design-step D-02).
+  if [ "$1" = context ]; then
+    e2e_expect_equal "0 FACTORY_MODE=invalid" "$E2E_RC $E2E_OUT" "exit status and stdout of $*"
+    e2e_expect_equal "flow-factory.sh context: $FW_NO_RECORD" "$E2E_ERR" "stderr of $*"
+    return
+  fi
   e2e_expect_equal 5 "$E2E_RC" "exit status of $*"
   e2e_expect_equal "$FW_NO_RECORD" "$E2E_OUT" "stdout of $*"
 }
@@ -267,6 +274,12 @@ fw_wr3() {
     e2e_run_bin FLOW_FACTORY_JOB=x bin/flow-factory.sh "$@" < /dev/null
   else
     e2e_run_bin bin/flow-factory.sh "$@" < /dev/null
+  fi
+  if [ "$1" = context ]; then
+    # One mode line, exit 0, the refusal on stderr (design-step D-02).
+    e2e_expect_equal "0 FACTORY_MODE=invalid" "$E2E_RC $E2E_OUT" "(a) exit status and stdout of $*"
+    e2e_expect_equal "flow-factory.sh context: $FW_MISSING" "$E2E_ERR" "(a) stderr of $*"
+    return
   fi
   e2e_expect_equal 5 "$E2E_RC" "(a) exit status of $*"
   e2e_expect_equal "$FW_MISSING" "$E2E_OUT" "(a) stdout of $*"
