@@ -1319,11 +1319,3 @@ def cmd_context(argv):
         sys.stderr.write(f"flow-factory.sh context: check failed: {failed}\n")
     print("FACTORY_MODE=invalid" if failed else "FACTORY_MODE=on")
     return 0
-    try:
-        failed = _context_check()
-    except (Refused, fcaller.AncestryUnreadable, OSError, ValueError) as e:
-        failed = f"error {e}"
-    if failed:
-        sys.stderr.write(f"flow-factory.sh context: check failed: {failed}\n")
-    print("FACTORY_MODE=invalid" if failed else "FACTORY_MODE=on")
-    return 0
