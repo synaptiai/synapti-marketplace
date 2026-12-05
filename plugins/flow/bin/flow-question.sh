@@ -105,6 +105,8 @@ from _journal_atomic import (JournalAtomicError, TargetExists, acquire_lock, ens
                              write_yaml_file)
 from _flow_cli import open_regular
 from _repo_dir import from_repo_top, runtime_dir
+# The variables that mark a factory worker: one definition (design-step D-01).
+from _flow_factory_caller import WORKER_VARS
 
 ARGS = sys.argv[2:]
 PLUGIN_BIN = sys.argv[1]
@@ -113,8 +115,6 @@ STATUSES = ("open", "answered", "withdrawn")
 # The [ask: ...] tags of references/ask-policy.md that ask a person.
 CLASSES = ("decision", "permission", "default")
 FIELD_LIMIT = 4000
-# The variables that mark a factory worker: _flow_factory_caller.WORKER_VARS.
-WORKER_VARS = ("FLOW_FACTORY_JOB", "FLOW_FACTORY_DIRECTIVE", "FLOW_FACTORY_IO")
 
 
 def die(msg, code):

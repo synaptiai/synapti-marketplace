@@ -487,6 +487,11 @@ done <<EOF
 $FM_SITES
 EOF
 e2e_expect_equal 0 "$(grep -c '^WORKER_VARS' "$E2E_ACTIVE_PLUGIN/bin/_flow_factory_person.py")" "the person module keeps no list of its own"
+# flow-question.sh's --issue rule in a worker (W1-3) reads the same list:
+# like the person module, it imports the caller's list rather than keeping a
+# copy (D-01: one definition of a worker).
+e2e_expect_equal 0 "$(grep -c '^WORKER_VARS' "$E2E_ACTIVE_PLUGIN/bin/flow-question.sh")" "flow-question.sh keeps no list of its own"
+e2e_expect_equal 1 "$(grep -cx 'from _flow_factory_caller import WORKER_VARS' "$E2E_ACTIVE_PLUGIN/bin/flow-question.sh")" "flow-question.sh imports the caller's WORKER_VARS"
 fi
 
 # ---------------------------------------------------------------- FM-TG1
