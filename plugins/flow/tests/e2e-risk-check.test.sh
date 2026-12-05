@@ -312,7 +312,7 @@ if _want RC-REF3; then
   # RISK=high here (src/a.py matches src/* and has one fix commit against a
   # threshold of 1 at the ref), so STATE=ok is the wrong answer each part
   # catches.
-  _rk_ref_setup RC-REF3 "with --settings-ref, a cascade read that exits 2 or 3 for design.riskAreas only, or for design.hotspotFixCommits only, gives STATE=unavailable and RISK=unknown, not a risk from the other setting (K13)"
+  _rk_ref_setup RC-REF3 "with --settings-ref, a cascade read that exits 2 or 3 for design.riskAreas only, or for design.hotspotFixCommits only, gives STATE=unavailable and RISK=unknown, not a risk from the other setting; so does the real cascade-resolve.sh at a ref whose settings file is a symbolic link (K13)"
   for _rk_key in .design.riskAreas .design.hotspotFixCommits; do
     for _rk_code in 2 3; do
       _rk_one_key_fails "$_rk_key" "$_rk_code"
@@ -323,5 +323,25 @@ if _want RC-REF3; then
       e2e_expect_no_out "STATE=ok"
     done
   done
+  # The real cascade-resolve.sh, no stand-in: at refs/remotes/origin/linked
+  # the project settings file is a symbolic link, which it refuses with exit
+  # 2 ("is not a regular file"; probed 2026-12-05). The read used to fall
+  # back to the defaults, and with a threshold of 3 the one fix commit made
+  # src/a.py normal.
+  E2E_ACTIVE_PLUGIN="$E2E_PLUGIN_DIR"
+  (
+    _e2e_git_env
+    cd "$E2E_REPO" || exit 1
+    rm -f .claude/settings.flow.json
+    ln -s ../src/a.py .claude/settings.flow.json
+    git add .claude/settings.flow.json && git commit -q -m 'chore: settings as a link'
+    git update-ref refs/remotes/origin/linked HEAD
+  ) || _flow_assert_fail "RC-REF3: could not write the linked settings commit"
+  printf 'refs/remotes/origin/linked: .claude/settings.flow.json is a symbolic link to ../src/a.py; the real cascade-resolve.sh\n' | _e2e_art
+  e2e_run_bin bin/flow-risk-check.sh --files-from "$E2E_DIR/files" --settings-ref refs/remotes/origin/linked
+  e2e_expect_equal 0 "$E2E_RC" "exit status when the settings file at the ref is a link"
+  e2e_expect_line "STATE=unavailable"
+  e2e_expect_line "RISK=unknown"
+  e2e_expect_no_out "RISK=normal"
   e2e_expect_clean_edges
 fi
