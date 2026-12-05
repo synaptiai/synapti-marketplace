@@ -1775,6 +1775,32 @@ e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
 e2e_expect_equal "cancelled 0" "$(nx_jq "$NX_J/job.json" '.state') $(nx_directives)" "pass 2: cancelled, no directive"
 e2e_expect_equal 53c "$(nx_rows)" "pass 2 rows"
 
+fe_new nx25d-blocked-event-no-launch
+# Source: T:37 (approve, github_change reads trusted_changes_requested, an
+# unbuilt 1g fact; true -> rework); T:66b (approve, launch_due with
+# cost_cap_reached, prelaunch_protected_failed, probes_stale and
+# tier_confirm_blocking false launches the approver); T:66x and T:66a
+# (automerge_enabled true and automerge_switch_off false leave 66b the
+# winner); plan 3.1 (github_change is raised when the sync's fingerprint
+# differs from sync_seen, which a new job does not have, and sync_seen is
+# stored only once github_change applied or did not move). A github_change
+# that is Blocked has not been decided, like one whose fact failed: the job
+# stays in approve only because that event is still waiting, and launching
+# the approver in the same pass would ignore a change request it may hold.
+e2e_describe "job 7 in approve (issue 7 synced every pass, no sync_seen yet); pass 1 under a seam that gives launch_due's unbuilt facts (cost_cap_reached, prelaunch_protected_failed and automerge_switch_off false, automerge_enabled true) and an approver body, but not trusted_changes_requested: github_change is Blocked and nothing is launched; pass 2 under the same seam with trusted_changes_requested false: github_change does not move the job and the approver is launched"
+nx_base approve
+printf '%s\n' '{"unbuilt": {"*": {"cost_cap_reached": false, "prelaunch_protected_failed": false, "automerge_switch_off": false, "automerge_enabled": true}}, "bodies": {"judge:approve": "judge_approve"}}' > "$E2E_DIR/no-tcr.json"
+jq -c '.unbuilt["*"].trusted_changes_requested = false' "$E2E_DIR/no-tcr.json" > "$E2E_DIR/tcr.json"
+nx_next "$E2E_DIR/no-tcr.json"
+e2e_expect_equal 0 "$E2E_RC" "pass 1 exit status ($E2E_ERR)"
+e2e_expect_equal 1 "$(nx_line_count 'BLOCKED_UNBUILT job=issue-7-j1 state=approve event=github_change fact=trusted_changes_requested phase=1g')" "pass 1: the BLOCKED_UNBUILT line of github_change"
+e2e_expect_equal "approve null 0" "$(nx_jq "$NX_J/job.json" '"\(.state) \(.sync_seen)"') $(nx_directives)" "pass 1: still in approve, sync_seen not stored, no directive"
+e2e_expect_equal "" "$(nx_rows)" "pass 1 rows (no 66b)"
+nx_next "$E2E_DIR/tcr.json"
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+e2e_expect_equal 0 "$(nx_line_count 'BLOCKED_UNBUILT')" "pass 2: no BLOCKED_UNBUILT line"
+e2e_expect_equal "approve 1" "$(nx_jq "$NX_J/job.json" '.state') $(nx_directives)" "pass 2: the approver launched (one directive)"
+e2e_expect_equal 66b "$(nx_rows)" "pass 2 rows"
 fi
 
 # ---------------------------------------------------------------- NX26

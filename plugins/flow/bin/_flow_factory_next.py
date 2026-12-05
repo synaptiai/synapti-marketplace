@@ -839,12 +839,14 @@ class Pass:
                         self.moved.add(n)
                     if jp.failed:
                         # An event that could not be decided (a fact could
-                        # not be read) or whose effect failed is kept for the
-                        # next pass, and the job stays where it was only
-                        # because that event has not applied: phase C must
-                        # not launch it now (a person_cancel whose PR close
-                        # failed, or a closed PR whose issue reads did not
-                        # answer, would otherwise start a fresh stage).
+                        # not be read, or it reads a fact not built yet) or
+                        # whose effect failed waits for a later pass, and the
+                        # job stays where it was only because that event has
+                        # not applied: phase C must not launch it now (a
+                        # person_cancel whose PR close failed, a closed PR
+                        # whose issue reads did not answer, or a change
+                        # request in approve read by an unbuilt fact, would
+                        # otherwise start a stage the event may stop).
                         self.skipped.add(n)
             except Refused as r:
                 self.skipped.add(n)
@@ -1334,8 +1336,10 @@ class JobPass:
         self.key = job["key"]
         self.jdir = jobs.job_dir(p.paths, n)
         self.moved = False
-        # True once decide() returned "failed" in this pass: a fact could not
-        # be read (FactFailed) or an effect failed (EFFECT_FAILED).
+        # True once decide() returned "failed" or "blocked" in this pass: a
+        # fact could not be read (FactFailed), an effect failed
+        # (EFFECT_FAILED), or the event reads a fact not built yet
+        # (BLOCKED_UNBUILT). Phase B then keeps the job out of phase C.
         self.failed = False
         self.holds = p.holds if holds is None else holds
         self.open_jobs = p.open_jobs if open_jobs is None else open_jobs
@@ -1643,9 +1647,11 @@ class JobPass:
 
     # deciding and applying -----------------------------------------------
     def decide(self, event, channel="engine", caller=None, args=None, facts=None, result=None):
-        """Choose and apply one event. Returns "applied", "nomove", "blocked",
-        "refused" or "failed" (a fact or an effect could not be run; nothing
-        changed)."""
+        """Choose and apply one event. Returns "applied", "nomove", "blocked"
+        (the event reads a fact not built yet; nothing changed), "refused" or
+        "failed" (a fact or an effect could not be run; nothing changed). On
+        "blocked" and "failed" self.failed is set, so the job is not launched
+        in this pass while the event still waits."""
         state = self.job["state"]
         if facts is None:
             # An engine event: no stored record, so no comment facts and no
@@ -1667,6 +1673,7 @@ class JobPass:
                                                        "fact": d.fact, "phase": d.phase})
             self.p.status("blocked", f"BLOCKED_UNBUILT job={self.key} state={state} event={event} fact={d.fact} "
                                      f"phase={d.phase}")
+            self.failed = True
             return "blocked"
         if isinstance(d, ftable.Refusal):
             self.refuse(d.line)
