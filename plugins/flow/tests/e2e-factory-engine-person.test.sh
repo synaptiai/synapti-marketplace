@@ -81,7 +81,7 @@
 #        or reads the log of a job folder that is a symbolic link, or is
 #        reached through one, and asks the person before refusing it
 #
-# PS_ONLY=<id> (PS1 ... PS19) runs only that scenario.
+# PS_ONLY=<id> or "<id> <id> ..." (PS1 ... PS19) runs only those scenarios.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -93,7 +93,7 @@ source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh"
 
 _ps_ran=" "
 ps_run() {
-  [ -z "${PS_ONLY:-}" ] || [ "$PS_ONLY" = "$1" ] || return 1
+  [ -z "${PS_ONLY:-}" ] || case " $PS_ONLY " in *" $1 "*) ;; *) return 1 ;; esac
   _ps_ran="$_ps_ran$1 "
 }
 

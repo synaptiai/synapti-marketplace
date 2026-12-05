@@ -84,11 +84,11 @@
 FH_FILE="$REPO_ROOT/plugins/flow/tests/e2e-factory-harness.test.sh"
 FH_SCHEMAS="$REPO_ROOT/plugins/flow/schemas/v1"
 
-# fh_run <id> — whether this scenario runs. FE_HARNESS_ONLY=<id> runs only that
-# one; H5 uses it to run H2 alone, twice.
+# fh_run <id> — whether this scenario runs. FE_HARNESS_ONLY=<id> or
+# "<id> <id> ..." runs only those; H5 uses it to run H2 alone, twice.
 _fh_ran=" "
 fh_run() {
-  [ -z "${FE_HARNESS_ONLY:-}" ] || [ "$FE_HARNESS_ONLY" = "$1" ] || return 1
+  [ -z "${FE_HARNESS_ONLY:-}" ] || case " $FE_HARNESS_ONLY " in *" $1 "*) ;; *) return 1 ;; esac
   _fh_ran="$_fh_ran$1 "
 }
 
@@ -331,8 +331,9 @@ fi
 # The inner half of H19, run only by H19's nested run: a job seeded with
 # fe_job, its temp folder made as the launcher makes it (mode 0700), and then
 # job.json made unreadable, as la23b in e2e-factory-engine-launch does while
-# its worker runs. The file's exit must still remove the folder.
-if [ "${FE_HARNESS_ONLY:-}" = h19-inner ]; then
+# its worker runs. The file's exit must still remove the folder. It runs only
+# when FE_HARNESS_ONLY names it, alone or with other ids.
+if case " ${FE_HARNESS_ONLY:-} " in *" h19-inner "*) true ;; *) false ;; esac; then
 _fh_ran="${_fh_ran}h19-inner "
 _flow_test_begin "factory helpers: inner run for H19"
 fe_new fh-tmp-inner

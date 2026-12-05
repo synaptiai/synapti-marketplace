@@ -102,7 +102,8 @@
 # Amounts are compared in whole cents through jq. Elapsed times go to stdout,
 # not to the artifacts, so the artifacts stay the same from run to run.
 #
-# NX_ONLY=<id> (NX1 ... NX68, NXAC7, NXAC8, NX12b) runs only that scenario.
+# NX_ONLY=<id> or "<id> <id> ..." (NX1 ... NX68, NXAC7, NXAC8, NX12b) runs only
+# those scenarios.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -114,7 +115,7 @@ source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh"
 
 _nx_ran=" "
 nx_run() {
-  [ -z "${NX_ONLY:-}" ] || [ "$NX_ONLY" = "$1" ] || return 1
+  [ -z "${NX_ONLY:-}" ] || case " $NX_ONLY " in *" $1 "*) ;; *) return 1 ;; esac
   _nx_ran="$_nx_ran$1 "
 }
 nx_now() { perl -MTime::HiRes=time -e 'printf "%.3f", time'; }
@@ -1773,6 +1774,7 @@ nx_next
 e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
 e2e_expect_equal "cancelled 0" "$(nx_jq "$NX_J/job.json" '.state') $(nx_directives)" "pass 2: cancelled, no directive"
 e2e_expect_equal 53c "$(nx_rows)" "pass 2 rows"
+
 fi
 
 # ---------------------------------------------------------------- NX26

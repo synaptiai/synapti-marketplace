@@ -87,7 +87,7 @@
 # Every expected value is written out by hand from the plan or design line
 # named in each scenario's description; none comes from the module.
 #
-# IN_ONLY=<id> runs only that scenario.
+# IN_ONLY=<id> or "<id> <id> ..." runs only those scenarios.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -101,7 +101,7 @@ source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh" || {
 
 _in_ran=" "
 in_run() {
-  [ -z "${IN_ONLY:-}" ] || [ "$IN_ONLY" = "$1" ] || return 1
+  [ -z "${IN_ONLY:-}" ] || case " $IN_ONLY " in *" $1 "*) ;; *) return 1 ;; esac
   _in_ran="$_in_ran$1 "
 }
 

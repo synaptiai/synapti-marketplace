@@ -57,7 +57,7 @@
 # and the claude pid among its ancestors. A worker script waits until the
 # lease names its launcher before it runs anything, and records that it did.
 #
-# FR_ONLY=<id> (RF1 ... RF16, RF6b, RF6c) runs only that scenario.
+# FR_ONLY=<id> or "<id> <id> ..." (RF1 ... RF16, RF6b, RF6c) runs only those scenarios.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -69,7 +69,7 @@ source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh"
 
 _fr_ran=" "
 fr_run() {
-  [ -z "${FR_ONLY:-}" ] || [ "$FR_ONLY" = "$1" ] || return 1
+  [ -z "${FR_ONLY:-}" ] || case " $FR_ONLY " in *" $1 "*) ;; *) return 1 ;; esac
   _fr_ran="$_fr_ran$1 "
 }
 

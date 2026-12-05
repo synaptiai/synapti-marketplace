@@ -135,9 +135,10 @@ source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh" || {
 
 TF_HOOK=hooks/scripts/tier-gate.sh
 TF_GUARD=hooks/scripts/factory-state-guard.sh
+# TF_ONLY=<id> or "<id> <id> ..." runs only those scenarios.
 _tf_ran=" "
 tf_want() {
-  [ -z "${TF_ONLY:-}" ] || [ "$TF_ONLY" = "$1" ] || return 1
+  [ -z "${TF_ONLY:-}" ] || case " $TF_ONLY " in *" $1 "*) ;; *) return 1 ;; esac
   _tf_ran="$_tf_ran$1 "
 }
 

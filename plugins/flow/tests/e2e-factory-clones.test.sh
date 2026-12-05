@@ -70,7 +70,8 @@
 #         compose name keeps characters Compose refuses
 #   CL15  concurrency above 4 gives a fifth slot
 #
-# CL_ONLY=<id> (CL1 ... CL15, CL11a ... CL11k, CL12a ... CL12m, CL6b) runs only that scenario.
+# CL_ONLY=<id> or "<id> <id> ..." (CL1 ... CL15, CL11a ... CL11k, CL12a ... CL12m, CL6b)
+# runs only those scenarios.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -82,7 +83,7 @@ source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh"
 
 _cl_ran=" "
 cl_run() {
-  [ -z "${CL_ONLY:-}" ] || [ "$CL_ONLY" = "$1" ] || return 1
+  [ -z "${CL_ONLY:-}" ] || case " $CL_ONLY " in *" $1 "*) ;; *) return 1 ;; esac
   _cl_ran="$_cl_ran$1 "
 }
 

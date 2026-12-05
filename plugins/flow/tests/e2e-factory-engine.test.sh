@@ -63,7 +63,8 @@
 # scenario; 594 scenarios would take 40 minutes or more, past the 900 s the
 # plan allows for adding them. The file prints its run time on stdout at the end.
 #
-# EN_ONLY=<EN1 ... EN9, ENC> runs only that group. EN_IDS="<id> <id> ..."
+# EN_ONLY=<EN1 ... EN9, ENC>, or several separated by spaces, runs only those
+# groups. EN_IDS="<id> <id> ..."
 # limits EN1 to those row ids (EN1's count check then fails, as it should).
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
@@ -77,7 +78,7 @@ source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh"
 EN_T0=$SECONDS
 _en_ran=" "
 en_run() {
-  [ -z "${EN_ONLY:-}" ] || [ "$EN_ONLY" = "$1" ] || return 1
+  [ -z "${EN_ONLY:-}" ] || case " $EN_ONLY " in *" $1 "*) ;; *) return 1 ;; esac
   _en_ran="$_en_ran$1 "
 }
 EN_WITNESS="$FE_FIXTURES/witness.py"

@@ -48,7 +48,7 @@
 # records that it did, so a scenario cannot pass because a lease was not there
 # yet.
 #
-# FW_ONLY=<id> (WR1 ... WR18) runs only that scenario.
+# FW_ONLY=<id> or "<id> <id> ..." (WR1 ... WR18) runs only those scenarios.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -60,7 +60,7 @@ source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh"
 
 _fw_ran=" "
 fw_run() {
-  [ -z "${FW_ONLY:-}" ] || [ "$FW_ONLY" = "$1" ] || return 1
+  [ -z "${FW_ONLY:-}" ] || case " $FW_ONLY " in *" $1 "*) ;; *) return 1 ;; esac
   _fw_ran="$_fw_ran$1 "
 }
 # fw_expect_status_json <what> — E2E_OUT is status --json of a factory with no

@@ -15,7 +15,7 @@
 #   PB4 a signer that needs a person passes the re-run
 #   PB5 a fresh record does not launch
 #
-# PB_ONLY=<id> (PB1 ... PB5) runs only that scenario.
+# PB_ONLY=<id> or "<id> <id> ..." (PB1 ... PB5) runs only those scenarios.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -27,7 +27,7 @@ source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh"
 
 _pb_ran=" "
 pb_run() {
-  [ -z "${PB_ONLY:-}" ] || [ "$PB_ONLY" = "$1" ] || return 1
+  [ -z "${PB_ONLY:-}" ] || case " $PB_ONLY " in *" $1 "*) ;; *) return 1 ;; esac
   _pb_ran="$_pb_ran$1 "
 }
 
