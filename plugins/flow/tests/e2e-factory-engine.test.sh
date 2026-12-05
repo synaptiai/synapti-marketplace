@@ -301,9 +301,10 @@ en_next() {
   fi
 }
 
-# en_worker_plugin <stage> — a plugin copy with the stage's first-launch
-# prompt (1a ships only resume.prompt.md), and the worker stand-in giving a
-# success, for the one witness whose row starts a real worker launch.
+# en_worker_plugin <stage> — a plugin copy whose first-launch prompt for the
+# stage is a stand-in RUN line in place of the shipped slash command (1d ships
+# every stage's template), and the worker stand-in giving a success, for the
+# one witness whose row starts a real worker launch.
 en_worker_plugin() {
   e2e_plugin_copy "templates/factory/$1.prompt.md" 'RUN: true'
   fe_worker_says 'worker-result={"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0.05}'

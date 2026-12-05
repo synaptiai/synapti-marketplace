@@ -5237,6 +5237,12 @@ P1_COMMANDS = (("start", "/flow:start 1"), ("pr", "/flow:pr"), ("review", "/flow
                ("address", "/flow:address 1"))
 # The tools a worker stage may use (execution_model, Worker command).
 WORKER_TOOLS = "Bash,Read,Write,Edit,Glob,Grep,Agent,Task,Skill,TaskCreate,TaskUpdate,TaskList,TaskGet"
+# The attribution setting every worker launch's --settings file carries
+# (design-step D-22): no Co-Authored-By trailer on a worker's commits and no
+# attribution line in its pull request text. launch_settings adds it after
+# worker_sandbox_settings returns, so worker_settings_fingerprint, which P16
+# records, does not change.
+WORKER_ATTRIBUTION = {"commit": "", "pr": ""}
 P10_RULES = ("Bash(touch:*)", "Edit(denied/**)", "Write(denied/**)")
 BANG_MARK = "FLOW_FACTORY_PROBE_BANG"
 RESUME_PROMPT = ("Continue the task you were given: run the remaining RUN: commands, one Bash call each, in "

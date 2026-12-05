@@ -126,9 +126,9 @@
 # Amounts are compared in whole cents (or tenths of a cent) through jq, so
 # 1.2 and 1.20 compare equal and a float's last digit does not matter.
 #
-# LA_ONLY=<id> (LA1 ... LA25, LA-S1 ... LA-S6, SB-L1 ... SB-L24, SB-L5b, SB-L7d, SB-L18b, or e.g. LA9vi; SB-L15's
-# cases run with SB-L14) runs only that
-# scenario.
+# LA_ONLY=<id> (LA1 ... LA25, LA-S1 ... LA-S6, SB-L1 ... SB-L24, SB-L5b, SB-L7d, SB-L18b, LA-ATTR1,
+# LA-RENDER1 ... LA-RENDER4, or e.g. LA9vi; SB-L15's cases run with SB-L14) runs only that
+# scenario. It matches one id; an id that names no scenario fails the file.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -138,7 +138,11 @@
 # shellcheck source=lib/factory-e2e.sh
 source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh"
 
-la_run() { [ -z "${LA_ONLY:-}" ] || [ "$LA_ONLY" = "$1" ]; }
+_la_ran=" "
+la_run() {
+  [ -z "${LA_ONLY:-}" ] || [ "$LA_ONLY" = "$1" ] || return 1
+  _la_ran="$_la_ran$1 "
+}
 
 LA_ID=issue-7-j1-build-1
 
@@ -151,6 +155,9 @@ la_plugin() {
   else
     E2E_ACTIVE_PLUGIN="$E2E_DIR/plugin"
     e2e_copy_plugin "$E2E_PLUGIN_DIR" "$E2E_ACTIVE_PLUGIN" || _flow_assert_fail "$E2E_NAME: cannot copy the plugin"
+    # The plugin ships build.prompt.md from phase 1d (design-step D-23); the
+    # copy drops it.
+    rm -f "$E2E_ACTIVE_PLUGIN/templates/factory/build.prompt.md"
     printf 'plugin for this scenario: a copy without templates/factory/build.prompt.md\n' | _e2e_art
   fi
 }
@@ -2577,9 +2584,113 @@ la_wait
 e2e_expect_equal "completed 0" "$(la_jq "$LA_J/results/$LA_ID.json" .outcome) $(grep -c "$LA_QA" "$E2E_BIN/claude-stdin-1.txt")" "the result's outcome, lines naming QA"
 fi
 
+# ---------------------------------------------------------------- LA-ATTR1
+# Source of the expected values: design-step D-22 (the --settings file of a
+# worker launch carries attribution {"commit": "", "pr": ""}, set after the
+# sandbox builder returns, so the builder's fingerprint is the one P16
+# recorded) and docs/flow-factory/probes.json (the platform group's
+# keyed_on.worker_settings_sha256, read at run time).
+if la_run LA-ATTR1; then
+fe_new la-attr1-attribution
+e2e_describe "a build launch: the --settings file names empty commit and PR attribution, and the builder's fingerprint is still the one P16 recorded"
+la_seed
+la_plugin 'RUN: true'
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch
+e2e_expect_line "LAUNCHED directive=$LA_ID"
+la_wait
+e2e_expect_equal "$LA_J/sandbox-settings.json" "$(la_arg_after 1 --settings)" "the --settings argument is J/sandbox-settings.json"
+e2e_expect_equal '{"commit":"","pr":""}' "$(jq -c '.attribution' "$LA_J/sandbox-settings.json" 2>/dev/null)" "attribution in the --settings file"
+LA_P16_FP=$(jq -r '.groups.platform.keyed_on.worker_settings_sha256 // empty' "$REPO_ROOT/docs/flow-factory/probes.json")
+printf 'P16 recorded worker_settings_sha256: %s\n' "$LA_P16_FP" | _e2e_art
+fe_py "import _flow_factory as ff; print(ff.worker_settings_fingerprint())"
+e2e_expect_equal "0 $LA_P16_FP" "$E2E_RC $E2E_OUT" "worker_settings_fingerprint() equals P16's recorded value"
+fi
+
+# ---------------------------------------------------------------- LA-RENDER1..4
+# Source of the expected values: design-step D-23 (a fresh launch fills
+# exactly {issue}, {job_key} and {pr} from job.json; a template that needs
+# {pr} while job.pr is not a positive integer is refused prompt_unfilled at
+# the claim, exit 5, and next pauses the job the same way).
+LA_RV=issue-7-j1-review-1
+
+# la_review_seed [job edits] — la_seed with job issue-7-j1 in review whose
+# current directive is LA_RV, and a plugin copy whose review template is
+# `/flow:review {pr}`.
+la_review_seed() {
+  la_seed "d['state'] = 'review'; d['directive'] = '$LA_RV'
+${1:-}"
+  fe_directive "$LA_RV"
+  e2e_plugin_copy templates/factory/review.prompt.md '/flow:review {pr}'
+}
+
+if la_run LA-RENDER1; then
+fe_new la-render1-issue
+e2e_describe "the build template is /flow:start {issue} and the job is issue-7-j1: the worker's prompt is /flow:start 7"
+la_seed
+la_plugin '/flow:start {issue}'
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch
+e2e_expect_line "LAUNCHED directive=$LA_ID"
+la_wait
+e2e_expect_equal "/flow:start 7" "$(cat "$E2E_BIN/claude-stdin-1.txt" 2>/dev/null)" "the worker's prompt"
+fi
+
+if la_run LA-RENDER2; then
+fe_new la-render2-no-pr
+e2e_describe "the review template holds {pr} and job.pr is null: the launch is refused prompt_unfilled before the claim"
+la_review_seed "d['pr'] = None"
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch "$LA_RV"
+e2e_expect_line "FACTORY_REFUSED=prompt_unfilled stage=review placeholder=pr"
+e2e_expect_equal 5 "$E2E_RC" "launch exit status"
+e2e_expect_equal prompt_unfilled "$(la_jq "$LA_J/directives/$LA_RV.json" .not_started_reason)" "not_started_reason"
+e2e_expect_equal null "$(la_jq "$LA_J/directives/$LA_RV.json" .started_at)" "the directive is not claimed"
+e2e_expect_equal 0 "$(la_launches)" "claude launches"
+
+fe_new la-render2-pr-set
+e2e_describe "the review template holds {pr} and job.pr is 12: the launch goes ahead and the prompt is /flow:review 12"
+la_review_seed "d['pr'] = 12"
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch "$LA_RV"
+e2e_expect_line "LAUNCHED directive=$LA_RV"
+la_wait "$LA_RV"
+e2e_expect_equal "/flow:review 12" "$(cat "$E2E_BIN/claude-stdin-1.txt" 2>/dev/null)" "the worker's prompt"
+fi
+
+if la_run LA-RENDER3; then
+fe_new la-render3-only-three
+e2e_describe "a fresh build template holding {issue}, {job_key}, {snapshot_line}, {reason} and {question_line}: only the first two are filled"
+la_seed
+la_plugin 'go {issue} {job_key} {snapshot_line} {reason} {question_line} {other}'
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch
+e2e_expect_line "LAUNCHED directive=$LA_ID"
+la_wait
+e2e_expect_equal "go 7 issue-7-j1 {snapshot_line} {reason} {question_line} {other}" "$(cat "$E2E_BIN/claude-stdin-1.txt" 2>/dev/null)" "the worker's prompt"
+fi
+
+if la_run LA-RENDER4; then
+fe_new la-render4-next-pauses
+e2e_describe "job issue-7-j1 in review with job.pr null and no directive, the review template holding {pr}: a next pass pauses it prompt_unfilled and makes no directive"
+la_review_seed "d['pr'] = None; d['directive'] = None"
+rm -f "$LA_J/directives/$LA_RV.json" "$LA_J/directives/$LA_ID.json"
+fe_worker_says "worker-result=$LA_SUCCESS"
+fe_e ordinary.json next --executor headless
+e2e_expect_out "PAUSED prompt_unfilled job=issue-7-j1 stage=review next: the job has no PR number yet"
+e2e_expect_equal 0 "$(find "$LA_J/directives" -name '*.json' 2>/dev/null | wc -l | tr -d ' ')" "directive files after the pass"
+e2e_expect_equal 0 "$(la_launches)" "claude launches"
+fi
+
 # ---------------------------------------------------------------- reaping
 fe_new la-no-launcher-left
 e2e_describe "after every scenario: no launcher whose factory directory lies under this file's scratch root still runs"
 LA_ROOT_NAME=$(basename "$E2E_ROOT")
 LA_LEFT=$(/bin/ps -A -ww -o pid=,command= | grep -F '_flow_factory_launch.py --factory-dir' | grep -F "$LA_ROOT_NAME" | grep -v grep || true)
 e2e_expect_equal "" "$LA_LEFT" "launchers still running"
+
+# The LA_ONLY end check (plan section 4.2): an id that names no scenario
+# fails the file.
+for _la_id in ${LA_ONLY:-}; do
+  case "$_la_ran" in *" $_la_id "*) ;; *) _e2e_result fail "LA_ONLY names $_la_id, which is not a scenario of this file" ;; esac
+done

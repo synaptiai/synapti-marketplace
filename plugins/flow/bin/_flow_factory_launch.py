@@ -459,7 +459,8 @@ def launch_settings(paths, job, record, tmp=None):
     folders (and tmp, the worker's temp folder, with its real path when that
     differs: /tmp is a link on macOS), deny rules for the main checkout, the other jobs' folders in the
     worker area that exist now, the job's own gh folder, the sessions folder
-    and the person's configuration folders (plan B8). Raises Refused for an
+    and the person's configuration folders (plan B8), and the worker
+    attribution setting (design-step D-22). Raises Refused for an
     allowedHosts entry the builder refuses."""
     io_dir = job["io_dir"]
     job_root = os.path.dirname(io_dir)
@@ -483,8 +484,12 @@ def launch_settings(paths, job, record, tmp=None):
     if tmp:
         real = os.path.realpath(tmp)
         places["tmp"] = [tmp] + ([real] if real != tmp else [])
-    return ff.worker_sandbox_settings(io_dir, os.path.join(job_root, "state"),
-                                      jobs.setting("flow.factory.worker.allowedHosts"), places)
+    s = ff.worker_sandbox_settings(io_dir, os.path.join(job_root, "state"),
+                                   jobs.setting("flow.factory.worker.allowedHosts"), places)
+    # Set after the builder returns, not inside it (design-step D-22), so the
+    # fingerprint P16 recorded still matches.
+    s["attribution"] = dict(ff.WORKER_ATTRIBUTION)
+    return s
 
 
 def config_loading(rel):
@@ -649,12 +654,47 @@ def prelaunch_config_loading(paths, n, job, record):
     return found
 
 
-def render_prompt(plugin, directive, question_line=""):
-    """The prompt text: the stage template for a fresh launch, with a line
-    naming the snapshot ref when one was made; resume.prompt.md for a
-    resume, its placeholders filled and the lines they emptied removed.
-    question_line fills {question_line} (Launcher.run passes a row 44
-    relaunch's answered questions, fquestions.question_lines); it is filled last, so worker text
+def _fresh_fills(job):
+    """The placeholders a fresh launch's stage template may hold and their
+    values from job.json (design-step D-23): {issue}, {job_key}, and {pr}
+    when job.pr is a positive integer."""
+    fills = {"{issue}": str(job.get("issue")), "{job_key}": str(job.get("key"))}
+    if _positive_pr(job):
+        fills["{pr}"] = str(job["pr"])
+    return fills
+
+
+def _positive_pr(job):
+    pr = job.get("pr") if isinstance(job, dict) else None
+    return isinstance(pr, int) and not isinstance(pr, bool) and pr > 0
+
+
+def prompt_unfilled(plugin, directive, job):
+    """The placeholder a fresh launch cannot fill, or None (design-step
+    D-23): "pr" when the stage template holds {pr} while job.pr is not a
+    positive integer. A resume launch fills none of the three, so it is
+    never refused here. _claim_worker refuses the launch and next's
+    worker_precheck pauses the job on it."""
+    if directive.get("start_mode") == "resume":
+        return None
+    try:
+        with open(template_path(plugin, directive), encoding="utf-8") as f:
+            text = f.read()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if "{pr}" in text and not _positive_pr(job):
+        return "pr"
+    return None
+
+
+def render_prompt(plugin, directive, job, question_line=""):
+    """The prompt text: the stage template for a fresh launch, {issue},
+    {job_key} and {pr} replaced from job.json by exact replacement of those
+    three strings only (design-step D-23), with a line naming the snapshot
+    ref when one was made; resume.prompt.md for a resume, its placeholders
+    filled and the lines they emptied removed. question_line fills
+    {question_line} (Launcher.run passes a row 44 relaunch's answered
+    questions, fquestions.question_lines); it is filled last, so worker text
     that holds another placeholder is not expanded."""
     snap = directive.get("snapshot_ref")
     snapshot_line = f"Edits from an earlier session are kept in {snap}." if snap else ""
@@ -676,6 +716,10 @@ def render_prompt(plugin, directive, question_line=""):
     with open(os.path.join(plugin, "templates", "factory", f"{directive['stage']}.prompt.md"),
               encoding="utf-8") as f:
         text = f.read()
+    # Each name is replaced once over the template text, never a format
+    # string: any other {name} in the template stays as it is.
+    for k, v in _fresh_fills(job).items():
+        text = text.replace(k, v)
     if snapshot_line:
         text = text + ("" if text.endswith("\n") or not text else "\n") + snapshot_line + "\n"
     return text
@@ -872,6 +916,12 @@ def _claim_worker(paths, n, job_key, did, stage, directive, job, record, fetch=N
     if not os.path.isfile(template_path(plugin, directive)):
         return _not_started(paths, n, job_key, directive, "prompt_missing",
                             f"FACTORY_REFUSED=prompt_missing stage={stage}")
+    # render_prompt runs later, in run_worker; a placeholder it could not
+    # fill is refused here, before the claim (design-step D-23).
+    unfilled = prompt_unfilled(plugin, directive, job)
+    if unfilled:
+        return _not_started(paths, n, job_key, directive, "prompt_unfilled",
+                            f"FACTORY_REFUSED=prompt_unfilled stage={stage} placeholder={unfilled}")
     if _inside(plugin, paths.main) or _inside(plugin, job.get("worktree")):
         raise Refused("plugin_inside_repository")
     io_dir = job.get("io_dir")
@@ -1224,7 +1274,7 @@ class Launcher:
                 question_line = fquestions.question_lines(self.paths, job, job.get("blocked_questions"))
             except Exception:  # noqa: BLE001 - the prompt goes without the line
                 question_line = ""
-        _atomic_write(prompt_path, render_prompt(plugin, directive, question_line))
+        _atomic_write(prompt_path, render_prompt(plugin, directive, job, question_line))
         self.questions_at_start(job)
         self.stream = os.path.join(self.rdir, self.did + ".stream.jsonl")
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW

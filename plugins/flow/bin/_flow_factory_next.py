@@ -3092,7 +3092,8 @@ class JobPass:
     def worker_precheck(self, stage):
         """A status line when a worker launch would only be refused: the stage
         budget is unset (missing or not positive) or has no room for another
-        run, the prompt template is missing, a record-level sandbox refusal
+        run, the prompt template is missing or holds {pr} while the job has no
+        PR number (design-step D-23), a record-level sandbox refusal
         holds (jobs.worker_launch_refusal: P16, the settings fingerprint,
         allowedHosts, mcpConfig), or the job's current directive was refused
         for a job-level reason less than syncIntervalSeconds ago (plan B8 step
@@ -3102,10 +3103,19 @@ class JobPass:
         if line:
             self.p.status("budget", line)
             return line
-        template = "resume" if self.start_mode(stage) == "resume" else stage
+        mode = self.start_mode(stage)
+        template = "resume" if mode == "resume" else stage
         if not os.path.isfile(os.path.join(ff.PLUGIN_ROOT, "templates", "factory", f"{template}.prompt.md")):
             line = (f"PAUSED prompt_missing job={self.key} stage={stage} next: add templates/factory/"
                     f"{template}.prompt.md to the plugin")
+            self.p.status("other", line)
+            return line
+        # The launch would refuse a template whose {pr} it cannot fill
+        # (design-step D-23); the job waits for its PR number instead.
+        import _flow_factory_launch as flaunch
+        unfilled = flaunch.prompt_unfilled(ff.PLUGIN_ROOT, {"start_mode": mode, "stage": stage}, self.job)
+        if unfilled:
+            line = f"PAUSED prompt_unfilled job={self.key} stage={stage} next: the job has no PR number yet"
             self.p.status("other", line)
             return line
         refusal = jobs.worker_launch_refusal(self.p.record())
