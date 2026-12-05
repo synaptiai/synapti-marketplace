@@ -23,8 +23,9 @@
 # plugin settings are read as without it. The factory's spec check passes
 # refs/remotes/origin/<base>, so the settings the job's worker can write do
 # not decide its risk. A ref that does not resolve, or a settings read at it
-# that cascade-resolve.sh refuses with exit 3, gives STATE=unavailable and
-# RISK=unknown, never empty settings (design-step D-17).
+# that cascade-resolve.sh does not answer (any non-zero exit: 3 for a ref
+# that stopped resolving, 2 for a file at the ref it cannot read), gives
+# STATE=unavailable and RISK=unknown, never empty settings (design-step D-17).
 #
 # Settings (read through bin/cascade-resolve.sh, the standard cascade):
 #   design.riskAreas          shell patterns matched against each path, where
@@ -136,10 +137,17 @@ done
 
 # Settings. A value of the wrong type is not a reason to skip the check.
 RESOLVE="$HERE/cascade-resolve.sh"
-# Exit 3 is cascade-resolve.sh's ref_unresolved: the settings at the ref
-# could not be read, which is not the same as no settings.
+# _settings_failed <exit status> — true when a settings read did not give the
+# settings: exit 3 is cascade-resolve.sh's ref_unresolved, and with
+# --settings-ref every other non-zero exit (2: the file at the ref is not a
+# regular file, the commit is one read-tree refuses, the file is unreadable)
+# also means the settings at the ref could not be read, which is not the same
+# as no settings. Without the ref a read that fails keeps the default below.
+_settings_failed() {
+  [ "$1" -eq 3 ] || { [ "$REF_SET" = 1 ] && [ "$1" -ne 0 ]; }
+}
 AREAS_JSON=$("$RESOLVE" ${REF_ARGS[@]+"${REF_ARGS[@]}"} --compact --default '[]' '.design.riskAreas' 2>/dev/null)
-[ $? -eq 3 ] && unavailable "the settings at the settings ref could not be read"
+_settings_failed $? && unavailable "the settings at the settings ref could not be read"
 if ! printf '%s' "$AREAS_JSON" | jq -e 'type == "array" and all(.[]; type == "string")' >/dev/null 2>&1; then
   echo "WARN: design.riskAreas is not a list of strings; no declared risk areas are used" >&2
   AREAS_JSON='[]'
@@ -160,7 +168,7 @@ _pattern() {
   printf '%s' "$p"
 }
 THRESHOLD=$("$RESOLVE" ${REF_ARGS[@]+"${REF_ARGS[@]}"} --default 3 '.design.hotspotFixCommits' 2>/dev/null)
-[ $? -eq 3 ] && unavailable "the settings at the settings ref could not be read"
+_settings_failed $? && unavailable "the settings at the settings ref could not be read"
 case "$THRESHOLD" in
   ''|*[!0-9]*)
     echo "WARN: design.hotspotFixCommits is not a whole number; 3 is used" >&2

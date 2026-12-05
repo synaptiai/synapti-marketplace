@@ -33,6 +33,11 @@
 #   K12 a --settings-ref that does not resolve, or a settings read at the ref
 #      that exits 3, reads as empty settings (no risk areas, threshold 3) and
 #      reports RISK=normal instead of STATE=unavailable and RISK=unknown
+#   K13 under --settings-ref, a settings read that fails with any other
+#      non-zero exit (2: the file at the ref is not a regular file, read-tree
+#      refused the commit, the file is unreadable) falls back to the default
+#      with a WARN, or only one of the two reads checks its exit, so the check
+#      reports a risk from settings it could not read
 #
 # One artifact per scenario goes to $FLOW_E2E_ARTIFACT_DIR.
 # FLOW_E2E_SCENARIOS=a,b runs only the named scenarios.
@@ -279,5 +284,44 @@ exit 3"
   e2e_expect_line "STATE=unavailable"
   e2e_expect_line "RISK=unknown"
   e2e_expect_no_out "RISK=normal"
+  e2e_expect_clean_edges
+fi
+
+# _rk_one_key_fails <key> <code> — a cascade-resolve.sh stand-in, in a plugin
+# copy, that exits <code> with a message for the read of <key> only and runs
+# the real script for every other read, so each read's own exit check is
+# exercised on its own.
+_rk_one_key_fails() {
+  e2e_plugin_copy bin/cascade-resolve.sh "#!/usr/bin/env bash
+for a in \"\$@\"; do
+  if [ \"\$a\" = '$1' ]; then
+    printf 'cascade-resolve: ERROR: stand-in fails the read of %s\\n' '$1' >&2
+    exit $2
+  fi
+done
+exec '$E2E_PLUGIN_DIR/bin/cascade-resolve.sh' \"\$@\""
+}
+
+if _want RC-REF3; then
+  _flow_test_begin "RC-REF3"
+  # Expected values: design-step D-17 (with --settings-ref, settings that could
+  # not be read at the ref are not empty settings: the check takes its
+  # unavailable path, STATE=unavailable and RISK=unknown, which counts toward
+  # approval) applied to every non-zero exit of either settings read. With the
+  # other read working, the fallback this guards against still gives
+  # RISK=high here (src/a.py matches src/* and has one fix commit against a
+  # threshold of 1 at the ref), so STATE=ok is the wrong answer each part
+  # catches.
+  _rk_ref_setup RC-REF3 "with --settings-ref, a cascade read that exits 2 or 3 for design.riskAreas only, or for design.hotspotFixCommits only, gives STATE=unavailable and RISK=unknown, not a risk from the other setting (K13)"
+  for _rk_key in .design.riskAreas .design.hotspotFixCommits; do
+    for _rk_code in 2 3; do
+      _rk_one_key_fails "$_rk_key" "$_rk_code"
+      e2e_run_bin bin/flow-risk-check.sh --files-from "$E2E_DIR/files" --settings-ref refs/remotes/origin/main
+      e2e_expect_equal 0 "$E2E_RC" "exit status when the read of $_rk_key exits $_rk_code"
+      e2e_expect_line "STATE=unavailable"
+      e2e_expect_line "RISK=unknown"
+      e2e_expect_no_out "STATE=ok"
+    done
+  done
   e2e_expect_clean_edges
 fi
