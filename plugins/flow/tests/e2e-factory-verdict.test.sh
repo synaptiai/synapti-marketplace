@@ -646,7 +646,10 @@ case "$VJ_HALF" in
     vj_row39 ;;
   branch|switch)
     sg_expect stage_failed verdict_head_moved
-    e2e_expect_equal "$VJ_FIN $VJ_FIN" "$(sg_git rev-parse "refs/heads/$SG_BRANCH") $(sg_git rev-parse refs/heads/other)" "the job branch and other" ;;
+    e2e_expect_equal "$VJ_FIN $VJ_FIN" "$(sg_git rev-parse "refs/heads/$SG_BRANCH") $(sg_git rev-parse refs/heads/other)" "the job branch and other"
+    # The branch half's HEAD moved while the judge ran, so step (e) stops it
+    # before the goal record of (f) makes J/verdict/<did>/rec.
+    [ "$VJ_HALF" = branch ] && e2e_expect_equal absent "$([ -e "$SG_J/verdict/$SG_ID/rec" ] && echo present || echo absent)" "the goal record folder (the step stopped at (e))" ;;
   move)
     sg_expect stage_failed verdict_head_moved
     e2e_expect_equal x "$(sg_git log -1 --format=%s "refs/heads/$SG_BRANCH")" "the job branch's commit"
