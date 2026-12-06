@@ -182,22 +182,22 @@
           "type": "string"
         },
         "verdict": {
-        "description": "A build's verdict step (design-step D-28): the judge's overall verdict (unavailable when no verdict was read), the stage's detail when the step failed, the judge's cost, whether the criteria items at the judged head differ from those at criteria_commit, the job.spec_commit the criteria were read at, the judged head, and on PASS the verdict commit and the sha256 of the goal it holds.",
-        "type": "object",
-        "required": ["overall", "detail", "charged_usd", "criteria_changed", "criteria_commit", "judged_head", "commit", "goal_sha256"],
-        "additionalProperties": false,
-        "properties": {
-          "overall": { "enum": ["PASS", "FAIL", "NEEDS-HUMAN-REVIEW", "unavailable"] },
-          "detail": { "type": "string" },
-          "charged_usd": { "type": ["number", "null"], "minimum": 0 },
-          "criteria_changed": { "type": "boolean" },
-          "criteria_commit": { "type": ["string", "null"], "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
-          "judged_head": { "type": ["string", "null"], "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
-          "commit": { "type": ["string", "null"], "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
-          "goal_sha256": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" }
-        }
-      },
-      "prepared": {
+          "description": "A build's verdict step (design-step D-28): the judge's overall verdict (unavailable when no verdict was read), the stage's detail when the step failed, the judge's cost, whether the criteria items at the judged head differ from those at criteria_commit, the job.spec_commit the criteria were read at, the judged head, and on PASS the verdict commit and the sha256 of the goal it holds.",
+          "type": "object",
+          "required": ["overall", "detail", "charged_usd", "criteria_changed", "criteria_commit", "judged_head", "commit", "goal_sha256"],
+          "additionalProperties": false,
+          "properties": {
+            "overall": { "enum": ["PASS", "FAIL", "NEEDS-HUMAN-REVIEW", "unavailable"] },
+            "detail": { "type": "string" },
+            "charged_usd": { "type": ["number", "null"], "minimum": 0 },
+            "criteria_changed": { "type": "boolean" },
+            "criteria_commit": { "type": ["string", "null"], "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+            "judged_head": { "type": ["string", "null"], "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+            "commit": { "type": ["string", "null"], "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+            "goal_sha256": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" }
+          }
+        },
+        "prepared": {
           "description": "What a completed prepare directive made, which row 11 writes into job.json (plan 1c B7; name Inferred).",
           "type": "object",
           "required": ["branch", "goal_id", "worktree", "io_dir"],
