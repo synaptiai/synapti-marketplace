@@ -134,6 +134,10 @@
 #   TF-IO4 (D-30) with only FLOW_FACTORY_IO set, the TaskCompleted gate
 #        refuses a dirty completion, or the SessionEnd learn flag goes to
 #        <home>/.claude
+#   TF-IO5 (D-30, plan B11 step 2a) the state guard lets a worker (any of
+#        FLOW_FACTORY_JOB, _DIRECTIVE or _IO set, alone or together) Write,
+#        Edit or NotebookEdit a path under a sessions folder, with or without
+#        jq; or it denies a worker's write of another file under flow-factory
 #
 # Every expected value is written out by hand from the plan or design line
 # named in each scenario; none is taken from the code under test.
@@ -1920,6 +1924,40 @@ e2e_expect_equal "0 yes" "$E2E_RC $([ "$E2E_ERR" = "WARNING (stop allowed): $TF_
 printf '# issue 42\n' > "$E2E_REPO/.decisions/issue-42.md"
 e2e_run_hook "FLOW_FACTORY_IO=$E2E_DIR/io" "FLOW_STATE_DIR=$TF_ST" hooks/scripts/session-end-learn.sh '{"session_id":"s1"}'
 e2e_expect_equal "0 $(date +%Y-%m-%d) no" "$E2E_RC $(cat "$TF_ST/flow-learn-pending" 2>&1) $([ -e "$E2E_HOME/.claude/flow-learn-pending" ] && echo yes || echo no)" "FLOW_FACTORY_IO alone: exit status, the flag in the job's state folder, and a flag in <home>/.claude"
+fi
+
+# ---------------------------------------------------------------- TF-IO5
+if tf_want TF-IO5; then
+_flow_test_begin "factory-state-guard: a worker's Write, Edit or NotebookEdit under a sessions folder is denied whichever worker variable is set, with and without jq (TF-IO5, D-30)"
+tf_factory tf-io5-guard-worker
+# Source: design-step D-30 (every site that decides "worker" moves toward the
+# worker rule, so no site becomes more permissive; at b412dafd the guard
+# denied this write with only FLOW_FACTORY_IO set); the lead's decision on
+# the wave 2 checks (keep the sessions deny for every worker, whichever of
+# the three variables is set); plan B11 step 2a (the deny and its text);
+# TF19 (the same paths for a session).
+TF_R="$E2E_HOME/.local/state"
+TF_S="$TF_R/flow-factory/sessions"
+mkdir -p "$TF_S/modes" "$TF_R/flow-factory/other"
+e2e_describe "payload cwd the factory checkout; FLOW_FACTORY_IO alone, FLOW_FACTORY_JOB alone, FLOW_FACTORY_DIRECTIVE alone, and the three together: Write, Edit and NotebookEdit under the hook's sessions folder, a Write without jq, and a Write of another file under flow-factory"
+for TF_V in "FLOW_FACTORY_IO=$E2E_DIR/io" FLOW_FACTORY_JOB=issue-7-j1 FLOW_FACTORY_DIRECTIVE=issue-7-j1-build-1 ALL; do
+  if [ "$TF_V" = ALL ]; then
+    TF_ENV=(FLOW_FACTORY_JOB=issue-7-j1 FLOW_FACTORY_DIRECTIVE=issue-7-j1-build-1 "FLOW_FACTORY_IO=$E2E_DIR/io"); TF_W="JOB, DIRECTIVE and IO"
+  else
+    TF_ENV=("$TF_V"); TF_W="${TF_V%%=*} alone"
+  fi
+  tf_guard "${TF_ENV[@]}" Write file_path "$TF_S/modes/x.json"
+  tf_expect deny "$TF_W: Write under the sessions folder"
+  e2e_expect_equal yes "$([[ "$(tf_reason)" == *"a session folder of the flow factory"* ]] && echo yes || echo no)" "$TF_W: the deny is the sessions-folder text"
+  tf_guard "${TF_ENV[@]}" Edit file_path "$TF_S/modes/x.json"
+  tf_expect deny "$TF_W: Edit under the sessions folder"
+  tf_guard "${TF_ENV[@]}" NotebookEdit notebook_path "$TF_S/modes/x.ipynb"
+  tf_expect deny "$TF_W: NotebookEdit under the sessions folder"
+  tf_guard "PATH=$(e2e_path_without jq)" "${TF_ENV[@]}" Write file_path "$TF_S/modes/x.json"
+  tf_expect deny "$TF_W: without jq, Write under the sessions folder"
+  tf_guard "${TF_ENV[@]}" Write file_path "$TF_R/flow-factory/other.txt"
+  tf_expect none "$TF_W: Write of another file under flow-factory"
+done
 fi
 
 # An id that names no scenario is reported in a scenario of its own, so the
