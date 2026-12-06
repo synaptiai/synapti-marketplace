@@ -10,7 +10,7 @@ Flow asks a person with `AskUserQuestion` at the points its commands and skills 
 
 A factory worker is a process with any of `FLOW_FACTORY_JOB`, `FLOW_FACTORY_DIRECTIVE` or `FLOW_FACTORY_IO` set and not empty. In a worker `bin/flow-ask-policy.sh` does not read the settings cascade: it runs `flow-factory.sh context --mode` and prints `autonomous` when that prints exactly `FACTORY_MODE=on`, and `halt` for any other answer, both with exit 0, so a job clone's `autonomous: false` cannot make a worker attended. Outside a worker it never prints `halt`.
 
-`bin/flow-ask-policy.sh` prints the policy. The preflight of the six pipeline commands, `/flow:start`, `/flow:pr`, `/flow:address`, `/flow:review`, `/flow:commit` and `/flow:resolve`, and of `/flow:merge`, `/flow:setup`, `/flow:goal` and `/flow:resume`, prints it as `ASK_POLICY=attended` or `ASK_POLICY=autonomous`, and `hooks/scripts/ask-policy.sh` enforces it.
+`bin/flow-ask-policy.sh` prints the policy. The preflight of the six pipeline commands, `/flow:start`, `/flow:pr`, `/flow:address`, `/flow:review`, `/flow:commit` and `/flow:resolve`, and of `/flow:merge`, `/flow:setup`, `/flow:goal` and `/flow:resume`, prints it as `ASK_POLICY=attended`, `ASK_POLICY=autonomous` or, in a factory worker whose job context is not valid, `ASK_POLICY=halt`, and `hooks/scripts/ask-policy.sh` enforces it.
 
 ## Question classes
 

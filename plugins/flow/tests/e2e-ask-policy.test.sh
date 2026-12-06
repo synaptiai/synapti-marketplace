@@ -330,10 +330,14 @@ ap_seed() {
     > "$AP_F/jobs/issue-7/directives/issue-7-j1-build-1.lease.json"
   printf 'lease: job 7, heartbeat now\n' | _e2e_art
 }
-# ap_vars — job 7's eight worker variables as the launcher sets them.
+# ap_vars — job 7's eight worker variables as the launcher sets them;
+# FLOW_FACTORY_MAIN is the main checkout ap_seed made in this scenario, else
+# the scenario's repository.
 ap_vars() {
+  local main="$E2E_REPO"
+  case "${AP_MAIN:-}" in "$E2E_DIR"/*) main="$AP_MAIN" ;; esac
   printf '%s\n' FLOW_FACTORY_JOB=issue-7-j1 FLOW_FACTORY_DIRECTIVE=issue-7-j1-build-1 \
-    "FLOW_FACTORY_IO=$(ap_io 7)" "FLOW_FACTORY_MAIN=${AP_MAIN:-$E2E_REPO}" FLOW_FACTORY_JOB_KEY=issue-7-j1 \
+    "FLOW_FACTORY_IO=$(ap_io 7)" "FLOW_FACTORY_MAIN=$main" FLOW_FACTORY_JOB_KEY=issue-7-j1 \
     FLOW_FACTORY_ISSUE=7 FLOW_FACTORY_BRANCH=feature/issue-7-x-2 FLOW_FACTORY_GOAL_ID=issue-7-f2
 }
 # ap_in <cwd> <e2e_run_bin or e2e_run_hook> <arguments...> — run with <cwd>
