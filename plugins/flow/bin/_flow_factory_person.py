@@ -9,7 +9,7 @@
   cmd_rebuild(argv)       rebuild <job>: row 68, applied here; job.json is
                           rebuilt from events.jsonl and the directive files,
                           the old bytes kept in job.json.bak
-  cmd_status(argv)        status [--brief|--json], status --intent <id>
+  cmd_status(argv)        status [--brief|--json] [--issue N], status --intent <id>
   cmd_context(argv)       context --mode: FACTORY_MODE=off|on|invalid
 
 An outbox intent (plan 1b 2.2) is shown and checked through the write
@@ -1188,16 +1188,39 @@ def cmd_status(argv):
     if argv[:1] and argv[0].startswith("--intent="):
         return cmd_status_intent([argv[0][len("--intent="):]] + list(argv[1:]))
     mode = None
-    for a in argv:
+    issue = None
+    args = list(argv)
+    while args:
+        a = args.pop(0)
         if a in ("--brief", "--json") and mode is None:
             mode = a
+        elif (a == "--issue" or a.startswith("--issue=")) and issue is None:
+            if a == "--issue":
+                if not args:
+                    return _usage("status", "--issue takes an issue number")
+                value = args.pop(0)
+            else:
+                value = a[len("--issue="):]
+            # ISSUE_NUMBER: ASCII digits with no leading zero; int() would
+            # also take "+7", " 7", "1_0" and other scripts' digits.
+            if not ISSUE_NUMBER.match(value):
+                return _usage("status", f"--issue takes a positive integer, not {value!r}")
+            issue = int(value)
         else:
-            return _usage("status", f"unexpected argument {a!r} (takes --brief or --json)")
+            return _usage("status", f"unexpected argument {a!r} (takes --brief or --json, and --issue N)")
     paths = _status_paths()
     table = ftable.load_table()
     found = jobs.jobs(paths)
     readable = sorted((j for _n, j in found if isinstance(j, dict)), key=lambda j: j["key"])
     unreadable = [(n, j) for n, j in found if isinstance(j, jobs.Unreadable)]
+    if issue is not None:
+        # --issue N (design-step D-21) limits the jobs listed, readable and
+        # unreadable (with their UNREADABLE lines), to the one in folder
+        # issue-<N>; the engine's other status lines are computed from every
+        # job as before, so a line about the budget or another job's clone
+        # stays what it is without the option.
+        readable = [j for n, j in found if isinstance(j, dict) and n == issue]
+        unreadable = [(n, j) for n, j in unreadable if n == issue]
     if mode == "--brief":
         for job in readable:
             print(_job_line(job))
@@ -1218,7 +1241,11 @@ def cmd_status(argv):
         until = state.get("paused_until")
         out = {"jobs": [{"key": j["key"], "issue": j["issue"], "state": j["state"], "attempt": j.get("attempt", 0),
                          "reason": j.get("reason"), "paused_reason": j.get("paused_reason"),
-                         "slot": j.get("holds_slot") is True} for j in readable],
+                         "slot": j.get("holds_slot") is True,
+                         # The journal path and the commit its spec hash was
+                         # taken at, null when absent (tier-factory's
+                         # approve-spec ask text reads them).
+                         "spec_file": j.get("spec_file"), "spec_commit": j.get("spec_commit")} for j in readable],
                "unreadable": [{"folder": j.folder, "issue": n, "reason": j.reason} for n, j in unreadable],
                "status_lines": lines, "orphan_groups": orphans, "outbox": outbox,
                "paused_until": until if isinstance(until, str) and until > ff.utc_now() else None}

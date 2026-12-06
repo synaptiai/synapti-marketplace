@@ -46,6 +46,15 @@
 #          changed skills is denied by tier-gate with no factory, with one,
 #          without jq or in a valid worker; writes a session mode record in a
 #          repository with no factory; or names the factory (D-27)
+#   FM-F13 status --issue N is parsed but lists every job, or accepts a value
+#          that is not a positive integer; the --json jobs lack spec_file or
+#          spec_commit, or always carry null there (D-21, W3-2's ask text)
+#   FM-F14 flow-live-job.sh prints a line when the issue has no job or a
+#          terminal one, misses a live job in a state other than build,
+#          takes another argument shape, or hides a refusal (D-21)
+#   FM-F15 flow-live-job.sh run from a job clone, or from a repository nested
+#          in one, reads a factory planted there instead of printing
+#          `factory: unavailable (job_clone)` (D-21)
 #
 # FM_ONLY="<id> <id> ..." runs only those scenarios; an id that names no
 # scenario fails the file.
@@ -573,6 +582,132 @@ fm_job 7
 fm_tg d "$(fm_wt 7)" FLOW_FACTORY_JOB=issue-7-j1 FLOW_FACTORY_DIRECTIVE="$FM_D7" FLOW_FACTORY_IO="$(fm_io 7)" \
   FLOW_FACTORY_MAIN="$FM_MAIN" FLOW_FACTORY_JOB_KEY=issue-7-j1 FLOW_FACTORY_ISSUE=7 FLOW_FACTORY_BRANCH=feature/issue-7-x-2 \
   FLOW_FACTORY_GOAL_ID=issue-7-f2
+fi
+
+# ---------------------------------------------------------------- FM-STATUS1
+if fm_run FM-STATUS1; then
+_flow_test_begin "factory mode: status --issue N lists only that issue's job, and --json jobs carry spec_file and spec_commit (FM-STATUS1, D-21)"
+fe_new fm-status1-issue
+# Source: design-step D-21 (`status` gains `--issue N`, which limits the
+# listing to that issue's job); plan W2-3 (a positive integer, with --json or
+# --brief; a non-integer is the existing usage error, exit 2; each --json job
+# gains spec_file and spec_commit, null when absent); the job schema
+# (factory-job.schema.json spec_file, spec_commit).
+e2e_describe "jobs 7 and 8 in build; job 8 with spec_file .decisions/issue-8.md and a 40-hex spec_commit, job 7 with neither"
+e2e_repo main
+fe_record
+FM_SC=0123456789abcdef0123456789abcdef01234567
+fe_job 7 build
+fe_job 8 build "d['spec_file'] = '.decisions/issue-8.md'; d['spec_commit'] = '$FM_SC'"
+e2e_describe "status --json with no --issue lists both (control)"
+e2e_run_bin bin/flow-factory.sh status --json < /dev/null
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_equal "issue-7-j1;issue-8-j1" "$(printf '%s' "$E2E_OUT" | jq -r '.jobs | map(.key) | join(";")' 2>&1)" "jobs listed with no --issue"
+e2e_describe "status --json --issue 8"
+e2e_run_bin bin/flow-factory.sh status --json --issue 8 < /dev/null
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_equal "issue-8-j1" "$(printf '%s' "$E2E_OUT" | jq -r '.jobs | map(.key) | join(";")' 2>&1)" "jobs listed for --issue 8"
+e2e_expect_equal ".decisions/issue-8.md $FM_SC" "$(printf '%s' "$E2E_OUT" | jq -r '.jobs[0] | "\(.spec_file) \(.spec_commit)"' 2>&1)" "job 8's spec_file and spec_commit"
+e2e_describe "status --issue 7 --json (the option first): job 7 has both keys, null"
+e2e_run_bin bin/flow-factory.sh status --issue 7 --json < /dev/null
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_equal "issue-7-j1" "$(printf '%s' "$E2E_OUT" | jq -r '.jobs | map(.key) | join(";")' 2>&1)" "jobs listed for --issue 7"
+e2e_expect_equal "true true null null" "$(printf '%s' "$E2E_OUT" | jq -r '.jobs[0] | "\(has("spec_file")) \(has("spec_commit")) \(.spec_file) \(.spec_commit)"' 2>&1)" "job 7's spec keys present and null"
+e2e_describe "status --brief --issue=8"
+e2e_run_bin bin/flow-factory.sh status --brief --issue=8 < /dev/null
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_equal "JOB issue-8-j1 state=build attempt=0 reason=- paused_reason=- slot=no" "$E2E_OUT" "--brief stdout for --issue=8"
+e2e_describe "status --json --issue 9: no job for issue 9, an empty list"
+e2e_run_bin bin/flow-factory.sh status --json --issue 9 < /dev/null
+e2e_expect_equal "0 0" "$E2E_RC $(printf '%s' "$E2E_OUT" | jq -r '.jobs | length' 2>&1)" "exit status and job count for --issue 9 ($E2E_ERR)"
+for FM_V in x 0 07 +7 -7 "8 " 1_0; do
+  e2e_describe "status --json --issue '$FM_V': not a positive integer, the usage error"
+  e2e_run_bin bin/flow-factory.sh status --json --issue "$FM_V" < /dev/null
+  e2e_expect_equal "2" "$E2E_RC" "exit status for --issue '$FM_V'"
+  e2e_expect_equal "" "$E2E_OUT" "stdout for --issue '$FM_V'"
+done
+e2e_describe "status --json --issue with no value, and --issue twice: the usage error"
+e2e_run_bin bin/flow-factory.sh status --json --issue < /dev/null
+e2e_expect_equal "2" "$E2E_RC" "exit status for --issue with no value"
+e2e_run_bin bin/flow-factory.sh status --json --issue 7 --issue 8 < /dev/null
+e2e_expect_equal "2" "$E2E_RC" "exit status for --issue twice"
+fi
+
+# ---------------------------------------------------------------- FM-LIVE1
+if fm_run FM-LIVE1; then
+_flow_test_begin "factory mode: flow-live-job.sh prints the stop line for a live job, nothing for no job or a terminal one, the refusal otherwise (FM-LIVE1, D-21)"
+fe_new fm-live1-helper
+# Source: design-step D-21 (the helper prints nothing when the issue has no
+# job or its job is terminal; `factory job <key> is in <state>; cancel it or
+# act through the factory` for a live job; `factory: unavailable (<reason>)`
+# when status is refused or fails); plan W2-3 (any other argument shape exits
+# 2; exit 0 in every other case). Terminal states: merged, rejected,
+# cancelled (references/factory-transitions.json, kind terminal).
+e2e_describe "a probe record; job 7 in build, job 8 in needs_human, jobs 9, 10 and 11 in merged, rejected and cancelled, a job folder for issue 13 holding invalid JSON; no job for issue 12"
+e2e_repo main
+fe_record
+fe_job 7 build
+fe_job 8 needs_human "d['reason'] = 'protected'"
+fe_job 9 merged
+fe_job 10 rejected
+fe_job 11 cancelled
+mkdir -p "$(fe_factory_dir)/jobs/issue-13"
+printf '{not json\n' > "$(fe_factory_dir)/jobs/issue-13/job.json"
+e2e_run_bin bin/flow-live-job.sh 7 < /dev/null
+e2e_expect_equal "0 factory job issue-7-j1 is in build; cancel it or act through the factory" "$E2E_RC $E2E_OUT" "job 7 in build"
+e2e_run_bin bin/flow-live-job.sh 8 < /dev/null
+e2e_expect_equal "0 factory job issue-8-j1 is in needs_human; cancel it or act through the factory" "$E2E_RC $E2E_OUT" "job 8 in needs_human"
+for FM_N in 9 10 11 12; do
+  e2e_run_bin bin/flow-live-job.sh "$FM_N" < /dev/null
+  e2e_expect_equal "0 <>" "$E2E_RC <$E2E_OUT>" "issue $FM_N (terminal job, or none for 12): exit 0 and no output"
+done
+e2e_run_bin bin/flow-live-job.sh 13 < /dev/null
+e2e_expect_equal "0 factory: unavailable (job_unreadable)" "$E2E_RC $E2E_OUT" "issue 13's unreadable job"
+for FM_A in "7 x" "" "x" "0" "07" "--issue 7"; do
+  # shellcheck disable=SC2086 # the argument shapes are words
+  e2e_run_bin bin/flow-live-job.sh $FM_A < /dev/null
+  e2e_expect_equal "2 <>" "$E2E_RC <$E2E_OUT>" "arguments '$FM_A': exit 2, nothing on stdout"
+done
+fe_new fm-live1-no-record
+e2e_describe "no probe record in the main checkout; flow-live-job.sh 7"
+e2e_repo main
+e2e_run_bin bin/flow-live-job.sh 7 < /dev/null
+e2e_expect_equal "0 factory: unavailable (no_probe_record next: run the phase 0 probes)" "$E2E_RC $E2E_OUT" "no probe record"
+fi
+
+# ---------------------------------------------------------------- FM-LIVE2
+if fm_run FM-LIVE2; then
+_flow_test_begin "factory mode: flow-live-job.sh from a job clone, or a repository nested in one, prints factory: unavailable (job_clone) and reads no planted factory (FM-LIVE2, D-21)"
+fe_new fm-live2-clone
+# Source: design-step D-21 (with the clone key, flow-live-job.sh prints
+# `factory: unavailable (job_clone)` there and the command goes on; the lookup
+# checks every enclosing repository, so a nested repository hidden by a
+# committed .gitignore line counts as the clone). A lookup that read the
+# planted factory would find the planted job 7 in build and print its stop
+# line instead.
+e2e_describe "job 7's clone made by the real prepare directive, the factory enabled; in the clone's .flow/factory a copy of the real probe record and of job 7's job.json (in build)"
+fm_prep
+FM_REAL_WT=$(fm_phys "$FM_WT")
+fm_plant "$FM_REAL_WT"
+mkdir -p "$FM_REAL_WT/.flow/factory/jobs/issue-7"
+cp "$FM_F/jobs/issue-7/job.json" "$FM_REAL_WT/.flow/factory/jobs/issue-7/job.json"
+e2e_expect_equal build "$(jq -r .state "$FM_REAL_WT/.flow/factory/jobs/issue-7/job.json" 2>&1)" "the planted job's state"
+fm_in "$FM_WT" bin/flow-live-job.sh 7 < /dev/null
+e2e_expect_equal "0 factory: unavailable (job_clone)" "$E2E_RC $E2E_OUT" "flow-live-job.sh 7 from the clone ($E2E_ERR)"
+e2e_describe "a folder sub in the clone with its own git init, a planted probe record and job 7, hidden by a committed .gitignore line sub/"
+mkdir -p "$FM_REAL_WT/sub"
+_fe_in_scratch git -C "$FM_REAL_WT/sub" init -q || _e2e_result fail "git init in the clone's sub folder"
+fm_plant "$FM_REAL_WT/sub"
+mkdir -p "$FM_REAL_WT/sub/.flow/factory/jobs/issue-7"
+cp "$FM_F/jobs/issue-7/job.json" "$FM_REAL_WT/sub/.flow/factory/jobs/issue-7/job.json"
+printf 'sub/\n' >> "$FM_REAL_WT/.gitignore"
+{ _fe_in_scratch git -C "$FM_REAL_WT" add .gitignore && _fe_in_scratch git -C "$FM_REAL_WT" -c user.name=e2e -c user.email=e2e@example.invalid -c commit.gpgsign=false commit -q -m "ignore sub"; } \
+  || _e2e_result fail "committed the .gitignore line in the clone"
+fm_in "$FM_WT/sub" bin/flow-live-job.sh 7 < /dev/null
+e2e_expect_equal "0 factory: unavailable (job_clone)" "$E2E_RC $E2E_OUT" "flow-live-job.sh 7 from <clone>/sub ($E2E_ERR)"
+e2e_describe "control: from the main checkout the same call prints job 7's stop line"
+e2e_run_bin bin/flow-live-job.sh 7 < /dev/null
+e2e_expect_equal "0 factory job issue-7-j1 is in build; cancel it or act through the factory" "$E2E_RC $E2E_OUT" "flow-live-job.sh 7 from the main checkout"
 fi
 
 # An id that names no scenario is reported in a scenario of its own, so the
