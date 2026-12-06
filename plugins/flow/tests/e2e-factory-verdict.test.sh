@@ -56,6 +56,23 @@ sg_run_id() {
 SG_OK='{"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0.05}'
 SG_FAILED='{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":1,"total_cost_usd":0.05}'
 
+# sg_mask_ids — in the scenario's artifact, each distinct sha256 (64 hex)
+# and then each distinct git object id (40 hex) left unmasked written as
+# <sha256 #k> or <id #k>, k counting from 1 in order of first appearance:
+# commit ids hold the commit's time, so they differ from run to run. Run
+# when the scenario ends (sg_new, and once at the end of the file).
+sg_mask_ids() {
+  [ -n "${E2E_ARTIFACT:-}" ] && [ -f "$E2E_ARTIFACT" ] || return 0
+  perl -0777 -pi -e 'my (%m, $k, $j);
+    s/(?<![0-9a-f])([0-9a-f]{64})(?![0-9a-f])/$m{$1} \/\/= "<sha256 #" . ++$k . ">"/ge;
+    s/(?<![0-9a-f])([0-9a-f]{40})(?![0-9a-f])/$m{$1} \/\/= "<id #" . ++$j . ">"/ge;' "$E2E_ARTIFACT"
+}
+# sg_new <name> — end the last scenario's artifact (sg_mask_ids), then fe_new.
+sg_new() {
+  sg_mask_ids
+  fe_new "$1"
+}
+
 # sg_seed <stage> [n] [job edits] [directive edits] — the scenario's main
 # checkout (README.md, src/x.txt holding x and src/a.txt holding a, then
 # whatever SG_BASE runs there, before origin is made), probe record, enabled
@@ -310,7 +327,7 @@ vj_like() {
 
 # ---------------------------------------------------------------- SG-BUILD3
 if sg_run_id SG-BUILD3; then
-fe_new sg-build3-fail
+sg_new sg-build3-fail
 # Source: design-step D-28 (only the engine's verdict step moves the goal,
 # and only on PASS).
 e2e_describe "an active goal and valid evidence; the judge says FAIL"
@@ -320,7 +337,7 @@ fe_verdict_says FAIL
 sg_run
 sg_expect stage_failed "goal_not_achieved verdict=FAIL"
 
-fe_new sg-build3-pass
+sg_new sg-build3-pass
 e2e_describe "an active goal and valid evidence; the judge says PASS"
 vj_build
 fe_worker_says "worker-result=$SG_OK"
@@ -329,7 +346,7 @@ sg_run
 sg_expect stage_succeeded
 e2e_expect_equal achieved "$(vj_goal_at HEAD "g['lifecycle']['status']")" "the goal's status at HEAD"
 
-fe_new sg-build3-worker-achieved
+sg_new sg-build3-worker-achieved
 e2e_describe "the worker leaves the goal achieved itself; the judge would say PASS"
 vj_build
 sg_prep_goal achieved
@@ -342,7 +359,7 @@ fi
 
 # ---------------------------------------------------------------- SG-JUDGE1
 if sg_run_id SG-JUDGE1; then
-fe_new sg-judge1-pass
+sg_new sg-judge1-pass
 # Source: design-step D-28 (a)-(f), D-12 (the verdict charge), the user's
 # answer U1; MODEL_PRICES claude-opus-5-5 input $4, output $20 per million
 # tokens, so 1,000 input and 2,000 output tokens cost 0.004 + 0.04 = 0.044.
@@ -402,7 +419,7 @@ fi
 # ---------------------------------------------------------------- SG-JUDGE2
 if sg_run_id SG-JUDGE2; then
 for VJ_HALF in fail nhr is_error none exit timelimit size schema changed timeout planted mode signing; do
-fe_new "sg-judge2-$VJ_HALF"
+sg_new "sg-judge2-$VJ_HALF"
 # Source: design-step D-28 (d) the reply rules, (f) the record and the commit,
 # Outcomes.
 e2e_describe "an active goal and valid evidence; verdict half: $VJ_HALF"
@@ -498,7 +515,7 @@ fi
 # ---------------------------------------------------------------- SG-JUDGE3
 if sg_run_id SG-JUDGE3; then
 for VJ_HALF in no_bundle link fifo no_holdout empty_holdout; do
-fe_new "sg-judge3-$VJ_HALF"
+sg_new "sg-judge3-$VJ_HALF"
 # Source: design-step D-28 (the out/ evidence files).
 e2e_describe "evidence half: $VJ_HALF"
 vj_build
@@ -524,7 +541,7 @@ sg_expect stage_failed "$VJ_WANT"
 e2e_expect_equal 0 "$(sg_verdicts)" "verdict judge calls"
 done
 
-fe_new sg-judge3-stale
+sg_new sg-judge3-stale
 e2e_describe "attempt 1 writes both evidence files and ends with an error; the row 39 relaunch writes only an active goal and a commit"
 vj_build
 sg_prep_goal active
@@ -545,7 +562,7 @@ fi
 
 # ---------------------------------------------------------------- SG-JUDGE4
 if sg_run_id SG-JUDGE4; then
-fe_new sg-judge4-changed
+sg_new sg-judge4-changed
 # Source: design-step D-28 (the criteria come from job.spec_commit; the
 # change is reported in verdict.criteria_changed), D-34 (items compared
 # without their boxes).
@@ -560,7 +577,7 @@ VJ_C=$(awk '/^<<<UNTRUSTED_ACCEPTANCE_CRITERIA>>>$/ { p = 1; next } /^<<<END_UNT
 e2e_expect_equal "- [ ] alpha works;- [ ] beta works;" "$VJ_C" "the criteria fence of the judge's input"
 e2e_expect_equal true "$(sg_res .verdict.criteria_changed)" "verdict.criteria_changed"
 
-fe_new sg-judge4-commit-null
+sg_new sg-judge4-commit-null
 e2e_describe "job.spec_commit is null (job.spec_hash set)"
 vj_build
 sg_job "d['spec_commit'] = None"
@@ -570,7 +587,7 @@ sg_run
 sg_expect stage_failed spec_hash_unrecorded
 e2e_expect_equal 0 "$(sg_verdicts)" "verdict judge calls"
 
-fe_new sg-judge4-mismatch
+sg_new sg-judge4-mismatch
 e2e_describe "job.spec_hash is 64 zero digits"
 vj_build
 sg_job "d['spec_hash'] = '0' * 64"
@@ -580,7 +597,7 @@ sg_run
 sg_expect stage_failed verdict_spec_mismatch
 e2e_expect_equal 0 "$(sg_verdicts)" "verdict judge calls"
 
-fe_new sg-judge4-tick
+sg_new sg-judge4-tick
 e2e_describe "the build only ticks alpha"
 vj_build
 fe_worker_says "worker-result=$SG_OK" "worker-script=sed -i.bak 's/^- \[ \] alpha works\$/- [x] alpha works/' $SG_JOURNAL && rm -f $SG_JOURNAL.bak"
@@ -589,7 +606,7 @@ sg_run
 sg_expect stage_succeeded
 e2e_expect_equal false "$(sg_res .verdict.criteria_changed)" "verdict.criteria_changed"
 
-fe_new sg-judge4-no-items
+sg_new sg-judge4-no-items
 e2e_describe "the recorded ## Factory criteria is marked and holds no item"
 sg_seed build
 mkdir -p "$SG_WT/.decisions"
@@ -609,7 +626,7 @@ fi
 # ---------------------------------------------------------------- SG-JUDGE5
 if sg_run_id SG-JUDGE5; then
 for VJ_HALF in goal branch move switch swap; do
-fe_new "sg-judge5-$VJ_HALF"
+sg_new "sg-judge5-$VJ_HALF"
 # Source: design-step D-28 (e) the re-check, (f)(1) the bytes step (5) read,
 # (f)(6) the branch move with its old value.
 e2e_describe "the clone changes while the judge runs or the record runs: $VJ_HALF"
@@ -690,7 +707,7 @@ vj_pending() {
     '{directive: $d, judged_head: $j, goal_path: $g, goal_sha256: $s, commit: $c}' > "$SG_J/verdict/pending.json"
 }
 if sg_run_id SG-JUDGE6; then
-fe_new sg-judge6-lost-after-move
+sg_new sg-judge6-lost-after-move
 # Source: design-step D-28 "A verdict commit whose result was lost", "Time and
 # cost limits" (charge_lost_run charges the verdict reply too); T:39l.
 e2e_describe "the launcher stopped after the branch moved to V: pending.json names Jc and V, the verdict reply cost 0.03, the lease expired with its launcher and child gone"
@@ -721,7 +738,7 @@ sg_expect stage_succeeded "" "$SG_KEY-build-2"
 e2e_expect_equal "chore(flow): record goal verdict for #7 $VJ_JC" "$(sg_git log -1 --format='%s %P')" "HEAD's subject and parent"
 e2e_expect_equal absent "$([ -e "$SG_J/verdict/pending.json" ] && echo present || echo absent)" "J/verdict/pending.json"
 
-fe_new sg-judge6-lost-before-move
+sg_new sg-judge6-lost-before-move
 e2e_describe "the launcher stopped before the branch moved: HEAD is Jc, pending.json names Jc and a commit no ref names"
 sg_seed build 7 "d['stage_launches'] = {'build': 1}; d['holds_slot'] = True; d['sessions'] = {'build': '00000000-0000-4000-8000-000000000007'}" \
   "d['max_budget_usd'] = 0.5; d['started_at'] = '2026-11-16T00:00:00Z'; d['model'] = 'claude-opus-5-5'"
@@ -747,7 +764,7 @@ e2e_expect_equal "$VJ_JC 1" "$(tr '\n' ' ' < "$SG_IO/out/precheck.txt" 2>/dev/nu
 sg_expect stage_succeeded "" "$SG_KEY-build-2"
 e2e_expect_equal absent "$([ -e "$SG_J/verdict/pending.json" ] && echo present || echo absent)" "J/verdict/pending.json"
 
-fe_new sg-judge6-result-uncharged
+sg_new sg-judge6-result-uncharged
 e2e_describe "a whole PASS build result the launcher wrote without charging the job, with its pending stage_succeeded"
 sg_seed build 7 "d['stage_launches'] = {'build': 1}" \
   "d['max_budget_usd'] = 0.5; d['started_at'] = '2026-11-16T00:00:00Z'; d['model'] = 'claude-opus-5-5'"
@@ -771,7 +788,7 @@ e2e_expect_equal 12 "$(jq -r '.cost.stage_usd.build * 100 | round' "$SG_J/job.js
 e2e_expect_equal 20 "$(sg_rows | cut -d' ' -f1)" "the row next applies"
 
 for VJ_HALF in frozen mismatch; do
-fe_new "sg-judge6-$VJ_HALF"
+sg_new "sg-judge6-$VJ_HALF"
 e2e_describe "HEAD is V on Jc; pending.json names Jc and V; $([ "$VJ_HALF" = frozen ] && printf 'job.goal_freeze names V' || printf 'no goal_freeze, and goal_sha256 is 64 zeros'); a cause_row first build launch"
 sg_seed build
 fe_seed_spec "$SG_WT" "$SG_KEY"
@@ -795,7 +812,7 @@ fi
 if sg_run_id SG-JUDGE7; then
 VJ_T=$'| # | Criterion | Verdict | Evidence Used | Rationale |\n|---|---|---|---|---|'
 for VJ_HALF in two_overall fail_row two_rows no_table pipe escaped forged; do
-fe_new "sg-judge7-$VJ_HALF"
+sg_new "sg-judge7-$VJ_HALF"
 # Source: design-step D-28 (d) (PASS only with one PASS row per criterion;
 # a row's verdict is the one cell that is exactly a verdict word).
 e2e_describe "reply shape half: $VJ_HALF"
@@ -840,7 +857,7 @@ fi
 
 # ---------------------------------------------------------------- SG-JUDGE8
 if sg_run_id SG-JUDGE8; then
-fe_new sg-judge8-feedback
+sg_new sg-judge8-feedback
 # Source: design-step D-28 "Feedback to the next attempt".
 e2e_describe "attempt 1 is judged FAIL with a reply naming 'criterion 1: no test output'; row 39 resumes the build"
 vj_build
@@ -866,7 +883,7 @@ fi
 
 # ---------------------------------------------------------------- SG-JUDGE9
 if sg_run_id SG-JUDGE9; then
-fe_new sg-judge9-group
+sg_new sg-judge9-group
 # Source: design-step D-28 (c) (watch waits for the judge's whole group).
 e2e_describe "the judge's script leaves a child in its process group that appends to the goal file 3 s later"
 vj_build
@@ -892,7 +909,7 @@ vj_rebuild_seed() {
   rm -f "$SG_J/stage-start-head"
 }
 if sg_run_id SG-REBUILD1; then
-fe_new sg-rebuild1-later-build
+sg_new sg-rebuild1-later-build
 # Source: design-step D-13 (no count for a later build; its goal must be
 # written again), D-28 (the feedback file is removed before rewrite_in at a
 # first launch).
@@ -909,7 +926,7 @@ sg_run
 sg_expect stage_succeeded
 e2e_expect_equal 1 "$(cat "$SG_IO/out/precheck.txt" 2>/dev/null)" "test -e in/verdict-feedback.md in the worker"
 
-fe_new sg-rebuild1-writes-nothing
+sg_new sg-rebuild1-writes-nothing
 e2e_describe "a second build that writes nothing"
 vj_rebuild_seed
 fe_worker_says "worker-result=$SG_OK" worker-outputs=none
@@ -918,7 +935,7 @@ sg_run
 sg_expect stage_failed "goal_not_active achieved"
 fi
 if sg_run_id SG-REBUILD2; then
-fe_new sg-rebuild2-after-20c
+sg_new sg-rebuild2-after-20c
 # Source: design-step D-34, D-28 (the build after a row-20c approval reads
 # the approved criteria at job.spec_commit).
 e2e_describe "the build row 15 starts after row 20c: approved criteria alpha and gamma, goal_freeze set, attempt 0; the worker writes a new active goal and the evidence files and commits no code"
@@ -940,7 +957,7 @@ VJ_TPL="$E2E_PLUGIN_DIR/templates/factory/spec-approval.comment.md"
 VJ_EMPTY=$'## Specification\nThe seeded specification.\n## Factory criteria\n- [ ] alpha works\n## Design\n\n'
 VJ_CRIT="The build was judged against the criteria at 000000000000. It changed the criteria, so after approval the job builds again and that build is judged against the approved criteria."
 for VJ_HALF in over fits; do
-fe_new "sg-toolong2-$VJ_HALF"
+sg_new "sg-toolong2-$VJ_HALF"
 # Source: design-step D-13 (a build on a job that needs approval checks both
 # bodies), D-19 (the judged-criteria line), D-07 step 7.
 e2e_describe "a job that needs spec approval; the build pads the marked ## Design so the notice with the judged-criteria line is $([ "$VJ_HALF" = over ] && printf 'one character over' || printf 'exactly at') the limit"
@@ -960,6 +977,8 @@ else
 fi
 done
 fi
+
+sg_mask_ids
 
 # An id that names no scenario is reported in a scenario of its own, so the
 # failure has an artifact to go to even when no scenario ran.

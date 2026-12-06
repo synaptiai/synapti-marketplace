@@ -6,7 +6,7 @@
 # spec-approval notice length, out/pr.md, the review and rework files, the
 # build's commit count and goal checks, the removal of a stage's out/ files
 # at every launch, and the probe scratch rule; and the spec module itself
-# (SG-HASH0, SG-HASH0b, SG-REPL2). Launch scenarios run `flow-factory.sh
+# (SG-HASH0, SG-HASH0b). Launch scenarios run `flow-factory.sh
 # launch` with the worker claude stand-in, as e2e-factory-engine-launch does.
 #
 # Ways it can be wrong, written down before the checks:
@@ -27,7 +27,7 @@
 #   SO-F9  a review or rework that stopped early passes with no output
 #   SO-F10 the probe scratch rule is keyed on the directive id alone
 #   SO-F11 the spec text is not D-07's (a later capture line changed, a
-#          fenced heading ends the section), or a replace ref changes it
+#          fenced heading ends the section)
 #
 # SO_ONLY="<id> <id> ..." runs only those scenarios (ids keep the SG- prefix);
 # an id that names no scenario fails the file.
@@ -54,6 +54,23 @@ sg_run_id() {
 
 SG_OK='{"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0.05}'
 SG_FAILED='{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":1,"total_cost_usd":0.05}'
+
+# sg_mask_ids — in the scenario's artifact, each distinct sha256 (64 hex)
+# and then each distinct git object id (40 hex) left unmasked written as
+# <sha256 #k> or <id #k>, k counting from 1 in order of first appearance:
+# commit ids hold the commit's time, so they differ from run to run. Run
+# when the scenario ends (sg_new, and once at the end of the file).
+sg_mask_ids() {
+  [ -n "${E2E_ARTIFACT:-}" ] && [ -f "$E2E_ARTIFACT" ] || return 0
+  perl -0777 -pi -e 'my (%m, $k, $j);
+    s/(?<![0-9a-f])([0-9a-f]{64})(?![0-9a-f])/$m{$1} \/\/= "<sha256 #" . ++$k . ">"/ge;
+    s/(?<![0-9a-f])([0-9a-f]{40})(?![0-9a-f])/$m{$1} \/\/= "<id #" . ++$j . ">"/ge;' "$E2E_ARTIFACT"
+}
+# sg_new <name> — end the last scenario's artifact (sg_mask_ids), then fe_new.
+sg_new() {
+  sg_mask_ids
+  fe_new "$1"
+}
 
 # sg_seed <stage> [n] [job edits] [directive edits] — the scenario's main
 # checkout (README.md, src/x.txt holding x and src/a.txt holding a, then
@@ -269,7 +286,7 @@ so_world() {
 
 # ---------------------------------------------------------------- SG-RISK1
 if sg_run_id SG-RISK1; then
-fe_new sg-risk1-exit
+sg_new sg-risk1-exit
 # Source: design-step D-13 step (5) (risk_check_failed exit=<n>, no
 # J/spec/risk.json) and D-17.
 e2e_describe "a spec stage with valid outputs; flow-risk-check.sh exits 1"
@@ -281,7 +298,7 @@ sg_run
 sg_expect stage_failed "risk_check_failed exit=1"
 e2e_expect_equal absent "$([ -e "$SG_J/spec/risk.json" ] && echo present || echo absent)" "J/spec/risk.json"
 
-fe_new sg-risk1b-no-line
+sg_new sg-risk1b-no-line
 e2e_describe "a spec stage with valid outputs; flow-risk-check.sh prints STATE=ok and exits 0"
 sg_seed spec
 e2e_plugin_copy bin/flow-risk-check.sh '#!/bin/sh
@@ -294,7 +311,7 @@ fi
 
 # ---------------------------------------------------------------- SG-SPEC1, SG-SPEC2, SG-SPEC3
 if sg_run_id SG-SPEC1; then
-fe_new sg-spec1-nothing
+sg_new sg-spec1-nothing
 # Source: design-step D-13 step (5), D-33 (journal= when the blob is absent).
 e2e_describe "a spec stage writes nothing; no journal is committed in the clone"
 sg_seed spec
@@ -303,7 +320,7 @@ sg_run
 sg_expect stage_failed "spec_marker_missing section=## Specification journal=.decisions/issue-7.md"
 fi
 if sg_run_id SG-SPEC2; then
-fe_new sg-spec2-other-marker
+sg_new sg-spec2-other-marker
 # Source: design-step D-07 step 3 (a section counts only with this job's marker).
 e2e_describe "the three sections carry issue-9-j1's marker"
 sg_seed spec
@@ -314,7 +331,7 @@ sg_run
 sg_expect stage_failed "spec_marker_missing section=## Specification"
 fi
 if sg_run_id SG-SPEC3; then
-fe_new sg-spec3-files-txt
+sg_new sg-spec3-files-txt
 # Source: design-step D-11 (no .. component).
 e2e_describe "out/files.txt holds ../etc/passwd"
 sg_seed spec
@@ -330,7 +347,7 @@ if sg_run_id SG-TOOLONG1; then
 SO_TPL="$E2E_PLUGIN_DIR/templates/factory/spec-approval.comment.md"
 SO_EMPTY=$'## Specification\nThe specification.\n## Factory criteria\n- [ ] the criterion holds\n## Design\n\n'
 for SO_HALF in fits over; do
-fe_new "sg-toolong1-$SO_HALF"
+sg_new "sg-toolong1-$SO_HALF"
 # Source: design-step D-07 step 7, D-19 (the limit is on the rendered notice).
 e2e_describe "the marked ## Design is padded so the notice is exactly at the outbox limit ($SO_HALF: one character more when over)"
 sg_seed spec
@@ -347,7 +364,7 @@ fi
 # ---------------------------------------------------------------- SG-SIZE1
 if sg_run_id SG-SIZE1; then
 for SO_HALF in 0 1; do
-fe_new "sg-size1-journal-$SO_HALF"
+sg_new "sg-size1-journal-$SO_HALF"
 # Source: design-step D-07 step 1 (a blob over 1 MiB is not read).
 e2e_describe "the committed journal blob is 1 MiB plus $SO_HALF byte(s)"
 sg_seed spec
@@ -364,7 +381,7 @@ else
 fi
 done
 for SO_HALF in 0 1; do
-fe_new "sg-size1-goal-$SO_HALF"
+sg_new "sg-size1-goal-$SO_HALF"
 # Source: design-step D-13 step (5) (a goal blob of at most 256 KiB).
 e2e_describe "the build's goal file is 256 KiB plus $SO_HALF byte(s), a whole goal padded in objective.outcome"
 sg_seed build
@@ -387,7 +404,7 @@ fi
 
 # ---------------------------------------------------------------- SG-PR1
 if sg_run_id SG-PR1; then
-fe_new sg-pr1-marker
+sg_new sg-pr1-marker
 # Source: design-step D-10 (line 1 is the marker), D-13 (spec_hash_unrecorded).
 e2e_describe "an open_pr stage writes out/pr.md without its marker line"
 sg_seed open_pr
@@ -397,7 +414,7 @@ fe_worker_says "worker-result=$SG_OK" worker-outputs=none \
 sg_run
 sg_expect stage_failed "pr_md_invalid marker"
 
-fe_new sg-pr1b-valid
+sg_new sg-pr1b-valid
 e2e_describe "a valid out/pr.md after fe_seed_spec"
 sg_seed open_pr
 fe_seed_spec "$SG_WT" "$SG_KEY"
@@ -405,7 +422,7 @@ fe_worker_says "worker-result=$SG_OK"
 sg_run
 sg_expect stage_succeeded
 
-fe_new sg-pr1c-hash-null
+sg_new sg-pr1c-hash-null
 e2e_describe "a valid out/pr.md; the sections were committed by hand and job.spec_hash is null"
 sg_seed open_pr
 fe_seed_spec "$SG_WT" "$SG_KEY"
@@ -417,7 +434,7 @@ fi
 
 # ---------------------------------------------------------------- SG-BUILD1, SG-BUILD5, SG-BUILD2
 if sg_run_id SG-BUILD1; then
-fe_new sg-build1-no-change
+sg_new sg-build1-no-change
 # Source: design-step D-13 step (5) (build_no_commits).
 e2e_describe "a build that changes nothing"
 sg_seed build
@@ -426,7 +443,7 @@ sg_run
 sg_expect stage_failed build_no_commits
 fi
 if sg_run_id SG-BUILD5; then
-fe_new sg-build5-real-pipeline
+sg_new sg-build5-real-pipeline
 # Source: design-step D-13 (the count runs from J/stage-start-head, not the
 # merge base), D-14.
 e2e_describe "a spec stage succeeds through next; the build that follows writes only an active goal and the two evidence files"
@@ -455,7 +472,7 @@ e2e_expect_equal 0 "$(sg_verdicts)" "verdict judge calls"
 e2e_expect_equal 2 "$(sg_git rev-list --count refs/remotes/origin/main..HEAD)" "commits on the branch past the merge base"
 fi
 if sg_run_id SG-BUILD2; then
-fe_new sg-build2-goal-branch
+sg_new sg-build2-goal-branch
 # Source: design-step D-13 step (5) (scope.branch is the job branch).
 e2e_describe "a build commits code and writes an active goal whose scope.branch is another branch"
 sg_seed build
@@ -467,7 +484,7 @@ fi
 
 # ---------------------------------------------------------------- SG-BUILD4
 if sg_run_id SG-BUILD4; then
-fe_new sg-build4-unmarked-design
+sg_new sg-build4-unmarked-design
 # Source: design-step D-08 (build fails a ## Design without the job's marker).
 e2e_describe "the journal's ## Design has no marker (left from before); the build is otherwise valid"
 sg_seed build
@@ -485,7 +502,7 @@ fi
 
 # ---------------------------------------------------------------- SG-STALE1
 if sg_run_id SG-STALE1; then
-fe_new sg-stale1-files-txt
+sg_new sg-stale1-files-txt
 # Source: design-step D-13 (a required out/ file counts only when this
 # attempt wrote it); T:39d.
 e2e_describe "spec attempt 1 writes out/files.txt and leaves notes.txt; the row 39d relaunch writes the sections and no files.txt"
@@ -509,7 +526,7 @@ fi
 for SO_HALF in a b; do
 SO_ID=SG-STALE2; [ "$SO_HALF" = b ] && SO_ID=SG-STALE2b
 sg_run_id "$SO_ID" || continue
-fe_new "sg-stale2$SO_HALF-resume"
+sg_new "sg-stale2$SO_HALF-resume"
 # Source: design-step D-13 (out/ files removed at every launch, resume
 # included; the resume prompt's removed-outputs line); T:39.
 e2e_describe "rework attempt 1 writes out/resolution.md and out/replies.jsonl$([ "$SO_HALF" = b ] && printf ' and out/replies/901.md') then fails; row 39 resumes it"
@@ -551,7 +568,7 @@ done
 
 # ---------------------------------------------------------------- SG-STALE3
 if sg_run_id SG-STALE3; then
-fe_new sg-stale3-after-park
+sg_new sg-stale3-after-park
 # Source: design-step D-13 (a resume after a park removes the out/ files too);
 # T:43a, T:44r.
 e2e_describe "a rework's last attempt writes out/resolution.md and fails; row 43a parks the job; the person retries and the resumed worker writes nothing"
@@ -577,7 +594,7 @@ fi
 
 # ---------------------------------------------------------------- SG-STALE4
 if sg_run_id SG-STALE4; then
-fe_new sg-stale4-out-link
+sg_new sg-stale4-out-link
 # Source: design-step D-13 (real_dir_or_refuse before the removal).
 e2e_describe "before a rework launch, <io>/out is a link to a scratch folder holding files.txt, resolution.md and replies/"
 sg_seed rework 7 "d['pr'] = 12"
@@ -596,7 +613,7 @@ fi
 # ---------------------------------------------------------------- SG-HALT1
 if sg_run_id SG-HALT1; then
 for SO_STAGE in review rework; do
-fe_new "sg-halt1-$SO_STAGE"
+sg_new "sg-halt1-$SO_STAGE"
 # Source: design-step D-13 (a command that stopped on a context check writes
 # none of its outputs, so the stage fails).
 e2e_describe "a $SO_STAGE stage prints 'factory context invalid; stopping', writes no out/ file and ends with a success"
@@ -605,7 +622,7 @@ fe_worker_says "worker-result=$SG_OK" worker-outputs=none "worker-script=echo 'f
 sg_run
 if [ "$SO_STAGE" = review ]; then sg_expect stage_failed review_body_missing; else sg_expect stage_failed resolution_missing; fi
 done
-fe_new sg-halt1-resolve
+sg_new sg-halt1-resolve
 e2e_describe "a resolve stage starts a merge of branch conflict that stops on a.txt, and ends with a success"
 sg_seed resolve
 sg_commit_base a.txt one
@@ -618,7 +635,7 @@ fi
 
 # ---------------------------------------------------------------- SG-REV1
 if sg_run_id SG-REV1; then
-fe_new sg-rev1-review
+sg_new sg-rev1-review
 # Source: design-step D-13 (review-body.md; resolution.md and replies.jsonl).
 e2e_describe "a review stage writes a valid out/review-body.md"
 sg_seed review 7 "d['pr'] = 12"
@@ -626,7 +643,7 @@ fe_worker_says "worker-result=$SG_OK"
 sg_run
 sg_expect stage_succeeded
 for SO_HALF in ok zero missing empty; do
-fe_new "sg-rev1-rework-$SO_HALF"
+sg_new "sg-rev1-rework-$SO_HALF"
 case "$SO_HALF" in
   ok) SO_LINES='{"comment_id": 5, "body_file": "replies/5.md"}
 {"comment_id": 6, "body_file": "replies/6.md"}' ;;
@@ -648,7 +665,7 @@ fi
 
 # ---------------------------------------------------------------- SG-JDIR1, SG-JDIR3
 if sg_run_id SG-JDIR1; then
-fe_new sg-jdir1-outside
+sg_new sg-jdir1-outside
 # Source: design-step D-07 step 6.
 e2e_describe "journal.dir names a folder outside the main checkout in the user settings"
 sg_seed spec
@@ -659,7 +676,7 @@ sg_run
 sg_expect stage_failed journal_dir_outside_checkout
 fi
 if sg_run_id SG-JDIR3; then
-fe_new sg-jdir3-local-nothing
+sg_new sg-jdir3-local-nothing
 # Source: design-step D-33 (journal= names the path the engine read).
 e2e_describe "journal.dir is notes/journal only in the main checkout's local settings; the worker writes nothing"
 sg_seed spec
@@ -672,7 +689,7 @@ fi
 
 # ---------------------------------------------------------------- SG-DESIGN1, SG-DESIGN2
 if sg_run_id SG-DESIGN1; then
-fe_new sg-design1-empty
+sg_new sg-design1-empty
 # Source: design-step D-08 (a marked ## Design with a body line).
 e2e_describe "the marked ## Design has no body line"
 sg_seed spec
@@ -682,7 +699,7 @@ sg_run
 sg_expect stage_failed design_empty
 fi
 if sg_run_id SG-DESIGN2; then
-fe_new sg-design2-risk-at-base
+sg_new sg-design2-risk-at-base
 # Source: design-step D-17 (the risk check reads the settings at origin/<base>).
 e2e_describe "src/ is a risk area only in the project settings at origin/main (the working tree says []); out/files.txt names src/x.txt"
 SG_BASE='mkdir -p .claude && printf "{\"design\": {\"riskAreas\": [\"src/*\"]}}\n" > .claude/settings.flow.json && git add .claude && git commit -q -m risk'
@@ -699,7 +716,7 @@ fi
 
 # ---------------------------------------------------------------- SG-PRSPEC1
 if sg_run_id SG-PRSPEC1; then
-fe_new sg-prspec1-spec-edit
+sg_new sg-prspec1-spec-edit
 # Source: design-step D-13 (spec_changed_in_open_pr).
 e2e_describe "an open_pr stage rewrites the marked ## Specification and writes a valid out/pr.md"
 sg_seed open_pr
@@ -712,7 +729,7 @@ fi
 
 # ---------------------------------------------------------------- SG-SCRATCH1, SG-SCRATCH2
 if sg_run_id SG-SCRATCH1; then
-fe_new sg-scratch1-probe
+sg_new sg-scratch1-probe
 # Source: design-step D-13 (the scratch rule: probe_scratch and the id).
 e2e_describe "the P14 scratch directive (job issue-1-j1 with probe_scratch true) makes no commit and no goal"
 sg_seed build 1 "d['probe_scratch'] = True"
@@ -723,7 +740,7 @@ sg_expect stage_succeeded
 e2e_expect_equal 0 "$(sg_verdicts)" "verdict judge calls"
 fi
 if sg_run_id SG-SCRATCH2; then
-fe_new sg-scratch2-real-job
+sg_new sg-scratch2-real-job
 e2e_describe "a real job issue-1-j1 (no probe_scratch), directive issue-1-j1-build-1, no outputs"
 sg_seed build 1
 fe_worker_says "worker-result=$SG_OK" worker-outputs=none
@@ -733,7 +750,7 @@ fi
 
 # ---------------------------------------------------------------- SG-HASH0, SG-HASH0b
 if sg_run_id SG-HASH0; then
-fe_new sg-hash0-spec-text
+sg_new sg-hash0-spec-text
 # Source: design-step D-07 steps 3-5 (expected text written here by hand).
 e2e_describe "spec_text of a journal whose ## Specification has two capture lines"
 e2e_repo main
@@ -763,7 +780,7 @@ e2e_expect_equal "'## Specification\n_Captured by specification-capture on <date
   "$E2E_OUT" "spec_text"
 fi
 if sg_run_id SG-HASH0b; then
-fe_new sg-hash0b-fenced-heading
+sg_new sg-hash0b-fenced-heading
 # Source: design-step D-07 step 2 (bin/journal-read-section.sh is the reference).
 e2e_describe "a ## Specification holding a fenced block with a line ## Design"
 e2e_repo main
@@ -791,25 +808,7 @@ print('\n'.join(S.section_lines(open('$E2E_DIR/journal.md', encoding='utf-8').re
 e2e_expect_equal "$SO_REF" "$E2E_OUT" "the section, as journal-read-section.sh prints it"
 fi
 
-# ---------------------------------------------------------------- SG-REPL2
-if sg_run_id SG-REPL2; then
-fe_new sg-repl2-replaced-blob
-# Source: design-step D-32 (spec_hash reads the committed blob, not a
-# replacement).
-e2e_describe "the committed journal's ## Specification differs from the approved text; a replace ref maps its blob to the approved text"
-sg_seed spec
-mkdir -p "$SG_WT/.decisions"
-printf '## Specification\n\n<!-- flow-factory job=issue-7-j1 -->\nCommitted text.\n' > "$SG_WT/$SG_JOURNAL"
-sg_git add "$SG_JOURNAL"
-sg_git commit -q -m committed
-SO_BLOB=$(sg_git rev-parse "HEAD:$SG_JOURNAL")
-SO_APPROVED=$(printf '## Specification\n\n<!-- flow-factory job=issue-7-j1 -->\nApproved text.\n' | _fe_in_scratch git -C "$SG_WT" hash-object -w --stdin)
-sg_git replace "$SO_BLOB" "$SO_APPROVED"
-SO_WANT=$(printf '## Specification\nCommitted text.\n## Factory criteria\n<absent>\n## Design\n<absent>\n' | shasum -a 256 | cut -d' ' -f1)
-fe_py "import _flow_factory_spec as S
-print(S.spec_hash('$SG_F', '$SG_WT', '$SG_J/clone-config', 'HEAD', 7, 'issue-7-j1'))"
-e2e_expect_equal "$SO_WANT" "$E2E_OUT" "spec_hash at HEAD ($E2E_ERR)"
-fi
+sg_mask_ids
 
 # An id that names no scenario is reported in a scenario of its own, so the
 # failure has an artifact to go to even when no scenario ran.

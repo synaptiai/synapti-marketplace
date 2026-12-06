@@ -1261,7 +1261,8 @@ fe_write_goal() {
 # line per text (default: alpha works); then set job.spec_hash to their D-07
 # hash, computed by the engine's fspec.spec_hash (a seeded value, never an
 # expected one), and job.spec_commit to that commit. Sets FE_SPEC_COMMIT and
-# FE_SPEC_HASH.
+# FE_SPEC_HASH; the commit id is masked in the artifact as <seeded spec
+# commit>.
 fe_seed_spec() {
   local crits=() clone key n jdir rel j body c
   if [ "${1:-}" = --criteria ]; then
@@ -1284,6 +1285,8 @@ fe_seed_spec() {
     return 1
   fi
   FE_SPEC_COMMIT=$(_fe_in_scratch git -C "$clone" rev-parse HEAD)
+  # The commit id holds the commit's time: written as a fixed token.
+  fe_mask_text "$FE_SPEC_COMMIT" "<seeded spec commit>"
   j="$(fe_factory_dir)/jobs/issue-$n"
   fe_py "import _flow_factory_spec as S
 print(S.spec_hash('$(fe_factory_dir)', '$clone', '$j/clone-config', 'HEAD', $n, '$key'))"
@@ -1675,9 +1678,17 @@ fe_fake_launcher() {
 # First fe_mask_intents: each comment intent's sha256 is checked against the
 # one computed here and masked, so the events lines repeat between runs.
 fe_art_state() {
-  local j f
+  local j f k v
   j="$(fe_factory_dir)/jobs/issue-$1"
   fe_mask_intents "$1"
+  # A build result's verdict object names commits and a goal sha256 whose
+  # values hold the run's times (phase 1d): each written as a fixed token.
+  for f in "$j"/results/*.json; do
+    [ -f "$f" ] || continue
+    while IFS='	' read -r k v; do
+      [ -n "$v" ] && fe_mask_text "$v" "<verdict $k of ${f##*/}>"
+    done < <(jq -r '(.verdict // {}) | to_entries[] | select(.key == "commit" or .key == "judged_head" or .key == "goal_sha256") | select(.value | type == "string") | "\(.key)\t\(.value)"' "$f" 2>/dev/null)
+  done
   {
     printf -- '--- state of job issue-%s\n' "$1"
     for f in "$j/job.json" "$j"/pending/* "$j"/directives/* "$j"/results/*; do

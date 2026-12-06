@@ -21,7 +21,8 @@
 #          that changed passes, or one that did not change fails
 #   SG-F5  a spec or open_pr stage that commits code passes; a relaunch
 #          takes a new baseline that already holds the failed attempt's
-#          commit; a replace ref changes what the engine reads (D-32)
+#          commit; a replace ref changes what the engine reads or hashes
+#          (D-32; SG-REPL1, SG-REPL2)
 #   SG-F6  the finalize commit runs before the question check, commits a
 #          staged path it was not given, or takes the engine's empty
 #          identity instead of the person's (D-15)
@@ -61,6 +62,23 @@ sg_run_id() {
 
 SG_OK='{"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0.05}'
 SG_FAILED='{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":1,"total_cost_usd":0.05}'
+
+# sg_mask_ids — in the scenario's artifact, each distinct sha256 (64 hex)
+# and then each distinct git object id (40 hex) left unmasked written as
+# <sha256 #k> or <id #k>, k counting from 1 in order of first appearance:
+# commit ids hold the commit's time, so they differ from run to run. Run
+# when the scenario ends (sg_new, and once at the end of the file).
+sg_mask_ids() {
+  [ -n "${E2E_ARTIFACT:-}" ] && [ -f "$E2E_ARTIFACT" ] || return 0
+  perl -0777 -pi -e 'my (%m, $k, $j);
+    s/(?<![0-9a-f])([0-9a-f]{64})(?![0-9a-f])/$m{$1} \/\/= "<sha256 #" . ++$k . ">"/ge;
+    s/(?<![0-9a-f])([0-9a-f]{40})(?![0-9a-f])/$m{$1} \/\/= "<id #" . ++$j . ">"/ge;' "$E2E_ARTIFACT"
+}
+# sg_new <name> — end the last scenario's artifact (sg_mask_ids), then fe_new.
+sg_new() {
+  sg_mask_ids
+  fe_new "$1"
+}
 
 # sg_seed <stage> [n] [job edits] [directive edits] — the scenario's main
 # checkout (README.md, src/x.txt holding x and src/a.txt holding a, then
@@ -299,7 +317,7 @@ EOF
 
 # ---------------------------------------------------------------- SG-FIN1
 if sg_run_id SG-FIN1; then
-fe_new sg-fin1-finalize
+sg_new sg-fin1-finalize
 # Source: design-step D-15 (one commit of the allowed paths with the fixed
 # message, no trailer) and D-28 (f) (the verdict commit on top).
 e2e_describe "a build that changes only the journal and leaves an active goal (with a code commit and the two evidence files) is finalized and then judged PASS"
@@ -317,7 +335,7 @@ fi
 
 # ---------------------------------------------------------------- SG-DIRTY1
 if sg_run_id SG-DIRTY1; then
-fe_new sg-dirty1-tracked
+sg_new sg-dirty1-tracked
 # Source: design-step D-13 step (4), D-14 (the fact and the check list the
 # same paths), T:39d.
 e2e_describe "a build leaves tracked src/x.txt modified; next then sees tree_dirty"
@@ -337,7 +355,7 @@ fi
 
 # ---------------------------------------------------------------- SG-DIRTY2, SG-DIRTY2b
 if sg_run_id SG-DIRTY2; then
-fe_new sg-dirty2-other-journal
+sg_new sg-dirty2-other-journal
 # Source: design-step D-14 (paths compared whole, never by prefix); risk row 5.
 e2e_describe "job issue 1 leaves .decisions/issue-12.md modified"
 sg_seed build 1
@@ -347,7 +365,7 @@ sg_run
 sg_expect stage_failed "tree_dirty .decisions/issue-12.md"
 fi
 if sg_run_id SG-DIRTY2b; then
-fe_new sg-dirty2b-journal-twin
+sg_new sg-dirty2b-journal-twin
 # Source: design-step D-14 (whole paths); risk row 5's twin.
 e2e_describe "job issue 1 leaves an untracked .decisions/issue-1.md.orig"
 sg_seed build 1
@@ -358,7 +376,7 @@ fi
 
 # ---------------------------------------------------------------- SG-DIRTY3
 if sg_run_id SG-DIRTY3; then
-fe_new sg-dirty3-untracked
+sg_new sg-dirty3-untracked
 # Source: design-step D-14 (untracked files count); risk row 5.
 e2e_describe "a build leaves an untracked notes.txt"
 sg_seed build
@@ -369,7 +387,7 @@ fi
 
 # ---------------------------------------------------------------- SG-DIRTY4
 if sg_run_id SG-DIRTY4; then
-fe_new sg-dirty4-rename
+sg_new sg-dirty4-rename
 # Source: design-step D-14 (both paths of an R record count).
 e2e_describe "the worker deletes the journal, runs git mv src/a.txt onto the journal path (a staged rename onto the allowed path), and puts src/a.txt back in the working tree, so only the R record names src/a.txt"
 sg_seed build
@@ -387,7 +405,7 @@ fi
 
 # ---------------------------------------------------------------- SG-DIRTY5
 if sg_run_id SG-DIRTY5; then
-fe_new sg-dirty5-deleted
+sg_new sg-dirty5-deleted
 # Source: design-step D-14 (deletions count).
 e2e_describe "a build deletes tracked src/x.txt"
 sg_seed build
@@ -398,7 +416,7 @@ fi
 
 # ---------------------------------------------------------------- SG-DIRTY6, SG-DIRTY7
 if sg_run_id SG-DIRTY6; then
-fe_new sg-dirty6-skip-worktree
+sg_new sg-dirty6-skip-worktree
 # Source: design-step D-14 (the index-flag check names the cause).
 e2e_describe "the worker marks src/x.txt skip-worktree and edits it"
 sg_seed build
@@ -407,7 +425,7 @@ sg_run
 sg_expect stage_failed "index_flags src/x.txt"
 fi
 if sg_run_id SG-DIRTY7; then
-fe_new sg-dirty7-assume-unchanged
+sg_new sg-dirty7-assume-unchanged
 # Source: design-step D-14.
 e2e_describe "the worker marks src/x.txt assume-unchanged and edits it"
 sg_seed build
@@ -418,7 +436,7 @@ fi
 
 # ---------------------------------------------------------------- SG-DIRTY8
 if sg_run_id SG-DIRTY8; then
-fe_new sg-dirty8-forged-index
+sg_new sg-dirty8-forged-index
 # Source: design-step D-14 (the engine-built index; reset_and_clean runs
 # read-tree HEAD first); T:39d.
 e2e_describe "the worker edits src/x.txt, stages it with an old mtime and points the index entry back at HEAD's blob, so git status in the clone shows nothing"
@@ -440,7 +458,7 @@ fi
 
 # ---------------------------------------------------------------- SG-DIRTY10
 if sg_run_id SG-DIRTY10; then
-fe_new sg-dirty10-forged-claude-md
+sg_new sg-dirty10-forged-claude-md
 # Source: design-step D-14 (prelaunch_config_loading reads an engine-built
 # index); 1c's launch check, _flow_factory_launch.py worker_config_loading.
 e2e_describe "after a build succeeded, the test edits tracked CLAUDE.md in the clone and forges its index entry; the next launch is refused"
@@ -467,7 +485,7 @@ fi
 
 # ---------------------------------------------------------------- SG-CONF1
 if sg_run_id SG-CONF1; then
-fe_new sg-conf1-ignored-settings
+sg_new sg-conf1-ignored-settings
 # Source: design-step D-14 (an ignored config-loading file fails the stage).
 e2e_describe ".gitignore lists .claude/settings.local.json; the build writes it"
 SG_BASE='printf ".claude/settings.local.json\n" > .gitignore && git add .gitignore && git commit -q -m ignore'
@@ -477,7 +495,7 @@ fe_worker_says "worker-result=$SG_OK" worker-outputs=none "worker-script=mkdir -
 sg_run
 sg_expect stage_failed "config_path_written .claude/settings.local.json"
 
-fe_new sg-conf1b-nested-ignore
+sg_new sg-conf1b-nested-ignore
 e2e_describe "src/.gitignore holds *; the build writes src/CLAUDE.md"
 SG_BASE='printf "*\n" > src/.gitignore && git add -f src/.gitignore && git commit -q -m ignore'
 sg_seed build
@@ -489,7 +507,7 @@ fi
 
 # ---------------------------------------------------------------- SG-CONF2
 if sg_run_id SG-CONF2; then
-fe_new sg-conf2-written-after
+sg_new sg-conf2-written-after
 # Source: design-step D-14 (1c's launch check is the check for a write after
 # the stage); _flow_factory_launch.py worker_config_loading;
 # _flow_factory_next.py BOUNDED_REFUSALS.
@@ -516,7 +534,7 @@ fi
 
 # ---------------------------------------------------------------- SG-CONF3
 if sg_run_id SG-CONF3; then
-fe_new sg-conf3-bootstrap-unchanged
+sg_new sg-conf3-bootstrap-unchanged
 # Source: design-step D-14 (a bootstrap-listed file with its recorded sha256
 # does not count); _flow_factory_prepare.py J/bootstrap-config-loading.json.
 e2e_describe ".gitignore lists node_modules/; the clone holds an ignored node_modules/p/CLAUDE.md that prepare listed; the build leaves it unchanged"
@@ -532,7 +550,7 @@ fe_verdict_says PASS
 sg_run
 sg_expect stage_succeeded
 
-fe_new sg-conf3b-bootstrap-changed
+sg_new sg-conf3b-bootstrap-changed
 e2e_describe "the same, and the build appends a line to node_modules/p/CLAUDE.md"
 sg_seed build
 unset SG_BASE
@@ -547,7 +565,7 @@ fi
 
 # ---------------------------------------------------------------- SG-SPEC4
 if sg_run_id SG-SPEC4; then
-fe_new sg-spec4-goal-in-spec
+sg_new sg-spec4-goal-in-spec
 # Source: design-step D-14 (spec may leave only the journal); T:39d.
 e2e_describe "a spec stage writes valid outputs and also an achieved goal file"
 sg_seed spec
@@ -564,7 +582,7 @@ fi
 
 # ---------------------------------------------------------------- SG-COMMIT1, SG-COMMIT2
 if sg_run_id SG-COMMIT1; then
-fe_new sg-commit1-spec-commits-code
+sg_new sg-commit1-spec-commits-code
 # Source: design-step D-14 (committed paths of spec and open_pr).
 e2e_describe "a spec stage commits src/x.txt itself, writes valid outputs and leaves the tree clean but for the journal"
 sg_seed spec
@@ -573,7 +591,7 @@ sg_run
 sg_expect stage_failed "stage_committed src/x.txt"
 fi
 if sg_run_id SG-COMMIT2; then
-fe_new sg-commit2-open-pr-commits-code
+sg_new sg-commit2-open-pr-commits-code
 e2e_describe "an open_pr stage commits src/x.txt itself and writes a valid out/pr.md"
 sg_seed open_pr
 fe_seed_spec "$SG_WT" "$SG_KEY"
@@ -584,7 +602,7 @@ fi
 
 # ---------------------------------------------------------------- SG-COMMIT3
 if sg_run_id SG-COMMIT3; then
-fe_new sg-commit3-baseline-kept
+sg_new sg-commit3-baseline-kept
 # Source: design-step D-14 (the baseline is written only at a cause_row first
 # or 52e launch, or when missing); T:39d.
 e2e_describe "spec attempt 1 commits src/x.txt and leaves notes.txt; the row 39d relaunch writes valid outputs"
@@ -603,7 +621,7 @@ fi
 
 # ---------------------------------------------------------------- SG-REPL1
 if sg_run_id SG-REPL1; then
-fe_new sg-repl1-replace-baseline
+sg_new sg-repl1-replace-baseline
 # Source: design-step D-32 (the engine's git reads no replace refs).
 e2e_describe "a spec stage commits src/x.txt, writes valid outputs, then replaces its baseline commit with a commit whose tree holds this src/x.txt"
 sg_seed spec
@@ -616,7 +634,7 @@ fi
 
 # ---------------------------------------------------------------- SG-BRANCH1, SG-BRANCH2
 if sg_run_id SG-BRANCH1; then
-fe_new sg-branch1-other-branch
+sg_new sg-branch1-other-branch
 # Source: design-step D-13 step (0).
 e2e_describe "a build leaves the clone on branch other, with a valid goal and a commit"
 sg_seed build
@@ -627,7 +645,7 @@ sg_run
 sg_expect stage_failed "branch_moved refs/heads/other"
 fi
 if sg_run_id SG-BRANCH2; then
-fe_new sg-branch2-detached
+sg_new sg-branch2-detached
 e2e_describe "a spec stage leaves HEAD detached"
 sg_seed spec
 fe_worker_says "worker-result=$SG_OK" "worker-script=git checkout -q --detach"
@@ -637,7 +655,7 @@ fi
 
 # ---------------------------------------------------------------- SG-ONLY1
 if sg_run_id SG-ONLY1; then
-fe_new sg-only1-commit-only
+sg_new sg-only1-commit-only
 # Source: design-step D-15 (commit --only commits the named paths and leaves
 # everything else staged).
 e2e_describe "commit_only with the journal path while src/y.txt is staged"
@@ -655,7 +673,7 @@ fi
 
 # ---------------------------------------------------------------- SG-ORDER1
 if sg_run_id SG-ORDER1; then
-fe_new sg-order1-question-first
+sg_new sg-order1-question-first
 # Source: design-step D-13 (stage_checks runs after question_rules, only on a
 # success).
 e2e_describe "a build stores a Blocking: yes question with no answer and leaves the journal changed"
@@ -672,7 +690,7 @@ fi
 
 # ---------------------------------------------------------------- SG-ID1
 if sg_run_id SG-ID1; then
-fe_new sg-id1-person-identity
+sg_new sg-id1-person-identity
 # Source: design-step D-15 (the finalize commit runs with the job's gh
 # gitconfig, written from the person's global git config).
 e2e_describe "the main checkout's identity is only in its local config; the person's global git config names Person One; the clone has no identity of its own"
@@ -690,7 +708,7 @@ fi
 
 # ---------------------------------------------------------------- SG-EXC1
 if sg_run_id SG-EXC1; then
-fe_new sg-exc1-config-changed
+sg_new sg-exc1-config-changed
 # Source: design-step D-13 (any exception fails the stage closed).
 e2e_describe "the worker overwrites the clone's .git/index with bytes git cannot read, so the engine's git fails in the stage checks (the question check reads no index)"
 sg_seed build
@@ -701,7 +719,7 @@ fi
 
 # ---------------------------------------------------------------- SG-JDIR2
 if sg_run_id SG-JDIR2; then
-fe_new sg-jdir2-local-journal-dir
+sg_new sg-jdir2-local-journal-dir
 # Source: design-step D-33, D-14 (the clean-tree check runs first and names
 # the path the engine expected).
 e2e_describe "journal.dir is notes/journal only in the main checkout's .claude/settings.flow.local.json; the worker writes its sections to .decisions/issue-7.md"
@@ -715,7 +733,7 @@ fi
 
 # ---------------------------------------------------------------- SG-ENV1
 if sg_run_id SG-ENV1; then
-fe_new sg-env1-branch-newline
+sg_new sg-env1-branch-newline
 # Source: map-design 8.4 (each job.env line NAME=value, no newline).
 e2e_describe "job.json's branch holds a newline"
 sg_seed build
@@ -726,6 +744,28 @@ e2e_expect_line "FACTORY_REFUSED=in_env_invalid FLOW_FACTORY_BRANCH directive=$S
 e2e_expect_equal 5 "$E2E_RC" "launch exit status"
 e2e_expect_equal 0 "$(sg_launches)" "claude launches"
 fi
+
+# ---------------------------------------------------------------- SG-REPL2
+if sg_run_id SG-REPL2; then
+sg_new sg-repl2-replaced-blob
+# Source: design-step D-32 (spec_hash reads the committed blob, not a
+# replacement).
+e2e_describe "the committed journal's ## Specification differs from the approved text; a replace ref maps its blob to the approved text"
+sg_seed spec
+mkdir -p "$SG_WT/.decisions"
+printf '## Specification\n\n<!-- flow-factory job=issue-7-j1 -->\nCommitted text.\n' > "$SG_WT/$SG_JOURNAL"
+sg_git add "$SG_JOURNAL"
+sg_git commit -q -m committed
+SO_BLOB=$(sg_git rev-parse "HEAD:$SG_JOURNAL")
+SO_APPROVED=$(printf '## Specification\n\n<!-- flow-factory job=issue-7-j1 -->\nApproved text.\n' | _fe_in_scratch git -C "$SG_WT" hash-object -w --stdin)
+sg_git replace "$SO_BLOB" "$SO_APPROVED"
+SO_WANT=$(printf '## Specification\nCommitted text.\n## Factory criteria\n<absent>\n## Design\n<absent>\n' | shasum -a 256 | cut -d' ' -f1)
+fe_py "import _flow_factory_spec as S
+print(S.spec_hash('$SG_F', '$SG_WT', '$SG_J/clone-config', 'HEAD', 7, 'issue-7-j1'))"
+e2e_expect_equal "$SO_WANT" "$E2E_OUT" "spec_hash at HEAD ($E2E_ERR)"
+fi
+
+sg_mask_ids
 
 # An id that names no scenario is reported in a scenario of its own, so the
 # failure has an artifact to go to even when no scenario ran.
