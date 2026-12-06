@@ -429,14 +429,18 @@ JOURNAL_ONLY_STAGES = ("spec",)
 NOTHING_ALLOWED_STAGES = ("verdict",)
 
 
-def _excludes(fdir):
+def _excludes(fdir, n=None, goal_id=None, stage="prepare"):
     """The pathspecs a dirty-path listing leaves out: the prepare ignore
-    list (ignore_lines, a folder line as <folder>/**) and runs/. glob magic,
-    so `*` does not match `/`, as in an info/exclude line."""
+    list (ignore_lines, a folder line as <folder>/**) and runs/; with n, also
+    the stage's allowed paths (allowed_paths; prepare's post-bootstrap
+    status passes n and goal_id). glob magic, so `*` does not match `/`, as
+    in an info/exclude line."""
     _, runtime = _flow_dirs(fdir)
     r = _glob_escape(runtime)
     pats = [x + "**" if x.endswith("/") else x for x in ignore_lines(fdir)]
     out = pats[:3] + [f"{r}/runs/**"] + pats[3:]
+    if n is not None:
+        out += [_glob_escape(p) for p in allowed_paths(fdir, n, goal_id, stage)]
     return [f":(exclude,glob){p}" for p in out]
 
 
