@@ -1093,6 +1093,41 @@ e2e_expect_equal 0 "$E2E_RC" "exit status (worker-on-answer continue, with a res
 e2e_expect_equal absent "$([ -e "$E2E_BIN/await.log" ] && echo present || echo absent)" "await.log after a script exit 99"
 fi
 
+if fh_run hs6; then
+_flow_test_begin "factory helpers: a build success writes default outputs only with the three launch variables, one new commit per launch (H-S6)"
+fe_new fh-worker-default-outputs
+# Source: plan W2-2 step 4 (i) and (ii): the default outputs need
+# FLOW_FACTORY_IO, FLOW_FACTORY_GOAL_ID and FLOW_FACTORY_BRANCH, and
+# factory-build.txt holds the directive id and the launch number, so a second
+# launch's commit is not empty.
+e2e_describe "two stand-in runs in one clone with the three variables set and a worker-result success; then one run without FLOW_FACTORY_GOAL_ID"
+e2e_repo main
+fh_clone c7
+mkdir -p "$E2E_DIR/io7/out"
+FH_BASE7=$(git -C "$E2E_DIR/c7" rev-parse HEAD)
+fe_worker_says 'worker-result={"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0}'
+fh_build_run() {
+  _e2e_exec env FLOW_FACTORY_JOB_KEY=issue-7-j1 FLOW_FACTORY_DIRECTIVE=issue-7-j1-build-1 FLOW_FACTORY_ISSUE=7 \
+    FLOW_FACTORY_IO="$E2E_DIR/io7" FLOW_FACTORY_BRANCH=feature/issue-7-x-2 "$@" bash -c \
+    'cd "$1" && exec "$2" -p --session-id 11111111-2222-4333-8444-555555555555 --output-format stream-json < /dev/null' \
+    _ "$E2E_DIR/c7" "$E2E_BIN/claude"
+}
+fh_build_run FLOW_FACTORY_GOAL_ID=issue-7-f2
+e2e_expect_equal 0 "$E2E_RC" "run 1's exit status"
+fh_build_run FLOW_FACTORY_GOAL_ID=issue-7-f2
+e2e_expect_equal 0 "$E2E_RC" "run 2's exit status"
+e2e_expect_equal 2 "$(git -C "$E2E_DIR/c7" rev-list --count "$FH_BASE7..HEAD" 2>&1)" "new commits after two runs"
+e2e_expect_equal "issue-7-j1-build-1;2;" "$(tr '\n' ';' < "$E2E_DIR/c7/factory-build.txt")" "factory-build.txt after run 2"
+e2e_expect_equal "active feature/issue-7-x-2 issue-7-f2" \
+  "$(sed -n -e 's/^  status: //p' -e 's/^  id: //p' -e 's/^  branch: //p' "$E2E_DIR/c7/.flow/goals/issue-7-f2.goal.yaml" | sort | tr '\n' ' ' | sed 's/ $//')" \
+  "the goal file's status, id and branch"
+e2e_expect_equal "yes yes" "$([ -s "$E2E_DIR/io7/out/verdict-bundle.md" ] && echo yes || echo no) $([ -s "$E2E_DIR/io7/out/verdict-holdout.md" ] && echo yes || echo no)" "the two evidence files"
+FH_HEAD7=$(git -C "$E2E_DIR/c7" rev-parse HEAD)
+fh_build_run FLOW_FACTORY_GOAL_ID=
+e2e_expect_equal 0 "$E2E_RC" "run 3's exit status"
+e2e_expect_equal "$FH_HEAD7" "$(git -C "$E2E_DIR/c7" rev-parse HEAD)" "HEAD after a run without FLOW_FACTORY_GOAL_ID"
+fi
+
 if fh_run hd1; then
 _flow_test_begin "factory helpers: fe_detached --timeout bounds the command and records 124 (H-D1)"
 fe_new fh-detached-timeout

@@ -1392,7 +1392,11 @@ class JobPass:
         dirty = False
         if found is None:
             try:
-                dirty = fgit.tree_dirty(self.paths.fdir, wt, copy_dir, self.n, self.job.get("goal_id"))
+                # The job's state is the stage whose allowed paths apply
+                # (design-step D-14), so the fact and the launcher's
+                # clean-tree check list the same paths.
+                dirty = fgit.tree_dirty(self.paths.fdir, wt, copy_dir, self.n, self.job.get("goal_id"),
+                                        self.job.get("state"))
             except fgit.CloneConfigChanged as e:
                 found = ("config", e.file, e.key)
             except fgit.GitFailed as e:
@@ -2442,7 +2446,26 @@ class JobPass:
         return gone
 
     def charged(self, job, did):
-        return any(isinstance(r, dict) and r.get("directive") == did for r in (job.get("cost") or {}).get("runs") or [])
+        """Whether the run of directive did is charged in job: a cost.runs
+        entry for it whose basis is not verdict_judge (the verdict judge's
+        cost is a run of its own, design-step D-28, counted by
+        verdict_charged)."""
+        return any(isinstance(r, dict) and r.get("directive") == did and r.get("basis") != "verdict_judge"
+                   for r in (job.get("cost") or {}).get("runs") or [])
+
+    def verdict_charged(self, job, did):
+        return any(isinstance(r, dict) and r.get("directive") == did and r.get("basis") == "verdict_judge"
+                   for r in (job.get("cost") or {}).get("runs") or [])
+
+    def add_verdict_charge(self, new, did, stage, usd):
+        """The verdict judge's cost as its own run (design-step D-28): a
+        cost.runs entry and a charge event with session_id null and basis
+        verdict_judge, once; cost.dearest_turn_usd as it stands goes into the
+        event and does not change."""
+        if usd is None or self.verdict_charged(new, did):
+            return
+        self.add_charge(new, did, stage, None, {"charged_usd": usd, "basis": "verdict_judge", "total_cost_usd": usd,
+                                                "since_last_usd": None}, None)
 
     def add_charge(self, new, did, stage, sid, charge, dearest):
         """Add one run's charge to new (cost.usd_total, stage_usd, runs,
@@ -2505,6 +2528,25 @@ class JobPass:
                                  jobs.turn_allowance(new))
         stage = directive.get("stage") or self.job["state"]
         self.add_charge(new, did, stage, self.stream_session(did, directive), charge, None)
+        # A build whose launcher was lost after the verdict judge replied:
+        # the reply's cost too (design-step D-28, Time and cost limits).
+        self.add_verdict_charge(new, did, stage, self.lost_verdict_cost(did))
+
+    def lost_verdict_cost(self, did):
+        """The total_cost_usd of <results dir>/<did>.verdict.json when it is
+        a JSON object with a number there (read with the judge reply's cap),
+        else None."""
+        path = os.path.join(self.jdir, "results", did + ".verdict.json")
+        if _linked_dir(os.path.join(self.jdir, "results")) or os.path.islink(path) or not os.path.isfile(path):
+            return None
+        try:
+            with open(path, "rb") as f:
+                raw = f.read(4 * 1024 * 1024 + 1)
+            obj = json.loads(raw.decode("utf-8")) if len(raw) <= 4 * 1024 * 1024 else None
+        except (OSError, ValueError, UnicodeDecodeError):
+            return None
+        cost = ff.cost_number(obj.get("total_cost_usd")) if isinstance(obj, dict) else None
+        return jobs.usd(cost) if cost is not None else None
 
     # the sync's writes (B14 step 1, plan 3.2) ---------------------------------
     def sync_writes(self):
@@ -2760,21 +2802,31 @@ class JobPass:
 
     def charge_from_result(self, did):
         """A result the launcher wrote without charging the job (its bare
-        result after a failure): charge it now from the result's own charge,
-        once."""
-        if self.charged(self.job, did):
-            return
+        result after a failure, or a result whose charge it never applied):
+        charge it now from the result's own charge, once, and its verdict
+        judge's cost (verdict.charged_usd) as a run of its own, once."""
         result = _read_json(_result_path(self.paths, self.n, did))
-        if not isinstance(result, dict) or result.get("charged_usd") is None or not result.get("charge_basis"):
+        if not isinstance(result, dict):
+            return
+        verdict = result.get("verdict") if isinstance(result.get("verdict"), dict) else {}
+        vcost = verdict.get("charged_usd")
+        worker = not self.charged(self.job, did) and result.get("charged_usd") is not None \
+            and bool(result.get("charge_basis"))
+        judge = vcost is not None and not self.verdict_charged(self.job, did)
+        if not worker and not judge:
             return
         directive = _read_json(_directive_path(self.paths, self.n, did)) or {}
         stage = directive.get("stage") or self.job["state"]
         sid = result.get("session_id") if isinstance(result.get("session_id"), str) else None
         new = dict(self.job)
         new["cost"] = json.loads(json.dumps(jobs._jsonable(self.job.get("cost") or {})))
-        self.add_charge(new, did, stage, sid, {"charged_usd": result["charged_usd"], "basis": result["charge_basis"],
-                                               "total_cost_usd": result.get("total_cost_usd"),
-                                               "since_last_usd": result.get("since_last_usd")}, None)
+        if worker:
+            self.add_charge(new, did, stage, sid, {"charged_usd": result["charged_usd"],
+                                                   "basis": result["charge_basis"],
+                                                   "total_cost_usd": result.get("total_cost_usd"),
+                                                   "since_last_usd": result.get("since_last_usd")}, None)
+        if judge:
+            self.add_verdict_charge(new, did, stage, jobs.usd(vcost))
         new["updated_at"] = ff.utc_now()
         jobs.write_job(self.paths, new)
         self.job = new
@@ -2886,6 +2938,9 @@ class JobPass:
         sid = record.get("session_id") if isinstance(record.get("session_id"), str) else None
         if not self.charged(new, did):
             self.add_charge(new, did, stage, sid, charge, jobs.dearest_turn(stream))
+        verdict = record.get("verdict") if isinstance(record.get("verdict"), dict) else {}
+        if verdict.get("charged_usd") is not None:
+            self.add_verdict_charge(new, did, stage, jobs.usd(verdict["charged_usd"]))
         new["updated_at"] = ff.utc_now()
         jobs.write_job(self.paths, new)
         self.job = new
@@ -2904,6 +2959,13 @@ class JobPass:
                 jobs.store_pending(self.paths, self.n, event, args, "launcher", caller, {})
         elif record.get("outcome") == "usage_limit":
             self.pause_usage()
+        # The PASS result is applied: its verdict commit is no longer lost
+        # (design-step D-28), so J/verdict/pending.json goes last.
+        if verdict.get("overall") == "PASS" and verdict.get("commit"):
+            try:
+                os.unlink(os.path.join(self.jdir, "verdict", "pending.json"))
+            except FileNotFoundError:
+                pass
         return "drop"
 
     def pause_usage(self):

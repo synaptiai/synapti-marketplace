@@ -17,7 +17,17 @@ So every command here:
   (J/clone-config/). Any difference, a missing copy, or a file that cannot
   be read raises CloneConfigChanged(file, key), and no git command runs in
   the clone. The comparison itself reads each file with `git config --file`
-  run outside the clone.
+  run outside the clone;
+- reads no replace refs (GIT_NO_REPLACE_OBJECTS=1, design-step D-32): a
+  worker can write .git/refs/replace/, and replace refs are not pushed, so
+  without it the engine would hash, compare and commit on objects the branch
+  does not hold.
+
+What a stage left in a clone is listed through an index the engine builds
+(`read-tree HEAD` into a temporary file, design-step D-14), never through
+the clone's own .git/index, which the worker can write: a fresh index holds
+no stat data, no skip-worktree or assume-unchanged flag and no untracked
+cache, so git compares every tracked file by content.
 
 Every git step whose exit status is not 0, or that gets no answer, raises
 GitFailed: a failed status is never read as a clean tree, and a failed
@@ -31,7 +41,19 @@ API:
       -> (rc, out, err)
   config_changed(clone, copy_dir) -> (file, key) or None
   ignore_lines(fdir) -> [info/exclude line, ...]
-  tree_dirty(fdir, clone, copy_dir, n, goal_id) -> bool
+  git_bytes(fdir, args, cwd, clone=None, copy_dir=None, input=None, timeout=60, extra_env=None)
+      -> (rc, out bytes, err text)
+  journal_path(fdir, n) -> path or None
+  goal_path(fdir, goal_id) -> path or None
+  allowed_paths(fdir, n, goal_id, stage) -> [path, ...]
+  is_allowed(path, allowed) -> bool
+  dirty_paths(fdir, clone, copy_dir, n, goal_id, stage, keep_allowed=False) -> [path, ...]
+  tree_dirty(fdir, clone, copy_dir, n, goal_id, stage) -> bool
+  committed_paths(fdir, clone, copy_dir, start, head="HEAD") -> [path, ...]
+  index_flagged(fdir, clone, copy_dir) -> [path, ...]
+  commit_only(fdir, clone, copy_dir, paths, gitconfig, empty_hooks, message) -> sha
+  finalize(fdir, clone, copy_dir, n, goal_id, stage, empty_hooks, gitconfig)
+      -> ("ok", sha or None) | ("dirty", [path, ...], detail) | ("failed", first error line)
   nested_repositories(fdir, clone) -> [clone-relative path, ...]
   snapshot(fdir, clone, copy_dir, n, reason) -> ref
   reset_and_clean(fdir, clone, copy_dir)
@@ -174,7 +196,7 @@ def git_env(fdir):
     gdir = _git_dir(fdir)
     env = {k: v for k, v in os.environ.items() if k not in DROPPED_VARS}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.path.join(gdir, "global.config"),
-               GIT_TERMINAL_PROMPT="0")
+               GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1")
     return env
 
 
@@ -268,11 +290,8 @@ def _run(argv, cwd, env, timeout, bounded=False):
     return proc.returncode, out, err
 
 
-def git(fdir, args, cwd, clone=None, copy_dir=None, timeout=60, extra_env=None, bounded=False):
-    """Run the real git with the engine's flags and environment. With clone,
-    compare its config with copy_dir first and raise CloneConfigChanged on
-    any difference, running nothing. extra_env is added after git_env (the
-    snapshot's temporary index and identity)."""
+def _prepared_env(fdir, cwd, clone, copy_dir, extra_env):
+    """git()'s config compare and environment (see git)."""
     if clone is not None:
         changed = _compare(clone, copy_dir)
         if changed is not None:
@@ -286,7 +305,46 @@ def git(fdir, args, cwd, clone=None, copy_dir=None, timeout=60, extra_env=None, 
         env.update(GIT_DIR=gitdir, GIT_COMMON_DIR=gitdir, GIT_WORK_TREE=os.path.abspath(clone))
     if extra_env:
         env.update(extra_env)
+    return env
+
+
+def git(fdir, args, cwd, clone=None, copy_dir=None, timeout=60, extra_env=None, bounded=False):
+    """Run the real git with the engine's flags and environment. With clone,
+    compare its config with copy_dir first and raise CloneConfigChanged on
+    any difference, running nothing. extra_env is added after git_env (the
+    snapshot's temporary index and identity)."""
+    env = _prepared_env(fdir, cwd, clone, copy_dir, extra_env)
     return _run(git_argv(fdir, args), cwd, env, timeout, bounded)
+
+
+def _run_bytes(argv, cwd, env, timeout, data):
+    """(rc, stdout bytes, stderr text): _run with stdin a pipe fed data and
+    stdout read as bytes, never decoded (so no CR is turned into LF)."""
+    timeout = p0.CALL_TIMEOUT["seconds"] or timeout
+    try:
+        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, start_new_session=True)
+    except OSError as e:
+        return None, b"", type(e).__name__
+    with proc:
+        try:
+            out, err = proc.communicate(input=data or b"", timeout=timeout)
+        except subprocess.TimeoutExpired:
+            p0.kill_group(proc)
+            return None, b"", f"{p0.TIMED_OUT} {timeout} s"
+        except BaseException:
+            p0.kill_group(proc)
+            raise
+    return proc.returncode, out, err.decode("utf-8", "surrogateescape")
+
+
+def git_bytes(fdir, args, cwd, clone=None, copy_dir=None, input=None, timeout=60, extra_env=None):
+    """git() for a read whose bytes are compared or hashed: the same config
+    compare, environment, GIT_DIR pinning and argv, with stdin a pipe fed
+    input (bytes; empty when None) and stdout returned as bytes. Like git()
+    it never raises on a non-zero exit: (rc, stdout bytes, stderr text)."""
+    env = _prepared_env(fdir, cwd, clone, copy_dir, extra_env)
+    return _run_bytes(git_argv(fdir, args), cwd, env, timeout, input)
 
 
 def _must(fdir, args, clone, copy_dir, extra_env=None, cwd=None, bounded=False):
@@ -353,7 +411,7 @@ def ignore_lines(fdir):
     """The prepare ignore list (design stages L52-L58) as info/exclude
     lines: the goal lock files, watch/, .claude/*.lock, and, when the
     journal dir is inside the main checkout, its lock files and auto-log/.
-    Prepare writes these lines and tree_dirty leaves out the same paths
+    Prepare writes these lines and dirty_paths leaves out the same paths
     (_excludes), so the two cannot drift (map-clones R8). runs/ is ignored by
     the runs/.gitignore prepare writes."""
     journal, runtime = _flow_dirs(fdir)
@@ -365,30 +423,204 @@ def ignore_lines(fdir):
     return lines
 
 
-def _excludes(fdir, n, goal_id):
-    """The pathspecs tree_dirty leaves out: the prepare ignore list
-    (ignore_lines, a folder line as <folder>/**), runs/, and the finalize
-    paths (stages L96: the issue's journal and the job's goal file, when the
-    job has a goal id). glob magic, so `*` does not match `/`, as in an
-    info/exclude line."""
-    journal, runtime = _flow_dirs(fdir)
+# The stages whose allowed list holds only the journal, and the one that
+# allows nothing (the verdict step's re-check, design-step D-28 (e)).
+JOURNAL_ONLY_STAGES = ("spec",)
+NOTHING_ALLOWED_STAGES = ("verdict",)
+
+
+def _excludes(fdir):
+    """The pathspecs a dirty-path listing leaves out: the prepare ignore
+    list (ignore_lines, a folder line as <folder>/**) and runs/. glob magic,
+    so `*` does not match `/`, as in an info/exclude line."""
+    _, runtime = _flow_dirs(fdir)
     r = _glob_escape(runtime)
     pats = [x + "**" if x.endswith("/") else x for x in ignore_lines(fdir)]
-    out = pats[:3] + [f"{r}/runs/**"]
-    if goal_id:
-        out.append(f"{r}/goals/{_glob_escape(goal_id)}.goal.yaml")
-    out += pats[3:]
-    if journal:
-        out.append(f"{_glob_escape(journal)}/issue-{int(n)}.md")
+    out = pats[:3] + [f"{r}/runs/**"] + pats[3:]
     return [f":(exclude,glob){p}" for p in out]
 
 
-def tree_dirty(fdir, clone, copy_dir, n, goal_id):
+def journal_path(fdir, n):
+    """<journal dir>/issue-<n>.md relative to the clone's top, or None when
+    the journal dir is outside the main checkout."""
+    journal, _ = _flow_dirs(fdir)
+    return f"{journal}/issue-{int(n)}.md" if journal else None
+
+
+def goal_path(fdir, goal_id):
+    """<runtime dir>/goals/<goal id>.goal.yaml, or None with no goal id."""
+    _, runtime = _flow_dirs(fdir)
+    return f"{runtime}/goals/{goal_id}.goal.yaml" if goal_id else None
+
+
+def allowed_paths(fdir, n, goal_id, stage):
+    """The paths a stage may leave changed (design-step D-14): spec only the
+    journal; the verdict re-check none; every other stage (prepare
+    included) the journal and the job's goal file. Compared whole, never by
+    prefix."""
+    if stage in NOTHING_ALLOWED_STAGES:
+        return []
+    out = [journal_path(fdir, n)]
+    if stage not in JOURNAL_ONLY_STAGES:
+        out.append(goal_path(fdir, goal_id))
+    return [p for p in out if p]
+
+
+def is_allowed(path, allowed):
+    """Whether path is one of the allowed paths: the whole path, never a
+    prefix or a stem (design-step D-14)."""
+    return path in allowed
+
+
+def _record_paths(out, status_field):
+    """The paths of a -z listing: `git status --porcelain=v1 -z` records
+    (status_field False: "XY path", a rename or copy followed by its other
+    path as a field of its own) or `git diff --name-status -z` records
+    (status_field True: a status field, then one path, or two for R/C). Both
+    paths of a rename or copy count."""
+    fields = out.split("\0")
+    paths = []
+    i = 0
+    while i < len(fields):
+        entry = fields[i]
+        i += 1
+        if not entry:
+            continue
+        if status_field:
+            xy = entry
+            if i >= len(fields):
+                break
+            paths.append(fields[i])
+            i += 1
+        else:
+            if len(entry) < 4:
+                continue
+            xy = entry[:2]
+            paths.append(entry[3:])
+        if "R" in xy or "C" in xy:
+            if i < len(fields) and fields[i]:
+                paths.append(fields[i])
+            i += 1
+    return [p for p in paths if p]
+
+
+def _changed(fdir, clone, copy_dir, bounded):
+    """Every path the clone's working tree or its own index has changed
+    against HEAD, less the prepare ignore paths: the working tree compared
+    with an index made by `read-tree HEAD` (no stat data, no flags, no
+    untracked cache), untracked files included, plus the clone's own staged
+    paths (`diff --cached`, which compares object ids only)."""
+    tmp = tempfile.mkdtemp(prefix="dirty-", dir=_git_dir(fdir))
+    try:
+        env = {"GIT_INDEX_FILE": os.path.join(tmp, "index")}
+        _must(fdir, ["read-tree", "HEAD"], clone, copy_dir, env, bounded=bounded)
+        out = _must(fdir, ["-c", "core.untrackedCache=false", "--no-optional-locks", "status", "--porcelain=v1",
+                           "-z", "--untracked-files=all", "--", "."] + _excludes(fdir), clone, copy_dir, env,
+                    bounded=bounded)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    staged = _must(fdir, ["--no-optional-locks", "diff", "--cached", "--name-status", "-z", "HEAD", "--", "."]
+                   + _excludes(fdir), clone, copy_dir, bounded=bounded)
+    return set(_record_paths(out, False)) | set(_record_paths(staged, True))
+
+
+def byte_sorted(paths):
+    """paths sorted by their bytes (git's order)."""
+    return sorted(paths, key=lambda p: p.encode("utf-8", "surrogateescape"))
+
+
+def dirty_paths(fdir, clone, copy_dir, n, goal_id, stage, keep_allowed=False, bounded=True):
+    """What a stage left (design-step D-14), in byte order: every changed,
+    staged, deleted, unmerged or untracked path (both paths of a rename or
+    copy), less the prepare ignore paths and, unless keep_allowed, the
+    stage's allowed paths (allowed_paths, whole paths)."""
+    changed = _changed(fdir, clone, copy_dir, bounded)
+    if not keep_allowed:
+        allowed = set(allowed_paths(fdir, n, goal_id, stage))
+        changed = {p for p in changed if not is_allowed(p, allowed)}
+    return byte_sorted(changed)
+
+
+def tree_dirty(fdir, clone, copy_dir, n, goal_id, stage):
     """Whether the clone has any change, untracked files included, other
-    than the paths _excludes leaves out."""
-    out = _must(fdir, ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all",
-                       "--", "."] + _excludes(fdir, n, goal_id), clone, copy_dir, bounded=True)
-    return out != ""
+    than the stage's allowed paths and the prepare ignore paths
+    (dirty_paths)."""
+    return bool(dirty_paths(fdir, clone, copy_dir, n, goal_id, stage))
+
+
+def committed_paths(fdir, clone, copy_dir, start, head="HEAD"):
+    """The paths `git diff --name-status -z <start>..<head>` names, both
+    paths of a rename or copy, in byte order (design-step D-14)."""
+    out = _must(fdir, ["diff", "--name-status", "-z", f"{start}..{head}", "--"], clone, copy_dir)
+    return byte_sorted(set(_record_paths(out, True)))
+
+
+def index_flagged(fdir, clone, copy_dir):
+    """The paths of the clone's own index whose `git ls-files -v` tag is S
+    (skip-worktree) or lower case (assume-unchanged), in byte order."""
+    out = _must(fdir, ["ls-files", "-v", "-z"], clone, copy_dir)
+    found = []
+    for entry in out.split("\0"):
+        if len(entry) < 3:
+            continue
+        tag = entry[0]
+        if tag == "S" or tag.islower():
+            found.append(entry[2:])
+    return byte_sorted(set(found))
+
+
+def commit_only(fdir, clone, copy_dir, paths, gitconfig, empty_hooks, message):
+    """Stage the paths (`git update-index --add --remove -- <paths>`, which
+    also takes a path the worker deleted after `git rm`, where `git add`
+    refuses a pathspec that matches nothing), then `git -c
+    core.hooksPath=<empty_hooks> commit --only -m <message> -- <paths>`, with
+    GIT_CONFIG_GLOBAL=<gitconfig> (the job's gh folder gitconfig: the
+    person's identity and signing, design-step D-15) and literal pathspecs.
+    Returns the new HEAD. Raises GitFailed whose text is git's first error
+    line."""
+    env = {"GIT_CONFIG_GLOBAL": gitconfig, "GIT_LITERAL_PATHSPECS": "1"}
+    for args in (["update-index", "--add", "--remove", "--"] + list(paths),
+                 ["-c", f"core.hooksPath={empty_hooks}", "commit", "-q", "--only", "-m", message, "--"]
+                 + list(paths)):
+        rc, out, err = git(fdir, args, clone, clone=clone, copy_dir=copy_dir, extra_env=env)
+        if rc != 0:
+            raise GitFailed(p0.first_text(err) or p0.first_text(out) or f"git {args[0]} {p0.exit_text(rc)}")
+    return _must(fdir, ["rev-parse", "--verify", "-q", "HEAD^{commit}"], clone, copy_dir).strip()
+
+
+def finalize(fdir, clone, copy_dir, n, goal_id, stage, empty_hooks, gitconfig):
+    """The finalize commit (design-step D-15): ("dirty", paths, detail) when
+    a dirty path is outside the stage's allowed list (the detail adds
+    expected_journal=<the engine's journal path> when such a path is named
+    issue-<n>.md, design-step D-33); else the dirty allowed paths committed
+    with commit_only and ("ok", the new HEAD), ("ok", None) when nothing was
+    dirty, or ("failed", git's first error line)."""
+    allowed = allowed_paths(fdir, n, goal_id, stage)
+    dirty = dirty_paths(fdir, clone, copy_dir, n, goal_id, stage, keep_allowed=True, bounded=False)
+    outside = [p for p in dirty if not is_allowed(p, allowed)]
+    if outside:
+        return ("dirty", outside, dirty_detail(fdir, n, outside))
+    mine = [p for p in dirty if is_allowed(p, allowed)]
+    if not mine:
+        return ("ok", None)
+    try:
+        sha = commit_only(fdir, clone, copy_dir, mine, gitconfig, empty_hooks,
+                          f"chore(flow): record journal and goal for #{int(n)}")
+    except GitFailed as e:
+        return ("failed", str(e))
+    return ("ok", sha)
+
+
+def dirty_detail(fdir, n, paths):
+    """`tree_dirty <paths>`, plus ` expected_journal=<the engine's journal
+    path>` when a path's file name is issue-<n>.md and it is not that path
+    (design-step D-33)."""
+    detail = "tree_dirty " + " ".join(paths)
+    jp = journal_path(fdir, n)
+    name = f"issue-{int(n)}.md"
+    if jp and any(p.rsplit("/", 1)[-1] == name and p != jp for p in paths):
+        detail += f" expected_journal={jp}"
+    return detail
 
 
 def _copy_dir_of(fdir, clone):
@@ -540,8 +772,12 @@ def snapshot(fdir, clone, copy_dir, n, reason):
 
 
 def reset_and_clean(fdir, clone, copy_dir):
-    """`git reset --hard HEAD`, then `git clean -fd` (ignored files stay):
-    design execution_model L92."""
+    """`git read-tree HEAD` on the clone's own index first (design-step
+    D-14: the reset then finds no stat data or flag a worker forged, and
+    rewrites every tracked file that differs from HEAD), then `git reset
+    --hard HEAD`, then `git clean -fd` (ignored files stay): design
+    execution_model L92."""
+    _must(fdir, ["read-tree", "HEAD"], clone, copy_dir)
     _must(fdir, ["reset", "-q", "--hard", "HEAD"], clone, copy_dir)
     _must(fdir, ["clean", "-q", "-fd"], clone, copy_dir)
 

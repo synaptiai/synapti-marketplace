@@ -9386,7 +9386,9 @@ def interactive_scratch_factory(tools, record, keyed, mode, args, info):
            "cost": {"usd_total": 0, "runs": [], "stage_usd": {}, "dearest_turn_usd": 0},
            "created_at": now, "updated_at": now, "vouch_at": now, "base": "main", "branch": SCRATCH_BRANCH,
            "goal_id": f"issue-{SCRATCH_ISSUE}", "worktree": folders["worktree"], "io_dir": folders["io_dir"],
-           "build_started": True}
+           # The probe scratch rule (design-step D-13): only this job skips a
+           # build's outputs and verdict step, and only for SCRATCH_DIRECTIVE.
+           "build_started": True, "probe_scratch": True}
     with fjobs.job_lock(paths, SCRATCH_ISSUE):
         fjobs.write_job(paths, job)
         os.makedirs(os.path.join(jdir, "directives"), 0o700, exist_ok=True)

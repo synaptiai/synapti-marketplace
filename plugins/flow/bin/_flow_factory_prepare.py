@@ -399,7 +399,7 @@ def _reuse_clone(paths, n, job, did, wt, copy_dir, base, branch, goal_id, pr, lo
     origin's branch when the job has a PR. Every command compares the
     clone's config first."""
     F = paths.fdir
-    if fgit.tree_dirty(F, wt, copy_dir, n, goal_id):
+    if fgit.tree_dirty(F, wt, copy_dir, n, goal_id, "prepare"):
         reason = f"prepare {did}"
         ref = fgit.snapshot(F, wt, copy_dir, n, reason)
         _record_snapshot(paths, n, job["key"], did, ref, reason, lock)

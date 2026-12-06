@@ -92,11 +92,13 @@ if __name__ == "__main__":
 import hashlib
 import json
 import re
+import secrets
 import shutil
 import signal
 import socket
 import stat
 import subprocess
+import tempfile
 import threading
 import time
 import traceback
@@ -118,6 +120,12 @@ import _flow_factory_schema as schema
 import _flow_factory_sandbox as fsandbox
 import _flow_factory_prepare as fprepare
 import _flow_factory_questions as fquestions
+import _flow_factory_spec as fspec
+import _flow_factory_text as ftext
+# Imported here with the other modules (design-step D-28 (b)): it raises
+# SystemExit, which no `except Exception` catches, when PyYAML is missing.
+import _flow_evidence_bundle as evbundle
+import yaml
 # The one start-time form every reader and writer of a lease compares.
 from _flow_factory_caller import lstart
 import _flow_stream  # noqa: F401  (ff.result_event and ff.stream_events import it lazily)
@@ -154,6 +162,17 @@ USAGE_LIMIT_PAUSE_SECONDS = 3600
 # malformed.
 JUDGE_MARGIN_SECONDS = 60
 JUDGE_REPLY_LIMIT = 4 * 1024 * 1024
+# The verdict step (design-step D-28): the goal record's own time limit, the
+# caps of the build's goal blob and of its two evidence files, and of the
+# judge's reply kept for the next attempt.
+GOAL_RECORD_SECONDS = 60
+GOAL_CAP = 256 * 1024
+BUNDLE_CAP = 262144
+HOLDOUT_CAP = 65536
+FEEDBACK_CAP = 65536
+RISK_CHECK_SECONDS = 300
+VERDICT_OVERALL = re.compile(r"^### Overall: (PASS|FAIL|NEEDS-HUMAN-REVIEW)\s*$")
+VERDICT_WORDS = ("PASS", "FAIL", "NEEDS-HUMAN-REVIEW")
 # The {reason} of resume.prompt.md, by the row that relaunched the stage
 # (the only rows that resume: 39, 39l, 44, 44r).
 RESUME_REASONS = {
@@ -269,14 +288,26 @@ def job_env_text(job):
     return "".join(f"{k}={'' if v is None else v}\n" for k, v in vals)
 
 
-def rewrite_in(paths, n, job):
+def rewrite_in(paths, n, job, did=None):
     """Write J/in-copies/job.env from job.json, then make <io_dir>/in hold
     exactly the files of J/in-copies: every other entry is removed (a
-    symlink is unlinked, never followed)."""
+    symlink is unlinked, never followed). Each job.env line must be
+    NAME=value with a name of the list and no newline, CR or NUL in the
+    value, else Refused(in_env_invalid <name>) and nothing is written
+    (map-design 8.4)."""
+    text = job_env_text(job)
+    vals = dict(zip(JOB_ENV_NAMES, (job.get("key"), job.get("issue"), job.get("branch"), job.get("goal_id"))))
+    for name, value in vals.items():
+        if value is not None and any(c in str(value) for c in "\n\r\0"):
+            raise Refused(f"in_env_invalid {name}" + (f" directive={did}" if did else ""))
+    for line in text.splitlines():
+        m = _JOB_ENV_LINE.match(line)
+        if not m or m.group(1) not in JOB_ENV_NAMES:
+            raise Refused("in_env_invalid " + (m.group(1) if m else "line") + (f" directive={did}" if did else ""))
     jdir = _job_dir(paths, n)
     copies = os.path.join(jdir, "in-copies")
     _real_dir(copies)
-    _atomic_write(os.path.join(copies, "job.env"), job_env_text(job))
+    _atomic_write(os.path.join(copies, "job.env"), text)
     names = sorted(x for x in os.listdir(copies) if os.path.isfile(os.path.join(copies, x))
                    and not os.path.islink(os.path.join(copies, x)))
     in_dir = os.path.join(job["io_dir"], "in")
@@ -596,11 +627,30 @@ def prelaunch_config_loading(paths, n, job, record):
     ref = f"refs/remotes/origin/{base}"
     found = []
 
-    def run(args):
-        return fgit._must(paths.fdir, args, clone, copy_dir)
+    def run(args, env=None):
+        return fgit._must(paths.fdir, args, clone, copy_dir, env)
 
     mb = run(["merge-base", "HEAD", ref]).strip()
-    names = run(["diff", "--name-status", "-z", "--no-renames", mb, "--"]).split("\0")
+    # The diff and the status read an index the engine builds (read-tree
+    # HEAD), never the clone's own, whose stat data a worker can forge
+    # (design-step D-14).
+    env, tmp = _built_index_env(paths.fdir, clone, copy_dir)
+    try:
+        names = run(["-c", "core.untrackedCache=false", "diff", "--name-status", "-z", "--no-renames", mb, "--"],
+                    env).split("\0")
+        found += _tracked_config_loading(paths, clone, copy_dir, ref, names)
+        found += [(rel, None) for rel in ignored_config_loading(paths, n, clone, copy_dir, env)]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    found += _scope_files(clone, record)
+    return found
+
+
+def _tracked_config_loading(paths, clone, copy_dir, ref, names):
+    """The tracked half of prelaunch_config_loading: each config-loading path
+    of the `diff --name-status -z` fields whose content differs from
+    origin/<base> (a deletion of a path the base holds included)."""
+    found = []
     for i in range(0, len(names) - 1, 2):
         rel = names[i + 1]
         if not rel or not config_loading(rel):
@@ -616,26 +666,15 @@ def prelaunch_config_loading(paths, n, job, record):
             if sha is not None and sha == hashlib.sha256(at_base.encode("utf-8", "surrogateescape")).hexdigest():
                 continue
         found.append((rel, None))
-    listed = _bootstrap_list(paths, n)
-    status = run(["--no-optional-locks", "status", "--porcelain=v1", "-z", "--ignored", "--untracked-files=all",
-                  "--", "."]).split("\0")
-    for entry in status:
-        if len(entry) < 4 or entry[:2] not in ("??", "!!"):
-            continue
-        rel = entry[3:]
-        if not config_loading(rel):
-            continue
-        if entry[:2] == "!!" and rel in listed and _sha256_of(os.path.join(clone, rel)) == listed[rel]:
-            continue
-        found.append((rel, None))
-    # git status lists no FIFO or other non-regular file, so each listed path
-    # is read too: one that is now a link, a FIFO or another kind of file,
-    # over the cap or changed is returned (decisions O8).
-    seen = {rel for rel, _ in found}
-    for rel, sha in sorted(listed.items()):
-        path = os.path.join(clone, rel)
-        if rel not in seen and config_loading(rel) and os.path.lexists(path) and _sha256_of(path) != sha:
-            found.append((rel, None))
+    return found
+
+
+def _scope_files(clone, record):
+    """The scope half of prelaunch_config_loading: the clone's
+    .claude/settings.json and settings.local.json that do not parse, widen
+    the file tools or (while P16 has not shown hooks sandboxed) run a
+    command."""
+    found = []
     p16 = ((record.get("probes") or {}).get("P16") or {}) if isinstance(record, dict) else {}
     facts = p16.get("facts") if isinstance(p16.get("facts"), dict) else {}
     hooks_sandboxed = facts.get("hooks_sandboxed") is True
@@ -652,6 +691,224 @@ def prelaunch_config_loading(paths, n, job, record):
         if key:
             found.append((rel, key))
     return found
+
+
+# ---------------------------------------------------------------- the stage's files (phase 1d)
+
+# The out/ files each stage writes, removed at every launch of the stage,
+# fresh or resume (design-step D-13): a required file counts only when the
+# attempt that is checked wrote it. replies/ is a folder.
+STAGE_OUT_FILES = {
+    "spec": ("files.txt",),
+    "build": ("verdict-bundle.md", "verdict-holdout.md"),
+    "open_pr": ("pr.md",),
+    "review": ("review-body.md", "resolution-marker.md"),
+    "rework": ("resolution.md", "replies.jsonl", "replies/"),
+}
+# The stages whose launch records J/stage-start-head (design-step D-14).
+BASELINE_STAGES = ("spec", "open_pr", "build")
+# A baseline is written anew only at a launch with one of these cause rows.
+BASELINE_ROWS = ("first", "52e")
+JOB_ENV_NAMES = ("FLOW_FACTORY_JOB_KEY", "FLOW_FACTORY_ISSUE", "FLOW_FACTORY_BRANCH", "FLOW_FACTORY_GOAL_ID")
+_JOB_ENV_LINE = re.compile(r"^([A-Z_][A-Z0-9_]*)=([^\n\r\0]*)$")
+
+
+def _unlink_quiet(path):
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+
+
+def removed_outputs_path(paths, n, did):
+    """<results dir>/<did>.removed-outputs.json: the out/ names a launch
+    removed, which the launcher's resume prompt names (design-step D-13)."""
+    return os.path.join(_results_dir(paths, n), did + ".removed-outputs.json")
+
+
+def remove_stage_outputs(paths, n, job, did, stage):
+    """Before the worker starts, fresh or resume (design-step D-13): refuse
+    an <io_dir>/out that is a link or not a folder (out_dir_refused), then
+    unlink each of the stage's out/ files, never following a link, and
+    remove out/replies/ with its entries only when lstat shows a real
+    folder (a link there is unlinked). Writes the removed names to
+    removed_outputs_path. Under the job lock."""
+    io_dir = job["io_dir"]
+    out = os.path.join(io_dir, "out")
+    if os.path.lexists(out):
+        try:
+            jobs.real_dir_or_refuse(out, io_dir)
+        except Refused as r:
+            why = str(r).rsplit("reason=", 1)[-1] if "reason=" in str(r) else str(r)
+            raise Refused(f"out_dir_refused directive={did} path={out} reason={why}")
+    removed = []
+    for name in STAGE_OUT_FILES.get(stage, ()):
+        p = os.path.join(out, name.rstrip("/"))
+        try:
+            st = os.lstat(p)
+        except FileNotFoundError:
+            continue
+        if name.endswith("/") and stat.S_ISDIR(st.st_mode):
+            shutil.rmtree(p)
+        else:
+            os.unlink(p)
+        removed.append(name)
+    _real_dir(_results_dir(paths, n))
+    _atomic_write(removed_outputs_path(paths, n, did), json.dumps(removed) + "\n")
+    return removed
+
+
+def stage_start_path(paths, n):
+    return os.path.join(_job_dir(paths, n), "stage-start-head")
+
+
+def read_stage_start(paths, n, stage):
+    """The head J/stage-start-head records for stage, or None when the file
+    is missing, unreadable or names another stage."""
+    try:
+        data = _read_json_or_raise(stage_start_path(paths, n))
+    except (ValueError, OSError):
+        return None
+    if not isinstance(data, dict) or data.get("stage") != stage or not isinstance(data.get("head"), str):
+        return None
+    return data["head"]
+
+
+def write_stage_start(paths, n, job, directive):
+    """J/stage-start-head for spec, open_pr and build (design-step D-14):
+    written at a launch whose cause_row is first or 52e, or when the file is
+    missing or names another stage; a relaunch keeps it."""
+    stage = directive["stage"]
+    if stage not in BASELINE_STAGES:
+        return
+    if directive.get("cause_row") not in BASELINE_ROWS and read_stage_start(paths, n, stage) is not None:
+        return
+    clone = job["worktree"]
+    copy_dir = os.path.join(_job_dir(paths, n), "clone-config")
+    head = fgit._must(paths.fdir, ["rev-parse", "--verify", "-q", "HEAD^{commit}"], clone, copy_dir).strip()
+    _atomic_write(stage_start_path(paths, n), json.dumps({"stage": stage, "head": head}) + "\n")
+
+
+def verdict_dir(paths, n, did=None):
+    d = os.path.join(_job_dir(paths, n), "verdict")
+    return os.path.join(d, did) if did else d
+
+
+def pending_verdict_path(paths, n):
+    return os.path.join(verdict_dir(paths, n), "pending.json")
+
+
+def feedback_path(paths, n):
+    return os.path.join(_job_dir(paths, n), "in-copies", "verdict-feedback.md")
+
+
+def pending_verdict_check(paths, n, job):
+    """At every build launch, after rewrite_in (and _fresh_tree on a fresh
+    launch), before the worker starts (design-step D-28, A verdict commit
+    whose result was lost): when J/verdict/pending.json names the job's
+    frozen verdict commit, it was applied and nothing moves; otherwise,
+    only when HEAD is its commit, that commit's only parent is its
+    judged_head, <judged_head>..HEAD names only its goal_path and the goal
+    blob at HEAD has its goal_sha256, the branch moves back to judged_head
+    (read-tree HEAD, then a hard reset); in every case the file is then
+    removed. Under the job lock."""
+    path = pending_verdict_path(paths, n)
+    if not os.path.lexists(path):
+        return
+    try:
+        pend = _read_json_or_raise(path)
+    except ValueError:
+        pend = None
+    freeze = job.get("goal_freeze") if isinstance(job.get("goal_freeze"), dict) else {}
+    if isinstance(pend, dict) and pend.get("commit") and pend.get("commit") != freeze.get("commit"):
+        clone = job["worktree"]
+        copy_dir = os.path.join(_job_dir(paths, n), "clone-config")
+        F = paths.fdir
+        head = fgit._must(F, ["rev-parse", "--verify", "-q", "HEAD^{commit}"], clone, copy_dir).strip()
+        judged, goal = pend.get("judged_head"), pend.get("goal_path")
+        if head == pend.get("commit") and isinstance(judged, str) and isinstance(goal, str):
+            parents = fgit._must(F, ["rev-list", "--parents", "-n", "1", head], clone, copy_dir).split()[1:]
+            names = [x for x in fgit._must(F, ["diff", "--name-only", "-z", f"{judged}..HEAD", "--"], clone,
+                                           copy_dir).split("\0") if x]
+            rc, data, _ = fgit.git_bytes(F, ["cat-file", "blob", f"HEAD:{goal}"], clone, clone=clone,
+                                         copy_dir=copy_dir)
+            if parents == [judged] and names == [goal] and rc == 0 \
+                    and hashlib.sha256(data).hexdigest() == pend.get("goal_sha256"):
+                fgit._must(F, ["read-tree", "HEAD"], clone, copy_dir)
+                fgit._must(F, ["reset", "-q", "--hard", judged], clone, copy_dir)
+    _unlink_quiet(path)
+
+
+def _built_index_env(fdir, clone, copy_dir):
+    """(env, folder): GIT_INDEX_FILE naming an index made by `read-tree HEAD`
+    in a temporary folder under the factory's git folder (design-step D-14).
+    The caller removes the folder."""
+    tmp = tempfile.mkdtemp(prefix="index-", dir=fgit._git_dir(fdir))
+    env = {"GIT_INDEX_FILE": os.path.join(tmp, "index")}
+    fgit._must(fdir, ["read-tree", "HEAD"], clone, copy_dir, env)
+    return env, tmp
+
+
+def ignored_config_loading(paths, n, clone, copy_dir, env):
+    """The config-loading paths among the clone's untracked and ignored
+    files (design-step D-14; 1c's ignored half of prelaunch_config_loading):
+    `git -c core.untrackedCache=false status --porcelain -z --ignored
+    --untracked-files=all` with env (the engine-built index), less an
+    ignored path J/bootstrap-config-loading.json lists with its current
+    sha256 (decisions O8), plus each listed path that is now a link, a FIFO,
+    over the cap or changed."""
+    found = []
+    status = fgit._must(paths.fdir, ["-c", "core.untrackedCache=false", "--no-optional-locks", "status",
+                                     "--porcelain=v1", "-z", "--ignored", "--untracked-files=all", "--", "."],
+                        clone, copy_dir, env).split("\0")
+    listed = _bootstrap_list(paths, n)
+    for entry in status:
+        if len(entry) < 4 or entry[:2] not in ("??", "!!"):
+            continue
+        rel = entry[3:]
+        if not config_loading(rel):
+            continue
+        if entry[:2] == "!!" and rel in listed and _sha256_of(os.path.join(clone, rel)) == listed[rel]:
+            continue
+        found.append(rel)
+    # git status lists no FIFO or other non-regular file, so each listed path
+    # is read too: one that is now a link, a FIFO or another kind of file,
+    # over the cap or changed is returned (decisions O8).
+    seen = set(found)
+    for rel, sha in sorted(listed.items()):
+        path = os.path.join(clone, rel)
+        if rel not in seen and config_loading(rel) and os.path.lexists(path) and _sha256_of(path) != sha:
+            found.append(rel)
+    return found
+
+
+def _cells(line):
+    """A table row's cells, split at every | not preceded by a backslash,
+    each trimmed; the empty cell before the first | is left out."""
+    return [c.strip() for c in re.split(r"(?<!\\)\|", line.strip())][1:]
+
+
+def _table_passes(text, k):
+    """Design-step D-28 (d): under the `### Per-Criterion Verdict` heading,
+    up to the next line that starts with `### `, the rows whose first cell
+    is a whole number are exactly 1 to k in order, and each row has exactly
+    one cell after the first that is a verdict word, PASS."""
+    lines = text.split("\n")
+    start = next((i for i, line in enumerate(lines) if line.strip() == "### Per-Criterion Verdict"), None)
+    if start is None:
+        return False
+    rows = []
+    for line in lines[start + 1:]:
+        if line.startswith("### "):
+            break
+        if not line.strip().startswith("|"):
+            continue
+        cells = _cells(line)
+        if cells and cells[0].isdigit() and cells[0].isascii():
+            rows.append(cells)
+    if [int(r[0]) for r in rows] != list(range(1, k + 1)):
+        return False
+    return all([c for c in r[1:] if c in VERDICT_WORDS] == ["PASS"] for r in rows)
 
 
 def _fresh_fills(job):
@@ -687,7 +944,7 @@ def prompt_unfilled(plugin, directive, job):
     return None
 
 
-def render_prompt(plugin, directive, job, question_line=""):
+def render_prompt(plugin, directive, job, question_line="", outputs_line="", verdict_line=""):
     """The prompt text: the stage template for a fresh launch, {issue},
     {job_key} and {pr} replaced from job.json by exact replacement of those
     three strings only (design-step D-23), with a line naming the snapshot
@@ -695,7 +952,10 @@ def render_prompt(plugin, directive, job, question_line=""):
     filled and the lines they emptied removed. question_line fills
     {question_line} (Launcher.run passes a row 44 relaunch's answered
     questions, fquestions.question_lines); it is filled last, so worker text
-    that holds another placeholder is not expanded."""
+    that holds another placeholder is not expanded. outputs_line and
+    verdict_line fill {outputs_line} (the out/ files the launch removed) and
+    {verdict_line} (in/verdict-feedback.md is there), design-step D-13 and
+    D-28; each line is dropped when empty."""
     snap = directive.get("snapshot_ref")
     snapshot_line = f"Edits from an earlier session are kept in {snap}." if snap else ""
     if directive["start_mode"] == "resume":
@@ -703,6 +963,8 @@ def render_prompt(plugin, directive, job, question_line=""):
             text = f.read()
         fills = {"{reason}": RESUME_REASONS.get(directive.get("cause_row"), RESUME_REASON_OTHER),
                  "{snapshot_line}": snapshot_line,
+                 "{outputs_line}": outputs_line,
+                 "{verdict_line}": verdict_line,
                  "{question_line}": question_line}
         out = []
         for line in text.splitlines():
@@ -964,16 +1226,33 @@ def _claim_worker(paths, n, job_key, did, stage, directive, job, record, fetch=N
     status = _sandbox_checks(paths, n, job_key, did, directive, job, record, fetch)
     if status is not None:
         return status
+    # A new build of the job does not get an earlier build's verdict reply:
+    # removed before rewrite_in copies J/in-copies to in/ (design-step D-28).
+    if stage == "build" and directive.get("cause_row") == "first":
+        _unlink_quiet(feedback_path(paths, n))
     # in/ first: a refusal there leaves the tree as it was, so a retry
     # still finds the dirty tree and snapshots it.
     try:
-        rewrite_in(paths, n, job)
+        rewrite_in(paths, n, job, did)
     except (OSError, JournalAtomicError) as e:
         raise Refused(f"io_dir_unwritable directive={did} {getattr(e, 'strerror', None) or e}")
     if directive["start_mode"] == "fresh":
-        snap = _fresh_tree(paths, n, job, did)
+        snap = _fresh_tree(paths, n, job, did, stage)
         if snap:
             directive["snapshot_ref"] = snap
+    try:
+        if stage == "build":
+            pending_verdict_check(paths, n, job)
+        remove_stage_outputs(paths, n, job, did, stage)
+        write_stage_start(paths, n, job, directive)
+    except fgit.CloneConfigChanged as e:
+        jobs.append_event(paths, n, {"type": "clone_config_changed", "job": job["key"], "directive": did,
+                                     "file": e.file, "key": e.key})
+        raise Refused(f"clone_config_changed directive={did} file={e.file} key={e.key}")
+    except fgit.GitFailed as e:
+        raise Refused(f"git_failed directive={did} {e}")
+    except (OSError, JournalAtomicError) as e:
+        raise Refused(f"io_dir_unwritable directive={did} {getattr(e, 'strerror', None) or e}")
     directive["started_at"] = _utc()
     directive["max_budget_usd"] = _num(limit)
     directive["model"] = model
@@ -1031,7 +1310,7 @@ def _claim_prepare(paths, n, did, directive):
     _write_checked(_directive_path(paths, n, did), directive, None)
 
 
-def _fresh_tree(paths, n, job, did):
+def _fresh_tree(paths, n, job, did, stage):
     """Before a fresh launch: refuse a clone whose config changed or that
     holds an untracked nested repository (amendments A.11: no snapshot, no
     reset); snapshot a dirty tree, untracked files included, then reset and
@@ -1047,7 +1326,7 @@ def _fresh_tree(paths, n, job, did):
             jobs.append_event(paths, n, {"type": "clone_config_changed", "job": job["key"], "directive": did,
                                          "nested_repository": nested[0]})
             raise Refused(f"nested_repository directive={did} path={nested[0]}")
-        if not fgit.tree_dirty(paths.fdir, clone, copy_dir, n, job.get("goal_id")):
+        if not fgit.tree_dirty(paths.fdir, clone, copy_dir, n, job.get("goal_id"), stage):
             return None
         reason = f"fresh launch of {did}"
         ref = fgit.snapshot(paths.fdir, clone, copy_dir, n, reason)
@@ -1129,6 +1408,17 @@ class Launcher:
         self.directive = self.job = None
         self.stream = None
         self.interpreter = ""
+        # The verdict judge's process and group (design-step D-28 (c)): its
+        # own fields, so self.proc and self.pgid keep the worker's.
+        self.verdict_proc = None
+        self.verdict_pgid = None
+        # The post-stage checks' outcome, kept so a finish that fail_closed
+        # enters again runs neither step again; the verdict object; the goal
+        # bytes step (5) read and the commit it read them at.
+        self.checked = None
+        self.verdict = None
+        self.goal_read = None
+        self.scratch = False
         # True once the run's report is applied under the job lock: from then
         # on a failure (a pause that cannot be written) does not finish the
         # run again, which charged it a second time.
@@ -1183,18 +1473,18 @@ class Launcher:
             self.log(f"heartbeat skipped: {r}")
 
     # The run -----------------------------------------------------------
-    def group_alive(self):
+    def group_alive(self, pgid):
         try:
-            os.killpg(self.pgid, 0)
+            os.killpg(pgid, 0)
         except ProcessLookupError:
             return False
         except PermissionError:
             return True
         return True
 
-    def signal_group(self, sig):
+    def signal_group(self, pgid, sig):
         try:
-            os.killpg(self.pgid, sig)
+            os.killpg(pgid, sig)
         except OSError:
             pass
 
@@ -1274,7 +1564,19 @@ class Launcher:
                 question_line = fquestions.question_lines(self.paths, job, job.get("blocked_questions"))
             except Exception:  # noqa: BLE001 - the prompt goes without the line
                 question_line = ""
-        _atomic_write(prompt_path, render_prompt(plugin, directive, job, question_line))
+        outputs_line = verdict_line = ""
+        if directive.get("start_mode") == "resume":
+            try:
+                removed = _read_json_or_raise(removed_outputs_path(self.paths, self.n, self.did)) or []
+            except ValueError:
+                removed = []
+            if removed:
+                outputs_line = (f"The stage's output files in out/ ({', '.join(str(x) for x in removed)}) were "
+                                "removed; write them again before you stop.")
+            if os.path.isfile(os.path.join(job["io_dir"], "in", "verdict-feedback.md")):
+                verdict_line = ("The factory's verdict judge did not pass the last attempt; its reply is in "
+                                "in/verdict-feedback.md. Read it before you write the evidence files again.")
+        _atomic_write(prompt_path, render_prompt(plugin, directive, job, question_line, outputs_line, verdict_line))
         self.questions_at_start(job)
         self.stream = os.path.join(self.rdir, self.did + ".stream.jsonl")
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
@@ -1295,7 +1597,7 @@ class Launcher:
         with jobs.job_lock(self.paths, self.n):
             self.write_lease(child_pid=self.proc.pid, child_pgid=self.pgid, child_start=child_start,
                              heartbeat_at=_utc())
-        timed_out = self.watch(timeout, heartbeat, stage)
+        timed_out = self.watch(self.proc, self.pgid, timeout, heartbeat, stage)
         self.finish(timed_out)
 
     def questions_at_start(self, job):
@@ -1353,7 +1655,7 @@ class Launcher:
         with jobs.job_lock(self.paths, self.n):
             self.write_lease(child_pid=self.proc.pid, child_pgid=self.pgid, child_start=child_start,
                              heartbeat_at=_utc())
-        timed_out = self.watch(timeout + JUDGE_MARGIN_SECONDS, heartbeat, "intake")
+        timed_out = self.watch(self.proc, self.pgid, timeout + JUDGE_MARGIN_SECONDS, heartbeat, "intake")
         self.finish(timed_out)
 
     def run_prepare(self, record):
@@ -1458,21 +1760,23 @@ class Launcher:
         self.apply(record, charge, None, None, event, outcome)
         self.applied = True
 
-    def watch(self, timeout, heartbeat, stage):
-        """Wait until claude has ended and its whole process group is gone,
-        renewing the heartbeat; at the timeout send SIGTERM to the group,
-        then SIGKILL 30 s later. Returns whether the timeout fired."""
+    def watch(self, proc, pgid, timeout, heartbeat, stage):
+        """Wait until proc has ended and its whole process group pgid is
+        gone, renewing the heartbeat; at the timeout send SIGTERM to the
+        group, then SIGKILL 30 s later. Returns whether the timeout fired.
+        The worker launch and the intake judge pass self.proc and self.pgid,
+        the verdict step its judge's own (design-step D-28 (c))."""
         began = time.monotonic()
         next_beat = began + heartbeat
         term_at = kill_at = None
         # The stage timeout is suspended while a hold of this directive is
         # held, for askHoldSeconds at most (plan 1c B13 step 3): the time
-        # spent held is added to the deadline.
-        cap = jobs.ask_hold_seconds() if self.directive.get("kind") == "worker" else 0
+        # spent held is added to the deadline. Never for the verdict judge.
+        cap = jobs.ask_hold_seconds() if self.directive.get("kind") == "worker" and stage != "verdict" else 0
         suspended, last, held, next_hold = 0.0, began, False, began
         while True:
-            self.proc.poll()
-            if self.proc.returncode is not None and not self.group_alive():
+            proc.poll()
+            if proc.returncode is not None and not self.group_alive(pgid):
                 break
             now = time.monotonic()
             if cap and now >= next_hold:
@@ -1482,23 +1786,23 @@ class Launcher:
                 suspended = min(float(cap), suspended + (now - last))
             last = now
             if term_at is None and now >= began + timeout + suspended:
-                self.log(f"stage timeout after {timeout} s: SIGTERM to group {self.pgid}")
-                self.signal_group(signal.SIGTERM)
+                self.log(f"stage timeout after {timeout} s: SIGTERM to group {pgid}")
+                self.signal_group(pgid, signal.SIGTERM)
                 term_at = now
             if term_at is not None and kill_at is None and now >= term_at + KILL_AFTER_SECONDS:
-                self.log(f"group {self.pgid} still there {KILL_AFTER_SECONDS} s after SIGTERM: SIGKILL")
-                self.signal_group(signal.SIGKILL)
+                self.log(f"group {pgid} still there {KILL_AFTER_SECONDS} s after SIGTERM: SIGKILL")
+                self.signal_group(pgid, signal.SIGKILL)
                 kill_at = now
             if kill_at is not None and now >= kill_at + GONE_AFTER_KILL_SECONDS:
-                self.log(f"group {self.pgid} still there {GONE_AFTER_KILL_SECONDS} s after SIGKILL; reporting")
+                self.log(f"group {pgid} still there {GONE_AFTER_KILL_SECONDS} s after SIGKILL; reporting")
                 break
             if now >= next_beat:
                 self.beat()
                 next_beat = time.monotonic() + heartbeat
             time.sleep(POLL_SECONDS)
-        if self.proc.returncode is None:
+        if proc.returncode is None:
             try:
-                self.proc.wait(timeout=5)
+                proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 pass
         return term_at is not None
@@ -1557,6 +1861,616 @@ class Launcher:
                 if bad:
                     return "error", "stage_failed", "question_unanswered " + " ".join("qid=" + x for x in bad)
         return outcome, event, detail
+
+    # The post-stage checks (phase 1d, design-step D-13, D-28) -----------
+    def post_stage(self, outcome, event, detail):
+        """Steps (0)-(5) (stage_checks) and, for a build, step (6)
+        (verdict_step), each wrapped so any exception fails the stage with
+        `stage_checks_failed <type>`. Their outcome is kept in self.checked,
+        so a finish that fail_closed enters again runs neither again."""
+        if self.checked is not None:
+            c = self.checked
+            return c["outcome"], c["event"], c["detail"]
+        try:
+            outcome, event, d = self.stage_checks(outcome, event)
+        except Exception as e:  # noqa: BLE001 - any failure fails the check closed
+            self.log(f"stage checks failed: {type(e).__name__}: {e}")
+            outcome, event, d = "error", "stage_failed", f"stage_checks_failed {type(e).__name__}"
+        detail = d or detail
+        if event == "stage_succeeded" and self.directive["stage"] == "build" and not self.scratch:
+            try:
+                outcome, event, d = self.verdict_step(outcome, event)
+            except Exception as e:  # noqa: BLE001 - any failure fails the check closed
+                self.log(f"verdict step failed: {type(e).__name__}: {e}\n" + traceback.format_exc())
+                outcome, event, d = "error", "stage_failed", f"stage_checks_failed {type(e).__name__}"
+                if self.verdict is not None:
+                    self.verdict["detail"] = d
+            detail = d or detail
+        self.checked = {"outcome": outcome, "event": event, "detail": detail}
+        return outcome, event, detail
+
+    def stage_checks(self, outcome, event):
+        """Steps (0)-(5) of design-step D-13, under the job lock: (0) the
+        branch, (1) the committed paths of spec and open_pr, (2) the index
+        flags, (3) the finalize commit, (4) the clean tree and the ignored
+        config-loading files, (5) the stage's outputs (skipped by the probe
+        scratch directive). (outcome, event, detail)."""
+        with jobs.job_lock(self.paths, self.n):
+            job = jobs.read_job(self.paths, self.n)
+            if not isinstance(job, dict):
+                raise Refused(f"job_unreadable job=issue-{self.n}")
+            why = self._stage_checks_locked(job)
+        if why:
+            return "error", "stage_failed", why
+        return outcome, event, None
+
+    def _clone(self, job):
+        return job["worktree"], os.path.join(_job_dir(self.paths, self.n), "clone-config")
+
+    def _empty_hooks(self):
+        """J/empty-hooks, an empty folder (made when missing); one that holds
+        anything is refused."""
+        d = os.path.join(_job_dir(self.paths, self.n), "empty-hooks")
+        _real_dir(d)
+        if os.listdir(d):
+            raise Refused(f"empty_hooks_not_empty path={d}")
+        return d
+
+    def _branch_problem(self, job, clone, copy_dir):
+        """None when `git symbolic-ref -q HEAD` names the job branch; else
+        the HEAD git names, or detached."""
+        rc, out, err = fgit.git(self.paths.fdir, ["symbolic-ref", "-q", "HEAD"], clone, clone=clone, copy_dir=copy_dir)
+        if rc == 1:
+            return "detached"
+        if rc != 0:
+            raise fgit.GitFailed(f"git symbolic-ref {ff.exit_text(rc, ff.first_text(err))}")
+        ref = out.strip()
+        return None if ref == f"refs/heads/{job.get('branch')}" else ref
+
+    def _stage_checks_locked(self, job):
+        F, n, stage = self.paths.fdir, self.n, self.directive["stage"]
+        clone, copy_dir = self._clone(job)
+        goal_id = job.get("goal_id")
+        self.scratch = job.get("probe_scratch") is True and self.did == ff.SCRATCH_DIRECTIVE
+        moved = self._branch_problem(job, clone, copy_dir)
+        if moved:
+            return f"branch_moved {moved}"
+        if stage in ("spec", "open_pr"):
+            start = read_stage_start(self.paths, n, stage)
+            if start is None:
+                return "stage_start_head_missing"
+            allowed = fgit.allowed_paths(F, n, goal_id, stage)
+            bad = [p for p in fgit.committed_paths(F, clone, copy_dir, start) if not fgit.is_allowed(p, allowed)]
+            if bad:
+                return "stage_committed " + " ".join(bad)
+        flagged = fgit.index_flagged(F, clone, copy_dir)
+        if flagged:
+            return "index_flags " + " ".join(flagged)
+        gitconfig = os.path.join(jobs.gh_dir(job["io_dir"]), "gitconfig")
+        done = fgit.finalize(F, clone, copy_dir, n, goal_id, stage, self._empty_hooks(), gitconfig)
+        if done[0] == "dirty":
+            return done[2]
+        if done[0] == "failed":
+            return f"finalize_failed {done[1]}"
+        left = fgit.dirty_paths(F, clone, copy_dir, n, goal_id, stage, bounded=False)
+        if left:
+            return fgit.dirty_detail(F, n, left)
+        env, tmp = _built_index_env(F, clone, copy_dir)
+        try:
+            written = ignored_config_loading(self.paths, n, clone, copy_dir, env)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        if written:
+            return "config_path_written " + " ".join(written)
+        if self.scratch:
+            return None
+        try:
+            return self._outputs(job, stage, clone, copy_dir)
+        except Refused as r:
+            return str(r)
+
+    def _journal_at(self, job, clone, copy_dir, commit):
+        return fspec.read_journal(self.paths.fdir, clone, copy_dir, commit, self.n)
+
+    def _sections_problem(self, job, text, path, present):
+        secs = fspec.sections(text, job["key"])
+        for h in fspec.HEADINGS:
+            if secs[h] is None:
+                return f"spec_marker_missing section={h}" + ("" if present else f" journal={path}")
+        return None
+
+    def _needs_approval(self, job):
+        """spec_change_needs_approval's condition on the job (design-step
+        D-18): spec_risk.effective high, specApproval all, or spec_approval
+        set."""
+        risk = job.get("spec_risk") if isinstance(job.get("spec_risk"), dict) else {}
+        return risk.get("effective") == "high" or jobs.setting("flow.factory.specApproval") == "all" \
+            or bool(job.get("spec_approval"))
+
+    def _notice_problem(self, job, text, path, criteria_forms):
+        """spec_too_long or notice_unstable when the spec-approval notice for
+        text does not fit the outbox (design-step D-07 step 7, D-19), for
+        each criteria commit in criteria_forms (None: no judged-criteria
+        line)."""
+        k = int(job.get("spec_round") or 0) + 1
+        h = fspec.text_hash(text, job["key"])
+        for cc in criteria_forms:
+            body = fspec.notice_body(job, fspec.spec_text(text, job["key"]), h, k, criteria_commit=cc, spec_file=path)
+            if not fspec.notice_fits(body):
+                return "spec_too_long"
+        return None
+
+    def _evidence(self, out, name, cap, prefix, check):
+        """A build's evidence file (design-step D-28): read without
+        following a link, copied to J/verdict/<did>/; the failure detail or
+        None."""
+        try:
+            data = jobs.read_worker_file(os.path.join(out, name), cap)
+        except Refused as r:
+            why = str(r).rsplit("reason=", 1)[-1] if "reason=" in str(r) else str(r)
+            return f"{prefix}_missing" if why == "missing" else f"{prefix}_invalid {why}"
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            return f"{prefix}_invalid not_utf8"
+        why = check(text)
+        if why:
+            return f"{prefix}_invalid {why}"
+        vdir = verdict_dir(self.paths, self.n, self.did)
+        os.makedirs(verdict_dir(self.paths, self.n), 0o700, exist_ok=True)
+        _real_dir(vdir)
+        _atomic_write(os.path.join(vdir, "bundle.md" if prefix == "verdict_bundle" else "holdout.md"), text)
+        return None
+
+    def _outputs(self, job, stage, clone, copy_dir):
+        """Step (5): the stage's required outputs (design-step D-13), the
+        failure detail or None."""
+        F, n = self.paths.fdir, self.n
+        out = os.path.join(job["io_dir"], "out")
+        key = job["key"]
+        if stage == "spec":
+            path, text, present = self._journal_at(job, clone, copy_dir, "HEAD")
+            why = self._sections_problem(job, text, path, present)
+            if why:
+                return why
+            if fspec.open_items(text, key) < 1:
+                return "criteria_missing"
+            files = fspec.read_files_txt(os.path.join(out, "files.txt"))
+            if not any(line.strip() for line in fspec.sections(text, key)["## Design"].split("\n")):
+                return "design_empty"
+            why = self._notice_problem(job, text, path, (None,))
+            if why:
+                return why
+            return self._risk_check(job, files)
+        if stage == "build":
+            return self._build_outputs(job, clone, copy_dir, out)
+        if stage == "open_pr":
+            fspec.read_pr_md(os.path.join(out, "pr.md"), key)
+            if not job.get("spec_hash"):
+                return "spec_hash_unrecorded"
+            _, text, _ = self._journal_at(job, clone, copy_dir, "HEAD")
+            if fspec.text_hash(text, key) != job["spec_hash"]:
+                return "spec_changed_in_open_pr"
+            return None
+        if stage == "review":
+            fspec.read_text_out(os.path.join(out, "review-body.md"), "review_body")
+        elif stage == "rework":
+            fspec.read_text_out(os.path.join(out, "resolution.md"), "resolution")
+            if os.path.lexists(os.path.join(out, "replies.jsonl")):
+                fspec.read_replies_jsonl(os.path.join(out, "replies.jsonl"), out)
+        if stage in ("review", "rework", "resolve") and self._needs_approval(job):
+            path, text, _ = self._journal_at(job, clone, copy_dir, "HEAD")
+            if fspec.text_hash(text, key) != job.get("spec_hash"):
+                return self._notice_problem(job, text, path, (None,))
+        return None
+
+    def _build_outputs(self, job, clone, copy_dir, out):
+        F, n, key = self.paths.fdir, self.n, job["key"]
+        goal_id = job.get("goal_id")
+        if not job.get("goal_freeze"):
+            start = read_stage_start(self.paths, n, "build")
+            if start is None:
+                return "stage_start_head_missing"
+            allowed = fgit.allowed_paths(F, n, goal_id, "build")
+            if not [p for p in fgit.committed_paths(F, clone, copy_dir, start) if not fgit.is_allowed(p, allowed)]:
+                return "build_no_commits"
+        gpath = fgit.goal_path(F, goal_id)
+        if not gpath:
+            return "goal_not_active missing"
+        data, present = fspec.read_blob(F, clone, copy_dir, "HEAD", gpath, GOAL_CAP)
+        if not present:
+            return "goal_not_active missing"
+        try:
+            goal = yaml.safe_load(data.decode("utf-8"))
+        except (UnicodeDecodeError, yaml.YAMLError):
+            return "goal_not_active unreadable"
+        life = goal.get("lifecycle") if isinstance(goal, dict) else None
+        status = life.get("status") if isinstance(life, dict) else None
+        if status != "active":
+            return f"goal_not_active {status if isinstance(status, str) else 'unreadable'}"
+        scope = goal.get("scope") if isinstance(goal.get("scope"), dict) else {}
+        if scope.get("branch") != job.get("branch"):
+            return "goal_branch_mismatch"
+        head = fgit._must(F, ["rev-parse", "--verify", "-q", "HEAD^{commit}"], clone, copy_dir).strip()
+        self.goal_read = {"bytes": data, "head": head, "path": gpath, "dict": goal}
+        path, text, present = self._journal_at(job, clone, copy_dir, "HEAD")
+        why = self._sections_problem(job, text, path, present)
+        if why:
+            return why
+        why = self._evidence(out, "verdict-bundle.md", BUNDLE_CAP, "verdict_bundle",
+                             lambda t: None if any(x.startswith("## Criterion ") for x in t.split("\n"))
+                             else "no_criterion")
+        if why:
+            return why
+        why = self._evidence(out, "verdict-holdout.md", HOLDOUT_CAP, "verdict_holdout",
+                             lambda t: None if t.strip() else "empty")
+        if why:
+            return why
+        if self._needs_approval(job) and fspec.text_hash(text, key) != job.get("spec_hash"):
+            return self._notice_problem(job, text, path, (None, "0" * 12))
+        return None
+
+    def _risk_check(self, job, files):
+        """The spec stage's risk check (design-step D-17): the engine's copy
+        J/spec/files.txt, then flow-risk-check.sh --files-from it
+        --settings-ref refs/remotes/origin/<base>, cwd the main checkout,
+        written to J/spec/risk.json; the failure detail or None."""
+        sdir = os.path.join(_job_dir(self.paths, self.n), "spec")
+        _real_dir(sdir)
+        listed = os.path.join(sdir, "files.txt")
+        _atomic_write(listed, "".join(f + "\n" for f in files))
+        risk_json = os.path.join(sdir, "risk.json")
+        _unlink_quiet(risk_json)
+        env = {k: v for k, v in os.environ.items() if k not in ("FLOW_TIER_DIR", "FLOW_TIER_CALL")}
+        p = subprocess.run([os.path.join(ff.BIN_DIR, "flow-risk-check.sh"), "--files-from", listed,
+                            "--settings-ref", f"refs/remotes/origin/{job.get('base') or ''}"],
+                           cwd=self.paths.main, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           timeout=RISK_CHECK_SECONDS, check=False)
+        if p.returncode != 0:
+            return f"risk_check_failed exit={p.returncode}"
+        risk = None
+        for line in p.stdout.splitlines():
+            if line.startswith("RISK="):
+                risk = line[5:].strip()
+        if risk not in ("high", "normal", "unknown"):
+            return "risk_check_failed no_risk_line"
+        intake = job.get("intake") if isinstance(job.get("intake"), dict) else {}
+        _atomic_write(risk_json, json.dumps({"check": risk, "intake": intake.get("risk")}) + "\n")
+        return None
+
+    # The verdict step (design-step D-28) ----------------------------------
+    def verdict_step(self, outcome, event):
+        """Step (6) of design-step D-13 for a build: judge the build with
+        bin/flow-judge.sh --judge verdict on the criteria at job.spec_commit
+        and the worker's evidence files, and on PASS alone commit the goal's
+        move to achieved. (outcome, event, detail); self.verdict holds the
+        result's verdict object."""
+        self.verdict = {"overall": "unavailable", "detail": "", "charged_usd": None, "criteria_changed": False,
+                        "criteria_commit": None, "judged_head": None, "commit": None, "goal_sha256": None}
+        overall, why = self._judge()
+        v = self.verdict
+        if overall == "PASS":
+            with jobs.job_lock(self.paths, self.n):
+                job = jobs.read_job(self.paths, self.n)
+                try:
+                    why = self._record_verdict(job)
+                except (fgit.GitFailed, fgit.GitTimedOut) as e:
+                    why = f"verdict_record_failed {e}"
+            if why is None:
+                v["overall"] = "PASS"
+                _unlink_quiet(feedback_path(self.paths, self.n))
+                return outcome, event, None
+            # The judge said PASS; the record or the branch move failed, so
+            # nothing is committed and the stage fails.
+            v["overall"] = "PASS"
+            v["detail"] = why
+            return "error", "stage_failed", why
+        if overall in ("FAIL", "NEEDS-HUMAN-REVIEW"):
+            v["overall"] = overall
+            v["detail"] = f"goal_not_achieved verdict={overall}"
+            return "error", "stage_failed", v["detail"]
+        v["detail"] = why
+        return "error", "stage_failed", why
+
+    def _judge(self):
+        """Steps (a)-(e): (overall, None) for a PASS, FAIL or
+        NEEDS-HUMAN-REVIEW reply whose clone did not move, else (None, the
+        failure detail)."""
+        v = self.verdict
+        F, n, did = self.paths.fdir, self.n, self.did
+        with jobs.job_lock(self.paths, self.n):
+            job = jobs.read_job(self.paths, n)
+            clone, copy_dir = self._clone(job)
+            head = fgit._must(F, ["rev-parse", "--verify", "-q", "HEAD^{commit}"], clone, copy_dir).strip()
+            if head != (self.goal_read or {}).get("head"):
+                return None, "verdict_head_moved"
+            v["judged_head"] = head
+            sh, sc = job.get("spec_hash"), job.get("spec_commit")
+            if not sh or not sc:
+                return None, "spec_hash_unrecorded"
+            v["criteria_commit"] = sc
+            _, text, _ = self._journal_at(job, clone, copy_dir, sc)
+            if fspec.text_hash(text, job["key"]) != sh:
+                return None, "verdict_spec_mismatch"
+            lines = fspec.criteria_lines(text, job["key"])
+            if not lines:
+                return None, "verdict_no_criteria"
+            _, at_head, _ = self._journal_at(job, clone, copy_dir, head)
+            v["criteria_changed"] = fspec.criteria_items(text, job["key"]) != fspec.criteria_items(at_head, job["key"])
+            vdir = verdict_dir(self.paths, n, did)
+            criteria = os.path.join(vdir, "criteria.md")
+            _atomic_write(criteria, "\n".join(lines) + "\n")
+        try:
+            prompt = evbundle.assemble_verdict_input(criteria, os.path.join(vdir, "bundle.md"),
+                                                     os.path.join(vdir, "holdout.md"))
+        except Exception as e:  # noqa: BLE001 - the assembler's refusal is a reason, not a crash
+            self.log(f"verdict input refused: {type(e).__name__}: {e}")
+            return None, "goal_not_achieved verdict=unavailable reason=input_refused"
+        _real_dir(self.rdir)
+        prompt_path = os.path.join(self.rdir, did + ".verdict-prompt.md")
+        reply_path = os.path.join(self.rdir, did + ".verdict.json")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
+        with os.fdopen(os.open(prompt_path, flags, 0o600), "w", encoding="utf-8") as f:
+            f.write(prompt)
+        heartbeat = jobs.setting("flow.factory.heartbeatSeconds")
+        heartbeat = heartbeat if isinstance(heartbeat, int) and not isinstance(heartbeat, bool) and heartbeat > 0 \
+            else 60
+        env = judge_env(dict(os.environ), record_interpreter=self.interpreter)
+        try:
+            with open(prompt_path, "rb") as pin, \
+                    os.fdopen(os.open(reply_path, flags, 0o600), "wb") as sout, \
+                    os.fdopen(os.open(os.path.join(self.rdir, did + ".verdict-stderr.log"), flags, 0o600),
+                              "wb") as serr:
+                self.verdict_proc = subprocess.Popen([os.path.join(ff.BIN_DIR, "flow-judge.sh"), "--judge", "verdict"],
+                                                     stdin=pin, stdout=sout, stderr=serr, cwd=self.paths.main,
+                                                     env=env, start_new_session=True)
+            self.verdict_pgid = self.verdict_proc.pid
+            child_start = None
+            for _ in range(3):
+                child_start = lstart(self.verdict_proc.pid)
+                if child_start or self.verdict_proc.poll() is not None:
+                    break
+                time.sleep(0.2)
+            with jobs.job_lock(self.paths, self.n):
+                self.write_lease(child_pid=self.verdict_proc.pid, child_pgid=self.verdict_pgid,
+                                 child_start=child_start, heartbeat_at=_utc())
+            timed_out = self.watch(self.verdict_proc, self.verdict_pgid, 600 + JUDGE_MARGIN_SECONDS, heartbeat,
+                                   "verdict")
+        finally:
+            if self.verdict_pgid is not None and self.group_alive(self.verdict_pgid):
+                self.signal_group(self.verdict_pgid, signal.SIGKILL)
+        overall, why = self._reply(reply_path, timed_out, len(lines))
+        if overall is None:
+            return None, why
+        with jobs.job_lock(self.paths, self.n):
+            job = jobs.read_job(self.paths, n)
+            clone, copy_dir = self._clone(job)
+            moved = self._branch_problem(job, clone, copy_dir)
+            now = fgit._must(F, ["rev-parse", "--verify", "-q", "HEAD^{commit}"], clone, copy_dir).strip()
+            left = fgit.dirty_paths(F, clone, copy_dir, n, job.get("goal_id"), "verdict", bounded=False)
+            if moved or now != head or left:
+                if not moved and now == head:
+                    restore = [p for p in (fgit.goal_path(F, job.get("goal_id")), fgit.journal_path(F, n)) if p]
+                    fgit._must(F, ["checkout", "HEAD", "--"] + restore, clone, copy_dir,
+                               {"GIT_LITERAL_PATHSPECS": "1"})
+                return None, "verdict_head_moved"
+        if overall != "PASS":
+            self._feedback(reply_path)
+        return overall, None
+
+    def _reply(self, reply_path, timed_out, k):
+        """Step (d), the reply rules: (overall, None) or (None, detail)."""
+        def unavailable(reason):
+            return None, f"goal_not_achieved verdict=unavailable reason={reason}"
+        try:
+            with open(reply_path, "rb") as f:
+                raw = f.read(JUDGE_REPLY_LIMIT + 1)
+        except OSError:
+            raw = b""
+        try:
+            obj = json.loads(raw.decode("utf-8")) if len(raw) <= JUDGE_REPLY_LIMIT else None
+        except (UnicodeDecodeError, ValueError):
+            obj = None
+        if isinstance(obj, dict):
+            cost = ff.cost_number(obj.get("total_cost_usd"))
+            if cost is not None:
+                self.verdict["charged_usd"] = _num(jobs.usd(cost))
+        if timed_out:
+            return unavailable("launcher_timeout")
+        rc = self.verdict_proc.returncode if self.verdict_proc is not None else None
+        if rc != 0:
+            return unavailable(f"exit={rc}")
+        if len(raw) > JUDGE_REPLY_LIMIT:
+            return unavailable("reply_too_large")
+        if not isinstance(obj, dict) or not isinstance(obj.get("result"), str):
+            return unavailable("no_overall")
+        if obj.get("is_error") is True:
+            return unavailable("is_error")
+        text = obj["result"]
+        found = [m.group(1) for m in (VERDICT_OVERALL.match(line) for line in text.split("\n")) if m]
+        if not found:
+            return unavailable("no_overall")
+        if len(found) > 1:
+            return unavailable("reply_shape")
+        if found[0] != "PASS":
+            return found[0], None
+        return ("PASS", None) if _table_passes(text, k) else unavailable("reply_shape")
+
+    def _feedback(self, reply_path):
+        """On FAIL or NEEDS-HUMAN-REVIEW: the judge's .result, cut at a line
+        end to at most 65,536 bytes with a last line saying so, quoted in
+        the engine's untrusted fence, to J/in-copies/verdict-feedback.md
+        (design-step D-28, Feedback to the next attempt)."""
+        try:
+            with open(reply_path, "rb") as f:
+                text = json.loads(f.read(JUDGE_REPLY_LIMIT).decode("utf-8")).get("result") or ""
+        except (OSError, ValueError, UnicodeDecodeError, AttributeError):
+            return
+        data = text.encode("utf-8")
+        lines = text.split("\n")
+        if len(data) > FEEDBACK_CAP:
+            keep, size = [], 0
+            for line in lines:
+                size += len(line.encode("utf-8")) + 1
+                if size > FEEDBACK_CAP - 200:
+                    break
+                keep.append(line)
+            lines = keep + ["(the reply was longer; it was cut here)"]
+        body = "\n".join(ftext._fence("VERDICT_REPLY", ftext._quote("\n".join(lines)), prefix="UNTRUSTED_JUDGE"))
+        copies = os.path.join(_job_dir(self.paths, self.n), "in-copies")
+        _real_dir(copies)
+        _atomic_write(os.path.join(copies, "verdict-feedback.md"), body + "\n")
+
+    def _record_verdict(self, job):
+        """Step (f), under the job lock: the goal record in J/verdict/<did>/rec/,
+        the verdict commit built from objects, its read-back, pending.json,
+        the branch move and the working tree's goal. None on success, else
+        the failure detail; nothing in the clone moved unless the branch
+        move succeeded."""
+        v = self.verdict
+        F, n, did = self.paths.fdir, self.n, self.did
+        clone, copy_dir = self._clone(job)
+        judged = v["judged_head"]
+        gread = self.goal_read
+        gpath = gread["path"]
+        _, runtime = fgit._flow_dirs(F)
+        vdir = verdict_dir(self.paths, n, did)
+        rec = os.path.join(vdir, "rec")
+        if os.path.lexists(rec):
+            shutil.rmtree(rec) if os.path.isdir(rec) and not os.path.islink(rec) else os.unlink(rec)
+        os.mkdir(rec, 0o700)
+        rc, _, err = fgit.git(F, ["init", "-q", rec], vdir)
+        if rc != 0:
+            return f"verdict_record_failed {ff.first_text(err)}"
+        jgoal = os.path.join(rec, gpath)
+        os.makedirs(os.path.dirname(jgoal), 0o700, exist_ok=True)
+        with open(jgoal, "wb") as f:
+            f.write(gread["bytes"])
+        fragment = {"lifecycle": {"status": "achieved", "last_evaluation": {
+            "result": "pass", "reason": f"factory verdict judge {secrets.token_hex(16)}", "at": _utc()}}}
+        frag = os.path.join(vdir, "lifecycle.json")
+        _atomic_write(frag, json.dumps(fragment) + "\n")
+        env = judge_env(dict(os.environ), record_interpreter=self.interpreter)
+        env.update(fgit.git_env(F))
+        env.update(GIT_DIR=os.path.join(rec, ".git"), GIT_WORK_TREE=rec, PYTHONSAFEPATH="1")
+        env.pop("GIT_COMMON_DIR", None)
+        env.pop("GIT_INDEX_FILE", None)
+        proc = subprocess.Popen([os.path.join(ff.BIN_DIR, "flow-goal-record.sh"), "--update-lifecycle", "--goal-id",
+                                 job["goal_id"], "--lifecycle-file", frag, "--from-status", "active", "--merge",
+                                 "--runtime-dir", runtime], cwd=rec, env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        try:
+            _, err = proc.communicate(timeout=GOAL_RECORD_SECONDS)
+        except subprocess.TimeoutExpired:
+            ff.kill_group(proc)
+            proc.wait()
+            return "verdict_record_failed timeout"
+        finally:
+            ff.kill_group(proc)
+        if proc.returncode != 0:
+            why = ff.first_text(err.decode("utf-8", "replace")) or ff.exit_text(proc.returncode)
+            return f"verdict_record_failed {why}"
+        try:
+            with open(jgoal, "rb") as f:
+                written = f.read()
+            got = yaml.safe_load(written.decode("utf-8"))
+        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+            return "verdict_record_failed goal_changed"
+        want = dict(gread["dict"])
+        want["lifecycle"] = {**(gread["dict"].get("lifecycle") or {}), **fragment["lifecycle"]}
+        if got != want:
+            return "verdict_record_failed goal_changed"
+
+        def g(args, input=None, extra=None):
+            return fgit.git_bytes(F, args, clone, clone=clone, copy_dir=copy_dir, input=input, extra_env=extra)
+
+        rc, out, err = g(["hash-object", "-w", "--no-filters", jgoal])
+        if rc != 0:
+            return f"verdict_record_failed {ff.first_text(err)}"
+        blob = out.decode().strip()
+        tmp = tempfile.mkdtemp(prefix="verdict-", dir=fgit._git_dir(F))
+        try:
+            idx = {"GIT_INDEX_FILE": os.path.join(tmp, "index")}
+            for args in (["read-tree", judged], ["update-index", "--cacheinfo", f"100644,{blob},{gpath}"]):
+                rc, out, err = g(args, extra=idx)
+                if rc != 0:
+                    return f"verdict_record_failed {ff.first_text(err)}"
+            rc, out, err = g(["write-tree"], extra=idx)
+            if rc != 0:
+                return f"verdict_record_failed {ff.first_text(err)}"
+            tree = out.decode().strip()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        gitconfig = os.path.join(jobs.gh_dir(job["io_dir"]), "gitconfig")
+        rc, out, err = fgit.git(F, ["config", "--file", gitconfig, "--type=bool", "--get", "commit.gpgSign"],
+                                self.paths.main)
+        if rc == 0 and out.strip() == "true":
+            sign = ["-S"]
+        elif (rc == 0 and out.strip() == "false") or rc == 1:
+            sign = []
+        else:
+            return f"verdict_record_failed {ff.first_text(err) or ff.exit_text(rc)}"
+        rc, out, err = g(["commit-tree", tree, "-p", judged, "-m", f"chore(flow): record goal verdict for #{n}"]
+                         + sign, extra={"GIT_CONFIG_GLOBAL": gitconfig})
+        if rc != 0:
+            return f"verdict_record_failed {ff.first_text(err)}"
+        commit = out.decode().strip()
+        if not self._read_back(g, blob, tree, commit, judged, gpath, written):
+            return "verdict_record_failed object_mismatch"
+        sha = hashlib.sha256(written).hexdigest()
+        pending = pending_verdict_path(self.paths, n)
+        _atomic_write(pending, json.dumps({"directive": did, "judged_head": judged, "goal_path": gpath,
+                                           "goal_sha256": sha, "commit": commit}) + "\n")
+        if self._branch_problem(job, clone, copy_dir):
+            _unlink_quiet(pending)
+            return "verdict_head_moved"
+        rc, _, _ = fgit.git(F, ["update-ref", f"refs/heads/{job['branch']}", commit, judged], clone, clone=clone,
+                            copy_dir=copy_dir)
+        if rc != 0:
+            _unlink_quiet(pending)
+            return "verdict_head_moved"
+        rc, _, err = fgit.git(F, ["checkout", "HEAD", "--", gpath], clone, clone=clone, copy_dir=copy_dir,
+                              extra_env={"GIT_LITERAL_PATHSPECS": "1"})
+        if rc != 0:
+            back, _, _ = fgit.git(F, ["update-ref", f"refs/heads/{job['branch']}", judged, commit], clone,
+                                  clone=clone, copy_dir=copy_dir)
+            if back == 0:
+                _unlink_quiet(pending)
+            return f"verdict_record_failed {ff.first_text(err)}"
+        v["commit"] = commit
+        v["goal_sha256"] = sha
+        return None
+
+    @staticmethod
+    def _read_back(g, blob, tree, commit, judged, gpath, want_bytes):
+        """Step (f)(4a): B, T and V re-hash to their own names, V holds the J
+        goal's bytes at the goal path, the diff from the judged head is one
+        record for the goal path with mode 100644 and id B, and V's only
+        parent is the judged head. Any non-zero exit is a mismatch."""
+        for name, kind in ((blob, "blob"), (tree, "tree"), (commit, "commit")):
+            rc, data, _ = g(["cat-file", kind, name])
+            if rc != 0:
+                return False
+            rc, out, _ = g(["hash-object", "-t", kind, "--stdin"], input=data)
+            if rc != 0 or out.decode().strip() != name:
+                return False
+        rc, data, _ = g(["cat-file", "blob", f"{commit}:{gpath}"])
+        if rc != 0 or data != want_bytes:
+            return False
+        rc, out, _ = g(["diff-tree", "-r", "--raw", "-z", "--no-renames", judged, commit])
+        if rc != 0:
+            return False
+        fields = [x for x in out.split(b"\0") if x]
+        if len(fields) != 2:
+            return False
+        meta = fields[0].decode().split()
+        if len(meta) != 5 or meta[1] != "100644" or meta[3] != blob or fields[1].decode() != gpath:
+            return False
+        rc, data, _ = g(["cat-file", "commit", commit])
+        if rc != 0:
+            return False
+        header = data.split(b"\n\n", 1)[0].decode("utf-8", "replace").split("\n")
+        return [x[7:] for x in header if x.startswith("parent ")] == [judged]
 
     def sandbox_failed(self, events, result):
         """Whether the run shows Claude Code's sandbox could not start (plan B8
@@ -1623,6 +2537,8 @@ class Launcher:
                 if event == "stage_succeeded":
                     outcome, event = "error", "stage_failed"
                 detail = "question_store_unreadable (the question check failed)"
+        if event == "stage_succeeded" and directive.get("kind") == "worker":
+            outcome, event, detail = self.post_stage(outcome, event, detail)
         if outcome == "not_started":
             self.sandbox_not_started(events)
             if not events:
@@ -1657,6 +2573,8 @@ class Launcher:
             record["detail"] = detail
         if self.park_qid:
             record["parked_qid"] = self.park_qid
+        if self.verdict is not None:
+            record["verdict"] = dict(self.verdict)
         if not (os.path.isfile(self.interpreter) and os.access(self.interpreter, os.X_OK)):
             self.shell_report(record)
             return
@@ -1728,8 +2646,10 @@ class Launcher:
             _write_checked(result_path, record, "result")
         cost = job["cost"]
         charged = cost.get("runs") or []
+        # The verdict judge's charge is a run of its own (basis
+        # verdict_judge, design-step D-28): it is counted apart.
         if "job" not in self.apply_done and any(isinstance(r, dict) and r.get("directive") == self.did
-                                                for r in charged):
+                                                and r.get("basis") != "verdict_judge" for r in charged):
             # job.json already holds this run's charge (as the engine's
             # charged() check reads it): it is not charged again.
             self.log(f"report already charged in job.json for {self.did}; not charged again")
@@ -1764,6 +2684,9 @@ class Launcher:
                 "total_cost_usd": charge["total_cost_usd"], "since_last_usd": charge["since_last_usd"],
                 "dearest_turn_usd": cost.get("dearest_turn_usd", 0)})
             self.apply_done.add("charge_event")
+        verdict = record.get("verdict") if isinstance(record.get("verdict"), dict) else None
+        if verdict and verdict.get("charged_usd") is not None:
+            self._verdict_charge(stage, jobs.usd(verdict["charged_usd"]))
         if event and "pending" not in self.apply_done:
             caller = {"pid": self.pid, "start": self.start or "", "ancestry": ancestry_pids(self.pid)}
             args = {"directive": self.did, "outcome": outcome}
@@ -1771,6 +2694,39 @@ class Launcher:
                 args["qid"] = self.park_qid
             jobs.store_pending(self.paths, self.n, event, args, "launcher", caller, {})
             self.apply_done.add("pending")
+        # The PASS result is applied: the verdict commit is no longer lost
+        # (design-step D-28), so pending.json goes last.
+        if verdict and verdict.get("overall") == "PASS" and verdict.get("commit"):
+            _unlink_quiet(pending_verdict_path(self.paths, self.n))
+
+    def _verdict_charge(self, stage, usd):
+        """The verdict judge's cost as its own run (design-step D-28): a
+        cost.runs entry and a charge event with the build directive's id,
+        session_id null and basis verdict_judge, added once (its own
+        apply_done keys and a check of job.json); dearest_turn_usd is
+        cost.dearest_turn_usd as it stands and never changes."""
+        job = jobs.read_job(self.paths, self.n)
+        cost = job["cost"]
+        if "verdict_job" not in self.apply_done:
+            if not any(isinstance(r, dict) and r.get("directive") == self.did and r.get("basis") == "verdict_judge"
+                       for r in cost.get("runs") or []):
+                cost["usd_total"] = jobs.usd(cost.get("usd_total", 0)) + usd
+                cost.setdefault("stage_usd", {})
+                cost["stage_usd"][stage] = jobs.usd(cost["stage_usd"].get(stage, 0)) + usd
+                cost.setdefault("runs", []).append({"directive": self.did, "session_id": None, "charged_usd": usd,
+                                                    "basis": "verdict_judge", "total_cost_usd": usd,
+                                                    "since_last_usd": None})
+                job["updated_at"] = _utc()
+                jobs.write_job(self.paths, job)
+            else:
+                self.apply_done.add("verdict_event")
+            self.apply_done.add("verdict_job")
+        if "verdict_event" not in self.apply_done:
+            jobs.append_event(self.paths, self.n, {
+                "type": "charge", "job": job["key"], "directive": self.did, "stage": stage, "session_id": None,
+                "charged_usd": usd, "basis": "verdict_judge", "total_cost_usd": usd, "since_last_usd": None,
+                "dearest_turn_usd": cost.get("dearest_turn_usd", 0)})
+            self.apply_done.add("verdict_event")
 
     def pause(self):
         """A usage limit: state.json paused_until, now + 3600 s (no result
@@ -1814,11 +2770,13 @@ class Launcher:
         self.log("launcher failed:\n" + "".join(traceback.format_exception(exc)))
         if self.paths is None:
             return
+        if self.verdict_pgid is not None and self.group_alive(self.verdict_pgid):
+            self.signal_group(self.verdict_pgid, signal.SIGKILL)
         if self.pgid is not None:
-            if self.group_alive():
-                self.signal_group(signal.SIGKILL)
+            if self.group_alive(self.pgid):
+                self.signal_group(self.pgid, signal.SIGKILL)
             end = time.monotonic() + 10
-            while self.group_alive() and time.monotonic() < end:
+            while self.group_alive(self.pgid) and time.monotonic() < end:
                 if self.proc is not None:
                     self.proc.poll()
                 time.sleep(POLL_SECONDS)

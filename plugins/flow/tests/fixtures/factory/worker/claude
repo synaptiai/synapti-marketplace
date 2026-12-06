@@ -89,6 +89,44 @@
 #                    has fewer lines), and exit 0. Checked before
 #                    worker-result. tests/lib/factory-e2e.sh fe_judge_says and
 #                    fe_judge_raw write it.
+#   worker-outputs   none: no default outputs (below)
+#   worker-assistant-usage  a JSON usage object: a worker-result run names
+#                    claude-opus-5-5 in its init event and prints one
+#                    assistant event with this usage before its result
+#
+# Default outputs (phase 1d, design-step D-13 and D-28): a run that ends
+# with a worker-result success writes the stage's outputs before it prints
+# the result, unless worker-outputs holds none, and only when
+# FLOW_FACTORY_IO, FLOW_FACTORY_GOAL_ID and FLOW_FACTORY_BRANCH are all set,
+# as on a launch (a direct run that sets fewer writes nothing):
+#   spec     the three marked journal sections through journal-append.sh
+#            (## Specification, ## Factory criteria with one `- [ ]` line,
+#            ## Design with one line) and out/files.txt holding README.md
+#   build    one commit of factory-build.txt holding the directive id and the
+#            launch number n (so every launch commits a change), with
+#            worker-commit's identity and dates and no signing (a failed
+#            commit fails the run); the goal file
+#            <runtime dir>/goals/<FLOW_FACTORY_GOAL_ID>.goal.yaml made from
+#            goal-template.yaml beside this file (fe_worker_says copies it
+#            from tests/fixtures/goal/valid.yaml) with metadata.id, scope.branch
+#            and lifecycle.status (active) set by sed, left uncommitted;
+#            out/verdict-bundle.md with one `## Criterion 1:` section and
+#            out/verdict-holdout.md holding `none`
+#   open_pr  out/pr.md (the D-10 shape)
+#   review   out/review-body.md
+#   rework   out/resolution.md
+#
+# The verdict judge (bin/flow-judge.sh --judge verdict, started by the
+# factory launcher's verdict step): a launch whose arguments hold
+# `--output-format json` and no `--json-schema` takes this branch before the
+# launch numbering, so it writes no claude-* file and no claude-launches.log
+# line. It takes the next number k from verdict-launches.log, writes
+# verdict-argv-<k>.txt, verdict-env-<k>.txt and verdict-stdin-<k>.txt,
+# appends its arguments to verdict-launches.log (one line), runs
+# verdict-script with bash when that file exists, prints line k of
+# verdict-result (nothing when there is no such line) and exits with the
+# number in verdict-exit, else 0. tests/lib/factory-e2e.sh fe_verdict_says
+# and fe_verdict_raw write these files.
 here=$(cd "$(dirname "$0")" && pwd)
 
 if [ "${1:-}" = --version ] && [ "$#" -eq 1 ]; then
@@ -104,6 +142,29 @@ fi
 _flow_pp=""; if [ -n "${PYTHONPATH-}" ]; then _flow_pp=$(python3 -I -c 'exec("import os, sys\ndef ids(p):\n    out = set()\n    while True:\n        try:\n            st = os.stat(p)\n        except OSError:\n            return out\n        out.add((st.st_dev, st.st_ino))\n        q = os.path.dirname(p)\n        if q == p:\n            return out\n        p = q\ntry:\n    cwd = os.getcwd()\nexcept OSError:\n    sys.exit(0)\ntop = d = cwd\nwhile True:\n    if os.path.lexists(os.path.join(d, \".git\")):\n        top = d\n        break\n    q = os.path.dirname(d)\n    if q == d:\n        break\n    d = q\nst = os.stat(top)\ntop_id = (st.st_dev, st.st_ino)\nup = ids(cwd)\nkeep = []\nfor e in os.environ.get(\"PYTHONPATH\", \"\").split(\":\"):\n    if not e.startswith(\"/\"):\n        continue\n    r = os.path.realpath(e)\n    if \":\" in r or chr(10) in r or not os.path.isdir(r):\n        continue\n    try:\n        st = os.stat(r)\n    except OSError:\n        continue\n    if (st.st_dev, st.st_ino) in up or top_id in ids(r):\n        continue\n    keep.append(r)\nsys.stdout.buffer.write(os.fsencode(\":\".join(keep)))")' 2>/dev/null) || _flow_pp=""; fi
 if [ -n "$_flow_pp" ]; then export PYTHONPATH="$_flow_pp"; else unset PYTHONPATH; fi
 export PYTHONSAFEPATH=1
+
+# The verdict judge: --output-format json and no --json-schema (the intake
+# and goal judges pass a schema; a worker asks for stream-json).
+fe_json=""; fe_schema=""; prev=""
+for a in "$@"; do
+  [ "$prev" = --output-format ] && [ "$a" = json ] && fe_json=1
+  [ "$a" = --json-schema ] && fe_schema=1
+  prev="$a"
+done
+if [ -n "$fe_json" ] && [ -z "$fe_schema" ]; then
+  k=1
+  [ -f "$here/verdict-launches.log" ] && k=$(( $(wc -l < "$here/verdict-launches.log") + 1 ))
+  printf '%s\n' "$@" > "$here/verdict-argv-$k.txt"
+  env -0 | tr '\0' '\n' > "$here/verdict-env-$k.txt"
+  cat > "$here/verdict-stdin-$k.txt"
+  printf '%s\n' "$*" | tr '\n' ' ' >> "$here/verdict-launches.log"
+  printf '\n' >> "$here/verdict-launches.log"
+  [ -f "$here/verdict-script" ] && bash "$here/verdict-script" < /dev/null >&2
+  [ -f "$here/verdict-result" ] && sed -n "${k}p" "$here/verdict-result"
+  code=0
+  [ -f "$here/verdict-exit" ] && IFS= read -r code < "$here/verdict-exit"
+  exit "${code:-0}"
+fi
 
 n=1
 [ -f "$here/claude-launches.log" ] && n=$(( $(wc -l < "$here/claude-launches.log") + 1 ))
@@ -200,7 +261,13 @@ if [ -z "$sid" ]; then
   if [ -r /proc/sys/kernel/random/uuid ]; then sid=$(cat /proc/sys/kernel/random/uuid)
   else sid=$(/usr/bin/uuidgen | tr 'A-F' 'a-f'); fi
 fi
-printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$sid"
+usage_f=""
+knob worker-assistant-usage && usage_f="$K"
+if [ -n "$usage_f" ]; then
+  printf '{"type":"system","subtype":"init","session_id":"%s","model":"claude-opus-5-5"}\n' "$sid"
+else
+  printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$sid"
+fi
 # worker-events: stream lines printed as they are, right after the init event.
 knob worker-events && cat "$K"
 
@@ -223,6 +290,57 @@ fe_commit() {
   fi
 }
 
+# fe_outputs — the stage's default outputs (the header lists them).
+fe_outputs() {
+  if knob worker-outputs; then
+    knob_value worker-outputs ""
+    [ "$V" = none ] && return 0
+  fi
+  [ -n "${FLOW_FACTORY_IO:-}" ] && [ -n "${FLOW_FACTORY_GOAL_ID:-}" ] && [ -n "${FLOW_FACTORY_BRANCH:-}" ] || return 0
+  local out="$FLOW_FACTORY_IO/out" key="${FLOW_FACTORY_JOB_KEY:-}" issue="${FLOW_FACTORY_ISSUE:-}" rt goal h
+  mkdir -p "$out"
+  case "$fe_stage" in
+    spec)
+      for h in '## Specification' '## Factory criteria' '## Design'; do
+        case "$h" in
+          '## Specification') body="The stand-in's specification." ;;
+          '## Factory criteria') body='- [ ] the stand-in criterion holds' ;;
+          *) body="The stand-in's design." ;;
+        esac
+        if ! "${CLAUDE_PLUGIN_ROOT:-}/bin/journal-append.sh" --issue "$issue" --replace-heading "$h" \
+            --text "<!-- flow-factory job=$key -->
+$body" >&2; then
+          printf '%s\n' "claude stand-in: journal-append.sh failed for $h" >&2
+          exit 1
+        fi
+      done
+      printf 'README.md\n' > "$out/files.txt" ;;
+    build)
+      printf '%s\n%s\n' "${FLOW_FACTORY_DIRECTIVE:-}" "$n" > factory-build.txt
+      if ! env GIT_AUTHOR_NAME=e2e GIT_AUTHOR_EMAIL=e2e@example.invalid GIT_COMMITTER_NAME=e2e \
+          GIT_COMMITTER_EMAIL=e2e@example.invalid GIT_AUTHOR_DATE=2026-01-01T00:00:00Z \
+          GIT_COMMITTER_DATE=2026-01-01T00:00:00Z sh -c \
+          'git add -- factory-build.txt && git -c commit.gpgsign=false commit -q -m "factory build" -- factory-build.txt' >&2; then
+        printf '%s\n' "claude stand-in: the default build commit failed" >&2
+        exit 1
+      fi
+      rt=$("${CLAUDE_PLUGIN_ROOT:-}/bin/flow-runtime-dir.sh" 2>/dev/null) || rt=""
+      [ -n "$rt" ] || rt=.flow
+      goal="$rt/goals/$FLOW_FACTORY_GOAL_ID.goal.yaml"
+      mkdir -p "$rt/goals"
+      sed -e "s|^  id: .*|  id: $FLOW_FACTORY_GOAL_ID|" -e "s|^  branch: .*|  branch: $FLOW_FACTORY_BRANCH|" \
+        -e "s|^  status: .*|  status: active|" "$here/goal-template.yaml" > "$goal" || exit 1
+      printf '## Criterion 1: the stand-in criterion holds\n\nThe stand-in ran it.\n' > "$out/verdict-bundle.md"
+      printf 'none\n' > "$out/verdict-holdout.md" ;;
+    open_pr)
+      printf '<!-- factory-pr job=%s -->\n# The stand-in PR\n\nCloses #%s\n' "$key" "$issue" > "$out/pr.md" ;;
+    review)
+      printf 'The stand-in reviewed the PR.\n' > "$out/review-body.md" ;;
+    rework)
+      printf 'The stand-in addressed the review.\n' > "$out/resolution.md" ;;
+  esac
+}
+
 # fe_finish <continue|exit> — end the run. continue prints the worker-result
 # result when one applies (committing first when worker-commit applies and the
 # result is a success), sleeps worker-sleep, and exits 1 for an is_error
@@ -232,7 +350,12 @@ fe_finish() {
   local err=""
   if [ "$1" = exit ] || [ -z "$result_f" ]; then exit 1; fi
   grep -Eq '"is_error"[[:space:]]*:[[:space:]]*true' "$result_f" && err=1
+  [ -n "$err" ] || fe_outputs
   [ -n "$err" ] || fe_commit
+  if [ -n "$usage_f" ]; then
+    printf '{"type":"assistant","message":{"id":"msg-fe-1","model":"claude-opus-5-5","usage":%s}}\n' \
+      "$(tr '\n' ' ' < "$usage_f")"
+  fi
   tr '\n' ' ' < "$result_f" | sed 's/ *$//'
   printf '\n'
   knob_value worker-sleep 0

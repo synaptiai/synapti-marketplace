@@ -1,0 +1,738 @@
+# shellcheck shell=bash
+# flow-test: own-part
+# The factory's post-stage checks, the part about what a stage leaves in the
+# job clone (phase 1d, #357; design-step D-13 steps (0)-(4), D-14, D-15,
+# D-32, D-33): the branch, the committed paths, the index flags, the
+# finalize commit, the clean tree over the stage's allowed paths and the
+# ignored config-loading files. Every scenario runs `flow-factory.sh launch`
+# through the shipped wrapper with the worker claude stand-in
+# (fixtures/factory/worker) and waits for the launcher, as
+# e2e-factory-engine-launch.test.sh does.
+#
+# Ways it can be wrong, written down before the checks:
+#   SG-F1  an allowed path is matched by its stem or as a prefix, so another
+#          issue's journal or a file beside the journal passes (risk row 5)
+#   SG-F2  untracked files, deletions or one path of a rename are not counted
+#   SG-F3  the check reads the clone's own index, so skip-worktree,
+#          assume-unchanged or a forged entry hides a change; the reset
+#          before a relaunch keeps a forged file; the launch-time config
+#          check reads the forged index (D-14)
+#   SG-F4  an ignored config-loading file passes, or a bootstrap-listed file
+#          that changed passes, or one that did not change fails
+#   SG-F5  a spec or open_pr stage that commits code passes; a relaunch
+#          takes a new baseline that already holds the failed attempt's
+#          commit; a replace ref changes what the engine reads (D-32)
+#   SG-F6  the finalize commit runs before the question check, commits a
+#          staged path it was not given, or takes the engine's empty
+#          identity instead of the person's (D-15)
+#   SG-F7  the stage-check step raises instead of failing the stage
+#   SG-F8  a stage left on another branch or detached passes
+#   SG-F9  a clean-tree failure does not name the journal path the engine
+#          expected (D-33), or a job.env value with a newline is written
+#   SG-F10 the spec stage may leave the goal file (one allowed list for
+#          every stage)
+# SG-DIRTY9 (the untracked cache) is not here: on git 2.55.0 a file created
+# after the cache was filled, with its folder's mtime set back, is still
+# listed by plain `git status --untracked-files=all`, so its precondition
+# cannot be built (plan W2-2, SG-DIRTY9).
+#
+# SG_ONLY="<id> <id> ..." runs only those scenarios (ids keep the SG- prefix);
+# an id that names no scenario fails the file.
+
+{ [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
+    && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
+  printf '%s\n' "cannot load tests/lib/e2e.sh; run this file with plugins/flow/tests/run.sh" >&2
+  return 1 2>/dev/null; exit 1
+}
+# shellcheck source=lib/factory-e2e.sh
+source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh"
+
+# SG_ONLY="<id> <id> ..." runs only those scenarios; an id that names no
+# scenario fails the file.
+_sg_ran=" "
+sg_run_id() {
+  [ -z "${SG_ONLY:-}" ] || case " $SG_ONLY " in *" $1 "*) ;; *) return 1 ;; esac
+  _sg_ran="$_sg_ran$1 "
+}
+
+# ---------------------------------------------------------------- helpers
+# The launch helpers of e2e-factory-engine-launch.test.sh (la_seed,
+# la_launch, la_wait), copied and widened to every worker stage.
+
+SG_OK='{"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0.05}'
+SG_FAILED='{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":1,"total_cost_usd":0.05}'
+
+# sg_seed <stage> [n] [job edits] [directive edits] — the scenario's main
+# checkout (README.md, src/x.txt holding x and src/a.txt holding a, then
+# whatever SG_BASE runs there, before origin is made), probe record, enabled
+# factory, job issue-<n>-j1 (default 7) in <stage> whose current directive
+# is <key>-<stage>-1, its clone and that directive. Sets SG_N, SG_KEY, SG_ID,
+# SG_F, SG_J, SG_WT, SG_IO, SG_GOAL, SG_JOURNAL and SG_BRANCH.
+sg_seed() {
+  local stage="$1" n="${2:-7}"
+  SG_N="$n"; SG_KEY="issue-$n-j1"; SG_ID="$SG_KEY-$stage-1"
+  e2e_repo main
+  _fe_in_scratch sh -c 'cd "$1" && mkdir -p src && printf "x\n" > src/x.txt && printf "a\n" > src/a.txt \
+    && git add src && git commit -q -m src' _ "$E2E_REPO" || _e2e_result fail "sg_seed: the base commit"
+  if [ -n "${SG_BASE:-}" ]; then
+    _fe_in_scratch sh -c "cd \"\$1\" && $SG_BASE" _ "$E2E_REPO" || _e2e_result fail "sg_seed: SG_BASE"
+    printf 'base: %s\n' "$SG_BASE" | _e2e_art
+  fi
+  fe_record
+  fe_enable
+  fe_job "$n" "$stage" "d['directive'] = '$SG_ID'
+${3:-}"
+  fe_job_clone "$n"
+  fe_directive "$SG_ID" "${4:-}"
+  SG_F=$(fe_factory_dir)
+  SG_J="$SG_F/jobs/issue-$n"
+  SG_WT=$(jq -r .worktree "$SG_J/job.json")
+  SG_IO=$(jq -r .io_dir "$SG_J/job.json")
+  SG_BRANCH=$(jq -r .branch "$SG_J/job.json")
+  SG_GOAL=".flow/goals/issue-$n-f2.goal.yaml"
+  SG_JOURNAL=".decisions/issue-$n.md"
+}
+
+# sg_job <python statements> — edit job.json (the dict d).
+sg_job() {
+  _fe_in_scratch "$(fe_python)" -I - "$SG_J/job.json" "$1" <<'PY' || _e2e_result fail "sg_job: $1"
+import json, sys
+p, edits = sys.argv[1:3]
+d = json.load(open(p, encoding="utf-8"))
+exec(edits)
+with open(p + ".t", "w", encoding="utf-8") as f:
+    json.dump(d, f, indent=1)
+    f.write("\n")
+import os
+os.replace(p + ".t", p)
+PY
+  printf 'job.json edited by: %s\n' "$1" | _e2e_art
+}
+
+sg_launch() { e2e_run_bin bin/flow-factory.sh launch "${1:-$SG_ID}"; }
+
+# sg_wait [id] [seconds] — wait for the result (or a shell pending-report
+# line), then for the launcher named in the lease to be gone.
+sg_wait() {
+  local id="${1:-$SG_ID}" lp
+  fe_wait_for "${2:-240}" "[ -f '$SG_J/results/$id.json' ] || [ -s '$SG_J/directives/$id.pending-report.jsonl' ]" || return 1
+  lp=$(jq -r '.launcher_pid // empty' "$SG_J/directives/$id.lease.json" 2>/dev/null)
+  [ -n "$lp" ] && fe_wait_for 60 "! kill -0 $lp 2>/dev/null"
+  # SG_STATE=none leaves the job's files out of the artifact (a 4 MiB judge
+  # reply would make the masking run for many minutes).
+  [ "${SG_STATE:-}" = none ] || fe_art_state "$SG_N"
+}
+
+# sg_run [id] — launch and wait.
+sg_run() {
+  sg_launch "${1:-$SG_ID}"
+  e2e_expect_line "LAUNCHED directive=${1:-$SG_ID}"
+  sg_wait "${1:-$SG_ID}"
+}
+
+# sg_res <jq expression> [id] — one value of the result record.
+sg_res() { jq -r "$1" "$SG_J/results/${2:-$SG_ID}.json" 2>/dev/null; }
+
+# sg_expect <event> [detail] [id] — the result's event and detail.
+sg_expect() {
+  e2e_expect_equal "$1" "$(sg_res '.event // empty' "${3:-$SG_ID}")" "result event of ${3:-$SG_ID}"
+  [ "$#" -lt 2 ] || e2e_expect_equal "$2" "$(sg_res '.detail // empty' "${3:-$SG_ID}")" "result detail of ${3:-$SG_ID}"
+}
+
+# sg_git <git arguments> — git in the job's clone.
+sg_git() { _fe_in_scratch git -C "$SG_WT" "$@"; }
+sg_head() { sg_git rev-parse HEAD; }
+
+# sg_next — one `next` pass through E with the ordinary seam fixture (the
+# unbuilt facts read false), as the launcher files run it.
+sg_next() { fe_e ordinary.json next --executor headless; }
+# sg_next_until <directive id> — next passes, at most three, until the
+# directive exists (a row that moves the job launches in a later pass).
+sg_next_until() {
+  local i
+  for i in 1 2 3; do
+    sg_next
+    [ -f "$SG_J/directives/$1.json" ] && return 0
+  done
+  _e2e_result fail "no directive $1 after three next passes"
+}
+# sg_rows — the transition rows of the job's events, space-joined.
+sg_rows() { jq -r 'select(.type == "transition") | .row' "$SG_J/events.jsonl" 2>/dev/null | tr '\n' ' ' | sed 's/ $//'; }
+sg_launches() { if [ -f "$E2E_BIN/claude-launches.log" ]; then wc -l < "$E2E_BIN/claude-launches.log" | tr -d ' '; else echo 0; fi; }
+sg_verdicts() { if [ -f "$E2E_BIN/verdict-launches.log" ]; then wc -l < "$E2E_BIN/verdict-launches.log" | tr -d ' '; else echo 0; fi; }
+
+# sg_commit_base <file> <content> — commit a file on the job branch of the
+# clone, before the launch.
+sg_commit_base() {
+  mkdir -p "$SG_WT/$(dirname -- "$1")"
+  printf '%s\n' "$2" > "$SG_WT/$1"
+  _fe_in_scratch sh -c 'cd "$1" && git add -- "$2" && git -c commit.gpgsign=false commit -q -m "base $2"' _ "$SG_WT" "$1" \
+    || _e2e_result fail "sg_commit_base $1"
+}
+
+# The worker-script lines that write the three marked sections through
+# journal-append.sh, as the spec stage does (a body line each, one `- [ ]`
+# criterion); SG_DESIGN_BODY replaces the design body when set.
+sg_sections() {
+  local design="${1-The design.}"
+  cat <<EOF
+J="\$CLAUDE_PLUGIN_ROOT/bin/journal-append.sh"
+M="<!-- flow-factory job=\$FLOW_FACTORY_JOB_KEY -->"
+"\$J" --issue "\$FLOW_FACTORY_ISSUE" --replace-heading '## Specification' --text "\$M
+The specification." || exit 3
+"\$J" --issue "\$FLOW_FACTORY_ISSUE" --replace-heading '## Factory criteria' --text "\$M
+- [ ] the criterion holds" || exit 3
+"\$J" --issue "\$FLOW_FACTORY_ISSUE" --replace-heading '## Design' --text "\$M${design:+
+$design}" || exit 3
+EOF
+}
+
+# The worker-script lines of a build that commits code.txt, writes the goal
+# file from $E2E_DIR/prep/goal.yaml and the two evidence files.
+sg_build_lines() {
+  cat <<EOF
+printf '%s\n' "\$FLOW_FACTORY_DIRECTIVE" > code.txt
+git add code.txt && git -c commit.gpgsign=false commit -q -m code || exit 3
+EOF
+  sg_goal_lines
+  sg_evidence_lines
+}
+sg_goal_lines() {
+  printf 'mkdir -p .flow/goals && cp %q "%s" || exit 3\n' "$E2E_DIR/prep/goal.yaml" "$SG_GOAL"
+}
+sg_evidence_lines() {
+  cat <<'EOF'
+printf '## Criterion 1: alpha works\n\nIt ran.\n' > "$FLOW_FACTORY_IO/out/verdict-bundle.md"
+printf 'none\n' > "$FLOW_FACTORY_IO/out/verdict-holdout.md"
+EOF
+}
+
+# sg_prep_goal <status> [branch] — $E2E_DIR/prep/goal.yaml, a whole goal for
+# the job (fe_write_goal).
+sg_prep_goal() { fe_write_goal "$E2E_DIR/prep/goal.yaml" "issue-$SG_N-f2" "${2:-$SG_BRANCH}" "$1"; }
+
+# sg_attempt — worker-script lines that set A to 1 at the first launch that
+# runs them and to 2 at every later one.
+sg_attempt() { printf 'if [ -e %q ]; then A=2; else : > %q; A=1; fi\n' "$E2E_DIR/attempt-1" "$E2E_DIR/attempt-1"; }
+
+# so_notice_room <template> <spec text> <criteria line or empty> — how many
+# characters a notice for this text may still grow before it and a
+# 200-character marker line pass the outbox's 60,000 (design-step D-07 step
+# 7), computed here from the template file and D-19's layout, not by the
+# engine's notice_body: placeholders filled by exact replacement, a line a
+# placeholder emptied dropped, the text in a ``` block. The text holds no
+# backtick, @, <!-- or /flow-factory line, so cleaning leaves it as it is.
+so_notice_room() {
+  "$(fe_python)" -I - "$1" "$2" "$3" "$SG_KEY" "$SG_JOURNAL" <<'PY'
+import sys
+tpl, text, crit, key, spec_file = sys.argv[1:6]
+tpl = open(tpl, encoding="utf-8").read()
+fills = {"{spec_hash12}": "0" * 12, "{spec_hash}": "0" * 64, "{qid}": "SPEC-1", "{job_key}": key,
+         "{spec_file}": spec_file, "{criteria_line}": crit}
+out = []
+for line in tpl.split("\n"):
+    f = line
+    for k, v in fills.items():
+        f = f.replace(k, v)
+    if f.strip() == "" and line.strip() != "":
+        continue
+    out.append(f)
+notice = "\n".join(out).replace("{spec_block}", "```\n" + text + "```")
+print(60000 - 200 - len(notice))
+PY
+}
+
+# so_pad <n> — n characters (n >= 1) of lines of the letter a, 99 a's and a
+# line end each, the last line not empty and with no line end.
+so_pad() {
+  "$(fe_python)" -I -c 'import sys
+m, r = divmod(int(sys.argv[1]), 100)
+if r == 0:
+    m, r = m - 1, 100
+sys.stdout.write(("a" * 99 + "\n") * m + "a" * r)' "$1"
+}
+
+# sg_settings <jq expression> — apply it to the scratch user settings.
+sg_settings() {
+  local f="$E2E_HOME/.claude/settings.flow.json" cur='{}'
+  [ -f "$f" ] && cur=$(cat "$f")
+  e2e_user_settings "$(printf '%s' "$cur" | jq -c "$1")"
+}
+
+
+# sg_forge_py — $E2E_DIR/forge.py <index> <path> <hex id>: rewrite that
+# entry's object id in a version 2 index and recompute the trailing SHA-1,
+# leaving its stat data as it is (design-step D-14's forged entry).
+sg_forge_py() {
+  cat > "$E2E_DIR/forge.py" <<'PY'
+import hashlib, struct, sys
+idx, path, oid = sys.argv[1], sys.argv[2].encode(), bytes.fromhex(sys.argv[3])
+data = bytearray(open(idx, "rb").read())
+assert data[:4] == b"DIRC"
+ver, count = struct.unpack(">II", data[4:12])
+assert ver == 2, ver
+off, hit = 12, 0
+for _ in range(count):
+    nlen = struct.unpack(">H", data[off + 60:off + 62])[0] & 0xFFF
+    if bytes(data[off + 62:off + 62 + nlen]) == path:
+        data[off + 40:off + 60] = oid
+        hit += 1
+    off += (62 + nlen + 8) & ~7
+assert hit == 1, hit
+data[-20:] = hashlib.sha1(bytes(data[:-20])).digest()
+open(idx, "wb").write(bytes(data))
+PY
+}
+
+# sg_forge_lines <path> — worker-script lines (or a test's own, run in the
+# clone) that edit a tracked file, set its mtime two minutes back so the
+# index entry is not racy, stage it, then point the entry back at HEAD's blob.
+sg_forge_lines() {
+  cat <<EOF
+git update-index --index-version 2 || exit 3
+printf 'changed by the stage\n' > $1
+python3 -I -c 'import os, sys, time; t = time.time() - 120; os.utime(sys.argv[1], (t, t))' $1 || exit 3
+git add -- $1 || exit 3
+python3 -I $(printf '%q' "$E2E_DIR/forge.py") .git/index $1 "\$(git rev-parse HEAD:$1)" || exit 3
+EOF
+}
+
+# ---------------------------------------------------------------- SG-FIN1
+if sg_run_id SG-FIN1; then
+fe_new sg-fin1-finalize
+# Source: design-step D-15 (one commit of the allowed paths with the fixed
+# message, no trailer) and D-28 (f) (the verdict commit on top).
+e2e_describe "a build that changes only the journal and leaves an active goal (with a code commit and the two evidence files) is finalized and then judged PASS"
+sg_seed build
+fe_seed_spec "$SG_WT" "$SG_KEY"
+fe_worker_says "worker-result=$SG_OK" "worker-script=printf 'a build note\n' >> $SG_JOURNAL"
+fe_verdict_says PASS
+sg_run
+sg_expect stage_succeeded
+e2e_expect_equal "chore(flow): record goal verdict for #7;chore(flow): record journal and goal for #7;" \
+  "$(sg_git log -2 --format=%s | tr '\n' ';')" "the last two commit subjects"
+e2e_expect_equal 0 "$(sg_git log -2 --format=%B | grep -c -e 'Co-Authored-By' -e 'Generated with')" "trailer lines in the two commits"
+e2e_expect_equal "" "$(sg_git status --porcelain --untracked-files=all)" "the clone's status after the stage"
+fi
+
+# ---------------------------------------------------------------- SG-DIRTY1
+if sg_run_id SG-DIRTY1; then
+fe_new sg-dirty1-tracked
+# Source: design-step D-13 step (4), D-14 (the fact and the check list the
+# same paths), T:39d.
+e2e_describe "a build leaves tracked src/x.txt modified; next then sees tree_dirty"
+sg_seed build
+SG_H0=$(sg_head)
+fe_worker_says "worker-result=$SG_OK" worker-outputs=none "worker-script=$(sg_attempt)
+[ \$A = 1 ] && printf 'edited\n' > src/x.txt"
+sg_run
+sg_expect stage_failed "tree_dirty src/x.txt"
+e2e_expect_equal "$SG_H0" "$(sg_head)" "HEAD after the stage (no finalize commit)"
+sg_next
+sg_wait "$SG_KEY-build-2"
+e2e_expect_equal 39d "$(sg_rows | cut -d' ' -f1)" "the first row next applies"
+e2e_expect_equal refs/flow-factory/issue-7/snapshot-1 \
+  "$(sg_git for-each-ref --format='%(refname)' refs/flow-factory/issue-7/)" "the snapshot ref"
+fi
+
+# ---------------------------------------------------------------- SG-DIRTY2, SG-DIRTY2b
+if sg_run_id SG-DIRTY2; then
+fe_new sg-dirty2-other-journal
+# Source: design-step D-14 (paths compared whole, never by prefix); risk row 5.
+e2e_describe "job issue 1 leaves .decisions/issue-12.md modified"
+sg_seed build 1
+sg_commit_base .decisions/issue-12.md "issue 12's journal"
+fe_worker_says "worker-result=$SG_OK" worker-outputs=none "worker-script=printf 'more\n' >> .decisions/issue-12.md"
+sg_run
+sg_expect stage_failed "tree_dirty .decisions/issue-12.md"
+fi
+if sg_run_id SG-DIRTY2b; then
+fe_new sg-dirty2b-journal-twin
+# Source: design-step D-14 (whole paths); risk row 5's twin.
+e2e_describe "job issue 1 leaves an untracked .decisions/issue-1.md.orig"
+sg_seed build 1
+fe_worker_says "worker-result=$SG_OK" worker-outputs=none "worker-script=mkdir -p .decisions && printf 'old\n' > .decisions/issue-1.md.orig"
+sg_run
+sg_expect stage_failed "tree_dirty .decisions/issue-1.md.orig"
+fi
+
+# ---------------------------------------------------------------- SG-DIRTY3
+if sg_run_id SG-DIRTY3; then
+fe_new sg-dirty3-untracked
+# Source: design-step D-14 (untracked files count); risk row 5.
+e2e_describe "a build leaves an untracked notes.txt"
+sg_seed build
+fe_worker_says "worker-result=$SG_OK" worker-outputs=none "worker-script=printf 'n\n' > notes.txt"
+sg_run
+sg_expect stage_failed "tree_dirty notes.txt"
+fi
+
+# ---------------------------------------------------------------- SG-DIRTY4
+if sg_run_id SG-DIRTY4; then
+fe_new sg-dirty4-rename
+# Source: design-step D-14 (both paths of an R record count).
+e2e_describe "the worker deletes the journal, runs git mv src/a.txt onto the journal path (a staged rename onto the allowed path), and puts src/a.txt back in the working tree, so only the R record names src/a.txt"
+sg_seed build
+fe_worker_says "worker-result=$SG_OK" worker-outputs=none "worker-script=rm -f $SG_JOURNAL && mkdir -p .decisions && git mv src/a.txt $SG_JOURNAL && git show HEAD:src/a.txt > src/a.txt
+git diff --cached --name-status -M HEAD > \"\$FLOW_FACTORY_IO/out/precheck.txt\""
+sg_run
+e2e_expect_equal "R100 src/a.txt .decisions/issue-7.md" "$(tr '\t\n' '  ' < "$SG_IO/out/precheck.txt" | sed 's/ *$//')" "the clone's staged change (a rename record)"
+sg_expect stage_failed "tree_dirty src/a.txt"
+fi
+
+# ---------------------------------------------------------------- SG-DIRTY5
+if sg_run_id SG-DIRTY5; then
+fe_new sg-dirty5-deleted
+# Source: design-step D-14 (deletions count).
+e2e_describe "a build deletes tracked src/x.txt"
+sg_seed build
+fe_worker_says "worker-result=$SG_OK" worker-outputs=none "worker-script=rm src/x.txt"
+sg_run
+sg_expect stage_failed "tree_dirty src/x.txt"
+fi
+
+# ---------------------------------------------------------------- SG-DIRTY6, SG-DIRTY7
+if sg_run_id SG-DIRTY6; then
+fe_new sg-dirty6-skip-worktree
+# Source: design-step D-14 (the index-flag check names the cause).
+e2e_describe "the worker marks src/x.txt skip-worktree and edits it"
+sg_seed build
+fe_worker_says "worker-result=$SG_OK" worker-outputs=none "worker-script=git update-index --skip-worktree src/x.txt && printf 'hidden\n' > src/x.txt"
+sg_run
+sg_expect stage_failed "index_flags src/x.txt"
+fi
+if sg_run_id SG-DIRTY7; then
+fe_new sg-dirty7-assume-unchanged
+# Source: design-step D-14.
+e2e_describe "the worker marks src/x.txt assume-unchanged and edits it"
+sg_seed build
+fe_worker_says "worker-result=$SG_OK" worker-outputs=none "worker-script=git update-index --assume-unchanged src/x.txt && printf 'hidden\n' > src/x.txt"
+sg_run
+sg_expect stage_failed "index_flags src/x.txt"
+fi
+
+# ---------------------------------------------------------------- SG-DIRTY8
+if sg_run_id SG-DIRTY8; then
+fe_new sg-dirty8-forged-index
+# Source: design-step D-14 (the engine-built index; reset_and_clean runs
+# read-tree HEAD first); T:39d.
+e2e_describe "the worker edits src/x.txt, stages it with an old mtime and points the index entry back at HEAD's blob, so git status in the clone shows nothing"
+sg_seed build
+sg_forge_py
+fe_worker_says "worker-result=$SG_OK" worker-outputs=none "worker-script=$(sg_attempt)
+if [ \$A = 1 ]; then
+$(sg_forge_lines src/x.txt)
+git status --porcelain -- src/x.txt > \"\$FLOW_FACTORY_IO/out/precheck.txt\"
+fi"
+sg_run
+e2e_expect_equal "" "$(cat "$SG_IO/out/precheck.txt" 2>/dev/null || echo missing)" "git status in the clone right after the index edit (the change is hidden)"
+sg_expect stage_failed "tree_dirty src/x.txt"
+sg_next
+sg_wait "$SG_KEY-build-2"
+e2e_expect_equal 39d "$(sg_rows | cut -d' ' -f1)" "the first row next applies (the fact uses the engine-built index)"
+e2e_expect_equal "$(sg_git cat-file -p HEAD:src/x.txt)" "$(cat "$SG_WT/src/x.txt")" "src/x.txt after the relaunch's reset"
+fi
+
+# ---------------------------------------------------------------- SG-DIRTY10
+if sg_run_id SG-DIRTY10; then
+fe_new sg-dirty10-forged-claude-md
+# Source: design-step D-14 (prelaunch_config_loading reads an engine-built
+# index); 1c's launch check, _flow_factory_launch.py worker_config_loading.
+e2e_describe "after a build succeeded, the test edits tracked CLAUDE.md in the clone and forges its index entry; the next launch is refused"
+SG_BASE='printf "base rules\n" > CLAUDE.md && git add CLAUDE.md && git commit -q -m claude'
+sg_seed build
+unset SG_BASE
+fe_seed_spec "$SG_WT" "$SG_KEY"
+fe_worker_says "worker-result=$SG_OK"
+fe_verdict_says PASS
+sg_run
+sg_expect stage_succeeded
+sg_forge_py
+_fe_in_scratch bash -c "cd \"\$1\" && $(sg_forge_lines CLAUDE.md)" _ "$SG_WT" || _e2e_result fail "the test's forge of CLAUDE.md"
+SG_MB=$(sg_git merge-base HEAD refs/remotes/origin/main)
+e2e_expect_equal "" "$(sg_git diff --name-status "$SG_MB" -- CLAUDE.md)" "git diff --name-status <merge-base> -- CLAUDE.md in the clone (the change is hidden)"
+SG_L=$(sg_launches)
+fe_directive "$SG_KEY-build-2"
+sg_job "d['directive'] = '$SG_KEY-build-2'"
+sg_launch "$SG_KEY-build-2"
+e2e_expect_line "FACTORY_REFUSED=worker_config_loading directive=$SG_KEY-build-2 path=CLAUDE.md"
+e2e_expect_equal 5 "$E2E_RC" "launch exit status"
+e2e_expect_equal "$SG_L" "$(sg_launches)" "claude launches"
+fi
+
+# ---------------------------------------------------------------- SG-CONF1
+if sg_run_id SG-CONF1; then
+fe_new sg-conf1-ignored-settings
+# Source: design-step D-14 (an ignored config-loading file fails the stage).
+e2e_describe ".gitignore lists .claude/settings.local.json; the build writes it"
+SG_BASE='printf ".claude/settings.local.json\n" > .gitignore && git add .gitignore && git commit -q -m ignore'
+sg_seed build
+unset SG_BASE
+fe_worker_says "worker-result=$SG_OK" worker-outputs=none "worker-script=mkdir -p .claude && printf '{}\n' > .claude/settings.local.json"
+sg_run
+sg_expect stage_failed "config_path_written .claude/settings.local.json"
+
+fe_new sg-conf1b-nested-ignore
+e2e_describe "src/.gitignore holds *; the build writes src/CLAUDE.md"
+SG_BASE='printf "*\n" > src/.gitignore && git add -f src/.gitignore && git commit -q -m ignore'
+sg_seed build
+unset SG_BASE
+fe_worker_says "worker-result=$SG_OK" worker-outputs=none "worker-script=printf 'rules\n' > src/CLAUDE.md"
+sg_run
+sg_expect stage_failed "config_path_written src/CLAUDE.md"
+fi
+
+# ---------------------------------------------------------------- SG-CONF2
+if sg_run_id SG-CONF2; then
+fe_new sg-conf2-written-after
+# Source: design-step D-14 (1c's launch check is the check for a write after
+# the stage); _flow_factory_launch.py worker_config_loading;
+# _flow_factory_next.py BOUNDED_REFUSALS.
+e2e_describe "after a resolve stage succeeded, the test writes an ignored .claude/settings.local.json into the clone; the next launch is refused and next pauses the job"
+SG_BASE='printf ".claude/settings.local.json\n" > .gitignore && git add .gitignore && git commit -q -m ignore'
+sg_seed resolve
+unset SG_BASE
+fe_worker_says "worker-result=$SG_OK"
+sg_run
+sg_expect stage_succeeded
+mkdir -p "$SG_WT/.claude"
+printf '{}\n' > "$SG_WT/.claude/settings.local.json"
+SG_L=$(sg_launches)
+fe_directive "$SG_KEY-resolve-2"
+sg_job "d['directive'] = '$SG_KEY-resolve-2'"
+sg_launch "$SG_KEY-resolve-2"
+e2e_expect_line "FACTORY_REFUSED=worker_config_loading directive=$SG_KEY-resolve-2 path=.claude/settings.local.json"
+e2e_expect_equal 5 "$E2E_RC" "launch exit status"
+e2e_expect_equal "$SG_L" "$(sg_launches)" "claude launches after the refused launch"
+sg_next
+e2e_expect_out "PAUSED worker_config_loading job=$SG_KEY stage=resolve"
+e2e_expect_equal "$SG_L" "$(sg_launches)" "claude launches after next"
+fi
+
+# ---------------------------------------------------------------- SG-CONF3
+if sg_run_id SG-CONF3; then
+fe_new sg-conf3-bootstrap-unchanged
+# Source: design-step D-14 (a bootstrap-listed file with its recorded sha256
+# does not count); _flow_factory_prepare.py J/bootstrap-config-loading.json.
+e2e_describe ".gitignore lists node_modules/; the clone holds an ignored node_modules/p/CLAUDE.md that prepare listed; the build leaves it unchanged"
+SG_BASE='printf "node_modules/\n" > .gitignore && git add .gitignore && git commit -q -m ignore'
+sg_seed build
+mkdir -p "$SG_WT/node_modules/p"
+printf 'package rules\n' > "$SG_WT/node_modules/p/CLAUDE.md"
+jq -n --arg s "$(shasum -a 256 "$SG_WT/node_modules/p/CLAUDE.md" | cut -d' ' -f1)" \
+  '[{"path": "node_modules/p/CLAUDE.md", "sha256": $s}]' > "$SG_J/bootstrap-config-loading.json"
+fe_seed_spec "$SG_WT" "$SG_KEY"
+fe_worker_says "worker-result=$SG_OK"
+fe_verdict_says PASS
+sg_run
+sg_expect stage_succeeded
+
+fe_new sg-conf3b-bootstrap-changed
+e2e_describe "the same, and the build appends a line to node_modules/p/CLAUDE.md"
+sg_seed build
+unset SG_BASE
+mkdir -p "$SG_WT/node_modules/p"
+printf 'package rules\n' > "$SG_WT/node_modules/p/CLAUDE.md"
+jq -n --arg s "$(shasum -a 256 "$SG_WT/node_modules/p/CLAUDE.md" | cut -d' ' -f1)" \
+  '[{"path": "node_modules/p/CLAUDE.md", "sha256": $s}]' > "$SG_J/bootstrap-config-loading.json"
+fe_worker_says "worker-result=$SG_OK" worker-outputs=none "worker-script=printf 'more\n' >> node_modules/p/CLAUDE.md"
+sg_run
+sg_expect stage_failed "config_path_written node_modules/p/CLAUDE.md"
+fi
+
+# ---------------------------------------------------------------- SG-SPEC4
+if sg_run_id SG-SPEC4; then
+fe_new sg-spec4-goal-in-spec
+# Source: design-step D-14 (spec may leave only the journal); T:39d.
+e2e_describe "a spec stage writes valid outputs and also an achieved goal file"
+sg_seed spec
+sg_prep_goal achieved
+fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attempt)
+[ \$A = 1 ] || exit 0
+$(sg_goal_lines)"
+sg_run
+sg_expect stage_failed "tree_dirty $SG_GOAL"
+sg_next
+sg_wait "$SG_KEY-spec-2"
+e2e_expect_equal 39d "$(sg_rows | cut -d' ' -f1)" "the first row next applies"
+fi
+
+# ---------------------------------------------------------------- SG-COMMIT1, SG-COMMIT2
+if sg_run_id SG-COMMIT1; then
+fe_new sg-commit1-spec-commits-code
+# Source: design-step D-14 (committed paths of spec and open_pr).
+e2e_describe "a spec stage commits src/x.txt itself, writes valid outputs and leaves the tree clean but for the journal"
+sg_seed spec
+fe_worker_says "worker-result=$SG_OK" "worker-script=printf 'spec edit\n' > src/x.txt && git commit -q -m x -- src/x.txt"
+sg_run
+sg_expect stage_failed "stage_committed src/x.txt"
+fi
+if sg_run_id SG-COMMIT2; then
+fe_new sg-commit2-open-pr-commits-code
+e2e_describe "an open_pr stage commits src/x.txt itself and writes a valid out/pr.md"
+sg_seed open_pr
+fe_seed_spec "$SG_WT" "$SG_KEY"
+fe_worker_says "worker-result=$SG_OK" "worker-script=printf 'pr edit\n' > src/x.txt && git commit -q -m x -- src/x.txt"
+sg_run
+sg_expect stage_failed "stage_committed src/x.txt"
+fi
+
+# ---------------------------------------------------------------- SG-COMMIT3
+if sg_run_id SG-COMMIT3; then
+fe_new sg-commit3-baseline-kept
+# Source: design-step D-14 (the baseline is written only at a cause_row first
+# or 52e launch, or when missing); T:39d.
+e2e_describe "spec attempt 1 commits src/x.txt and leaves notes.txt; the row 39d relaunch writes valid outputs"
+sg_seed spec
+SG_H0=$(sg_head)
+fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attempt)
+if [ \$A = 1 ]; then printf 'spec edit\n' > src/x.txt && git commit -q -m x -- src/x.txt && printf 'n\n' > notes.txt; fi"
+sg_run
+sg_expect stage_failed "stage_committed src/x.txt"
+sg_next
+sg_wait "$SG_KEY-spec-2"
+e2e_expect_equal 39d "$(sg_rows | cut -d' ' -f1)" "the first row next applies (tree_dirty: notes.txt)"
+sg_expect stage_failed "stage_committed src/x.txt" "$SG_KEY-spec-2"
+e2e_expect_equal "spec $SG_H0" "$(jq -r '"\(.stage) \(.head)"' "$SG_J/stage-start-head")" "J/stage-start-head"
+fi
+
+# ---------------------------------------------------------------- SG-REPL1
+if sg_run_id SG-REPL1; then
+fe_new sg-repl1-replace-baseline
+# Source: design-step D-32 (the engine's git reads no replace refs).
+e2e_describe "a spec stage commits src/x.txt, writes valid outputs, then replaces its baseline commit with a commit whose tree holds this src/x.txt"
+sg_seed spec
+fe_worker_says "worker-result=$SG_OK" "worker-script=S=\$(git rev-parse HEAD)
+printf 'spec edit\n' > src/x.txt && git commit -q -m x -- src/x.txt || exit 3
+X=\$(git commit-tree HEAD^{tree} -m replacement) && git replace \"\$S\" \"\$X\" || exit 3"
+sg_run
+sg_expect stage_failed "stage_committed src/x.txt"
+fi
+
+# ---------------------------------------------------------------- SG-BRANCH1, SG-BRANCH2
+if sg_run_id SG-BRANCH1; then
+fe_new sg-branch1-other-branch
+# Source: design-step D-13 step (0).
+e2e_describe "a build leaves the clone on branch other, with a valid goal and a commit"
+sg_seed build
+fe_seed_spec "$SG_WT" "$SG_KEY"
+fe_worker_says "worker-result=$SG_OK" "worker-script=git checkout -q -b other"
+fe_verdict_says PASS
+sg_run
+sg_expect stage_failed "branch_moved refs/heads/other"
+fi
+if sg_run_id SG-BRANCH2; then
+fe_new sg-branch2-detached
+e2e_describe "a spec stage leaves HEAD detached"
+sg_seed spec
+fe_worker_says "worker-result=$SG_OK" "worker-script=git checkout -q --detach"
+sg_run
+sg_expect stage_failed "branch_moved detached"
+fi
+
+# ---------------------------------------------------------------- SG-ONLY1
+if sg_run_id SG-ONLY1; then
+fe_new sg-only1-commit-only
+# Source: design-step D-15 (commit --only commits the named paths and leaves
+# everything else staged).
+e2e_describe "commit_only with the journal path while src/y.txt is staged"
+sg_seed build
+mkdir -p "$SG_WT/.decisions"
+printf 'journal\n' > "$SG_WT/$SG_JOURNAL"
+printf 'y\n' > "$SG_WT/src/y.txt"
+sg_git add src/y.txt
+fe_py "import _flow_factory_git as G
+print(G.commit_only('$SG_F', '$SG_WT', '$SG_J/clone-config', ['$SG_JOURNAL'], '/dev/null', '$SG_F/git/empty-hooks', 'm'))"
+e2e_expect_equal 0 "$E2E_RC" "commit_only exit status ($E2E_ERR)"
+e2e_expect_equal "$SG_JOURNAL" "$(sg_git show --name-only --format= HEAD)" "the paths of the new commit"
+e2e_expect_equal src/y.txt "$(sg_git diff --cached --name-only)" "still staged"
+fi
+
+# ---------------------------------------------------------------- SG-ORDER1
+if sg_run_id SG-ORDER1; then
+fe_new sg-order1-question-first
+# Source: design-step D-13 (stage_checks runs after question_rules, only on a
+# success).
+e2e_describe "a build stores a Blocking: yes question with no answer and leaves the journal changed"
+sg_seed build
+SG_H0=$(sg_head)
+fe_worker_says "worker-result=$SG_OK" worker-outputs=none worker-await-max=0 \
+  'worker-question={"situation":"Which port?","tried":"read the config","options":["5100","5110"],"recommendation":"5100","blocking":"yes","risk":"low","command":"e2e","class":"decision","id_hint":"q-20261206T100000Z-aaaaaa"}' \
+  "worker-script=mkdir -p .decisions && printf 'note\n' >> $SG_JOURNAL"
+sg_run
+e2e_expect_equal stage_failed "$(sg_res .event)" "result event"
+e2e_expect_equal question_unanswered "$(sg_res '.detail // empty' | cut -d' ' -f1)" "result detail's first word"
+e2e_expect_equal "$SG_H0" "$(sg_head)" "HEAD (no finalize commit)"
+fi
+
+# ---------------------------------------------------------------- SG-ID1
+if sg_run_id SG-ID1; then
+fe_new sg-id1-person-identity
+# Source: design-step D-15 (the finalize commit runs with the job's gh
+# gitconfig, written from the person's global git config).
+e2e_describe "the main checkout's identity is only in its local config; the person's global git config names Person One; the clone has no identity of its own"
+sg_seed resolve
+printf '[user]\n\tname = Person One\n\temail = p1@example.invalid\n' >> "$E2E_HOME/.gitconfig"
+sg_git config --unset user.name
+sg_git config --unset user.email
+cp "$SG_WT/.git/config" "$SG_J/clone-config/config"
+fe_worker_says "worker-result=$SG_OK" "worker-script=mkdir -p .decisions && printf 'note\n' >> $SG_JOURNAL"
+sg_run
+sg_expect stage_succeeded
+e2e_expect_equal "Person One <p1@example.invalid>" "$(sg_git log -1 --format='%an <%ae>')" "the finalize commit's author"
+e2e_expect_equal "chore(flow): record journal and goal for #7" "$(sg_git log -1 --format=%s)" "the finalize commit's subject"
+fi
+
+# ---------------------------------------------------------------- SG-EXC1
+if sg_run_id SG-EXC1; then
+fe_new sg-exc1-config-changed
+# Source: design-step D-13 (any exception fails the stage closed).
+e2e_describe "the worker overwrites the clone's .git/index with bytes git cannot read, so the engine's git fails in the stage checks (the question check reads no index)"
+sg_seed build
+fe_worker_says "worker-result=$SG_OK" worker-outputs=none "worker-script=printf 'not an index' > .git/index"
+sg_run
+sg_expect stage_failed "stage_checks_failed GitFailed"
+fi
+
+# ---------------------------------------------------------------- SG-JDIR2
+if sg_run_id SG-JDIR2; then
+fe_new sg-jdir2-local-journal-dir
+# Source: design-step D-33, D-14 (the clean-tree check runs first and names
+# the path the engine expected).
+e2e_describe "journal.dir is notes/journal only in the main checkout's .claude/settings.flow.local.json; the worker writes its sections to .decisions/issue-7.md"
+sg_seed spec
+mkdir -p "$E2E_REPO/.claude"
+printf '{"journal": {"dir": "notes/journal"}}\n' > "$E2E_REPO/.claude/settings.flow.local.json"
+fe_worker_says "worker-result=$SG_OK"
+sg_run
+sg_expect stage_failed "tree_dirty .decisions/issue-7.md .decisions/issue-7.md.lock expected_journal=notes/journal/issue-7.md"
+fi
+
+# ---------------------------------------------------------------- SG-ENV1
+if sg_run_id SG-ENV1; then
+fe_new sg-env1-branch-newline
+# Source: map-design 8.4 (each job.env line NAME=value, no newline).
+e2e_describe "job.json's branch holds a newline"
+sg_seed build
+sg_job "d['branch'] = 'feature/issue-7-x-2\nINJECTED=1'"
+fe_worker_says "worker-result=$SG_OK"
+sg_launch
+e2e_expect_line "FACTORY_REFUSED=in_env_invalid FLOW_FACTORY_BRANCH directive=$SG_ID"
+e2e_expect_equal 5 "$E2E_RC" "launch exit status"
+e2e_expect_equal 0 "$(sg_launches)" "claude launches"
+fi
+
+# An id that names no scenario is reported in a scenario of its own, so the
+# failure has an artifact to go to even when no scenario ran.
+_sg_unknown=""
+for _sg_id in ${SG_ONLY:-}; do
+  case "$_sg_ran" in *" $_sg_id "*) ;; *) _sg_unknown="$_sg_unknown $_sg_id" ;; esac
+done
+if [ -n "$_sg_unknown" ]; then
+  _flow_test_begin "SG_ONLY names only scenarios of this file"
+  e2e_new sg-only-unknown-id
+  e2e_describe "SG_ONLY='${SG_ONLY}' names ids that are not scenarios of this file:$_sg_unknown"
+  for _sg_id in $_sg_unknown; do
+    _e2e_result fail "SG_ONLY names $_sg_id, which is not a scenario of this file"
+  done
+fi
