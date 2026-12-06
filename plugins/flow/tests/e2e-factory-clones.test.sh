@@ -1367,7 +1367,7 @@ mkdir -p "$CL_WT/.decisions/sub"
 touch "$CL_WT/.decisions/sub/x.lock"
 CL_TD='import _flow_factory_git as fgit, _flow_factory_jobs as jobs
 p = jobs.resolve()
-print("tree_dirty", fgit.tree_dirty(p.fdir, "'"$CL_WT"'", "'"$CL_J"'/clone-config", 7, None))'
+print("tree_dirty", fgit.tree_dirty(p.fdir, "'"$CL_WT"'", "'"$CL_J"'/clone-config", 7, None, "prepare"))'
 fe_py "$CL_TD"
 e2e_expect_line "tree_dirty True"
 e2e_expect_equal "?? .decisions/sub/x.lock" "$(cl_rgit status --porcelain --untracked-files=all)" "git status lists .decisions/sub/x.lock"

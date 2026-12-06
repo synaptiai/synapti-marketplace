@@ -560,11 +560,22 @@ ex_jobs_base() {
 }
 # ex_build7 — job 7 in build, launch due (no directive, no slot held), with
 # its clone, a worker stand-in that succeeds and build's first-launch prompt.
+# The build can succeed (phase 1d, plan W2-2 step 6): ex_build_ok.
 ex_build7() {
   fe_job 7 build "d['vouch_at'] = '2026-11-16T00:00:00Z'; d['build_started'] = True"
   fe_job_clone 7
+  ex_build_ok 7
   e2e_plugin_copy templates/factory/build.prompt.md 'RUN: true'
   fe_worker_says 'worker-result={"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0.05}'
+}
+# ex_build_ok <n> — job n's marked spec sections committed in its clone
+# (fe_seed_spec) and a PASS from the verdict judge stand-in, which charges
+# nothing: with the worker stand-in's default build outputs (a commit, an
+# active goal, the two evidence files) a build run that ends with a success
+# result passes the post-stage checks and the verdict step.
+ex_build_ok() {
+  fe_seed_spec "$(jq -r .worktree "$(fe_factory_dir)/jobs/issue-$1/job.json")" "issue-$1-j1"
+  fe_verdict_says PASS
 }
 # ex_tier <jq filter> — edit the user settings file.
 ex_tier() { fe_settings "$(jq -c "$1" "$E2E_HOME/.claude/settings.flow.json")"; }
@@ -1850,12 +1861,14 @@ ex_pend() {
 }
 # ex_hpass — a headless pass of E whose seam gives no unbuilt fact.
 ex_hpass() { fe_e "$E2E_DIR/empty.json" next --executor headless; }
-# ex_l7 <knob>... — job 7 in build, launch due, with its clone, a plugin copy
-# with build's first-launch prompt and the worker stand-in with the knobs.
+# ex_l7 <knob>... — job 7 in build, launch due, with its clone (ex_build_ok),
+# a plugin copy with build's first-launch prompt and the worker stand-in with
+# the knobs.
 ex_l7() {
   ex_jobs_base
   fe_job 7 build "d['vouch_at'] = '2026-11-16T00:00:00Z'; d['build_started'] = True"
   fe_job_clone 7
+  ex_build_ok 7
   e2e_plugin_copy templates/factory/build.prompt.md 'RUN: true'
   fe_worker_says "$@"
 }

@@ -192,6 +192,16 @@ la_next_directive() {
 
 la_launch() { e2e_run_bin bin/flow-factory.sh launch "${1:-$LA_ID}"; }
 
+# la_build_ok — after la_seed, for a scenario whose build run must end in
+# stage_succeeded (phase 1d, plan W2-2 step 6): the job's marked spec
+# sections committed in its clone (fe_seed_spec) and a PASS from the verdict
+# judge stand-in, which charges nothing; the worker stand-in's default build
+# outputs give the commit, the active goal and the two evidence files.
+la_build_ok() {
+  fe_seed_spec "$(jq -r .worktree "$LA_J/job.json")" issue-7-j1
+  fe_verdict_says PASS
+}
+
 # la_wait [id] [seconds] — wait for the result (or a shell pending-report
 # line), then for the launcher named in the lease to be gone.
 la_wait() {
@@ -226,6 +236,7 @@ if la_run LA1; then
 fe_new la1-job-values
 e2e_describe "the worker gets the four job values from job.json, which differ from what the issue number gives; a second launch of the same directive is refused"
 la_seed
+la_build_ok
 la_plugin 'RUN: true'
 fe_worker_says "worker-result=$LA_SUCCESS"
 la_launch
@@ -657,6 +668,7 @@ if la_run LA16; then
 fe_new la16a-in-process-report
 e2e_describe "a run that succeeds: the launcher applies its report in its own process"
 la_seed
+la_build_ok
 la_plugin 'RUN: true'
 fe_worker_says "worker-result=$LA_SUCCESS"
 la_launch
@@ -682,6 +694,7 @@ fe_job 7 build "d['directive'] = '$LA_ID'"
 fe_job_clone 7
 fe_directive "$LA_ID"
 LA_F=$(fe_factory_dir); LA_J="$LA_F/jobs/issue-7"
+la_build_ok
 la_plugin 'RUN: true'
 fe_worker_says "worker-result=$LA_SUCCESS" worker-sleep=3
 la_launch
@@ -803,7 +816,14 @@ if la_run LA21; then
 fe_new la21a-dearest-turn
 e2e_describe "two RUN steps; the first message's usage prices at 0.16, every later one at 0.044"
 la_seed
-la_plugin $'RUN: true\nRUN: true'
+la_build_ok
+# The two RUN steps write the build's outputs (a code commit, then the active
+# goal and the two evidence files), so the run ends in stage_succeeded: this
+# platform stand-in mode writes no default outputs (phase 1d, plan W2-2
+# step 6).
+fe_write_goal "$E2E_DIR/goal.yaml" issue-7-f2 feature/issue-7-x-2 active
+la_plugin "RUN: printf 'la21\\n' > code.txt && git add code.txt && git -c commit.gpgsign=false commit -q -m code
+RUN: mkdir -p .flow/goals && cp '$E2E_DIR/goal.yaml' .flow/goals/issue-7-f2.goal.yaml && printf '## Criterion 1: alpha works\\n' > \"\$FLOW_FACTORY_IO/out/verdict-bundle.md\" && printf 'none\\n' > \"\$FLOW_FACTORY_IO/out/verdict-holdout.md\""
 fe_worker_says claude-model=claude-opus-5-5 \
   "claude-turn-usage=$(printf '0.01\t{"input_tokens":10000,"output_tokens":5000,"cache_read_input_tokens":100000}\n0.02\t{"input_tokens":1000,"output_tokens":2000}')"
 la_launch
@@ -2031,6 +2051,7 @@ e2e_expect_equal 2 "$(la_cents "$LA_J/job.json" .cost.usd_total)" "the run's cos
 fe_new sb-l11-text-quoted-success
 e2e_describe "a successful run whose tool output quotes 'Sandbox is required but failed to initialize' (not an error result)"
 la_seed
+la_build_ok
 la_plugin 'RUN: true'
 fe_worker_says "worker-events=$(printf "$SB_TR" false 'grep found: Sandbox is required but failed to initialize')" \
   "worker-result=$LA_SUCCESS"
@@ -2130,6 +2151,7 @@ fe_new sb-l3-token-in-gh-folder
 sb_mask_tokens
 e2e_describe "the person's environment holds GH_TOKEN, GITHUB_TOKEN and a GH_CONFIG_DIR whose hosts.yml holds the person's own token, and worker.extraEnv names GH_TOKEN and GITHUB_TOKEN; the Keychain stand-in answers the read-only token"
 la_seed
+la_build_ok
 la_plugin 'RUN: true'
 # extraEnv naming the two is the one way they could reach the worker: neither
 # is on the keep list or matches its patterns.
@@ -2246,6 +2268,7 @@ if la_run SB-L6; then
 fe_new sb-l6-named-service
 e2e_describe "the setting names svc-b, and the Keychain stand-in answers only for svc-b"
 la_seed
+la_build_ok
 la_plugin 'RUN: true'
 la_settings '.flow.factory.worker.ghTokenKeychainService = "svc-b"'
 printf 'svc-b\n' > "$E2E_BIN/security-service"
@@ -2577,6 +2600,7 @@ fe_new la-q1-no-record
 e2e_describe "a row 44 resume directive whose blocked_questions names a qid with no hold record: no question line, the run goes ahead"
 la_seed "d['sessions'] = {'build': '11111111-1111-4111-8111-111111111111'}; d['blocked_questions'] = ['$LA_QA']" \
   "d['start_mode'] = 'resume'; d['cause_row'] = '44'; d['prompt_template'] = 'templates/factory/resume.prompt.md'"
+la_build_ok
 la_plugin 'RUN: true'
 fe_worker_says "worker-result=$LA_SUCCESS"
 la_launch

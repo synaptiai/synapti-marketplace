@@ -165,6 +165,17 @@ nx_seed() {
   NX_J="$NX_F/jobs/issue-7"
 }
 
+# nx_build_ok [n] — after nx_seed, for a scenario whose build run must end in
+# stage_succeeded (phase 1d, plan W2-2 step 6): the job's marked spec
+# sections committed in its clone (fe_seed_spec) and a PASS from the verdict
+# judge stand-in, which charges nothing; the worker stand-in's default build
+# outputs give the commit, the active goal and the two evidence files.
+nx_build_ok() {
+  local n="${1:-7}"
+  fe_seed_spec "$(jq -r .worktree "$NX_F/jobs/issue-$n/job.json")" "issue-$n-j1"
+  fe_verdict_says PASS
+}
+
 # nx_next [fixture] — `next --executor headless` through E, then the output
 # protocol check (NX14c): every line but the last parses as JSON, and the
 # last is wait, idle or done.
@@ -268,6 +279,7 @@ fe_new nx10-normal-report
 # 20b needs it true) -> open_pr; amendment B.7, C.2.
 e2e_describe "base seeds, a normal worker result; pass 1 launches, pass 2 applies stage_succeeded"
 nx_seed
+nx_build_ok
 nx_plugin 'RUN: true'
 fe_worker_says "worker-result=$NX_SUCCESS"
 nx_next
@@ -1106,6 +1118,7 @@ ${1:-}"
   fe_job_clone 7
   fe_directive "$D1" "${2:-}"
   NX_F=$(fe_factory_dir); NX_J="$NX_F/jobs/issue-7"
+  nx_build_ok
   nx_plugin 'RUN: true'
   fe_worker_says "worker-result=${3:-$NX_SUCCESS}" worker-sleep=3
   e2e_run_bin bin/flow-factory.sh launch "$D1"
@@ -4046,6 +4059,7 @@ fe_new nx68a-launch-refused
 # guards apply to it as to a new launch.
 e2e_describe "job 7 due in build; the stand-in ps refuses the launch's own ancestry read in pass 1 (PERSON_ONLY_REFUSED=ancestry_unreadable, exit 4); pass 2 runs with the stand-in passing every read"
 nx_seed
+nx_build_ok
 nx_plugin 'RUN: true'
 NX_PSD="$E2E_DIR/nx68-ps"
 nx_ps_standin "$NX_PSD"
@@ -4226,6 +4240,7 @@ fe_new nx68g-control-current
 # job.directive runs (the refusal comes from the job.directive check alone).
 e2e_describe "as nx68g, but job.directive is $D1: the launcher marker runs claude and writes the lease"
 nx_seed "d['directive'] = '$D1'; d['holds_slot'] = True; d['slot'] = 0; d['stage_launches'] = {'build': 1}"
+nx_build_ok
 fe_directive "$D1" "d['started_at'] = '2026-11-16T00:00:00Z'; d['max_budget_usd'] = 0.5; d['model'] = 'claude-opus-5-5'"
 nx_plugin 'RUN: true'
 fe_worker_says "worker-result=$NX_SUCCESS"

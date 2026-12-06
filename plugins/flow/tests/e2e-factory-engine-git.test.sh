@@ -129,10 +129,10 @@ fg_setup fg-snapshot
 e2e_describe "a.txt changed from one to two, untracked new.txt (fresh), ignored build/x.log; snapshot(7, stage_failed), then reset_and_clean"
 printf 'two\n' > "$FG_C/a.txt"; printf 'fresh\n' > "$FG_C/new.txt"; mkdir -p "$FG_C/build"; printf 'log\n' > "$FG_C/build/x.log"
 fg_py "print('config_changed=%r' % (g.config_changed(C, CD),))
-print('dirty=%s' % g.tree_dirty(F, C, CD, 7, 'issue-7-f2'))
+print('dirty=%s' % g.tree_dirty(F, C, CD, 7, 'issue-7-f2', 'build'))
 print('ref=' + g.snapshot(F, C, CD, 7, 'stage_failed'))
 g.reset_and_clean(F, C, CD)
-print('dirty after=%s' % g.tree_dirty(F, C, CD, 7, 'issue-7-f2'))"
+print('dirty after=%s' % g.tree_dirty(F, C, CD, 7, 'issue-7-f2', 'build'))"
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
 e2e_expect_line "config_changed=None"
 e2e_expect_line "dirty=True"
@@ -189,14 +189,14 @@ for p in ('.decisions/issue-7.md.lock', '.flow/goals/issue-7.goal.yaml.lock', '.
           '.flow/watch/w', '.decisions/auto-log/a', '.flow/goals/issue-7-f2.goal.yaml'):
     w(p)
 w('.decisions/issue-7.md', 'journal, edited\n')
-print('(i) %s' % g.tree_dirty(F, C, CD, 7, 'issue-7-f2'))
+print('(i) %s' % g.tree_dirty(F, C, CD, 7, 'issue-7-f2', 'build'))
 for case, p in (('(ii)', 'src/x.py'), ('(iii)', '.decisions/issue-8.md'), ('(iv)', '.claude/sub/y.lock')):
     w(p)
-    print('%s %s' % (case, g.tree_dirty(F, C, CD, 7, 'issue-7-f2')))
+    print('%s %s' % (case, g.tree_dirty(F, C, CD, 7, 'issue-7-f2', 'build')))
     os.remove(os.path.join(C, p))
-print('(v) %s' % g.tree_dirty(F, C, CD, 7, None))
+print('(v) %s' % g.tree_dirty(F, C, CD, 7, None, 'build'))
 os.remove(os.path.join(C, '.flow/goals/issue-7-f2.goal.yaml'))
-print('(vi) %s' % g.tree_dirty(F, C, CD, 7, None))"
+print('(vi) %s' % g.tree_dirty(F, C, CD, 7, None, 'build'))"
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
 e2e_expect_line "(i) False"
 e2e_expect_line "(v) True"
@@ -223,7 +223,7 @@ print('control update-ref rc=%s' % run_cmd([git, 'update-ref', 'refs/control/x',
 fg_expect_present fsmonitor-ran
 fg_expect_present hook-ran
 rm -f "$E2E_DIR/fsmonitor-ran" "$E2E_DIR/hook-ran"
-fg_py "print('dirty=%s' % g.tree_dirty(F, C, CD, 7, 'issue-7-f2'))
+fg_py "print('dirty=%s' % g.tree_dirty(F, C, CD, 7, 'issue-7-f2', 'build'))
 print('ref=' + g.snapshot(F, C, CD, 7, 'stage_failed'))
 g.reset_and_clean(F, C, CD)"
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
@@ -402,7 +402,7 @@ run_cmd(g.git_argv(F, ['read-tree', 'HEAD']), C, e)
 print('control add rc=%s' % run_cmd(g.git_argv(F, ['add', '-A']), C, e)[0])"
 fg_expect_present filter-ran
 rm -f "$E2E_DIR/filter-ran" "$E2E_DIR/fsmonitor-ran"
-fg_py "print('dirty=%s' % g.tree_dirty(F, C, CD, 7, 'issue-7-f2'))
+fg_py "print('dirty=%s' % g.tree_dirty(F, C, CD, 7, 'issue-7-f2', 'build'))
 print('ref=' + g.snapshot(F, C, CD, 7, 'stage_failed'))"
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
 e2e_expect_line "dirty=True"
@@ -421,7 +421,7 @@ chmod +x "$E2E_DIR/w/hooks/shims/git"
 printf 'two\n' > "$FG_C/a.txt"
 fg_py "os.environ['PATH'] = '$E2E_DIR/w/hooks/shims' + os.pathsep + os.environ['PATH']
 print('first git on PATH: ' + os.path.relpath(shutil.which('git'), '$E2E_DIR'))
-print('dirty=%s' % g.tree_dirty(F, C, CD, 7, 'issue-7-f2'))
+print('dirty=%s' % g.tree_dirty(F, C, CD, 7, 'issue-7-f2', 'build'))
 print('ref=' + g.snapshot(F, C, CD, 7, 'stage_failed'))"
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
 e2e_expect_line "first git on PATH: w/hooks/shims/git"
