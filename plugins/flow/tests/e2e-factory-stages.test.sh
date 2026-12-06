@@ -375,9 +375,14 @@ e2e_describe "the worker deletes the journal, runs git mv src/a.txt onto the jou
 sg_seed build
 fe_worker_says "worker-result=$SG_OK" worker-outputs=none "worker-script=rm -f $SG_JOURNAL && mkdir -p .decisions && git mv src/a.txt $SG_JOURNAL && git show HEAD:src/a.txt > src/a.txt
 git diff --cached --name-status -M HEAD > \"\$FLOW_FACTORY_IO/out/precheck.txt\""
+SG_H0=$(sg_head)
 sg_run
 e2e_expect_equal "R100 src/a.txt .decisions/issue-7.md" "$(tr '\t\n' '  ' < "$SG_IO/out/precheck.txt" | sed 's/ *$//')" "the clone's staged change (a rename record)"
 sg_expect stage_failed "tree_dirty src/a.txt"
+# With src/a.txt read from the R record, the finalize step sees a path outside
+# the allowed list and commits nothing; read as one path it would commit the
+# journal and leave the deletion staged.
+e2e_expect_equal "$SG_H0" "$(sg_head)" "HEAD (no finalize commit)"
 fi
 
 # ---------------------------------------------------------------- SG-DIRTY5
