@@ -2150,12 +2150,7 @@ class Launcher:
         overall, why = self._judge()
         v = self.verdict
         if overall == "PASS":
-            with jobs.job_lock(self.paths, self.n):
-                job = jobs.read_job(self.paths, self.n)
-                try:
-                    why = self._record_verdict(job)
-                except (fgit.GitFailed, fgit.GitTimedOut) as e:
-                    why = f"verdict_record_failed {e}"
+            # why is the verdict record's failure, None when it committed.
             if why is None:
                 v["overall"] = "PASS"
                 _unlink_quiet(feedback_path(self.paths, self.n))
@@ -2173,8 +2168,10 @@ class Launcher:
         return "error", "stage_failed", why
 
     def _judge(self):
-        """Steps (a)-(e): (overall, None) for a PASS, FAIL or
-        NEEDS-HUMAN-REVIEW reply whose clone did not move, else (None, the
+        """Steps (a)-(e), and (f) for a PASS under the same job lock as (e):
+        ("PASS", None) when the verdict commit was made, ("PASS", the record's
+        failure detail) when it was not, (FAIL or NEEDS-HUMAN-REVIEW, None)
+        for those replies on a clone that did not move, else (None, the
         failure detail)."""
         v = self.verdict
         F, n, did = self.paths.fdir, self.n, self.did
@@ -2254,8 +2251,15 @@ class Launcher:
                     fgit._must(F, ["checkout", "HEAD", "--"] + restore, clone, copy_dir,
                                {"GIT_LITERAL_PATHSPECS": "1"})
                 return None, "verdict_head_moved"
-        if overall != "PASS":
-            self._feedback(reply_path)
+            if overall == "PASS":
+                # Step (f) runs still under the job lock step (e) took
+                # (design-step D-28), so nothing the engine runs can move the
+                # clone between the check and the commit.
+                try:
+                    return "PASS", self._record_verdict(job)
+                except (fgit.GitFailed, fgit.GitTimedOut) as e:
+                    return "PASS", f"verdict_record_failed {e}"
+        self._feedback(reply_path)
         return overall, None
 
     def _reply(self, reply_path, timed_out, k):
