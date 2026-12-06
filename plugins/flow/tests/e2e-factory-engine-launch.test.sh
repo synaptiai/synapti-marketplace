@@ -128,7 +128,7 @@
 #
 # LA_ONLY=<id> (LA1 ... LA25, LA-S1 ... LA-S6, SB-L1 ... SB-L24, SB-L5b, SB-L7d, SB-L18b, LA-ATTR1,
 # LA-RENDER1 ... LA-RENDER4, LA-TPL1, or e.g. LA9vi; SB-L15's cases run with SB-L14) runs only that
-# scenario. It matches one id; an id that names no scenario fails the file.
+# scenario; several ids separated by spaces run each of them. An id that names no scenario fails the file.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -140,7 +140,7 @@ source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh"
 
 _la_ran=" "
 la_run() {
-  [ -z "${LA_ONLY:-}" ] || [ "$LA_ONLY" = "$1" ] || return 1
+  [ -z "${LA_ONLY:-}" ] || case " $LA_ONLY " in *" $1 "*) ;; *) return 1 ;; esac
   _la_ran="$_la_ran$1 "
 }
 
