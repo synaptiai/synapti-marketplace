@@ -38,12 +38,22 @@
 #      (bin/flow-question.sh add before asking, answer after), so storing
 #      rests on the model choosing to read references/escalation-format.md
 #      and /flow:status and /flow:resume show nothing for a run that waits
+#   A11 in a factory worker (any of FLOW_FACTORY_JOB, FLOW_FACTORY_DIRECTIVE,
+#      FLOW_FACTORY_IO set; design-step D-01) the policy is read from the
+#      settings cascade, so a clone's autonomous: false makes a worker
+#      attended, or a process with only FLOW_FACTORY_IO set is not taken for
+#      a worker (D-04); or the hook lets a question through to a session no
+#      person is at: when the context is invalid, when the source is
+#      flow:decision, when jq is missing, when the policy script fails; or it
+#      runs the wrapper or the policy script to choose its answer (D-05)
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
   printf '%s\n' "cannot load tests/lib/e2e.sh; run this file with plugins/flow/tests/run.sh" >&2
   return 1 2>/dev/null; exit 1
 }
+# shellcheck source=lib/factory-e2e.sh
+source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh"
 
 HOOK=hooks/scripts/ask-policy.sh
 DENY='"permissionDecision":"deny"'
@@ -285,4 +295,167 @@ _store_missing
 for md in start pr address review commit merge; do  # the six that inline llm-operator-principles
   e2e_expect_equal 1 "$(printf '%s\n' $STORE_MISSING | grep -c "^commands/$md.md$")" "commands/$md.md reported without the rule"
 done
+e2e_expect_clean_edges
+
+# --- in a factory worker (A11) -------------------------------------------------
+# Expected values: design-step D-01 (a worker is any of FLOW_FACTORY_JOB,
+# FLOW_FACTORY_DIRECTIVE, FLOW_FACTORY_IO set and not empty), D-04
+# (flow-ask-policy.sh in a worker prints autonomous only when context --mode
+# prints exactly FACTORY_MODE=on, else halt, exit 0 both, and never reads the
+# cascade) and D-05 (the hook, in a worker, denies every question with one
+# fixed text written by printf, before the jq check, and calls nothing).
+AP_REASON='flow ask policy: factory worker. No person is at this session. If the command printed ASK_POLICY=halt, stop. Otherwise store a blocking question with bin/flow-question.sh add --issue <N> --blocking yes and wait with flow-factory.sh await <qid>; take the recommended option for any other question.'
+
+# The seeding of e2e-factory-mode.test.sh FM-CTX2 (fm_at, fm_lease, fm_job,
+# fm_seed, fm_ctx), copied: job 7 in build with its clone, its current
+# directive issue-7-j1-build-1 and a live lease, so context --mode run from
+# the clone with the job's eight worker variables prints FACTORY_MODE=on.
+ap_at() { "$(fe_python)" -I -c 'import sys, time; print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + int(sys.argv[1]))))' "$1"; }
+ap_wt() { printf '%s/area/worktrees/issue-%s' "$E2E_DIR" "$1"; }
+ap_io() { printf '%s/area/jobs/issue-%s/io' "$(cd "$E2E_DIR" && pwd -P)" "$1"; }
+ap_seed() {
+  local at
+  e2e_repo main
+  fe_record
+  AP_F=$(fe_factory_dir)
+  AP_MAIN="$E2E_REPO"
+  fe_job 7 build "d['directive'] = 'issue-7-j1-build-1'"
+  fe_job_clone 7
+  fe_directive issue-7-j1-build-1
+  at=$(ap_at 0)
+  mkdir -p "$AP_F/jobs/issue-7/directives"
+  jq -n --arg at "$at" '{directive: "issue-7-j1-build-1", kind: "worker", host: "h", launcher_pid: 999999,
+      launcher_start: "Thu Jan  1 00:00:00 1970", started_at: $at, heartbeat_at: $at, child_pid: null,
+      child_pgid: null, child_start: null, revoked_at: null}' \
+    > "$AP_F/jobs/issue-7/directives/issue-7-j1-build-1.lease.json"
+  printf 'lease: job 7, heartbeat now\n' | _e2e_art
+}
+# ap_vars — job 7's eight worker variables as the launcher sets them.
+ap_vars() {
+  printf '%s\n' FLOW_FACTORY_JOB=issue-7-j1 FLOW_FACTORY_DIRECTIVE=issue-7-j1-build-1 \
+    "FLOW_FACTORY_IO=$(ap_io 7)" "FLOW_FACTORY_MAIN=${AP_MAIN:-$E2E_REPO}" FLOW_FACTORY_JOB_KEY=issue-7-j1 \
+    FLOW_FACTORY_ISSUE=7 FLOW_FACTORY_BRANCH=feature/issue-7-x-2 FLOW_FACTORY_GOAL_ID=issue-7-f2
+}
+# ap_in <cwd> <e2e_run_bin or e2e_run_hook> <arguments...> — run with <cwd>
+# (scratch spelling) as the working directory.
+ap_in() {
+  local keep="$E2E_REPO"
+  E2E_REPO="$1"; shift
+  "$@"
+  E2E_REPO="$keep"
+}
+# ap_expect_worker_deny — exit 0, stdout one JSON line: a PreToolUse deny
+# whose reason is exactly D-05's fixed text.
+ap_expect_worker_deny() {
+  e2e_expect_equal 0 "$E2E_RC" "the hook's exit status"
+  e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -c .)" "stdout lines"
+  e2e_expect_equal "PreToolUse deny" "$(printf '%s' "$E2E_OUT" | jq -r '.hookSpecificOutput | "\(.hookEventName) \(.permissionDecision)"' 2>/dev/null)" "the hook's decision"
+  e2e_expect_equal "$AP_REASON" "$(printf '%s' "$E2E_OUT" | jq -r '.hookSpecificOutput.permissionDecisionReason' 2>/dev/null)" "the deny reason (D-05's fixed text)"
+}
+
+# AP-W1
+_flow_test_begin "ask-worker-valid-autonomous"
+fe_new ask-worker-valid-autonomous
+e2e_describe "AP-W1: a valid job context (job 7, from its clone, with its eight worker variables); the clone's project settings say autonomous: false: flow-ask-policy.sh prints autonomous, exit 0 (D-04: the cascade is not read in a worker) (A11)"
+ap_seed
+mkdir -p "$(ap_wt 7)/.claude"
+printf '{"autonomous":false}\n' > "$(ap_wt 7)/.claude/settings.flow.json"
+printf 'settings in the clone: {"autonomous":false}\n' | _e2e_art
+# shellcheck disable=SC2046
+ap_in "$(ap_wt 7)" e2e_run_bin $(ap_vars) bin/flow-ask-policy.sh
+e2e_expect_equal 0 "$E2E_RC" "exit status"
+e2e_expect_equal autonomous "$E2E_OUT" "the policy"
+e2e_describe "AP-W1 control: the same clone with no worker variable reads the cascade: attended"
+ap_in "$(ap_wt 7)" e2e_run_bin bin/flow-ask-policy.sh
+e2e_expect_equal 0 "$E2E_RC" "exit status"
+e2e_expect_equal attended "$E2E_OUT" "the policy"
+e2e_expect_clean_edges
+
+# AP-W2
+_flow_test_begin "ask-worker-io-only-halt"
+e2e_new ask-worker-io-only-halt
+e2e_describe "AP-W2: only FLOW_FACTORY_IO set, no factory: flow-ask-policy.sh prints halt, exit 0 (D-01, D-04; risk row 1: a policy that tests JOB and DIRECTIVE only reads the cascade)"
+_policy_repo unset
+e2e_run_bin FLOW_FACTORY_IO="$E2E_DIR/io" bin/flow-ask-policy.sh
+e2e_expect_equal 0 "$E2E_RC" "exit status"
+e2e_expect_equal halt "$E2E_OUT" "the policy"
+e2e_describe "AP-W2: the same with autonomous: true in the project settings: still halt (the cascade is not read)"
+mkdir -p "$E2E_REPO/.claude"
+printf '{"autonomous":true}\n' > "$E2E_REPO/.claude/settings.flow.json"
+e2e_run_bin FLOW_FACTORY_IO="$E2E_DIR/io" bin/flow-ask-policy.sh
+e2e_expect_equal 0 "$E2E_RC" "exit status"
+e2e_expect_equal halt "$E2E_OUT" "the policy"
+e2e_expect_clean_edges
+
+# AP-W3
+_flow_test_begin "ask-worker-hook-invalid"
+e2e_new ask-worker-hook-invalid
+e2e_describe "AP-W3: the hook with job 7's worker variables set but no factory (context invalid), autonomous: false: every question is denied with D-05's text, whatever its source (A11)"
+_policy_repo false
+for AP_SRC in flow:decision flow:permission ""; do
+  e2e_describe "AP-W3: source '${AP_SRC}'"
+  # shellcheck disable=SC2046
+  e2e_run_hook $(ap_vars) "$HOOK" "$(_q "$AP_SRC")"
+  ap_expect_worker_deny
+done
+e2e_expect_clean_edges
+
+# AP-W4
+_flow_test_begin "ask-worker-hook-valid"
+fe_new ask-worker-hook-valid
+e2e_describe "AP-W4: the hook from job 7's clone with a valid job context, source flow:decision: denied with the same fixed text (D-05) (A11)"
+ap_seed
+# shellcheck disable=SC2046
+ap_in "$(ap_wt 7)" e2e_run_hook $(ap_vars) "$HOOK" "$(_q flow:decision "$(ap_wt 7)")"
+ap_expect_worker_deny
+e2e_expect_clean_edges
+
+# AP-W5
+_flow_test_begin "ask-worker-hook-no-jq"
+e2e_new ask-worker-hook-no-jq
+e2e_describe "AP-W5: the hook with job 7's worker variables set and a PATH holding only bash (no jq): a deny JSON line, exit 0 (D-05: printf, before the jq check) (A11)"
+_policy_repo unset
+AP_ONLY_BASH="$E2E_DIR/only-bash"
+mkdir -p "$AP_ONLY_BASH"
+ln -s "$(command -v bash)" "$AP_ONLY_BASH/bash"
+e2e_expect_equal "bash" "$(ls "$AP_ONLY_BASH")" "the PATH folder holds only bash"
+# shellcheck disable=SC2046
+e2e_run_hook PATH="$AP_ONLY_BASH" $(ap_vars) "$HOOK" "$(_q "")"
+ap_expect_worker_deny
+e2e_expect_clean_edges
+
+# AP-W6
+_flow_test_begin "ask-worker-hook-policy-fails"
+e2e_new ask-worker-hook-policy-fails
+e2e_describe "AP-W6: the hook with job 7's worker variables set, flow-ask-policy.sh replaced in a plugin copy by exit 2: denied (A11)"
+_policy_repo unset
+e2e_plugin_copy bin/flow-ask-policy.sh '#!/bin/sh
+exit 2'
+# shellcheck disable=SC2046
+e2e_run_hook $(ap_vars) "$HOOK" "$(_q "")"
+ap_expect_worker_deny
+e2e_expect_clean_edges
+
+# AP-W7
+_flow_test_begin "ask-worker-hook-calls-nothing"
+e2e_new ask-worker-hook-calls-nothing
+e2e_describe "AP-W7: the hook with job 7's worker variables set; flow-factory.sh and flow-ask-policy.sh each replaced in a plugin copy by a script that appends to a log (and answers on / autonomous): denied with the fixed text and the log stays empty (D-05: the hook calls nothing in a worker) (A11)"
+_policy_repo unset
+AP_LOG="$E2E_DIR/calls.log"
+: > "$AP_LOG"
+# The stand-ins log to $E2E_DIR/calls.log: _e2e_exec exports E2E_DIR.
+e2e_plugin_copy bin/flow-factory.sh '#!/bin/sh
+printf "flow-factory.sh %s\n" "$*" >> "$E2E_DIR/calls.log"
+printf "FACTORY_MODE=on\n"'
+e2e_plugin_copy bin/flow-ask-policy.sh '#!/bin/sh
+printf "flow-ask-policy.sh %s\n" "$*" >> "$E2E_DIR/calls.log"
+printf "autonomous\n"'
+# shellcheck disable=SC2046
+e2e_run_hook $(ap_vars) "$HOOK" "$(_q "")"
+ap_expect_worker_deny
+e2e_expect_equal "" "$(cat "$AP_LOG")" "calls the hook made to the wrapper or the policy script"
+e2e_describe "AP-W7 control: with no worker variable the same hook runs the policy script, so the log can record a call"
+: > "$AP_LOG"
+e2e_run_hook "$HOOK" "$(_q "")"
+e2e_expect_equal "flow-ask-policy.sh " "$(cat "$AP_LOG")" "calls the hook made outside a worker"
 e2e_expect_clean_edges
