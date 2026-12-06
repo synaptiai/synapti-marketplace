@@ -118,14 +118,14 @@ objective:
     text: A worker stage that leaves files changed outside the allowed list (the issue's
       journal and the job's goal file) fails the stage.
     verification_command: SG_ONLY="SG-FIN1 SG-DIRTY1 SG-DIRTY2 SG-DIRTY2b SG-DIRTY3
-      SG-DIRTY4 SG-DIRTY5 SG-DIRTY6 SG-DIRTY7 SG-DIRTY8 SG-DIRTY9 SG-DIRTY10 SG-SPEC4
-      SG-CONF1 SG-CONF2 SG-CONF3 SG-COMMIT1 SG-COMMIT2 SG-COMMIT3 SG-ONLY1 SG-ID1
-      SG-EXC1 SG-BRANCH1 SG-BRANCH2 SG-REPL1 SG-ORDER1 SG-JDIR2" plugins/flow/tests/run.sh
-      plugins/flow/tests/e2e-factory-stages.test.sh && SO_ONLY="SG-BUILD5 SG-STALE1
-      SG-STALE2 SG-STALE2b SG-STALE3 SG-STALE4 SG-HALT1 SG-REV1 SG-SCRATCH2 SG-SIZE1
-      SG-TOOLONG1 SG-JDIR3 SG-PR1" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-stage-outputs.test.sh
-      && VJ_ONLY="SG-BUILD3 SG-JUDGE1 SG-JUDGE2 SG-JUDGE3 SG-JUDGE4 SG-JUDGE5 SG-JUDGE6
-      SG-JUDGE7 SG-JUDGE8 SG-JUDGE9" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-verdict.test.sh
+      SG-DIRTY4 SG-DIRTY5 SG-DIRTY6 SG-DIRTY7 SG-DIRTY8 SG-DIRTY10 SG-SPEC4 SG-CONF1
+      SG-CONF2 SG-CONF3 SG-COMMIT1 SG-COMMIT2 SG-COMMIT3 SG-ONLY1 SG-ID1 SG-EXC1 SG-BRANCH1
+      SG-BRANCH2 SG-REPL1 SG-ORDER1 SG-JDIR2" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-stages.test.sh
+      && SO_ONLY="SG-BUILD5 SG-STALE1 SG-STALE2 SG-STALE2b SG-STALE3 SG-STALE4 SG-HALT1
+      SG-REV1 SG-SCRATCH2 SG-SIZE1 SG-TOOLONG1 SG-JDIR3 SG-PR1" plugins/flow/tests/run.sh
+      plugins/flow/tests/e2e-factory-stage-outputs.test.sh && VJ_ONLY="SG-BUILD3 SG-JUDGE1
+      SG-JUDGE2 SG-JUDGE3 SG-JUDGE4 SG-JUDGE5 SG-JUDGE6 SG-JUDGE7 SG-JUDGE8 SG-JUDGE9"
+      plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-verdict.test.sh
     must_pass: true
     status: pending
     evidence_ref: null
