@@ -55,6 +55,11 @@
 #   FM-F15 flow-live-job.sh run from a job clone, or from a repository nested
 #          in one, reads a factory planted there instead of printing
 #          `factory: unavailable (job_clone)` (D-21)
+#   FM-F16 flow-live-job.sh takes status output that is not one status JSON
+#          document (two jobs, a key or state that is not a string, lists
+#          that are not arrays, text that is not JSON, JSON followed by more
+#          text, two documents) as a live job or as no job, or hides a status
+#          that exited non-zero without a refusal line (D-21)
 #
 # FM_ONLY="<id> <id> ..." runs only those scenarios; an id that names no
 # scenario fails the file.
@@ -713,6 +718,58 @@ e2e_expect_equal "0 factory: unavailable (job_clone)" "$E2E_RC $E2E_OUT" "flow-l
 e2e_describe "control: from the main checkout the same call prints job 7's stop line"
 e2e_run_bin bin/flow-live-job.sh 7 < /dev/null
 e2e_expect_equal "0 factory job issue-7-j1 is in build; cancel it or act through the factory" "$E2E_RC $E2E_OUT" "flow-live-job.sh 7 from the main checkout"
+fi
+
+# ---------------------------------------------------------------- FM-LIVE3
+if fm_run FM-LIVE3; then
+_flow_test_begin "factory mode: flow-live-job.sh prints factory: unavailable for status output that is not one status JSON document, and for a status that failed (FM-LIVE3, D-21)"
+fe_new fm-live3-output
+# Source: design-step D-21 (`factory: unavailable (<reason>)` when status is
+# refused or fails; the command goes on); flow-live-job.sh's header (the
+# reasons status_failed exit=<n> and status_output_unreadable, for output
+# that is not the status JSON). The status JSON is one object whose jobs and
+# unreadable are arrays, jobs holding at most the one job of folder
+# issue-<N> (status --issue), with a string key and state (the job schema).
+# Reaching these outputs needs a status that prints them, which the real
+# wrapper never does, so the plugin copy's bin/flow-factory.sh is a stand-in
+# that logs its arguments and prints status-out.txt, then exits with the
+# number in status-rc.txt.
+e2e_describe "a plugin copy whose bin/flow-factory.sh is a stand-in printing a set text and exiting with a set status; flow-live-job.sh 7 for each text"
+e2e_repo main
+e2e_plugin_copy bin/flow-factory.sh '#!/bin/sh
+d=$(dirname "$0")
+printf "%s\n" "$*" >> "$d/status-args.log"
+cat "$d/status-out.txt"
+exit "$(cat "$d/status-rc.txt")"'
+FM_SB="$E2E_ACTIVE_PLUGIN/bin"
+# fm_live3 <exit status> <expected stdout> <what> <status text> — the
+# stand-in prints <status text> and exits <exit status>; flow-live-job.sh 7
+# must exit 0 and print <expected stdout>.
+fm_live3() {
+  printf '%s' "$4" > "$FM_SB/status-out.txt"
+  printf '%s\n' "$1" > "$FM_SB/status-rc.txt"
+  printf 'status prints (exit %s): %s\n' "$1" "$4" | _e2e_art
+  e2e_run_bin bin/flow-live-job.sh 7 < /dev/null
+  e2e_expect_equal "0 <$2>" "$E2E_RC <$E2E_OUT>" "$3"
+}
+FM_U='factory: unavailable (status_output_unreadable)'
+FM_J='{"key":"issue-7-j1","state":"build"}'
+fm_live3 0 "factory job issue-7-j1 is in build; cancel it or act through the factory" "control: one live job" \
+  '{"jobs":['"$FM_J"'],"unreadable":[]}'
+e2e_expect_equal "status --json --issue 7" "$(head -n 1 "$FM_SB/status-args.log")" "the arguments the stand-in got"
+fm_live3 0 "$FM_U" "two jobs listed for the one issue" \
+  '{"jobs":['"$FM_J"',{"key":"issue-7-j2","state":"build"}],"unreadable":[]}'
+fm_live3 0 "$FM_U" "a key that is a number" '{"jobs":[{"key":7,"state":"build"}],"unreadable":[]}'
+fm_live3 0 "$FM_U" "a state that is a number" '{"jobs":[{"key":"issue-7-j1","state":3}],"unreadable":[]}'
+fm_live3 0 "$FM_U" "jobs null" '{"jobs":null,"unreadable":[]}'
+fm_live3 0 "$FM_U" "unreadable a string" '{"jobs":[],"unreadable":"x"}'
+fm_live3 0 "$FM_U" "text that is not JSON" 'not json'
+fm_live3 0 "$FM_U" "a live job document followed by text that is not JSON" '{"jobs":['"$FM_J"'],"unreadable":[]} x'
+fm_live3 0 "$FM_U" "two live job documents" '{"jobs":['"$FM_J"'],"unreadable":[]}
+{"jobs":['"$FM_J"'],"unreadable":[]}'
+fm_live3 3 "factory: unavailable (status_failed exit=3)" "status exits 3 with no refusal line" ''
+fm_live3 3 "factory: unavailable (status_failed exit=3)" "status exits 3 after printing a live job document" '{"jobs":['"$FM_J"'],"unreadable":[]}'
+e2e_expect_equal 11 "$(wc -l < "$FM_SB/status-args.log" | tr -d ' ')" "calls of the stand-in"
 fi
 
 # An id that names no scenario is reported in a scenario of its own, so the

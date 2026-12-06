@@ -22,7 +22,8 @@
 #                                 could not be read (job_unreadable); the
 #                                 caller goes on
 #
-# Callers: the fences of start, review and address that run when
+# Callers: none yet. Later steps of issue #357 (plan tasks W4-1, W4-3 and
+# W4-4) call it from the fences of start, review and address that run when
 # flow.factory.enabled is true and the factory mode is off. Its name, unlike
 # the wrapper's, holds none of the names tier-gate looks for, and the hook
 # reads only the Bash command text, not what this script runs (D-27).
