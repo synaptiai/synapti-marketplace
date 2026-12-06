@@ -103,7 +103,8 @@ fi
 export FLOW_GOAL_TRUSTED="$GOAL_TRUSTED"
 # FLOW_CHECKS_NO_EXEC=1 closes both gates whatever the ledger or the setting
 # says: flow-goal-stop.sh and flow-goal-evaluator.sh set it in a factory
-# worker (FLOW_FACTORY_JOB set), where the worker can write both the goal file
+# worker (any of FLOW_FACTORY_JOB, FLOW_FACTORY_DIRECTIVE or FLOW_FACTORY_IO
+# set), where the worker can write both the goal file
 # and the ledger in its FLOW_STATE_DIR, and a hook runs outside the worker's
 # sandbox (plan 1c B8 step 8). It only closes the gates.
 if [ "${FLOW_CHECKS_NO_EXEC:-}" = 1 ]; then

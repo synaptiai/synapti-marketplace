@@ -135,12 +135,13 @@ physical() {
 # cascade-resolve.sh --user-home gives (as the tier gate and the engine find
 # it, so a HOME the repository's settings set does not move the folder). The
 # check runs before the factory directory is resolved, so it holds in every
-# repository. A worker (FLOW_FACTORY_JOB or FLOW_FACTORY_DIRECTIVE set) is
+# repository. A worker (any of FLOW_FACTORY_JOB, FLOW_FACTORY_DIRECTIVE or
+# FLOW_FACTORY_IO set) is
 # kept out of the folder by its sandbox settings, not here. Without jq the
 # payload text is matched in one case for flow-factory/sessions or
 # sessions/modes followed by /, a quote or a backslash.
 SESS_TAIL="is in a session folder of the flow factory (a path holding flow-factory/sessions or sessions/modes), where only flow's hook and the factory's engine write each session's permission mode."
-if [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}" ]; then
+if [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ]; then
   if [ "$HAVE_JQ" = 0 ]; then
     STEXT=$(printf '%s' "$INPUT" | LC_ALL=C tr 'A-Z' 'a-z') || STEXT=""
     STEXT=${STEXT//'\/'/\/}

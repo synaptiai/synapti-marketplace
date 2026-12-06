@@ -5,8 +5,8 @@
 # tier-gate.sh sources this file in a factory (a FLOW_FACTORY_JOB,
 # _DIRECTIVE, _IO or _MAIN variable in its environment, or the directory
 # <main checkout>/<runtime dir>/factory for the command's repository), and in
-# any repository for a session payload (neither FLOW_FACTORY_JOB nor
-# _DIRECTIVE set) that names flow-factory, _flow_factory or sessions/modes,
+# any repository for a session payload (none of FLOW_FACTORY_JOB,
+# _DIRECTIVE or _IO set) that names flow-factory, _flow_factory or sessions/modes,
 # for the session rules below and rule 4 (plan B11, decisions
 # q-20261124T182001Z-5db5c0 and q-20261125T134642Z-39294d);
 # in both cases only for a payload that names flow-factory, _flow_factory or /factory, in
@@ -70,8 +70,8 @@
 #
 # The rules, in the order they are checked (every deny comes before any ask):
 #
-#   1. A worker session (FLOW_FACTORY_JOB or FLOW_FACTORY_DIRECTIVE set in
-#      this hook's own environment): a command whose text names flow-factory.sh
+#   1. A worker session (any of FLOW_FACTORY_JOB, FLOW_FACTORY_DIRECTIVE or
+#      FLOW_FACTORY_IO set in this hook's own environment, design-step D-30): a command whose text names flow-factory.sh
 #      or _flow_factory.py is allowed only when the whole text, blanks at
 #      either end aside, is `[<plain path>/]flow-factory.sh context --mode` or
 #      `[<plain path>/]flow-factory.sh await <qid> [--max-seconds <digits>]`.
@@ -1500,7 +1500,7 @@ _tf_sha12() {
 # command after an asked call) are the folder's only writers.
 _tf_mode_write() {
   local d sid k at f t lvl
-  [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}" ] || return 0
+  [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ] || return 0
   [ "$TF_JQ" = 1 ] && [ "${TF_MODE_CALL:-0}" = 1 ] || return 0
   _tf_state_root || return 0
   _tf_claude_ancestor || return 0
@@ -1583,7 +1583,7 @@ _tf_names_sessions() {
 # record is written before any decision, and a command naming a sessions
 # folder is denied. A worker's payload is left to the factory rules.
 _tg_session_rules() {
-  [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}" ] || return 0
+  [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ] || return 0
   local text
   _tf_read
   TF_SCANNED=0; TF_MODE_CALL=0; TF_ASKED=""
@@ -1661,7 +1661,7 @@ _tf_person_rule() {
 # pattern is left to the engine's own refusal in a session (design
 # person_channels L38). In a factory every pattern call is still read.
 _tg_person_rules() {
-  [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}" ] || return 0
+  [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ] || return 0
   local text gtext parsed=0
   [ "${TF_JQ:-}" != "" ] || _tf_read
   if [ "$TF_JQ" = 1 ]; then text="$TF_CMD"; else text="$TF_RAW"; fi
@@ -1689,7 +1689,7 @@ _tg_factory_rules() {
   # the payload's own text to the command's last word.
   local gtext="$text"
   if [ "$TF_JQ" = 0 ] && _tf_raw_value; then gtext="$TF_VAL"; fi
-  [ -n "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}" ] && worker=1
+  [ -n "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ] && worker=1
 
   # 1. A worker session.
   if [ -n "$worker" ]; then
