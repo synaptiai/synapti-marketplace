@@ -597,21 +597,30 @@ e2e_expect_line "depth over: failed nested_repository_scan_limit: chain"
 rm -r "$FG_C/wide" "$FG_C/chain"
 
 # The three plausible wrong versions, each a copy of the module with one
-# line changed, must each fail a check above.
-FG_GIT_SRC=$(cat "$E2E_PLUGIN_DIR/bin/_flow_factory_git.py")
+# line changed, must each fail a check above. fg_mutant <old line> <new line>
+# prints the module with the one line that is exactly <old line> replaced, or
+# fails when that line is not there exactly once. Python does the
+# replacement: bash 3.2's ${var/pattern/word} over the 41 KB module took
+# minutes of CPU for each mutant.
+fg_mutant() {
+  "$(fe_python)" -I -c 'import sys
+src, old, new = sys.argv[1:4]
+text = open(src, encoding="utf-8").read()
+if text.count(old + "\n") != 1:
+    sys.exit("the line occurs %d times, not once: %s" % (text.count(old + "\n"), old))
+sys.stdout.write(text.replace(old + "\n", new + "\n", 1))' "$E2E_PLUGIN_DIR/bin/_flow_factory_git.py" "$1" "$2"
+}
 FG_LINE='        if not _has_git_entry(clone, rel):'
-case "$FG_GIT_SRC" in *"$FG_LINE"*) e2e_expect_equal found found "the line the mutants change" ;;
-  *) e2e_expect_equal found missing "the line the mutants change" ;; esac
-e2e_plugin_copy bin/_flow_factory_git.py "${FG_GIT_SRC/"$FG_LINE"/        if False:}"
+FG_MUT=$(fg_mutant "$FG_LINE" '        if False:') && e2e_expect_equal found found "the line the mutants change" \
+  || e2e_expect_equal found missing "the line the mutants change"
+e2e_plugin_copy bin/_flow_factory_git.py "$FG_MUT"
 fg_nested_driver
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status (mutant: every untracked folder)"
 e2e_expect_no_line "nested=['deep/inner/r2', 'nocommit', 'src/vendored', 'withcommit']"
 e2e_expect_line "nested=['deep', 'deep2', 'lib.git', 'nocommit', 'src/vendored', 'withcommit']"
-# The replacement is expanded from a variable: bash 5.2 removes the quotes in
-# a literal replacement word, which turned '-C' into -C (a NameError, not the
-# mutant); bash 3.2 keeps them. The text holds no '&', which 5.2 would expand.
 FG_REVPARSE="        if git(fdir, ['-C', os.path.join(clone, rel), 'rev-parse', '--show-toplevel'], clone, clone, copy_dir)[1].strip() != os.path.realpath(os.path.join(clone, rel)):"
-e2e_plugin_copy bin/_flow_factory_git.py "${FG_GIT_SRC/"$FG_LINE"/$FG_REVPARSE}"
+FG_MUT=$(fg_mutant "$FG_LINE" "$FG_REVPARSE") || e2e_expect_equal found missing "the line the rev-parse mutant changes"
+e2e_plugin_copy bin/_flow_factory_git.py "$FG_MUT"
 fg_nested_driver
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status (mutant: git rev-parse in the nested folder)"
 # What this mutant lists is not checked: git() pins GIT_DIR to the clone's own
@@ -619,9 +628,9 @@ e2e_expect_equal 0 "$E2E_RC" "the driver's exit status (mutant: git rev-parse in
 # inside a nested folder is what catches it.
 e2e_expect_no_line "git calls in or naming a nested folder: 0"
 FG_WALK='            found.extend(_walk_untracked(clone, rel))'
-case "$FG_GIT_SRC" in *"$FG_WALK"*) e2e_expect_equal found found "the line the walk mutant changes" ;;
-  *) e2e_expect_equal found missing "the line the walk mutant changes" ;; esac
-e2e_plugin_copy bin/_flow_factory_git.py "${FG_GIT_SRC/"$FG_WALK"/            pass}"
+FG_MUT=$(fg_mutant "$FG_WALK" '            pass') && e2e_expect_equal found found "the line the walk mutant changes" \
+  || e2e_expect_equal found missing "the line the walk mutant changes"
+e2e_plugin_copy bin/_flow_factory_git.py "$FG_MUT"
 fg_nested_driver
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status (mutant: untracked folders not walked)"
 e2e_expect_no_line "nested=['deep/inner/r2', 'nocommit', 'src/vendored', 'withcommit']"
