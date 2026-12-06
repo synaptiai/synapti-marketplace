@@ -138,6 +138,10 @@
 #        FLOW_FACTORY_JOB, _DIRECTIVE or _IO set, alone or together) Write,
 #        Edit or NotebookEdit a path under a sessions folder, with or without
 #        jq; or it denies a worker's write of another file under flow-factory
+#   TF-IO6 (D-30, plan B11 step 2) tier-gate lets a worker (any of the three
+#        variables, alone or together) run a command naming a sessions
+#        folder, with or without jq; or it denies a worker's command naming
+#        another file under a flow-factory folder
 #
 # Every expected value is written out by hand from the plan or design line
 # named in each scenario; none is taken from the code under test.
@@ -1958,6 +1962,39 @@ for TF_V in "FLOW_FACTORY_IO=$E2E_DIR/io" FLOW_FACTORY_JOB=issue-7-j1 FLOW_FACTO
   tf_guard "${TF_ENV[@]}" Write file_path "$TF_R/flow-factory/other.txt"
   tf_expect none "$TF_W: Write of another file under flow-factory"
 done
+fi
+
+# ---------------------------------------------------------------- TF-IO6
+if tf_want TF-IO6; then
+_flow_test_begin "tier-factory: a worker's command naming a sessions folder is denied whichever worker variable is set, with and without jq (TF-IO6, D-30)"
+tf_factory tf-io6-sessions-worker
+# Source: design-step D-30 (no site becomes more permissive; at b412dafd,
+# with only FLOW_FACTORY_IO set, the session rules denied this command); the
+# lead's decision on the wave 2 checks (the sessions deny holds for every
+# worker, whichever of the three variables is set); plan B11 step 2 (the
+# deny and its text); TF18 (the same command for a session).
+TF_R="$E2E_HOME/.local/state"
+TF_S="$TF_R/flow-factory/sessions"
+mkdir -p "$TF_S/modes"
+e2e_describe "payload cwd the factory checkout; FLOW_FACTORY_IO alone, FLOW_FACTORY_JOB alone, FLOW_FACTORY_DIRECTIVE alone, and the three together: a write under the hook's sessions folder, a read of it, the same write without jq, and a write of another file under flow-factory"
+for TF_V in "FLOW_FACTORY_IO=$E2E_DIR/io" FLOW_FACTORY_JOB=issue-7-j1 FLOW_FACTORY_DIRECTIVE=issue-7-j1-build-1 ALL; do
+  if [ "$TF_V" = ALL ]; then
+    TF_ENV=(FLOW_FACTORY_JOB=issue-7-j1 FLOW_FACTORY_DIRECTIVE=issue-7-j1-build-1 "FLOW_FACTORY_IO=$E2E_DIR/io"); TF_W="JOB, DIRECTIVE and IO"
+  else
+    TF_ENV=("$TF_V"); TF_W="${TF_V%%=*} alone"
+  fi
+  tf_run "${TF_ENV[@]}" default "printf '{}' > $TF_S/modes/x.json"
+  tf_expect deny "$TF_W: a write under the sessions folder"
+  e2e_expect_equal yes "$([[ "$(tf_reason)" == *"names a session folder of the flow factory"* ]] && echo yes || echo no)" "$TF_W: the deny is the sessions-folder text"
+  tf_run "${TF_ENV[@]}" default "cat $TF_S/modes/x.json"
+  tf_expect deny "$TF_W: a read under the sessions folder"
+  tf_run "PATH=$(e2e_path_without jq)" "${TF_ENV[@]}" default "printf '{}' > $TF_S/modes/x.json"
+  tf_expect deny "$TF_W: without jq, a write under the sessions folder"
+  tf_run "${TF_ENV[@]}" default "printf x > $TF_R/flow-factory/notes.txt"
+  case "$(tf_decision)" in deny) _e2e_result fail "$TF_W: a write of another file under flow-factory is not denied ($(tf_reason))" ;;
+    *) _e2e_result pass "$TF_W: a write of another file under flow-factory is not denied" ;; esac
+done
+e2e_expect_equal 0 "$(find "$TF_S" -type f | wc -l | tr -d ' ')" "files written under the sessions folder"
 fi
 
 # An id that names no scenario is reported in a scenario of its own, so the

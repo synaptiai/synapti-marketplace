@@ -99,6 +99,9 @@
 #      xargs or parallel add, a script file, and a shell reading its script
 #      from its input. Claude Code's own fetches do not go through this hook
 #      and are not guarded.
+#  1b. A worker session: a command naming a sessions folder (as the session
+#      rules below read it) is denied. The session rules skip a worker, and
+#      design-step D-30 lets no site become more permissive for a worker.
 #   2. Any session: a command naming the absolute factory directory, as
 #      written or with quotes and backslashes removed, is denied.
 #      The directory is <FLOW_FACTORY_MAIN>/<runtime dir>/factory when that
@@ -1577,6 +1580,17 @@ _tf_names_sessions() {
   return 1
 }
 
+# _tf_sessions_deny <text> — deny the command when its text, as written or
+# with quotes and backslashes removed, names a sessions folder
+# (_tf_names_sessions). The session rules and a worker's rule 1b both call it.
+_tf_sessions_deny() {
+  _tf_strip "$1"
+  if _tf_names_sessions "$1" || { [ "$TF_STRIPPED" != "$1" ] && _tf_names_sessions "$TF_STRIPPED"; }; then
+    _tg_deny "Flow factory: this command names a session folder of the flow factory ($TF_SESS_HIT: a path holding flow-factory/sessions or sessions/modes), where only flow's hook and the factory's engine write each session's permission mode. It was not run."
+  fi
+  return 0
+}
+
 # _tg_session_rules — the rules for a session payload with factory text, run
 # by tier-gate.sh in every repository, before its in-a-factory check (plan
 # B11 step 2): the command is read and scanned once (TF_SCANNED), the mode
@@ -1600,10 +1614,7 @@ _tg_session_rules() {
     _tf_raw_value && text="$TF_VAL"
   fi
   _tf_mode_write
-  _tf_strip "$text"
-  if _tf_names_sessions "$text" || { [ "$TF_STRIPPED" != "$text" ] && _tf_names_sessions "$TF_STRIPPED"; }; then
-    _tg_deny "Flow factory: this command names a session folder of the flow factory ($TF_SESS_HIT: a path holding flow-factory/sessions or sessions/modes), where only flow's hook and the factory's engine write each session's permission mode. It was not run."
-  fi
+  _tf_sessions_deny "$text"
   return 0
 }
 
@@ -1719,6 +1730,10 @@ _tg_factory_rules() {
       _tf_raw_value || _tg_deny "$gdeny"
       _tf_worker_git "$TF_VAL" || _tg_deny "$gdeny"
     fi
+    # 1b. A sessions folder, as the session rules read it (which skip a
+    # worker): a worker never writes a mode record, and design-step D-30 lets
+    # no site become more permissive for a worker.
+    _tf_sessions_deny "$gtext"
   fi
 
   # 2. The factory directory, as written and with quotes and backslashes
