@@ -99,8 +99,8 @@
 #      xargs or parallel add, a script file, and a shell reading its script
 #      from its input. Claude Code's own fetches do not go through this hook
 #      and are not guarded.
-#  1b. A worker session: a command naming a sessions folder (as the session
-#      rules below read it) is denied. The session rules skip a worker, and
+#  1b. A worker session: a command with factory text naming a sessions
+#      folder (as the session rules below read it) is denied. The session rules skip a worker, and
 #      design-step D-30 lets no site become more permissive for a worker.
 #   2. Any session: a command naming the absolute factory directory, as
 #      written or with quotes and backslashes removed, is denied.
@@ -1743,8 +1743,10 @@ _tg_factory_rules() {
     fi
     # 1b. A sessions folder, as the session rules read it (which skip a
     # worker): a worker never writes a mode record, and design-step D-30 lets
-    # no site become more permissive for a worker.
-    _tf_sessions_deny "$gtext"
+    # no site become more permissive for a worker. Only for a payload with
+    # factory text (tier-gate.sh's TG_FTEXT; unset counts as set), as for a
+    # session: a worker's git command reaches these rules without it.
+    [ "${TG_FTEXT:-1}" = 1 ] && _tf_sessions_deny "$gtext"
   fi
 
   # 2. The factory directory, as written and with quotes and backslashes

@@ -141,7 +141,9 @@
 #   TF-IO6 (D-30, plan B11 step 2) tier-gate lets a worker (any of the three
 #        variables, alone or together) run a command naming a sessions
 #        folder, with or without jq; or it denies a worker's command naming
-#        another file under a flow-factory folder
+#        another file under a flow-factory folder, or a git command with no
+#        factory text naming a repository's own sessions/modes folder; or the
+#        session rules' text replaces rule 1's for a worker
 #
 # Every expected value is written out by hand from the plan or design line
 # named in each scenario; none is taken from the code under test.
@@ -1999,7 +2001,21 @@ for TF_V in "FLOW_FACTORY_IO=$E2E_DIR/io" FLOW_FACTORY_JOB=issue-7-j1 FLOW_FACTO
   tf_run "${TF_ENV[@]}" default "printf x > $TF_R/flow-factory/notes.txt"
   case "$(tf_decision)" in deny) _e2e_result fail "$TF_W: a write of another file under flow-factory is not denied ($(tf_reason))" ;;
     *) _e2e_result pass "$TF_W: a write of another file under flow-factory is not denied" ;; esac
+  # A git command with no factory text that names a repository's own
+  # sessions/modes folder: a session's rules never read it (they need
+  # factory text), so a worker's are not stricter there.
+  tf_run "${TF_ENV[@]}" default "git add src/sessions/modes/x.py"
+  case "$(tf_decision)" in deny) _e2e_result fail "$TF_W: git add src/sessions/modes/x.py (no factory text) is not denied ($(tf_reason))" ;;
+    *) _e2e_result pass "$TF_W: git add src/sessions/modes/x.py (no factory text) is not denied" ;; esac
 done
+# Rule 1 comes before rule 1b, and the session rules do not run for a
+# worker (tier-factory.sh's rule order; _tg_session_rules leaves a worker's
+# payload to the factory rules): a command that names the engine and a
+# sessions folder gets the worker text.
+e2e_describe "FLOW_FACTORY_IO alone: bin/flow-factory.sh status written into the sessions folder"
+tf_run "FLOW_FACTORY_IO=$E2E_DIR/io" default "bin/flow-factory.sh status > $TF_S/modes/x.json"
+tf_expect deny "FLOW_FACTORY_IO alone: the engine's status written into the sessions folder"
+e2e_expect_equal yes "$([[ "$(tf_reason)" == *"$TF_WDENY"* ]] && echo yes || echo no)" "the deny is rule 1's worker text"
 e2e_expect_equal 0 "$(find "$TF_S" -type f | wc -l | tr -d ' ')" "files written under the sessions folder"
 fi
 
