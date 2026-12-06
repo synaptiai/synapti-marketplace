@@ -58,13 +58,16 @@ if [ "$rc" -ne 0 ]; then
   esac
   unavailable "status_failed exit=$rc"
 fi
-# One tab-separated line: what the issue's entries say. Terminal states:
-# references/factory-transitions.json, the states of kind terminal
-# (_flow_factory_jobs.TERMINAL_STATES).
-line=$(printf '%s' "$out" | jq -r --argjson n "$n" '
+# One tab-separated line: what the issue's entries say. status --issue has
+# already limited both lists to the job in folder issue-<N>, whatever its
+# job.json's own issue field says, so the lists are read as they are.
+# Terminal states: references/factory-transitions.json, the states of kind
+# terminal (_flow_factory_jobs.TERMINAL_STATES).
+line=$(printf '%s' "$out" | jq -r '
   if (.jobs | type) != "array" or (.unreadable | type) != "array" then "bad"
-  elif ([.unreadable[] | select(.issue == $n)] | length) > 0 then "unreadable"
-  else ([.jobs[] | select(.issue == $n)] | first) as $j
+  elif (.unreadable | length) > 0 then "unreadable"
+  elif (.jobs | length) > 1 then "bad"
+  else .jobs[0] as $j
     | if $j == null then "none"
       elif ($j.key | type) != "string" or ($j.state | type) != "string" then "bad"
       elif ["merged", "rejected", "cancelled"] | map(. == $j.state) | any then "none"

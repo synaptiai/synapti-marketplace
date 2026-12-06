@@ -643,7 +643,7 @@ fe_new fm-live1-helper
 # when status is refused or fails); plan W2-3 (any other argument shape exits
 # 2; exit 0 in every other case). Terminal states: merged, rejected,
 # cancelled (references/factory-transitions.json, kind terminal).
-e2e_describe "a probe record; job 7 in build, job 8 in needs_human, jobs 9, 10 and 11 in merged, rejected and cancelled, a job folder for issue 13 holding invalid JSON; no job for issue 12"
+e2e_describe "a probe record; job 7 in build, job 8 in needs_human, jobs 9, 10 and 11 in merged, rejected and cancelled, a job folder for issue 13 holding invalid JSON, job 14 in build whose job.json says issue 99; no job for issue 12"
 e2e_repo main
 fe_record
 fe_job 7 build
@@ -653,6 +653,7 @@ fe_job 10 rejected
 fe_job 11 cancelled
 mkdir -p "$(fe_factory_dir)/jobs/issue-13"
 printf '{not json\n' > "$(fe_factory_dir)/jobs/issue-13/job.json"
+fe_job 14 build "d['issue'] = 99"
 e2e_run_bin bin/flow-live-job.sh 7 < /dev/null
 e2e_expect_equal "0 factory job issue-7-j1 is in build; cancel it or act through the factory" "$E2E_RC $E2E_OUT" "job 7 in build"
 e2e_run_bin bin/flow-live-job.sh 8 < /dev/null
@@ -663,6 +664,10 @@ for FM_N in 9 10 11 12; do
 done
 e2e_run_bin bin/flow-live-job.sh 13 < /dev/null
 e2e_expect_equal "0 factory: unavailable (job_unreadable)" "$E2E_RC $E2E_OUT" "issue 13's unreadable job"
+# The job is the one in folder issue-<N>, as status --issue lists it; the
+# issue field inside job.json is not what finds it.
+e2e_run_bin bin/flow-live-job.sh 14 < /dev/null
+e2e_expect_equal "0 factory job issue-14-j1 is in build; cancel it or act through the factory" "$E2E_RC $E2E_OUT" "job 14 (job.json says issue 99) in build"
 for FM_A in "7 x" "" "x" "0" "07" "--issue 7"; do
   # shellcheck disable=SC2086 # the argument shapes are words
   e2e_run_bin bin/flow-live-job.sh $FM_A < /dev/null
