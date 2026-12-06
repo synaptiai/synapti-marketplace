@@ -4242,6 +4242,10 @@ e2e_describe "as nx68g, but job.directive is $D1: the launcher marker runs claud
 nx_seed "d['directive'] = '$D1'; d['holds_slot'] = True; d['slot'] = 0; d['stage_launches'] = {'build': 1}"
 nx_build_ok
 fe_directive "$D1" "d['started_at'] = '2026-11-16T00:00:00Z'; d['max_budget_usd'] = 0.5; d['model'] = 'claude-opus-5-5'"
+# The claim that the launch skips here would write the build's baseline
+# (phase 1d, design-step D-14); the launcher's post-stage check reads it.
+jq -n --arg h "$(_fe_in_scratch git -C "$(nx_jq "$NX_J/job.json" .worktree)" rev-parse HEAD)" '{stage: "build", head: $h}' \
+  > "$NX_J/stage-start-head"
 nx_plugin 'RUN: true'
 fe_worker_says "worker-result=$NX_SUCCESS"
 _e2e_exec "$(fe_python)" -E "$E2E_ACTIVE_PLUGIN/bin/_flow_factory_launch.py" --factory-dir "$NX_F" "$D1"

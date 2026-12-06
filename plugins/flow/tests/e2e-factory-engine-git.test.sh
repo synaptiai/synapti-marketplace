@@ -253,7 +253,7 @@ fg_git for-each-ref --format='%(refname) %(objectname)'; FG_REFS_BEFORE=$E2E_OUT
 fg_git rev-parse --verify -q HEAD; FG_HEAD=$E2E_OUT
 rm -f "$E2E_DIR/filter-ran"
 fg_py "print('config_changed=%r' % (g.config_changed(C, CD),))
-print('tree_dirty: ' + refused(g.tree_dirty, F, C, CD, 7, 'issue-7-f2'))
+print('tree_dirty: ' + refused(g.tree_dirty, F, C, CD, 7, 'issue-7-f2', 'build'))
 print('snapshot: ' + refused(g.snapshot, F, C, CD, 7, 'stage_failed'))
 print('reset_and_clean: ' + refused(g.reset_and_clean, F, C, CD))
 print('copy_refs_to_main: ' + refused(g.copy_refs_to_main, F, C, MAIN, 7))
@@ -298,7 +298,7 @@ fg_expect_present filter-ran
 printf 'control: the raw runner ran the filter named through commondir (filter-ran written)\n' | _e2e_art
 rm -f "$E2E_DIR/filter-ran"
 fg_py "print('config_changed=%r' % (g.config_changed(C, CD),))
-print('tree_dirty: ' + refused(g.tree_dirty, F, C, CD, 7, 'issue-7-f2'))
+print('tree_dirty: ' + refused(g.tree_dirty, F, C, CD, 7, 'issue-7-f2', 'build'))
 print('snapshot: ' + refused(g.snapshot, F, C, CD, 7, 'stage_failed'))
 print('reset_and_clean: ' + refused(g.reset_and_clean, F, C, CD))
 print('copy_refs_to_main: ' + refused(g.copy_refs_to_main, F, C, MAIN, 7))
@@ -339,12 +339,12 @@ def kind(fn, *a):
         return 'timed out'
     except g.GitFailed as e:
         return 'failed %s' % e
-print('tree_dirty: ' + kind(g.tree_dirty, F, C, CD, 7, 'issue-7-f2'))
+print('tree_dirty: ' + kind(g.tree_dirty, F, C, CD, 7, 'issue-7-f2', 'build'))
 print('nested_repositories: ' + kind(g.nested_repositories, F, C))
 print('snapshot: ' + kind(g.snapshot, F, C, CD, 7, 'deadline'))
 print('reset_and_clean: ' + kind(g.reset_and_clean, F, C, CD))
 g.set_deadline(None)
-print('tree_dirty after: ' + kind(g.tree_dirty, F, C, CD, 7, 'issue-7-f2'))"
+print('tree_dirty after: ' + kind(g.tree_dirty, F, C, CD, 7, 'issue-7-f2', 'build'))"
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
 e2e_expect_line "tree_dirty: timed out"
 e2e_expect_line "nested_repositories: timed out"
@@ -357,7 +357,7 @@ fg_setup fg-no-copy
 e2e_describe "J/clone-config/config deleted, then tree_dirty"
 rm -f "$FG_CD/config"
 fg_py "print('config_changed=%r' % (g.config_changed(C, CD),))
-print('tree_dirty: ' + refused(g.tree_dirty, F, C, CD, 7, 'issue-7-f2'))"
+print('tree_dirty: ' + refused(g.tree_dirty, F, C, CD, 7, 'issue-7-f2', 'build'))"
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
 e2e_expect_line "config_changed=('config', '<no prepare copy>')"
 e2e_expect_line "tree_dirty: refused config <no prepare copy>"
@@ -478,7 +478,7 @@ fg_setup fg-git-fails
 e2e_describe "the clone's .git/HEAD made unreadable to git (garbage), the config unchanged; tree_dirty and snapshot"
 printf 'two\n' > "$FG_C/a.txt"
 printf 'garbage\n' > "$FG_C/.git/HEAD"
-fg_py "print('tree_dirty: ' + refused(g.tree_dirty, F, C, CD, 7, 'issue-7-f2').split(':')[0])
+fg_py "print('tree_dirty: ' + refused(g.tree_dirty, F, C, CD, 7, 'issue-7-f2', 'build').split(':')[0])
 print('snapshot: ' + refused(g.snapshot, F, C, CD, 7, 'stage_failed').split(':')[0])
 print('reset_and_clean: ' + refused(g.reset_and_clean, F, C, CD).split(':')[0])"
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
