@@ -25,8 +25,8 @@ design-step D-07, D-10, D-11, D-13, D-19, D-28, D-34).
 Every reader of a worker-written file goes through jobs.read_worker_file
 (no link, a regular file, a size cap) and raises Refused with the stage's
 failure detail as its text: `files_txt_missing`, `files_txt_invalid line=3`,
-`pr_md_invalid marker`, and so on. A journal blob is read from git, never
-from the working tree, with GIT_NO_REPLACE_OBJECTS set by the engine's git
+`pr_md_invalid marker`, and so on. A journal blob is read through the
+engine's git (never the working tree), which sets GIT_NO_REPLACE_OBJECTS
 (D-32); a blob over 1 MiB is refused `blob_too_large <path>` unread.
 """
 
