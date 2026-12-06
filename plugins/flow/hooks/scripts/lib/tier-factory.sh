@@ -1503,6 +1503,11 @@ _tf_sha12() {
 # command after an asked call) are the folder's only writers.
 _tf_mode_write() {
   local d sid k at f t lvl
+  # A further check, which no input reaches alone: every caller
+  # (_tg_session_rules, _tg_person_rules and rule 4 of _tg_factory_rules)
+  # has already returned for a worker. Kept so that no caller writes a
+  # worker's record; TF16's FLOW_FACTORY_IO half fails only when this test,
+  # _tg_session_rules' and tier-gate.sh's all miss a variable.
   [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ] || return 0
   [ "$TF_JQ" = 1 ] && [ "${TF_MODE_CALL:-0}" = 1 ] || return 0
   _tf_state_root || return 0
@@ -1597,6 +1602,9 @@ _tf_sessions_deny() {
 # record is written before any decision, and a command naming a sessions
 # folder is denied. A worker's payload is left to the factory rules.
 _tg_session_rules() {
+  # A second check, which no input reaches alone: tier-gate.sh calls this
+  # function only when its own test finds none of the three variables set.
+  # Each of the two covers the other (design-step D-30).
   [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ] || return 0
   local text
   _tf_read
@@ -1672,6 +1680,9 @@ _tf_person_rule() {
 # pattern is left to the engine's own refusal in a session (design
 # person_channels L38). In a factory every pattern call is still read.
 _tg_person_rules() {
+  # A second check, which no input reaches alone: tier-gate.sh calls this
+  # function only outside a factory, and any worker variable makes its
+  # _tg_in_factory true (design-step D-30).
   [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ] || return 0
   local text gtext parsed=0
   [ "${TF_JQ:-}" != "" ] || _tf_read

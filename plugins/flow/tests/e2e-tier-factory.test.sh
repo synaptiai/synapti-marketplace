@@ -1351,6 +1351,12 @@ e2e_expect_equal "$TF_APID|$TF_ASTART|sess-s1|default|no command" "$(tf_rec "$TF
 rm -f "$TF_REC"
 tf_session_hook FLOW_FACTORY_JOB=issue-7-j1 s1 default 'flow-factory.sh next --executor interactive'
 e2e_expect_equal 0 "$(find "$TF_MODES" -type f | wc -l | tr -d ' ')" "files after a worker's next"
+# A worker marked by FLOW_FACTORY_IO alone writes none either (design-step
+# D-30). In tier-gate this is decided three times over (tier-gate.sh's
+# session test, _tg_session_rules and _tf_mode_write each test the three
+# variables), so this half fails only when all three test fewer.
+tf_session_hook "FLOW_FACTORY_IO=$E2E_DIR/io" s1 default 'flow-factory.sh next --executor interactive'
+e2e_expect_equal 0 "$(find "$TF_MODES" -type f | wc -l | tr -d ' ')" "files after a worker's next, FLOW_FACTORY_IO alone"
 tf_session_hook s1 default 'ls -la'
 e2e_expect_equal 0 "$(find "$TF_MODES" -type f | wc -l | tr -d ' ')" "files after a command with no factory text"
 tf_session_hook s1 default 'grep -n flow-factory.sh notes.txt'

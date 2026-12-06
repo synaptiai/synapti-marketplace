@@ -772,6 +772,10 @@ if [ "$TG_FTEXT" = 1 ] || _tg_worker_git_text; then
   TG_INF=0
   _tg_in_factory && TG_INF=1
   TG_SESSION=0
+  # A second check, which no input reaches alone: any worker variable already
+  # makes _tg_in_factory true, and _tg_session_rules returns at once for a
+  # worker. Each of the two covers the other; a payload is treated as a
+  # session's here only when both say so (design-step D-30).
   if [ "$TG_FTEXT" = 1 ] && [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ]; then
     if [ "$TG_INF" = 1 ] || _tg_session_text; then TG_SESSION=1; fi
   fi
