@@ -683,23 +683,23 @@ fe_new fm-live2-clone
 # `factory: unavailable (job_clone)` there and the command goes on; the lookup
 # checks every enclosing repository, so a nested repository hidden by a
 # committed .gitignore line counts as the clone). A lookup that read the
-# planted factory would find the planted job 7 in build and print its stop
-# line instead.
-e2e_describe "job 7's clone made by the real prepare directive, the factory enabled; in the clone's .flow/factory a copy of the real probe record and of job 7's job.json (in build)"
+# planted factory would find the planted job 7, in needs_human where the real
+# one is in build, and print its stop line instead.
+e2e_describe "job 7's clone made by the real prepare directive, the factory enabled; in the clone's .flow/factory a copy of the real probe record and of job 7's job.json with its state changed to needs_human"
 fm_prep
 FM_REAL_WT=$(fm_phys "$FM_WT")
 fm_plant "$FM_REAL_WT"
 mkdir -p "$FM_REAL_WT/.flow/factory/jobs/issue-7"
-cp "$FM_F/jobs/issue-7/job.json" "$FM_REAL_WT/.flow/factory/jobs/issue-7/job.json"
-e2e_expect_equal build "$(jq -r .state "$FM_REAL_WT/.flow/factory/jobs/issue-7/job.json" 2>&1)" "the planted job's state"
+jq '.state = "needs_human" | .reason = "protected"' "$FM_F/jobs/issue-7/job.json" > "$FM_REAL_WT/.flow/factory/jobs/issue-7/job.json"
+e2e_expect_equal needs_human "$(jq -r .state "$FM_REAL_WT/.flow/factory/jobs/issue-7/job.json" 2>&1)" "the planted job's state"
 fm_in "$FM_WT" bin/flow-live-job.sh 7 < /dev/null
 e2e_expect_equal "0 factory: unavailable (job_clone)" "$E2E_RC $E2E_OUT" "flow-live-job.sh 7 from the clone ($E2E_ERR)"
-e2e_describe "a folder sub in the clone with its own git init, a planted probe record and job 7, hidden by a committed .gitignore line sub/"
+e2e_describe "a folder sub in the clone with its own git init, a planted probe record and job 7 in needs_human, hidden by a committed .gitignore line sub/"
 mkdir -p "$FM_REAL_WT/sub"
 _fe_in_scratch git -C "$FM_REAL_WT/sub" init -q || _e2e_result fail "git init in the clone's sub folder"
 fm_plant "$FM_REAL_WT/sub"
 mkdir -p "$FM_REAL_WT/sub/.flow/factory/jobs/issue-7"
-cp "$FM_F/jobs/issue-7/job.json" "$FM_REAL_WT/sub/.flow/factory/jobs/issue-7/job.json"
+cp "$FM_REAL_WT/.flow/factory/jobs/issue-7/job.json" "$FM_REAL_WT/sub/.flow/factory/jobs/issue-7/job.json"
 printf 'sub/\n' >> "$FM_REAL_WT/.gitignore"
 { _fe_in_scratch git -C "$FM_REAL_WT" add .gitignore && _fe_in_scratch git -C "$FM_REAL_WT" -c user.name=e2e -c user.email=e2e@example.invalid -c commit.gpgsign=false commit -q -m "ignore sub"; } \
   || _e2e_result fail "committed the .gitignore line in the clone"
