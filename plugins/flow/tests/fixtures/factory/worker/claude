@@ -102,8 +102,11 @@
 #   spec     the three marked journal sections through journal-append.sh
 #            (## Specification, ## Factory criteria with one `- [ ]` line,
 #            ## Design with one line) and out/files.txt holding README.md
-#   build    one commit of factory-build.txt holding the directive id and the
-#            launch number n (so every launch commits a change), with
+#   build    one commit of factory-build.txt holding the job key and stage,
+#            then one more than the number of "factory build" commits in
+#            HEAD's history (so every launch commits a change, and two runs
+#            of the same job that launched in another order or under other
+#            directive ids commit the same content), with
 #            worker-commit's identity and dates and no signing (a failed
 #            commit fails the run); the goal file
 #            <runtime dir>/goals/<FLOW_FACTORY_GOAL_ID>.goal.yaml made from
@@ -297,7 +300,7 @@ fe_outputs() {
     [ "$V" = none ] && return 0
   fi
   [ -n "${FLOW_FACTORY_IO:-}" ] && [ -n "${FLOW_FACTORY_GOAL_ID:-}" ] && [ -n "${FLOW_FACTORY_BRANCH:-}" ] || return 0
-  local out="$FLOW_FACTORY_IO/out" key="${FLOW_FACTORY_JOB_KEY:-}" issue="${FLOW_FACTORY_ISSUE:-}" rt goal h
+  local out="$FLOW_FACTORY_IO/out" key="${FLOW_FACTORY_JOB_KEY:-}" issue="${FLOW_FACTORY_ISSUE:-}" rt goal h k
   mkdir -p "$out"
   case "$fe_stage" in
     spec)
@@ -316,7 +319,8 @@ $body" >&2; then
       done
       printf 'README.md\n' > "$out/files.txt" ;;
     build)
-      printf '%s\n%s\n' "${FLOW_FACTORY_DIRECTIVE:-}" "$n" > factory-build.txt
+      k=$(git log --format=%s HEAD 2>/dev/null | grep -cx 'factory build')
+      printf '%s %s\n%s\n' "$key" "$fe_stage" "$((k + 1))" > factory-build.txt
       if ! env GIT_AUTHOR_NAME=e2e GIT_AUTHOR_EMAIL=e2e@example.invalid GIT_COMMITTER_NAME=e2e \
           GIT_COMMITTER_EMAIL=e2e@example.invalid GIT_AUTHOR_DATE=2026-01-01T00:00:00Z \
           GIT_COMMITTER_DATE=2026-01-01T00:00:00Z sh -c \

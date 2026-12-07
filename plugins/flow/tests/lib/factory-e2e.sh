@@ -1726,12 +1726,22 @@ fe_digest() {
   } | _e2e_art
 }
 
-# fe_result_set <n> — job issue-<n>'s result set (design interactive_executor
-# L32-L33, plan 1c B19), printed as one line of JSON with sorted keys:
+# fe_result_set <n> <base> — job issue-<n>'s result set (design
+# interactive_executor L32-L33, plan 1c B19), printed as one line of JSON
+# with sorted keys:
 #   state     job.json's state
 #   branch    job.json's branch
-#   head      the commit the job branch names in the job's clone (job.json's
-#             head_sha is written only by the push, a later phase)
+#   chain     the commits from <base> (left out) to the commit the job branch
+#             names in the job's clone, oldest first, as {subject, author}
+#             (the author's name). Not the head's id: the engine's own
+#             commits (the finalize commit, D-15; the verdict commit, D-28,
+#             whose goal file holds the verdict's time) carry times, so two
+#             runs that did the same thing have different ids. Empty when the
+#             branch is <base> or an ancestor of it.
+#   worker_trees  the tree ids of the chain's commits that are not the
+#             engine's (subject other than "chore(flow): record journal and
+#             goal for #<n>" and "chore(flow): record goal verdict for
+#             #<n>"), oldest first: what each worker commit holds
 #   labels    the issue's labels in the gh world, sorted
 #   answered  every record of the clone's question store (.flow/questions),
 #             as {id, status, answer}, sorted by id (the store's times left out)
@@ -1746,11 +1756,17 @@ fe_digest() {
 # not in it (L33). A value that cannot be read prints as the string
 # "unreadable: <why>", so it cannot compare equal to a real one by accident.
 fe_result_set() {
-  local j wt head labels answered
+  local j wt log chain labels answered
   j="$(fe_factory_dir)/jobs/issue-$1/job.json"
   wt=$(jq -r '.worktree // empty' "$j" 2>/dev/null)
-  if [ -n "$wt" ] && head=$(git -C "$wt" rev-parse -q --verify "refs/heads/$(jq -r '.branch // ""' "$j")" 2>&1); then :
-  else head="unreadable: no job branch in ${wt:-no clone}"; fi
+  if [ -n "$wt" ] && [ -n "${2:-}" ] \
+      && log=$(git -C "$wt" log --reverse --format='%T%x09%an%x09%s' "$2..refs/heads/$(jq -r '.branch // ""' "$j")" 2>&1) \
+      && chain=$(printf '%s' "$log" | jq -cRs --arg n "$1" '[split("\n")[] | select(length > 0) | split("\t")
+          | {tree: .[0], author: .[1], subject: (.[2:] | join("\t"))}]
+        | {chain: [.[] | {subject, author}],
+           worker_trees: [.[] | select(.subject != "chore(flow): record journal and goal for #\($n)"
+             and .subject != "chore(flow): record goal verdict for #\($n)") | .tree]}' 2>&1); then :
+  else chain=$(jq -cn --arg e "unreadable: no job branch or base in ${wt:-no clone} (${log:-no base})" '{chain: $e, worker_trees: $e}'); fi
   labels=$(jq -c --arg n "$1" '(.issues[$n].labels // []) | sort' "$FE_WORLD" 2>/dev/null) || labels='"unreadable: world"'
   answered=$("$(fe_python)" -I -c 'import glob, json, os, sys, yaml
 out = []
@@ -1758,8 +1774,8 @@ for p in sorted(glob.glob(os.path.join(sys.argv[1], ".flow", "questions", "*.yam
     d = yaml.safe_load(open(p, encoding="utf-8")) or {}
     out.append({"id": d.get("id"), "status": d.get("status"), "answer": d.get("answer")})
 print(json.dumps(sorted(out, key=lambda r: str(r["id"]))))' "${wt:-/nonexistent}" 2>&1) || answered=$(jq -cn --arg e "$answered" '"unreadable: " + $e')
-  jq -cS --arg head "$head" --argjson labels "$labels" --argjson answered "$answered" \
-    '{state, branch, head: $head, labels: $labels, answered: $answered,
-      pr: (.pr // null)}' "$j" 2>/dev/null \
+  jq -cS --argjson chain "$chain" --argjson labels "$labels" --argjson answered "$answered" \
+    '{state, branch, chain: $chain.chain, worker_trees: $chain.worker_trees, labels: $labels,
+      answered: $answered, pr: (.pr // null)}' "$j" 2>/dev/null \
     || printf '"unreadable: %s"\n' "$j"
 }

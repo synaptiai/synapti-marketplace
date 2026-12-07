@@ -1098,7 +1098,8 @@ _flow_test_begin "factory helpers: a build success writes default outputs only w
 fe_new fh-worker-default-outputs
 # Source: plan W2-2 step 4 (i) and (ii): the default outputs need
 # FLOW_FACTORY_IO, FLOW_FACTORY_GOAL_ID and FLOW_FACTORY_BRANCH, and
-# factory-build.txt holds the directive id and the launch number, so a second
+# factory-build.txt holds the job key and stage, then one more than the
+# "factory build" commits in HEAD's history (1, then 2), so a second
 # launch's commit is not empty.
 e2e_describe "two stand-in runs in one clone with the three variables set and a worker-result success; then one run without FLOW_FACTORY_GOAL_ID"
 e2e_repo main
@@ -1117,7 +1118,7 @@ e2e_expect_equal 0 "$E2E_RC" "run 1's exit status"
 fh_build_run FLOW_FACTORY_GOAL_ID=issue-7-f2
 e2e_expect_equal 0 "$E2E_RC" "run 2's exit status"
 e2e_expect_equal 2 "$(git -C "$E2E_DIR/c7" rev-list --count "$FH_BASE7..HEAD" 2>&1)" "new commits after two runs"
-e2e_expect_equal "issue-7-j1-build-1;2;" "$(tr '\n' ';' < "$E2E_DIR/c7/factory-build.txt")" "factory-build.txt after run 2"
+e2e_expect_equal "issue-7-j1 build;2;" "$(tr '\n' ';' < "$E2E_DIR/c7/factory-build.txt")" "factory-build.txt after run 2"
 e2e_expect_equal "active feature/issue-7-x-2 issue-7-f2" \
   "$(sed -n -e 's/^  status: //p' -e 's/^  id: //p' -e 's/^  branch: //p' "$E2E_DIR/c7/.flow/goals/issue-7-f2.goal.yaml" | sort | tr '\n' ' ' | sed 's/ $//')" \
   "the goal file's status, id and branch"

@@ -5194,13 +5194,15 @@ ex_drain() {
 # ex_rs_same <set a> <set b> — same when the two result sets are equal JSON.
 ex_rs_same() { if [ "$(printf '%s' "$1" | jq -cS . 2>&1)" = "$(printf '%s' "$2" | jq -cS . 2>&1)" ]; then printf same; else printf differ; fi; }
 # ex_rs_check <what> <set> <n> — the set is not vacuous: in ready, a branch,
-# a head that is a commit other than the base, a list of at least one label
-# (fe_result_set's "unreadable: world" string is not one), and a pr null (no
-# 1c code writes one).
+# a head other than the base (a chain of at least one commit from the base;
+# fe_result_set's "unreadable: ..." string is not one), at least one worker
+# commit's tree (40 hex each), a list of at least one label (the
+# "unreadable: world" string is not one), and a pr null (no 1c code writes
+# one).
 ex_rs_check() {
-  e2e_expect_equal "ready yes yes yes null" \
-    "$(printf '%s' "$2" | jq -r --arg b "$EX_BASE_SHA" '"\(.state) \(.branch | type == "string" and length > 0 | if . then "yes" else "no" end) \(.head | test("^[0-9a-f]{40}$") and . != $b | if . then "yes" else "no" end) \(.labels | type == "array" and length > 0 | if . then "yes" else "no" end) \(.pr)"' 2>&1)" \
-    "$1: job $3's result set: state, a branch, a head other than the base, labels, then pr"
+  e2e_expect_equal "ready yes yes yes yes null" \
+    "$(printf '%s' "$2" | jq -r '"\(.state) \(.branch | type == "string" and length > 0 | if . then "yes" else "no" end) \(.chain | type == "array" and length > 0 | if . then "yes" else "no" end) \(.worker_trees | type == "array" and length > 0 and all(.[]; test("^[0-9a-f]{40}$")) | if . then "yes" else "no" end) \(.labels | type == "array" and length > 0 | if . then "yes" else "no" end) \(.pr)"' 2>&1)" \
+    "$1: job $3's result set: state, a branch, a head other than the base, worker trees, labels, then pr"
 }
 # ex_drain_art <n> — a short record of job n into the artifact: its job.json
 # fields that are not times, and one line per transition (row, event, from,
@@ -5278,7 +5280,7 @@ fe_new ex-9h-headless
 # presence: await parks), T:44 (a trusted comment answer), T:67, T:67c (held,
 # answered in the session); B10a's once-per-question rule and worker-commit
 # (fixed identity and dates, so equal bases and equal stages give equal
-# heads). Option 2 of QA is 5110 (EX_QJSON).
+# worker commits; the head's id is not compared, fe_result_set). Option 2 of QA is 5110 (EX_QJSON).
 e2e_describe "EX9h: two labelled issues, job 7's build stores blocking QA; (1) a headless drain parks job 7 (T:43) and takes job 8 to ready; (2) a trusted comment /flow-factory answer QA 2; (3) a second drain"
 ex_drain_base "$EX_9Q" "$EX_9AW"
 EX_BASE_H=$EX_BASE_SHA
@@ -5293,7 +5295,7 @@ ex_drain EX9h-2
 e2e_expect_equal "ready ready" "$(ex_job 7 .state) $(ex_job 8 .state)" "after the second drain: the states"
 EX_HR=$(ex_rows 7)
 e2e_expect_equal "43 44" "$(printf '%s\n' "$EX_HR" | tr ' ' '\n' | grep -xE '43|44' | tr '\n' ' ' | sed 's/ $//')" "the headless history: T:43 then T:44"
-EX_RS7H=$(fe_result_set 7); EX_RS8H=$(fe_result_set 8)
+EX_RS7H=$(fe_result_set 7 "$EX_BASE_SHA"); EX_RS8H=$(fe_result_set 8 "$EX_BASE_SHA")
 printf 'headless result sets:\n7 %s\n8 %s\n' "$EX_RS7H" "$EX_RS8H" | fe_art
 ex_rs_check headless "$EX_RS7H" 7
 ex_rs_check headless "$EX_RS8H" 8
@@ -5345,7 +5347,7 @@ e2e_expect_equal " $EX_QA" "$EX_ASKED" "EX9i: the questions the session was aske
 e2e_expect_equal "ready ready" "$(ex_job 7 .state) $(ex_job 8 .state)" "EX9i: the states"
 e2e_expect_equal "67 67c" "$(ex_last 7 question_stored) $(ex_last 7 person_answer)" "EX9i: QA held (T:67) and answered in the session (T:67c)"
 e2e_expect_equal "" "$(ex_rows 7 | tr ' ' '\n' | grep -xE '43|44' | tr '\n' ' ' | sed 's/ $//')" "the interactive history: no T:43 and no T:44"
-EX_RS7I=$(fe_result_set 7); EX_RS8I=$(fe_result_set 8)
+EX_RS7I=$(fe_result_set 7 "$EX_BASE_SHA"); EX_RS8I=$(fe_result_set 8 "$EX_BASE_SHA")
 printf 'interactive result sets:\n7 %s\n8 %s\n' "$EX_RS7I" "$EX_RS8I" | fe_art
 ex_rs_check interactive "$EX_RS7I" 7
 ex_rs_check interactive "$EX_RS8I" 8
@@ -5353,7 +5355,7 @@ e2e_expect_equal same "$(ex_rs_same "$EX_RS7H" "$EX_RS7I")" "job 7's result set,
 e2e_expect_equal same "$(ex_rs_same "$EX_RS8H" "$EX_RS8I")" "job 8's result set, headless against interactive (headless $EX_RS8H, interactive $EX_RS8I)"
 e2e_describe "EX9-M: after the interactive run, issue 7 gets one more label in the world; job 7's result set read again compares different"
 fe_world_label 7 flow:mutated wrt write 2026-11-27T02:00:00Z
-EX_RS7M=$(fe_result_set 7)
+EX_RS7M=$(fe_result_set 7 "$EX_BASE_SHA")
 printf 'EX9-M: job 7 %s\n' "$EX_RS7M" | fe_art
 e2e_expect_equal differ "$(ex_rs_same "$EX_RS7H" "$EX_RS7M")" "EX9-M: a changed labels field"
 ex_clone_log 7
