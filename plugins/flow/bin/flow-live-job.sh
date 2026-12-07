@@ -14,8 +14,11 @@
 #   factory job <key> is in <state>; cancel it or act through the factory
 #                                 the issue's job is live; the caller stops
 #   factory: unavailable (<reason>)
-#                                 status was refused (<reason> is the text
-#                                 after FACTORY_REFUSED=), exited otherwise
+#                                 this script's folder could not be found
+#                                 (plugin_unreadable), jq is not on PATH
+#                                 (jq_missing next: install jq), status was
+#                                 refused (<reason> is the text after
+#                                 FACTORY_REFUSED=), exited otherwise
 #                                 (status_failed exit=<n>), printed output
 #                                 that is not its JSON
 #                                 (status_output_unreadable), or the job file

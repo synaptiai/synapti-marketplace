@@ -446,8 +446,14 @@ such a clone by hand.
 `bin/flow-live-job.sh <N>` tells a person's command whether issue N has a live factory job. It reads
 `flow-factory.sh status --json --issue <N>` and prints nothing when the issue has no job or its job is
 terminal, `factory job <key> is in <state>; cancel it or act through the factory` for a live job, and
-`factory: unavailable (<reason>)` when the status call is refused, fails or prints output that is not
-its JSON.
+`factory: unavailable (<reason>)` when it cannot tell, and the caller goes on. `<reason>` is one of:
+
+- `plugin_unreadable`: the script could not find its own folder.
+- `jq_missing next: install jq`: `jq` is not on `PATH`.
+- the text after `FACTORY_REFUSED=` when the status call refuses.
+- `status_failed exit=<n>`: the status call exited with another status.
+- `status_output_unreadable`: the status call printed output that is not its JSON.
+- `job_unreadable`: the status call could not read the issue's job file.
 
 No command calls it yet. The plan is that, outside a worker and only when `flow.factory.enabled` is
 `true`, `/flow:start` (before its first write), and `/flow:review` and `/flow:address` on a pull
