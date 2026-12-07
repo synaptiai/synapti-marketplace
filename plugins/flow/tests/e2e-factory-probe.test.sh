@@ -1904,11 +1904,14 @@ _fp_p2_turn_cost
 # Plan Q5 and B16 built only the TaskCompleted fallback; design-step D-28
 # and D-30 (W2-4) add the Stop one: in a worker (any of FLOW_FACTORY_JOB,
 # FLOW_FACTORY_DIRECTIVE or FLOW_FACTORY_IO set) flow-goal-stop.sh takes
-# warn mode whatever stopHookEnforcement says, and its override line names
-# FLOW_FACTORY_DIRECTIVE, the variable the probe's fallback check reads. So
-# both of the plugin's own scripts now have a fallback, which is the case a
-# P2 re-run meets. This check pins that they do.
-e2e_expect_equal "yes yes" "$(grep -q FLOW_FACTORY_DIRECTIVE "$E2E_PLUGIN_DIR/hooks/scripts/verify-task-completion.sh" && echo yes || echo no) $(grep -q FLOW_FACTORY_DIRECTIVE "$E2E_PLUGIN_DIR/hooks/scripts/flow-goal-stop.sh" && echo yes || echo no)" "whether the plugin's own verify-task-completion.sh and flow-goal-stop.sh name FLOW_FACTORY_DIRECTIVE"
+# warn mode whatever stopHookEnforcement says. So both of the plugin's own
+# scripts now have a fallback, which is the case a P2 re-run meets. This
+# check pins the fallback lines themselves, as D-28 and D-30 wrote them, not
+# the variable's name: both scripts also name it in comments, and
+# flow-goal-stop.sh tests the same three variables again for its checks.
+FP_STOP_FB='if [ -n "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ]; then'
+FP_VT_LINE='[ "$MODE" = "block" ] && [ -n "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ] && MODE="warn"'
+e2e_expect_equal "1 1" "$(grep -Fxc "$FP_VT_LINE" "$E2E_PLUGIN_DIR/hooks/scripts/verify-task-completion.sh") $(grep -Fx -A2 "$FP_STOP_FB" "$E2E_PLUGIN_DIR/hooks/scripts/flow-goal-stop.sh" | tr '\n' '|' | grep -Fxc "$FP_STOP_FB|  MODE=\"warn\"|fi|")" "how many times the plugin's own verify-task-completion.sh has its fallback line, and flow-goal-stop.sh its three-line fallback"
 _fp_platform_run -- --only P2
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 # Source: design-step D-28 (in a worker the Stop hook takes warn mode, so
@@ -2503,15 +2506,14 @@ e2e_expect_equal "0 0" "$E2E_RC $(_fp_launches)" "exit status and claude -p star
 e2e_expect_equal "not_run budget" "$(_fp_p '"%s %s" % (p["result"], p["reason"])')" "P2 at \$28.51"
 
 _flow_test_begin "platform: P2 reads the warn fallback from the copy's hook scripts, and the cap the Stop hook would use outside a worker, read in the worker's environment (PL26)"
-_fp_platform_scenario fp-plat-p2-fallback-cap "a plugin whose flow-goal-stop.sh names FLOW_FACTORY_DIRECTIVE, the variable B16's warn fallback is keyed on (the plugin's own script names it in its worker warn override, design-step D-28; the copy adds one more comment line), and whose verify-task-completion.sh is the plugin's own, which has B16's fallback: the facts record both fallbacks, and five completions with no refusal make task_completed_refusals go; the scratch HOME's user settings set flow.goals.failAfterStuckTurns to 4 while the engine's own FLOW_USER_SETTINGS names a file with 5: the worker's environment does not carry FLOW_USER_SETTINGS, so the cap recorded is 4"
+_fp_platform_scenario fp-plat-p2-fallback-cap "the plugin's own flow-goal-stop.sh, which has the Stop warn fallback (its three-line worker override, design-step D-28), and its own verify-task-completion.sh, which has B16's fallback line: the facts record both fallbacks, and five completions with no refusal make task_completed_refusals go; the scratch HOME's user settings set flow.goals.failAfterStuckTurns to 4 while the engine's own FLOW_USER_SETTINGS names a file with 5: the worker's environment does not carry FLOW_USER_SETTINGS, so the cap recorded is 4"
 # Source: plan B15 step 1 Counting (with the copy's fallback present, 0
 # refusals over 4 or more entries is go; the cap is
-# flow.goals.failAfterStuckTurns as the worker's Stop hook reads it);
-# launch_env keeps HOME and drops FLOW_USER_SETTINGS.
+# flow.goals.failAfterStuckTurns as the copy's cascade gives it in the
+# worker's environment); launch_env keeps HOME and drops
+# FLOW_USER_SETTINGS.
 FP_PID=P2
 _fp_p2_turn_cost
-e2e_plugin_copy hooks/scripts/flow-goal-stop.sh "$(cat "$E2E_PLUGIN_DIR/hooks/scripts/flow-goal-stop.sh")
-# FLOW_FACTORY_DIRECTIVE: stands in for a Stop warn fallback."
 mkdir -p "$E2E_HOME/.claude"
 printf '{"flow": {"goals": {"failAfterStuckTurns": 4}}}\n' > "$E2E_HOME/.claude/settings.flow.json"
 printf '{"flow": {"goals": {"failAfterStuckTurns": 5}}}\n' > "$E2E_DIR/engine-user.json"
@@ -2522,46 +2524,80 @@ e2e_expect_equal '{"stop": true, "task_completed": true} 4' "$(_fp_get "$FP_FACT
 e2e_expect_equal "go" "$(_fp_p 'p["parts"]["task_completed_refusals"]["result"]')" "task_completed_refusals with the fallback and no refusal"
 
 _flow_test_begin "platform: P2 reads the Stop fallback from flow-goal-stop.sh alone (PL26)"
-_fp_platform_scenario fp-plat-p2-fallback-stop-only "a plugin whose flow-goal-stop.sh names FLOW_FACTORY_DIRECTIVE and lets every stop through when it is set, and whose verify-task-completion.sh is the plugin's own with the fallback line, its comment line and the header paragraph that names FLOW_FACTORY_DIRECTIVE removed, so it has no fallback and still parses: the facts record the Stop fallback and no TaskCompleted fallback; the one stop is let through with no block, so stop_caps is go; five completions with no refusal make task_completed_refusals not_run with reason no_refusal"
+_fp_platform_scenario fp-plat-p2-fallback-stop-only "the plugin's own flow-goal-stop.sh, which has the Stop warn fallback, and its own verify-task-completion.sh with only its one fallback line taken out, so its comments still name FLOW_FACTORY_DIRECTIVE and the warn fallback but it has no fallback, and it still parses: the facts record the Stop fallback and no TaskCompleted fallback; the one stop is let through with no block, so stop_caps is go; five completions with no refusal make task_completed_refusals not_run with reason no_refusal"
 # Source: plan B15 step 1 Counting (stop_caps: once B16's Stop fallback is
 # built, 0 blocks with a final approve is go; task_completed_refusals: 4 or
 # more entries with no refusal while the copy's verify-task-completion.sh has
-# no fallback is not_run with reason no_refusal); B16's outline (with
-# FLOW_FACTORY_DIRECTIVE set, flow-goal-stop warns instead of blocking).
+# no fallback is not_run with reason no_refusal); design-step D-28 (in a
+# worker flow-goal-stop.sh takes warn mode and lets the stop through).
 # A fallback read from the other script would make the refusals part go and
-# the Stop part not_run. The plugin's own verify-task-completion.sh has the
-# fallback since B16, so the copy's is built from it with that fallback taken
-# out: the one line that applies it with the comment line above it, and its
-# header paragraph, whose first line names the variable. The probe finds a fallback by the variable's name
-# anywhere in the script, comments included, so a header line left in would
-# still read as a fallback.
+# the Stop part not_run. The copy keeps every comment of the plugin's own
+# verify-task-completion.sh, the header paragraph and the note above the
+# fallback line, which name FLOW_FACTORY_DIRECTIVE and the warn fallback:
+# the probe must read a fallback from the line that applies it, not from a
+# comment that names it.
 FP_PID=P2
 _fp_p2_turn_cost
 FP_VT_OWN=$(cat "$E2E_PLUGIN_DIR/hooks/scripts/verify-task-completion.sh")
-# The lines as design-step D-30 (W2-4) left them: the fallback is keyed on
-# any of the three worker variables, and the header paragraph is three
-# lines, the first naming FLOW_FACTORY_DIRECTIVE.
+# The fallback line as design-step D-30 (W2-4) left it: keyed on any of the
+# three worker variables.
 FP_VT_LINE='[ "$MODE" = "block" ] && [ -n "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ] && MODE="warn"'
-FP_VT_HEAD='# In a factory worker (any of FLOW_FACTORY_JOB, FLOW_FACTORY_DIRECTIVE or
-# FLOW_FACTORY_IO set and not empty) block counts as warn. The fallback keeps
-# no count and writes nothing; off stays off.'
-FP_VT_NOTE='# A factory worker is warned, never refused (the factory warn fallback).'
-FP_VT_COPY=${FP_VT_OWN/"$FP_VT_NOTE"$'\n'"$FP_VT_LINE"$'\n'/}
-FP_VT_COPY=${FP_VT_COPY/"$FP_VT_HEAD"$'\n'/}
-e2e_expect_equal "1 1" "$(printf '%s\n' "$FP_VT_OWN" | grep -Fxc "$FP_VT_LINE") $(printf '%s\n' "$FP_VT_OWN" | grep -Fxc "# In a factory worker (any of FLOW_FACTORY_JOB, FLOW_FACTORY_DIRECTIVE or")" "the plugin's own verify-task-completion.sh has the fallback line and the header line that names the variable, once each"
+FP_VT_COPY=${FP_VT_OWN/$'\n'"$FP_VT_LINE"$'\n'/$'\n'}
+e2e_expect_equal "1 1" "$(printf '%s\n' "$FP_VT_OWN" | grep -Fxc "$FP_VT_LINE") $(printf '%s\n' "$FP_VT_OWN" | grep -Fxc "# A factory worker is warned, never refused (the factory warn fallback).")" "the plugin's own verify-task-completion.sh has the fallback line and the note above it, once each"
 e2e_plugin_copy hooks/scripts/verify-task-completion.sh "$FP_VT_COPY"
-e2e_expect_equal "0 5" "$(grep -c FLOW_FACTORY_DIRECTIVE "$E2E_ACTIVE_PLUGIN/hooks/scripts/verify-task-completion.sh") $(( $(printf '%s\n' "$FP_VT_OWN" | wc -l) - $(wc -l < "$E2E_ACTIVE_PLUGIN/hooks/scripts/verify-task-completion.sh") ))" "the copy's lines that name FLOW_FACTORY_DIRECTIVE, and how many fewer lines it has than the plugin's own (the fallback line, its comment line and the three header lines)"
+e2e_expect_equal "0 1 1 1" "$(grep -Fxc "$FP_VT_LINE" "$E2E_ACTIVE_PLUGIN/hooks/scripts/verify-task-completion.sh") $(grep -c FLOW_FACTORY_DIRECTIVE "$E2E_ACTIVE_PLUGIN/hooks/scripts/verify-task-completion.sh") $(grep -c 'factory warn fallback' "$E2E_ACTIVE_PLUGIN/hooks/scripts/verify-task-completion.sh") $(( $(printf '%s\n' "$FP_VT_OWN" | wc -l) - $(wc -l < "$E2E_ACTIVE_PLUGIN/hooks/scripts/verify-task-completion.sh") ))" "the copy's fallback lines, its lines that name FLOW_FACTORY_DIRECTIVE (the header's first line) and the warn fallback (the note), and how many fewer lines it has than the plugin's own"
 e2e_expect_equal "0" "$(bash -n "$E2E_ACTIVE_PLUGIN/hooks/scripts/verify-task-completion.sh" 2>&1; echo $?)" "bash -n on the copy's verify-task-completion.sh"
-e2e_plugin_copy hooks/scripts/flow-goal-stop.sh "#!/usr/bin/env bash
-# FLOW_FACTORY_DIRECTIVE: stands in for B16's factory warn fallback, which lets the stop through.
-if [ -n \"\${FLOW_FACTORY_DIRECTIVE:-}\" ]; then cat >/dev/null; echo '{\"decision\":\"approve\",\"reason\":\"factory worker: warn only\"}'; exit 0; fi
-$(sed 1d "$E2E_PLUGIN_DIR/hooks/scripts/flow-goal-stop.sh")"
 _fp_platform_run -- --only P2
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 FP_FACTS="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')/facts.json"
 e2e_expect_equal '{"stop": true, "task_completed": false}' "$(_fp_get "$FP_FACTS" 'json.dumps(d["fallbacks"], sort_keys=True)')" "the fallbacks in the facts"
 e2e_expect_equal "go" "$(_fp_p 'p["parts"]["stop_caps"]["result"]')" "stop_caps with the Stop fallback and no block"
 e2e_expect_equal "not_run yes" "$(_fp_p '"%s %s" % (p["parts"]["task_completed_refusals"]["result"], "yes" if p["parts"]["task_completed_refusals"]["reason"].startswith("no_refusal") else p["parts"]["task_completed_refusals"]["reason"])')" "task_completed_refusals with no TaskCompleted fallback, and whether its reason is no_refusal"
+
+_flow_test_begin "platform: P2 reads a hook's warn fallback from the line that applies it, not from a comment that names its variable (PL26)"
+_fp_runner_scenario fp-p2-fallback-line "p2_fallback on plugin copies: the plugin's own flow-goal-stop.sh and verify-task-completion.sh each have the fallback; flow-goal-stop.sh with its three-line worker override taken out, with the override's MODE=\"warn\" made a no-op, or with the override turned into comments, has none, though its comments and its other test of the three variables still name FLOW_FACTORY_DIRECTIVE; verify-task-completion.sh with its fallback line taken out or turned into a comment has none, though its header and note still name the variable and the fallback; B16's first fallback line, keyed on FLOW_FACTORY_DIRECTIVE alone, is a fallback; a missing script has none"
+# Source: design-step D-28 (flow-goal-stop.sh's worker override: if any of
+# the three worker variables is set, MODE="warn") and D-30 (the same three
+# variables in verify-task-completion.sh's one fallback line); plan B16 (the
+# fallback first keyed on FLOW_FACTORY_DIRECTIVE alone). A fallback is the
+# code that sets warn mode when the variable is set: a comment, or a test of
+# the variables that sets anything else, is not one.
+fe_py "import os, shutil
+import _flow_factory as ff
+own = '$E2E_PLUGIN_DIR'
+STOP = 'if [ -n \"\${FLOW_FACTORY_JOB:-}\${FLOW_FACTORY_DIRECTIVE:-}\${FLOW_FACTORY_IO:-}\" ]; then\n  MODE=\"warn\"\nfi\n'
+VT = '[ \"\$MODE\" = \"block\" ] && [ -n \"\${FLOW_FACTORY_JOB:-}\${FLOW_FACTORY_DIRECTIVE:-}\${FLOW_FACTORY_IO:-}\" ] && MODE=\"warn\"\n'
+VT_B16 = '[ \"\$MODE\" = \"block\" ] && [ -n \"\${FLOW_FACTORY_DIRECTIVE:-}\" ] && MODE=\"warn\"\n'
+def text(script):
+    with open(os.path.join(own, 'hooks', 'scripts', script), encoding='utf-8') as f:
+        return f.read()
+def copy(name, script, old, new):
+    t = text(script)
+    assert t.count(old) == 1, (script, t.count(old))
+    d = os.path.join('$E2E_DIR', 'fb-' + name, 'hooks', 'scripts')
+    os.makedirs(d)
+    with open(os.path.join(d, script), 'w', encoding='utf-8') as f:
+        f.write(t.replace(old, new))
+    return os.path.join('$E2E_DIR', 'fb-' + name)
+print('own', ff.p2_fallback(own, 'flow-goal-stop.sh'), ff.p2_fallback(own, 'verify-task-completion.sh'))
+for name, new in (('stop-removed', ''), ('stop-noop', STOP.replace('MODE=\"warn\"', ':')),
+                  ('stop-commented', ''.join('# ' + l + '\n' for l in STOP.splitlines()))):
+    c = copy(name, 'flow-goal-stop.sh', STOP, new)
+    print(name, ff.p2_fallback(c, 'flow-goal-stop.sh'), 'FLOW_FACTORY_DIRECTIVE' in text('flow-goal-stop.sh').replace(STOP, new))
+for name, new in (('vt-removed', ''), ('vt-commented', '# ' + VT), ('vt-b16', VT_B16)):
+    c = copy(name, 'verify-task-completion.sh', VT, new)
+    print(name, ff.p2_fallback(c, 'verify-task-completion.sh'))
+print('missing', ff.p2_fallback(os.path.join('$E2E_DIR', 'fb-stop-removed'), 'verify-task-completion.sh'))
+"
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_equal "own True True
+stop-removed False True
+stop-noop False True
+stop-commented False True
+vt-removed False
+vt-commented False
+vt-b16 True
+missing False" "$E2E_OUT" "the fallback p2_fallback reads from each copy, and whether each flow-goal-stop.sh copy still names FLOW_FACTORY_DIRECTIVE"
 
 _flow_test_begin "platform: P2's cap is the one the copy's Stop hook would use outside a worker, read in the worker's environment, where the hook never blocks (PL26)"
 _fp_runner_scenario fp-p2-cap "P2's setup, with the scratch HOME's user settings at failAfterStuckTurns 4 and FLOW_USER_SETTINGS in the engine's environment naming a file with 5: p2_cap gives 4; the copy's flow-goal-stop.sh run in the worker's environment blocks no stop, and run in that environment less its factory variables blocks 4 times before it approves; with no user file in HOME, p2_cap gives the default 3; with the user settings at failAfterStuckTurns 0, p2_cap gives 3 and the hook, without the factory variables, blocks 3 times, since the hook uses 3 for 0"
