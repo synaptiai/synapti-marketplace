@@ -1,10 +1,14 @@
-# Specification Capture in factory mode
+# Specification Capture: detail
 
-Detail for `skills/specification-capture/SKILL.md` when its invoker passes `factory_mode: on`. Without it, nothing here applies.
+Detail for `skills/specification-capture/SKILL.md`. The first section, Step 2's cues, applies in every mode. Every later section is factory mode: it applies only when the skill's invoker passes `factory_mode: on`, and without it nothing in those sections applies.
+
+## Step 2: the cues of each element (every mode)
+
+Non-goals: `## Non-goals`, `## Out of scope`, "Does NOT". Failure modes: `## Failure modes`, `## Error cases`, "timeout", "fallback". Interface contracts: `## API`, `## Schema`, `## Contract`, type definitions, signatures. Risk map: `## Risks`, `## Tricky parts`, "edge", "subtle", "off-by-one".
 
 ## Inputs
 
-In a factory worker, `commands/start.md` also passes `factory_mode: on`, `factory_stage` (`spec` or `build`) and `job_key` (the job's `FLOW_FACTORY_JOB_KEY`). Only then are this file and its three `SPEC_FACTORY_*` blocks used. Each block runs `bin/flow-worker-mode.sh` itself and reads the job key and issue number from the worker environment only after it printed `FACTORY_MODE=on`; a model-supplied key or number is never used, and the journal is `<journal dir>/issue-<N>.md` for the job's issue. A block that prints `SPEC_CAPTURE_BLOCK: not_factory_mode` ran outside a worker and did nothing; one that prints `factory context invalid; stopping` stops the command there.
+In a factory worker, `commands/start.md` also passes `factory_mode: on`, `factory_stage` (`spec` or `build`) and `job_key` (the job's `FLOW_FACTORY_JOB_KEY`). Only then are the sections from here on and the three `SPEC_FACTORY_*` blocks used. Each block runs `bin/flow-worker-mode.sh` itself and reads the job key and issue number from the worker environment only after it printed `FACTORY_MODE=on`; a model-supplied key or number is never used, and the journal is `<journal dir>/issue-<N>.md` for the job's issue. A block that prints `SPEC_CAPTURE_BLOCK: not_factory_mode` ran outside a worker and did nothing; one that prints `factory context invalid; stopping` stops the command there.
 
 ## Step 1: the job marker
 

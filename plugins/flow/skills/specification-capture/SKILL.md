@@ -9,43 +9,43 @@ agent: general-purpose
 
 ## Contract
 
-Iron law: **every issue gets the four elements (non-goals, failure modes, interface contracts, risk map) in the journal before PLAN.** Invoked with the Inputs below (scope: Per-invoker scope). Returns the `## Captured Specification` payload from [`references/specification-journal-format.md`](../../references/specification-journal-format.md) after writing and re-reading the journal. Permitted skips: elements outside the invoker's scope row; the risk map when `specFirst.riskMap` is `false` (written as `disabled — specFirst.riskMap=false`); elements the journal already holds for an unchanged issue.
+Iron law: **every issue gets the four elements (non-goals, failure modes, interface contracts, risk map) in the journal before PLAN.** Invoked with issue context, journal path, and invocation reason (Per-invoker scope below). Returns the `## Captured Specification` payload from [`references/specification-journal-format.md`](../../references/specification-journal-format.md) after writing and re-reading the journal file named in Inputs. Permitted skips: elements outside the invoker's scope row; the risk map when `specFirst.riskMap` is `false` (written as `disabled — specFirst.riskMap=false`); elements the journal already holds for an unchanged issue.
 
 ## Inputs
 
-Issue context, journal path (`<journal dir>/issue-{N}.md`, the dir from `bin/journal-dir.sh`, never a hand-built `.decisions/`), invocation reason (`start` | `design` | `brainstorm`). Any missing: halt with `SPEC_CAPTURE_BLOCK: missing input <name>`. Toggle: `bin/cascade-resolve.sh --default true '.specFirst.riskMap'`, run from the flow plugin root (`references/plugin-root-resolution.md`).
+Issue context, journal path (`<journal dir>/issue-{N}.md`, the journal dir being what `bin/journal-dir.sh` prints; never a hand-built `.decisions/`), invocation reason (`start` | `design` | `brainstorm`). Any missing: halt with `SPEC_CAPTURE_BLOCK: missing input <name>`. Toggle: `bin/cascade-resolve.sh --default true '.specFirst.riskMap'`, run from the flow plugin root (`references/plugin-root-resolution.md`).
 
-[ask: none] Factory mode (`factory_mode: on`, `factory_stage`, `job_key`): steps follow `references/specification-capture.md`; no AskUserQuestion.
+Factory mode (`factory_mode: on`, `factory_stage`, `job_key`): follow `references/specification-capture.md`.
 
 ## Process
 
 ### Step 1: Read the journal first
 
-Run `bin/journal-read-section.sh --file "$JOURNAL" --heading '## Specification'` and record which of `### Non-goals`, `### Failure modes`, `### Interface contracts`, `### Risk map` exist. All four present and the issue not newer than the journal (the reference's staleness rule): return verbatim. Otherwise fill only the gaps.
+Run `bin/journal-read-section.sh --file "$JOURNAL" --heading '## Specification'` and record which of `### Non-goals`, `### Failure modes`, `### Interface contracts`, `### Risk map` exist. All four present and the issue not newer than the journal (staleness rule in the reference): return verbatim. Otherwise fill only the gaps.
 
 Factory mode: `updatedAt` staleness is not applied; a section counts only under the job marker `<!-- flow-factory job=<job key> -->`; at build, none is `SPEC_CAPTURE_BLOCK: spec_marker_missing <heading>`.
 
 ### Step 2: Extract from the issue body
 
-Cues. Non-goals: `## Non-goals`, `## Out of scope`, "Does NOT". Failure modes: `## Failure modes`, `## Error cases`, "timeout", "fallback". Interface contracts: `## API`, `## Schema`, `## Contract`, type definitions, signatures. Risk map: `## Risks`, `## Tricky parts`, "edge", "subtle", "off-by-one".
+Look for each element's cues (`references/specification-capture.md`).
 
 Verbatim matches are `extracted-from-issue`; never prompt for what the issue states. A journal `## Design` (`references/design-step.md`) is merged in even when the element exists: `Does not add` items are non-goals, `Invariants` interface contracts, marked `from-design`.
 
 ### Step 3: Prompt for missing elements
 
-[ask: decision] Draft each missing element, then surface one blocking six-field escalation per element via `AskUserQuestion` (`metadata.source`: `flow:decision`) per [`references/escalation-format.md`](../../references/escalation-format.md). Options: (1) accept draft, (2) edit, (3) reject. Recommend (1).
+[ask: decision] Draft each missing element, then surface one blocking six-field escalation per element via `AskUserQuestion` (`metadata.source`: `flow:decision`) per [`references/escalation-format.md`](../../references/escalation-format.md). Options: (1) accept draft, (2) edit, (3) reject (update the issue first). Recommend (1).
 
 Risk map draft: 2-6 rows from the issue and the touched files. Each: where the logic is likeliest subtly wrong; what the plausible wrong version does (reversed order, off-by-one, wrong precedence, wrong empty case); one input where right and wrong differ.
 
 ### Step 4: Write the journal
 
-Write `## Specification` per the reference shape. All four failure-mode categories are required; a non-applicable one is `none — {reason}`, never blank.
+Write `## Specification` per the reference shape (replace if present, append otherwise). All four failure-mode categories are required; a non-applicable one is `none — {reason}`, never blank.
 
-Persist it with `bin/journal-append.sh --file "$JOURNAL" --replace-heading '## Specification' -` (on stdin), never `Write`: an unlocked write races the manifest writer's rename. Non-zero exit → `SPEC_CAPTURE_BLOCK: journal write failed (exit {code})`. Re-read with the Step 1 command; absent → `SPEC_CAPTURE_BLOCK: journal write verification failed`.
+Persist it with `bin/journal-append.sh --file "$JOURNAL" --replace-heading '## Specification' -` (on stdin), never `Write`: an unlocked body write can be published over by the manifest writer's rename. Non-zero exit → `SPEC_CAPTURE_BLOCK: journal write failed (exit {code})`. Re-read with the Step 1 command; absent → `SPEC_CAPTURE_BLOCK: journal write verification failed`.
 
 ### Step 5: Return the captured specification
 
-Return the `## Captured Specification` payload; its subsections are cited as `Non-goals touched`, `Failure modes covered`, `Interface contract`, `Risk areas`.
+Return the `## Captured Specification` payload; consumers cite subsections as `Non-goals touched`, `Failure modes covered`, `Interface contract`, `Risk areas`.
 
 ## Per-invoker scope
 
@@ -56,11 +56,11 @@ Return the `## Captured Specification` payload; its subsections are cited as `No
 
 ## Anti-patterns
 
-Why nothing else stands in for the specification: `references/specification-journal-format.md`.
+The reasons the acceptance criteria alone, a capture deferred to PLAN, or the failure-mode categories do not stand in for the specification: `references/specification-journal-format.md`.
 
 ## Verification gates
 
-The invoker verifies (any failure: halt, re-invoke):
+The invoker MUST verify (any failure: halt, re-invoke):
 
 1. The journal contains `## Specification`.
 2. `### Non-goals`, `### Failure modes`, `### Interface contracts` present and non-empty (`none — {reason}` allowed per failure-mode category).

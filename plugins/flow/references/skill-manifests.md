@@ -12,10 +12,10 @@ Commands cannot preload skills from frontmatter, so each command with Required S
 | Command | Required skills | Ambient | Contracts | Words inlined |
 |---------|-----------------|---------|-----------|---------------|
 | `/flow:address` | llm-operator-principles, feedback-resolution, change-classification, capability-discovery, tdd-patterns, holdout-validation, goal-evidence-ledger, run-state-management | 1 | 7 | 1303 |
-| `/flow:brainstorm` | brainstorming, capability-discovery, specification-capture | 0 | 3 | 275 |
+| `/flow:brainstorm` | brainstorming, capability-discovery, specification-capture | 0 | 3 | 283 |
 | `/flow:commit` | llm-operator-principles, change-classification, convention-enforcement | 1 | 2 | 810 |
 | `/flow:debug` | debugging-patterns, change-classification, goal-contract-capture, goal-evaluator, goal-lifecycle, run-state-management | 0 | 6 | 631 |
-| `/flow:design` | architecture-patterns, capability-discovery, specification-capture | 0 | 3 | 289 |
+| `/flow:design` | architecture-patterns, capability-discovery, specification-capture | 0 | 3 | 297 |
 | `/flow:explain` | (none) | 0 | 0 | 0 |
 | `/flow:factory` | (none) | 0 | 0 | 0 |
 | `/flow:flow` | (none) | 0 | 0 | 0 |
@@ -30,7 +30,7 @@ Commands cannot preload skills from frontmatter, so each command with Required S
 | `/flow:review` | llm-operator-principles, code-review-methodology, holdout-validation, run-state-management | 1 | 3 | 855 |
 | `/flow:run` | trigger-policy | 0 | 1 | 104 |
 | `/flow:setup` | capability-discovery | 0 | 1 | 105 |
-| `/flow:start` | llm-operator-principles, branch-and-task-management, change-classification, capability-discovery, debugging-patterns, preflight-checks, criterion-verification-map, holdout-validation, issue-crafting, specification-capture, tdd-patterns, goal-contract-capture, goal-lifecycle, run-state-management, runtime-verification, visual-verification | 1 | 15 | 2071 |
+| `/flow:start` | llm-operator-principles, branch-and-task-management, change-classification, capability-discovery, debugging-patterns, preflight-checks, criterion-verification-map, holdout-validation, issue-crafting, specification-capture, tdd-patterns, goal-contract-capture, goal-lifecycle, run-state-management, runtime-verification, visual-verification | 1 | 15 | 2079 |
 | `/flow:status` | (none) | 0 | 0 | 0 |
 | `/flow:trigger` | trigger-policy | 0 | 1 | 104 |
 | `/flow:watch` | trigger-policy | 0 | 1 | 104 |
@@ -81,5 +81,5 @@ Commands cannot preload skills from frontmatter, so each command with Required S
 Skill bodies are capped at 600 words and contracts at 120 (enforced by `tests/flow-load-skills.test.sh`). Agents load skills through their own `skills:` frontmatter (see `agents/*.md`), which is unaffected by this mechanism.
 
 <!-- BEGIN GENERATED: budget (bin/flow-skill-manifests.sh) -->
-The largest command load today is `/flow:start` at 2071 words; the sum across all commands is 9951.
+The largest command load today is `/flow:start` at 2079 words; the sum across all commands is 9975.
 <!-- END GENERATED: budget -->
