@@ -1700,7 +1700,9 @@ class JobPass:
     def clone_dirs(self):
         wt = self.job.get("worktree")
         if not isinstance(wt, str) or not os.path.isdir(wt):
-            raise FactFailed("no job clone")
+            # Refused, which both the facts (spec_fact) and the effects
+            # (apply's except) catch.
+            raise Refused("job_clone_missing")
         return wt, os.path.join(self.jdir, "clone-config")
 
     def spec_at(self, commit):
@@ -2107,9 +2109,6 @@ class JobPass:
             put("spec_commit", cur["commit"])
             put("spec_file", cur["path"])
             put("spec_risk", self.spec_risk(new, self.read_risk()))
-            change = os.path.join(self.jdir, "in-copies", "spec-change.md")
-            if os.path.lexists(change):
-                os.unlink(change)
         if "spec_rehash" in names:
             # Rows 20b, 20c and 52s: the hash at HEAD after the row's earlier
             # effects, with the commit it was taken at (D-19).
@@ -2135,10 +2134,6 @@ class JobPass:
             # HEAD or its object store; then the verdict commit is no longer
             # lost (D-28).
             put("goal_freeze", {"sha256": verdict["goal_sha256"], "commit": verdict["commit"]})
-            pend = os.path.join(self.jdir, "verdict", "pending.json")
-            rec = _read_json(pend)
-            if isinstance(rec, dict) and rec.get("commit") == verdict["commit"]:
-                os.unlink(pend)
         if "criteria_unjudged" in names and d.facts.get("build_criteria_changed") is True \
                 and new.get("criteria_unjudged") is None and verdict is not None \
                 and isinstance(verdict.get("criteria_commit"), str):
@@ -2157,6 +2152,19 @@ class JobPass:
             why = self.approval_problem(args) or "spec_hash_old"
             fields["refused_reason"] = why
             self.p.status("refused", f"EVENT_REFUSED={d.event} job={self.key} row={d.row} reason={why}")
+        # The steps that cannot be undone come last, after the notice that
+        # can still fail the decision (as caller_effects orders its own):
+        # rows 13 and 14 remove an old change request, so later stages do
+        # not see it; goal_freeze's verdict commit is no longer lost (D-28).
+        if "spec_record" in names:
+            change = os.path.join(self.jdir, "in-copies", "spec-change.md")
+            if os.path.lexists(change):
+                os.unlink(change)
+        if "goal_freeze" in new and fields.get("goal_freeze") is not None:
+            pend = os.path.join(self.jdir, "verdict", "pending.json")
+            rec = _read_json(pend)
+            if isinstance(rec, dict) and rec.get("commit") == fields["goal_freeze"]["commit"]:
+                os.unlink(pend)
         if "spec_redraft" in names:
             # Row 16: the person's change request, quoted as issue text, for
             # the spec prompt (in/spec-change.md through rewrite_in).
@@ -2172,8 +2180,9 @@ class JobPass:
         """The spec-approval notice for new's hash (D-19), recorded through
         the outbox as the EngineText fspec.notice_body made; a body that
         would not fit the outbox is refused (notice_too_long) rather than cut.
-        The question file J/questions/SPEC-<k>.json lets the terminal answer
-        find the job."""
+        No J/questions file is written: SPEC-<k> ids start at 1 in every
+        job, so the terminal answer's lookup by id would find two jobs; the
+        redraft goes through the comment form."""
         k = int(new.get("spec_round") or 0) + 1
         body = fspec.notice_body(new, fspec.spec_text(cur["text"], self.key), new["spec_hash"], k,
                                  criteria_commit=criteria_commit, spec_file=cur["path"])
@@ -2181,11 +2190,6 @@ class JobPass:
             raise Refused("notice_too_long")
         self.record(new, d.row, "comment", fgithub.literal_comment(self.repo(), self.n), body, NOTICE_KEY, False,
                     state=new["state"])
-        qdir = os.path.join(self.jdir, "questions")
-        jobs._ensure(self.paths, qdir)
-        _atomic_write(os.path.join(qdir, f"SPEC-{k}.json"),
-                      json.dumps({"job": self.key, "id": f"SPEC-{k}", "text": "redraft", "round": k},
-                                 sort_keys=True, indent=1) + "\n")
 
     # 1c caller handlers (plan 1c B7 step 4) -------------------------------------
     def effect_prepare_reuse(self, d, fields):

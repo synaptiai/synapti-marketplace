@@ -338,13 +338,26 @@ e2e_expect_equal 1 "$(sp_notices 14)" "one notice for row 14"
 SP_NF=$(sp_notice_file 14)
 e2e_expect_equal yes "$(sp_has "$SP_NF" "$SP_H")" "the notice holds the full hash"
 e2e_expect_equal yes "$(sp_has "$SP_NF" "SPEC-1")" "the notice holds SPEC-1"
-# The terminal redraft commands/factory.md gives: answer SPEC-1 finds the
-# job through J/questions/SPEC-1.json, which the notice records (T:16).
-fe_person_terminal "$SP_KEY" "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" answer SPEC-1 --choice 1 --text "add Y"
-e2e_expect_equal 0 "$E2E_RC" "answer SPEC-1 from a terminal ($E2E_OUT)"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- SP-NOCLONE
+if sp_run SP-NOCLONE; then
+_flow_test_begin "a spec effect with no job clone fails the decision, not the pass (SP-NOCLONE)"
+sp_new sp-noclone-52s
+# Source: next's apply (an effect that cannot run is EFFECT_FAILED, nothing
+# of the decision is kept, and the pass goes on); T:52s's spec_rehash reads
+# the clone (design-step D-07).
+e2e_describe "needs_spec_approval at H1, github_change (foreign_head_change), the job clone moved away"
+sp_parked "d['pending_changes'] = ['foreign_head_change']"
+mv "$SP_WT" "$SP_WT.moved"
 sp_next
-e2e_expect_equal "14 16 spec" "$(sp_rows) $(sp_jq .state)" "row 16 from the terminal answer"
-e2e_expect_equal yes "$(sp_has "$SP_J/in-copies/spec-change.md" "> add Y")" "the change request in in-copies"
+e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
+e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -c 'EFFECT_FAILED job=issue-7-j1 row=52s job_clone_missing')" "the EFFECT_FAILED line"
+e2e_expect_equal "needs_spec_approval $SP_H1 " "$(sp_jq .state) $(sp_jq .spec_hash) $(sp_rows)" "nothing of the decision kept"
+e2e_expect_equal 0 "$(cat "$SP_J/outbox/"*.json 2>/dev/null | grep -c .)" "no outbox item"
+e2e_expect_equal 1 "$(printf '%s' "$E2E_OUT" | tail -n 1 | grep -cE '^(wait|idle|done)$')" "the pass ends with its last word"
+mv "$SP_WT.moved" "$SP_WT"
 fe_art_state 7
 fi
 

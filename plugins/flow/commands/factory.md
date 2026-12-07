@@ -82,7 +82,7 @@ On that line, show it to the person and end the turn. Do not retry the call in a
      ```
 
      The tier hook asks the person before this call, showing the spec hash and the spec file; that ask is the approval, so do not ask a second time. When the hook refuses the call, show its `run it in a terminal outside Claude Code:` line to the person and run nothing.
-   - redraft: tell the person to comment `/flow-factory answer SPEC-<k> 1 <the change you want>` on the issue, with the change on the same line, or to run `flow-factory.sh answer SPEC-<k> --choice 1 --text '<the change you want>'` in a terminal. Run nothing.
+   - redraft: tell the person to comment `/flow-factory answer SPEC-<k> 1 <the change you want>` on the issue, with the change on the same line. Run nothing.
    - reject: tell the person to comment `/flow-factory reject` on the issue, or to run `flow-factory.sh reject <job>` in a terminal. Run nothing.
 
 5. **The wake source.** When the last line of `next` was `wait` or `idle`, and no `wait` this session started is still running, start this block with the Bash tool's `run_in_background`. It ends as soon as `next` would have something new: a directive finished, a worker stored a question, a GitHub change, a moved base branch or a stale lease. When it ends, run `/flow:factory run` again. When the last line was `done`, every job is finished: start no `wait`.
