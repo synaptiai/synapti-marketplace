@@ -1245,7 +1245,10 @@ e2e_expect_equal "0 yes" "$E2E_RC $([ "$E2E_ERR" = "WARNING (stop allowed): $TF_
 printf '{"testing": {"taskCompletionGate": "off"}}\n' > "$E2E_REPO/.claude/settings.flow.json"
 tf_task "FLOW_FACTORY_DIRECTIVE=$TF_DIRECTIVE"
 e2e_expect_equal "0 ''" "$E2E_RC '$E2E_ERR'" "project off, FLOW_FACTORY_DIRECTIVE set: exit status and stderr"
-e2e_expect_equal yes "$(grep -q FLOW_FACTORY_DIRECTIVE "$E2E_ACTIVE_PLUGIN/hooks/scripts/verify-task-completion.sh" && echo yes || echo no)" "the hook script's own text names FLOW_FACTORY_DIRECTIVE (the mark the platform probe reads, journal B15)"
+# The platform probe reads the fallback from this line itself, not from the
+# variable's name, which the script's comments also hold (journal B15,
+# design-step D-30 for the three variables).
+e2e_expect_equal 1 "$(grep -Fxc '[ "$MODE" = "block" ] && [ -n "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ] && MODE="warn"' "$E2E_ACTIVE_PLUGIN/hooks/scripts/verify-task-completion.sh")" "how many times the hook script has its factory warn fallback line, the line the platform probe reads"
 fi
 
 # ---------------------------------------------------------------- TF15
