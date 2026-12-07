@@ -52,6 +52,7 @@ sys.path[:] = [p for p in sys.path if p and os.path.isabs(p) and os.path.realpat
 # repository (plan 2.16, Bytecode).
 sys.dont_write_bytecode = True
 
+import hashlib
 import itertools
 import json
 
@@ -85,6 +86,22 @@ BUILT_1B = (
 # session itself running next --executor interactive, a hold record, or the
 # prepare result's terminal_reason, never the seam.
 BUILT_1C = ("interactive_presence", "held_question", "executor_can_confirm", "failure_needs_person")
+# Plan W3-2 (design-step D-09, D-17, D-18, D-34): the five facts phase 1d
+# builds. A witness gives each one through what the engine reads (seed_1d):
+# J/spec/risk.json, job.json's spec fields, the job clone's journal at HEAD,
+# the approve event's arguments and the build result's verdict, never the
+# seam.
+BUILT_1D = ("spec_approval_required", "spec_change_needs_approval", "approval_matches_current",
+            "spec_rounds_exhausted", "build_criteria_changed")
+# The D-07 text of a journal with none of the three marked sections, and its
+# sha256: a fresh clone's HEAD holds no journal (design-step D-07 steps 1, 5).
+ABSENT_TEXT = "## Specification\n<absent>\n## Factory criteria\n<absent>\n## Design\n<absent>\n"
+ABSENT_HASH = hashlib.sha256(ABSENT_TEXT.encode("utf-8")).hexdigest()
+# The rows whose 1d handlers read the clone's journal (spec_record,
+# spec_rehash) or post the spec-approval notice (a world names the
+# repository the notice is recorded for).
+SPEC_CLONE_ROWS = ("13", "14", "20b", "20c", "52s")
+SPEC_NOTICE_ROWS = ("14", "20b", "20c", "52s")
 # A worker question's id (flow-question.sh's form), answered in a stage
 # state (rows 67c, 67d), and the prepare kinds the result names
 # (T:facts.failure_needs_person; the prepare directive's kinds as the plan's
@@ -130,8 +147,6 @@ SEAM_BUILT = ("group_gone", "unvouched_session_action")
 # fence's expected line. Only the facts a fence scenario can name are needed;
 # the test checks the one it uses against the engine's output.
 UNBUILT_PHASE = {
-    "1d": ("spec_approval_required", "spec_change_needs_approval", "approval_matches_current",
-           "spec_rounds_exhausted"),
     "1e": ("protected_change", "gate_commands_missing", "gate_pass", "diff_risk_needs_approval", "gate_at_head",
            "prelaunch_protected_failed"),
     "1f": ("valid_review_at_head", "ledger_passes", "marker_agreement", "escalated", "unresolved_findings",
@@ -169,7 +184,8 @@ def load(path):
 def unbuilt_facts(data, c):
     derived = {c.bw_fact, c.pk["fact"] if c.pk else None}
     return set(f for f in data["facts"]
-               if f not in BUILT_1A and f not in BUILT_1B and f not in BUILT_1C and f not in derived)
+               if f not in BUILT_1A and f not in BUILT_1B and f not in BUILT_1C and f not in BUILT_1D
+               and f not in derived)
 
 
 def reads(data, c, state, event):
@@ -282,6 +298,9 @@ def cost(data, c, row, state, event, a, rd):
         k += 20
     # A session stub for executor_can_confirm or interactive_presence.
     k += 2 * bool(a.get("executor_can_confirm")) + 2 * bool(a.get("interactive_presence"))
+    # A clone with a spec recorded against it, or a journal commit for the
+    # criteria a build changed (seed_1d).
+    k += 2 * bool(a.get("spec_change_needs_approval")) + 2 * bool(a.get("build_criteria_changed"))
     return k
 
 
@@ -365,6 +384,7 @@ def witness(data, c, rows, row, state, event, a, rd, issue=ISSUE):
          "built": {f: v for f, v in read_a.items() if f in BUILT_1A},
          "built_1b": {f: v for f, v in read_a.items() if f in BUILT_1B},
          "built_1c": {f: v for f, v in read_a.items() if f in BUILT_1C},
+         "built_1d": {f: v for f, v in read_a.items() if f in BUILT_1D},
          "derived_inputs": derived_inputs(c, rows, state, a),
          "built_inputs": {}}
     run_by = data["states"][state].get("run_by")
@@ -505,6 +525,7 @@ def witness(data, c, rows, row, state, event, a, rd, issue=ISSUE):
                 seed["bodies"] = {"%s:%s" % (run_by, state): "judge_approve" if run_by == "judge" else "succeeded"}
     seed_1b(c, rows, row, state, event, read_a, job, seed, a)
     seed_1c(state, event, read_a, job, seed, key)
+    seed_1d(row, state, event, read_a, job, seed)
     # sync_tick needs nothing beyond the state: the pass raises it in every
     # state where it occurs.
     w["seed"] = seed
@@ -610,6 +631,50 @@ def seed_1c(state, event, a, job, seed, key):
         # no-move (T:events.sync_tick no_move_ok) instead of resuming into a
         # state no parking row recorded; a real tier_confirm park has one.
         seed["tiers"][PATH_KEYS["intake"][-1]] = "confirm"
+
+
+def seed_1d(row, state, event, a, job, seed):
+    """The inputs of the 1d facts the witness reads (plan W3-2 step 6):
+    seed["spec_risk_file"] the check J/spec/risk.json holds (high for
+    spec_approval_required true, normal for false; intake risk low);
+    spec_change_needs_approval through job.spec_hash (none: the fact is false
+    without a read; "0"*64 with spec_risk effective high: the hash at the
+    clone's HEAD differs); approval_matches_current through the approve
+    event's spec_hash against job.spec_hash, which is the hash of the
+    clone's HEAD (no journal, ABSENT_HASH), and, when resume_state is gate,
+    seed["approve_head"] (the event names the clone's HEAD);
+    spec_rounds_exhausted through job.spec_round against the default
+    maxRounds 3; build_criteria_changed through seed["criteria_commit"]: the
+    test commits a journal with a marked criteria item on the clone's HEAD
+    and gives the result a verdict whose criteria_commit is the commit
+    before it (true), or gives no verdict (false). A row whose handlers read
+    the clone or post the spec notice gets the clone and a world."""
+    rid = row["id"] if row is not None else None
+    if "spec_approval_required" in a:
+        seed["spec_risk_file"] = "high" if a["spec_approval_required"] else "normal"
+        job["intake"] = {"risk": "low", "surfaces": [], "scope": "s"}
+    if a.get("spec_change_needs_approval") is True:
+        job["spec_hash"] = "0" * 64
+        job["spec_risk"] = {"intake": "high", "check": "high", "effective": "high"}
+        seed["clone"] = True
+    if a.get("build_criteria_changed") is True:
+        seed["criteria_commit"] = True
+        seed["clone"] = True
+    if "spec_rounds_exhausted" in a:
+        job["spec_round"] = 3 if a["spec_rounds_exhausted"] else 0
+    if "approval_matches_current" in a:
+        job["spec_hash"] = ABSENT_HASH
+        seed["clone"] = True
+        args = {"spec_hash": ABSENT_HASH[:12] if a["approval_matches_current"] else "0" * 12}
+        if isinstance(seed.get("pending"), dict):
+            seed["pending"]["args"] = args
+        seed["approve_head"] = job.get("resume_state") == "gate"
+    if rid in SPEC_CLONE_ROWS:
+        seed["clone"] = True
+    if rid in SPEC_NOTICE_ROWS and seed.get("world") is None:
+        seed["world"] = {"untrusted_edit": False, "trusted_reply": False, "untrusted_reply": False, "cancel": False,
+                         "untrusted_close": False, "blocker_open": False, "observed": False}
+        job["vouch_at"] = VOUCH_AT
 
 
 def best_per(cands, keyfn):

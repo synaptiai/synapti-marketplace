@@ -1303,11 +1303,42 @@ _tf_ask_reason() {
 
 The write that confirm $detail releases, as the engine recorded it:
 $out" ;;
+      approve-spec)
+        _tf_spec_file "$detail"
+        TF_REASON="$TF_REASON
+$TF_SPEC_DETAIL" ;;
       *) [ -n "$detail" ] && TF_REASON="$TF_REASON
 $detail" ;;
     esac
   done
   return 0
+}
+
+# _tf_spec_file <approve-spec detail> — TF_SPEC_DETAIL: the detail with
+# "spec file: none recorded" replaced by "spec file: <spec_file>@<first 12
+# hex of spec_commit>" when the read-only `status --json --issue <n>` of this
+# plugin's own bin/flow-factory.sh (run as the confirm lookup runs, from the
+# command's cwd, stdin from /dev/null, stderr discarded) gives the job both
+# (design-step D-19). The job is the approve-spec argument, a job key
+# issue-<n>-j<k> or an issue number. Any failure keeps the detail as it is.
+_tf_spec_file() {
+  local detail="$1" job n out file commit
+  TF_SPEC_DETAIL="$detail"
+  job="${detail#approve-spec }"; job="${job%%:*}"
+  case "$job" in
+    issue-*-j*) n="${job#issue-}"; n="${n%%-j*}" ;;
+    *) n="$job" ;;
+  esac
+  case "$n" in ''|*[!0-9]*) return 0 ;; esac
+  command -v jq >/dev/null 2>&1 || return 0
+  out=$(cd "$cwd" 2>/dev/null && "$PLUGIN_ROOT/bin/flow-factory.sh" status --json --issue "$n" < /dev/null 2>/dev/null) || return 0
+  file=$(printf '%s' "$out" | jq -r --arg k "$job" --argjson n "$n" \
+    '[.jobs[]? | select(.issue == $n and (($k | test("^[0-9]+$")) or .key == $k))][0] | .spec_file // empty | strings' 2>/dev/null) || return 0
+  commit=$(printf '%s' "$out" | jq -r --arg k "$job" --argjson n "$n" \
+    '[.jobs[]? | select(.issue == $n and (($k | test("^[0-9]+$")) or .key == $k))][0] | .spec_commit // empty | strings' 2>/dev/null) || return 0
+  case "$commit" in [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*) ;; *) return 0 ;; esac
+  case "$file" in ''|*$'\n'*) return 0 ;; esac
+  TF_SPEC_DETAIL="${detail%spec file: none recorded}spec file: $file@${commit:0:12}"
 }
 
 # _tf_scan_value <text> — without jq, read the command text TF_VAL by

@@ -239,7 +239,7 @@ import sys
 tpl, text, crit, key, spec_file = sys.argv[1:6]
 tpl = open(tpl, encoding="utf-8").read()
 fills = {"{spec_hash12}": "0" * 12, "{spec_hash}": "0" * 64, "{qid}": "SPEC-1", "{job_key}": key,
-         "{spec_file}": spec_file, "{criteria_line}": crit}
+         "{spec_file}": spec_file, "{spec_commit12}": "0" * 12, "{criteria_line}": crit}
 out = []
 for line in tpl.split("\n"):
     f = line
@@ -782,10 +782,19 @@ fe_py "import _flow_factory_jobs as j
 p = j.resolve(create=False)
 j.store_pending(p, 7, 'stage_succeeded', {'directive': '$SG_ID', 'outcome': 'completed'}, 'launcher', {'pid': 1, 'start': 'x', 'ancestry': [1]}, {})"
 e2e_expect_equal 0 "$E2E_RC" "store_pending ($E2E_ERR)"
+# The launcher stopped before it removed pending.json (D-28), which names V.
+vj_pending "$VJ_JC" "$VJ_SHA" "$VJ_V"
 sg_next
 e2e_expect_equal "10 first_total;2 verdict_judge;" "$(jq -r '.cost.runs[] | "\(.charged_usd * 100 | round) \(.basis)"' "$SG_J/job.json" | tr '\n' ';')" "cost.runs"
 e2e_expect_equal 12 "$(jq -r '.cost.stage_usd.build * 100 | round' "$SG_J/job.json")" "cost.stage_usd.build in cents"
 e2e_expect_equal 20 "$(sg_rows | cut -d' ' -f1)" "the row next applies"
+# Plan W3-2 (W2-2 step 5's decision checks): the 1d facts read the seeded
+# inputs (the hash at HEAD is job.spec_hash, no approval required, the items
+# unchanged), so row 20 applies; goal_freeze is the result's verdict
+# (design-step D-12) and pending.json, naming that commit, is gone (D-28).
+e2e_expect_equal open_pr "$(jq -r .state "$SG_J/job.json")" "state after row 20"
+e2e_expect_equal "{\"commit\":\"$VJ_V\",\"sha256\":\"$VJ_SHA\"}" "$(jq -cS .goal_freeze "$SG_J/job.json")" "goal_freeze from the result's verdict"
+e2e_expect_equal absent "$([ -e "$SG_J/verdict/pending.json" ] && echo present || echo absent)" "J/verdict/pending.json"
 
 for VJ_HALF in frozen mismatch; do
 sg_new "sg-judge6-$VJ_HALF"

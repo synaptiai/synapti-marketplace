@@ -107,6 +107,7 @@ import _flow_factory_text as ftext
 import _flow_factory_tiers as ftiers
 import _flow_factory_github as fgithub
 import _flow_factory_intake as fintake
+import _flow_factory_spec as fspec
 # Through the module, never a from-import: the test entry point wraps
 # choose and choose_creation on the module.
 import _flow_factory_table as ftable
@@ -151,6 +152,15 @@ CALLER_1B = ("pr_close", "answer", "notice", "refuse_note", "issue_md", "intake_
 CALLER_1C = ("prepare_reuse", "prepared", "rebootstrap",
              "question_hold", "question_park", "question_answer", "question_refuse", "question_wait",
              "blocked_questions", "question_ask", "confirm_item", "confirm_at_write")
+# The 1d spec handlers (design-step D-07, D-12, D-17, D-18, D-19, D-29,
+# D-34), run in this order after the others, so a notice names the hash the
+# same decision recorded.
+CALLER_1D = ("spec_record", "spec_rehash", "spec_unapproved", "goal_freeze", "criteria_unjudged", "spec_notice",
+             "spec_approval", "spec_refuse", "spec_redraft")
+# The stages after whose stage_succeeded the spec is hashed again (D-29).
+SPEC_REHASH_STAGES = ("build", "review", "rework", "resolve")
+# The rows that record the hash themselves (D-29, D-34).
+SPEC_REHASH_ROWS = ("20b", "20c")
 # The pending events that carry a run's result: the stage events, the
 # judges' (judge_*) and a park the launcher decided (plan 1c B13 step 3).
 RESULT_EVENTS = STAGE_EVENTS + ("worker_parked",)
@@ -1065,6 +1075,8 @@ class Pass:
                 if job.get("state") == "waiting_operator" and isinstance(pi, dict) and isinstance(pi.get("id"), str):
                     cands.append(("confirm", n, pi["id"]))
                 cands += [("confirm", n, i) for i in self.confirm_notice_ids(n, job)]
+                if job.get("state") == "needs_spec_approval":
+                    cands.append(("spec", n, job.get("key")))
             except Exception:
                 # An item that cannot be read is left out; the pass has
                 # already written its state, and its lines must still print.
@@ -1076,13 +1088,34 @@ class Pass:
             if (kind, ident) in seen or job is None:
                 continue
             try:
-                lines = self.ask_lines(job, ident) if kind == "ask" else self.confirm_lines(job, ident)
+                if kind == "ask":
+                    lines = self.ask_lines(job, ident)
+                elif kind == "spec":
+                    lines = self.spec_lines(job)
+                else:
+                    lines = self.confirm_lines(job, ident)
             except Exception:
                 lines = None
             if lines:
                 seen.add((kind, ident))
                 out += lines
         return out
+
+    def spec_lines(self, job):
+        """For a job in needs_spec_approval with a recorded spec hash:
+        `spec <key>` and one line with the hash, the spec file, the commit
+        the hash was taken at and the question id of a redraft
+        (SPEC-<spec_round + 1>), when this pass's executor can confirm;
+        otherwise the approval as one `run in a terminal:` line, as
+        confirm_lines prints a confirm (design interactive_executor item 2)."""
+        h = job.get("spec_hash")
+        if job.get("state") != "needs_spec_approval" or not isinstance(h, str):
+            return None
+        if not self.executor_can_confirm(job.get("state")):
+            return [f"run in a terminal: flow-factory.sh approve-spec {job['key']} --spec-hash {h}"]
+        k = int(job.get("spec_round") or 0) + 1
+        return [f"spec {job['key']}",
+                f"spec_hash={h} spec_file={job.get('spec_file')} spec_commit={job.get('spec_commit')} question=SPEC-{k}"]
 
     def ask_lines(self, job, qid):
         """`ask <qid>` and the question as the clone's store holds it, fenced
@@ -1357,6 +1390,9 @@ class JobPass:
         self.event_at = None
         self.ctx_args = {}
         self.blocked = set()
+        # The spec at the clone's HEAD, read once in the pass's fact step,
+        # before any event of the pass is applied (design-step D-18).
+        self._spec_head = None
 
     # facts -------------------------------------------------------------
     def clone_facts(self):
@@ -1639,7 +1675,120 @@ class JobPass:
             "executor_can_confirm": lambda: self.p.executor_can_confirm(job.get("state")),
             "held_question": lambda: self.held_question(args),
             "failure_needs_person": lambda: self.failure_needs_person(result),
+            "spec_approval_required": self.spec_fact("spec_approval_required", self.spec_approval_required),
+            "spec_change_needs_approval": self.spec_fact("spec_change_needs_approval",
+                                                         self.spec_change_needs_approval),
+            "approval_matches_current": self.spec_fact("approval_matches_current",
+                                                       lambda: self.approval_problem(args) is None),
+            "build_criteria_changed": self.spec_fact("build_criteria_changed",
+                                                     lambda: self.build_criteria_changed(result)),
         })
+
+    # 1d spec facts (design-step D-07, D-17, D-18, D-34) ----------------------
+    def spec_fact(self, name, fn):
+        """A 1d fact's callable: a value that cannot be read is not guessed;
+        the decision fails (FactFailed), its event waits, and one status line
+        names the fact."""
+        def f():
+            try:
+                return fn()
+            except (FactFailed, fgit.GitFailed, fgit.CloneConfigChanged, Refused, OSError, ValueError) as e:
+                self.p.status("blocked", f"FACT_UNAVAILABLE job={self.key} fact={name} {' '.join(str(e).split())}")
+                raise FactFailed(str(e)) from e
+        return f
+
+    def clone_dirs(self):
+        wt = self.job.get("worktree")
+        if not isinstance(wt, str) or not os.path.isdir(wt):
+            raise FactFailed("no job clone")
+        return wt, os.path.join(self.jdir, "clone-config")
+
+    def spec_at(self, commit):
+        """{commit, path, text, hash} of the journal blob at commit in the job
+        clone, read through the engine's git, never the working tree (D-07)."""
+        wt, copy_dir = self.clone_dirs()
+        sha = fgit._must(self.paths.fdir, ["rev-parse", "--verify", "-q", f"{commit}^{{commit}}"], wt,
+                         copy_dir).strip()
+        path, text, _ = fspec.read_journal(self.paths.fdir, wt, copy_dir, sha, self.n)
+        return {"commit": sha, "path": path, "text": text, "hash": fspec.text_hash(text, self.key)}
+
+    def spec_head(self):
+        """The spec at the clone's HEAD as the pass's fact step read it, once
+        per pass, so every fact of the pass compares the same text (D-18,
+        D-34)."""
+        if self._spec_head is None:
+            self._spec_head = self.spec_at("HEAD")
+        return self._spec_head
+
+    def read_risk(self):
+        """J/spec/risk.json, which the launcher's spec check wrote (D-17);
+        ValueError when it is missing or unreadable."""
+        data = _read_json(os.path.join(self.jdir, "spec", "risk.json"))
+        if not isinstance(data, dict) or data.get("check") not in ("high", "normal", "unknown"):
+            raise ValueError("risk_json_missing" if not os.path.lexists(os.path.join(self.jdir, "spec", "risk.json"))
+                             else "risk_json_unreadable")
+        return data
+
+    @staticmethod
+    def spec_risk(job, risk):
+        """spec_risk {intake, check, effective} (D-17)."""
+        intake = job.get("intake") if isinstance(job.get("intake"), dict) else {}
+        effective = "high" if intake.get("risk") == "high" or risk["check"] in ("high", "unknown") else "normal"
+        return {"intake": intake.get("risk"), "check": risk["check"], "effective": effective}
+
+    def needs_approval(self, job):
+        """Whether a spec change needs approval (D-18): spec_risk.effective
+        high, specApproval all, or an approval already given."""
+        risk = job.get("spec_risk") if isinstance(job.get("spec_risk"), dict) else {}
+        return risk.get("effective") == "high" or self.p.setting("flow.factory.specApproval") == "all" \
+            or bool(job.get("spec_approval"))
+
+    def spec_approval_required(self):
+        """T:facts.spec_approval_required (D-17)."""
+        risk = self.spec_risk(self.job, self.read_risk())
+        return risk["effective"] == "high" or self.p.setting("flow.factory.specApproval") == "all"
+
+    def spec_change_needs_approval(self):
+        """T:facts.spec_change_needs_approval (D-18): the hash at HEAD differs
+        from job.spec_hash and approval is required. A job with no recorded
+        spec_hash has no spec a stage could change (it never passed rows 13
+        or 14), so the fact is false and the clone is not read."""
+        if not isinstance(self.job.get("spec_hash"), str) or not self.needs_approval(self.job):
+            return False
+        return self.spec_head()["hash"] != self.job["spec_hash"]
+
+    def approval_problem(self, args):
+        """None when the approval matches (T:facts.approval_matches_current,
+        D-18), else the refusal reason: spec_hash_old when the named hash is
+        not a prefix of the hash at HEAD or that hash is not job.spec_hash
+        (the one whose notice was posted); head_not_current when resume_state
+        is gate and the named head is not the clone's HEAD."""
+        args = args or {}
+        h = args.get("spec_hash")
+        cur = self.spec_head()
+        if not isinstance(h, str) or not re.fullmatch(r"[0-9a-f]{12,64}", h) or not cur["hash"].startswith(h) \
+                or cur["hash"] != self.job.get("spec_hash"):
+            return "spec_hash_old"
+        if self.job.get("resume_state") == "gate":
+            head = args.get("head")
+            if not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{12,64}", head) \
+                    or not cur["commit"].startswith(head):
+                return "head_not_current"
+        return None
+
+    def build_criteria_changed(self, result):
+        """T:facts.build_criteria_changed (D-34): the criteria item texts at
+        the clone's HEAD (the text the pass's other facts read) differ from
+        those at the result's verdict.criteria_commit; false for a result
+        with no verdict object; no value when criteria_commit is null."""
+        verdict = result.get("verdict") if isinstance(result, dict) else None
+        if not isinstance(verdict, dict):
+            return False
+        cc = verdict.get("criteria_commit")
+        if not isinstance(cc, str) or not cc:
+            raise ValueError("verdict.criteria_commit is null")
+        old = self.spec_at(cc)
+        return fspec.criteria_items(self.spec_head()["text"], self.key) != fspec.criteria_items(old["text"], self.key)
 
     def ctx(self, channel, caller, args=None, facts=None, result=None):
         """The one place next builds a job's Context: every 1b callable,
@@ -1914,6 +2063,7 @@ class JobPass:
                     self.p.items.append(("ask", self.n, qid))
             elif h == "blocked_questions":
                 self.effect_blocked_questions(ctx, new, fields)
+        self.spec_effects(d, ctx, new, fields, names)
         if "confirm_item" in names:
             # After the handlers: row 40's hold_intent records the intent.
             pi = new.get("pending_intent")
@@ -1928,6 +2078,114 @@ class JobPass:
             self.drop_intent(new, old_pi.get("id"))
         if labels_line is not None:
             jobs.append_event(self.paths, self.n, labels_line)
+
+    # 1d spec handlers (design-step D-07, D-12, D-17, D-18, D-19, D-29, D-34)
+    def spec_effects(self, d, ctx, new, fields, names):
+        """The 1d handlers of the decision, in CALLER_1D's order, and the
+        caller step spec_rehash_after_stage (D-29): after the row chosen for a
+        build, review, rework or resolve stage_succeeded other than 20b and
+        20c, the same handler as row 20's. Every field set goes into the
+        transition line's fields, so rebuild keeps it."""
+        after = d.event == "stage_succeeded" and d.state in SPEC_REHASH_STAGES and d.row not in SPEC_REHASH_ROWS
+        if after:
+            names = set(names) | {"spec_unapproved"}
+        if not any(h in names for h in CALLER_1D):
+            return
+        result = ctx.result if isinstance(ctx.result, dict) else {}
+        verdict = result.get("verdict") if isinstance(result.get("verdict"), dict) else None
+        args = ctx.args or {}
+
+        def put(field, value):
+            new[field] = json.loads(json.dumps(value))
+            fields[field] = json.loads(json.dumps(value))
+
+        cur = None
+        if "spec_record" in names:
+            # Rows 13 and 14: the spec stage's text at HEAD, its risk (D-17).
+            cur = self.spec_at("HEAD")
+            put("spec_hash", cur["hash"])
+            put("spec_commit", cur["commit"])
+            put("spec_file", cur["path"])
+            put("spec_risk", self.spec_risk(new, self.read_risk()))
+            change = os.path.join(self.jdir, "in-copies", "spec-change.md")
+            if os.path.lexists(change):
+                os.unlink(change)
+        if "spec_rehash" in names:
+            # Rows 20b, 20c and 52s: the hash at HEAD after the row's earlier
+            # effects, with the commit it was taken at (D-19).
+            cur = self.spec_at("HEAD")
+            put("spec_hash", cur["hash"])
+            put("spec_commit", cur["commit"])
+            put("spec_file", cur["path"])
+        if "spec_unapproved" in names and isinstance(new.get("spec_hash"), str):
+            # Row 20 and spec_rehash_after_stage (D-29): a changed hash is
+            # always disclosed; it is recorded only when approval is not
+            # required, so a job that needs one keeps its approved hash and
+            # the next worker stage takes row 20b.
+            now = self.spec_at("HEAD")
+            if now["hash"] != new["spec_hash"]:
+                put("spec_changed_unapproved", True)
+                if not self.needs_approval(new):
+                    put("spec_hash", now["hash"])
+                    put("spec_commit", now["commit"])
+                    put("spec_file", now["path"])
+        if "goal_freeze" in names and d.state == "build" and verdict is not None \
+                and isinstance(verdict.get("commit"), str) and isinstance(verdict.get("goal_sha256"), str):
+            # D-12: from the build result's verdict, never from the clone's
+            # HEAD or its object store; then the verdict commit is no longer
+            # lost (D-28).
+            put("goal_freeze", {"sha256": verdict["goal_sha256"], "commit": verdict["commit"]})
+            pend = os.path.join(self.jdir, "verdict", "pending.json")
+            rec = _read_json(pend)
+            if isinstance(rec, dict) and rec.get("commit") == verdict["commit"]:
+                os.unlink(pend)
+        if "criteria_unjudged" in names and d.facts.get("build_criteria_changed") is True \
+                and new.get("criteria_unjudged") is None and verdict is not None \
+                and isinstance(verdict.get("criteria_commit"), str):
+            # D-34: set once, to the commit whose criteria the build was
+            # judged on; no later build clears or overwrites it.
+            put("criteria_unjudged", verdict["criteria_commit"])
+        if "spec_notice" in names:
+            cc = verdict.get("criteria_commit") if d.row == "20c" and verdict is not None else None
+            self.effect_spec_notice(d, new, cur or self.spec_at(new["spec_commit"]), cc)
+        if "spec_approval" in names:
+            rec = {"spec_hash": args.get("spec_hash"), "channel": ctx.channel, "at": ctx.now}
+            if isinstance(args.get("head"), str):
+                rec["head"] = args["head"]
+            put("spec_approval", rec)
+        if "spec_refuse" in names:
+            why = self.approval_problem(args) or "spec_hash_old"
+            fields["refused_reason"] = why
+            self.p.status("refused", f"EVENT_REFUSED={d.event} job={self.key} row={d.row} reason={why}")
+        if "spec_redraft" in names:
+            # Row 16: the person's change request, quoted as issue text, for
+            # the spec prompt (in/spec-change.md through rewrite_in).
+            change = os.path.join(self.jdir, "in-copies", "spec-change.md")
+            text = args.get("text")
+            if isinstance(text, str) and text.strip():
+                jobs._ensure(self.paths, os.path.dirname(change))
+                _atomic_write(change, "\n".join(ftext._fence("SPEC_CHANGE", ftext._quote(text))))
+            elif os.path.lexists(change):
+                os.unlink(change)
+
+    def effect_spec_notice(self, d, new, cur, criteria_commit):
+        """The spec-approval notice for new's hash (D-19), recorded through
+        the outbox as the EngineText fspec.notice_body made; a body that
+        would not fit the outbox is refused (notice_too_long) rather than cut.
+        The question file J/questions/SPEC-<k>.json lets the terminal answer
+        find the job."""
+        k = int(new.get("spec_round") or 0) + 1
+        body = fspec.notice_body(new, fspec.spec_text(cur["text"], self.key), new["spec_hash"], k,
+                                 criteria_commit=criteria_commit, spec_file=cur["path"])
+        if not fspec.notice_fits(body):
+            raise Refused("notice_too_long")
+        self.record(new, d.row, "comment", fgithub.literal_comment(self.repo(), self.n), body, NOTICE_KEY, False,
+                    state=new["state"])
+        qdir = os.path.join(self.jdir, "questions")
+        jobs._ensure(self.paths, qdir)
+        _atomic_write(os.path.join(qdir, f"SPEC-{k}.json"),
+                      json.dumps({"job": self.key, "id": f"SPEC-{k}", "text": "redraft", "round": k},
+                                 sort_keys=True, indent=1) + "\n")
 
     # 1c caller handlers (plan 1c B7 step 4) -------------------------------------
     def effect_prepare_reuse(self, d, fields):

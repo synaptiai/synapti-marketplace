@@ -40,8 +40,11 @@ TR_TABLE="$REPO_ROOT/plugins/flow/references/factory-transitions.json"
 TR_REAL_HOME="$HOME"
 # The Summary line check_transitions.py prints for the table (its main, at
 # check_transitions.py:1452-1454), as plan.md "What this plan rests on"
-# recorded it for transitions.json at 4738facc (2026-11-16).
-TR_SUMMARY="Summary: 22 states (5 parked, 3 terminal), 23 events, 74 facts, 172 rows; 149 (state, event) pairs, 51112 fact assignments checked."
+# recorded it for transitions.json at 4738facc (2026-11-16), then with phase
+# 1d's row 20c and fact build_criteria_changed (design-step D-34): one row and
+# one fact more by hand, the pair count unchanged, and the assignment count as
+# the checker printed it for the new table (51114), pinned here.
+TR_SUMMARY="Summary: 22 states (5 parked, 3 terminal), 23 events, 75 facts, 173 rows; 149 (state, event) pairs, 51114 fact assignments checked."
 
 # _tr_scenario <name> <purpose> — a scenario with a scratch repository, so
 # _e2e_exec runs the code below the scratch root.

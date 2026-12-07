@@ -2038,6 +2038,36 @@ e2e_expect_equal yes "$([[ "$(tf_reason)" == *"$TF_WDENY"* ]] && echo yes || ech
 e2e_expect_equal 0 "$(find "$TF_S" -type f | wc -l | tr -d ' ')" "files written under the sessions folder"
 fi
 
+# ---------------------------------------------------------------- TF-SPEC1
+if tf_want TF-SPEC1; then
+_flow_test_begin "tier-factory: the approve-spec ask names the job's spec file at its spec commit (TF-SPEC1)"
+# Source: design-step D-19 (the ask text prints the spec file and the first
+# 12 hex of spec_commit from the read-only status --json --issue <n>, and keeps
+# "spec file: none recorded" when the job has neither or the call fails);
+# plan W3-2 step 5.
+TF_SC=0123456789abcdef0123456789abcdef01234567
+for TF_HALF in recorded none failed; do
+tf_factory "tf-spec1-$TF_HALF"
+e2e_describe "job issue-7-j1 in needs_spec_approval $([ "$TF_HALF" = none ] && echo 'with no spec_file or spec_commit' || echo "with spec_file .decisions/issue-7.md and spec_commit $TF_SC")$([ "$TF_HALF" = failed ] && echo '; the plugin copy'"'"'s flow-factory.sh exits 1')"
+fe_record
+fe_enable
+if [ "$TF_HALF" = none ]; then
+  fe_job 7 needs_spec_approval
+else
+  fe_job 7 needs_spec_approval "d['spec_file'] = '.decisions/issue-7.md'; d['spec_commit'] = '$TF_SC'"
+fi
+[ "$TF_HALF" = failed ] && e2e_plugin_copy bin/flow-factory.sh '#!/bin/sh
+exit 1'
+tf_run default 'flow-factory.sh approve-spec issue-7-j1 --spec-hash abc123abc123'
+tf_expect ask "approve-spec in default mode"
+if [ "$TF_HALF" = recorded ]; then
+  e2e_expect_out "spec file: .decisions/issue-7.md@0123456789ab"
+else
+  e2e_expect_out "spec file: none recorded"
+fi
+done
+fi
+
 # An id that names no scenario is reported in a scenario of its own, so the
 # failure has an artifact to go to even when no scenario ran.
 _tf_unknown=""

@@ -768,12 +768,15 @@ LOGGED_LISTS = {"orphan_group": "orphan_groups", "snapshot": "snapshots", "pendi
 # in rebuild (plan 2.2 "How rebuild restores the 1b fields"): the 1b fields a
 # handler sets from the sync or the clock, and the four row 11 sets from the
 # prepare result (plan 1c B7), and blocked_questions from rows 43 and 43qr
-# (plan 1c B13). A line naming any other field (state, key,
+# (plan 1c B13), and the spec fields the 1d handlers set (design-step D-12,
+# D-18, D-19, D-29, D-34). A line naming any other field (state, key,
 # cost) changes nothing (Inferred: only the writers of these fields put them
 # in a line).
 REPLAYED_FIELDS = ("vouch_at", "vouch_event_id", "base", "revouched_replies", "baseline_digest", "baseline_pending",
                    "intake_inputs", "intake", "needs_info", "pending_keys", "pending_intent", "held_result",
-                   "confirmed_intent", "branch", "goal_id", "worktree", "io_dir", "blocked_questions")
+                   "confirmed_intent", "branch", "goal_id", "worktree", "io_dir", "blocked_questions",
+                   "spec_hash", "spec_commit", "spec_file", "spec_risk", "spec_approval", "spec_changed_unapproved",
+                   "goal_freeze", "criteria_unjudged")
 
 
 def _apply_fields(job, line):

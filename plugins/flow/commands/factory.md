@@ -35,8 +35,9 @@ On that line, show it to the person and end the turn. Do not retry the call in a
    Read only these lines of its output; the `{"status": ...}` lines are for the log:
    - `ask <qid>`, followed by the question fenced as worker text: step 2.
    - `confirm <intent>`, followed by the stored command fenced as worker text: step 3.
-   - `run in a terminal: <command>`: show the command to the person as something to run in a terminal outside Claude Code. Never run it from this session. In any permission mode other than default, `next` lists confirmations this way.
-   - The last line, `wait`, `idle` or `done`: step 4.
+   - `spec <job>`, followed by a line `spec_hash=<spec_hash> spec_file=<spec_file> spec_commit=<spec_commit> question=SPEC-<k>`: step 4.
+   - `run in a terminal: <command>`: show the command to the person as something to run in a terminal outside Claude Code. Never run it from this session. In any permission mode other than default, `next` lists confirmations and spec approvals this way.
+   - The last line, `wait`, `idle` or `done`: step 5.
    - A `FACTORY_REFUSED=` line: show it and end the turn (for `session_sandboxed`, see the section above).
 
 2. **A worker's question (`ask <qid>`).** A worker is waiting for this answer now. Run this block with `QUESTION_ID` replaced by the `<qid>` from the line. It prints `QUESTION=<qid> job=<job> hold=<hold> status=<status> class=<class>` and then the question with its numbered options, fenced as worker text.
@@ -71,7 +72,20 @@ On that line, show it to the person and end the turn. Do not retry the call in a
 
    Pass the intent id only, never the command itself. The tier hook asks the person before this call, showing the stored command and its sha256; that ask is the confirmation, so do not ask a second time. The engine then runs exactly the stored command. When the hook refuses the call (any mode other than default), show its `run it in a terminal outside Claude Code:` line to the person and run nothing.
 
-4. **The wake source.** When the last line of `next` was `wait` or `idle`, and no `wait` this session started is still running, start this block with the Bash tool's `run_in_background`. It ends as soon as `next` would have something new: a directive finished, a worker stored a question, a GitHub change, a moved base branch or a stale lease. When it ends, run `/flow:factory run` again. When the last line was `done`, every job is finished: start no `wait`.
+4. **A spec approval (`spec <job>`).** A job waits until a person approves its spec. Tell the person the job, the spec hash (`spec_hash`), and that the spec it covers is in the spec file (`spec_file`) at the commit `spec_commit` of the job's clone; the spec is also posted on the issue in the factory's spec-approval comment.
+
+   [ask: decision] Then ask the person with AskUserQuestion what to do with the spec, with `metadata` `{"source": "flow:decision"}` and these three options: approve, redraft, reject.
+   - approve: run this, only when the person chose approve, as one Bash command on its own, with nothing before or after it, where `<FLOW_FACTORY>` is the path step 1 printed and `<job>` and `<spec_hash>` the values from the lines:
+
+     ```text
+     <FLOW_FACTORY> approve-spec <job> --spec-hash <spec_hash>
+     ```
+
+     The tier hook asks the person before this call, showing the spec hash and the spec file; that ask is the approval, so do not ask a second time. When the hook refuses the call, show its `run it in a terminal outside Claude Code:` line to the person and run nothing.
+   - redraft: tell the person to comment `/flow-factory answer SPEC-<k> 1 <the change you want>` on the issue, with the change on the same line, or to run `flow-factory.sh answer SPEC-<k> --choice 1 --text '<the change you want>'` in a terminal. Run nothing.
+   - reject: tell the person to comment `/flow-factory reject` on the issue, or to run `flow-factory.sh reject <job>` in a terminal. Run nothing.
+
+5. **The wake source.** When the last line of `next` was `wait` or `idle`, and no `wait` this session started is still running, start this block with the Bash tool's `run_in_background`. It ends as soon as `next` would have something new: a directive finished, a worker stored a question, a GitHub change, a moved base branch or a stale lease. When it ends, run `/flow:factory run` again. When the last line was `done`, every job is finished: start no `wait`.
 
    ```bash
    # FACTORY_WAIT_BLOCK_BEGIN
@@ -82,7 +96,7 @@ On that line, show it to the person and end the turn. Do not retry the call in a
 
    Its lines: `WAIT_STARTED`, then `WOKE <why>` or `WAIT_TIMEOUT`. Either ending means: run `/flow:factory run` again.
 
-5. **End the turn** with the one line this block prints.
+6. **End the turn** with the one line this block prints.
 
    ```bash
    # FACTORY_STATUS_BLOCK_BEGIN
@@ -134,6 +148,7 @@ The tier hook asks the person first in default mode, and that ask is the approva
 |---|---|---|
 | `next --executor interactive`, `wait`, `question`, `status --brief` | 1 | Autonomous; the engine reads GitHub, applies the jobs' events and starts the workers that are due; every GitHub write goes through the job's tiers |
 | `answer <qid> --choice <n>` for a worker's question | 1 | Autonomous after the person answered the question in this session |
+| `approve-spec <job> --spec-hash <hash>` | 3 | The tier hook asks in default mode, showing the spec hash and the spec file; refused in every other mode |
 | `confirm <intent>` | 3 | The tier hook asks in default mode, showing the stored command and its sha256; refused in every other mode |
 | `runner start` | 3 | The tier hook asks in default mode; refused in every other mode |
 | Write `.claude/flow-loop-factory.md` (`loop`) | 1 | Autonomous, local file write |

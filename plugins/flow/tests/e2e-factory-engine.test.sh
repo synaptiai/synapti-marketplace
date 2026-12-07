@@ -57,7 +57,7 @@
 # a launch_due raised later in the same pass for another pair is blocked
 # instead of starting a process.
 #
-# Run time. One scenario per row id (172 with row 1), not one per (row,
+# Run time. One scenario per row id (173 with row 1), not one per (row,
 # state) win (594). Two full runs of this file, on a Mac on 2026-11-17, took
 # 765 s and 944 s for the 172 row ids and the other groups, 4 to 5 s per
 # scenario; 594 scenarios would take 40 minutes or more, past the 900 s the
@@ -231,6 +231,26 @@ en_seed() {
       _fe_in_scratch git -C "$wt" config filter.fe.clean true
     fi
   fi
+  # Plan W3-2 (witness.py seed_1d): the spec check's risk file, and for
+  # build_criteria_changed true a journal commit with a marked criteria item
+  # on the clone's HEAD, judged by a verdict whose criteria_commit is the
+  # commit before it.
+  EN_VERDICT=null
+  if [ "$(jq -r '.seed.spec_risk_file // empty' <<<"$w")" != "" ]; then
+    mkdir -p "$j/spec"
+    jq -n --arg c "$(jq -r .seed.spec_risk_file <<<"$w")" '{check: $c, intake: "low"}' > "$j/spec/risk.json"
+  fi
+  if [ "$(jq -r '.seed.criteria_commit // false' <<<"$w")" = true ]; then
+    wt=$(en_job "$n" .worktree)
+    EN_BASE=$(_fe_in_scratch git -C "$wt" rev-parse HEAD)
+    mkdir -p "$wt/.decisions"
+    printf '# Issue %s\n\n## Factory criteria\n\n<!-- flow-factory job=issue-%s-j1 -->\n- [ ] the criterion holds\n' "$n" "$n" > "$wt/.decisions/issue-$n.md"
+    _fe_in_scratch sh -c 'cd "$1" && git add -A && git -c commit.gpgsign=false commit -q -m criteria' _ "$wt" \
+      || _e2e_result fail "en_seed: the criteria commit in job $n's clone"
+    EN_VERDICT=$(jq -cn --arg b "$EN_BASE" --arg h "$(_fe_in_scratch git -C "$wt" rev-parse HEAD)" '{overall: "PASS",
+      detail: "", charged_usd: null, criteria_changed: true, criteria_commit: $b, judged_head: $b, commit: $h,
+      goal_sha256: ("0" * 64)}')
+  fi
   if [ "$(jq -r '.seed.pr_fixture // empty' <<<"$w")" != "" ]; then
     fe_gh "$(jq -r .seed.pr_fixture.key <<<"$w")" "$(jq -c .seed.pr_fixture.json <<<"$w")"
   fi
@@ -245,7 +265,8 @@ en_seed() {
       api_error_status: null, is_error: null, permission_denials: null, terminal_reason: ($r.terminal_reason // null),
       charged_usd: null, charge_basis: null, total_cost_usd: null, since_last_usd: null}
       + (if $r.judge then {judge: $r.judge} else {} end)
-      + (if $r.parked_qid then {parked_qid: $r.parked_qid} else {} end)' > "$j/results/$did.json"
+      + (if $r.parked_qid then {parked_qid: $r.parked_qid} else {} end)
+      + (if $v != null then {verdict: $v} else {} end)' --argjson v "$EN_VERDICT" > "$j/results/$did.json"
   fi
   if [ "$(jq -r .seed.lease <<<"$w")" = true ]; then
     pid=$(en_dead_pid)
@@ -255,6 +276,10 @@ en_seed() {
       child_start: "Mon Nov 16 00:00:00 2026", revoked_at: null}' > "$j/directives/$did.lease.json"
   fi
   pend=$(jq -c '.seed.pending // empty' <<<"$w")
+  if [ -n "$pend" ] && [ "$(jq -r '.seed.approve_head // false' <<<"$w")" = true ]; then
+    # A gate-origin approval names the clone's HEAD (design-step D-18).
+    pend=$(jq -c --arg h "$(_fe_in_scratch git -C "$(en_job "$n" .worktree)" rev-parse HEAD)" '.args.head = $h' <<<"$pend")
+  fi
   if [ -n "$pend" ]; then
     mkdir -p "$j/pending"
     now_seq=$(printf '%020d' 1)

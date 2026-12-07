@@ -171,10 +171,10 @@ fe_py "$TB_LOAD"
 e2e_expect_line "FACTORY_REFUSED=table_unreadable"
 jq -c 'del(.rows[] | select(.id == "21"))' "$E2E_DIR/table.orig.json" > "$TB_TABLE"
 fe_py "$TB_LOAD"
-e2e_expect_line "rows=170 has_21=False"
+e2e_expect_line "rows=171 has_21=False"
 E2E_ACTIVE_PLUGIN="$E2E_PLUGIN_DIR"
 fe_py "$TB_LOAD"
-e2e_expect_line "rows=171 has_21=True"
+e2e_expect_line "rows=172 has_21=True"
 
 _flow_test_begin "factory table: with both derived inputs true, the pre-push check wins and no push intent is recorded (TB2, RM2)"
 fe_new tb2-derived-order
@@ -335,7 +335,7 @@ e2e_expect_line "39: winner=39 state=build holds_slot=True"
 _flow_test_begin "factory table: every effect string of the table is classified, and an unknown one refuses the table (TB7)"
 fe_new tb7-effects
 e2e_repo main
-e2e_describe "the effect registry against every effect string of every row and of creation row 1 (230, counted over the table), the launching rows T11 relies on, and a scratch table with one effect changed to 'teleport the job'"
+e2e_describe "the effect registry against every effect string of every row and of creation row 1 (233, counted over the table), the launching rows T11 relies on, and a scratch table with one effect changed to 'teleport the job'"
 read -r -d '' TB_CODE <<'PY' || true
 strings = set()
 for r in DATA['rows'] + DATA['creation']:
@@ -361,12 +361,12 @@ except Refused as e:
         print('problem: ' + p)
 PY
 tb_py "$TB_CODE"
-e2e_expect_line "effects classified: 230 of 230"
-e2e_expect_line "registry size=230 not in table=0"
+e2e_expect_line "effects classified: 233 of 233"
+e2e_expect_line "registry size=233 not in table=0"
 e2e_expect_line "kinds=deferred,handled"
 # No text is left in phase 1b (plan B13 step 2), nor in 1c (plan 1c B15:
-# the person item texts were its last).
-e2e_expect_line "phases=1d,1e,1f,1g,2"
+# the person item texts were its last), nor in 1d (plan W3-2 step 1).
+e2e_expect_line "phases=1e,1f,1g,2"
 e2e_expect_line "launching rows=66,66b,66bp,66i,66m,66p"
 e2e_expect_line "teleport: FACTORY_REFUSED=table_unreadable"
 e2e_expect_line "problem: row 21 effect not classified: teleport the job"
@@ -374,7 +374,7 @@ e2e_expect_line "problem: row 21 effect not classified: teleport the job"
 _flow_test_begin "factory table: outside the seam, a pair that reads an unbuilt fact is Blocked (TB8)"
 fe_new tb8-fence
 e2e_repo main
-e2e_describe "build, launch_due with no seam: Blocked on the first unbuilt fact in sorted order of the facts the pair reads, computed here from the table and the 1a, 1b and 1c built lists, not from the evaluator"
+e2e_describe "build, launch_due with no seam: Blocked on the first unbuilt fact in sorted order of the facts the pair reads, computed here from the table and the 1a, 1b, 1c and 1d built lists, not from the evaluator"
 read -r -d '' TB_CODE <<'PY' || true
 BUILT_1A = {'probes_stale', 'group_gone', 'orphan_group_alive', 'attempts_exhausted', 'slot_free', 'slot_available',
             'tree_dirty', 'clone_config_changed', 'unvouched_session_action', 'build_started', 'blocked_before_spec',
@@ -387,7 +387,10 @@ BUILT_1B = {'issue_changed', 'untrusted_edit', 'needs_info_answer', 'untrusted_n
             'pending_intent_stale', 'dependency_open', 'creation_allowed'}
 # The four facts plan 1c B12 builds.
 BUILT_1C = {'interactive_presence', 'held_question', 'executor_can_confirm', 'failure_needs_person'}
-BUILT_1A = BUILT_1A | BUILT_1B | BUILT_1C
+# The five facts plan W3-2 builds (design-step D-09, D-17, D-18, D-34).
+BUILT_1D = {'spec_approval_required', 'spec_change_needs_approval', 'approval_matches_current',
+            'spec_rounds_exhausted', 'build_criteria_changed'}
+BUILT_1A = BUILT_1A | BUILT_1B | BUILT_1C | BUILT_1D
 c = checker('build')
 state, event = 'build', 'launch_due'
 rows = [r for r in DATA['rows'] if state in r['from'] and r['event'] == event]
@@ -413,7 +416,7 @@ e2e_expect_line "facts_read agrees=True"
 e2e_expect_line "expected fact=cost_cap_reached"
 e2e_expect_line "built providers=True"
 e2e_expect_line "derived providers=blocking_write_confirm,prepush_protected_failed"
-e2e_expect_line "providers=75 table facts covered=True"
+e2e_expect_line "providers=76 table facts covered=True"
 e2e_expect_line "no seam: Blocked fact=cost_cap_reached phase=1g missing=False"
 
 _flow_test_begin "factory table: outside the seam, a winner that makes a blocking write is Blocked on its derived input (TB8)"
@@ -585,7 +588,8 @@ new = go('37', 'ready', 'github_change', {'round': 2},
          setting=lambda k, d: 4 if k == 'flow.factory.maxRounds' else d)[0]
 print('37 maxRounds 4: round_limit=%s' % new.get('round_limit'))
 new, line, run, deferred = go('13', 'spec', 'stage_succeeded', {})
-print('13: build_started=%s deferred=%s' % (new.get('build_started'), ','.join(x['phase'] for x in deferred)))
+print('13: build_started=%s deferred=%s run=%s' % (new.get('build_started'), ','.join(x['phase'] for x in deferred),
+      ','.join(h for h, e in run)))
 for rs in ('build', 'gate'):
     new = go('15', 'needs_spec_approval', 'person_approve_spec', {'resume_state': rs})[0]
     print('15 resume_state=%s: state=%s build_started=%s' % (rs, new['state'], new.get('build_started')))
@@ -608,7 +612,7 @@ e2e_expect_line "37 default: round_limit=5"
 e2e_expect_line '37 deferred=[{"effect": "gh pr ready --undo and remove the flow:ready label", "phase": "1g"}, {"effect": "the review text goes into pr-feedback.md", "phase": "1g"}]'
 e2e_expect_line "37 run=kill"
 e2e_expect_line "37 maxRounds 4: round_limit=6"
-e2e_expect_line "13: build_started=True deferred=1d"
+e2e_expect_line "13: build_started=True deferred= run=spec_record"
 e2e_expect_line "15 resume_state=build: state=build build_started=True"
 e2e_expect_line "15 resume_state=gate: state=gate build_started=None"
 e2e_expect_line '39: attempt=1 relaunch={"cause_row": "39", "mode": "resume"} to=None stay=True run='
@@ -787,13 +791,14 @@ done
 _flow_test_begin "factory table: the push rows keep the 1e push texts deferred and ask confirm_writes after the pre-push check (TB17)"
 fe_new tb17-push-rows
 e2e_repo main
-e2e_describe "rows 21 (open_pr), 30 (rework) and 34 (resolve) on stage_succeeded under a seam that gives spec_change_needs_approval false and no prepush_fails, with confirm_writes returning none: each row wins, confirm_writes is asked with the row's writes (T:21, T:30, T:34), and apply lists push, the PR create or edit and the PR record in effects_deferred with phase 1e (plan B13 table, Q11); with no seam open_pr is Blocked on the pre-push input (1e) and confirm_writes is not asked"
+e2e_describe "rows 21 (open_pr), 30 (rework) and 34 (resolve) on stage_succeeded with a callable that gives spec_change_needs_approval false (built in 1d), a seam with no unbuilt value and no prepush_fails, with confirm_writes returning none: each row wins, confirm_writes is asked with the row's writes (T:21, T:30, T:34), and apply lists push, the PR create or edit and the PR record in effects_deferred with phase 1e (plan B13 table, Q11); with no seam open_pr is Blocked on the pre-push input (1e) and confirm_writes is not asked"
 read -r -d '' TB_CODE <<'PY' || true
 TEXTS = ('push', 'create the draft PR (prCreate) or edit its body (issueUpdate)', 'record the PR number and head')
 for row, state in (('21', 'open_pr'), ('30', 'rework'), ('34', 'resolve')):
-    T.set_seam({'unbuilt': {'*': {'spec_change_needs_approval': False}}})
+    T.set_seam({'unbuilt': {'*': {}}})
     asked = []
-    ctx = T.Context(built={}, confirm_writes=lambda w: asked.append(list(w)) or [], now='2026-11-16T00:00:00Z')
+    ctx = T.Context(built={'spec_change_needs_approval': lambda: False},
+                    confirm_writes=lambda w: asked.append(list(w)) or [], now='2026-11-16T00:00:00Z')
     d = T.choose(TAB, job(state), 'stage_succeeded', ctx)
     new, line, run, deferred = T.apply(TAB, job(state), d, ctx)
     print('%s: %s asked=%s' % (row, show(d), json.dumps(asked)))

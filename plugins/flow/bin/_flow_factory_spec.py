@@ -392,6 +392,10 @@ def notice_body(job, text, spec_hash_hex, k, criteria_commit=None, spec_file=Non
     path = spec_file or job.get("spec_file") or "the issue's journal file"
     fills = {"{spec_hash12}": spec_hash_hex[:12], "{spec_hash}": spec_hash_hex, "{qid}": f"SPEC-{int(k)}",
              "{job_key}": str(job.get("key")), "{spec_file}": fgithub.escape_ticks(path),
+             # The commit the hash was taken at (D-19); twelve zeros when
+             # the job has none yet, so the spec check's length is the
+             # posted notice's.
+             "{spec_commit12}": (job.get("spec_commit") or "0" * 12)[:12],
              "{criteria_line}": criteria_line(criteria_commit) if criteria_commit else ""}
     body = fgithub.EngineText(_fill(template, fills, {"{spec_block}": block}))
     cleaned = fgithub.clean_post(body, sys.maxsize)
