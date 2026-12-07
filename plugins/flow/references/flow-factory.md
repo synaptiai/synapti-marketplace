@@ -443,13 +443,15 @@ such a clone by hand.
 
 ## The off-mode live-job guard
 
-Outside a worker, `/flow:start` (before its first write), and `/flow:review` and `/flow:address` on a
-pull request, check for a live factory job on the issue when `flow.factory.enabled` is `true`: they run
-`bin/flow-live-job.sh <N>`, which reads `flow-factory.sh status --json --issue <N>` and prints nothing
-when the issue has no job or its job is terminal, `factory job <key> is in <state>; cancel it or act
-through the factory` for a live job (the command stops), and `factory: unavailable (<reason>)` when
-the status call is refused or fails (the command goes on). With the setting false, unset or
-unreadable, nothing runs.
+`bin/flow-live-job.sh <N>` tells a person's command whether issue N has a live factory job. It reads
+`flow-factory.sh status --json --issue <N>` and prints nothing when the issue has no job or its job is
+terminal, `factory job <key> is in <state>; cancel it or act through the factory` for a live job, and
+`factory: unavailable (<reason>)` when the status call is refused, fails or prints output that is not
+its JSON.
+
+No command calls it yet. The plan is that, outside a worker and only when `flow.factory.enabled` is
+`true`, `/flow:start` (before its first write), and `/flow:review` and `/flow:address` on a pull
+request, run it: a live job stops the command, and `factory: unavailable` lets it go on.
 
 ## Questions in a worker
 
