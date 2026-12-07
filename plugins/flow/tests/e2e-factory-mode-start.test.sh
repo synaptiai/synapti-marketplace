@@ -42,6 +42,8 @@
 #          or prints a branch other than the job's
 #   MS-F8  the Branch Creation fence prints, exits or does otherwise than at
 #          the base commit 57c9667b when no worker variable is set
+#   MS-F9  a factory-mode block in a reference file is denied by tier-gate
+#          with a factory, without jq or in a valid worker (D-27)
 #
 # MS_ONLY="<id> <id> ..." runs only those scenarios; an id that names no
 # scenario fails the file.
@@ -456,7 +458,7 @@ e2e_expect_equal "$(( $(printf '%s' "$E2E_FENCE_SHELLS" | wc -w) * 2 ))" "$MS_N"
 for MS_QID in $MS_SEEN; do
   e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -c "^$MS_QID|answered|decision|soft|7|")" "the list holds $MS_QID as an answered soft decision for issue 7"
 done
-e2e_expect_equal 2 "$(printf '%s\n' "$E2E_OUT" | grep -c 'Risk map')" "questions naming Risk map, one per shell"
+e2e_expect_equal "$(printf '%s' "$E2E_FENCE_SHELLS" | wc -w | tr -d ' ')" "$(printf '%s\n' "$E2E_OUT" | grep -c 'Risk map')" "questions naming Risk map, one per shell"
 fi
 
 # ---------------------------------------------------------------- MS-BTM1
@@ -552,6 +554,40 @@ for MS_SET in a b; do
   e2e_expect_equal "0|" "$E2E_RC|$E2E_OUT" "($MS_SET) the mode check's exit status and stdout"
 done
 e2e_expect_equal "" "$(cat "$E2E_GH/unhandled.log")" "gh calls left unanswered"
+fi
+
+# ---------------------------------------------------------------- MS-TG1
+if ms_run MS-TG1; then
+_flow_test_begin "the factory-mode blocks of the two reference files pass tier-gate with a factory, without jq and in a valid worker (MS-TG1, D-27)"
+fe_new ms-tg1-blocks
+# Source: design-step D-27 (the job marker text `flow-factory job=` in the
+# SPEC_FACTORY_* blocks costs one parse and no deny: rule 1 denies only text
+# naming flow-factory.sh or _flow_factory.py, rule 3 needs a comment or
+# review post). FM-TG1 (e2e-factory-mode.test.sh) runs the fences of its own
+# file list, which names the skills but not these reference files.
+e2e_describe "SPEC_FACTORY_MARKER, SPEC_FACTORY_REWRITE, SPEC_FACTORY_DRAFT and BTM_FACTORY_PRECONDITIONS, each sent to hooks/scripts/tier-gate.sh as a Bash PreToolUse payload: (b) a factory folder and flow.factory.enabled true; (c) as (b) with no jq on PATH; (d) the eight variables of a valid job 7, cwd its clone"
+ms_seed
+fe_enable
+MS_TD="$E2E_DIR/blocks"
+mkdir -p "$MS_TD"
+for MS_B in "$MS_SPEC_REF:SPEC_FACTORY_MARKER" "$MS_SPEC_REF:SPEC_FACTORY_REWRITE" "$MS_SPEC_REF:SPEC_FACTORY_DRAFT" "$MS_BTM_REF:BTM_FACTORY_PRECONDITIONS"; do
+  (cd "$E2E_PLUGIN_DIR" && flow_block "${MS_B%%:*}" "${MS_B##*:}") > "$MS_TD/${MS_B##*:}" || _e2e_result fail "extracted ${MS_B##*:}"
+done
+# ms_tg <setting> <cwd> [NAME=value ...] — each block through tier-gate.
+ms_tg() {
+  local setting="$1" cwd="$2" p got
+  shift 2
+  for p in "$MS_TD"/*; do
+    e2e_run_hook "$@" hooks/scripts/tier-gate.sh "$(jq -cn --rawfile c "$p" --arg cwd "$cwd" '{cwd:$cwd,hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:$c}}')"
+    got=$(printf '%s' "$E2E_OUT" | jq -r '.hookSpecificOutput.permissionDecision // "unparsed"' 2>/dev/null)
+    [ -n "$E2E_OUT" ] || got=silent
+    e2e_expect_equal 0 "$E2E_RC" "($setting) exit status for $(basename "$p")"
+    e2e_expect_equal yes "$([ "$got" != deny ] && echo yes || echo no)" "($setting) $(basename "$p") not denied ($got)"
+  done
+}
+ms_tg b "$E2E_REPO"
+ms_tg c "$E2E_REPO" PATH="$(e2e_path_without jq)"
+ms_tg d "$MS_WT" "${MS_ENV[@]}"
 fi
 
 # An id that names no scenario is reported in a scenario of its own, so the
