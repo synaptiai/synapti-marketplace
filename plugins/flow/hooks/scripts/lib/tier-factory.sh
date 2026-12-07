@@ -1743,9 +1743,17 @@ _tg_factory_rules() {
     fi
     # 1b. A sessions folder, as the session rules read it (which skip a
     # worker): a worker never writes a mode record, and design-step D-30 lets
-    # no site become more permissive for a worker. Only for a payload with
-    # factory text (tier-gate.sh's TG_FTEXT; unset counts as set), as for a
-    # session: a worker's git command reaches these rules without it.
+    # no site become more permissive for a worker. tier-gate.sh looks for
+    # factory text (TG_FTEXT; unset counts as found) in the whole payload,
+    # the cwd included, and a job's clone is in the worker area, by default
+    # <state root>/flow-factory/<area>/worktrees/issue-N. So for a real
+    # worker in that layout every payload has factory text and this rule
+    # reads every command: a repository's own src/sessions/modes path is
+    # denied too, which errs toward denying. The condition is a second check
+    # for a payload with no factory text anywhere, which a worker sends only
+    # when flow.factory.worktreeRoot names a folder whose path holds none
+    # (its git commands reach these rules without factory text): there, as
+    # for a session, the command is not read.
     [ "${TG_FTEXT:-1}" = 1 ] && _tf_sessions_deny "$gtext"
   fi
 

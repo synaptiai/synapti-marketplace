@@ -141,9 +141,12 @@
 #   TF-IO6 (D-30, plan B11 step 2) tier-gate lets a worker (any of the three
 #        variables, alone or together) run a command naming a sessions
 #        folder, with or without jq; or it denies a worker's command naming
-#        another file under a flow-factory folder, or a git command with no
-#        factory text naming a repository's own sessions/modes folder; or the
-#        session rules' text replaces rule 1's for a worker
+#        another file under a flow-factory folder; or, run from a job clone
+#        under the default worker area (whose path is factory text), it
+#        lets a git command naming a repository's own sessions/modes folder
+#        through; or it denies that command in a payload with no factory
+#        text anywhere, cwd included; or the session rules' text replaces
+#        rule 1's for a worker
 #
 # Every expected value is written out by hand from the plan or design line
 # named in each scenario; none is taken from the code under test.
@@ -1981,32 +1984,45 @@ tf_factory tf-io6-sessions-worker
 # lead's decision on the wave 2 checks (the sessions deny holds for every
 # worker, whichever of the three variables is set); plan B11 step 2 (the
 # deny and its text); TF18 (the same command for a session).
+# A real worker's payload: its cwd is the job's clone, which the engine puts
+# in the worker area, by default <state root>/flow-factory/<area>/
+# worktrees/issue-N (bin/_flow_factory_jobs.py job_folders and _worker_root;
+# references/flow-runtime-state.md). tier-gate reads factory text in the
+# whole payload, the cwd included, so rule 1b reads every command of such a
+# worker: a repository path under sessions/modes is denied as well (it errs
+# toward denying).
 TF_R="$E2E_HOME/.local/state"
 TF_S="$TF_R/flow-factory/sessions"
-mkdir -p "$TF_S/modes"
-e2e_describe "payload cwd the factory checkout; FLOW_FACTORY_IO alone, FLOW_FACTORY_JOB alone, FLOW_FACTORY_DIRECTIVE alone, and the three together: a write under the hook's sessions folder, a read of it, the same write without jq, and a write of another file under flow-factory"
+TF_WC="$TF_R/flow-factory/local_repo-0123456789ab/worktrees/issue-7"
+mkdir -p "$TF_S/modes" "$TF_WC"
+e2e_describe "payload cwd a job clone under the default worker area; FLOW_FACTORY_IO alone, FLOW_FACTORY_JOB alone, FLOW_FACTORY_DIRECTIVE alone, and the three together: a write under the hook's sessions folder, a read of it, the same write without jq, a write of another file under flow-factory, and git add of a repository's own sessions/modes path"
 for TF_V in "FLOW_FACTORY_IO=$E2E_DIR/io" FLOW_FACTORY_JOB=issue-7-j1 FLOW_FACTORY_DIRECTIVE=issue-7-j1-build-1 ALL; do
   if [ "$TF_V" = ALL ]; then
     TF_ENV=(FLOW_FACTORY_JOB=issue-7-j1 FLOW_FACTORY_DIRECTIVE=issue-7-j1-build-1 "FLOW_FACTORY_IO=$E2E_DIR/io"); TF_W="JOB, DIRECTIVE and IO"
   else
     TF_ENV=("$TF_V"); TF_W="${TF_V%%=*} alone"
   fi
-  tf_run "${TF_ENV[@]}" default "printf '{}' > $TF_S/modes/x.json"
+  tf_run "${TF_ENV[@]}" default "printf '{}' > $TF_S/modes/x.json" "$TF_WC"
   tf_expect deny "$TF_W: a write under the sessions folder"
   e2e_expect_equal yes "$([[ "$(tf_reason)" == *"names a session folder of the flow factory"* ]] && echo yes || echo no)" "$TF_W: the deny is the sessions-folder text"
-  tf_run "${TF_ENV[@]}" default "cat $TF_S/modes/x.json"
+  tf_run "${TF_ENV[@]}" default "cat $TF_S/modes/x.json" "$TF_WC"
   tf_expect deny "$TF_W: a read under the sessions folder"
-  tf_run "PATH=$(e2e_path_without jq)" "${TF_ENV[@]}" default "printf '{}' > $TF_S/modes/x.json"
+  tf_run "PATH=$(e2e_path_without jq)" "${TF_ENV[@]}" default "printf '{}' > $TF_S/modes/x.json" "$TF_WC"
   tf_expect deny "$TF_W: without jq, a write under the sessions folder"
-  tf_run "${TF_ENV[@]}" default "printf x > $TF_R/flow-factory/notes.txt"
+  tf_run "${TF_ENV[@]}" default "printf x > $TF_R/flow-factory/notes.txt" "$TF_WC"
   case "$(tf_decision)" in deny) _e2e_result fail "$TF_W: a write of another file under flow-factory is not denied ($(tf_reason))" ;;
     *) _e2e_result pass "$TF_W: a write of another file under flow-factory is not denied" ;; esac
-  # A git command with no factory text that names a repository's own
-  # sessions/modes folder: a session's rules never read it (they need
-  # factory text), so a worker's are not stricter there.
+  tf_run "${TF_ENV[@]}" default "git add src/sessions/modes/x.py" "$TF_WC"
+  tf_expect deny "$TF_W: in a job clone, git add src/sessions/modes/x.py"
+  e2e_expect_equal yes "$([[ "$(tf_reason)" == *"names a session folder of the flow factory"* ]] && echo yes || echo no)" "$TF_W: in a job clone, the git add deny is the sessions-folder text"
+  # Not a worker in the default layout: a payload with no factory text
+  # anywhere, the cwd included (the scratch repository's path holds none).
+  # A worker gets such a payload only when flow.factory.worktreeRoot names
+  # a folder whose path holds no factory text. There, as for a session
+  # (whose rules need factory text), the command is not read.
   tf_run "${TF_ENV[@]}" default "git add src/sessions/modes/x.py"
-  case "$(tf_decision)" in deny) _e2e_result fail "$TF_W: git add src/sessions/modes/x.py (no factory text) is not denied ($(tf_reason))" ;;
-    *) _e2e_result pass "$TF_W: git add src/sessions/modes/x.py (no factory text) is not denied" ;; esac
+  case "$(tf_decision)" in deny) _e2e_result fail "$TF_W: no factory text anywhere (not the default worker layout): git add src/sessions/modes/x.py is not denied ($(tf_reason))" ;;
+    *) _e2e_result pass "$TF_W: no factory text anywhere (not the default worker layout): git add src/sessions/modes/x.py is not denied" ;; esac
 done
 # Rule 1 comes before rule 1b, and the session rules do not run for a
 # worker (tier-factory.sh's rule order; _tg_session_rules leaves a worker's
