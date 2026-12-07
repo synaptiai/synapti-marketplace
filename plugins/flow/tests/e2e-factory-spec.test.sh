@@ -338,6 +338,13 @@ e2e_expect_equal 1 "$(sp_notices 14)" "one notice for row 14"
 SP_NF=$(sp_notice_file 14)
 e2e_expect_equal yes "$(sp_has "$SP_NF" "$SP_H")" "the notice holds the full hash"
 e2e_expect_equal yes "$(sp_has "$SP_NF" "SPEC-1")" "the notice holds SPEC-1"
+# The terminal redraft commands/factory.md gives: answer SPEC-1 finds the
+# job through J/questions/SPEC-1.json, which the notice records (T:16).
+fe_person_terminal "$SP_KEY" "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" answer SPEC-1 --choice 1 --text "add Y"
+e2e_expect_equal 0 "$E2E_RC" "answer SPEC-1 from a terminal ($E2E_OUT)"
+sp_next
+e2e_expect_equal "14 16 spec" "$(sp_rows) $(sp_jq .state)" "row 16 from the terminal answer"
+e2e_expect_equal yes "$(sp_has "$SP_J/in-copies/spec-change.md" "> add Y")" "the change request in in-copies"
 fe_art_state 7
 fi
 
