@@ -79,12 +79,16 @@ SP_TERM='{"unvouched_session_action": false}'
 
 # sp_mask_ids — in the scenario's artifact, each distinct sha256 (64 hex),
 # then each distinct git object id (40 hex), written as <sha256 #k> or
-# <id #k>: commit ids hold the commit's time (as sg_mask_ids does).
+# <id #k>: commit ids hold the commit's time (as sg_mask_ids does). The
+# first 12 hex of each id found, which the notices and status lines print,
+# become <id #k 12> (and <sha256 #k 12>) too.
 sp_mask_ids() {
   [ -n "${E2E_ARTIFACT:-}" ] && [ -f "$E2E_ARTIFACT" ] || return 0
-  perl -0777 -pi -e 'my (%m, $k, $j);
-    s/(?<![0-9a-f])([0-9a-f]{64})(?![0-9a-f])/$m{$1} \/\/= "<sha256 #" . ++$k . ">"/ge;
-    s/(?<![0-9a-f])([0-9a-f]{40})(?![0-9a-f])/$m{$1} \/\/= "<id #" . ++$j . ">"/ge;' "$E2E_ARTIFACT"
+  perl -0777 -pi -e 'my (%m, %p, $k, $j);
+    for my $h (/(?<![0-9a-f])([0-9a-f]{64})(?![0-9a-f])/g) { next if $m{$h}; $m{$h} = "<sha256 #" . ++$k . ">"; $p{substr($h, 0, 12)} //= "<sha256 #$k 12>"; }
+    for my $h (/(?<![0-9a-f])([0-9a-f]{40})(?![0-9a-f])/g) { next if $m{$h}; $m{$h} = "<id #" . ++$j . ">"; $p{substr($h, 0, 12)} //= "<id #$j 12>"; }
+    s/(?<![0-9a-f])([0-9a-f]{64}|[0-9a-f]{40})(?![0-9a-f])/$m{$1}/ge;
+    s/(?<![0-9a-f])([0-9a-f]{12})(?![0-9a-f])/exists $p{$1} ? $p{$1} : $1/ge;' "$E2E_ARTIFACT"
 }
 sp_new() { sp_mask_ids; fe_new "$1"; }
 
@@ -1019,6 +1023,8 @@ sp_notice_case() {
   sp_next
   e2e_expect_equal "0 14" "$E2E_RC $(sp_rows)" "next exit status and row ($E2E_ERR)"
   SP_HN=$(sp_hash "$1" "$2" "$3")
+  # Named whole, so sp_mask_ids also masks its 12-hex prefix in the notice.
+  printf 'spec commit: %s\n' "$(sp_head)" | _e2e_art
   printf '```\n' > "$E2E_DIR/block"
   cat "$4" >> "$E2E_DIR/block"
   printf '```' >> "$E2E_DIR/block"
