@@ -51,6 +51,7 @@ API:
   tree_dirty(fdir, clone, copy_dir, n, goal_id, stage) -> bool
   committed_paths(fdir, clone, copy_dir, start, head="HEAD") -> [path, ...]
   index_flagged(fdir, clone, copy_dir) -> [path, ...]
+  commit_identity(fdir, clone, copy_dir, gitconfig) -> {GIT_AUTHOR_*, GIT_COMMITTER_*}
   commit_only(fdir, clone, copy_dir, paths, gitconfig, empty_hooks, message) -> sha
   finalize(fdir, clone, copy_dir, n, goal_id, stage, empty_hooks, gitconfig)
       -> ("ok", sha or None) | ("dirty", [path, ...], detail) | ("failed", first error line)
@@ -573,6 +574,30 @@ def index_flagged(fdir, clone, copy_dir):
     return byte_sorted(set(found))
 
 
+def commit_identity(fdir, clone, copy_dir, gitconfig):
+    """The author and committer of an engine commit in the clone, as the
+    GIT_AUTHOR_* and GIT_COMMITTER_* variables, so the commit never depends
+    on the identity git would work out from the OS account (which fails on a
+    machine with no user.email anywhere and a host name with no domain).
+    Each of user.name and user.email is read as git reads it in the clone
+    with GIT_CONFIG_GLOBAL=<gitconfig> (the clone's own config, then the
+    person's identity the job's gitconfig copies, design-step D-15); one
+    that is unset or empty is the engine's (SNAPSHOT_IDENTITY). Raises
+    GitFailed when git cannot read the config."""
+    found = {}
+    for key, fallback in (("user.name", SNAPSHOT_IDENTITY["GIT_AUTHOR_NAME"]),
+                          ("user.email", SNAPSHOT_IDENTITY["GIT_AUTHOR_EMAIL"])):
+        rc, out, err = git(fdir, ["config", "--get", key], clone, clone=clone, copy_dir=copy_dir,
+                           extra_env={"GIT_CONFIG_GLOBAL": gitconfig})
+        value = out.rstrip("\n") if rc == 0 else ""
+        if rc not in (0, 1):
+            cls = GitTimedOut if rc is None and str(err).startswith(p0.TIMED_OUT) else GitFailed
+            raise cls(f"git config {p0.exit_text(rc, p0.first_text(err))}")
+        found[key] = value if value.strip() else fallback
+    return {"GIT_AUTHOR_NAME": found["user.name"], "GIT_AUTHOR_EMAIL": found["user.email"],
+            "GIT_COMMITTER_NAME": found["user.name"], "GIT_COMMITTER_EMAIL": found["user.email"]}
+
+
 def commit_only(fdir, clone, copy_dir, paths, gitconfig, empty_hooks, message):
     """Stage the paths (`git update-index --add --remove -- <paths>`, which
     also takes a path the worker deleted after `git rm`, where `git add`
@@ -581,8 +606,9 @@ def commit_only(fdir, clone, copy_dir, paths, gitconfig, empty_hooks, message):
     GIT_CONFIG_GLOBAL=<gitconfig> (the job's gh folder gitconfig: the
     person's identity and signing, design-step D-15) and literal pathspecs.
     Returns the new HEAD. Raises GitFailed whose text is git's first error
-    line."""
+    line. The author and committer are set explicitly (commit_identity)."""
     env = {"GIT_CONFIG_GLOBAL": gitconfig, "GIT_LITERAL_PATHSPECS": "1"}
+    env.update(commit_identity(fdir, clone, copy_dir, gitconfig))
     for args in (["update-index", "--add", "--remove", "--"] + list(paths),
                  ["-c", f"core.hooksPath={empty_hooks}", "commit", "-q", "--only", "-m", message, "--"]
                  + list(paths)):

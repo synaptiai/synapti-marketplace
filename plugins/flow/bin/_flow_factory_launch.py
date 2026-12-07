@@ -2414,8 +2414,12 @@ class Launcher:
             sign = []
         else:
             return f"verdict_record_failed {ff.first_text(err) or ff.exit_text(rc)}"
+        try:
+            ident = fgit.commit_identity(F, clone, copy_dir, gitconfig)
+        except fgit.GitFailed as e:
+            return f"verdict_record_failed {e}"
         rc, out, err = g(["commit-tree", tree, "-p", judged, "-m", f"chore(flow): record goal verdict for #{n}"]
-                         + sign, extra={"GIT_CONFIG_GLOBAL": gitconfig})
+                         + sign, extra=dict(ident, GIT_CONFIG_GLOBAL=gitconfig))
         if rc != 0:
             return f"verdict_record_failed {ff.first_text(err)}"
         commit = out.decode().strip()

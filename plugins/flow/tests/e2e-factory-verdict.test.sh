@@ -987,6 +987,45 @@ fi
 done
 fi
 
+# ---------------------------------------------------------------- SG-IDENT1
+if sg_run_id SG-IDENT1; then
+for VJ_HALF in none person; do
+sg_new "sg-ident1-$VJ_HALF"
+# Source: design-step D-15 (the finalize commit takes the person's identity
+# from the job's gitconfig) and D-28 (the verdict commit is the engine's).
+# A machine where git cannot work out an identity (no user.email in any
+# config, a host name with no domain) is made here by removing the clone's
+# own identity and setting user.useConfigOnly in it (the engine's git drops
+# GIT_CONFIG_COUNT, so the setting cannot come from the environment). The
+# expected authors: the person's when their global config names one, else
+# the engine's fixed identity flow-factory <engine@flow-factory.invalid>
+# (bin/_flow_factory_git.py SNAPSHOT_IDENTITY, the snapshot commit's).
+if [ "$VJ_HALF" = none ]; then
+  e2e_describe "a PASS build where git cannot work out an identity: no identity in the clone or the person's config, user.useConfigOnly true"
+  VJ_WHO="flow-factory <engine@flow-factory.invalid>"
+else
+  e2e_describe "a PASS build where the clone has no identity and user.useConfigOnly true, and the person's global config names Person One"
+  VJ_WHO="Person One <p1@example.invalid>"
+  printf '[user]\n\tname = Person One\n\temail = p1@example.invalid\n' >> "$E2E_HOME/.gitconfig"
+fi
+vj_build
+sg_git config --unset user.email
+sg_git config --unset user.name
+sg_git config user.useConfigOnly true
+cp "$SG_WT/.git/config" "$SG_J/clone-config/config"
+e2e_expect_equal "" "$(sg_git config --local --get user.email)" "user.email in the clone's own config"
+fe_worker_says "worker-result=$SG_OK"
+fe_verdict_says PASS
+sg_run
+sg_expect stage_succeeded
+e2e_expect_equal "chore(flow): record goal verdict for #7" "$(sg_git log -1 --format=%s)" "HEAD's subject"
+e2e_expect_equal "chore(flow): record journal and goal for #7" "$(sg_git log -1 --format=%s HEAD~1)" "HEAD~1's subject"
+for VJ_REV in HEAD~1 HEAD; do
+  e2e_expect_equal "$VJ_WHO|$VJ_WHO" "$(sg_git log -1 --format='%an <%ae>|%cn <%ce>' "$VJ_REV")" "the author and committer of $VJ_REV"
+done
+done
+fi
+
 sg_mask_ids
 
 # An id that names no scenario is reported in a scenario of its own, so the
