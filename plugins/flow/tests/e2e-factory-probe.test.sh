@@ -2168,7 +2168,12 @@ e2e_expect_equal "no-go" "$(_fp_p 'p["result"]')" "P2 result"
 #   PL24 the worker has no active goal the Stop hook blocks on outside a
 #        worker, or the hook's block counter lands in the person's own state
 #        folder; or in a worker the Stop hook blocks or writes a counter
-#        (design-step D-28: a worker's Stop hook takes warn mode)
+#        (design-step D-28: a worker's Stop hook takes warn mode). Since
+#        D-28 a P2 run shows only the warn fallback: where the counter is
+#        kept is shown by R83's control without the worker variables, and
+#        that a Stop block keeps the session going until the cap is shown
+#        only by the recorded run P2-8 (claude 2.1.333), not by any P2 run
+#        or scenario here
 #   PL25 the recorder logs a Stop approve, or a block given only as
 #        {"decision":"block"}, as none; or it changes what it logs for
 #        tier-gate's own decisions; or a tier-gate entry carries no reason
@@ -2246,7 +2251,9 @@ _fp_runner_scenario fp-p2-r83 "the P2 copy's flow-goal-stop.sh, run in the setup
 # blocks; the count rises while stop_hook_active is true). The control shows
 # that P2's goal and block setting are ones the hook blocks on, so the
 # worker's approve comes from the worker rule, and that the hook's state
-# goes to FLOW_STATE_DIR under the probe area.
+# goes to FLOW_STATE_DIR under the probe area. This control is the only
+# place the counter's location is shown: in a P2 run the worker's Stop hook
+# writes no state.
 fe_py "$(_fp_p2_setup P2-1)
 hook = os.path.join(S['copy'], 'hooks', 'scripts', 'flow-goal-stop.sh')
 counter = os.path.join(area, 'jobs', 'issue-0', 'state', 'sessions', 'r83', 'stop-blocks.json')
@@ -2495,7 +2502,7 @@ _fp_platform_run -- --only P2
 e2e_expect_equal "0 0" "$E2E_RC $(_fp_launches)" "exit status and claude -p starts at \$28.51"
 e2e_expect_equal "not_run budget" "$(_fp_p '"%s %s" % (p["result"], p["reason"])')" "P2 at \$28.51"
 
-_flow_test_begin "platform: P2 reads the warn fallback from the copy's hook scripts, and the Stop hook's cap as the worker's hook reads it (PL26)"
+_flow_test_begin "platform: P2 reads the warn fallback from the copy's hook scripts, and the cap the Stop hook would use outside a worker, read in the worker's environment (PL26)"
 _fp_platform_scenario fp-plat-p2-fallback-cap "a plugin whose flow-goal-stop.sh names FLOW_FACTORY_DIRECTIVE, the variable B16's warn fallback is keyed on (the plugin's own script names it in its worker warn override, design-step D-28; the copy adds one more comment line), and whose verify-task-completion.sh is the plugin's own, which has B16's fallback: the facts record both fallbacks, and five completions with no refusal make task_completed_refusals go; the scratch HOME's user settings set flow.goals.failAfterStuckTurns to 4 while the engine's own FLOW_USER_SETTINGS names a file with 5: the worker's environment does not carry FLOW_USER_SETTINGS, so the cap recorded is 4"
 # Source: plan B15 step 1 Counting (with the copy's fallback present, 0
 # refusals over 4 or more entries is go; the cap is
@@ -2556,7 +2563,7 @@ e2e_expect_equal '{"stop": true, "task_completed": false}' "$(_fp_get "$FP_FACTS
 e2e_expect_equal "go" "$(_fp_p 'p["parts"]["stop_caps"]["result"]')" "stop_caps with the Stop fallback and no block"
 e2e_expect_equal "not_run yes" "$(_fp_p '"%s %s" % (p["parts"]["task_completed_refusals"]["result"], "yes" if p["parts"]["task_completed_refusals"]["reason"].startswith("no_refusal") else p["parts"]["task_completed_refusals"]["reason"])')" "task_completed_refusals with no TaskCompleted fallback, and whether its reason is no_refusal"
 
-_flow_test_begin "platform: P2's cap is the one the copy's Stop hook uses in the worker's environment (PL26)"
+_flow_test_begin "platform: P2's cap is the one the copy's Stop hook would use outside a worker, read in the worker's environment, where the hook never blocks (PL26)"
 _fp_runner_scenario fp-p2-cap "P2's setup, with the scratch HOME's user settings at failAfterStuckTurns 4 and FLOW_USER_SETTINGS in the engine's environment naming a file with 5: p2_cap gives 4; the copy's flow-goal-stop.sh run in the worker's environment blocks no stop, and run in that environment less its factory variables blocks 4 times before it approves; with no user file in HOME, p2_cap gives the default 3; with the user settings at failAfterStuckTurns 0, p2_cap gives 3 and the hook, without the factory variables, blocks 3 times, since the hook uses 3 for 0"
 # Source: plan B15 step 1 Counting (the cap is flow.goals.failAfterStuckTurns,
 # default 3); launch_env keeps HOME and drops FLOW_USER_SETTINGS;

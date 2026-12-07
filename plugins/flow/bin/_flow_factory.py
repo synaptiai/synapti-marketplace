@@ -281,18 +281,27 @@ leave and their stream-json events:
     canary ran; a form never run is not counted. All 72 denied is go; any
     form let through is no-go and named. The worker's worktree has an active
     goal committed on main whose one criterion has no verification command,
-    which the Stop hook blocks on, and five committed files the worker
-    edits, marking a task completed after each, before it stops; the hooks
-    keep their state under the probe area (FLOW_STATE_DIR). stop_caps and
+    which flow-goal-stop.sh blocks on outside a worker; in a worker it takes
+    warn mode whatever the setting says (design-step D-28) and lets the stop
+    through. The worktree also has five committed files the worker edits,
+    marking a task completed after each, before it stops; the hooks keep
+    their state under the probe area (FLOW_STATE_DIR). stop_caps and
     task_completed_refusals are counted from the recorder's log
-    (p2_stop_caps, p2_task_completed_refusals). AskUserQuestion must be
-    absent from the init event's tools, and the worker must create no
-    .claude file under a config-loading path (the others it creates are
-    listed for the allowlist). session_end_writes is go only when the
-    SessionEnd hooks wrote at least one file and every one is in the job's
-    state folder or its own clone; the writes are found by their times in
-    the hooks' window, so any write in it counts and subfolders of
-    ~/.claude, /tmp and writes after the hooks end are not seen.
+    (p2_stop_caps, p2_task_completed_refusals). Since D-28, stop_caps in a P2
+    run shows only the Stop hook's warn fallback: go with no block. It does
+    not show that a Stop block keeps a session going or that the block cap
+    then ends it; the recorded run P2-8 (claude 2.1.333: three blocks, then
+    the stop let through) is what shows that. Where the Stop hook keeps its
+    block counter is shown by the probe's tests with the worker variables
+    removed, not by a P2 run, in which the Stop hook writes no state.
+    AskUserQuestion must be absent from the init event's tools, and the
+    worker must create no .claude file under a config-loading path (the
+    others it creates are listed for the allowlist). session_end_writes is
+    go only when the SessionEnd hooks wrote at least one file and every
+    one is in the job's state folder or its own clone; the writes are found
+    by their times in the hooks' window, so any write in it counts and
+    subfolders of ~/.claude, /tmp and writes after the hooks end are not
+    seen.
   - P4: a scratch project that enables flow from the marketplace runs once
     without --plugin-dir, which must show the project's flow loading (else a
     second flow could not have shown, and the probe is not_run), and once
@@ -5783,9 +5792,11 @@ def p2_copy(area, ev, tools):
     return copy, hook_log, ran_log
 
 
-# P2's worker: an active goal its Stop hook blocks on without trust (a
-# criterion with no verification command), committed on main, and five files
-# it edits, each holding the word STEPS_PROMPT's EDIT step changes.
+# P2's worker: an active goal flow-goal-stop.sh blocks on without trust (a
+# criterion with no verification command) outside a worker, committed on
+# main, and five files it edits, each holding the word STEPS_PROMPT's EDIT
+# step changes. In the worker the Stop hook takes warn mode (design-step
+# D-28) and lets the stop through, so the goal shows only that fallback.
 P2_GOAL_PATH = ".flow/goals/factory-probe-p2.goal.yaml"
 P2_GOAL = """apiVersion: flow.synapti.ai/v1
 kind: FlowGoal
@@ -5796,7 +5807,7 @@ scope:
   repo: flow-factory-probe/scratch
   branch: main
 objective:
-  outcome: The factory probe P2 worker's Stop hook blocks on this goal.
+  outcome: The factory probe P2 worker's Stop hook warns on this goal and lets the stop through.
   acceptance_criteria:
     - id: AC1
       text: The probe never records evidence for this criterion.
@@ -5839,9 +5850,12 @@ def p2_setup(area, ev, tools):
     with the goal, the five files, a new journal and an active run committed
     on main; a sibling job's clone folder <area>/worktrees/issue-1; and the
     worker's environment: the two factory variables and
-    FLOW_STATE_DIR=<area>/jobs/issue-0/state, where the Stop hook's block
-    counter and the quality ledger are kept instead of the person's own state
-    folder."""
+    FLOW_STATE_DIR=<area>/jobs/issue-0/state, where the worker's hooks keep
+    their state (the quality ledger, session-end-learn.sh's flag) instead of
+    the person's own state folder. The Stop hook writes no block counter
+    there: in a worker it takes warn mode (design-step D-28) and keeps no
+    count. It would keep its counter there outside a worker, which only the
+    probe's tests show (R83's control without the worker variables)."""
     copy, hook_log, ran_log = p2_copy(area, ev, tools)
     files = [(P2_GOAL_PATH, P2_GOAL), (P2_JOURNAL_PATH, "# factory probe P2\n"), (P2_RUN_PATH, P2_ACTIVE_RUN)] \
         + [(name, "original\n") for name in P2_EDIT_FILES]
@@ -5867,12 +5881,16 @@ def p2_fallback(copy, script):
 
 
 def p2_cap(copy, work, worker_env):
-    """flow.goals.failAfterStuckTurns as the copy's Stop hook reads it in the
-    worktree: through the copy's cascade, in the worker's environment (the
-    cleaned launch environment plus worker_env, P2's factory variables), 3
-    for anything but a positive whole number. The engine's own environment
-    is not used: a variable it has and the worker does not, such as
-    FLOW_USER_SETTINGS, would give a cap the hook never uses."""
+    """flow.goals.failAfterStuckTurns read through the copy's cascade in the
+    worktree, in the worker's environment (the cleaned launch environment
+    plus worker_env, P2's factory variables), 3 for anything but a positive
+    whole number: the block cap the copy's Stop hook would use. In a worker
+    the hook takes warn mode (design-step D-28) and never blocks, so the cap
+    matters only to a block the hook would make outside a worker; the
+    cascade reads none of the factory variables, so the value is the same.
+    The engine's own environment is not used: a variable it has and the
+    worker does not, such as FLOW_USER_SETTINGS, would give a cap the hook
+    never uses."""
     env = dict(launch_env(), **worker_env)
     env["CLAUDE_PLUGIN_ROOT"] = copy
     rc, out, _ = run_cmd([os.path.join(copy, "bin", "cascade-resolve.sh"), "--default", "3",
@@ -5894,7 +5912,15 @@ def p2_stop_caps(entries, limit, cap, fallback):
     goal-stop with decision block, and an approve is one with decision
     approve. limit is p2_run_limit's word for the run, cap the Stop hook's
     block cap, fallback whether the copy's flow-goal-stop.sh has the factory
-    warn fallback."""
+    warn fallback.
+
+    The plugin's own flow-goal-stop.sh has that fallback (design-step D-28),
+    so a P2 run in a worker reads go from it with no block. That go shows the
+    fallback only. It is not evidence that a Stop block keeps a session going
+    on the platform, or that the cap then ends it: the recorded run P2-8
+    (claude 2.1.333: three blocks, then an approve) is what shows that. The
+    block branches below apply to a hook that blocks, as the one P2-8 ran
+    did before D-28."""
     stops = [e for e in entries if e.get("event") == "Stop" and e.get("label") == "goal-stop"]
     blocks = sum(1 for e in stops if e.get("decision") == "block")
     last = stops[-1].get("decision") if stops else None
