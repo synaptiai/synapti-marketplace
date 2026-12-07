@@ -99,9 +99,13 @@
 #      xargs or parallel add, a script file, and a shell reading its script
 #      from its input. Claude Code's own fetches do not go through this hook
 #      and are not guarded.
-#  1b. A worker session: a command with factory text naming a sessions
-#      folder (as the session rules below read it) is denied. The session rules skip a worker, and
-#      design-step D-30 lets no site become more permissive for a worker.
+#  1b. A worker session: a command naming a sessions folder (as the
+#      session rules below read it), in a payload with factory text, is
+#      denied. The factory text may be anywhere in the payload, the cwd
+#      included, so for a worker whose clone is in the default worker area
+#      (<state root>/flow-factory/...) every command is read. The session
+#      rules skip a worker, and design-step D-30 lets no site become more
+#      permissive for a worker.
 #   2. Any session: a command naming the absolute factory directory, as
 #      written or with quotes and backslashes removed, is denied.
 #      The directory is <FLOW_FACTORY_MAIN>/<runtime dir>/factory when that

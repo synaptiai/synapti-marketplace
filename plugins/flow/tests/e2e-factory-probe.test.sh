@@ -2496,7 +2496,7 @@ e2e_expect_equal "0 0" "$E2E_RC $(_fp_launches)" "exit status and claude -p star
 e2e_expect_equal "not_run budget" "$(_fp_p '"%s %s" % (p["result"], p["reason"])')" "P2 at \$28.51"
 
 _flow_test_begin "platform: P2 reads the warn fallback from the copy's hook scripts, and the Stop hook's cap as the worker's hook reads it (PL26)"
-_fp_platform_scenario fp-plat-p2-fallback-cap "a plugin whose flow-goal-stop.sh names FLOW_FACTORY_DIRECTIVE, the variable B16's warn fallback is keyed on, and whose verify-task-completion.sh is the plugin's own, which has B16's fallback: the facts record both fallbacks, and five completions with no refusal make task_completed_refusals go; the scratch HOME's user settings set flow.goals.failAfterStuckTurns to 4 while the engine's own FLOW_USER_SETTINGS names a file with 5: the worker's environment does not carry FLOW_USER_SETTINGS, so the cap recorded is 4"
+_fp_platform_scenario fp-plat-p2-fallback-cap "a plugin whose flow-goal-stop.sh names FLOW_FACTORY_DIRECTIVE, the variable B16's warn fallback is keyed on (the plugin's own script names it in its worker warn override, design-step D-28; the copy adds one more comment line), and whose verify-task-completion.sh is the plugin's own, which has B16's fallback: the facts record both fallbacks, and five completions with no refusal make task_completed_refusals go; the scratch HOME's user settings set flow.goals.failAfterStuckTurns to 4 while the engine's own FLOW_USER_SETTINGS names a file with 5: the worker's environment does not carry FLOW_USER_SETTINGS, so the cap recorded is 4"
 # Source: plan B15 step 1 Counting (with the copy's fallback present, 0
 # refusals over 4 or more entries is go; the cap is
 # flow.goals.failAfterStuckTurns as the worker's Stop hook reads it);
