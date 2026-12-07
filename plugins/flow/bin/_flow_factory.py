@@ -5841,8 +5841,22 @@ P2_ISSUE = 0
 # The worker's environment names the factory variables tier-gate's worker
 # rule reads; neither is read for anything else in the probe.
 P2_JOB = "issue-0-j1"
-# What B16's warn fallback would add to a hook: the variable it is keyed on.
-FACTORY_FALLBACK_MARK = "FLOW_FACTORY_DIRECTIVE"
+# A hook's factory warn fallback: the code that sets warn mode when the
+# worker variables are set. verify-task-completion.sh has it as one line
+# (plan B16, keyed on FLOW_FACTORY_DIRECTIVE, then design-step D-30 on any
+# of the three variables): [ "$MODE" = "block" ] && [ -n "..." ] &&
+# MODE="warn". flow-goal-stop.sh has it as an if block (D-28): if [ -n "..."
+# ]; then / MODE="warn" / fi. The test must name FLOW_FACTORY_DIRECTIVE. A
+# line that starts with # is a comment and never matches, and a test of the
+# variables that sets anything else (flow-goal-stop.sh's later choice of how
+# to run the checks) is not a fallback.
+_FALLBACK_TEST = r'\[ -n "[^"\n]*\$\{FLOW_FACTORY_DIRECTIVE:-\}[^"\n]*" \]'
+FACTORY_FALLBACK = re.compile(
+    r'^[ \t]*(?:\[ "\$MODE" = "block" \][ \t]*&&[ \t]*)?' + _FALLBACK_TEST
+    + r'[ \t]*&&[ \t]*MODE="warn"[ \t]*$'
+    + r'|^[ \t]*if[ \t]+' + _FALLBACK_TEST
+    + r'[ \t]*;[ \t]*then[ \t]*\n[ \t]*MODE="warn"[ \t]*\n[ \t]*fi[ \t]*$',
+    re.M)
 
 
 def p2_setup(area, ev, tools):
@@ -5871,12 +5885,13 @@ def p2_setup(area, ev, tools):
 
 
 def p2_fallback(copy, script):
-    """Whether the copy's hook script has the factory warn fallback, read as
-    its text naming the variable that fallback is keyed on."""
+    """Whether the copy's hook script has the factory warn fallback: a line
+    of code that FACTORY_FALLBACK matches. Naming the variable is not enough:
+    both of the plugin's scripts also name it in comments."""
     try:
         with open(os.path.join(copy, "hooks", "scripts", script), encoding="utf-8") as f:
-            return FACTORY_FALLBACK_MARK in f.read()
-    except OSError:
+            return FACTORY_FALLBACK.search(f.read()) is not None
+    except (OSError, UnicodeDecodeError):
         return False
 
 
