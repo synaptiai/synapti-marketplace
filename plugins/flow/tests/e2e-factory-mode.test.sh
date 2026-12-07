@@ -1,6 +1,8 @@
 # shellcheck shell=bash
-# Factory mode: who is a worker, and what `flow-factory.sh context --mode`
-# answers (phase 1d, #357; design-step D-01, D-02, D-03, D-21, D-27).
+# Factory mode: who is a worker, what `flow-factory.sh context --mode`
+# answers, how the commands' readers of the ask policy stop, and that off
+# mode is unchanged (phase 1d, #357; design-step D-01, D-02, D-03, D-05,
+# D-21, D-27, D-30, D-31).
 # flow-test: own-part
 #
 # A process is a worker when any of FLOW_FACTORY_JOB, FLOW_FACTORY_DIRECTIVE
@@ -60,6 +62,17 @@
 #          that are not arrays, text that is not JSON, JSON followed by more
 #          text, two documents) as a live job or as no job, or hides a status
 #          that exited non-zero without a refusal line (D-21)
+#   FM-F17 a reader of the ask policy (the ten ASK_POLICY_BLOCKs and
+#          resume's RESUME_QUESTIONS_BLOCK) prints halt with no stop line
+#          after it, shows questions before stopping, or its fallback gives
+#          attended in a worker or autonomous for a mode script that cannot
+#          start (D-05)
+#   FM-F18 a shell site in bin/ or hooks/ that decides "worker" tests only
+#          some of the three variables (D-30)
+#   FM-F19 with no worker variable, a fence of a changed command or skill
+#          prints on stdout or stderr, or exits, otherwise than at the base
+#          commit 57c9667b, or the comparison runs the base side with this
+#          tree's scripts (D-31)
 #
 # FM_ONLY="<id> <id> ..." runs only those scenarios; an id that names no
 # scenario fails the file.
@@ -478,34 +491,325 @@ fi
 
 # ---------------------------------------------------------------- FM-VARS1
 if fm_run FM-VARS1; then
-_flow_test_begin "factory mode: the wrapper's worker-variable tests name exactly WORKER_VARS (FM-VARS1, D-01, D-30)"
+_flow_test_begin "factory mode: every shell site that decides worker tests exactly the three variables of WORKER_VARS (FM-VARS1, D-01, D-30)"
 fe_new fm-vars1-scan
 # Source: design-step D-01 (the shell copies, the wrapper's fast path and its
 # person-only check, are pinned equal to _flow_factory_caller.WORKER_VARS);
-# design Invariant 3. W3-1 extends this to the hook sites of D-30.
-e2e_describe "the lines of bin/flow-factory.sh that test FLOW_FACTORY_JOB, _DIRECTIVE or _IO with :- (D-30's search), each read as a set of names, against WORKER_VARS"
+# D-30 (every site that decides "worker" tests JOB, DIRECTIVE and IO; the
+# sites at 8b8d34e8 are listed there; tier-gate.sh's _tg_in_factory also
+# counts FLOW_FACTORY_MAIN, because it answers path protection, and stays);
+# D-04 and D-05 (flow-ask-policy.sh and the ask hook test the three); D-28
+# (flow-goal-stop.sh's worker warn override); design Invariant 3.
+e2e_describe "the lines of bin/ and hooks/ that test FLOW_FACTORY_JOB, _DIRECTIVE or _IO with :- (D-30's search, binary files such as __pycache__ left out), each read as a set of names: the sites per file against the list below, and each site's set against WORKER_VARS"
 e2e_repo main
-FM_W="$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh"
 FM_PY=$("$(fe_python)" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import _flow_factory_caller as c; print(" ".join(sorted(c.WORKER_VARS)))' "$E2E_ACTIVE_PLUGIN/bin")
 e2e_expect_equal "FLOW_FACTORY_DIRECTIVE FLOW_FACTORY_IO FLOW_FACTORY_JOB" "$FM_PY" "WORKER_VARS (D-01)"
-FM_SITES=$(grep -nE 'FLOW_FACTORY_(JOB|DIRECTIVE|IO):-' "$FM_W")
+FM_SITES=$(cd "$E2E_ACTIVE_PLUGIN" && grep -rnIE 'FLOW_FACTORY_(JOB|DIRECTIVE|IO):-' bin hooks | LC_ALL=C sort -t: -k1,1 -k2,2n)
 printf 'sites:\n%s\n' "$FM_SITES" | _e2e_art
-e2e_expect_equal 2 "$(printf '%s\n' "$FM_SITES" | grep -c .)" "lines testing a worker variable"
-e2e_expect_equal 1 "$(printf '%s\n' "$FM_SITES" | grep -c 'ff_guarded')" "the person-only check is one of them"
-e2e_expect_equal 1 "$(printf '%s\n' "$FM_SITES" | grep -c 'ff_ctx')" "the context --mode fast path (ff_ctx: the arguments are context --mode) is one of them"
+# The sites per file (D-30's list, and the sites built since):
+#   bin/flow-factory.sh             2  the person-only check (ff_guarded) and
+#                                      the context --mode fast path (ff_ctx), D-01
+#   bin/flow-ask-policy.sh          1  the worker rule before the cascade, D-04
+#   bin/_flow_factory.py            1  not a site: probe P2's pattern that
+#                                      reads a hook's warn fallback line; it
+#                                      names FLOW_FACTORY_DIRECTIVE only, the
+#                                      name P2 requires the fallback to test
+#   hooks/scripts/ask-policy.sh     1  the worker deny before the jq check, D-05
+#   hooks/scripts/flow-goal-evaluator.sh 1  FLOW_CHECKS_NO_EXEC, D-30
+#   hooks/scripts/flow-goal-stop.sh 2  the worker warn override (D-28) and
+#                                      FLOW_CHECKS_NO_EXEC (D-30)
+#   hooks/scripts/lib/tier-factory.sh 4  D-30
+#   hooks/scripts/session-end-learn.sh 1  D-30
+#   hooks/scripts/tier-gate.sh      3  :743 and :775 of D-30 (three), and
+#                                      _tg_in_factory, which also counts
+#                                      FLOW_FACTORY_MAIN (path protection,
+#                                      D-01 and D-30: four, and stays)
+#   hooks/scripts/verify-task-completion.sh 1  the warn fallback line, D-30
+# hooks/scripts/factory-state-guard.sh tests none of the three: its deny of
+# a command naming a session folder applies to every caller, worker or not,
+# so it has no worker test to keep equal (W2-4 and the wave 2 fixes); it is
+# checked below to have no such line.
+FM_WANT='bin/_flow_factory.py 1
+bin/flow-ask-policy.sh 1
+bin/flow-factory.sh 2
+hooks/scripts/ask-policy.sh 1
+hooks/scripts/flow-goal-evaluator.sh 1
+hooks/scripts/flow-goal-stop.sh 2
+hooks/scripts/lib/tier-factory.sh 4
+hooks/scripts/session-end-learn.sh 1
+hooks/scripts/tier-gate.sh 3
+hooks/scripts/verify-task-completion.sh 1'
+e2e_expect_equal "$FM_WANT" "$(printf '%s\n' "$FM_SITES" | cut -d: -f1 | LC_ALL=C sort | uniq -c | awk '{print $2, $1}')" "the sites per file"
+e2e_expect_equal 1 "$(printf '%s\n' "$FM_SITES" | grep -c '^bin/flow-factory.sh:.*ff_guarded')" "the person-only check is one of the wrapper's"
+e2e_expect_equal 1 "$(printf '%s\n' "$FM_SITES" | grep -c '^bin/flow-factory.sh:.*ff_ctx')" "the context --mode fast path (ff_ctx: the arguments are context --mode) is one of the wrapper's"
+e2e_expect_equal 0 "$(cd "$E2E_ACTIVE_PLUGIN" && grep -cE 'FLOW_FACTORY_(JOB|DIRECTIVE|IO):-' hooks/scripts/factory-state-guard.sh)" "factory-state-guard.sh tests no worker variable (its deny applies to every caller)"
+# Each line's set of names: the three of WORKER_VARS, except the two listed
+# lines.
+FM_MAIN4="FLOW_FACTORY_DIRECTIVE FLOW_FACTORY_IO FLOW_FACTORY_JOB FLOW_FACTORY_MAIN"
 while IFS= read -r FM_LINE; do
   [ -n "$FM_LINE" ] || continue
-  FM_SET=$(printf '%s\n' "$FM_LINE" | grep -o 'FLOW_FACTORY_[A-Z_]*' | sort -u | tr '\n' ' ' | sed 's/ $//')
-  e2e_expect_equal "$FM_PY" "$FM_SET" "the names on line ${FM_LINE%%:*}"
+  FM_FILE=${FM_LINE%%:*}
+  FM_SET=$(printf '%s\n' "${FM_LINE#*:*:}" | grep -o 'FLOW_FACTORY_[A-Z_]*' | LC_ALL=C sort -u | tr '\n' ' ' | sed 's/ $//')
+  FM_HOW="$FM_PY"
+  case "$FM_FILE:$FM_SET" in
+    "hooks/scripts/tier-gate.sh:$FM_MAIN4")
+      case "$FM_LINE" in *'&& return 0'*) FM_HOW="$FM_MAIN4" ;; esac ;;
+    "bin/_flow_factory.py:FLOW_FACTORY_DIRECTIVE")
+      case "$FM_LINE" in *':_FALLBACK_TEST = '*) FM_HOW=FLOW_FACTORY_DIRECTIVE ;; esac ;;
+  esac
+  e2e_expect_equal "$FM_HOW" "$FM_SET" "the names on $FM_FILE:$(printf '%s' "$FM_LINE" | cut -d: -f2)"
 done <<EOF
 $FM_SITES
 EOF
+e2e_expect_equal 1 "$(printf '%s\n' "$FM_SITES" | grep -c 'FLOW_FACTORY_MAIN:-')" "one site (tier-gate.sh's _tg_in_factory) also tests FLOW_FACTORY_MAIN"
 e2e_expect_equal 0 "$(grep -c '^WORKER_VARS' "$E2E_ACTIVE_PLUGIN/bin/_flow_factory_person.py")" "the person module keeps no list of its own"
 # flow-question.sh's --issue rule in a worker (W1-3) reads the same list:
 # like the person module, it imports the caller's list rather than keeping a
 # copy (D-01: one definition of a worker).
 e2e_expect_equal 0 "$(grep -c '^WORKER_VARS' "$E2E_ACTIVE_PLUGIN/bin/flow-question.sh")" "flow-question.sh keeps no list of its own"
 e2e_expect_equal 1 "$(grep -cx 'from _flow_factory_caller import WORKER_VARS' "$E2E_ACTIVE_PLUGIN/bin/flow-question.sh")" "flow-question.sh imports the caller's WORKER_VARS"
+fi
+
+# ---------------------------------------------------------------- FM-HALT helpers
+# The eleven readers of the ask policy in the commands (design
+# factory_mode_in_commands, "Ask policy"; design-step D-05): the
+# ASK_POLICY_BLOCK of ten commands, and the RESUME_QUESTIONS_BLOCK of
+# /flow:resume, which reads the policy a second time.
+FM_HALT_SITES="commands/start.md:ASK_POLICY_BLOCK commands/pr.md:ASK_POLICY_BLOCK commands/address.md:ASK_POLICY_BLOCK commands/review.md:ASK_POLICY_BLOCK commands/commit.md:ASK_POLICY_BLOCK commands/resolve.md:ASK_POLICY_BLOCK commands/merge.md:ASK_POLICY_BLOCK commands/setup.md:ASK_POLICY_BLOCK commands/goal.md:ASK_POLICY_BLOCK commands/resume.md:ASK_POLICY_BLOCK commands/resume.md:RESUME_QUESTIONS_BLOCK"
+FM_QRUN=2026-11-07T00-00-00Z-r
+FM_STOP="factory context invalid; stopping"
+# fm_qseed <cwd> — two open questions of run FM_QRUN for issue 7, stored from
+# <cwd> with no worker variable: a decision, and a default (FM_QDEF), so the
+# resume block reaches its policy read (it reads the policy only when a
+# question is open).
+fm_qseed() {
+  local c art="$E2E_ARTIFACT" id
+  for c in decision default; do
+    # A question id holds the time it was stored: the add's own record goes
+    # to no artifact, and the id is masked before anything prints it.
+    E2E_ARTIFACT=/dev/null
+    fm_in "$1" bin/flow-question.sh add --situation s --tried t --option "a (Recommended)" --option b \
+      --recommendation r --blocking yes --risk k --command c --class "$c" --issue 7 --run "$FM_QRUN" < /dev/null
+    E2E_ARTIFACT="$art"
+    e2e_expect_equal 0 "$E2E_RC" "stored a $c question"
+    id=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^QUESTION_ID=//p')
+    fe_mask_text "$id" "<$c question id>"
+  done
+  FM_QDEF="$id"
+  printf 'two open questions of run %s for issue 7, a decision and a default, stored from %s\n' "$FM_QRUN" "$(fm_spell "$1")" | _e2e_art
+}
+# fm_site <cwd> <file:BLOCK> [NAME=value ...] — run one reader from <cwd>
+# (scratch spelling); the resume block gets RUN_ID=FM_QRUN and no goal.
+fm_site() {
+  local cwd="$1" site="$2" keep="$E2E_REPO"
+  shift 2
+  E2E_REPO="$cwd"
+  case "$site" in
+    *:RESUME_QUESTIONS_BLOCK) e2e_run_block RUN_ID="$FM_QRUN" GOAL_ID= "$@" "${site%%:*}" "${site#*:}" ;;
+    *) e2e_run_block "$@" "${site%%:*}" "${site#*:}" ;;
+  esac
+  E2E_REPO="$keep"
+}
+fm_head() { case "$1" in *:RESUME_QUESTIONS_BLOCK) printf '%s' '### Open Questions' ;; *) printf '%s' '### Ask Policy' ;; esac; }
+# fm_want_halt <site> — exit 0; stdout exactly the block's heading,
+# ASK_POLICY=halt and the stop line (D-05).
+fm_want_halt() {
+  e2e_expect_equal 0 "$E2E_RC" "($1) exit status"
+  e2e_expect_equal "$(fm_head "$1")
+ASK_POLICY=halt
+$FM_STOP" "$E2E_OUT" "($1) stdout"
+}
+# fm_want_attended <site> — exit 0; the ordinary attended output: the
+# policy line for an ASK_POLICY_BLOCK; for the resume block the open
+# questions, with the default one asked (ask, not take-recommendation).
+fm_want_attended() {
+  e2e_expect_equal 0 "$E2E_RC" "($1) exit status"
+  case "$1" in
+    *:RESUME_QUESTIONS_BLOCK)
+      e2e_expect_line "STATE=open"
+      e2e_expect_line "ASK=$FM_QDEF|ask"
+      e2e_expect_no_out "ASK_POLICY=halt"
+      e2e_expect_no_out "$FM_STOP" ;;
+    *) e2e_expect_equal "### Ask Policy
+ASK_POLICY=attended" "$E2E_OUT" "($1) stdout" ;;
+  esac
+}
+# fm_wvars — the three worker variables of job 7 with no factory behind
+# them: a worker whose job context is invalid.
+fm_wvars() { printf '%s\n' FLOW_FACTORY_JOB=issue-7-j1 FLOW_FACTORY_DIRECTIVE="$FM_D7" FLOW_FACTORY_IO="$E2E_DIR/io"; }
+# fm_vars7 — job 7's eight worker variables as the launcher sets them.
+fm_vars7() {
+  printf '%s\n' FLOW_FACTORY_JOB=issue-7-j1 FLOW_FACTORY_DIRECTIVE="$FM_D7" "FLOW_FACTORY_IO=$(fm_io 7)" \
+    "FLOW_FACTORY_MAIN=$FM_MAIN" FLOW_FACTORY_JOB_KEY=issue-7-j1 FLOW_FACTORY_ISSUE=7 \
+    FLOW_FACTORY_BRANCH=feature/issue-7-x-2 FLOW_FACTORY_GOAL_ID=issue-7-f2
+}
+
+# ---------------------------------------------------------------- FM-HALT1
+if fm_run FM-HALT1; then
+_flow_test_begin "factory mode: each of the eleven readers of the ask policy, by name, prints ASK_POLICY=halt and the stop line in a worker whose context is invalid (FM-HALT1, D-05)"
+fe_new fm-halt1-sites
+# Source: design factory_mode_in_commands "Ask policy" (every caller stops on
+# halt, each listed by name: the ten ASK_POLICY_BLOCKs and resume's
+# RESUME_QUESTIONS_BLOCK); design-step D-05 (on halt the block prints
+# ASK_POLICY=halt and then `factory context invalid; stopping`; resume's
+# block does so before any STATE= or QUESTION= line and exits 0).
+e2e_describe "the commands that read the policy, against the list; then each reader with job 7's three worker variables and no factory (context invalid), two questions open for the resume block"
+e2e_repo main
+e2e_expect_equal "commands/address.md commands/commit.md commands/goal.md commands/merge.md commands/pr.md commands/resolve.md commands/resume.md commands/review.md commands/setup.md commands/start.md" \
+  "$(cd "$E2E_ACTIVE_PLUGIN" && grep -l 'bin/flow-ask-policy.sh' commands/*.md skills/*/SKILL.md | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')" "the command and skill files that run flow-ask-policy.sh"
+e2e_expect_equal 2 "$(grep -c 'bin/flow-ask-policy.sh' "$E2E_ACTIVE_PLUGIN/commands/resume.md")" "the policy reads in resume.md"
+e2e_expect_equal 10 "$(cd "$E2E_ACTIVE_PLUGIN" && grep -l '# ASK_POLICY_BLOCK_BEGIN' commands/*.md | wc -l | tr -d ' ')" "the commands with an ASK_POLICY_BLOCK"
+fm_qseed "$E2E_REPO"
+for FM_S in $FM_HALT_SITES; do
+  # shellcheck disable=SC2046
+  fm_site "$E2E_REPO" "$FM_S" $(fm_wvars)
+  fm_want_halt "$FM_S"
+done
+fi
+
+# ---------------------------------------------------------------- FM-HALT2, 2b, 3
+if fm_run FM-HALT2 || fm_run FM-HALT2b || fm_run FM-HALT3; then
+_flow_test_begin "factory mode: with flow-ask-policy.sh missing, each reader's fallback prints halt for any worker variable set, and attended for none (FM-HALT2, FM-HALT2b, FM-HALT3, D-05, AC1)"
+fe_new fm-halt2-no-policy
+# Source: design-step D-05 (the fallback: no worker variable set, attended,
+# tested in shell before any call; otherwise autonomous only on an exact
+# FACTORY_MODE=on, else halt); D-01 (any of the three variables marks a
+# worker; risk row 1: only FLOW_FACTORY_IO set is a worker); AC1 (outside a
+# worker the ordinary path, attended as before).
+e2e_describe "a plugin copy with bin/flow-ask-policy.sh removed, so every reader reaches its fallback; two questions open for the resume block"
+e2e_repo main
+fm_qseed "$E2E_REPO"
+e2e_copy_plugin "$E2E_PLUGIN_DIR" "$E2E_DIR/plugin" || _e2e_result fail "copied the plugin"
+E2E_ACTIVE_PLUGIN="$E2E_DIR/plugin"
+rm -f "$E2E_ACTIVE_PLUGIN/bin/flow-ask-policy.sh"
+e2e_expect_equal absent "$([ -e "$E2E_ACTIVE_PLUGIN/bin/flow-ask-policy.sh" ] && echo present || echo absent)" "flow-ask-policy.sh in the copy"
+printf 'plugin: a copy without bin/flow-ask-policy.sh\n' | _e2e_art
+if fm_run FM-HALT2; then
+  e2e_describe "(FM-HALT2) job 7's three worker variables, no factory"
+  for FM_S in $FM_HALT_SITES; do
+    # shellcheck disable=SC2046
+    fm_site "$E2E_REPO" "$FM_S" $(fm_wvars)
+    fm_want_halt "$FM_S"
+  done
+fi
+if fm_run FM-HALT2b; then
+  e2e_describe "(FM-HALT2b) only FLOW_FACTORY_IO set"
+  for FM_S in $FM_HALT_SITES; do
+    fm_site "$E2E_REPO" "$FM_S" FLOW_FACTORY_IO="$E2E_DIR/io"
+    fm_want_halt "$FM_S"
+  done
+fi
+if fm_run FM-HALT3; then
+  e2e_describe "(FM-HALT3) no worker variable"
+  for FM_S in $FM_HALT_SITES; do
+    fm_site "$E2E_REPO" "$FM_S"
+    fm_want_attended "$FM_S"
+  done
+fi
+fi
+
+# ---------------------------------------------------------------- FM-HALT4, 5
+if fm_run FM-HALT4 || fm_run FM-HALT5; then
+_flow_test_begin "factory mode: in a valid worker whose mode script cannot start, every reader of the policy and every fence that runs the mode script stops with the stop line and changes nothing; with no worker variable the readers are attended (FM-HALT4, FM-HALT5, D-05)"
+fe_new fm-halt4-no-mode
+# Source: design-step D-05 (the fallback prints halt for an empty output or a
+# script that cannot start; a changed fence prints `factory context invalid;
+# stopping` and stops before any other output; for a person with a broken
+# install, no worker variable, the ordinary path). A fallback written as
+# "halt only on an exact FACTORY_MODE=invalid" gives autonomous here, the
+# empty answer of a script that cannot start.
+e2e_describe "job 7 valid (FM-CTX2's seeding: its clone, current directive $FM_D7, a live lease); control first: the shipped flow-worker-mode.sh from the clone with job 7's variables prints FACTORY_MODE=on"
+fm_seed
+# shellcheck disable=SC2046
+fm_in "$(fm_wt 7)" $(fm_vars7) bin/flow-worker-mode.sh < /dev/null
+fm_expect on
+e2e_describe "a plugin copy with bin/flow-ask-policy.sh removed and bin/flow-worker-mode.sh not executable; two questions open in the clone for the resume block"
+fm_qseed "$(fm_wt 7)"
+e2e_copy_plugin "$E2E_PLUGIN_DIR" "$E2E_DIR/plugin" || _e2e_result fail "copied the plugin"
+E2E_ACTIVE_PLUGIN="$E2E_DIR/plugin"
+rm -f "$E2E_ACTIVE_PLUGIN/bin/flow-ask-policy.sh"
+chmod a-x "$E2E_ACTIVE_PLUGIN/bin/flow-worker-mode.sh"
+e2e_expect_equal "absent no" "$([ -e "$E2E_ACTIVE_PLUGIN/bin/flow-ask-policy.sh" ] && echo present || echo absent) $([ -x "$E2E_ACTIVE_PLUGIN/bin/flow-worker-mode.sh" ] && echo yes || echo no)" "flow-ask-policy.sh in the copy; flow-worker-mode.sh executable"
+printf 'plugin: a copy without bin/flow-ask-policy.sh, bin/flow-worker-mode.sh mode a-x\n' | _e2e_art
+# Every other fence whose text runs flow-worker-mode.sh (the factory-mode
+# fences of the commands and skills), one file each under $E2E_DIR/wm, named
+# <path with / as %>#<n>: the n-th such fence of the file. At this commit
+# there is none; the lead adds the W4 fences' markers to FM_HALT_SITES or
+# they are found here.
+FM_WM="$E2E_DIR/wm"
+mkdir -p "$FM_WM"
+"$(fe_python)" -I - "$E2E_ACTIVE_PLUGIN" "$FM_WM" <<'PY' || _e2e_result fail "read the fences that run flow-worker-mode.sh"
+import glob, os, re, sys
+root, out = sys.argv[1], sys.argv[2]
+files = sorted(glob.glob(os.path.join(root, "commands", "*.md")) + glob.glob(os.path.join(root, "skills", "*", "SKILL.md")))
+for path in files:
+    rel = os.path.relpath(path, root)
+    lines = open(path, encoding="utf-8").read().split("\n")
+    i, n = 0, 0
+    while i < len(lines):
+        m = re.match(r"^([ \t]*)```(!|bash)[ \t]*$", lines[i])
+        if not m:
+            i += 1
+            continue
+        ind, body = m.group(1), []
+        i += 1
+        while i < len(lines) and not re.match(r"^[ \t]*```[ \t]*$", lines[i]):
+            body.append(lines[i][len(ind):] if lines[i].startswith(ind) else lines[i])
+            i += 1
+        i += 1
+        text = "\n".join(body) + "\n"
+        if "flow-worker-mode.sh" not in text:
+            continue
+        if re.search(r"^[ \t]*# (ASK_POLICY_BLOCK|RESUME_QUESTIONS_BLOCK)_BEGIN$", text, re.M):
+            continue
+        n += 1
+        with open(os.path.join(out, "%s#%d" % (rel.replace("/", "%"), n)), "w", encoding="utf-8") as w:
+            w.write(text)
+PY
+FM_NWM=$(find "$FM_WM" -type f | wc -l | tr -d ' ')
+printf 'other fences that run flow-worker-mode.sh: %s\n' "$FM_NWM" | _e2e_art
+# fm_porc — the porcelain status of the clone and of the main checkout.
+fm_porc() {
+  _fe_in_scratch git -C "$(fm_wt 7)" status --porcelain=v1 --untracked-files=all
+  printf '%s\n' "--- main"
+  _fe_in_scratch git -C "$FM_MAIN" status --porcelain=v1 --untracked-files=all
+}
+# fm_want_stopped <what> <porcelain before> — stdout's last line is the stop
+# line, so nothing follows it; no FACTORY_MODE=on line; nothing changed.
+fm_want_stopped() {
+  e2e_expect_equal "$FM_STOP" "$(printf '%s\n' "$E2E_OUT" | tail -n 1)" "($1) the last line of stdout"
+  e2e_expect_no_line "FACTORY_MODE=on"
+  e2e_expect_equal "$2" "$(fm_porc)" "($1) the porcelain status of the clone and the main checkout"
+}
+if fm_run FM-HALT4; then
+  e2e_describe "(FM-HALT4) job 7's eight worker variables, from its clone: each listed reader, then each other fence that runs flow-worker-mode.sh (with the argument 7)"
+  for FM_S in $FM_HALT_SITES; do
+    e2e_expect_equal 1 "$(cd "$E2E_ACTIVE_PLUGIN" && flow_block "${FM_S%%:*}" "${FM_S#*:}" 2>/dev/null | grep -c 'bin/flow-worker-mode.sh')" "($FM_S) the block runs flow-worker-mode.sh in its fallback"
+    FM_BEFORE=$(fm_porc)
+    # shellcheck disable=SC2046
+    fm_site "$(fm_wt 7)" "$FM_S" $(fm_vars7)
+    fm_want_halt "$FM_S"
+    fm_want_stopped "$FM_S" "$FM_BEFORE"
+  done
+  for FM_P in "$FM_WM"/*; do
+    [ -f "$FM_P" ] || continue
+    FM_KEY=$(basename "$FM_P" | tr '%' '/')
+    cp "$FM_P" "$E2E_DIR/fence.sh.raw"
+    FM_BEFORE=$(fm_porc)
+    FM_KEEP="$E2E_REPO"; E2E_REPO="$(fm_wt 7)"
+    # shellcheck disable=SC2046
+    _e2e_run_code "$FM_KEY" 7 $(fm_vars7)
+    E2E_REPO="$FM_KEEP"
+    fm_want_stopped "$FM_KEY" "$FM_BEFORE"
+  done
+fi
+if fm_run FM-HALT5; then
+  e2e_describe "(FM-HALT5) the same plugin copy with no worker variable, from the clone: each reader attended, as before"
+  for FM_S in $FM_HALT_SITES; do
+    fm_site "$(fm_wt 7)" "$FM_S"
+    fm_want_attended "$FM_S"
+  done
+fi
 fi
 
 # ---------------------------------------------------------------- FM-TG1
@@ -770,6 +1074,315 @@ fm_live3 0 "$FM_U" "two live job documents" '{"jobs":['"$FM_J"'],"unreadable":[]
 fm_live3 3 "factory: unavailable (status_failed exit=3)" "status exits 3 with no refusal line" ''
 fm_live3 3 "factory: unavailable (status_failed exit=3)" "status exits 3 after printing a live job document" '{"jobs":['"$FM_J"'],"unreadable":[]}'
 e2e_expect_equal 11 "$(wc -l < "$FM_SB/status-args.log" | tr -d ' ')" "calls of the stand-in"
+fi
+
+# ---------------------------------------------------------------- FM-OFF1
+# Off-mode identity (design-step D-31, design Invariant 1, AC1): with no worker
+# variable set, every fence of the commands and skills factory mode changes
+# prints, on stdout and stderr, what it prints at the base commit, with the
+# same exit status, whether flow.factory.enabled is unset or true with no job
+# for the issue.
+#
+# The base is a constant, the origin/main this branch started from, never the
+# live merge-base. A later pull request that changes these fences on purpose
+# re-pins FM_OFF_BASE to a commit whose output it accepts, or removes this
+# scenario; it does not edit the masks to hide the change.
+FM_OFF_BASE=57c9667b
+FM_OFF_FILES="commands/start.md commands/pr.md commands/commit.md commands/review.md commands/address.md commands/resolve.md commands/merge.md commands/setup.md commands/goal.md commands/resume.md skills/specification-capture/SKILL.md skills/branch-and-task-management/SKILL.md skills/feedback-resolution/SKILL.md skills/merge-conflict-resolution/SKILL.md"
+# Fences that are not run, each <file> TAB <text on a line of the fence> TAB
+# <reason>. Each must name exactly one fence on each side.
+FM_OFF_SKIP='commands/start.md	git checkout -b "feature/issue-${ISSUE_NUM}-{kebab-desc}"	the branch description {kebab-desc} is the model'"'"'s
+commands/start.md	S1_INPUT='"'"'{the path mktemp printed}'"'"'	S1_INPUT and ISSUE_NUM are written in by the model
+commands/start.md	S1_INPUT='"'"'{the path the second mktemp printed}'"'"'	S1_INPUT, ISSUE_NUM and RUN_ID are written in by the model
+commands/commit.md	S1_INPUT='"'"'{the path mktemp printed}'"'"'	S1_INPUT is written in by the model
+commands/commit.md	S1_INPUT='"'"'{the path the second mktemp printed}'"'"'	S1_INPUT and ISSUE_NUM are written in by the model
+commands/commit.md	git commit -F <the checked message file>	the message file is the model'"'"'s
+commands/review.md	repos/<OWNER/NAME>/pulls/<PR_NUMBER>/files	the repository, pull request and goal path are written in by the model
+commands/review.md	# Pseudocode (apply per facet	pseudocode the model applies, not a shell script
+commands/review.md	gh issue create --title "{title}"	the title, body and labels are the model'"'"'s
+commands/address.md	gh issue create --title "{title}"	the title, body and labels are the model'"'"'s
+commands/address.md	--add-reviewer @{reviewer}	the reviewer is the model'"'"'s
+commands/resolve.md	git checkout <headRefName>	the branch names are written in by the model
+commands/merge.md	gh pr merge {PR_NUMBER}	the pull request, repository, strategy and branch flag are written in by the model
+commands/goal.md	--arg v "<verdict>"	the verdict fields are the model'"'"'s
+commands/setup.md	npm i -g @vtsls/language-server typescript	it installs language servers on the machine running the test
+skills/branch-and-task-management/SKILL.md	git checkout -b "feature/issue-{N}-{desc}"	the issue number and description are the model'"'"'s'
+# Fences that exist on one side only, each <file> TAB <base|head> TAB <text
+# on a line of the fence> TAB <reason>. None at this commit.
+FM_OFF_ONE_SIDE=''
+# The masks applied to both sides before they are compared, besides the
+# scratch root and the two plugin roots (both <plugin>), each with its
+# reason; the regular expressions are in fm_off_norm.
+#   <time>      a UTC time as date -u writes it in RUN_ID and in records
+#               (%Y-%m-%dT%H%M%SZ, %Y-%m-%dT%H:%M:%SZ, %Y-%m-%dT%H-%M-%SZ)
+#   <qid>       a question id: q-<UTC time>-<6 hex>
+#   <tmp>       a mktemp name below the scenario's TMPDIR: tmp.<random>,
+#               or a template's X run filled in
+FM_OFF_DATE="2026-11-16T00:00:00Z"
+
+# fm_off_extract <base root> <head root> <file> <out dir> — the fences of
+# <file> on each side, under <out dir>/base and <out dir>/head, and the plan
+# <out dir>/plan: one line per fence pair, run <TAB> key <TAB> base path
+# <TAB> head path <TAB> args (1 when the text names $ARGUMENTS or $N); skip
+# <TAB> key <TAB> reason; or error <TAB> text.
+fm_off_extract() {
+  "$(fe_python)" -I - "$@" "$FM_OFF_SKIP" "$FM_OFF_ONE_SIDE" <<'PY'
+import os, re, sys
+broot, hroot, rel, out, skip, one = sys.argv[1:7]
+def fences(root):
+    path = os.path.join(root, rel)
+    lines = open(path, encoding="utf-8").read().split("\n")
+    res, i, count = [], 0, {}
+    while i < len(lines):
+        m = re.match(r"^([ \t]*)```(!|bash)[ \t]*$", lines[i])
+        if not m:
+            i += 1
+            continue
+        ind, kind, body = m.group(1), m.group(2), []
+        i += 1
+        while i < len(lines) and not re.match(r"^[ \t]*```[ \t]*$", lines[i]):
+            body.append(lines[i][len(ind):] if lines[i].startswith(ind) else lines[i])
+            i += 1
+        i += 1
+        text = "\n".join(body) + "\n"
+        mk = re.search(r"^[ \t]*# ([A-Z0-9_]+)_BEGIN[ \t]*$", text, re.M)
+        if mk:
+            key = "%s:%s" % (kind, mk.group(1))
+        else:
+            count[kind] = count.get(kind, 0) + 1
+            key = "%s#%d" % (kind, count[kind])
+        res.append((key, text))
+    return res
+errors, plan = [], []
+sides = {"base": fences(broot), "head": fences(hroot)}
+for side, fs in sides.items():
+    keys = [k for k, _ in fs]
+    for k in sorted(set(keys)):
+        if keys.count(k) > 1:
+            errors.append("%s: the %s side has two fences keyed %s" % (rel, side, k))
+    os.makedirs(os.path.join(out, side), exist_ok=True)
+    for n, (k, t) in enumerate(fs, 1):
+        with open(os.path.join(out, side, str(n)), "w", encoding="utf-8") as w:
+            w.write(t)
+skips = [l.split("\t") for l in skip.split("\n") if l.strip()]
+ones = [l.split("\t") for l in one.split("\n") if l.strip()]
+def find(side, text):
+    return [k for k, t in sides[side] if text in t]
+skipped = {}
+for f, text, reason in skips:
+    if f != rel:
+        continue
+    for side in ("base", "head"):
+        hit = find(side, text)
+        if len(hit) != 1:
+            errors.append("%s: the skip list's '%s' names %d fences on the %s side" % (rel, text, len(hit), side))
+        else:
+            skipped.setdefault(hit[0], reason)
+alone = {}
+for f, side, text, reason in ones:
+    if f != rel:
+        continue
+    hit = find(side, text)
+    if len(hit) != 1:
+        errors.append("%s: the one-side list's '%s' names %d fences on the %s side" % (rel, text, len(hit), side))
+    else:
+        alone[(side, hit[0])] = reason
+bpos = {k: n for n, (k, _) in enumerate(sides["base"], 1)}
+hpos = {k: n for n, (k, _) in enumerate(sides["head"], 1)}
+for side, other in (("base", hpos), ("head", bpos)):
+    for k, _ in sides[side]:
+        if k not in other and (side, k) not in alone:
+            errors.append("%s: fence %s is on the %s side only and not in the one-side list" % (rel, k, side))
+for (side, k), reason in sorted(alone.items()):
+    plan.append("alone\t%s\t%s: %s" % (k, side, reason))
+for k, t in sides["head"]:
+    if k not in bpos:
+        continue
+    if k in skipped:
+        plan.append("skip\t%s\t%s" % (k, skipped[k]))
+        continue
+    args = int(bool(re.search(r"\$ARGUMENTS|\$[0-9]", t + sides["base"][bpos[k] - 1][1])))
+    plan.append("run\t%s\t%s\t%s\t%d" % (k, os.path.join(out, "base", str(bpos[k])), os.path.join(out, "head", str(hpos[k])), args))
+with open(os.path.join(out, "plan"), "w", encoding="utf-8") as w:
+    for e in errors:
+        w.write("error\t%s\n" % e)
+    for p in plan:
+        w.write(p + "\n")
+PY
+}
+
+# fm_off_norm <raw file> <plugin root> — the raw records with the scratch
+# root, the plugin root and the volatile values above masked, on stdout.
+fm_off_norm() {
+  "$(fe_python)" -I - "$1" "$2" "$E2E_ROOT" "$(cd "$E2E_ROOT" && pwd -P)" "$E2E_DIR/tmp" <<'PY'
+import re, sys
+raw, plugin, root, real, tmp = sys.argv[1:6]
+t = open(raw, encoding="utf-8", errors="surrogateescape").read()
+for p, tok in sorted(((tmp, "<tmp>"), (plugin, "<plugin>"), ("/private" + root, "<scratch>"), (root, "<scratch>"), (real, "<scratch>")),
+                     key=lambda x: -len(x[0])):
+    t = t.replace(p, tok)
+t = re.sub(r"q-\d{8}T\d{6}Z-[0-9a-f]{6}", "<qid>", t)
+t = re.sub(r"\d{4}-\d\d-\d\dT\d\d(:?\d\d:?\d\d|-\d\d-\d\d)(\.\d+)?Z", "<time>", t)
+t = re.sub(r"<tmp>/[^\s'\"/:]*", "<tmp>/<name>", t)
+sys.stdout.write(t)
+PY
+}
+
+# fm_off_seed <setting> — move the last repository, HOME, origin and TMPDIR
+# aside (one folder per seeding, so nothing is deleted while the scenario
+# runs) and make them again at the same paths: the repository on main with
+# one commit at FM_OFF_DATE, a local bare origin, on branch
+# feature/issue-7-off-mode. Setting u: flow.factory.enabled unset; t: true,
+# with a probe record and no job, so status lists no job for any issue.
+fm_off_seed() {
+  local d art="$E2E_ARTIFACT"
+  FM_OFF_N=$((FM_OFF_N + 1))
+  mkdir -p "$E2E_DIR/old/$FM_OFF_N"
+  for d in repo home origin.git tmp; do
+    [ -e "$E2E_DIR/$d" ] && mv "$E2E_DIR/$d" "$E2E_DIR/old/$FM_OFF_N/$d"
+  done
+  mkdir -p "$E2E_HOME" "$E2E_DIR/tmp"
+  fe_user_site
+  : > "$E2E_GH/unhandled.log"
+  : > "$E2E_DIR/claude-calls.log"
+  E2E_REPO="$E2E_DIR/repo"
+  mkdir -p "$E2E_REPO"
+  (
+    _e2e_git_env
+    export GIT_AUTHOR_DATE="$FM_OFF_DATE" GIT_COMMITTER_DATE="$FM_OFF_DATE"
+    cd "$E2E_REPO" || exit 1
+    git init -q --initial-branch=main && git config user.email e2e@example.invalid && git config user.name e2e \
+      && git config commit.gpgsign false && printf 'e2e\n' > README.md && git add README.md && git commit -q -m init
+  ) || _e2e_result fail "seeded the scratch repository"
+  # The seeding writes the same lines on every call: they go to no artifact.
+  E2E_ARTIFACT=/dev/null
+  fe_origin_local main
+  _fe_in_scratch git checkout -q -b feature/issue-7-off-mode || _e2e_result fail "made the feature branch"
+  if [ "$1" = t ]; then
+    E2E_ACTIVE_PLUGIN="$E2E_PLUGIN_DIR"
+    fe_record
+    fe_enable
+  fi
+  E2E_ARTIFACT="$art"
+}
+
+# fm_off_side <side> <root> <plan> <argument> <raw out> — run each fence of
+# the plan in order from one side's tree, under each shell, with stdin
+# /dev/null, TMPDIR the scenario's tmp folder and fixed git dates; append
+# each run's exit status, stdout and stderr to <raw out>, then the gh calls
+# no fixture answered, the claude calls and the repository's status.
+fm_off_side() {
+  local side="$1" root="$2" plan="$3" arg="$4" raw="$5" kind key bp hp args src sh art="$E2E_ARTIFACT"
+  E2E_ACTIVE_PLUGIN="$root"
+  : > "$raw"
+  while IFS='	' read -r kind key bp hp args; do
+    [ "$kind" = run ] || continue
+    src="$bp"; [ "$side" = head ] && src="$hp"
+    ARG="$arg" "$(fe_python)" -I -c '
+import os, re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+raw = os.environ["ARG"]
+args = raw.split()
+def nth(m):
+    n = int(m.group(1))
+    return args[n] if n < len(args) else m.group(0)
+text = re.sub(r"\$ARGUMENTS\[(\d+)\]", nth, text)
+text = text.replace("$ARGUMENTS", raw)
+text = re.sub(r"\$(\d+)", nth, text)
+sys.stdout.write(text)
+' "$src" > "$E2E_DIR/off-fence.sh" < /dev/null
+    for sh in $E2E_FENCE_SHELLS; do
+      E2E_ARTIFACT=/dev/null
+      _e2e_exec env TMPDIR="$E2E_DIR/tmp" GIT_AUTHOR_DATE="$FM_OFF_DATE" GIT_COMMITTER_DATE="$FM_OFF_DATE" \
+        "$sh" "$E2E_DIR/off-fence.sh" < /dev/null
+      E2E_ARTIFACT="$art"
+      printf '=== %s under %s\n--- exit %s\n--- stdout\n%s\n--- stderr\n%s\n' "$key" "$sh" "$E2E_RC" "$E2E_OUT" "$E2E_ERR" >> "$raw"
+    done
+  done < "$plan"
+  {
+    printf '=== gh calls no fixture answered\n'; cat "$E2E_GH/unhandled.log"
+    printf '=== claude calls\n'; cat "$E2E_DIR/claude-calls.log"
+    printf '=== repository status\n'; _fe_in_scratch git status --porcelain=v1 --untracked-files=all
+  } >> "$raw"
+}
+
+if fm_run FM-OFF1; then
+_flow_test_begin "factory mode: with no worker variable every fence of the changed commands and skills prints what it printed at the base commit (FM-OFF1, D-31, AC1)"
+_fe_cleanup
+e2e_new fm-off1-identity
+# Source: design-step D-31 and design Invariant 1 (off mode is unchanged:
+# byte-for-byte the base commit's stdout, stderr and exit status, each side
+# with its own plugin tree; the base commit's own output with its own
+# scripts is the definition of "as before"). e2e_new, not fe_new: the
+# fences run against e2e.sh's gh stub, which answers from fixtures and logs
+# every other call.
+e2e_describe "base $FM_OFF_BASE (git archive of plugins/flow, without tests/ and evals/) against this tree; files: $FM_OFF_FILES; each file's fences in file order under: $E2E_FENCE_SHELLS; arguments 7 and 12 (12 only for a file whose fences name the arguments); flow.factory.enabled unset (u) and true with a probe record and no job (t); stdin /dev/null; no worker variable"
+FM_OFF_N=0
+FM_OB="$E2E_DIR/base"
+mkdir -p "$FM_OB"
+if ! (cd "$REPO_ROOT" && command git archive "$FM_OFF_BASE" plugins/flow ':(exclude)plugins/flow/tests' ':(exclude)plugins/flow/evals') | tar -x -C "$FM_OB"; then
+  _e2e_result fail "unpacked $FM_OFF_BASE:plugins/flow (the base commit must be in this clone's history)"
+fi
+FM_OBR="$FM_OB/plugins/flow"
+e2e_expect_equal yes "$([ -x "$FM_OBR/bin/cascade-resolve.sh" ] && echo yes || echo no)" "the base tree has an executable bin/cascade-resolve.sh"
+printf 'skipped fences:\n%s\none side only:\n%s\n' "$FM_OFF_SKIP" "${FM_OFF_ONE_SIDE:-(none)}" | _e2e_art
+# The gh answers of the pull request paths (review, address, resolve, merge
+# with the argument 12) and of the issue paths (7); every other call is
+# logged and compared.
+e2e_gh_fixture user '{"login":"e2e-user"}'
+e2e_gh_fixture auth 'Logged in to github.com account e2e-user'
+e2e_gh_fixture repo '{"nameWithOwner":"flow-e2e/scratch","name":"scratch","owner":{"login":"flow-e2e"},"defaultBranchRef":{"name":"main"},"url":"https://github.com/flow-e2e/scratch","isPrivate":false}'
+e2e_gh_fixture issue-7 '{"number":7,"title":"Off mode","body":"Text.","state":"OPEN","labels":[],"assignees":[],"author":{"login":"e2e-user"}}'
+e2e_gh_fixture issue-12 '{"number":12,"title":"Off mode","body":"Text.","state":"OPEN","labels":[],"assignees":[],"author":{"login":"e2e-user"}}'
+e2e_gh_fixture pr-12 '{"number":12,"baseRefName":"main","statusCheckRollup":[]}'
+e2e_gh_fixture pr-head-12 '{"headRefName":"feature/issue-7-off-mode","headRefOid":"0000000000000000000000000000000000000000"}'
+e2e_gh_fixture pr-reviews-12 '{"reviews":[]}'
+e2e_gh_fixture reviews-12 '[]'
+e2e_gh_fixture comments-12 '[]'
+e2e_gh_fixture pull-comments-12 '[]'
+FM_OFF_ALL=0
+for FM_F_REL in $FM_OFF_FILES; do
+  FM_FX="$E2E_DIR/fx/$(printf '%s' "$FM_F_REL" | tr '/' '%')"
+  mkdir -p "$FM_FX"
+  fm_off_extract "$FM_OBR" "$E2E_PLUGIN_DIR" "$FM_F_REL" "$FM_FX" || _e2e_result fail "$FM_F_REL: read the fences"
+  while IFS='	' read -r FM_K FM_A FM_B; do
+    [ "$FM_K" = error ] && _e2e_result fail "$FM_A"
+  done < "$FM_FX/plan"
+  { printf '%s:\n' "$FM_F_REL"; grep -v '^error' "$FM_FX/plan" | cut -f1,2,3 | sed -e "s|$FM_FX/||g" -e 's/^/  /'; } | _e2e_art
+  FM_ARGSETS=7
+  awk -F'\t' '$1 == "run" && $5 == 1 { f = 1 } END { exit !f }' "$FM_FX/plan" && FM_ARGSETS="7 12"
+  for FM_ARG in $FM_ARGSETS; do
+    for FM_SET in u t; do
+      FM_TAG="$(printf '%s' "$FM_F_REL" | tr '/' '%') arg=$FM_ARG set=$FM_SET"
+      # The seeding is shown repeatable once per file and setting: the base
+      # side runs twice with the argument 7.
+      FM_SIDES="base1 head"; [ "$FM_ARG" = 7 ] && FM_SIDES="base1 base2 head"
+      for FM_SIDE in $FM_SIDES; do
+        fm_off_seed "$FM_SET"
+        FM_ROOT="$FM_OBR"; [ "$FM_SIDE" = head ] && FM_ROOT="$E2E_PLUGIN_DIR"
+        fm_off_side "${FM_SIDE%[12]}" "$FM_ROOT" "$FM_FX/plan" "$FM_ARG" "$FM_FX/raw-$FM_ARG-$FM_SET-$FM_SIDE"
+        fm_off_norm "$FM_FX/raw-$FM_ARG-$FM_SET-$FM_SIDE" "$FM_ROOT" > "$FM_FX/norm-$FM_ARG-$FM_SET-$FM_SIDE"
+      done
+      FM_OFF_ALL=$((FM_OFF_ALL + 1))
+      FM_RUNS=$(grep -c '^=== .* under ' "$FM_FX/norm-$FM_ARG-$FM_SET-base1")
+      # The seeding is repeatable: two base runs give the same text.
+      if [ "$FM_ARG" != 7 ]; then :
+      elif cmp -s "$FM_FX/norm-$FM_ARG-$FM_SET-base1" "$FM_FX/norm-$FM_ARG-$FM_SET-base2"; then
+        _e2e_result pass "$FM_TAG: two base runs print the same ($FM_RUNS fence runs)"
+      else
+        diff "$FM_FX/norm-$FM_ARG-$FM_SET-base1" "$FM_FX/norm-$FM_ARG-$FM_SET-base2" | head -n 40 | _e2e_art
+        _e2e_result fail "$FM_TAG: two base runs print the same"
+      fi
+      if cmp -s "$FM_FX/norm-$FM_ARG-$FM_SET-base1" "$FM_FX/norm-$FM_ARG-$FM_SET-head"; then
+        _e2e_result pass "$FM_TAG: this tree prints what $FM_OFF_BASE prints ($FM_RUNS fence runs, sha256 $(_e2e_sha256 "$FM_FX/norm-$FM_ARG-$FM_SET-head" | cut -c1-16))"
+      else
+        diff "$FM_FX/norm-$FM_ARG-$FM_SET-base1" "$FM_FX/norm-$FM_ARG-$FM_SET-head" | head -n 60 | _e2e_art
+        _e2e_result fail "$FM_TAG: this tree prints what $FM_OFF_BASE prints"
+      fi
+    done
+  done
+done
+e2e_expect_equal yes "$([ "$FM_OFF_ALL" -ge 28 ] && echo yes || echo no)" "comparisons made ($FM_OFF_ALL)"
 fi
 
 # An id that names no scenario is reported in a scenario of its own, so the

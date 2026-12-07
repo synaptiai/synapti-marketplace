@@ -22,7 +22,9 @@
 #      is attended whatever the repository says
 #   A6 a pipeline preflight, or the preflight of /flow:merge, /flow:setup,
 #      /flow:goal or /flow:resume, does not print the policy, or prints the
-#      wrong one
+#      wrong one; in a factory worker whose job context is invalid it prints
+#      no stop line after ASK_POLICY=halt, or in a valid one it is not
+#      autonomous (design-step D-05)
 #   A7 a place in commands/ or skills/ that tells the agent to ask carries no
 #      class, so nobody can tell whether autonomous mode may drop it; or the
 #      scan sees only lines that name AskUserQuestion, so a place that says
@@ -356,6 +358,36 @@ ap_expect_worker_deny() {
   e2e_expect_equal "PreToolUse deny" "$(printf '%s' "$E2E_OUT" | jq -r '.hookSpecificOutput | "\(.hookEventName) \(.permissionDecision)"' 2>/dev/null)" "the hook's decision"
   e2e_expect_equal "$AP_REASON" "$(printf '%s' "$E2E_OUT" | jq -r '.hookSpecificOutput.permissionDecisionReason' 2>/dev/null)" "the deny reason (D-05's fixed text)"
 }
+
+# --- the preflights in a factory worker (A6) ---------------------------------
+# Expected values: design-step D-05 (in a worker the block prints
+# ASK_POLICY=halt and then the line `factory context invalid; stopping` when
+# the job context is not valid, and ASK_POLICY=autonomous with no stop line
+# when it is; the project settings are not read in a worker, D-04).
+for cmd in start pr address review commit resolve merge setup goal resume; do
+  _flow_test_begin "ask-preflight-$cmd-halt"
+  e2e_new "ask-preflight-$cmd-halt"
+  e2e_describe "/flow:$cmd preflight with job 7's worker variables set and no factory (context invalid), autonomous: true in the project settings: ASK_POLICY=halt, then the stop line, and nothing else (A6, D-05)"
+  _policy_repo true
+  # shellcheck disable=SC2046
+  e2e_run_block $(ap_vars) "commands/$cmd.md" ASK_POLICY_BLOCK
+  e2e_expect_equal "### Ask Policy
+ASK_POLICY=halt
+factory context invalid; stopping" "$E2E_OUT" "the block's stdout"
+  e2e_expect_clean_edges
+
+  _flow_test_begin "ask-preflight-$cmd-worker-autonomous"
+  fe_new "ask-preflight-$cmd-worker-autonomous"
+  e2e_describe "/flow:$cmd preflight from job 7's clone with a valid job context and its eight worker variables, autonomous: false in the clone's settings: ASK_POLICY=autonomous and no stop line (A6, D-04, D-05)"
+  ap_seed
+  mkdir -p "$(ap_wt 7)/.claude"
+  printf '{"autonomous":false}\n' > "$(ap_wt 7)/.claude/settings.flow.json"
+  # shellcheck disable=SC2046
+  ap_in "$(ap_wt 7)" e2e_run_block $(ap_vars) "commands/$cmd.md" ASK_POLICY_BLOCK
+  e2e_expect_equal "### Ask Policy
+ASK_POLICY=autonomous" "$E2E_OUT" "the block's stdout"
+  e2e_expect_clean_edges
+done
 
 # AP-W1
 _flow_test_begin "ask-worker-valid-autonomous"

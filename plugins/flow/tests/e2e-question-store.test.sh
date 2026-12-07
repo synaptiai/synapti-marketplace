@@ -32,6 +32,9 @@
 #      it was stored with: a default question asked as a decision gets past
 #      the autonomous policy, a permission asked as a decision is labeled
 #      wrong, and a record with no class is lifted past the policy
+#   Q13h in a factory worker whose job context is invalid, /flow:resume
+#      shows the open questions (STATE=open, QUESTION= lines) instead of
+#      stopping before them with ASK_POLICY=halt (design-step D-05)
 #   Q14 answer or withdraw in a repository where no question was ever stored
 #      exits 2 (a broken store) instead of 3 (no such question), so a caller
 #      cannot tell a mistyped id from a broken store
@@ -320,6 +323,31 @@ e2e_expect_line "ASK=$C_DEC|flow:decision"
 e2e_expect_line "ASK=$C_PERM|flow:permission"
 e2e_expect_line "ASK=$C_DEF|ask"
 e2e_expect_line "ASK=$C_NONE|ask"
+e2e_expect_clean_edges
+
+_q_case q-resume-halt "/flow:resume in a factory worker whose job context is invalid prints ASK_POLICY=halt and the stop line, and no STATE= or QUESTION= line, with two questions open (Q13h)"
+# Source: design-step D-05 (RESUME_QUESTIONS_BLOCK: the policy is read
+# above the STATE=open line; on halt the block prints ASK_POLICY=halt and
+# `factory context invalid; stopping` and exits 0 before any STATE= or
+# QUESTION= line). The questions are stored with no worker variable set;
+# the block then runs with job 7's three worker variables and no factory.
+# A question id holds the time it was stored, so the adds write to no
+# artifact and the block's output (which must name no question) is the
+# record.
+Q_ART="$E2E_ARTIFACT"; E2E_ARTIFACT=/dev/null
+_add --run 2026-11-07T00-00-00Z-r; Q_H1=$(_id)
+Q_CLASS=default _add --run 2026-11-07T00-00-00Z-r; Q_H2=$(_id)
+E2E_ARTIFACT="$Q_ART"
+e2e_expect_equal "yes yes" "$([ -n "$Q_H1" ] && echo yes) $([ -n "$Q_H2" ] && echo yes)" "two questions stored"
+printf 'two open questions of run 2026-11-07T00-00-00Z-r for issue 340: a decision and a default\n' | _e2e_art
+e2e_run_block RUN_ID=2026-11-07T00-00-00Z-r GOAL_ID= FLOW_FACTORY_JOB=issue-7-j1 FLOW_FACTORY_DIRECTIVE=issue-7-j1-build-1 \
+  FLOW_FACTORY_IO="$E2E_DIR/io" commands/resume.md RESUME_QUESTIONS_BLOCK
+e2e_expect_equal 0 "$E2E_RC" "the block's exit status"
+e2e_expect_equal "### Open Questions
+ASK_POLICY=halt
+factory context invalid; stopping" "$E2E_OUT" "the block's stdout"
+e2e_expect_no_out "STATE="
+e2e_expect_no_out "QUESTION="
 e2e_expect_clean_edges
 
 # --- answer and withdraw on an empty store (Q14) ------------------------------
