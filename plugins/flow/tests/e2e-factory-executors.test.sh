@@ -5111,7 +5111,8 @@ EX_FIXED_AT=2026-01-01T00:00:00Z
 # scenario), a local bare origin, issues 7 and 8 labelled by a trusted author,
 # the judge stand-in answering ACCEPT (it prints line n of its file for the
 # n-th claude launch of the scenario, judge or worker, so every line is
-# ACCEPT), the worker stand-in with worker-result success, worker-commit and
+# ACCEPT), the worker stand-in with worker-result success, worker-commit (in
+# build only) and
 # the knobs given, a prompt template for each worker stage the path reaches,
 # and the drain's seam: the 1d-1g facts the path from queued to ready reads
 # (gate_pass, valid_review_at_head, ledger_passes, marker_agreement and
@@ -5141,7 +5142,12 @@ ex_drain_base() {
   fe_world_label 8 flow:factory wrt write 2026-11-16T00:00:00Z
   for i in $(seq 1 30); do acc+=("$EX_ACC"); done
   fe_judge_says "${acc[@]}"
-  fe_worker_says "$EX_OK" worker-commit "$@"
+  # worker-commit only in build (the handoff's lead note): a spec stage may
+  # commit only the journal, and open_pr no code (design-step D-13, D-14).
+  fe_worker_says "$EX_OK" worker-commit@issue-7-j1@build worker-commit@issue-8-j1@build "$@"
+  # Each build's verdict judge passes (design-step D-28): one PASS reply per
+  # verdict launch, more than the drains make.
+  fe_verdict_says PASS PASS PASS PASS PASS PASS PASS PASS
   for i in spec build open_pr; do e2e_plugin_copy "templates/factory/$i.prompt.md" 'RUN: true'; done
   jq -n '{default_unbuilt: false,
           unbuilt: {"*": {gate_pass: true, valid_review_at_head: true, ledger_passes: true,
