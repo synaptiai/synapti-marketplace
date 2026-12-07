@@ -732,16 +732,19 @@ chmod a-x "$E2E_ACTIVE_PLUGIN/bin/flow-worker-mode.sh"
 e2e_expect_equal "absent no" "$([ -e "$E2E_ACTIVE_PLUGIN/bin/flow-ask-policy.sh" ] && echo present || echo absent) $([ -x "$E2E_ACTIVE_PLUGIN/bin/flow-worker-mode.sh" ] && echo yes || echo no)" "flow-ask-policy.sh in the copy; flow-worker-mode.sh executable"
 printf 'plugin: a copy without bin/flow-ask-policy.sh, bin/flow-worker-mode.sh mode a-x\n' | _e2e_art
 # Every other fence whose text runs flow-worker-mode.sh (the factory-mode
-# fences of the commands and skills), one file each under $E2E_DIR/wm, named
-# <path with / as %>#<n>: the n-th such fence of the file. At this commit
-# there is none; the lead adds the W4 fences' markers to FM_HALT_SITES or
-# they are found here.
+# fences of the commands, the skills and the skills' reference files), one
+# file each under $E2E_DIR/wm, named <path with / as %>#<n>: the n-th such
+# fence of the file. The reference files' blocks must be exactly
+# FM_HALT4_REFS (W3-3 moved them out of the skills); the W4 fences' markers
+# are added to FM_HALT_SITES or found here.
+FM_HALT4_REFS="references/branch-and-task-management.md:BTM_FACTORY_PRECONDITIONS references/specification-capture.md:SPEC_FACTORY_DRAFT references/specification-capture.md:SPEC_FACTORY_MARKER references/specification-capture.md:SPEC_FACTORY_REWRITE"
 FM_WM="$E2E_DIR/wm"
 mkdir -p "$FM_WM"
 "$(fe_python)" -I - "$E2E_ACTIVE_PLUGIN" "$FM_WM" <<'PY' || _e2e_result fail "read the fences that run flow-worker-mode.sh"
 import glob, os, re, sys
 root, out = sys.argv[1], sys.argv[2]
-files = sorted(glob.glob(os.path.join(root, "commands", "*.md")) + glob.glob(os.path.join(root, "skills", "*", "SKILL.md")))
+files = sorted(glob.glob(os.path.join(root, "commands", "*.md")) + glob.glob(os.path.join(root, "skills", "*", "SKILL.md"))
+               + glob.glob(os.path.join(root, "references", "*.md")))
 for path in files:
     rel = os.path.relpath(path, root)
     lines = open(path, encoding="utf-8").read().split("\n")
@@ -768,6 +771,9 @@ for path in files:
 PY
 FM_NWM=$(find "$FM_WM" -type f | wc -l | tr -d ' ')
 printf 'other fences that run flow-worker-mode.sh: %s\n' "$FM_NWM" | _e2e_art
+e2e_expect_equal "$FM_HALT4_REFS" "$(for FM_P in "$FM_WM"/references%*; do [ -f "$FM_P" ] || continue
+  printf '%s:%s\n' "$(basename "$FM_P" | tr '%' '/' | sed 's/#[0-9]*$//')" "$(sed -n 's/^# \([A-Z0-9_]*\)_BEGIN$/\1/p' "$FM_P" | head -n 1)"; done | sort | tr '\n' ' ' | sed 's/ $//')" \
+  "the reference-file fences that run flow-worker-mode.sh, by marker"
 # fm_porc — the porcelain status of the clone and of the main checkout.
 fm_porc() {
   _fe_in_scratch git -C "$(fm_wt 7)" status --porcelain=v1 --untracked-files=all
@@ -818,10 +824,13 @@ _flow_test_begin "factory mode: every fence of the changed commands and skills p
 fe_new fm-tg1-fences
 # Source: design-step D-27 (fence text holds none of flow-factory,
 # _flow_factory, /factory in any case, the SPEC_FACTORY_* blocks of
-# specification-capture excepted; no deny in the four settings; no mode
+# specification-capture excepted (they are in
+# references/specification-capture.md, kept there to hold the skill to its
+# 600-word cap, as BTM_FACTORY_PRECONDITIONS is in
+# references/branch-and-task-management.md); no deny in the four settings; no mode
 # record in a repository with no factory); tier-factory.sh rules 1-4;
 # e2e-tier-gate-fences.test.sh:27-33 (every fence of these files is silent).
-FM_FILES="commands/start.md commands/pr.md commands/commit.md commands/review.md commands/address.md commands/resolve.md skills/specification-capture/SKILL.md skills/branch-and-task-management/SKILL.md skills/feedback-resolution/SKILL.md skills/merge-conflict-resolution/SKILL.md"
+FM_FILES="commands/start.md commands/pr.md commands/commit.md commands/review.md commands/address.md commands/resolve.md skills/specification-capture/SKILL.md skills/branch-and-task-management/SKILL.md skills/feedback-resolution/SKILL.md skills/merge-conflict-resolution/SKILL.md references/specification-capture.md references/branch-and-task-management.md"
 e2e_describe "the bash and ! fences of $FM_FILES, each sent to hooks/scripts/tier-gate.sh as a Bash PreToolUse payload: (a) a repository with no factory; (b) a factory folder and flow.factory.enabled true; (c) as (b) with no jq on PATH; (d) the eight variables of a valid job 7, cwd its clone"
 FM_FD="$E2E_DIR/fences"
 mkdir -p "$FM_FD"
@@ -844,13 +853,15 @@ PY
 FM_NF=$(find "$FM_FD" -type f | wc -l | tr -d ' ')
 printf 'fences: %s\n' "$FM_NF" | _e2e_art
 e2e_expect_equal yes "$([ "$FM_NF" -ge 60 ] && echo yes || echo no)" "fences found ($FM_NF)"
+# The reference files' four factory blocks are among the fences read.
+e2e_expect_equal "4 1" "$(cat "$FM_FD"/references%specification-capture.md#* "$FM_FD"/references%branch-and-task-management.md#* 2>/dev/null | grep -cE '^# (SPEC_FACTORY_(MARKER|REWRITE|DRAFT)|BTM_FACTORY_PRECONDITIONS)_BEGIN$') $(cat "$FM_FD"/references%branch-and-task-management.md#* 2>/dev/null | grep -c '^# BTM_FACTORY_PRECONDITIONS_BEGIN$')" "the four reference-file factory blocks read, BTM_FACTORY_PRECONDITIONS among them"
 # The scan half: no fence names the factory, the SPEC_FACTORY_* blocks of
-# specification-capture excepted.
+# references/specification-capture.md excepted.
 for FM_P in "$FM_FD"/*; do
   FM_KEY=$(basename "$FM_P" | tr '%' '/')
   if grep -qi -e 'flow-factory' -e '_flow_factory' -e '/factory' "$FM_P"; then
     case "$FM_KEY" in
-      skills/specification-capture/SKILL.md*) grep -q 'SPEC_FACTORY_' "$FM_P" && continue ;;
+      references/specification-capture.md*) grep -q '^# SPEC_FACTORY_[A-Z]*_BEGIN$' "$FM_P" && continue ;;
     esac
     e2e_expect_equal "no factory name" "names the factory" "the text of $FM_KEY"
   fi
@@ -1088,7 +1099,7 @@ fi
 # re-pins FM_OFF_BASE to a commit whose output it accepts, or removes this
 # scenario; it does not edit the masks to hide the change.
 FM_OFF_BASE=57c9667b
-FM_OFF_FILES="commands/start.md commands/pr.md commands/commit.md commands/review.md commands/address.md commands/resolve.md commands/merge.md commands/setup.md commands/goal.md commands/resume.md skills/specification-capture/SKILL.md skills/branch-and-task-management/SKILL.md skills/feedback-resolution/SKILL.md skills/merge-conflict-resolution/SKILL.md"
+FM_OFF_FILES="commands/start.md commands/pr.md commands/commit.md commands/review.md commands/address.md commands/resolve.md commands/merge.md commands/setup.md commands/goal.md commands/resume.md skills/specification-capture/SKILL.md skills/branch-and-task-management/SKILL.md skills/feedback-resolution/SKILL.md skills/merge-conflict-resolution/SKILL.md references/specification-capture.md references/branch-and-task-management.md"
 # Fences that are not run, each <file> TAB <text on a line of the fence> TAB
 # <reason>. Each must name exactly one fence on each side.
 FM_OFF_SKIP='commands/start.md	git checkout -b "feature/issue-${ISSUE_NUM}-{kebab-desc}"	the branch description {kebab-desc} is the model'"'"'s
@@ -1108,8 +1119,17 @@ commands/goal.md	--arg v "<verdict>"	the verdict fields are the model'"'"'s
 commands/setup.md	npm i -g @vtsls/language-server typescript	it installs language servers on the machine running the test
 skills/branch-and-task-management/SKILL.md	git checkout -b "feature/issue-{N}-{desc}"	the issue number and description are the model'"'"'s'
 # Fences that exist on one side only, each <file> TAB <base|head> TAB <text
-# on a line of the fence> TAB <reason>. None at this commit.
-FM_OFF_ONE_SIDE=''
+# on a line of the fence> TAB <what a head fence prints on stdout with no
+# worker variable, \n between lines, (nothing) for no output> TAB <reason>.
+# A head fence is run on its own in both settings under each shell and must
+# exit 0, print that and nothing on stderr. The two reference files are new
+# since the base (W3-3 moved the factory blocks out of the skills, which hold
+# 600 words at most); their expected lines are design-step D-05's off path:
+# the precondition block prints nothing, each SPEC block one line.
+FM_OFF_ONE_SIDE='references/specification-capture.md	head	# SPEC_FACTORY_MARKER_BEGIN	SPEC_CAPTURE_BLOCK: not_factory_mode	new reference file: the factory block of Step 1
+references/specification-capture.md	head	# SPEC_FACTORY_DRAFT_BEGIN	SPEC_CAPTURE_BLOCK: not_factory_mode	new reference file: the factory block of Step 3
+references/specification-capture.md	head	# SPEC_FACTORY_REWRITE_BEGIN	SPEC_CAPTURE_BLOCK: not_factory_mode	new reference file: the factory block of Step 4
+references/branch-and-task-management.md	head	# BTM_FACTORY_PRECONDITIONS_BEGIN	(nothing)	new reference file: the factory block of the Pre-Conditions'
 # The masks applied to both sides before they are compared, besides the
 # scratch root and the two plugin roots (both <plugin>), each with its
 # reason; the regular expressions are in fm_off_norm.
@@ -1131,6 +1151,8 @@ import os, re, sys
 broot, hroot, rel, out, skip, one = sys.argv[1:7]
 def fences(root):
     path = os.path.join(root, rel)
+    if not os.path.exists(path):
+        return []
     lines = open(path, encoding="utf-8").read().split("\n")
     res, i, count = [], 0, {}
     while i < len(lines):
@@ -1179,22 +1201,26 @@ for f, text, reason in skips:
         else:
             skipped.setdefault(hit[0], reason)
 alone = {}
-for f, side, text, reason in ones:
+for f, side, text, want, reason in ones:
     if f != rel:
         continue
     hit = find(side, text)
     if len(hit) != 1:
         errors.append("%s: the one-side list's '%s' names %d fences on the %s side" % (rel, text, len(hit), side))
     else:
-        alone[(side, hit[0])] = reason
+        alone[(side, hit[0])] = (want, reason)
 bpos = {k: n for n, (k, _) in enumerate(sides["base"], 1)}
 hpos = {k: n for n, (k, _) in enumerate(sides["head"], 1)}
 for side, other in (("base", hpos), ("head", bpos)):
     for k, _ in sides[side]:
         if k not in other and (side, k) not in alone:
             errors.append("%s: fence %s is on the %s side only and not in the one-side list" % (rel, k, side))
-for (side, k), reason in sorted(alone.items()):
-    plan.append("alone\t%s\t%s: %s" % (k, side, reason))
+for (side, k), (want, reason) in sorted(alone.items()):
+    if side == "head":
+        n = [i for i, (kk, _) in enumerate(sides["head"], 1) if kk == k][0]
+        plan.append("alone\t%s\t%s: %s\t%s\t%s" % (k, side, reason, os.path.join(out, "head", str(n)), want))
+    else:
+        plan.append("alone\t%s\t%s: %s" % (k, side, reason))
 for k, t in sides["head"]:
     if k not in bpos:
         continue
@@ -1381,6 +1407,22 @@ for FM_F_REL in $FM_OFF_FILES; do
       fi
     done
   done
+  # Each head-only fence on its own: exit 0, the listed stdout, no stderr.
+  while IFS='	' read -r FM_K FM_A FM_B FM_HP FM_WANT; do
+    [ "$FM_K" = alone ] && [ -n "${FM_HP:-}" ] || continue
+    [ "$FM_WANT" = "(nothing)" ] && FM_WANT=""
+    FM_WANT=$(printf '%b' "$FM_WANT")
+    for FM_SET in u t; do
+      fm_off_seed "$FM_SET"
+      E2E_ACTIVE_PLUGIN="$E2E_PLUGIN_DIR"
+      for FM_SH in $E2E_FENCE_SHELLS; do
+        _e2e_exec env TMPDIR="$E2E_DIR/tmp" "$FM_SH" "$FM_HP" < /dev/null
+        e2e_expect_equal "0|$FM_WANT|" "$E2E_RC|$E2E_OUT|$E2E_ERR" "$FM_F_REL $FM_A set=$FM_SET under $FM_SH (head only, $FM_B): exit status|stdout|stderr"
+      done
+      e2e_expect_equal "" "$(_fe_in_scratch git status --porcelain=v1 --untracked-files=all)" "$FM_F_REL $FM_A set=$FM_SET: the repository's status after it"
+      FM_OFF_ALL=$((FM_OFF_ALL + 1))
+    done
+  done < "$FM_FX/plan"
 done
 e2e_expect_equal yes "$([ "$FM_OFF_ALL" -ge 28 ] && echo yes || echo no)" "comparisons made ($FM_OFF_ALL)"
 fi
