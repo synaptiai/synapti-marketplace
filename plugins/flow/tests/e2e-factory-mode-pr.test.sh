@@ -482,6 +482,57 @@ e2e_expect_equal "git push -u origin HEAD" "$(e2e_fence "$E2E_PLUGIN_DIR/$MP_PR_
 e2e_expect_equal 'gh pr create --title "$TITLE" --body "$BODY"' "$(e2e_fence "$E2E_PLUGIN_DIR/$MP_PR_MD" 'gh pr create')" "the create fence at column 0"
 fi
 
+# ---------------------------------------------------------------- MP-EXC1
+if mp_run MP-EXC1; then
+_flow_test_begin "pr.md Phase 1 in a worker reads the review exceptions at origin/<default> from git, with no gh api commits call; with no worker variable it still resolves the ref on GitHub (MP-EXC1, D-24)"
+fe_new mp-exc1-pr-exceptions
+# Source: design-step D-24 (a worker's gh reads are repo view, issue view
+# --json state, pr list --head, auth status and api user; a commits read is
+# not one of them, and the P1 stand-in does not answer it);
+# bin/flow-review-exceptions.sh's header (--base-oid with --base-ref reads
+# the file at that commit with git and keeps the default-branch check);
+# review.md's factory branch, which passes the same two flags. The expected
+# row is the one written below, on origin/main only.
+e2e_describe "job 7's clone in a valid worker context; origin/main moved to a commit that adds .flow/review-exceptions.md with one row, the feature branch without it; gh answers repo view (flow-e2e/scratch, default branch main); Phase 1 of $MP_PR_MD from the clone (a) with the eight variables, (b) with none"
+mp_seed
+MP_EXC_ROW='| no-trailing-newline-check | src/** | the generator owns newlines | PR #3 |'
+mp_git "$MP_WT" checkout -q -b mp-base origin/main
+mkdir -p "$MP_WT/.flow"
+printf '| Rule | Scope (path glob) | Why | Source |\n|---|---|---|---|\n%s\n' "$MP_EXC_ROW" > "$MP_WT/.flow/review-exceptions.md"
+mp_git "$MP_WT" add -f .flow/review-exceptions.md
+mp_git "$MP_WT" commit -q -m "exceptions on the base"
+MP_BASE_OID=$(mp_git "$MP_WT" rev-parse HEAD)
+mp_git "$MP_WT" update-ref refs/remotes/origin/main "$MP_BASE_OID"
+mp_git "$MP_WT" checkout -q feature/issue-7-x-2
+mp_git "$MP_WT" branch -q -D mp-base
+fe_mask_text "$MP_BASE_OID" "<origin/main>"
+printf 'origin/main: a commit adding .flow/review-exceptions.md with the row %s\n' "$MP_EXC_ROW" | _e2e_art
+printf '%s\n' "flow-e2e/scratch" > "$E2E_BIN/fe-gh/repo_view_--json_nameWithOwner_--jq_.nameWithOwner.json"
+printf '%s\n' "main" > "$E2E_BIN/fe-gh/repo_view_--json_defaultBranchRef_--jq_.defaultBranchRef.name.json"
+printf '%s\n' "main" > "$E2E_BIN/fe-gh/repo_view_flow-e2e_scratch_--json_defaultBranchRef_--jq_.defaultBranchRef.name.json"
+# mp_exc_section — the Review Exceptions section of stdout, without its heading.
+mp_exc_section() { printf '%s\n' "$E2E_OUT" | awk '/^### /{ on = ($0 == "### Review Exceptions"); next } on && NF'; }
+
+mp_gh_reset
+mp_in "$MP_WT" e2e_run_fence "${MP_ENV[@]}" "$E2E_ACTIVE_PLUGIN/$MP_PR_MD" '### Branch Context'
+MP_LOG=$(mp_gh_log "a: factory mode")
+e2e_expect_equal 0 "$E2E_RC" "(a) exit status"
+e2e_expect_line "FACTORY_MODE=on"
+MP_EXC=$(mp_exc_section)
+printf 'Review Exceptions section (a):\n%s\n' "$MP_EXC" | _e2e_art
+e2e_expect_equal "EXCEPTIONS_REF=$MP_BASE_OID|STATE=ok|EXCEPTION=no-trailing-newline-check|src/**|the generator owns newlines|PR #3" \
+  "$(printf '%s\n' "$MP_EXC" | grep -E '^(EXCEPTIONS_REF|STATE|EXCEPTION)=' | tr '\n' '|' | sed 's/|$//')" \
+  "(a) the Review Exceptions section: read at origin/main, the row written there"
+e2e_expect_equal "" "$(printf '%s\n' "$MP_LOG" | grep -E '^api .*/commits/')" "(a) gh api commits calls"
+e2e_expect_equal yes "$(mp_has "$MP_LOG" 'repo view flow-e2e/scratch --json defaultBranchRef')" "(a) the helper's default-branch check (gh repo view) is kept"
+
+mp_gh_reset
+mp_in "$MP_WT" e2e_run_fence "$E2E_ACTIVE_PLUGIN/$MP_PR_MD" '### Branch Context'
+MP_LOG=$(mp_gh_log "b: no worker variable")
+e2e_expect_equal 0 "$(printf '%s\n' "$E2E_OUT" | grep -c '^FACTORY_MODE=')" "(b) FACTORY_MODE= lines"
+e2e_expect_equal yes "$(mp_has "$MP_LOG" 'api repos/flow-e2e/scratch/commits/main')" "(b) the ordinary path resolves the default branch with gh api commits (control)"
+fi
+
 # An id that names no scenario is reported in a scenario of its own, so the
 # failure has an artifact to go to even when no scenario ran.
 _mp_unknown=""
