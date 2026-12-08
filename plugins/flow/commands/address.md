@@ -640,12 +640,12 @@ if [ "$SA_GO" = factory ]; then
     printf '%s\n' "FACTORY_INPUT_MISSING=pr-feedback.md" "factory context invalid; stopping"
     exit 1
   fi
-  awk -v want="$COMMENT_ID" -v loc="$SA_TMP/location.txt" -v body="$SA_TMP/body.txt" '
+  awk -v want="$COMMENT_ID" -v loc="$SA_TMP/location.txt" -v txt="$SA_TMP/body.txt" '
     q { if ($(0) == "<<<END_UNTRUSTED_PR_ITEM id=" id ">>>") { q = 0; next }
-        if (hit) print $(0) > body
+        if (hit) print $(0) > txt
         next }
     /^### (review|inline|conversation) [0-9]+ by @[^ ]+ at [^ ]+$/ && NF == 7 { id = $(3); hit = ($(2) == "inline" && id == want); next }
-    id != "" && $(0) == "<<<UNTRUSTED_PR_ITEM id=" id ">>>" { q = 1; if (hit) printf "" > body; next }
+    id != "" && $(0) == "<<<UNTRUSTED_PR_ITEM id=" id ">>>" { q = 1; if (hit) printf "" > txt; next }
     hit && /^path: .* line: [0-9]+$/ { p = substr($(0), 7); sub(/ line: [0-9]+$/, "", p); print p > loc; print $(NF) > loc; next }' "$SA_FEED"
   [ -s "$SA_TMP/location.txt" ] && [ -f "$SA_TMP/body.txt" ] || { SA_WHY=comment-not-found; _sa_skip; }
   SA_PATH=$(sed -n 1p "$SA_TMP/location.txt")
@@ -1437,10 +1437,10 @@ In the dispatches below, `$BASE_BRANCH` is the `BASE_BRANCH=` value from Phase 1
    # INLINE_REPLY_BLOCK_END
    ```
 
-   In factory mode (`FACTORY_MODE=on` in Phase 1): post nothing. For each reply, write the text to a file made with `mktemp` as above and run `ADDRESS_FACTORY_REPLIES` below with `COMMENT_ID=<id> REPLY_FILE=<the path>`, followed in the same call by `rm -f <the path>`. It writes `out/replies/<id>.md` and one line of `out/replies.jsonl`, which the engine posts. `INLINE_REPLY_BLOCK` is not run.
+   In factory mode (`FACTORY_MODE=on` in Phase 1): post nothing. For each reply, write the text to a file made with `mktemp` as above and run `ADDRESS_FACTORY_REPLIES_BLOCK` below with `COMMENT_ID=<id> REPLY_FILE=<the path>`, followed in the same call by `rm -f <the path>`. It writes `out/replies/<id>.md` and one line of `out/replies.jsonl`, which the engine posts. `INLINE_REPLY_BLOCK` is not run.
 
    ```bash
-   # ADDRESS_FACTORY_REPLIES_BEGIN
+   # ADDRESS_FACTORY_REPLIES_BLOCK_BEGIN
    # Factory mode, step 8: the reply to the inline comment COMMENT_ID, whose
    # text is in REPLY_FILE, is written to $FLOW_FACTORY_IO/out/replies/<id>.md
    # and named by one line {"comment_id": <id>, "body_file": "replies/<id>.md"}
@@ -1451,7 +1451,7 @@ In the dispatches below, `$BASE_BRANCH` is the `BASE_BRANCH=` value from Phase 1
    # With no worker variable this is a person: the off line, before the
    # plugin root is looked for.
    if [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ]; then
-     printf '%s\n' "ADDRESS_FACTORY_REPLIES: not_factory_mode"; exit 0
+     printf '%s\n' "ADDRESS_FACTORY_REPLIES_BLOCK: not_factory_mode"; exit 0
    fi
    AD_ROOT="$(__t=$(git rev-parse --show-toplevel 2>/dev/null);__x=0;[ -z "$__t" ]||{ __t=$(cd "$__t" 2>/dev/null&&pwd -P);[ -n "$__t" ]||__x=1; };[ "$__x" = 1 ]||{ printf '%s\n' "${CLAUDE_PLUGIN_ROOT:-}";ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/synapti-marketplace/flow/*/ 2>/dev/null|sort -Vr;printf '%s\n' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/marketplaces/synapti-marketplace/plugins/flow"; }|while read -r __p;do __p=${__p%/};[ -n "$__p" ]&&[ -x "$__p/bin/cascade-resolve.sh" ]||continue;__r=$(cd "$__p" 2>/dev/null&&pwd -P)||continue;[ -n "$__r" ]||continue;[ -z "$__t" ]||{ __d=$__r;__in=0;while :;do [ "$__d" -ef "$__t" ]&&{ __in=1;break; };[ "$__d" = / ]&&break;__d=$(dirname "$__d");done;[ "$__in" = 1 ]&&continue; };printf '%s\n' "$__r";break;done)"
    FM=$("$AD_ROOT/bin/flow-worker-mode.sh" 2>/dev/null < /dev/null)
@@ -1461,7 +1461,7 @@ In the dispatches below, `$BASE_BRANCH` is the `BASE_BRANCH=` value from Phase 1
      *) if [ -n "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ]; then AD_GO=stop; else AD_GO=off; fi ;;
    esac
    if [ "$AD_GO" = off ]; then
-     printf '%s\n' "ADDRESS_FACTORY_REPLIES: not_factory_mode"; exit 0
+     printf '%s\n' "ADDRESS_FACTORY_REPLIES_BLOCK: not_factory_mode"; exit 0
    elif [ "$AD_GO" = stop ]; then
      [ -z "$FM" ] || printf '%s\n' "$FM"
      printf '%s\n' "factory context invalid; stopping"; exit 0
@@ -1492,7 +1492,7 @@ In the dispatches below, `$BASE_BRANCH` is the `BASE_BRANCH=` value from Phase 1
      printf '%s\n' "$AD_LINE" >> "$AD_OUT/replies.jsonl" || { AD_WHY=out_unwritable; _ad_refuse; }
    fi
    printf '%s\n' "ADDRESS_REPLY_WRITTEN=replies/$COMMENT_ID.md"
-   # ADDRESS_FACTORY_REPLIES_END
+   # ADDRESS_FACTORY_REPLIES_BLOCK_END
    ```
 9. **Post resolution comment** (MANDATORY) using the template structure from `templates/resolution-comment.md`.
 
@@ -1850,10 +1850,10 @@ true
    # POST_RESOLUTION_BLOCK_END
    ```
 
-   In factory mode (`FACTORY_MODE=on` in Phase 1): post nothing and do not run `POST_RESOLUTION_BLOCK`. Write the comment to a file made with `mktemp` as above and run `ADDRESS_FACTORY_RESOLUTION` below with `CYCLE_NUMBER=<RESOLUTION_CYCLE from Review Cycle Tracking> RES_BODY_FILE=<the path>`; it checks the marker as the posting block does, writes `out/resolution.md`, which the engine posts, and removes the file. Mark the task completed when it printed `ADDRESS_RESOLUTION_WRITTEN=`.
+   In factory mode (`FACTORY_MODE=on` in Phase 1): post nothing and do not run `POST_RESOLUTION_BLOCK`. Write the comment to a file made with `mktemp` as above and run `ADDRESS_FACTORY_RESOLUTION_BLOCK` below with `CYCLE_NUMBER=<RESOLUTION_CYCLE from Review Cycle Tracking> RES_BODY_FILE=<the path>`; it checks the marker as the posting block does, writes `out/resolution.md`, which the engine posts, and removes the file. Mark the task completed when it printed `ADDRESS_RESOLUTION_WRITTEN=`.
 
    ```bash
-   # ADDRESS_FACTORY_RESOLUTION_BEGIN
+   # ADDRESS_FACTORY_RESOLUTION_BLOCK_BEGIN
    # Factory mode, step 9: the resolution comment, whose text is in
    # RES_BODY_FILE, is checked as the posting block checks it (CYCLE_NUMBER, the
    # marker through flow-check-resolution-body.sh) and written to
@@ -1864,7 +1864,7 @@ true
    # With no worker variable this is a person: the off line, before the
    # plugin root is looked for.
    if [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ]; then
-     printf '%s\n' "ADDRESS_FACTORY_RESOLUTION: not_factory_mode"; exit 0
+     printf '%s\n' "ADDRESS_FACTORY_RESOLUTION_BLOCK: not_factory_mode"; exit 0
    fi
    AD_ROOT="$(__t=$(git rev-parse --show-toplevel 2>/dev/null);__x=0;[ -z "$__t" ]||{ __t=$(cd "$__t" 2>/dev/null&&pwd -P);[ -n "$__t" ]||__x=1; };[ "$__x" = 1 ]||{ printf '%s\n' "${CLAUDE_PLUGIN_ROOT:-}";ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/synapti-marketplace/flow/*/ 2>/dev/null|sort -Vr;printf '%s\n' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/marketplaces/synapti-marketplace/plugins/flow"; }|while read -r __p;do __p=${__p%/};[ -n "$__p" ]&&[ -x "$__p/bin/cascade-resolve.sh" ]||continue;__r=$(cd "$__p" 2>/dev/null&&pwd -P)||continue;[ -n "$__r" ]||continue;[ -z "$__t" ]||{ __d=$__r;__in=0;while :;do [ "$__d" -ef "$__t" ]&&{ __in=1;break; };[ "$__d" = / ]&&break;__d=$(dirname "$__d");done;[ "$__in" = 1 ]&&continue; };printf '%s\n' "$__r";break;done)"
    FM=$("$AD_ROOT/bin/flow-worker-mode.sh" 2>/dev/null < /dev/null)
@@ -1874,7 +1874,7 @@ true
      *) if [ -n "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ]; then AD_GO=stop; else AD_GO=off; fi ;;
    esac
    if [ "$AD_GO" = off ]; then
-     printf '%s\n' "ADDRESS_FACTORY_RESOLUTION: not_factory_mode"; exit 0
+     printf '%s\n' "ADDRESS_FACTORY_RESOLUTION_BLOCK: not_factory_mode"; exit 0
    elif [ "$AD_GO" = stop ]; then
      [ -z "$FM" ] || printf '%s\n' "$FM"
      printf '%s\n' "factory context invalid; stopping"; exit 0
@@ -1900,7 +1900,7 @@ true
    fi
    rm -f -- "$AD_IN"
    printf '%s\n' "ADDRESS_RESOLUTION_WRITTEN=resolution.md"
-   # ADDRESS_FACTORY_RESOLUTION_END
+   # ADDRESS_FACTORY_RESOLUTION_BLOCK_END
    ```
    Mark the task completed **only if `RES_EXIT` is `0`** — the fence prints it. If it is non-zero
    (auth, network, rate limit) the comment never landed, so leave the task `in_progress` and retry

@@ -336,9 +336,9 @@ block	STILL_APPLIES_BLOCK
 fence	$MA_CYC
 block	FINDING_DISMISSED_BLOCK
 indented	$MA_SCOPE
-block	ADDRESS_FACTORY_REPLIES
+block	ADDRESS_FACTORY_REPLIES_BLOCK
 block	DISPUTED_ARRAY_BLOCK
-block	ADDRESS_FACTORY_RESOLUTION"
+block	ADDRESS_FACTORY_RESOLUTION_BLOCK"
 # ma_list_run <kind> <locator> [NAME=value ...] — one fence of MA_LIST with
 # the inputs the model gives it: a comment id and a reply file, a dismissed
 # finding, the resolution body and its cycle.
@@ -349,9 +349,9 @@ ma_list_run() {
     indented:*) ma_indented "$loc" "$@" ;;
     block:STILL_APPLIES_BLOCK) ma_block "$loc" PR_NUM=3 COMMENT_ID=901 "$@" ;;
     block:FINDING_DISMISSED_BLOCK) ma_dism_block F1 "$@" ;;
-    block:ADDRESS_FACTORY_REPLIES) ma_block "$loc" COMMENT_ID=901 REPLY_FILE="$(ma_tmpfile 'Fixed in this cycle.')" "$@" ;;
+    block:ADDRESS_FACTORY_REPLIES_BLOCK) ma_block "$loc" COMMENT_ID=901 REPLY_FILE="$(ma_tmpfile 'Fixed in this cycle.')" "$@" ;;
     block:DISPUTED_ARRAY_BLOCK) ma_block "$loc" PR_NUM=3 "$@" ;;
-    block:ADDRESS_FACTORY_RESOLUTION) ma_res_block "$@" ;;
+    block:ADDRESS_FACTORY_RESOLUTION_BLOCK) ma_res_block "$@" ;;
   esac
 }
 # ma_dism_block <finding id> [NAME=value ...] — FINDING_DISMISSED_BLOCK
@@ -368,7 +368,7 @@ ma_dism_block() {
   E2E_FENCE_SHELLS="$keep"
   E2E_OUT=${out%%|*}; out=${out#*|}; E2E_ERR=${out%|*}; E2E_RC=${out##*|}
 }
-# ma_res_block [NAME=value ...] — ADDRESS_FACTORY_RESOLUTION under each shell
+# ma_res_block [NAME=value ...] — ADDRESS_FACTORY_RESOLUTION_BLOCK under each shell
 # on its own, each with a new resolution body made by mktemp in the fences'
 # TMPDIR (the block reads and removes the file). E2E_OUT, E2E_ERR and E2E_RC
 # are the first shell's; MA_RES_SAME is yes when every shell printed the
@@ -381,7 +381,7 @@ ma_res_block() {
 <!-- FLOW_RESOLUTION_CYCLE:4 RESOLVED:[F1] ESCALATED:[] DISPUTED:[F2] -->
 }")
     E2E_FENCE_SHELLS="$sh"
-    ma_block ADDRESS_FACTORY_RESOLUTION CYCLE_NUMBER=4 RES_BODY_FILE="$f" "$@"
+    ma_block ADDRESS_FACTORY_RESOLUTION_BLOCK CYCLE_NUMBER=4 RES_BODY_FILE="$f" "$@"
     if [ -z "$first" ]; then first=1; out="$E2E_OUT|$E2E_ERR|$E2E_RC"
     elif [ "$E2E_OUT" != "${out%%|*}" ]; then MA_RES_SAME=no; fi
   done
@@ -517,7 +517,7 @@ fi
 
 # ---------------------------------------------------------------- MA-OUT1
 if ma_run MA-OUT1; then
-_flow_test_begin "factory address: ADDRESS_FACTORY_REPLIES and ADDRESS_FACTORY_RESOLUTION write out/replies/<id>.md, out/replies.jsonl and out/resolution.md in the shape the engine reads, and post nothing (MA-OUT1, D-13)"
+_flow_test_begin "factory address: ADDRESS_FACTORY_REPLIES_BLOCK and ADDRESS_FACTORY_RESOLUTION_BLOCK write out/replies/<id>.md, out/replies.jsonl and out/resolution.md in the shape the engine reads, and post nothing (MA-OUT1, D-13)"
 fe_new ma-out1-files
 # Source: plan W4-4 (:1078 writes each reply's text to out/replies/<comment
 # id>.md and one JSON line {"comment_id", "body_file": "replies/<comment
@@ -534,7 +534,7 @@ ma_seed
 ma_ctx
 ma_feedback
 e2e_describe "one reply to comment 901, then the resolution body"
-ma_block ADDRESS_FACTORY_REPLIES COMMENT_ID=901 REPLY_FILE="$(ma_tmpfile 'Addressed in this cycle: four is renamed.
+ma_block ADDRESS_FACTORY_REPLIES_BLOCK COMMENT_ID=901 REPLY_FILE="$(ma_tmpfile 'Addressed in this cycle: four is renamed.
 ')"
 e2e_expect_equal "0|FACTORY_MODE=on
 ADDRESS_REPLY_WRITTEN=replies/901.md" "$E2E_RC|$E2E_OUT" "the replies block's exit status|stdout ($E2E_ERR)"
@@ -542,7 +542,7 @@ e2e_expect_equal "Addressed in this cycle: four is renamed." "$(cat "$MA_IO/out/
 e2e_expect_equal '[{"body_file": "replies/901.md", "comment_id": 901}]' "$(jq -cs 'map(.)' "$MA_IO/out/replies.jsonl" 2>&1 | jq -c --sort-keys . | sed -e 's/,"/, "/g' -e 's/":/": /g')" "out/replies.jsonl parsed"
 e2e_expect_equal 1 "$(grep -c . "$MA_IO/out/replies.jsonl")" "out/replies.jsonl lines"
 e2e_describe "the same comment again: its file is replaced and its line is not repeated"
-ma_block ADDRESS_FACTORY_REPLIES COMMENT_ID=901 REPLY_FILE="$(ma_tmpfile 'Second text.')"
+ma_block ADDRESS_FACTORY_REPLIES_BLOCK COMMENT_ID=901 REPLY_FILE="$(ma_tmpfile 'Second text.')"
 e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
 e2e_expect_equal "Second text." "$(cat "$MA_IO/out/replies/901.md" 2>&1)" "out/replies/901.md after the second run"
 e2e_expect_equal 1 "$(grep -c . "$MA_IO/out/replies.jsonl")" "out/replies.jsonl lines after the second run"
@@ -561,21 +561,21 @@ e2e_describe "refusals: each leaves the out files as they were"
 MA_SNAP=$(cd "$MA_IO/out" && find . -type f | LC_ALL=C sort | while read -r MA_P; do printf '%s %s\n' "$MA_P" "$(_e2e_sha256 "$MA_P")"; done)
 for MA_CASE in "COMMENT_ID=0901" "COMMENT_ID=9x" "blank" "outside" "missing" "not-utf8" "large"; do
   case "$MA_CASE" in
-    COMMENT_ID=*) ma_block ADDRESS_FACTORY_REPLIES "$MA_CASE" REPLY_FILE="$(ma_tmpfile 'Text.')" ;;
-    blank) ma_block ADDRESS_FACTORY_REPLIES COMMENT_ID=902 REPLY_FILE="$(ma_tmpfile '
+    COMMENT_ID=*) ma_block ADDRESS_FACTORY_REPLIES_BLOCK "$MA_CASE" REPLY_FILE="$(ma_tmpfile 'Text.')" ;;
+    blank) ma_block ADDRESS_FACTORY_REPLIES_BLOCK COMMENT_ID=902 REPLY_FILE="$(ma_tmpfile '
 
 ')" ;;
-    outside) printf 'Text.\n' > "$E2E_DIR/reply.txt"; ma_block ADDRESS_FACTORY_REPLIES COMMENT_ID=902 REPLY_FILE="$E2E_DIR/reply.txt" ;;
-    missing) ma_block ADDRESS_FACTORY_REPLIES COMMENT_ID=902 ;;
-    not-utf8) MA_T=$(ma_tmpfile ''); printf 'caf\351\n' > "$MA_T"; ma_block ADDRESS_FACTORY_REPLIES COMMENT_ID=902 REPLY_FILE="$MA_T" ;;
-    large) MA_T=$(ma_tmpfile ''); head -c 65537 /dev/zero | tr '\0' a > "$MA_T"; ma_block ADDRESS_FACTORY_REPLIES COMMENT_ID=902 REPLY_FILE="$MA_T" ;;
+    outside) printf 'Text.\n' > "$E2E_DIR/reply.txt"; ma_block ADDRESS_FACTORY_REPLIES_BLOCK COMMENT_ID=902 REPLY_FILE="$E2E_DIR/reply.txt" ;;
+    missing) ma_block ADDRESS_FACTORY_REPLIES_BLOCK COMMENT_ID=902 ;;
+    not-utf8) MA_T=$(ma_tmpfile ''); printf 'caf\351\n' > "$MA_T"; ma_block ADDRESS_FACTORY_REPLIES_BLOCK COMMENT_ID=902 REPLY_FILE="$MA_T" ;;
+    large) MA_T=$(ma_tmpfile ''); head -c 65537 /dev/zero | tr '\0' a > "$MA_T"; ma_block ADDRESS_FACTORY_REPLIES_BLOCK COMMENT_ID=902 REPLY_FILE="$MA_T" ;;
   esac
   e2e_expect_equal 1 "$E2E_RC" "($MA_CASE) exit status"
   e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -c '^ADDRESS_FACTORY_REFUSED=')" "($MA_CASE) one refusal line"
 done
 e2e_describe "a reply of exactly 65,536 bytes is written"
 MA_T=$(ma_tmpfile ''); head -c 65536 /dev/zero | tr '\0' a > "$MA_T"
-ma_block ADDRESS_FACTORY_REPLIES COMMENT_ID=904 REPLY_FILE="$MA_T"
+ma_block ADDRESS_FACTORY_REPLIES_BLOCK COMMENT_ID=904 REPLY_FILE="$MA_T"
 e2e_expect_equal 0 "$E2E_RC" "65,536 bytes: exit status ($E2E_OUT)"
 e2e_expect_equal 2 "$(grep -c . "$MA_IO/out/replies.jsonl")" "out/replies.jsonl lines after reply 904"
 rm -f "$MA_IO/out/replies/904.md"
@@ -592,7 +592,7 @@ done
 e2e_expect_equal "$MA_SNAP" "$(cd "$MA_IO/out" && find . -type f | LC_ALL=C sort | while read -r MA_P; do printf '%s %s\n' "$MA_P" "$(_e2e_sha256 "$MA_P")"; done)" "the out files after the refusals"
 e2e_expect_equal "" "$(ma_calls)" "gh calls after the refusals"
 e2e_describe "off mode (no worker variable): each block prints its one off line and writes nothing"
-for MA_B in ADDRESS_FACTORY_REPLIES ADDRESS_FACTORY_RESOLUTION; do
+for MA_B in ADDRESS_FACTORY_REPLIES_BLOCK ADDRESS_FACTORY_RESOLUTION_BLOCK; do
   ma_in "$MA_WT" e2e_run_block "$MA_MD" "$MA_B" 3
   e2e_expect_equal "0|$MA_B: not_factory_mode|" "$E2E_RC|$E2E_OUT|$E2E_ERR" "$MA_B in off mode: exit status|stdout|stderr"
 done
@@ -766,8 +766,8 @@ _flow_test_begin "address.md's prose: in factory mode the checkout, the push, th
 e2e_new ma-skip1-prose
 # Source: design "address.md" (skipped: :340 checkout, :1043 push, 1426-1449
 # body edit, :1457 reviewer; :1078 writes replies.jsonl and :1374 writes
-# resolution.md); plan W4-4 (ADDRESS_FACTORY_REPLIES and
-# ADDRESS_FACTORY_RESOLUTION). Each part is the text between two headings or
+# resolution.md); plan W4-4 (ADDRESS_FACTORY_REPLIES_BLOCK and
+# ADDRESS_FACTORY_RESOLUTION_BLOCK). Each part is the text between two headings or
 # step lines of address.md; each must hold one line that starts with "In
 # factory mode" and names what it must.
 ma_part() { awk -v a="$1" -v b="$2" 'index($0, a) == 1 || index($0, "   " a) == 1 { on = 1 } on && (index($0, b) == 1 || index($0, "   " b) == 1) && !(index($0, a)) { on = 0 } on' "$E2E_PLUGIN_DIR/$MA_MD"; }
@@ -780,13 +780,13 @@ ma_part_has() {
 }
 ma_part_has "$(ma_part 'Then check out the PR branch' '**Agent(Explore)**')" "the checkout" 'gh pr checkout' 'not run'
 ma_part_has "$(ma_part '7. **Push**' '8. **Reply')" "step 7, push" 'git push' 'not run'
-ma_part_has "$(ma_part '8. **Reply' '9. **Post resolution')" "step 8, the replies" 'ADDRESS_FACTORY_REPLIES' 'out/replies.jsonl'
-ma_part_has "$(ma_part '9. **Post resolution' '10. **Update the PR body')" "step 9, the resolution comment" 'ADDRESS_FACTORY_RESOLUTION' 'out/resolution.md' 'RESOLUTION_CYCLE'
+ma_part_has "$(ma_part '8. **Reply' '9. **Post resolution')" "step 8, the replies" 'ADDRESS_FACTORY_REPLIES_BLOCK' 'out/replies.jsonl'
+ma_part_has "$(ma_part '9. **Post resolution' '10. **Update the PR body')" "step 9, the resolution comment" 'ADDRESS_FACTORY_RESOLUTION_BLOCK' 'out/resolution.md' 'RESOLUTION_CYCLE'
 ma_part_has "$(ma_part '10. **Update the PR body' '11. **TaskList')" "step 10, the body" 'gh pr edit' 'not run'
 ma_part_has "$(ma_part '12. **Conditional re-request' 'Display summary')" "step 12, the re-request" '--add-reviewer' 'not run'
 e2e_expect_equal yes "$(ma_part '## Phase 1: EXPLORE' 'Then check out the PR branch' | grep -F 'factory job ' | grep -qi 'stop' && echo yes || echo no)" "Phase 1: the stop rule for a factory job line"
 e2e_describe "the new blocks sit in steps 8 and 9 and are fenced"
-for MA_B in ADDRESS_FACTORY_REPLIES ADDRESS_FACTORY_RESOLUTION; do
+for MA_B in ADDRESS_FACTORY_REPLIES_BLOCK ADDRESS_FACTORY_RESOLUTION_BLOCK; do
   e2e_expect_equal 1 "$(grep -c "^ *# ${MA_B}_BEGIN\$" "$E2E_PLUGIN_DIR/$MA_MD")" "$MA_B has one BEGIN line"
 done
 fi
