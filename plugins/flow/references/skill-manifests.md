@@ -63,7 +63,7 @@ Commands cannot preload skills from frontmatter, so each command with Required S
 | issue-crafting | dispatched | 455 | Craft well-structured GitHub issues with solution-agnostic outcomes, duplicate detection (open and closed... |
 | llm-operator-principles | ambient | 600 | Frame Claude's identity as an LLM operator that does not tire, treats convergence as no counted P1 or P2... |
 | merge-and-release | dispatched · reference-only | 600 | Reference document describing merge prerequisites (approval, CI checks, mergeable, conversations resolved... |
-| merge-conflict-resolution | dispatched | 577 | Detect, classify (porcelain status; complexity: trivial, semantic, structural, delete-modify), and resolv... |
+| merge-conflict-resolution | dispatched | 593 | Detect, classify (porcelain status; complexity: trivial, semantic, structural, delete-modify), and resolv... |
 | pr-lifecycle | dispatched · reference-only | 596 | Reference document describing PR lifecycle: pre-flight gates (4 conditions), verification gate (5 conditi... |
 | preflight-checks | dispatched · reference-only | 543 | Reference document describing six pre-flight checks (clean git state, not detached HEAD, gh auth, issue e... |
 | run-state-management | dispatched | 588 | Manage FlowRun state at `<runtime dir>/runs/<ISO-timestamp-id>/run.yaml` — create runs at command entry... |
