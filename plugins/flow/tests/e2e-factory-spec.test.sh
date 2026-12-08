@@ -41,6 +41,9 @@
 #          without write access, counts (SP-15C, SP-15U)
 #   SP-F10 the redraft form the notice gives does not reach the spec worker
 #          (SP-15S)
+#   SP-F11 an answer to an earlier round's spec question (SPEC-<issue>-<k>
+#          with k not spec_round + 1) redrafts again, from a terminal or a
+#          comment (SP-15R)
 #
 # Expected values come from the transitions rows and the design-step
 # decisions named beside each scenario; every spec hash is the sha256 of a
@@ -519,6 +522,46 @@ e2e_expect_equal "14 16 14 15s" "$(sp_rows)" "pass 4: row 15s"
 e2e_expect_equal "needs_spec_approval spec_hash_old" "$(sp_jq .state) $(sp_line 15s | jq -r .fields.refused_reason)" "stays, refused spec_hash_old"
 fe_person_terminal "$SP_KEY" "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" approve-spec "$SP_KEY" --spec-hash "${SP_H2:0:11}"
 e2e_expect_equal 2 "$E2E_RC" "approve-spec with 11 hex digits exits 2"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- SP-15R
+if sp_run SP-15R; then
+_flow_test_begin "an answer to an earlier round's spec question is refused on both paths and the job does not move (SP-15R)"
+sp_new sp-15r-old-round
+# Source: T:16 (person_answer in needs_spec_approval redrafts; spec_round
+# += 1); D-19 (the notice names the question the person answers, and round
+# k's notice asks SPEC-<issue>-<k>, the spec module's question_id with k =
+# spec_round + 1); the lead's fix list of 2026-12-08, item 1 (an id whose
+# round is not the job's current spec round is refused, with a reason, on
+# the terminal and on the comment path; the old question file is marked
+# answered when row 16 redrafts).
+e2e_describe "spec at H1 parks (row 14, SPEC-7-1); a comment answer to SPEC-7-1 redrafts (row 16); the second spec stage parks at H2 (row 14, SPEC-7-2); then a terminal answer to SPEC-7-1 with 'stale' and a comment answer to SPEC-7-1 with 'stale too'"
+sp_base spec "d['intake']['risk'] = 'high'"
+_fe_world "the stand-in stamps writes 02:00" '.now = "2026-11-16T02:00:00Z"'
+sp_spec_commit "$SP_SPEC" "$SP_CRIT" "$SP_DES"
+sp_risk normal
+sp_event spec
+sp_next
+fe_world_comment 7 103 maintainer write 2026-11-16T02:10:00Z "/flow-factory answer SPEC-7-1 1 add X"
+sp_next
+SP_D2="The port is read from settings, and X is added."
+sp_spec_commit "$SP_D2" "$SP_CRIT" "$SP_DES"
+sp_risk normal
+sp_event spec '{}' 2
+sp_next
+e2e_expect_equal "14 16 14 needs_spec_approval 1" "$(sp_rows) $(sp_jq '"\(.state) \(.spec_round)"')" "parked at round 2"
+e2e_expect_equal yes "$(sp_has "$(sp_notice_file 14)" "SPEC-7-2")" "the round-2 notice asks SPEC-7-2"
+e2e_expect_equal "SPEC-7-1 16" "$(jq -r '"\(.id) \(.answered.row)"' "$SP_J/questions/SPEC-7-1.json" 2>/dev/null)" "SPEC-7-1's question file is marked answered by row 16"
+fe_person_terminal "$SP_KEY" "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" answer SPEC-7-1 --choice 1 --text stale
+e2e_expect_equal "3 ANSWER_REFUSED=spec_question_not_current job=$SP_KEY qid=SPEC-7-1 current=SPEC-7-2" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | tail -n 1)" "the terminal answer to SPEC-7-1: exit status and last line"
+e2e_expect_equal 0 "$(ls "$SP_J/pending" 2>/dev/null | grep -c person_answer)" "no person_answer stored"
+fe_world_comment 7 104 maintainer write 2026-11-16T02:40:00Z "/flow-factory answer SPEC-7-1 1 stale too"
+sp_next
+e2e_expect_equal 0 "$E2E_RC" "the next pass's exit status ($E2E_ERR)"
+e2e_expect_equal "14 16 14 needs_spec_approval 1 absent" "$(sp_rows) $(sp_jq '"\(.state) \(.spec_round)"') $([ -e "$SP_J/in-copies/spec-change.md" ] && echo present || echo absent)" "the job does not move: no row 16, round 1, no change request"
+SP_NOTE=$(cat "$SP_J/outbox/"*.json 2>/dev/null | jq -r 'select(.ref == 104 and .kind == "comment") | .body_file' | head -n 1)
+e2e_expect_equal yes "$(sp_has "$SP_J/outbox/$SP_NOTE" "Job $SP_KEY waits for an answer to SPEC-7-2, not SPEC-7-1.")" "the comment gets a status note naming the current question"
 fe_art_state 7
 fi
 

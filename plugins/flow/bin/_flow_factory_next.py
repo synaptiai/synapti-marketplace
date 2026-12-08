@@ -2188,6 +2188,17 @@ class JobPass:
                 _atomic_write(change, "\n".join(ftext._fence("SPEC_CHANGE", ftext._quote(text))))
             elif os.path.lexists(change):
                 os.unlink(change)
+            # The answered question's file is marked answered (its row and
+            # time), as a worker question's hold is; it stays, so a later
+            # answer to it still finds the job and is refused by name
+            # (fspec.current_question_id) rather than as an unknown id.
+            qid = args.get("qid")
+            if isinstance(qid, str) and qid == fspec.question_id(self.job, int(self.job.get("spec_round") or 0) + 1):
+                qpath = os.path.join(self.jdir, "questions", f"{qid}.json")
+                q = _read_json(qpath) if os.path.isfile(qpath) and not os.path.islink(qpath) else None
+                if isinstance(q, dict) and q.get("job") == self.key and q.get("id") == qid:
+                    q["answered"] = {"row": d.row, "at": ctx.now}
+                    _atomic_write(qpath, json.dumps(q, sort_keys=True, indent=1) + "\n")
 
     def effect_spec_notice(self, d, new, cur, criteria_commit):
         """The spec-approval notice for new's hash (D-19), recorded through

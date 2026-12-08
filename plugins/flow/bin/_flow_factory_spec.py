@@ -19,6 +19,7 @@ design-step D-07, D-10, D-11, D-13, D-19, D-28, D-34).
   read_text_out(path, prefix) -> text (review-body.md, resolution.md)
   read_replies_jsonl(path, out_dir) -> [{"comment_id", "body_file"}, ...]
   question_id(job, k)         -> "SPEC-<issue>-<k>"
+  current_question_id(job)    -> the id the job waits for, or None
   notice_body(job, text, spec_hash, k, criteria_commit=None, spec_file=None)
                               -> the spec-approval notice (D-19)
   notice_fits(body)           -> bool
@@ -411,6 +412,17 @@ def question_id(job, k):
     id, and the terminal answer's lookup by id (J/questions/<id>.json) finds
     one job; the notice, the spec item and both answer forms name it."""
     return f"SPEC-{int(job['issue'])}-{int(k)}"
+
+
+def current_question_id(job):
+    """The spec question the job waits for an answer to: round spec_round + 1
+    (the round effect_spec_notice asks) while the job is in
+    needs_spec_approval; None in any other state. An answer naming another
+    round's id (an earlier notice's) is refused on both answer paths, so it
+    cannot redraft a second time."""
+    if job.get("state") != "needs_spec_approval":
+        return None
+    return question_id(job, int(job.get("spec_round") or 0) + 1)
 
 
 def notice_fits(body):

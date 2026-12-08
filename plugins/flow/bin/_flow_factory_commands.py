@@ -31,6 +31,9 @@ number alone; one with text after it is refused with the q- form
 (STORE_ANSWER_FORM), so the text is never dropped silently. An answer
 whose id is neither NI-<k>, SPEC-<issue>-<k> nor a q- id is refused as an unknown
 id, with or without text after the option number.
+An answer to a spec question applies only to SPEC-<issue>-<k> with this
+job's issue and the round it waits for (fspec.current_question_id); an
+earlier round's id is refused with a note naming the current one.
 An answer to a needs-info question NI-<k> applies in the person module's
 NI_STATES, needs_info and needs_human (rows 8a, 9a, 44v, 44u, 44w, 44x and
 44q), the same states as the terminal answer, and only for a question the
@@ -106,6 +109,7 @@ import _flow_factory_github as github
 import _flow_factory_jobs as jobs
 import _flow_factory_person as person
 import _flow_factory_questions as fquestions
+import _flow_factory_spec as fspec
 import _flow_factory_table as ftable
 import _flow_factory_text as text
 
@@ -293,7 +297,8 @@ def _answer_states(qid):
     module's NI_STATES for NI-<k>, the states the terminal answer takes it
     in (transitions.json rows 8a, 9a, 44v, 44u, 44w, 44x and 44q; plan 2.3
     says needs_info only, and the journal records the conflict);
-    needs_spec_approval for SPEC-<issue>-<k> (design person_channels L11); None for
+    needs_spec_approval for SPEC-<issue>-<k> (design person_channels L11), and
+    then only the current round's id (fspec.current_question_id); None for
     a worker question."""
     if NI_ID.fullmatch(qid):
         return person.NI_STATES
@@ -333,6 +338,10 @@ def _refusal(name, args, job, table, paths=None, form=None):
         if spec and int(spec.group(1)) != job.get("issue"):
             # Another issue's spec question (fspec.question_id).
             return f"Job {key} has no question {args['qid']}."
+        if spec and args["qid"] != fspec.current_question_id(job):
+            # An earlier round's spec question: the job waits for the id its
+            # latest notice gave (fspec.current_question_id).
+            return f"Job {key} waits for an answer to {fspec.current_question_id(job)}, not {args['qid']}."
         if fquestions.STORE_QID.match(args["qid"]) and not fquestions.answer_counts(
                 paths, job, args["qid"], table.events.get("question_stored", {}).get("occurs_in", [])):
             waiting = fquestions.blocked_ids(job)

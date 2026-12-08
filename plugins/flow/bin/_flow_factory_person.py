@@ -107,6 +107,7 @@ HEX = re.compile(r"^[0-9a-f]{12,64}\Z")
 PASS_ID = re.compile(r"^p([0-9]+)\Z")
 PROBE_ID = re.compile(r"^probe-p9-([0-9]+)\Z")
 NI_ID = re.compile(r"^NI-[0-9]+\Z")
+SPEC_ID = re.compile(r"^SPEC-[0-9]+-[0-9]+\Z")
 # The states whose person_answer rows take a needs-info answer (qid NI-<k>
 # and its text): 8a and 9a in needs_info, 44v, 44u, 44w, 44x and 44q in
 # needs_human (plan 5.3 Context answer; Inferred over plan 2.3's "needs_info
@@ -528,6 +529,25 @@ def _worker_answer_refused(paths, table, sub, args, job):
     return True
 
 
+def _spec_answer_refused(sub, args, job):
+    """For answer SPEC-<issue>-<k>: print the refusal line and return True
+    unless the id is the spec question the job waits for now
+    (fspec.current_question_id: round spec_round + 1 in
+    needs_spec_approval). An earlier round's question file stays in
+    J/questions, so the lookup finds the job; this check keeps its answer
+    from redrafting again. Checked before the confirmation and again under
+    the job lock."""
+    import _flow_factory_spec as fspec
+    qid = args.get("qid") if sub == "answer" else None
+    if not isinstance(qid, str) or not SPEC_ID.match(qid):
+        return False
+    current = fspec.current_question_id(job)
+    if qid == current:
+        return False
+    print(f"ANSWER_REFUSED=spec_question_not_current job={job['key']} qid={qid} current={current or 'none'}")
+    return True
+
+
 def cmd_person(sub, argv):
     event = EVENTS.get(sub)
     if event is None or sub == "rebuild":
@@ -554,7 +574,7 @@ def cmd_person(sub, argv):
     if not _occurs(table, event, job["state"]) or (ni and job["state"] not in NI_STATES):
         print(f"EVENT_REFUSED={event} state={job['state']}")
         return 3
-    if _worker_answer_refused(paths, table, sub, args, job):
+    if _worker_answer_refused(paths, table, sub, args, job) or _spec_answer_refused(sub, args, job):
         return 3
     channel = confirm(sub, argv, job, session_ok=(sub == "answer" and "text" not in args), paths=paths)
     if channel is None:
@@ -569,7 +589,7 @@ def cmd_person(sub, argv):
         if not _occurs(table, event, again["state"]) or (ni and again["state"] not in NI_STATES):
             print(f"EVENT_REFUSED={event} state={again['state']}")
             return 3
-        if _worker_answer_refused(paths, table, sub, args, again):
+        if _worker_answer_refused(paths, table, sub, args, again) or _spec_answer_refused(sub, args, again):
             return 3
         jobs.store_pending(paths, n, event, args, channel, caller, {"unvouched_session_action": False})
     print(f"RAISED {event} job={job['key']}")
