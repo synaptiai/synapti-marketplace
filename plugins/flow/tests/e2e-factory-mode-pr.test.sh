@@ -332,6 +332,40 @@ mp_out_block PR_TITLE="$MP_256" PR_BODY_FILE="$MP_BODY"
 e2e_expect_equal 0 "$E2E_RC" "(title of 256 characters) exit status"
 e2e_expect_equal "OK" "$(mp_read_pr "$MP_IO/out/pr.md" | head -n 1)" "(title of 256 characters) read_pr_md accepts it"
 
+# Characters, not bytes: 256 two-byte characters are a valid title (D-10
+# counts characters, as read_pr_md's len() does), 257 are not.
+MP_E=$(printf '\303\251')
+MP_T256=""; for MP_I in $(seq 1 256); do MP_T256="$MP_T256$MP_E"; done
+mp_out_block PR_TITLE="$MP_T256" PR_BODY_FILE="$MP_BODY"
+e2e_expect_equal "0|OK" "$E2E_RC|$(mp_read_pr "$MP_IO/out/pr.md" | head -n 1)" "(256 two-byte characters) exit status and read_pr_md"
+mp_refused title-257-two-byte "$MP_T256$MP_E" "$MP_BODY" title
+# Text that is not UTF-8, a body file that is a link, a body with no
+# non-blank line.
+mp_refused title-not-utf8 "$(printf 'Add \377')" "$MP_BODY" title
+printf '## Summary\n\nCloses #7 \377\n' > "$E2E_DIR/body-bad.md"
+mp_refused body-not-utf8 "Add the x switch" "$E2E_DIR/body-bad.md" body_file
+ln -s "$MP_BODY" "$E2E_DIR/body-link.md"
+mp_refused body-link "Add the x switch" "$E2E_DIR/body-link.md" body_file
+printf '   \n\n\t\n' > "$E2E_DIR/body-blank.md"
+mp_refused body-blank "Add the x switch" "$E2E_DIR/body-blank.md" body_empty
+# The size bound: a file of exactly 65,536 bytes is written and read_pr_md
+# (TEXT_OUT_CAP, at most cap bytes) accepts it; one byte more is refused.
+MP_HDR=$(printf '%s\n# %s\n\n' '<!-- factory-pr job=issue-7-j1 -->' 'Add the x switch' | wc -c | tr -d ' ')
+mp_sized() { printf 'Closes #7\n%s\n' "$(printf 'a%.0s' $(seq 1 $(( $1 - MP_HDR - 11 ))))" > "$2"; }
+mp_sized 65536 "$E2E_DIR/body-max.md"
+mp_out_block PR_TITLE="Add the x switch" PR_BODY_FILE="$E2E_DIR/body-max.md"
+e2e_expect_equal "0|65536|OK" "$E2E_RC|$(wc -c < "$MP_IO/out/pr.md" | tr -d ' ')|$(mp_read_pr "$MP_IO/out/pr.md" | head -n 1)" "(65,536 bytes) exit status, file size and read_pr_md"
+mp_sized 65537 "$E2E_DIR/body-over.md"
+mp_refused too-large "Add the x switch" "$E2E_DIR/body-over.md" too_large
+# An out folder the worker cannot write: refused, nothing left behind.
+rm -f "$MP_IO/out/pr.md"
+chmod a-w "$MP_IO/out"
+mp_out_block PR_TITLE="Add the x switch" PR_BODY_FILE="$MP_BODY"
+chmod u+w "$MP_IO/out"
+e2e_expect_equal "1|FACTORY_MODE=on
+PR_FACTORY_OUT_REFUSED=out_unwritable" "$E2E_RC|$E2E_OUT" "(out/ not writable) exit status and stdout"
+e2e_expect_equal "" "$(ls -A "$MP_IO/out")" "(out/ not writable) files in out/"
+
 # Off and invalid: one line, or the stop line; no file.
 rm -f "$MP_IO/out/pr.md"
 mp_in "$MP_WT" e2e_run_block PR_TITLE="Add the x switch" PR_BODY_FILE="$MP_BODY" "$MP_PR_MD" PR_FACTORY_OUT
