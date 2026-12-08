@@ -2685,6 +2685,7 @@ e2e_expect_equal "start start pr pr review review address address" \
 FP_SCRATCH=$(_fp_p1_facts 'd["worktree"]')
 e2e_expect_equal "yes yes yes ?? .flow/goals/issue-1-f2.goal.yaml" "$([ -f "$FP_SCRATCH/.flow/runs/r1/run.yaml" ] && echo yes || echo no) $([ -f "$FP_SCRATCH/.decisions/issue-1.md.lock" ] && echo yes || echo no) $([ -f "$FP_SCRATCH/.flow/goals/issue-1-f2.goal.yaml.lock" ] && echo yes || echo no) $(git -C "$FP_SCRATCH" status --porcelain --untracked-files=all -- .flow/goals/issue-1-f2.goal.yaml)" \
   "the run.yaml and the two lock files the start run left, and the goal file left uncommitted"
+e2e_expect_equal "[]" "$(_fp_p1_facts 'd["leftover_paths"]')" "the paths leftover_paths lists"
 e2e_expect_equal "5" "$(_fp_launches)" "claude -p starts"
 e2e_expect_equal "/flow:start 1|/flow:pr|/flow:review 1|/flow:address 1" "$(for n in 1 2 3 4; do cat "$E2E_BIN/claude-prompt-$n.txt"; printf '|'; done | sed 's/|$//')" "the four prompts"
 FP_HAS=no

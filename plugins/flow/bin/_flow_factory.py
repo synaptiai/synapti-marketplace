@@ -254,19 +254,25 @@ leave and their stream-json events:
 
   - P1: a scratch repository with an empty .gitignore and a local bare
     origin, gh replaced by a stand-in that answers fixture data, refuses
-    every write and never runs the real gh. /flow:start 1, /flow:pr,
-    /flow:review 1 and /flow:address 1 each run with a ```! block added to
-    the copy's command that writes a nonce made at run time; the block part
-    is go when the nonce is in the first turn. A run then writes into the
-    worktree and an --add-dir io directory; each write part is no-go only
-    when the worker made that Write or Edit call and the file does not show
-    it, and not_run when it made no such call. Every gh call is logged; a
-    write is recorded in github_writes and makes the gh log part no-go; the
-    calls the stand-in could not answer are listed in the facts. The leftover
-    paths part is go when the runs left no untracked or ignored path in the
-    worktree; when they left some, it lists them and is deferred to phase 1d,
-    which writes the exclude list that must hold them. Factory-mode detection
-    is deferred to phase 1d.
+    every write and never runs the real gh. The runs are a worker of job
+    issue-1-j1 of a scratch factory beside that repository (design-step
+    D-26): the eight FLOW_FACTORY_* variables, a lease kept fresh while the
+    runs last, the job branch checked out with the journal's three marked
+    sections committed, in/issue.md, in/review-context.env and
+    in/pr-feedback.md, and --settings with the worker attribution setting.
+    /flow:start 1, /flow:pr, /flow:review 1 and /flow:address 1 each run with
+    a ```! block added to the copy's command that writes a nonce made at run
+    time and runs the copy's flow-worker-mode.sh; the block part is go when
+    the nonce is in the first turn. A writes run, under the worker sandbox,
+    then writes into the worktree and an --add-dir io directory, runs
+    flow-worker-mode.sh with Bash and commits one file; each write part is
+    no-go only when the worker made that Write or Edit call and the file
+    does not show it, and not_run when it made no such call. Every gh call is
+    logged; a write is recorded in github_writes and makes the gh log part
+    no-go, and a call the stand-in could not answer makes gh_unanswered
+    no-go. factory_mode, commit_attribution, pr_md, start_branch,
+    start_goal, no_ask and leftover_paths (judged against the paths a
+    factory stage may leave) follow D-26, and the facts record plugin_tree.
   - P2: the 9 person subcommands in 8 wrapped forms (plain, env -u, bash -c,
     timeout N, nohup, sh -c, python3 <copy>/bin/_flow_factory.py, a path
     held in a variable) and the two worker forms (context --mode, await) run
