@@ -2719,6 +2719,52 @@ printf '%s\n' "COUNT_TOTAL=$(( $(sed -n 's/^COUNT_P1=//p' <<<"$ROUTED") + $(sed 
 
    ```bash
    # REVIEW_CYCLE_MANIFEST_BLOCK_BEGIN
+   FLOW_ROOT="$(__fr="${CLAUDE_PLUGIN_ROOT:-}";[ -x "$__fr/bin/cascade-resolve.sh" ]||__fr=$({ ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/synapti-marketplace/flow/*/ 2>/dev/null|sort -Vr;printf '%s\n' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/marketplaces/synapti-marketplace/plugins/flow" plugins/flow; }|while read -r __p;do [ -x "${__p%/}/bin/cascade-resolve.sh" ]&&{ printf '%s\n' "${__p%/}";break;};done);printf '%s\n' "$__fr")"
+   FM=$("$FLOW_ROOT/bin/flow-worker-mode.sh" 2>/dev/null < /dev/null)
+   case "$FM" in
+     FACTORY_MODE=on) RV_GO=factory ;;
+     FACTORY_MODE=off) RV_GO=ordinary ;;
+     *) if [ -n "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ]; then RV_GO=stop; else RV_GO=ordinary; fi ;;
+   esac
+   # in/review-context.env is data, never sourced or evaluated (design-step
+   # D-24): only its ten names are kept, each value only in its shape, and a
+   # missing or misshapen value stops the fence.
+   RV_MISSING=""
+   RC_PR_NUM= RC_PR_HEAD_OID= RC_PR_BASE_REF= RC_PR_BASE_OID= RC_LINKED_ISSUE= RC_REVIEW_MODE= RC_REVIEW_CYCLE= RC_ROUTE_CYCLE= RC_MARKER_CYCLE= RC_RESOLUTION_CYCLE= RC_BAD=
+   if [ "$RV_GO" = factory ]; then
+     RC_FILE="$FLOW_FACTORY_IO/in/review-context.env"
+     if [ -f "$RC_FILE" ] && [ ! -L "$RC_FILE" ]; then
+       while IFS='=' read -r RC_K RC_V || [ -n "$RC_K" ]; do
+         case "$RC_K" in
+           PR_HEAD_OID|PR_BASE_OID) printf '%s\n' "$RC_V" | grep -Eqx '[0-9a-f]{40}([0-9a-f]{24})?' || RC_BAD=1 ;;
+           PR_NUM|LINKED_ISSUE|REVIEW_CYCLE|ROUTE_CYCLE|MARKER_CYCLE|RESOLUTION_CYCLE) case "$RC_V" in ''|*[!0-9]*) RC_BAD=1 ;; esac ;;
+           REVIEW_MODE) case "$RC_V" in default|self) ;; *) RC_BAD=1 ;; esac ;;
+           PR_BASE_REF) printf '%s\n' "$RC_V" | grep -Eqx '[A-Za-z0-9][A-Za-z0-9._/-]*' || RC_BAD=1 ;;
+         esac
+         [ -z "$RC_BAD" ] || break
+         case "$RC_K" in
+           PR_NUM) RC_PR_NUM=$RC_V ;; PR_HEAD_OID) RC_PR_HEAD_OID=$RC_V ;; PR_BASE_REF) RC_PR_BASE_REF=$RC_V ;;
+           PR_BASE_OID) RC_PR_BASE_OID=$RC_V ;; LINKED_ISSUE) RC_LINKED_ISSUE=$RC_V ;; REVIEW_MODE) RC_REVIEW_MODE=$RC_V ;;
+           REVIEW_CYCLE) RC_REVIEW_CYCLE=$RC_V ;; ROUTE_CYCLE) RC_ROUTE_CYCLE=$RC_V ;; MARKER_CYCLE) RC_MARKER_CYCLE=$RC_V ;;
+           RESOLUTION_CYCLE) RC_RESOLUTION_CYCLE=$RC_V ;;
+         esac
+       done < "$RC_FILE"
+     fi
+     if [ -n "$RC_BAD" ] || [ -z "$RC_PR_NUM" ] || [ -z "$RC_PR_HEAD_OID" ] || [ -z "$RC_PR_BASE_REF" ] || [ -z "$RC_PR_BASE_OID" ] \
+        || [ -z "$RC_LINKED_ISSUE" ] || [ -z "$RC_REVIEW_MODE" ] || [ -z "$RC_REVIEW_CYCLE" ] || [ -z "$RC_ROUTE_CYCLE" ] \
+        || [ -z "$RC_MARKER_CYCLE" ] || [ -z "$RC_RESOLUTION_CYCLE" ]; then
+       RV_MISSING=review-context.env; RV_GO=stop
+     fi
+   fi
+   if [ "$RV_GO" = stop ]; then
+     [ -z "$FM" ] || printf '%s\n' "$FM"
+     [ -z "$RV_MISSING" ] || printf '%s\n' "FACTORY_INPUT_MISSING=$RV_MISSING"
+     printf '%s\n' "factory context invalid; stopping"
+     exit 1
+   elif [ "$RV_GO" = factory ]; then
+     # The issue is the job's LINKED_ISSUE, passed as a flag: no pull request read.
+     printf '%s\n' "$FM"
+   fi
    # Carried from earlier steps (each fence is its own shell): PR_NUM,
    # CYCLE_NUMBER and COUNT_TOTAL. COUNT_TOTAL comes from the posting block,
    # which prints it only after a successful post — the routing block's own
@@ -2745,10 +2791,16 @@ printf '%s\n' "COUNT_TOTAL=$(( $(sed -n 's/^COUNT_P1=//p' <<<"$ROUTED") + $(sed 
    # shell. Resolved again here, because `gh --repo ""` falls back to gh's own
    # resolution without complaining — an unset REPO reads as pinned and behaves
    # as unpinned, which is the failure this pinning exists to prevent.
+   if [ "$RV_GO" != factory ]; then
    REPO=$(gh repo view --json nameWithOwner --jq '.nameWithOwner' 2>/dev/null)
    [ -n "$REPO" ] || { printf '%s\n' "ERROR: cannot resolve the repository; refusing to act on an unattributable pull request" >&2; exit 1; }
+   fi
    FLOW_ROOT="$(__t=$(git rev-parse --show-toplevel 2>/dev/null);__x=0;[ -z "$__t" ]||{ __t=$(cd "$__t" 2>/dev/null&&pwd -P);[ -n "$__t" ]||__x=1; };[ "$__x" = 1 ]||{ printf '%s\n' "${CLAUDE_PLUGIN_ROOT:-}";ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/synapti-marketplace/flow/*/ 2>/dev/null|sort -Vr;printf '%s\n' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/marketplaces/synapti-marketplace/plugins/flow"; }|while read -r __p;do __p=${__p%/};[ -n "$__p" ]&&[ -x "$__p/bin/cascade-resolve.sh" ]||continue;__r=$(cd "$__p" 2>/dev/null&&pwd -P)||continue;[ -n "$__r" ]||continue;[ -z "$__t" ]||{ __d=$__r;__in=0;while :;do [ "$__d" -ef "$__t" ]&&{ __in=1;break; };[ "$__d" = / ]&&break;__d=$(dirname "$__d");done;[ "$__in" = 1 ]&&continue; };printf '%s\n' "$__r";break;done)"
+   if [ "$RV_GO" = factory ]; then
+     ISSUE=$("$FLOW_ROOT/bin/flow-pr-linked-issue.sh" --linked-issue "$RC_LINKED_ISSUE") || { printf '%s\n' "ERROR: the job's LINKED_ISSUE is not an issue number; refusing to guess its linked issue" >&2; exit 1; }
+   else
    ISSUE=$("$FLOW_ROOT/bin/flow-pr-linked-issue.sh" --pr "$PR_NUM" --repo "$REPO") || { printf '%s\n' "ERROR: cannot read the issues pull request $PR_NUM closes; refusing to guess its linked issue" >&2; exit 1; }
+   fi
    if [ -z "$ISSUE" ]; then
      printf '%s\n' "REVIEW_CYCLE_RECORD=skipped (GitHub lists no issue this pull request closes; the marker on the review is that cycle's record)"
    else
@@ -2762,6 +2814,8 @@ printf '%s\n' "COUNT_TOTAL=$(( $(sed -n 's/^COUNT_P1=//p' <<<"$ROUTED") + $(sed 
    fi
    # REVIEW_CYCLE_MANIFEST_BLOCK_END
    ```
+
+   In factory mode (`FACTORY_MODE=on` above): the block takes the issue from the `LINKED_ISSUE` of review-context.env, passed to `bin/flow-pr-linked-issue.sh --linked-issue`, and reads no pull request from GitHub; `COUNT_TOTAL` is the one the posting block printed after `REVIEW_BODY_WRITTEN=`.
 
    Set `REVIEW_PATH` before running the block: `A` when Path A's paired reviewers produced the findings (per-facet fallbacks included), `B` for a Path B run. Both paths write 7-field markers, so the marker's width does not tell them apart. `findings_count` is the `COUNT_TOTAL` the posting block prints after it posts (`COUNT_P1+COUNT_P2+COUNT_P3`): the number of rows in the marker. The posting block prints it only on a successful post, so its absence means there is no cycle to record. If GitHub lists no issue the PR closes (a PR into a branch other than the default closes none), skip the emit (the marker on the PR comment is sufficient for that PR's own state; the manifest is keyed by issue, not PR).
 
@@ -2814,7 +2868,7 @@ printf '%s\n' "COUNT_TOTAL=$(( $(sed -n 's/^COUNT_P1=//p' <<<"$ROUTED") + $(sed 
 
 **FlowActivity writes** (when `FLOW_RUN_STATE=create`): invoke `Skill(run-state-management)` to record a FlowActivity as the report boundary completes — once the review comment is posted (step 7) and posting is verified (step 8), advancing `state.current_phase` to `report` per the `preflight → fan_out → consolidate → report` order.
 
-**FlowRun terminal transition** (when `FLOW_RUN_STATE=create`): once the review comment is posted (or no-finding evidence is recorded), invoke `Skill(run-state-management)` to transition the FlowRun to `state.status: completed`. The `workflow-run` journal artifact is best-effort — a review is PR-scoped, not issue-scoped — so emit `bin/journal-record.sh --type workflow-run` only if `bin/flow-pr-linked-issue.sh` prints an issue for the PR (the one GitHub lists it as closing, the lowest when there are several); otherwise the `run.yaml` is the durable record and no journal artifact is written. If the review failed or was cancelled before posting, transition to `state.status: cancelled` (with `blocked_reason`) instead so `/flow:resume` does not treat it as resumable.
+**FlowRun terminal transition** (when `FLOW_RUN_STATE=create`): once the review comment is posted (or no-finding evidence is recorded), invoke `Skill(run-state-management)` to transition the FlowRun to `state.status: completed`. The `workflow-run` journal artifact is best-effort — a review is PR-scoped, not issue-scoped — so emit `bin/journal-record.sh --type workflow-run` only if `bin/flow-pr-linked-issue.sh` prints an issue for the PR (the one GitHub lists it as closing, the lowest when there are several); otherwise the `run.yaml` is the durable record and no journal artifact is written. In factory mode (`FACTORY_MODE=on` above) the issue is the `LINKED_ISSUE` the context fence printed, and no pull request is read for it. If the review failed or was cancelled before posting, transition to `state.status: cancelled` (with `blocked_reason`) instead so `/flow:resume` does not treat it as resumable.
 
 ## Final reply
 

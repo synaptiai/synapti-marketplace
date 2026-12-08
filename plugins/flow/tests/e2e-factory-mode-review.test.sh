@@ -139,6 +139,19 @@ MR_EXC_TABLE='| Rule | Scope (path glob) | Why | Source |
 |---|---|---|---|
 | no-trailing-newline-check | src/** | the generator owns newlines | PR #3 |'
 
+# mr_lease — job 7's lease for directive issue-7-j1-build-1, written by hand
+# in the shape live_lease_jobs reads, with its heartbeat now. A scenario that
+# runs many fences writes it again, so the heartbeat stays inside the live
+# window the context check applies.
+mr_lease() {
+  local at
+  at=$(mr_at 0)
+  jq -n --arg at "$at" \
+    '{directive: "issue-7-j1-build-1", kind: "worker", host: "h", launcher_pid: 999999, launcher_start: "Thu Jan  1 00:00:00 1970",
+      started_at: $at, heartbeat_at: $at, child_pid: null, child_pgid: null, child_start: null, revoked_at: null}' \
+    > "$MR_F/jobs/issue-7/directives/issue-7-j1-build-1.lease.json"
+}
+
 # mr_seed — the main checkout (a probe record, a base commit holding
 # .flow/goals/issue-7.goal.yaml achieved and .flow/review-exceptions.md),
 # job 7 in build with its clone on feature/issue-7-x-2 and a head commit there
@@ -170,11 +183,7 @@ PY
   mr_git "$MR_WT" remote set-url origin https://github.com/o/r.git || _e2e_result fail "set the clone's origin URL"
   cp "$MR_WT/.git/config" "$MR_F/jobs/issue-7/clone-config/config"
   fe_directive issue-7-j1-build-1
-  at=$(mr_at 0)
-  jq -n --arg at "$at" \
-    '{directive: "issue-7-j1-build-1", kind: "worker", host: "h", launcher_pid: 999999, launcher_start: "Thu Jan  1 00:00:00 1970",
-      started_at: $at, heartbeat_at: $at, child_pid: null, child_pgid: null, child_start: null, revoked_at: null}' \
-    > "$MR_F/jobs/issue-7/directives/issue-7-j1-build-1.lease.json"
+  mr_lease
   mkdir -p "$MR_WT/src"
   printf 'a\n' > "$MR_WT/src/a.txt"
   printf 'e2e changed\n' >> "$MR_WT/README.md"
@@ -314,7 +323,8 @@ fence	# REVIEW_CHECKOUT_BLOCK_BEGIN
 block	REVIEW_MODE_BLOCK
 indented	gh issue create --title "{title}"
 fence	# FINDING_POST_BLOCK_BEGIN
-block	RESOLUTION_COMMENT_BLOCK'
+block	RESOLUTION_COMMENT_BLOCK
+block	REVIEW_CYCLE_MANIFEST_BLOCK'
 
 # mr_post_inputs — the values the posting block carries from earlier steps
 # for a self-review whose one finding was fixed forward: an empty rows file
@@ -635,12 +645,14 @@ fe_new mr-env1-reader
 mr_gh
 mr_seed
 mr_feedback
-# mr_env_fences <case> — each reader fence, with a trailing line printing
-# EVIL; sets MR_ENV_OUT to every run's stdout.
+# mr_env_fences <case> — each fence that reads review-context.env, with an
+# EXIT trap printing EVIL; sets MR_ENV_OUT to every run's stdout. The
+# manifest block gets the values the model carries to it.
 mr_env_fences() {
-  local spec kind loc
+  local kind loc
   MR_ENV_OUT=""
   while IFS='	' read -r kind loc; do
+    mr_lease
     case "$kind" in
       fence) e2e_fence "$E2E_ACTIVE_PLUGIN/$MR_MD" "$loc" > "$E2E_DIR/fence.sh.raw" ;;
       block) (cd "$E2E_ACTIVE_PLUGIN" && flow_block "$MR_MD" "$loc") > "$E2E_DIR/fence.sh.raw" ;;
@@ -648,7 +660,7 @@ mr_env_fences() {
     { printf '%s\n' "trap 'printf \"EVIL=<%s>\\\\n\" \"\${EVIL-unset}\"' EXIT"; cat "$E2E_DIR/fence.sh.raw"; } > "$E2E_DIR/fence.sh.evil"
     mv "$E2E_DIR/fence.sh.evil" "$E2E_DIR/fence.sh.raw"
     local keep="$E2E_REPO"; E2E_REPO="$MR_WT"
-    _e2e_run_code "$MR_MD ($loc, with a line printing EVIL) [$1]" 12 "${MR_ENV[@]}"
+    _e2e_run_code "$MR_MD ($loc, with an EXIT trap printing EVIL) [$1]" 12 "${MR_ENV[@]}" REVIEW_PATH=B PR_NUM=12 CYCLE_NUMBER=3 COUNT_TOTAL=0
     E2E_REPO="$keep"
     MR_ENV_OUT="$MR_ENV_OUT
 === $loc
@@ -658,13 +670,14 @@ fence	# FLOWGOAL_BLOCK_BEGIN
 fence	# PREVIOUS_CYCLES_BLOCK_BEGIN
 fence	# REVIEW_CHECKOUT_BLOCK_BEGIN
 block	REVIEW_MODE_BLOCK
+block	REVIEW_CYCLE_MANIFEST_BLOCK
 L
 }
 e2e_describe "(a) the ten keys and an extra line EVIL=1"
 mr_ctx EVIL=1
 mr_env_fences evil
-e2e_expect_equal 4 "$(printf '%s\n' "$MR_ENV_OUT" | grep -c -x 'EVIL=<unset>')" "EVIL unset after each of the four fences"
-e2e_expect_equal 4 "$(printf '%s\n' "$MR_ENV_OUT" | grep -c -x 'FACTORY_MODE=on')" "each of the four fences ran in factory mode"
+e2e_expect_equal 5 "$(printf '%s\n' "$MR_ENV_OUT" | grep -c -x 'EVIL=<unset>')" "EVIL unset after each of the five fences"
+e2e_expect_equal 5 "$(printf '%s\n' "$MR_ENV_OUT" | grep -c -x 'FACTORY_MODE=on')" "each of the five fences ran in factory mode"
 e2e_expect_equal 0 "$(printf '%s\n' "$MR_ENV_OUT" | grep -c -x -F "$MR_STOP")" "no fence stopped"
 : > "$E2E_GH/calls.log"
 MR_BEFORE=$(mr_git "$MR_WT" status --porcelain --untracked-files=all)
@@ -672,22 +685,22 @@ for MR_CASE in 'PR_BASE_REF=main$(touch x)' 'PR_BASE_OID=--output=x' 'PR_HEAD_OI
   e2e_describe "($MR_CASE) one value misshapen"
   mr_ctx "$MR_CASE"
   mr_env_fences "$MR_CASE"
-  e2e_expect_equal 4 "$(printf '%s\n' "$MR_ENV_OUT" | grep -c -x -F "$MR_MISSING")" "($MR_CASE) each of the four fences prints $MR_MISSING"
-  e2e_expect_equal 4 "$(printf '%s\n' "$MR_ENV_OUT" | grep -A1 -x -F "$MR_MISSING" | grep -c -x -F "$MR_STOP")" "($MR_CASE) each prints the stop line after it"
-  e2e_expect_equal 0 "$(printf '%s\n' "$MR_ENV_OUT" | grep -c -E '^(### |REVIEW_TREE=|REVIEW_MODE=)')" "($MR_CASE) no section, tree or mode printed"
+  e2e_expect_equal 5 "$(printf '%s\n' "$MR_ENV_OUT" | grep -c -x -F "$MR_MISSING")" "($MR_CASE) each of the five fences prints $MR_MISSING"
+  e2e_expect_equal 5 "$(printf '%s\n' "$MR_ENV_OUT" | grep -A1 -x -F "$MR_MISSING" | grep -c -x -F "$MR_STOP")" "($MR_CASE) each prints the stop line after it"
+  e2e_expect_equal 0 "$(printf '%s\n' "$MR_ENV_OUT" | grep -c -E '^(### |REVIEW_TREE=|REVIEW_MODE=|REVIEW_CYCLE_RECORD=)')" "($MR_CASE) no section, tree, mode or record printed"
   e2e_expect_equal "absent absent" "$([ -e "$MR_WT/x" ] && echo present || echo absent) $([ -e "$MR_WT/--output=x" ] && echo present || echo absent)" "($MR_CASE) files x and --output=x in the clone"
   e2e_expect_equal "$MR_BEFORE" "$(mr_git "$MR_WT" status --porcelain --untracked-files=all)" "($MR_CASE) the clone's status"
 done
 e2e_describe "(missing) review-context.env absent"
 rm -f "$MR_IO/in/review-context.env"
 mr_env_fences missing
-e2e_expect_equal 4 "$(printf '%s\n' "$MR_ENV_OUT" | grep -c -x -F "$MR_MISSING")" "(missing) each of the four fences prints $MR_MISSING"
+e2e_expect_equal 5 "$(printf '%s\n' "$MR_ENV_OUT" | grep -c -x -F "$MR_MISSING")" "(missing) each of the five fences prints $MR_MISSING"
 e2e_expect_equal "" "$(mr_calls)" "gh calls in every misshapen or missing case"
 fi
 
 # ---------------------------------------------------------------- MR-POST1
 if mr_run MR-POST1; then
-_flow_test_begin "factory review: the posting blocks write out/review-body.md and out/resolution-marker.md with their markers and post nothing (MR-POST1, D-13, D-24)"
+_flow_test_begin "factory review: the posting blocks write out/review-body.md and out/resolution-marker.md with their markers and post nothing, and the review-cycle record goes to the job's linked issue (MR-POST1, D-13, D-24)"
 fe_new mr-post1-out
 # Source: plan W4-3 (:2208 and :2303 write $FLOW_FACTORY_IO/out/review-body.md
 # and out/resolution-marker.md in place of the posts); references/flow-
@@ -714,8 +727,12 @@ e2e_expect_equal "0|FACTORY_MODE=on
 RESOLUTION_MARKER_WRITTEN=$MR_IO/out/resolution-marker.md" "$E2E_RC|$E2E_OUT" "the resolution block's exit status|stdout ($E2E_ERR)"
 e2e_expect_equal "Resolved in this pull request.
 <!-- FLOW_RESOLUTION_CYCLE:3 RESOLVED:[F1] ESCALATED:[] DISPUTED:[] -->" "$(cat "$MR_IO/out/resolution-marker.md" 2>&1)" "out/resolution-marker.md"
+mr_block REVIEW_CYCLE_MANIFEST_BLOCK REVIEW_PATH=B PR_NUM=12 CYCLE_NUMBER=3 COUNT_TOTAL=0
+e2e_expect_equal 0 "$E2E_RC" "the manifest block's exit status ($E2E_ERR)"
+e2e_expect_equal "FACTORY_MODE=on" "$(printf '%s\n' "$E2E_OUT" | head -n 1)" "the manifest block's first line"
+e2e_expect_equal yes "$(grep -q 'review-cycle' "$MR_WT/.decisions/issue-7.md" 2>/dev/null && grep -q 'pr.*12' "$MR_WT/.decisions/issue-7.md" && echo yes || echo no)" "the review-cycle record is in issue 7's journal (the job's LINKED_ISSUE)"
 printf 'gh calls:\n%s\n' "$(mr_calls)" | fe_art
-e2e_expect_equal "" "$(mr_calls)" "gh calls (none: no repo view, no pr review, no pr comment)"
+e2e_expect_equal "" "$(mr_calls)" "gh calls (none: no repo view, no pr review, no pr comment, no pull request read for the issue)"
 fi
 
 # ---------------------------------------------------------------- MR-GH1
@@ -749,6 +766,7 @@ mr_gh1() {
   local kind loc
   MR_RAN=0; MR_ON=0; MR_STOPS=0; MR_MISS=0
   while IFS='	' read -r kind loc; do
+    mr_lease
     case "$kind" in
       fence)
         case "$loc" in
@@ -758,6 +776,7 @@ mr_gh1() {
       block)
         case "$loc" in
           RESOLUTION_COMMENT_BLOCK) mr_res_block ;;
+          REVIEW_CYCLE_MANIFEST_BLOCK) mr_block "$loc" REVIEW_PATH=B PR_NUM=12 CYCLE_NUMBER=3 COUNT_TOTAL=0 ;;
           *) mr_block "$loc" ;;
         esac ;;
       indented) mr_indented "$loc" ;;
