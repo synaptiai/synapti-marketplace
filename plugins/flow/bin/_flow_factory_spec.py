@@ -18,6 +18,7 @@ design-step D-07, D-10, D-11, D-13, D-19, D-28, D-34).
   read_pr_md(path, job_key)   -> (title, body) (D-10)
   read_text_out(path, prefix) -> text (review-body.md, resolution.md)
   read_replies_jsonl(path, out_dir) -> [{"comment_id", "body_file"}, ...]
+  question_id(job, k)         -> "SPEC-<issue>-<k>"
   notice_body(job, text, spec_hash, k, criteria_commit=None, spec_file=None)
                               -> the spec-approval notice (D-19)
   notice_fits(body)           -> bool
@@ -390,7 +391,7 @@ def notice_body(job, text, spec_hash_hex, k, criteria_commit=None, spec_file=Non
     with open(TEMPLATE, encoding="utf-8") as f:
         template = f.read()
     path = spec_file or job.get("spec_file") or "the issue's journal file"
-    fills = {"{spec_hash12}": spec_hash_hex[:12], "{spec_hash}": spec_hash_hex, "{qid}": f"SPEC-{int(k)}",
+    fills = {"{spec_hash12}": spec_hash_hex[:12], "{spec_hash}": spec_hash_hex, "{qid}": question_id(job, k),
              "{job_key}": str(job.get("key")), "{spec_file}": fgithub.escape_ticks(path),
              # The commit the hash was taken at (D-19); twelve zeros when
              # the job has none yet, so the spec check's length is the
@@ -402,6 +403,14 @@ def notice_body(job, text, spec_hash_hex, k, criteria_commit=None, spec_file=Non
     if fgithub.clean_post(cleaned, sys.maxsize) != cleaned:
         raise Refused("notice_unstable")
     return cleaned
+
+
+def question_id(job, k):
+    """The id of round k's spec question of the job: SPEC-<issue>-<k>. A
+    factory holds one job per issue at a time, so no two jobs hold the same
+    id, and the terminal answer's lookup by id (J/questions/<id>.json) finds
+    one job; the notice, the spec item and both answer forms name it."""
+    return f"SPEC-{int(job['issue'])}-{int(k)}"
 
 
 def notice_fits(body):

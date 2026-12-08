@@ -325,7 +325,7 @@ sp_new sp-14-intake-high
 # Source: T:14 (spec_approval_required true -> needs_spec_approval,
 # resume_state build; "record spec_commit and spec_hash", "post the
 # spec-approval notice"); D-17 (intake high); D-19 (the notice holds the full
-# hash and SPEC-<spec_round + 1>).
+# hash and SPEC-<issue>-<spec_round + 1>, the spec module's question_id).
 e2e_describe "spec stage_succeeded, intake risk high, risk.json check normal"
 sp_base spec "d['intake']['risk'] = 'high'"
 sp_spec_commit "$SP_SPEC" "$SP_CRIT" "$SP_DES"
@@ -341,7 +341,7 @@ e2e_expect_equal '{"check":"normal","effective":"high","intake":"high"}' "$(jq -
 e2e_expect_equal 1 "$(sp_notices 14)" "one notice for row 14"
 SP_NF=$(sp_notice_file 14)
 e2e_expect_equal yes "$(sp_has "$SP_NF" "$SP_H")" "the notice holds the full hash"
-e2e_expect_equal yes "$(sp_has "$SP_NF" "SPEC-1")" "the notice holds SPEC-1"
+e2e_expect_equal yes "$(sp_has "$SP_NF" "SPEC-7-1")" "the notice holds SPEC-7-1"
 fe_art_state 7
 fi
 
@@ -493,9 +493,9 @@ sp_event spec
 sp_next
 e2e_expect_equal "14 needs_spec_approval" "$(sp_rows) $(sp_jq .state)" "pass 1: row 14"
 SP_NF=$(sp_notice_file 14)
-SP_FORM='`/flow-factory answer SPEC-1 1 <the change you want>`'
+SP_FORM='`/flow-factory answer SPEC-7-1 1 <the change you want>`'
 e2e_expect_equal yes "$(sp_has "$SP_NF" "$SP_FORM")" "the notice gives the redraft form with the change on line 1"
-fe_world_comment 7 103 maintainer write 2026-11-16T02:10:00Z "/flow-factory answer SPEC-1 1 add X"
+fe_world_comment 7 103 maintainer write 2026-11-16T02:10:00Z "/flow-factory answer SPEC-7-1 1 add X"
 sp_next
 e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
 e2e_expect_equal "14 16" "$(sp_rows)" "pass 2: row 16"
@@ -512,7 +512,7 @@ sp_next
 e2e_expect_equal "14 16 14" "$(sp_rows)" "pass 3: row 14 again"
 e2e_expect_equal "needs_spec_approval $SP_H2" "$(sp_jq '"\(.state) \(.spec_hash)"')" "parked at H2"
 e2e_expect_equal no "$([ -e "$SP_J/in-copies/spec-change.md" ] && echo yes || echo no)" "spec-change.md removed by row 14"
-e2e_expect_equal yes "$(sp_has "$(sp_notice_file 14)" "SPEC-2")" "the new notice asks SPEC-2"
+e2e_expect_equal yes "$(sp_has "$(sp_notice_file 14)" "SPEC-7-2")" "the new notice asks SPEC-7-2"
 sp_pend 5 person_approve_spec "{\"spec_hash\": \"${SP_H1:0:12}\"}"
 sp_next
 e2e_expect_equal "14 16 14 15s" "$(sp_rows)" "pass 4: row 15s"
@@ -629,9 +629,9 @@ _flow_test_begin "an answer at the round limit parks for a person (SP-17)"
 sp_new sp-17-exhausted
 # Source: T:17 (spec_rounds_exhausted true -> needs_human, reason
 # spec_rounds_exhausted, blocked_stage spec); D-09.
-e2e_describe "needs_spec_approval, spec_round 3, maxRounds unset (3); person_answer SPEC-4 1"
+e2e_describe "needs_spec_approval, spec_round 3, maxRounds unset (3); person_answer SPEC-7-4 1"
 sp_parked "d['spec_round'] = 3"
-sp_pend 5 person_answer '{"qid": "SPEC-4", "choice": 1, "text": "use port 9"}'
+sp_pend 5 person_answer '{"qid": "SPEC-7-4", "choice": 1, "text": "use port 9"}'
 sp_next
 e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
 e2e_expect_equal "17 needs_human spec_rounds_exhausted spec" "$(sp_rows) $(sp_jq '"\(.state) \(.reason) \(.blocked_stage)"')" "row 17"
@@ -820,7 +820,7 @@ sp_new sp-20b-design
 # Source: T:20b (resume_state open_pr from build; "from build: record
 # goal_freeze", "record spec_commit with the new spec_hash", "post the
 # spec-approval notice"); D-12; D-19 (the notice names the hash,
-# SPEC-<spec_round + 1> and the spec commit; the judged-criteria line only
+# SPEC-<issue>-<spec_round + 1> and the spec commit; the judged-criteria line only
 # on row 20c); D-34.
 e2e_describe "approved high-risk build, spec_round 1; the build changes only ## Design; verdict.criteria_changed false"
 sp_built "d['spec_round'] = 1
@@ -839,7 +839,7 @@ e2e_expect_equal "{\"commit\":\"$SP_V\",\"sha256\":\"$SP_S\"}" "$(jq -cS .goal_f
 e2e_expect_equal "$SP_H2 $SP_V null" "$(sp_jq '"\(.spec_hash) \(.spec_commit) \(.criteria_unjudged)"')" "spec_hash, spec_commit, criteria_unjudged"
 e2e_expect_equal 1 "$(sp_notices 20b)" "one notice"
 SP_NF=$(sp_notice_file 20b)
-e2e_expect_equal "yes yes yes no" "$(sp_has "$SP_NF" "${SP_H2:0:12}") $(sp_has "$SP_NF" SPEC-2) $(sp_has "$SP_NF" "${SP_V:0:12}") $(sp_has "$SP_NF" 'judged against the criteria at')" "the notice: hash, SPEC-2, spec commit, no judged-criteria line"
+e2e_expect_equal "yes yes yes no" "$(sp_has "$SP_NF" "${SP_H2:0:12}") $(sp_has "$SP_NF" SPEC-7-2) $(sp_has "$SP_NF" "${SP_V:0:12}") $(sp_has "$SP_NF" 'judged against the criteria at')" "the notice: hash, SPEC-7-2, spec commit, no judged-criteria line"
 fe_art_state 7
 fi
 
@@ -892,7 +892,7 @@ e2e_expect_equal "$SP_H2 $(sp_head) null" "$(sp_jq '"\(.spec_hash) \(.spec_commi
 e2e_expect_equal "{\"commit\":\"$SP_V\",\"sha256\":\"$SP_S\"}" "$(jq -cS .goal_freeze "$SP_J/job.json")" "goal_freeze"
 e2e_expect_equal 1 "$(sp_notices 20c)" "one notice"
 SP_NF=$(sp_notice_file 20c)
-e2e_expect_equal "yes yes yes" "$(sp_has "$SP_NF" "The build was judged against the criteria at ${SP_C1:0:12}.") $(sp_has "$SP_NF" "${SP_H2:0:12}") $(sp_has "$SP_NF" SPEC-2)" "the notice: the judged criteria commit, the new hash, SPEC-2"
+e2e_expect_equal "yes yes yes" "$(sp_has "$SP_NF" "The build was judged against the criteria at ${SP_C1:0:12}.") $(sp_has "$SP_NF" "${SP_H2:0:12}") $(sp_has "$SP_NF" SPEC-7-2)" "the notice: the judged criteria commit, the new hash, SPEC-7-2"
 [ "$SP_HALF" = late ] && { fe_art_state 7; continue; }
 if [ "$SP_HALF" = budget ]; then
   sp_settings '.flow.factory.worker.stages.build.maxBudgetUsd = 2'
@@ -1028,7 +1028,7 @@ sp_notice_case() {
   printf '```\n' > "$E2E_DIR/block"
   cat "$4" >> "$E2E_DIR/block"
   printf '```' >> "$E2E_DIR/block"
-  sp_fill "$SP_HN" SPEC-1 "$(sp_head)" "" "$E2E_DIR/block" > "$E2E_DIR/expected-notice"
+  sp_fill "$SP_HN" SPEC-7-1 "$(sp_head)" "" "$E2E_DIR/block" > "$E2E_DIR/expected-notice"
   SP_EXP="$E2E_DIR/expected-notice"
   SP_NF=$(sp_notice_file 14)
 }
@@ -1097,7 +1097,7 @@ fi
 sp_limit_case() {
   local base l pad
   printf '```\n## Specification\n%s\n## Factory criteria\n%s\n## Design\n\n```' "$2" "$SP_CRIT" > "$E2E_DIR/block0"
-  base=$(sp_fill "$(printf '0%.0s' $(seq 1 64))" SPEC-1 "$(printf '0%.0s' $(seq 1 40))" "" "$E2E_DIR/block0" | wc -c | tr -d ' ')
+  base=$(sp_fill "$(printf '0%.0s' $(seq 1 64))" SPEC-7-1 "$(printf '0%.0s' $(seq 1 40))" "" "$E2E_DIR/block0" | wc -c | tr -d ' ')
   l=$((60000 - 200 - base))
   pad=$(sp_pad "$l")
   printf 'design padding: %s characters\n' "$l" | _e2e_art
@@ -1105,7 +1105,7 @@ sp_limit_case() {
   sp_notice_case "$1" "$SP_CRIT" "$pad" "$E2E_DIR/clean"
   e2e_expect_equal 59800 "$(wc -c < "$SP_EXP" | tr -d ' ')" "the hand-filled notice is 60,000 less 200 characters"
   e2e_expect_equal "$(cat "$SP_EXP")" "$(tail -n +2 "$SP_NF")" "the posted body is the marker line and the notice, not cut"
-  e2e_expect_equal "$(tail -n 1 "$E2E_ACTIVE_PLUGIN/templates/factory/spec-approval.comment.md" | sed 's/{qid}/SPEC-1/g')" "$(tail -n 1 "$SP_NF")" "it ends with the template's last line"
+  e2e_expect_equal "$(tail -n 1 "$E2E_ACTIVE_PLUGIN/templates/factory/spec-approval.comment.md" | sed 's/{qid}/SPEC-7-1/g')" "$(tail -n 1 "$SP_NF")" "it ends with the template's last line"
 }
 if sp_run SP-NOTICE4; then
 _flow_test_begin "a notice exactly at the limit is posted whole (SP-NOTICE4)"
@@ -1126,6 +1126,69 @@ for SP_I in $(seq 1 60); do SP_M="$SP_M${SP_M:+ }@octocat"; SP_MC="$SP_MC${SP_MC
 sp_limit_case "$SP_M" "$SP_MC"
 fi
 
+# ---------------------------------------------------------------- SP-15T
+if sp_run SP-15T; then
+_flow_test_begin "two parked jobs never share a spec question id, and a terminal redraft moves only the job it names (SP-15T)"
+sp_new sp-15t-two-jobs
+# Source: T:16 (person_answer in needs_spec_approval -> spec, "pass the
+# change request to the spec worker"); D-19 (the notice names the question
+# id the person answers); plan 2.3 (an id two jobs hold is refused with
+# QUESTION_AMBIGUOUS, so an id must name one job); commands/factory.md's
+# redraft line (the terminal form answer <id> --choice 1 --text). The id
+# is SPEC-<issue>-<spec_round + 1> (one job per issue at a time), so job 7's
+# first is SPEC-7-1 and job 8's SPEC-8-1.
+e2e_describe "jobs 7 and 8, intake risk high, each with a spec stage_succeeded, park through row 14 in one pass; a comment on issue 7 naming job 8's id; a terminal answer to job 8's id with 'add Z'; then one to job 7's with 'add Y'"
+sp_base spec "d['intake']['risk'] = 'high'"
+_fe_world "the stand-in stamps writes 02:00" '.now = "2026-11-16T02:00:00Z"'
+sp_spec_commit "$SP_SPEC" "$SP_CRIT" "$SP_DES"
+sp_risk normal
+sp_event spec
+fe_world_issue 8 "Add a host setting" "The service needs a host setting."
+fe_job 8 spec "d['vouch_at'] = '2026-11-16T00:00:00Z'
+d['intake'] = {'risk': 'high', 'surfaces': [], 'scope': 's'}"
+fe_job_clone 8
+# sp_on <n> — point the sp_* helpers at job n.
+sp_on() {
+  SP_KEY="issue-$1-j1"; SP_J="$SP_F/jobs/issue-$1"; SP_WT=$(jq -r .worktree "$SP_J/job.json")
+  SP_JOURNAL=".decisions/issue-$1.md"; SP_MARK="<!-- flow-factory job=$SP_KEY -->"
+}
+sp_on 8
+sp_spec_commit "$SP_SPEC" "$SP_CRIT" "$SP_DES"
+sp_risk normal
+sp_event spec
+sp_next
+e2e_expect_equal 0 "$E2E_RC" "pass 1 exit status ($E2E_ERR)"
+for SP_N in 7 8; do
+  sp_on "$SP_N"
+  e2e_expect_equal "14 needs_spec_approval" "$(sp_rows) $(sp_jq .state)" "pass 1: job $SP_N's row and state"
+  e2e_expect_equal "SPEC-$SP_N-1" "$(grep -o '/flow-factory answer SPEC-[0-9-]* ' "$(sp_notice_file 14)" | head -n 1 | cut -d' ' -f3)" "the id job $SP_N's notice gives"
+done
+fe_world_comment 7 103 maintainer write 2026-11-16T02:10:00Z "/flow-factory answer SPEC-8-1 1 add W"
+fe_person_terminal issue-8-j1 "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" answer SPEC-8-1 --choice 1 --text "add Z"
+e2e_expect_equal "0 RAISED person_answer job=issue-8-j1" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | tail -n 1)" "answer SPEC-8-1 from a terminal: exit status and last line"
+sp_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+sp_on 8
+e2e_expect_equal "14 16 spec 1" "$(sp_rows) $(sp_jq '"\(.state) \(.spec_round)"')" "pass 2: job 8 moved by row 16"
+e2e_expect_equal "<<<UNTRUSTED_ISSUE_SPEC_CHANGE>>>
+> add Z
+<<<END_UNTRUSTED_ISSUE_SPEC_CHANGE>>>" "$(cat "$SP_J/in-copies/spec-change.md" 2>/dev/null)" "job 8's in-copies/spec-change.md"
+sp_on 7
+e2e_expect_equal "14 needs_spec_approval absent" "$(sp_rows) $(sp_jq .state) $([ -e "$SP_J/in-copies/spec-change.md" ] && echo present || echo absent)" "pass 2: job 7 stays, no change request (the comment named job 8's id)"
+fe_person_terminal issue-7-j1 "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" answer SPEC-7-1 --choice 1 --text "add Y"
+e2e_expect_equal "0 RAISED person_answer job=issue-7-j1" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | tail -n 1)" "answer SPEC-7-1 from a terminal: exit status and last line"
+sp_next
+e2e_expect_equal "14 16 spec" "$(sp_rows) $(sp_jq .state)" "pass 3: job 7 moved by row 16"
+e2e_expect_equal "<<<UNTRUSTED_ISSUE_SPEC_CHANGE>>>
+> add Y
+<<<END_UNTRUSTED_ISSUE_SPEC_CHANGE>>>" "$(cat "$SP_J/in-copies/spec-change.md" 2>/dev/null)" "job 7's in-copies/spec-change.md"
+sp_on 8
+e2e_expect_equal "1 > add Z" "$(sp_rows | tr ' ' '\n' | grep -cx 16) $(sed -n 2p "$SP_J/in-copies/spec-change.md" 2>/dev/null)" "pass 3: job 8 has one row 16, and its change request is still its own"
+sp_on 7
+fe_art_state 7
+fe_art_state 8
+fi
+
 # ---------------------------------------------------------------- SP-EXEC1
 if sp_run SP-EXEC1; then
 _flow_test_begin "next prints the spec item; approve-spec from a terminal releases the job (SP-EXEC1)"
@@ -1140,7 +1203,7 @@ _fe_py_cmd fe_e "$SP_FIX" next --executor interactive
 fe_session_stub sp "$SP_HALF" "${FE_CMD[@]}"
 if [ "$SP_HALF" = default ]; then
   e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -cx "spec $SP_KEY")" "the spec item line"
-  e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -cxF "spec_hash=$SP_H1 spec_file=$SP_JOURNAL spec_commit=$SP_C1 question=SPEC-1")" "the item's hash, spec file, commit and question"
+  e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -cxF "spec_hash=$SP_H1 spec_file=$SP_JOURNAL spec_commit=$SP_C1 question=SPEC-7-1")" "the item's hash, spec file, commit and question"
 else
   e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -cxF "run in a terminal: flow-factory.sh approve-spec $SP_KEY --spec-hash $SP_H1")" "the run-in-a-terminal line"
   e2e_expect_equal 0 "$(printf '%s\n' "$E2E_OUT" | grep -cx "spec $SP_KEY")" "no spec item line"

@@ -237,7 +237,7 @@ so_notice_room() {
 import sys
 tpl, text, crit, key, spec_file = sys.argv[1:6]
 tpl = open(tpl, encoding="utf-8").read()
-fills = {"{spec_hash12}": "0" * 12, "{spec_hash}": "0" * 64, "{qid}": "SPEC-1", "{job_key}": key,
+fills = {"{spec_hash12}": "0" * 12, "{spec_hash}": "0" * 64, "{qid}": "SPEC-%s-1" % key.split("-")[1], "{job_key}": key,
          "{spec_file}": spec_file, "{spec_commit12}": "0" * 12, "{criteria_line}": crit}
 out = []
 for line in tpl.split("\n"):

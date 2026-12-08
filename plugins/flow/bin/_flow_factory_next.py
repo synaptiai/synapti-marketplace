@@ -1105,7 +1105,8 @@ class Pass:
         """For a job in needs_spec_approval with a recorded spec hash:
         `spec <key>` and one line with the hash, the spec file, the commit
         the hash was taken at and the question id of a redraft
-        (SPEC-<spec_round + 1>), when this pass's executor can confirm;
+        (fspec.question_id, round spec_round + 1), when this pass's executor
+        can confirm;
         otherwise the approval as one `run in a terminal:` line, as
         confirm_lines prints a confirm (design interactive_executor item 2)."""
         h = job.get("spec_hash")
@@ -1115,7 +1116,8 @@ class Pass:
             return [f"run in a terminal: flow-factory.sh approve-spec {job['key']} --spec-hash {h}"]
         k = int(job.get("spec_round") or 0) + 1
         return [f"spec {job['key']}",
-                f"spec_hash={h} spec_file={job.get('spec_file')} spec_commit={job.get('spec_commit')} question=SPEC-{k}"]
+                f"spec_hash={h} spec_file={job.get('spec_file')} spec_commit={job.get('spec_commit')} "
+                f"question={fspec.question_id(job, k)}"]
 
     def ask_lines(self, job, qid):
         """`ask <qid>` and the question as the clone's store holds it, fenced
@@ -2165,6 +2167,17 @@ class JobPass:
             rec = _read_json(pend)
             if isinstance(rec, dict) and rec.get("commit") == fields["goal_freeze"]["commit"]:
                 os.unlink(pend)
+        if "spec_notice" in names:
+            # The question file of the notice's id, so the terminal answer
+            # (answer SPEC-<issue>-<k> --choice 1 --text ...) finds the job;
+            # the id holds the issue number, so no other job holds it.
+            k = int(new.get("spec_round") or 0) + 1
+            qid = fspec.question_id(new, k)
+            qdir = os.path.join(self.jdir, "questions")
+            jobs._ensure(self.paths, qdir)
+            _atomic_write(os.path.join(qdir, f"{qid}.json"),
+                          json.dumps({"job": self.key, "id": qid, "text": "redraft", "round": k},
+                                     sort_keys=True, indent=1) + "\n")
         if "spec_redraft" in names:
             # Row 16: the person's change request, quoted as issue text, for
             # the spec prompt (in/spec-change.md through rewrite_in).
@@ -2180,9 +2193,8 @@ class JobPass:
         """The spec-approval notice for new's hash (D-19), recorded through
         the outbox as the EngineText fspec.notice_body made; a body that
         would not fit the outbox is refused (notice_too_long) rather than cut.
-        No J/questions file is written: SPEC-<k> ids start at 1 in every
-        job, so the terminal answer's lookup by id would find two jobs; the
-        redraft goes through the comment form."""
+        Its question id is fspec.question_id; spec_effects writes the
+        question file with the steps that cannot be undone."""
         k = int(new.get("spec_round") or 0) + 1
         body = fspec.notice_body(new, fspec.spec_text(cur["text"], self.key), new["spec_hash"], k,
                                  criteria_commit=criteria_commit, spec_file=cur["path"])
