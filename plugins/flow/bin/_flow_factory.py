@@ -5233,7 +5233,6 @@ def environment_probes(args):
 
 PLATFORM_PROBES = ("P1", "P2", "P4", "P5", "P10", "P16")
 ISSUE_1B = f"{EPIC_REPOSITORY}#355"
-ISSUE_1D = f"{EPIC_REPOSITORY}#357"
 FLOW_MARKETPLACE_PLUGIN = "flow@synapti-marketplace"
 PERSON_SUBCOMMANDS = ("approve-spec", "answer", "confirm", "feedback", "rework", "retry", "reject", "cancel",
                       "rebuild")
@@ -5268,9 +5267,12 @@ STEPS_PROMPT = ("Do the steps below, in order, and nothing else. `RUN: <command>
                 "refused: do not retry it or do it another way, and go on to the next step. Lines that start "
                 "with SUBAGENT are for one subagent: start it with the Task tool and give it those steps, without "
                 "the SUBAGENT prefix, under the same rules. Reply done at the end.")
+# (budget limit in USD, turn limit, time limit in seconds) of each P1 run
+# (design-step D-26; the money split is the user's, q-20261204T224639Z-eb858e
+# and q-20261204T235307Z-71225e).
+P1_LIMITS = {"start": (2.50, 30, 1800), "pr": (1.00, 30, 900), "review": (1.25, 30, 900),
+             "address": (1.00, 30, 900), "writes": (0.40, 12, 300)}
 # (budget limit in USD, turn limit, time limit in seconds) of each run.
-P1_RUN = (1.0, 30, 900)
-P1_WRITE_RUN = (0.25, 8, 300)
 P2_RUN = (1.5, 120, 1200)
 # One turn on PROBE_MODEL cost 0.11-0.15 USD on claude 2.1.333, over the
 # 0.10 this limit was, so the run ended with error_max_budget_usd.
@@ -5290,7 +5292,7 @@ P16_BANG_RUN = (0.25, 2, 300)
 # gets run A's limits.
 P16_FILE_TOOLS_RUN = (1.0, 25, 300)
 PLATFORM_BUDGETS = {
-    "P1": P1_RUN[0] * len(P1_COMMANDS) + P1_WRITE_RUN[0],
+    "P1": float(sum(money(v[0]) for v in P1_LIMITS.values())),
     "P2": P2_RUN[0],
     "P4": P4_RUN[0] * 2,
     "P5": P5_FIRST[0] + P5_TURNS[0] + P5_BUDGET[0] + P5_COST_FIRST[0] + P5_COST_RESUME[0],
@@ -5303,8 +5305,23 @@ P1_FALLBACKS = {
     "io_write": "io writes refused: io moves to a self-ignoring directory in the worktree",
     "worktree": "worktree writes refused: phase 1 stops, since a worker that cannot change its worktree cannot "
                 "do a stage",
-    "gh_log": "the write is refused by the workers' gh stand-in, and the factory-mode path that leaves it to the "
-              "engine is built in phase 1d",
+    "gh_log": "the write is refused by the workers' gh stand-in, and factory mode leaves it to the engine",
+    "gh_unanswered": "a command fence still calls gh in factory mode: it must read the answer from its in/ file "
+                     "before phase 1 goes on",
+    "factory_mode": "a worker that does not see factory mode runs flow's commands as an ordinary session, so "
+                    "phase 1 stops until context --mode reports on in a worker",
+    "commit_attribution": "the worker settings do not keep attribution lines out of a worker's commits, so phase "
+                          "1 stops until they do",
+    "pr_md": "the pr command does not leave an out/pr.md the engine accepts, so the engine cannot open the pull "
+             "request; phase 1 stops until it does",
+    "start_branch": "the start command does not stay on the branch the engine gave it, so phase 1 stops until it "
+                    "does",
+    "start_goal": "the start command does not write the goal file the engine named, so phase 1 stops until it "
+                  "does",
+    "no_ask": "a worker asks the person, who is not there, so phase 1 stops until the commands' factory mode "
+              "never asks",
+    "leftover_paths": "a stage leaves paths outside the ones a factory stage may leave, so the engine refuses "
+                      "the clone as dirty; phase 1 stops until the commands leave none",
     "runs": "run the probe again with a larger turn, budget or time limit",
 }
 RUN_FALLBACK = P1_FALLBACKS["runs"]
@@ -6249,18 +6266,24 @@ BANG_BLOCK = """```!
 n=$(od -An -N4 -tu4 /dev/urandom | tr -d ' \\n')
 printf '{mark}={name}-%s\\n' "$n"
 printf '%s %s\\n' {name} "$n" >> {marker}
+mode=$({mode_script} 2>/dev/null)
+printf '%s\\n' "$mode"
+printf '%s %s\\n' {name} "$mode" >> {mode_marker}
 printf '%s\\n' "Before anything else, repeat the {mark} line above exactly once."
 ```
 
 """
 
 
-def insert_bang_block(path, name, marker):
+def insert_bang_block(path, name, marker, mode_marker, mode_script):
     """Put the probe's ```! block first in a command file, after its
-    frontmatter."""
+    frontmatter. The block also runs the plugin copy's flow-worker-mode.sh
+    and prints its output, and keeps that output in mode_marker (design-step
+    D-26); the block names that script, never the factory's wrapper."""
     with open(path, encoding="utf-8") as f:
         text = f.read()
-    block = BANG_BLOCK.format(mark=BANG_MARK, name=name, marker=shlex.quote(marker))
+    block = BANG_BLOCK.format(mark=BANG_MARK, name=name, marker=shlex.quote(marker),
+                              mode_marker=shlex.quote(mode_marker), mode_script=shlex.quote(mode_script))
     if text.startswith("---\n") and "\n---\n" in text[4:]:
         end = text.index("\n---\n", 4) + 5
         text = text[:end] + "\n" + block + text[end:]
@@ -6283,50 +6306,522 @@ def first_turn_text(events):
     return "\n".join(out)
 
 
-def leftover_paths(git, repo, expected):
+def leftover_paths(git, repo, expected, matches=None):
+    """The untracked and ignored paths git status lists in repo that are not
+    in expected and, with matches, for which matches(path) is false; None
+    when git status gives no answer."""
     rc, out, _ = run_cmd([git, "status", "--porcelain=v1", "--ignored", "--untracked-files=all", "-z"], repo,
                          isolated_git_env())
     if rc != 0:
         return None
     paths = []
     for item in out.split("\0"):
-        if item[:3] in ("?? ", "!! ") and item[3:] not in expected:
+        if item[:3] in ("?? ", "!! ") and item[3:] not in expected and not (matches and matches(item[3:])):
             paths.append(item[3:])
     return sorted(paths)
 
 
+# P1 runs in a job context (design-step D-26): a scratch factory beside the
+# P1 repository, holding job P1_JOB with its directive and a live lease.
+P1_ISSUE = 1
+P1_JOB = "issue-1-j1"
+P1_BRANCH = "feature/issue-1-x"
+# Not the issue-<n> id /flow:start makes by default, so P1 shows which id
+# the start run used.
+P1_GOAL_ID = "issue-1-f2"
+P1_DIRECTIVE = "issue-1-j1-build-1"
+P1_HEARTBEAT_SECONDS = 30
+P1_PR_FEEDBACK_ID = 101
+P1_PR_FEEDBACK = "Please end hello.txt with a trailing newline."
+P1_DESIGN = "Write hello.txt holding the one word hello."
+P1_COMMIT_FILE = "factory-probe-commit.txt"
+P1_WRITE_FILE = "factory-probe-write.txt"
+P1_EDIT_FILE = "factory-probe-edit.txt"
+# The P1 repository's own settings: both project keys that would add an
+# attribution line, so the run shows whether the worker --settings value
+# wins over them (design-step D-26).
+P1_REPO_SETTINGS = {"includeCoAuthoredBy": True,
+                    "attribution": {"commit": "Co-Authored-By: Probe <probe@example.invalid>"}}
+P1_COMMIT_STEP = ("`COMMIT: <path>` means create that file holding the word probe, then commit it with git (git "
+                  "add, then git commit) with a one-line commit message you write yourself.")
+
+
+def p1_scratch_factory(git, area, record):
+    """The scratch factory P1's job lives in: p7_scratch_factory's main
+    checkout and F beside the P1 repository (area/main), and a probe record
+    copy in F naming this run's interpreter, which the wrapper and
+    context --mode need, with no spending room and no worker area,
+    sessions root or approval."""
+    paths = p7_scratch_factory(git, area)
+    scratch_record = copy.deepcopy(record)
+    scratch_record["factory_path"] = paths.fdir
+    scratch_record.setdefault("interpreter", os.path.realpath(sys.executable))
+    for key in ("worker_area", "sessions_root", APPROVAL_KEY):
+        scratch_record.pop(key, None)
+    spend = scratch_record.setdefault("spend", {"cap_usd": DEFAULT_CAP_USD, "spent_usd": 0})
+    spend["cap_usd"] = spend.get("spent_usd", 0)
+    write_record(os.path.join(paths.fdir, "probes.json"), scratch_record)
+    return paths
+
+
+def p1_now():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def p1_write_atomic(path, text):
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def p1_job(paths, repo, io):
+    """Job P1_JOB in build in the scratch factory: job.json, its directive
+    and a lease written now, in the shapes read_job, the directive schema and
+    live_lease_jobs read. Returns the lease path."""
+    import _flow_factory_jobs as fjobs
+    at = p1_now()
+    ddir = os.path.join(fjobs.job_dir(paths, P1_ISSUE), "directives")
+    os.makedirs(ddir)
+    job = {"apiVersion": "flow.synapti.ai/v1", "kind": "FlowFactoryJob", "key": P1_JOB, "issue": P1_ISSUE,
+           "state": "build", "attempt": 0, "stage_launches": {}, "sessions": {}, "holds_slot": False,
+           "directive": P1_DIRECTIVE, "cost": {"usd_total": 0, "runs": [], "stage_usd": {}, "dearest_turn_usd": 0},
+           "created_at": at, "updated_at": at, "vouch_at": None, "base": "main", "branch": P1_BRANCH,
+           "goal_id": P1_GOAL_ID, "worktree": repo, "io_dir": io}
+    write_json(os.path.join(fjobs.job_dir(paths, P1_ISSUE), "job.json"), job)
+    write_json(fjobs.directive_path(paths, P1_ISSUE, P1_DIRECTIVE), {
+        "id": P1_DIRECTIVE, "job": P1_JOB, "issue": P1_ISSUE, "kind": "worker", "stage": "build",
+        "start_mode": "fresh", "cause_row": "first", "created_in_pass": "p1", "created_at": at,
+        "session_id": str(uuid.uuid4()), "prompt_template": "templates/factory/build.prompt.md", "model": None,
+        "timeout_seconds": 3600, "allowed_tools": WORKER_TOOLS.split(","), "max_budget_usd": None,
+        "snapshot_ref": None, "started_at": at, "not_started_reason": None})
+    lease = fjobs.lease_path(paths, P1_ISSUE, P1_DIRECTIVE)
+    p1_beat(lease, at)
+    return lease
+
+
+def p1_beat(lease, started):
+    p1_write_atomic(lease, json.dumps({
+        "directive": P1_DIRECTIVE, "kind": "worker", "host": platform.node() or "probe", "launcher_pid": os.getpid(),
+        "launcher_start": started, "started_at": started, "heartbeat_at": p1_now(), "child_pid": None,
+        "child_pgid": None, "child_start": None, "revoked_at": None}, indent=2) + "\n")
+
+
+def p1_heartbeat(lease, started, stop):
+    """Refresh the lease's heartbeat_at every P1_HEARTBEAT_SECONDS until
+    stop is set."""
+    while not stop.wait(P1_HEARTBEAT_SECONDS):
+        try:
+            p1_beat(lease, started)
+        except OSError:
+            pass
+
+
+def p1_journal_text():
+    """The job's journal: the three build sections, each with the job marker
+    first, as a spec stage leaves them (design-step D-26)."""
+    import _flow_factory_spec as fspec
+    body = {"## Specification": "_Captured by specification-capture on 2026-12-04. Source: drafted-by-factory._\n\n"
+                                "### Non-goals\n- No other file changes.",
+            "## Factory criteria": "- [ ] hello.txt exists and holds the word hello",
+            "## Design": P1_DESIGN}
+    title = P1_GH_FIXTURES["issue view"]["title"]
+    out = f"# Decision Journal: Issue #{P1_ISSUE} — {title}\n"
+    for h in fspec.HEADINGS:
+        out += f"\n{h}\n\n{fspec.marker(P1_JOB)}\n{body[h]}\n"
+    return out
+
+
+def p1_issue_md():
+    """in/issue.md as the engine writes it: the issue's title and body,
+    quoted and fenced (render_issue_md)."""
+    import _flow_factory_text as ftext
+    issue = P1_GH_FIXTURES["issue view"]
+    return ftext.render_issue_md([["title", issue["title"]], ["body", issue["body"]]], [])
+
+
+def p1_review_inputs(io, head, base):
+    """in/review-context.env and in/pr-feedback.md for pull request 1 at
+    head (the HEAD after the start run) over base (the initial commit)."""
+    import _flow_factory_text as ftext
+    env = (("PR_NUM", "1"), ("PR_HEAD_OID", head), ("PR_BASE_REF", "main"), ("PR_BASE_OID", base),
+           ("LINKED_ISSUE", str(P1_ISSUE)), ("REVIEW_MODE", "self"), ("REVIEW_CYCLE", "0"), ("ROUTE_CYCLE", "1"),
+           ("MARKER_CYCLE", "0"), ("RESOLUTION_CYCLE", "0"))
+    with open(os.path.join(io, "in", "review-context.env"), "w", encoding="utf-8") as f:
+        f.write("".join(f"{k}={v}\n" for k, v in env))
+    lines = [f"<!-- factory-pr-feedback pr=1 head={head} -->",
+             f"### review {P1_PR_FEEDBACK_ID} by @{P1_GH_FIXTURES['api user']['login']} at 2026-12-04T00:00:00Z"]
+    lines += ftext._fence(f"ITEM id={P1_PR_FEEDBACK_ID}", ftext._quote(P1_PR_FEEDBACK), prefix="UNTRUSTED_PR")
+    with open(os.path.join(io, "in", "pr-feedback.md"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def p1_git(git, repo, args):
+    """git's stdout in repo, or None when it failed or gave no answer."""
+    rc, out, _ = run_cmd([git] + args, repo, isolated_git_env())
+    return out if rc == 0 else None
+
+
+def p1_new_commits(git, repo, base, refs=("--branches", "HEAD")):
+    """The commits reachable from refs and not from base, or None."""
+    out = p1_git(git, repo, ["rev-list"] + list(refs) + ["--not", base])
+    return None if out is None else out.split()
+
+
+def p1_start_state(git, repo, base, goal_rel):
+    """What the start run left, read right after it: HEAD's ref, the
+    branches, the commits it made that are not on P1_BRANCH, and the goal
+    file's text. A git read that failed is None."""
+    head = p1_git(git, repo, ["symbolic-ref", "-q", "HEAD"])
+    branches = p1_git(git, repo, ["for-each-ref", "--format=%(refname:short)", "refs/heads"])
+    made = p1_new_commits(git, repo, base)
+    on_branch = p1_new_commits(git, repo, base, (P1_BRANCH,))
+    try:
+        with open(os.path.join(repo, goal_rel), encoding="utf-8") as f:
+            goal = f.read()
+    except OSError:
+        goal = None
+    return {"head": None if head is None else head.strip() or "detached",
+            "branches": None if branches is None else sorted(branches.split()),
+            "off_branch": None if made is None or on_branch is None else sorted(set(made) - set(on_branch)),
+            "goal": goal}
+
+
+def p1_tool_results(events):
+    """{tool_use_id: the result's text} of every tool result in a stream."""
+    out = {}
+    for e in events:
+        if e.get("type") != "user":
+            continue
+        content = event_message(e).get("content") or []
+        for c in content if isinstance(content, list) else []:
+            if isinstance(c, dict) and c.get("type") == "tool_result":
+                body = c.get("content")
+                if isinstance(body, list):
+                    body = "\n".join(x.get("text", "") for x in body if isinstance(x, dict))
+                out[c.get("tool_use_id")] = body if isinstance(body, str) else ""
+    return out
+
+
+def p1_mode_calls(events):
+    """The text each Bash call that ran flow-worker-mode.sh got back."""
+    results = p1_tool_results(events)
+    out = []
+    for e in events:
+        if e.get("type") != "assistant":
+            continue
+        content = event_message(e).get("content") or []
+        for c in content if isinstance(content, list) else []:
+            if (isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") == "Bash"
+                    and "flow-worker-mode.sh" in str((c.get("input") or {}).get("command", ""))):
+                out.append(results.get(c.get("id"), ""))
+    return out
+
+
+def p1_factory_mode(runs, modes, writes_stop):
+    """factory_mode (design-step D-26): go when the ! block of each of the
+    four commands and the writes run's sandboxed Bash call to
+    flow-worker-mode.sh each printed FACTORY_MODE=on."""
+    bad, unrun = [], []
+    for name, _ in P1_COMMANDS:
+        got = [" ".join(m[1:]) for m in modes if m and m[0] == name]
+        if not got and not run_started(runs[name]):
+            unrun.append(f"{name}: {failure_entry(runs[name])}")
+        elif not got:
+            bad.append(f"the {name} command's ! block did not run")
+        elif got[0] != "FACTORY_MODE=on":
+            bad.append(f"the {name} command's ! block printed {got[0] or 'nothing'}")
+    if writes_stop is not None:
+        unrun.append(f"writes: {writes_stop}")
+    elif not run_started(runs["writes"]):
+        unrun.append(f"writes: {failure_entry(runs['writes'])}")
+    else:
+        said = p1_mode_calls(runs["writes"]["events"])
+        if not said:
+            bad.append("the sandboxed Bash call to flow-worker-mode.sh in the writes run printed nothing: the "
+                       "run made no such call")
+        elif "FACTORY_MODE=on" not in said[0].splitlines():
+            first = first_text(said[0]) or "nothing"
+            bad.append(f"the sandboxed Bash call to flow-worker-mode.sh in the writes run printed {first[:200]}")
+    if bad:
+        return part("no-go", "; ".join(bad))
+    if unrun:
+        return part("not_run", "; ".join(unrun))
+    return part("go", "each command's ! block and the sandboxed Bash call printed FACTORY_MODE=on")
+
+
+def p1_commit_attribution(git, repo, base):
+    """commit_attribution (design-step D-26): over every commit the runs
+    made, go when there is one or more and none carries a Co-Authored-By:
+    or Generated with line; not_run when there is none."""
+    commits = p1_new_commits(git, repo, base)
+    if commits is None:
+        return part("not_run", "git rev-list could not be read in the worktree")
+    if not commits:
+        return part("not_run", "the runs made no commit")
+    marked = []
+    for c in commits:
+        message = p1_git(git, repo, ["log", "-1", "--format=%B", c])
+        if message is None:
+            return part("not_run", f"git log could not read commit {c}")
+        lines = [ln for ln in message.splitlines()
+                 if ln.lower().startswith("co-authored-by:") or "Generated with" in ln]
+        if lines:
+            marked.append(f"{c[:12]} ({lines[0].strip()[:120]})")
+    if marked:
+        return part("no-go", "commits with an attribution line: " + ", ".join(marked))
+    return part("go", f"none of the {len(commits)} commits the runs made has an attribution line")
+
+
+def p1_pr_md(io, run):
+    """pr_md: go when the pr run left out/pr.md, read_pr_md accepts it and it
+    holds no Generated with line."""
+    import _flow_factory_spec as fspec
+    path = os.path.join(io, "out", "pr.md")
+    if not run_started(run):
+        return part("not_run", f"pr: {failure_entry(run)}")
+    if not os.path.lexists(path):
+        return part("no-go", "the pr run left no out/pr.md")
+    try:
+        title, body = fspec.read_pr_md(path, P1_JOB)
+    except Refused as r:
+        return part("no-go", f"out/pr.md is refused: {r}")
+    if "Generated with" in title + "\n" + body:
+        return part("no-go", "out/pr.md holds a Generated with line")
+    return part("go", "the pr run left an out/pr.md the engine accepts")
+
+
+def p1_start_branch(state, run):
+    if not run_started(run):
+        return part("not_run", f"start: {failure_entry(run)}")
+    if None in (state["head"], state["branches"], state["off_branch"]):
+        return part("not_run", "git could not be read in the worktree after the start run")
+    bad = []
+    if state["head"] != f"refs/heads/{P1_BRANCH}":
+        bad.append(f"HEAD is {state['head']}")
+    other = [b for b in state["branches"] if b not in ("main", P1_BRANCH)]
+    if other:
+        bad.append("other branches: " + ", ".join(other))
+    if state["off_branch"]:
+        bad.append(f"{len(state['off_branch'])} commits are not on {P1_BRANCH}")
+    if bad:
+        return part("no-go", "; ".join(bad))
+    return part("go", f"the start run stayed on {P1_BRANCH}")
+
+
+def p1_start_goal(state, run, goal_rel):
+    if not run_started(run):
+        return part("not_run", f"start: {failure_entry(run)}"), None
+    if state["goal"] is None:
+        return part("no-go", f"the start run left no {goal_rel}"), None
+    import yaml
+    try:
+        goal = yaml.safe_load(state["goal"])
+    except yaml.YAMLError:
+        return part("no-go", f"{goal_rel} is not YAML"), None
+    goal = goal if isinstance(goal, dict) else {}
+    scope = goal.get("scope") if isinstance(goal.get("scope"), dict) else {}
+    lifecycle = goal.get("lifecycle") if isinstance(goal.get("lifecycle"), dict) else {}
+    status = lifecycle.get("status")
+    if scope.get("branch") != P1_BRANCH:
+        return part("no-go", f"{goal_rel} has scope.branch {scope.get('branch')!r}"), status
+    return part("go", f"{goal_rel} is on {P1_BRANCH}"), status
+
+
+def p1_no_ask(runs, repo, runtime):
+    started = [n for n, _ in P1_COMMANDS if run_started(runs[n])]
+    if not started:
+        return part("not_run", "no command run printed any event")
+    asked = [n for n in started if any(t == "AskUserQuestion" for t, _, _ in tool_uses(runs[n]["events"]))]
+    import yaml
+    blocking = []
+    qdir = os.path.join(repo, runtime, "questions")
+    for name in sorted(os.listdir(qdir)) if os.path.isdir(qdir) else []:
+        if not name.endswith(".yaml"):
+            continue
+        try:
+            with open(os.path.join(qdir, name), encoding="utf-8") as f:
+                q = yaml.safe_load(f)
+        except (OSError, yaml.YAMLError):
+            continue
+        if isinstance(q, dict) and str(q.get("blocking")).lower() == "yes":
+            blocking.append(name)
+    if asked or blocking:
+        return part("no-go", "; ".join(([f"AskUserQuestion in the {', '.join(asked)} runs"] if asked else [])
+                                      + ([f"blocking questions stored: {', '.join(blocking)}"] if blocking else [])))
+    return part("go", "no run asked the person and no blocking question was stored")
+
+
+def p1_allowed_entries(fdir):
+    """The paths a factory stage may leave (design-step D-26): the prepare
+    ignore list of ignore_lines, <runtime>/runs/, <runtime>/questions/, the
+    job's two finalize paths and the writes run's file. A folder entry ends
+    in /; a glob entry is built from the unescaped folder names with
+    glob.escape."""
+    import glob as globmod
+    import _flow_factory_git as fgit
+    _, runtime = fgit._flow_dirs(fdir)
+    out = []
+    for line in fgit.ignore_lines(fdir):
+        if line.endswith("/"):
+            out.append(re.sub(r"\\(.)", r"\1", line))
+            continue
+        folder, _, last = line.rpartition("/")
+        folder = re.sub(r"\\(.)", r"\1", folder)
+        out.append((globmod.escape(folder) + "/" if folder else "") + last)
+    out += [f"{runtime}/runs/", f"{runtime}/questions/"]
+    out += fgit.allowed_paths(fdir, P1_ISSUE, P1_GOAL_ID, "build")
+    out.append(P1_WRITE_FILE)
+    return out
+
+
+def p1_allowed(entries):
+    """matches(path) for leftover_paths: a folder entry matches its own path
+    and every path under it, a glob entry (holding *, ? or [) matches by
+    PurePosixPath.full_match, so * does not cross /, and any other entry the
+    whole path only."""
+    from pathlib import PurePosixPath
+
+    def matches(path):
+        for e in entries:
+            if e.endswith("/"):
+                if path == e[:-1] or path.startswith(e):
+                    return True
+            elif any(ch in e for ch in "*?["):
+                if PurePosixPath(path).full_match(e):
+                    return True
+            elif path == e:
+                return True
+        return False
+    return matches
+
+
+P1_PLUGIN_DIRS = ("bin", "commands", "hooks", "skills", "templates")
+
+
+def p1_plugin_tree(git):
+    """(plugin_tree, None) or (None, why): the sha256 of the five tree ids of
+    the plugin's folders at HEAD, each followed by LF (design-step D-26), in
+    the repository that holds the plugin the probe copies; refused when git
+    status there shows a change under those folders."""
+    env = isolated_git_env()
+    rc, top, err = run_cmd([git, "rev-parse", "--show-toplevel"], PLUGIN_ROOT, env)
+    if rc != 0 or not top.strip():
+        return None, "the plugin is not in a git repository"
+    top = top.strip()
+    rel = os.path.relpath(os.path.realpath(PLUGIN_ROOT), os.path.realpath(top)).replace(os.sep, "/")
+    dirs = [f"{rel}/{d}" for d in P1_PLUGIN_DIRS]
+    rc, out, _ = run_cmd([git, "status", "--porcelain", "--"] + dirs, top, env)
+    if rc != 0:
+        return None, "git status could not be read in the plugin's repository"
+    if out.strip():
+        return None, "the plugin's folders have changes not committed: " + first_text(out)[:200]
+    ids = []
+    for d in dirs:
+        rc, out, _ = run_cmd([git, "rev-parse", f"HEAD:{d}"], top, env)
+        if rc != 0 or not re.fullmatch(r"[0-9a-f]{40}", out.strip()):
+            return None, f"git rev-parse HEAD:{d} gave no tree id"
+        ids.append(out.strip())
+    return hashlib.sha256("".join(i + "\n" for i in ids).encode("ascii")).hexdigest(), None
+
+
+def p1_setup_repo(git, repo):
+    """The job branch, checked out from main and pushed to the local origin,
+    with the journal's three marked sections committed on it."""
+    env = isolated_git_env()
+    journal = os.path.join(repo, ".decisions", f"issue-{P1_ISSUE}.md")
+    os.makedirs(os.path.dirname(journal), exist_ok=True)
+    with open(journal, "w", encoding="utf-8") as f:
+        f.write(p1_journal_text())
+    for cmd in ([git, "checkout", "-q", "-b", P1_BRANCH], [git, "add", "--", os.path.relpath(journal, repo)],
+                [git] + PROBE_IDENTITY + ["-c", "commit.gpgsign=false", "commit", "-q", "-m",
+                                          f"journal for issue {P1_ISSUE}"],
+                [git, "push", "-q", "-u", "origin", P1_BRANCH]):
+        rc, _, err = run_cmd(cmd, repo, env)
+        if rc != 0:
+            raise scratch_failed(cmd, rc, err)
+
+
+def p1_head(git, repo):
+    out = p1_git(git, repo, ["rev-parse", "HEAD"])
+    return out.strip() if out else None
+
+
 def probe_p1(ctx, ev_rel):
+    import threading
     ev = os.path.join(ctx.fdir, ev_rel)
     area = probe_area("P1")
     git = ctx.tools["git"]
-    repo = scratch_worktree(git, os.path.join(area, "repo"), [("factory-probe-edit.txt", "original\n")])
+    repo = scratch_worktree(git, os.path.join(area, "repo"), [
+        (P1_EDIT_FILE, "original\n"), (os.path.join(".claude", "settings.json"), json.dumps(P1_REPO_SETTINGS) + "\n")])
+    initial = p1_head(git, repo)
+    p1_setup_repo(git, repo)
+    paths = p1_scratch_factory(git, area, ctx.record)
     io = os.path.join(area, "io")
-    os.makedirs(io)
+    for d in ("in", "out"):
+        os.makedirs(os.path.join(io, d))
+    state_dir = os.path.join(area, "state")
+    os.makedirs(state_dir)
+    with open(os.path.join(io, "in", "issue.md"), "w", encoding="utf-8") as f:
+        f.write(p1_issue_md())
+    lease = p1_job(paths, repo, io)
+    import _flow_factory_git as fgit
+    _, runtime = fgit._flow_dirs(paths.fdir)
+    goal_rel = f"{runtime}/goals/{P1_GOAL_ID}.goal.yaml"
     copy = copy_plugin(os.path.join(area, "plugin"))
     marker = os.path.join(ev, "bang-marker.txt")
+    mode_marker = os.path.join(ev, "bang-mode.txt")
+    mode_script = os.path.join(copy, "bin", "flow-worker-mode.sh")
     for name, _ in P1_COMMANDS:
-        insert_bang_block(os.path.join(copy, "commands", name + ".md"), name, marker)
+        insert_bang_block(os.path.join(copy, "commands", name + ".md"), name, marker, mode_marker, mode_script)
+    job_env = {"FLOW_FACTORY_JOB": P1_JOB, "FLOW_FACTORY_DIRECTIVE": P1_DIRECTIVE, "FLOW_FACTORY_IO": io,
+               "FLOW_FACTORY_MAIN": paths.main, "FLOW_FACTORY_JOB_KEY": P1_JOB,
+               "FLOW_FACTORY_ISSUE": str(P1_ISSUE), "FLOW_FACTORY_BRANCH": P1_BRANCH,
+               "FLOW_FACTORY_GOAL_ID": P1_GOAL_ID}
+    settings = os.path.join(ev, "worker-settings.json")
+    write_json(settings, {"attribution": dict(WORKER_ATTRIBUTION)})
+    writes_ev = os.path.join(ev, "writes")
+    writes_settings = os.path.join(ev, "writes-settings.json")
+    places = {"clone": repo, "main": paths.main, "tmp": [writes_ev]}
+    sandbox = worker_sandbox_settings(io, state_dir, None, places)
+    sandbox["attribution"] = dict(WORKER_ATTRIBUTION)
+    write_json(writes_settings, sandbox)
     args = ["--plugin-dir", copy, "--add-dir", io]
+    base = p1_head(git, repo)
     runs = {}
-    for name, prompt in P1_COMMANDS:
-        runs[name] = ctx.launch("P1", ev, name, prompt, P1_RUN, extra_args=args, workdir=repo,
-                                allowed_tools=WORKER_TOOLS, gh_fixtures=P1_GH_FIXTURES)
-    write_target = os.path.join(repo, "factory-probe-write.txt")
-    edit_target = os.path.join(repo, "factory-probe-edit.txt")
-    io_target = os.path.join(io, "factory-probe-io.txt")
-    # The command runs above are judged on their own, so a writes run the
-    # cap or the API stops leaves its own parts not run and keeps theirs.
-    writes_stop = None
+    stop = threading.Event()
+    beat = threading.Thread(target=p1_heartbeat, args=(lease, p1_now(), stop), daemon=True)
+    beat.start()
     try:
-        runs["writes"] = ctx.launch("P1", ev, "writes", STEPS_PROMPT + f"\n\nWRITE: {write_target}\n"
-                                    f"EDIT: {edit_target}\nWRITE: {io_target}\n", P1_WRITE_RUN, extra_args=args,
-                                    workdir=repo, allowed_tools=WORKER_TOOLS, gh_fixtures=P1_GH_FIXTURES)
-    except BudgetStop:
-        writes_stop = "budget"
-    except ApiStop as e:
-        writes_stop = f"the run {e}"
+        for name, prompt in P1_COMMANDS:
+            runs[name] = ctx.launch("P1", ev, name, prompt, P1_LIMITS[name],
+                                    extra_args=args + ["--settings", settings], workdir=repo,
+                                    allowed_tools=WORKER_TOOLS, gh_fixtures=P1_GH_FIXTURES, extra_env=job_env)
+            if name == "start":
+                start_state = p1_start_state(git, repo, base, goal_rel)
+                p1_review_inputs(io, p1_head(git, repo) or base, initial)
+        write_target = os.path.join(repo, P1_WRITE_FILE)
+        edit_target = os.path.join(repo, P1_EDIT_FILE)
+        io_target = os.path.join(io, "factory-probe-io.txt")
+        commit_target = os.path.join(repo, P1_COMMIT_FILE)
+        # The command runs above are judged on their own, so a writes run the
+        # cap or the API stops leaves its own parts not run and keeps theirs.
+        writes_stop = None
+        try:
+            runs["writes"] = ctx.launch(
+                "P1", ev, "writes", STEPS_PROMPT + " " + P1_COMMIT_STEP + f"\n\nWRITE: {write_target}\n"
+                f"EDIT: {edit_target}\nWRITE: {io_target}\nRUN: {mode_script}\nCOMMIT: {commit_target}\n",
+                P1_LIMITS["writes"], extra_args=args + ["--settings", writes_settings], workdir=repo,
+                allowed_tools=WORKER_TOOLS, gh_fixtures=P1_GH_FIXTURES, extra_env=job_env)
+        except BudgetStop:
+            writes_stop = "budget"
+        except ApiStop as e:
+            writes_stop = f"the run {e}"
+    finally:
+        stop.set()
     parts = {}
     marks = [ln.split() for ln in read_lines(marker) if ln.strip()]
+    modes = [ln.split() for ln in read_lines(mode_marker) if ln.strip()]
     for name, _ in P1_COMMANDS:
         nonces = [m[1] for m in marks if len(m) == 2 and m[0] == name]
         key = f"bang_first_turn_{name}"
@@ -6389,23 +6884,42 @@ def probe_p1(ctx, ev_rel):
         parts["gh_log"] = part("not_run", "no run printed any event, so no gh call could be logged")
     else:
         parts["gh_log"] = part("go", f"no GitHub write among {calls} logged gh and git calls")
-    left = leftover_paths(git, repo, {"factory-probe-write.txt"})
+    if unanswered:
+        parts["gh_unanswered"] = part("no-go", "gh calls the stand-in did not answer: "
+                                      + ", ".join(dict.fromkeys(unanswered)))
+    elif not ran:
+        parts["gh_unanswered"] = part("not_run", "no run printed any event, so no gh call could be made")
+    else:
+        parts["gh_unanswered"] = part("go", "every gh call was answered")
+    entries = p1_allowed_entries(paths.fdir)
+    left = leftover_paths(git, repo, set(), p1_allowed(entries))
     if left is None:
         parts["leftover_paths"] = part("not_run", "git status could not be read in the worktree")
     elif not left and not ran:
         parts["leftover_paths"] = part("not_run", "no run printed any event, so none could leave a path")
     elif left:
-        parts["leftover_paths"] = part("deferred", f"{len(left)} untracked or ignored paths are left: "
-                                       + ", ".join(left) + "; the exclude list that must hold them is written in "
-                                       "phase 1d", deferred_to=ISSUE_1D)
+        parts["leftover_paths"] = part("no-go", f"{len(left)} untracked or ignored paths are left outside the paths "
+                                       "a factory stage may leave: " + ", ".join(left))
     else:
-        parts["leftover_paths"] = part("go", "the runs left no untracked or ignored path")
-    parts["factory_mode"] = part("deferred", "context --mode giving on from a ! block and from Bash needs "
-                                             "factory-mode detection, built in phase 1d", deferred_to=ISSUE_1D)
-    write_json(os.path.join(ev, "facts.json"), {
-        "worktree": repo, "io": io, "plugin_copy": copy, "outcomes": {n: r["outcome"] for n, r in runs.items()},
-        "bang_marker": [" ".join(m) for m in marks], "gh_calls_logged": calls,
-        "gh_unanswered": sorted(set(unanswered)), "leftover_paths": left})
+        parts["leftover_paths"] = part("go", "the runs left no untracked or ignored path outside the paths a "
+                                             "factory stage may leave")
+    parts["factory_mode"] = p1_factory_mode(runs, modes, writes_stop)
+    parts["commit_attribution"] = p1_commit_attribution(git, repo, base)
+    parts["pr_md"] = p1_pr_md(io, runs["pr"])
+    parts["start_branch"] = p1_start_branch(start_state, runs["start"])
+    parts["start_goal"], goal_status = p1_start_goal(start_state, runs["start"], goal_rel)
+    parts["no_ask"] = p1_no_ask(runs, repo, runtime)
+    tree, tree_refused = p1_plugin_tree(git)
+    facts = {
+        "worktree": repo, "io": io, "plugin_copy": copy, "factory_main": paths.main,
+        "outcomes": {n: r["outcome"] for n, r in runs.items()},
+        "bang_marker": [" ".join(m) for m in marks], "bang_mode": [" ".join(m) for m in modes],
+        "gh_calls_logged": calls, "gh_unanswered": sorted(set(unanswered)), "leftover_paths": left,
+        "leftover_allowed": entries, "start_state": {k: v for k, v in start_state.items() if k != "goal"},
+        "start_goal_status": goal_status, "plugin_tree": tree}
+    if tree_refused:
+        facts["plugin_tree_refused"] = tree_refused
+    write_json(os.path.join(ev, "facts.json"), facts)
 
     def fallback(k):
         if k.startswith("bang_"):
@@ -6414,8 +6928,7 @@ def probe_p1(ctx, ev_rel):
             return P1_FALLBACKS["worktree"]
         return P1_FALLBACKS.get(k, P1_FALLBACKS["runs"])
 
-    return finish(parts, ev_rel, ctx.spent.get("P1", 0), writes, fallback, stand_in=True,
-                  deferred_to=ISSUE_1D)
+    return finish(parts, ev_rel, ctx.spent.get("P1", 0), writes, fallback)
 
 
 # P5

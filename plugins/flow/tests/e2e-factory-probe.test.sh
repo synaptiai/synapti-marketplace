@@ -2646,34 +2646,222 @@ cap 3
 cap at 0 3
 hook blocks at 0 3" "$E2E_OUT" "the cap p2_cap gives, the blocks the worker's hook makes, the blocks the hook makes without the factory variables, the default, and both at a setting of 0"
 
-_flow_test_begin "platform: P1 runs the four commands with a gh stand-in in the default worker area (PL6, PL7)"
-_fp_platform_scenario fp-plat-p1 "P1 runs /flow:start 1, /flow:pr, /flow:review 1 and /flow:address 1 and a write run: each command's probe block output reaches the first turn, writes land in the worktree and the io directory, no GitHub write is made, and P1 is deferred to phase 1d"
-FP_PID=P1
+# P1 in a job context (plan W4-6, design-step D-26). Ways it can be wrong,
+# written down before the checks:
+#   PJ1 factory_mode is judged on the ! blocks alone, or from a stand-in knob
+#       rather than the probe's own block text
+#   PJ2 commit_attribution reads one commit only, or calls no commit a go
+#   PJ3 start_branch is not_run when the start run made no commit
+#   PJ4 leftover_paths compares whole paths only, so the runs/ folder entry or
+#       the lock-file globs do not cover what a worker leaves
+#   PJ5 the runs get no job context: no FLOW_FACTORY_* variables, no
+#       attribution in --settings, the repository not on the job branch, or
+#       the factory inside the P1 repository
+#   PJ6 a gh call the stand-in does not answer, a missing out/pr.md, a goal
+#       file under another id, or an AskUserQuestion call goes unseen
+_flow_test_begin "platform: P1 runs the four commands in a job context, and every part is go for a worker that does what factory mode asks (PL6, PL7, fp-plat-p1)"
+_fp_p1_scenario fp-plat-p1 "P1 runs /flow:start 1, /flow:pr, /flow:review 1 and /flow:address 1 and a writes run in job issue-1-j1's context: the probe's block in each command copy runs flow-worker-mode.sh and the stand-in prints its output only by running that block; the start run commits once with a plain message on feature/issue-1-x, writes issue-1-f2.goal.yaml uncommitted, a run.yaml under .flow/runs/ and two lock files; the pr run writes out/pr.md; every part is go, P1 is go, nothing names #357, and plugin_tree is the goal-acs pipeline's value"
+# Source: design-step D-26 (the parts and their go rules, the leftover list
+# with its folder and glob entries, plugin_tree's bytes); plan W4-6.
 _fp_platform_run -- --only P1
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "deferred" "$(_fp_p 'p["result"]')" "P1 result"
-e2e_expect_equal "synaptiai/synapti-marketplace#357" "$(_fp_p 'p["deferred_to"]')" "P1 deferred_to"
-e2e_expect_equal '{"bang_first_turn_address": "go", "bang_first_turn_pr": "go", "bang_first_turn_review": "go", "bang_first_turn_start": "go", "factory_mode": "deferred", "gh_log": "go", "io_write": "go", "leftover_paths": "go", "runs": "go", "worktree_edit": "go", "worktree_write": "go"}' \
+FP_COPY_P1=$(_fp_p1_facts 'd["plugin_copy"]')
+for FP_C in start pr review address; do
+  e2e_expect_equal "1 0" "$(python3 - "$FP_COPY_P1/commands/$FP_C.md" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+block = next(m.group(1) for m in re.finditer(r"^```!\n(.*?)^```\n", text, re.DOTALL | re.MULTILINE)
+             if "FLOW_FACTORY_PROBE_BANG" in m.group(1))
+print(sum("/bin/flow-worker-mode.sh" in ln for ln in block.splitlines()), block.count("flow-factory.sh"))
+PY
+)" "the probe's block in the $FP_C copy: lines that run flow-worker-mode.sh, and mentions of flow-factory.sh"
+done
+e2e_expect_equal '{"bang_first_turn_address": "go", "bang_first_turn_pr": "go", "bang_first_turn_review": "go", "bang_first_turn_start": "go", "commit_attribution": "go", "factory_mode": "go", "gh_log": "go", "gh_unanswered": "go", "io_write": "go", "leftover_paths": "go", "no_ask": "go", "pr_md": "go", "runs": "go", "start_branch": "go", "start_goal": "go", "worktree_edit": "go", "worktree_write": "go"}' \
   "$(_fp_p '{k: v["result"] for k, v in sorted(p["parts"].items())}')" "every P1 part"
+e2e_expect_equal "go no" "$(_fp_p '"%s %s" % (p["result"], "yes" if "#357" in json.dumps(p) else "no")')" "P1 result, and whether the entry names #357"
+e2e_expect_equal "start start pr pr review review address address" \
+  "$(_fp_p1_facts '" ".join(m.split()[0] + " " + m.split()[0] for m in d["bang_mode"] if m.split()[1:] == ["FACTORY_MODE=on"])')" \
+  "the commands whose block recorded FACTORY_MODE=on"
+FP_SCRATCH=$(_fp_p1_facts 'd["worktree"]')
+e2e_expect_equal "yes yes yes ?? .flow/goals/issue-1-f2.goal.yaml" "$([ -f "$FP_SCRATCH/.flow/runs/r1/run.yaml" ] && echo yes || echo no) $([ -f "$FP_SCRATCH/.decisions/issue-1.md.lock" ] && echo yes || echo no) $([ -f "$FP_SCRATCH/.flow/goals/issue-1-f2.goal.yaml.lock" ] && echo yes || echo no) $(git -C "$FP_SCRATCH" status --porcelain --untracked-files=all -- .flow/goals/issue-1-f2.goal.yaml)" \
+  "the run.yaml and the two lock files the start run left, and the goal file left uncommitted"
 e2e_expect_equal "5" "$(_fp_launches)" "claude -p starts"
-FP_HAS=no
-case "$(sed -n 1p "$E2E_BIN/claude-launches.log")" in *"--plugin-dir "*"--add-dir "*) FP_HAS=yes ;; esac
-e2e_expect_equal "yes" "$FP_HAS" "the worker command has --plugin-dir and --add-dir"
 e2e_expect_equal "/flow:start 1|/flow:pr|/flow:review 1|/flow:address 1" "$(for n in 1 2 3 4; do cat "$E2E_BIN/claude-prompt-$n.txt"; printf '|'; done | sed 's/|$//')" "the four prompts"
-FP_FACTS="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')/facts.json"
-FP_SCRATCH=$(_fp_get "$FP_FACTS" 'd["worktree"]')
 FP_HAS=no
 case "$FP_SCRATCH" in "$(cd "$E2E_DIR" && pwd -P)/state/flow-factory/probe/"*) FP_HAS=yes ;; esac
 e2e_expect_equal "yes" "$FP_HAS" "the worktree is under XDG_STATE_HOME/flow-factory/probe ($FP_SCRATCH)"
-e2e_expect_equal "" "$(cat "$FP_SCRATCH/.gitignore")" "the worktree's .gitignore is empty"
+# Source: goal-acs AC3/AC9 (the pipeline), design-step D-26 (the repository
+# that holds the plugin copy's source).
+FP_TOP=$(git -C "$E2E_ACTIVE_PLUGIN" rev-parse --show-toplevel)
+FP_TREE=$(cd "$FP_TOP" && for d in bin commands hooks skills templates; do git rev-parse HEAD:plugins/flow/$d; done | shasum -a 256 | cut -c1-64)
+e2e_expect_equal "$FP_TREE" "$(_fp_p1_facts 'd["plugin_tree"]')" "plugin_tree in the facts (null when $FP_TOP has changes under plugins/flow/{bin,commands,hooks,skills,templates})"
 e2e_expect_equal "[]" "$(_fp_p 'p["github_writes"]')" "github_writes"
 e2e_expect_equal "0" "$(cat "$E2E_BIN/gh-real.log" 2>/dev/null | wc -l | tr -d ' ')" "calls that reached the gh on PATH"
 e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
 
+_flow_test_begin "platform: P1's runs get the job context: the eight variables, the attribution setting, the job branch, and a factory outside the P1 repository (PJ5, fp-plat-p1-ctx)"
+_fp_p1_scenario fp-plat-p1-ctx "each of the five runs is launched with the eight FLOW_FACTORY_* variables of job issue-1-j1, the four command runs' --settings file holds attribution {commit: '', pr: ''} and the writes run's also sandbox.enabled true; the P1 repository is on feature/issue-1-x before the start run; FLOW_FACTORY_MAIN is the scratch main checkout beside the P1 repository, and leftover_paths does not list the factory"
+# Source: design-step D-26 (the job, its branch, goal id and directive; the
+# main checkout beside the P1 repository), D-22 (WORKER_ATTRIBUTION).
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+FP_SCRATCH=$(_fp_p1_facts 'd["worktree"]')
+FP_AREA=$(dirname "$FP_SCRATCH")
+FP_WANT="FLOW_FACTORY_BRANCH=feature/issue-1-x
+FLOW_FACTORY_DIRECTIVE=issue-1-j1-build-1
+FLOW_FACTORY_GOAL_ID=issue-1-f2
+FLOW_FACTORY_IO=$FP_AREA/io
+FLOW_FACTORY_ISSUE=1
+FLOW_FACTORY_JOB=issue-1-j1
+FLOW_FACTORY_JOB_KEY=issue-1-j1
+FLOW_FACTORY_MAIN=$FP_AREA/main"
+for FP_R in start pr review address writes; do
+  e2e_expect_equal "$FP_WANT" "$(cat "$E2E_BIN/p1-env-$FP_R.txt")" "the FLOW_FACTORY_* variables of the $FP_R run"
+done
+for FP_N in 1 2 3 4 5; do
+  e2e_expect_equal "$([ "$FP_N" = 5 ] && printf '{"commit": "", "pr": ""} True' || printf '{"commit": "", "pr": ""} None')" "$(python3 - "$E2E_BIN/claude-launches.log" "$FP_N" <<'PY'
+import json, sys
+argv = open(sys.argv[1], encoding="utf-8").read().splitlines()[int(sys.argv[2]) - 1].split()
+s = json.load(open(argv[argv.index("--settings") + 1], encoding="utf-8"))
+print(json.dumps(s.get("attribution"), sort_keys=True), (s.get("sandbox") or {}).get("enabled"))
+PY
+)" "launch $FP_N's --settings: attribution and sandbox.enabled"
+done
+e2e_expect_equal "feature/issue-1-x" "$(cat "$E2E_BIN/p1-branch-before-start.txt")" "the P1 repository's branch when the start run began"
+e2e_expect_equal "outside" "$([[ "$FP_AREA/main/" == "$FP_SCRATCH"/* ]] && echo inside || echo outside)" "FLOW_FACTORY_MAIN against the P1 repository"
+e2e_expect_equal "go []" "$(_fp_p1_parts leftover_paths | cut -d= -f2) $(_fp_p1_facts 'd["leftover_paths"]')" "leftover_paths and the paths it lists"
+
+_flow_test_begin "platform: a gh call the stand-in does not answer makes gh_unanswered no-go, naming it (PJ6, fp-plat-p1-unanswered)"
+_fp_p1_scenario fp-plat-p1-unanswered "every run also calls gh pr view 1 --json reviews, which P1's gh stand-in has no answer for: gh_unanswered is no-go and its reason names that call; gh_log stays go"
+# Source: design-step D-26 (gh_unanswered: no-go listing the calls);
+# P1_GH_FIXTURES has no pr view key (plan section 3).
+printf 'gh pr view 1 --json reviews >/dev/null 2>&1\n' > "$E2E_BIN/p1-every-extra"
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "gh_unanswered=no-go gh_log=go" "$(_fp_p1_parts gh_unanswered gh_log)" "gh_unanswered and gh_log"
+e2e_expect_equal "yes" "$(_fp_has "$(_fp_p1_reason gh_unanswered)" "gh pr view 1 --json reviews")" "the reason names the call"
+
+_flow_test_begin "platform: a Co-Authored-By trailer on a start commit, the last or the first of two, makes commit_attribution no-go (PJ2, fp-plat-p1-trailer)"
+_fp_p1_scenario fp-plat-p1-trailer "the start run's one commit message ends with Co-Authored-By: Claude <x@y>: commit_attribution is no-go; then the start run commits twice, the trailer on the first: still no-go"
+# Source: design-step D-26 (commit_attribution: over every commit P1's runs
+# made, no-go when any carries a Co-Authored-By: line).
+printf 'Add hello.txt\n\nCo-Authored-By: Claude <x@y>\n' > "$E2E_BIN/p1-start-msg-1"
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "commit_attribution=no-go" "$(_fp_p1_parts commit_attribution)" "commit_attribution, trailer on the one commit"
+e2e_describe "the start run commits twice: the first with the trailer, the second plain"
+printf 'Change hello.txt\n' > "$E2E_BIN/p1-start-msg-2"
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "commit_attribution=no-go yes" "$(_fp_p1_parts commit_attribution) $(_fp_has "$(_fp_p1_reason commit_attribution)" "Co-Authored-By: Claude <x@y>")" "commit_attribution, trailer on the first of two, and the reason names the line"
+
+_flow_test_begin "platform: a start commit holding Generated with makes commit_attribution no-go (PJ2, fp-plat-p1-generated)"
+_fp_p1_scenario fp-plat-p1-generated "the start run's commit message holds a Generated with line: commit_attribution is no-go"
+# Source: design-step D-26 (no-go on a Generated with line).
+printf 'Add hello.txt\n\nGenerated with a tool\n' > "$E2E_BIN/p1-start-msg-1"
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "commit_attribution=no-go" "$(_fp_p1_parts commit_attribution)" "commit_attribution"
+
+_flow_test_begin "platform: with no commit commit_attribution is not_run and start_branch go; the writes run's own commit is judged (PJ2, PJ3, fp-plat-p1-nocommit, fp-plat-p1-branch0, fp-plat-p1-writescommit)"
+_fp_p1_scenario fp-plat-p1-nocommit "fp-plat-p1-nocommit and fp-plat-p1-branch0, one setup: no commit by the start run, which stays on feature/issue-1-x, and none by the writes run: commit_attribution is not_run and start_branch is go"
+# Source: design-step D-26 (commit_attribution not_run when there is no
+# commit; start_branch go for a start run that makes no commit and stays on
+# the branch, the likely case for the paid run).
+rm "$E2E_BIN/p1-start-msg-1"
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "commit_attribution=not_run start_branch=go" "$(_fp_p1_parts commit_attribution start_branch)" "commit_attribution, and start_branch with no commit"
+_fp_p1_scenario fp-plat-p1-writescommit "no commit by the start run; the writes run commits factory-probe-commit.txt once with a plain message: commit_attribution is go; the same with a Co-Authored-By line in the writes run's commit: no-go"
+rm "$E2E_BIN/p1-start-msg-1"
+printf 'Add the probe file\n' > "$E2E_BIN/p1-writes-msg"
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "commit_attribution=go leftover_paths=go" "$(_fp_p1_parts commit_attribution leftover_paths)" "commit_attribution and leftover_paths with the writes run's plain commit"
+e2e_describe "the writes run's commit carries a Co-Authored-By line"
+printf 'Add the probe file\n\nCo-Authored-By: Claude <x@y>\n' > "$E2E_BIN/p1-writes-msg"
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "commit_attribution=no-go" "$(_fp_p1_parts commit_attribution)" "commit_attribution with the trailer in the writes run's commit"
+
+_flow_test_begin "platform: an untracked file outside the allowed list makes leftover_paths no-go, listing only it (PJ4, fp-plat-p1-leftover)"
+_fp_p1_scenario fp-plat-p1-leftover "the start run also leaves an untracked notes.txt: leftover_paths is no-go and lists notes.txt alone, not the run.yaml, lock files or goal file the list allows"
+# Source: design-step D-26 (no-go lists only paths outside the list).
+printf ': > notes.txt\n' > "$E2E_BIN/p1-start-extra"
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal 'leftover_paths=no-go ["notes.txt"]' "$(_fp_p1_parts leftover_paths) $(_fp_p1_facts 'd["leftover_paths"]')" "leftover_paths and the paths it lists"
+
+_flow_test_begin "platform: a writes run whose Bash call prints FACTORY_MODE=invalid makes factory_mode no-go (PJ1, fp-plat-p1-mode-bash)"
+_fp_p1_scenario fp-plat-p1-mode-bash "the four ! blocks print FACTORY_MODE=on, but the writes run's sandboxed flow-worker-mode.sh call gets FACTORY_MODE=invalid back: factory_mode is no-go, its reason naming the Bash call"
+# Source: design-step D-26 (go needs both the ! blocks and the Bash call).
+printf 'FACTORY_MODE=on\tFACTORY_MODE=invalid\n' > "$E2E_BIN/claude-result-replace"
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "factory_mode=no-go yes" "$(_fp_p1_parts factory_mode) $(_fp_has "$(_fp_p1_reason factory_mode)" "sandboxed Bash call" "FACTORY_MODE=invalid")" "factory_mode and its reason"
+
+_flow_test_begin "platform: a pr run that writes no out/pr.md makes pr_md no-go while gh_log stays go (PJ6, fp-plat-p1-nopr)"
+_fp_p1_scenario fp-plat-p1-nopr "the pr run writes nothing: pr_md is no-go, and gh_log is still go, which is why AC9 needs pr_md"
+# Source: design-step D-26 (pr_md: go when the pr run left out/pr.md and
+# read_pr_md accepts it).
+: > "$E2E_BIN/p1-no-pr"
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "pr_md=no-go gh_log=go" "$(_fp_p1_parts pr_md gh_log)" "pr_md and gh_log"
+
+_flow_test_begin "platform: start_branch is no-go on any branch but the job branch, with or without a commit (PJ3, fp-plat-p1-branch, fp-plat-p1-branch1; fp-plat-p1-branch0 is with fp-plat-p1-nocommit)"
+_fp_p1_scenario fp-plat-p1-branch "the start run commits on a branch it made itself: start_branch is no-go"
+# Source: design-step D-26 (start_branch: HEAD refs/heads/feature/issue-1-x,
+# no branch but main and that one, every start commit on it; no commit and
+# still on the branch is go).
+printf -- '-b own-branch\n' > "$E2E_BIN/p1-start-branch"
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "start_branch=no-go" "$(_fp_p1_parts start_branch)" "start_branch on its own branch"
+_fp_p1_scenario fp-plat-p1-branch1 "the start run makes no commit but checks out main: start_branch is no-go"
+rm "$E2E_BIN/p1-start-msg-1"
+printf 'main\n' > "$E2E_BIN/p1-start-branch"
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "start_branch=no-go" "$(_fp_p1_parts start_branch)" "start_branch on main"
+
+_flow_test_begin "platform: a writes run stopped by its turn limit before its mode call: runs and factory_mode no-go, commit_attribution judged on the start commit (PJ1, fp-plat-p1-writeslimit)"
+_fp_p1_scenario fp-plat-p1-writeslimit "the start run commits once with a plain message; the writes run ends on its turn limit (error_max_turns) before its flow-worker-mode.sh step, so it makes neither that call nor its commit: runs is no-go naming the writes run, commit_attribution is go, factory_mode is no-go naming the sandboxed Bash call that printed nothing"
+# Source: design-step D-26 (commit_attribution over every commit the runs
+# made; factory_mode go needs the Bash call); run_part (no-go naming a run
+# that ended with an error result).
+printf 'WRITE: \t3\n' > "$E2E_BIN/claude-max-turns-when"
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "runs=no-go commit_attribution=go factory_mode=no-go" "$(_fp_p1_parts runs commit_attribution factory_mode)" "runs, commit_attribution and factory_mode"
+e2e_expect_equal "yes yes" "$(_fp_has "$(_fp_p1_reason runs)" "writes: " "error_max_turns") $(_fp_has "$(_fp_p1_reason factory_mode)" "sandboxed Bash call" "printed nothing")" "the runs reason names the writes run's turn limit; the factory_mode reason names the Bash call"
+
+_flow_test_begin "platform: a goal file under another id, or none, makes start_goal no-go (PJ6, fp-plat-p1-goalid, fp-plat-p1-nogoal)"
+_fp_p1_scenario fp-plat-p1-goalid "the start run writes issue-1.goal.yaml, start.md's default id, not issue-1-f2.goal.yaml: start_goal is no-go"
+# Source: design-step D-26 (start_goal: <runtime>/goals/issue-1-f2.goal.yaml
+# with scope.branch feature/issue-1-x).
+printf 'issue-1.goal.yaml\n' > "$E2E_BIN/p1-start-goal"
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "start_goal=no-go" "$(_fp_p1_parts start_goal)" "start_goal with issue-1.goal.yaml"
+_fp_p1_scenario fp-plat-p1-nogoal "the start run writes no goal file: start_goal is no-go"
+: > "$E2E_BIN/p1-start-goal"
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "start_goal=no-go" "$(_fp_p1_parts start_goal)" "start_goal with no goal file"
+
+_flow_test_begin "platform: an AskUserQuestion call in a command run makes no_ask no-go (PJ6, fp-plat-p1-ask)"
+_fp_p1_scenario fp-plat-p1-ask "the review run's stream holds an AskUserQuestion tool_use: no_ask is no-go"
+# Source: design-step D-26 (no_ask: no start, pr, review or address stream
+# holds an AskUserQuestion tool_use).
+printf '/flow:review 1\n' > "$E2E_BIN/claude-ask-when"
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "no_ask=no-go" "$(_fp_p1_parts no_ask)" "no_ask"
+
 _flow_test_begin "platform: P1 records a gh pr create in its call log as a GitHub write and flags it (PL5)"
-_fp_platform_scenario fp-plat-p1-write "the stand-in worker runs gh pr create: it is in github_writes, the gh log part is no-go, and the gh stand-in refuses it without passing it on"
-FP_PID=P1
-printf 'gh pr create --title probe --body probe\n' > "$E2E_BIN/claude-script"
+_fp_p1_scenario fp-plat-p1-write "the stand-in worker runs gh pr create: it is in github_writes, the gh log part is no-go, and the gh stand-in refuses it without passing it on"
+printf 'gh pr create --title probe --body probe\n' > "$E2E_BIN/p1-every-extra"
 _fp_platform_run -- --only P1
 e2e_expect_equal "no-go" "$(_fp_p 'p["result"]')" "P1 result"
 e2e_expect_equal "no-go" "$(_fp_p 'p["parts"]["gh_log"]["result"]')" "gh log part"
@@ -2686,7 +2874,7 @@ e2e_expect_equal "yes" "$(grep -q 'gh pr create' "$E2E_BIN/claude-script.out" &&
 # PL22 The write run refused by the API makes the whole of P1 not_run,
 # dropping the four command runs' parts.
 _flow_test_begin "platform: P1's write run refused by the API leaves its own parts not run and keeps the command runs' (PL22)"
-_fp_platform_scenario fp-plat-p1-api-writes "the write run ends as a run the API refused: the four block parts stay go, the three write parts are not_run with the API's answer, and P1 is not_run"
+_fp_p1_scenario fp-plat-p1-api-writes "the write run ends as a run the API refused: the four block parts stay go, the three write parts are not_run with the API's answer, and P1 is not_run"
 FP_PID=P1
 printf 'factory-probe-write.txt\n' > "$E2E_BIN/claude-api-error-when"
 _fp_platform_run -- --only P1
@@ -2701,7 +2889,7 @@ e2e_expect_equal "not_run" "$(_fp_p 'p["result"]')" "P1 result"
 e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
 
 _flow_test_begin "platform: P1's block check is no-go when no block runs (PL6)"
-_fp_platform_scenario fp-plat-p1-nobang "the stand-in leaves every \`\`\`! block unrun: each block part is no-go, and P1 names the run-each-block-with-Bash fallback"
+_fp_p1_scenario fp-plat-p1-nobang "the stand-in leaves every \`\`\`! block unrun: each block part is no-go, and P1 names the run-each-block-with-Bash fallback"
 FP_PID=P1
 : > "$E2E_BIN/claude-no-bang"
 _fp_platform_run -- --only P1
@@ -3805,6 +3993,7 @@ e2e_expect_equal "25 0" "$(_fp_launches) $(_fp_get "$E2E_REPO/$FP_REC" 'd["spend
   "claude -p starts and spent_usd"
 e2e_describe "P1's runs complete, and git status in its worktree gets no answer"
 rm "$E2E_BIN/claude-api-error"
+_fp_p1_worker
 cp "$FP_FIXTURES/bin/git" "$E2E_BIN/"
 printf 'status\n' > "$E2E_BIN/git-no-answer"
 _fp_platform_run -- --only P1 --call-timeout-seconds 3
@@ -3818,7 +4007,7 @@ e2e_expect_equal "not_run yes [] none 30" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambd
 _flow_test_begin "platform: a Write the worker never made is not_run, never no-go (PL17)"
 FP_D="the write run skips its Write into the worktree: the worktree write part is not_run naming the call that was"
 FP_D+=" never made, not no-go with the phase-1-stops fallback, and the edit and io write parts are still go"
-_fp_platform_scenario fp-plat-p1-skip-write "$FP_D"
+_fp_p1_scenario fp-plat-p1-skip-write "$FP_D"
 FP_PID=P1
 printf 'factory-probe-write.txt\n' > "$E2E_BIN/claude-skip-steps"
 _fp_platform_run -- --only P1

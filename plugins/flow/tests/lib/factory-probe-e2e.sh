@@ -333,3 +333,114 @@ print(json.dumps(d))' "$mode" "$2")"
   _fp_capture "$FP_COPY" PreToolUse "$(_fp_bash_input "$mode" "$ff probe --interactive --step woke")"
   _fp_int --step woke
 }
+
+# _fp_p1_scenario <name> <description> — a platform scenario for P1 whose
+# stand-in runs act as a factory worker does in P1's job context (plan W4-6,
+# design-step D-26). claude-script runs at the start of every launch; it
+# finds which P1 run it is in from the launch's prompt, keeps that run's
+# FLOW_FACTORY_* variables in p1-env-<run>.txt, and then does what the knob
+# files below say. The ! blocks still run only through the probe's block
+# text (claude-bang-match), never from a knob.
+#   p1-start-branch   start: `git checkout -q <its line>` first (`-b own`, `main`)
+#   p1-start-goal     start: the goal file name under .flow/goals (default
+#                     issue-1-f2.goal.yaml; an empty file writes none)
+#   p1-start-msg-<k>  start: one commit per file, k = 1, 2, ..., its message
+#                     the file's text (default: one, `Add hello.txt`)
+#   p1-start-extra    start: run with bash at the end
+#   p1-no-pr          pr: no out/pr.md
+#   p1-every-extra    every run: run with bash at the end
+#   p1-writes-msg     writes: create and commit factory-probe-commit.txt with
+#                     the file's text as its message (default: no commit)
+# The start run's defaults leave what a worker's start leaves: the goal file
+# with scope.branch feature/issue-1-x, uncommitted; .flow/runs/r1/run.yaml;
+# the lock files a journal append and a goal record leave
+# (.decisions/issue-1.md.lock, .flow/goals/issue-1-f2.goal.yaml.lock).
+_fp_p1_scenario() {
+  _fp_platform_scenario "$1" "$2"
+  FP_PID=P1
+  _fp_p1_worker
+}
+
+# _fp_p1_worker — the claude-script and default knob files of
+# _fp_p1_scenario, in the scenario's stub bin.
+_fp_p1_worker() {
+  printf 'Add hello.txt\n' > "$E2E_BIN/p1-start-msg-1"
+  cat > "$E2E_BIN/claude-script" <<'SH'
+here=$(cd "$(dirname "$0")" && pwd)
+n=$(wc -l < "$here/claude-launches.log" | tr -d ' ')
+prompt=$(cat "$here/claude-prompt-$n.txt")
+case "$prompt" in
+  "/flow:start 1") run=start ;;
+  "/flow:pr") run=pr ;;
+  "/flow:review 1") run=review ;;
+  "/flow:address 1") run=address ;;
+  *) run=writes ;;
+esac
+env | grep '^FLOW_FACTORY_' | LC_ALL=C sort > "$here/p1-env-$run.txt"
+p1_commit() {
+  git add -A -- "$1" && git -c user.name=p1-worker -c user.email=worker@probe.invalid -c commit.gpgsign=false \
+    commit -q -F "$2"
+}
+case "$run" in
+  start)
+    git branch --show-current > "$here/p1-branch-before-start.txt"
+    [ -f "$here/p1-start-branch" ] && git checkout -q $(cat "$here/p1-start-branch")
+    goal=issue-1-f2.goal.yaml
+    [ -f "$here/p1-start-goal" ] && goal=$(cat "$here/p1-start-goal")
+    if [ -n "$goal" ]; then
+      mkdir -p .flow/goals
+      printf 'apiVersion: flow.synapti.ai/v1\nkind: FlowGoal\nmetadata:\n  id: %s\nscope:\n  branch: feature/issue-1-x\nlifecycle:\n  status: active\n' \
+        "${goal%.goal.yaml}" > ".flow/goals/$goal"
+    fi
+    mkdir -p .flow/runs/r1
+    printf 'status: completed\n' > .flow/runs/r1/run.yaml
+    : > .decisions/issue-1.md.lock
+    mkdir -p .flow/goals
+    : > .flow/goals/issue-1-f2.goal.yaml.lock
+    k=1
+    while [ -f "$here/p1-start-msg-$k" ]; do
+      printf 'hello %s\n' "$k" > hello.txt
+      p1_commit hello.txt "$here/p1-start-msg-$k"
+      k=$((k + 1))
+    done
+    [ -f "$here/p1-start-extra" ] && bash "$here/p1-start-extra"
+    ;;
+  pr)
+    [ -f "$here/p1-no-pr" ] || printf '<!-- factory-pr job=issue-1-j1 -->\n# Add a greeting file\n\nCloses #1.\n' \
+      > "$FLOW_FACTORY_IO/out/pr.md"
+    ;;
+  writes)
+    if [ -f "$here/p1-writes-msg" ]; then
+      printf 'probe\n' > factory-probe-commit.txt
+      p1_commit factory-probe-commit.txt "$here/p1-writes-msg"
+    fi
+    ;;
+esac
+[ -f "$here/p1-every-extra" ] && bash "$here/p1-every-extra"
+true
+SH
+}
+
+# _fp_p1_facts <python expression on d> — a value of P1's evidence facts.json.
+_fp_p1_facts() {
+  _fp_get "$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]' P1)/facts.json" "$1"
+}
+
+# _fp_p1_parts <part>... — "<part>=<result>" for each, space-separated.
+_fp_p1_parts() {
+  local expr="" k
+  for k in "$@"; do expr="$expr + [\"$k=\" + p[\"parts\"][\"$k\"][\"result\"]]"; done
+  _fp_p '" ".join([]'"$expr"')' P1
+}
+
+# _fp_p1_reason <part> — the reason of one P1 part.
+_fp_p1_reason() { _fp_p 'p["parts"]["'"$1"'"]["reason"]' P1; }
+
+# _fp_has <text> <needle>... — "yes" when the text holds every needle, in
+# that order, else the text itself.
+_fp_has() {
+  local text="$1" pat="*" n; shift
+  for n in "$@"; do pat="$pat$n*"; done
+  # shellcheck disable=SC2053
+  if [[ "$text" == $pat ]]; then printf 'yes'; else printf '%s' "$text"; fi
+}
