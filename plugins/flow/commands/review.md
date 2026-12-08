@@ -1698,6 +1698,8 @@ A finding that reaches synthesis with no trigger is routed LOW by step 7; one wh
 
 Path B agents carry no `model` parameter and inherit the session model via frontmatter. The `agentTeamModel` setting applies to Path A only.
 
+In factory mode (`FACTORY_MODE=on` above): tell every dispatch below that the pull request is read from git only, never from GitHub: its head branch is the `HEAD_BRANCH` the context fence printed and its commits are `MERGE_BASE..HEAD_OID`, so no `gh pr view`, `gh pr diff` or `gh api` call is made for it.
+
 In factory mode (`FACTORY_MODE=on` above): give every `Agent(...)` dispatch below a `model` parameter, the `PATH_B_MODEL` the context fence printed, which is the `agentTeamModel` setting (default `sonnet`); when it is `inherit`, pass none.
 
 **Parallel Agent dispatch** — 5 agents in single message (4 when `REVIEW_RUN_PR_COMMANDS` is not `yes`: `test-runner` is not dispatched):
@@ -1768,7 +1770,7 @@ TaskUpdate each review task as agents complete.
 
 ## Phase 4: VERIFY
 
-**Post the review before suggesting next steps.** The review is complete only once `gh pr review` has run and TaskUpdate confirms the post task, because the merge finding-ledger gate reads the posted marker.
+**Post the review before suggesting next steps.** The review is complete only once `gh pr review` has run and TaskUpdate confirms the post task, because the merge finding-ledger gate reads the posted marker. In factory mode (`FACTORY_MODE=on` above) nothing is posted from this session: the review is complete once the posting block printed `REVIEW_BODY_WRITTEN=` (and, on a self-review with findings, the resolution block printed `RESOLUTION_MARKER_WRITTEN=`); the engine posts both after the stage.
 
 1. **TaskList**: Confirm all review facets complete
 2. **Synthesize findings**: Deduplicate by file:line (keep the highest priority, with that finding's confidence), prioritize P1/P2/P3. A finding merged with a security finding (one raised by `security-reviewer`, or with a security category) keeps that finding's id, reviewer and `category=security`, so the grounding pass's security exemption, which the record steps check by id, reviewer and category, still applies to what survives the merge. Every finding keeps its confidence. A finding from a producer outside the finding schema (holdout-validation, convention-checker, test-runner) is stamped MEDIUM here only when the producer gave none; it is given a trigger here when it has none, because its evidence is a run or a fact, not a scenario: a test-runner finding names the command that failed and what it printed, a holdout-validation finding the claim and the `file:line` that contradicts it, an unmet acceptance criterion the criterion, and a convention finding the rule it breaks; a confidence Path A's consolidation assigned (A.4, including HIGH for a holdout finding both lenses raised) is kept. A schema agent's finding with no confidence is left blank so step 7's routing warns about it. After the grounding pass, an optional System One step asks whether the code each P1 or P2 finding cites shows its defect (`review.confidence`) and may re-record a finding LOW; it is described after the grounding pass.
@@ -2233,12 +2235,14 @@ fi
    - TaskUpdate(testCoverageTaskId, status: "completed", result: "Tests written/updated for {N} fixes")
    - No follow-up issue creation for fixable items — finding triage is NEVER a valid escalation trigger; fix in this PR
    - [ask: none] Approaching the iteration ceiling without convergence is a signal to re-check the findings (are two findings in tension? misunderstood scope?), not to escalate
+   - In factory mode (`FACTORY_MODE=on` above) the two tasks below are met by the out/ files the posting and resolution blocks write; run no `gh pr review` or `gh pr comment` yourself.
    - TaskCreate("Post self-review comment", "Post review findings summary to PR via gh pr review --comment")
    - TaskCreate("Post self-review resolution marker", "Post a FLOW_RESOLUTION_CYCLE issue comment (gh pr comment) recording the fix-forwarded finding IDs as RESOLVED — required so the merge finding-ledger gate balances for self-reviewed PRs. Skip only when zero findings were raised.")
 
 6. **External review (someone else's PR — PR_AUTHOR != CURRENT_USER)**:
 
    - TaskCreate("Post review comment", "Post structured review findings to PR via gh pr review")
+   - In factory mode (`FACTORY_MODE=on` above) this task is met by `out/review-body.md`, which the posting block writes; run no `gh pr review` yourself.
    - On an external review, LOW-confidence findings at any priority go to a `#### Needs investigation` section and are excluded from the review decision and from the `FLOW_REVIEW_CYCLE` marker; their priority is shown there and never changed. Each entry names what triggered it (`Pattern:`) and what would settle it (`Confirm or refute:`). `bin/flow-finding-route.sh --mode external` decides this in step 7; the rules below apply to HIGH and MEDIUM findings.
    - P1/P2/P3 in already-touched files → REQUEST_CHANGES (P1/P2) or COMMENT with fix-expected language (P3) — the author must fix
    - Cosmetic P3 in untouched files → COMMENT asking for the fix in this PR (default mode) OR follow-up issue workflow (only when `minimalScope: true` or the PR author has explicitly invoked minimal scope)
