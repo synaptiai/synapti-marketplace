@@ -11,7 +11,7 @@ Commands cannot preload skills from frontmatter, so each command with Required S
 <!-- BEGIN GENERATED: commands (bin/flow-skill-manifests.sh) -->
 | Command | Required skills | Ambient | Contracts | Words inlined |
 |---------|-----------------|---------|-----------|---------------|
-| `/flow:address` | llm-operator-principles, feedback-resolution, change-classification, capability-discovery, tdd-patterns, holdout-validation, goal-evidence-ledger, run-state-management | 1 | 7 | 1280 |
+| `/flow:address` | llm-operator-principles, feedback-resolution, change-classification, capability-discovery, tdd-patterns, holdout-validation, goal-evidence-ledger, run-state-management | 1 | 7 | 1303 |
 | `/flow:brainstorm` | brainstorming, capability-discovery, specification-capture | 0 | 3 | 283 |
 | `/flow:commit` | llm-operator-principles, change-classification, convention-enforcement | 1 | 2 | 810 |
 | `/flow:debug` | debugging-patterns, change-classification, goal-contract-capture, goal-evaluator, goal-lifecycle, run-state-management | 0 | 6 | 631 |
@@ -81,5 +81,5 @@ Commands cannot preload skills from frontmatter, so each command with Required S
 Skill bodies are capped at 600 words and contracts at 120 (enforced by `tests/flow-load-skills.test.sh`). Agents load skills through their own `skills:` frontmatter (see `agents/*.md`), which is unaffected by this mechanism.
 
 <!-- BEGIN GENERATED: budget (bin/flow-skill-manifests.sh) -->
-The largest command load today is `/flow:start` at 2079 words; the sum across all commands is 9952.
+The largest command load today is `/flow:start` at 2079 words; the sum across all commands is 9975.
 <!-- END GENERATED: budget -->

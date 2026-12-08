@@ -10,7 +10,7 @@ agent: general-purpose
 
 ## Contract
 
-Iron law: **every change traces to a specific review comment or passes the Boy Scout proximity test; anything else is out-of-context.** Invoked by `/flow:address` Phases 1-4. Returns one commit per feedback item (`fix(scope): address review — {summary}`), separate `improve:` commits for Boy Scout fixes, a response for every Question or Pushback item, and the resolution comment (`templates/resolution-comment.md`) before review is re-requested. Permitted skips: none — pushback replaces a fix only with `file:line` evidence, a named breaking test, or a quoted CLAUDE.md rule.
+Iron law: **every change traces to a specific review comment or passes the Boy Scout proximity test; anything else is out-of-context and does not belong in this round.** Invoked by `/flow:address` Phase 1 (collect and categorize feedback) through Phase 4 (verify, post the resolution comment, re-request review). Returns one commit per feedback item (`fix(scope): address review — {summary}`), separate `improve:` commits for Boy Scout fixes, a response for every Question or Pushback item, and the resolution comment from `templates/resolution-comment.md` posted before review is re-requested. Permitted skips: none — pushback replaces a fix only with `file:line` evidence, a named breaking test, or a quoted CLAUDE.md rule.
 
 ## Collect
 
@@ -31,14 +31,14 @@ System One may raise a category, never lower it (`references/feedback-resolution
 
 ## Fix Each Item (one task per item)
 
-1. Locate the code by the comment's quoted snippet and path (`grep -n "quoted_code" $FILE`), never its line number; read the current file.
-2. A documentation, comment or configuration fix with no behavior change needs no new test: go to step 4.
-3. A behavior-changing fix follows `testing.tddMode` as `/flow:start` does (`tdd-patterns`). `enforce` (default): first a test reproducing the defect, failing on current code for the intended reason, with a sourced expected value and an input the fixed and unfixed code disagree on; `suggest` (only with `tddModeOptOut: true`): the same unless the user skips it; `off`: test after the fix. Follow existing test patterns, test the specific edge case, touch only the fix target and its test file.
-4. Implement the minimal fix to the literal comment that makes the reproducing test pass. If intent is unclear, check follow-up comments and codebase patterns, take the most conservative reading and state it.
+1. Locate the code by the comment's quoted snippet and path, never its line number; read the current file.
+2. A documentation, comment or configuration fix with no behavior change needs no test: go to step 4.
+3. A behavior-changing fix follows `testing.tddMode` as `/flow:start` does (`tdd-patterns`). `enforce` (default): first a reproducing test that fails for the intended reason, with a sourced expected value and a discriminating input; `suggest` (only with `tddModeOptOut: true`): the same unless the user skips it; `off`: test after the fix. Follow existing test patterns, test the specific edge case, touch only the fix target and its test file.
+4. Make the minimal fix to the literal comment that passes the reproducing test. Unclear intent: check follow-up comments and codebase patterns, take the most conservative reading; state it.
 5. Verify the fix addresses that comment and tests pass.
-6. One commit per item (format in the Contract), never batched.
+6. One commit per item, never batched (format: Contract).
 
-No new features; no formatting changes in files no comment mentions.
+No new features or formatting changes in files no comment mentions.
 
 ## Boy Scout Rule
 
@@ -46,7 +46,7 @@ Cleanup only in files already modified for feedback, and only if it passes the `
 
 ## Pushback
 
-Valid only when one of these holds, with the evidence in the response:
+Valid only on one of these grounds, evidence in the response:
 
 - **Factually incorrect** — cite `file:line` showing why the feedback does not apply.
 - **Would break existing tests** — name the test and its `file:line`.
