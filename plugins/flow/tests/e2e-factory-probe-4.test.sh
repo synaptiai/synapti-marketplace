@@ -101,7 +101,18 @@ PY2
 done
 e2e_expect_equal "file empty" "$([ -f "$FP_SCRATCH/.gitignore" ] && echo file || echo none) $([ -s "$FP_SCRATCH/.gitignore" ] && echo not-empty || echo empty)" "the worktree's .gitignore: present, and empty"
 e2e_expect_equal "feature/issue-1-x" "$(cat "$E2E_BIN/p1-branch-before-start.txt")" "the P1 repository's branch when the start run began"
-e2e_expect_equal "outside" "$([[ "$FP_AREA/main/" == "$FP_SCRATCH"/* ]] && echo inside || echo outside)" "FLOW_FACTORY_MAIN against the P1 repository"
+# The main checkout as the probe recorded it (facts factory_main) and as the
+# start run saw it (FLOW_FACTORY_MAIN); both must be one folder, and that
+# folder outside the P1 repository, compared as real paths.
+FP_MAIN_FACT=$(_fp_p1_facts 'd["factory_main"]')
+FP_MAIN_ENV=$(sed -n 's/^FLOW_FACTORY_MAIN=//p' "$E2E_BIN/p1-env-start.txt")
+e2e_expect_equal "same outside" "$(python3 - "$FP_MAIN_FACT" "$FP_MAIN_ENV" "$FP_SCRATCH" <<'PY2'
+import os, sys
+fact, env, repo = (os.path.realpath(p) for p in sys.argv[1:4])
+inside = os.path.commonpath([fact, repo]) == repo
+print("same" if fact == env else "differ", "inside" if inside else "outside")
+PY2
+)" "FLOW_FACTORY_MAIN: the recorded factory_main and the start run's variable, and where it is against the P1 repository"
 e2e_expect_equal "go []" "$(_fp_p1_parts leftover_paths | cut -d= -f2) $(_fp_p1_facts 'd["leftover_paths"]')" "leftover_paths and the paths it lists"
 fi
 
