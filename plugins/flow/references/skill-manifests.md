@@ -11,7 +11,7 @@ Commands cannot preload skills from frontmatter, so each command with Required S
 <!-- BEGIN GENERATED: commands (bin/flow-skill-manifests.sh) -->
 | Command | Required skills | Ambient | Contracts | Words inlined |
 |---------|-----------------|---------|-----------|---------------|
-| `/flow:address` | llm-operator-principles, feedback-resolution, change-classification, capability-discovery, tdd-patterns, holdout-validation, goal-evidence-ledger, run-state-management | 1 | 7 | 1303 |
+| `/flow:address` | llm-operator-principles, feedback-resolution, change-classification, capability-discovery, tdd-patterns, holdout-validation, goal-evidence-ledger, run-state-management | 1 | 7 | 1280 |
 | `/flow:brainstorm` | brainstorming, capability-discovery, specification-capture | 0 | 3 | 283 |
 | `/flow:commit` | llm-operator-principles, change-classification, convention-enforcement | 1 | 2 | 810 |
 | `/flow:debug` | debugging-patterns, change-classification, goal-contract-capture, goal-evaluator, goal-lifecycle, run-state-management | 0 | 6 | 631 |
@@ -54,7 +54,7 @@ Commands cannot preload skills from frontmatter, so each command with Required S
 | criterion-verification-map | dispatched | 598 | Transform acceptance criteria into plan-time runnable verification commands (behavioral, API, UI, error... |
 | debugging-patterns | dispatched | 578 | Isolate root causes through structured evidence gathering, pattern analysis, hypothesis testing (max 3 at... |
 | evidence-based-development | ambient | 439 | Enforce evidence-based claims through file:line citations, P1/P2/P3 prioritization proportional to eviden... |
-| feedback-resolution | dispatched | 598 | Address PR review feedback through surgical fixes traceable to specific comments, apply the Boy Scout Rul... |
+| feedback-resolution | dispatched | 600 | Address PR review feedback through surgical fixes traceable to specific comments, apply the Boy Scout Rul... |
 | goal-contract-capture | dispatched | 599 | Capture a FlowGoal contract as `<runtime dir>/goals/<id>.goal.yaml` — outcome, acceptance criteria with v... |
 | goal-evaluator | dispatched | 600 | Evaluate a FlowGoal against its evidence ledger: run every deterministic verification command first, disp... |
 | goal-evidence-ledger | dispatched | 554 | Maintain the append-only evidence ledger: `<runtime dir>/runs/<run-id>/evidence/*.evidence.yaml` sidecars... |
@@ -81,5 +81,5 @@ Commands cannot preload skills from frontmatter, so each command with Required S
 Skill bodies are capped at 600 words and contracts at 120 (enforced by `tests/flow-load-skills.test.sh`). Agents load skills through their own `skills:` frontmatter (see `agents/*.md`), which is unaffected by this mechanism.
 
 <!-- BEGIN GENERATED: budget (bin/flow-skill-manifests.sh) -->
-The largest command load today is `/flow:start` at 2079 words; the sum across all commands is 9975.
+The largest command load today is `/flow:start` at 2079 words; the sum across all commands is 9952.
 <!-- END GENERATED: budget -->
