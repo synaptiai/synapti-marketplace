@@ -15,7 +15,7 @@ Iron law: **every issue gets the four elements (non-goals, failure modes, interf
 
 Issue context, journal path (`<journal dir>/issue-{N}.md`, the journal dir being what `bin/journal-dir.sh` prints; never a hand-built `.decisions/`), invocation reason (`start` | `design` | `brainstorm`). Any missing: halt with `SPEC_CAPTURE_BLOCK: missing input <name>`. Toggle: `bin/cascade-resolve.sh --default true '.specFirst.riskMap'`, run from the flow plugin root (`references/plugin-root-resolution.md`).
 
-Factory mode (`factory_mode: on`, `factory_stage`, `job_key`): follow `references/specification-capture.md`.
+[ask: none] Factory mode (`factory_mode: on`, `factory_stage`, `job_key`): steps follow `references/specification-capture.md`; no AskUserQuestion.
 
 ## Process
 
@@ -35,7 +35,7 @@ Verbatim matches are `extracted-from-issue`; never prompt for what the issue sta
 
 [ask: decision] Draft each missing element, then surface one blocking six-field escalation per element via `AskUserQuestion` (`metadata.source`: `flow:decision`) per [`references/escalation-format.md`](../../references/escalation-format.md). Options: (1) accept draft, (2) edit, (3) reject (update the issue first). Recommend (1).
 
-Risk map draft: 2-6 rows from the issue and the touched files. Each: where the logic is likeliest subtly wrong; what the plausible wrong version does (reversed order, off-by-one, wrong precedence, wrong empty case); one input where right and wrong differ.
+Risk map draft: the rows `references/specification-capture.md` gives.
 
 ### Step 4: Write the journal
 
