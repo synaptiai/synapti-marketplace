@@ -1113,7 +1113,7 @@ e2e_expect_equal "rc=0
 factory job issue-7-j1 is in build; cancel it or act through the factory
 --- stderr
 " "$MS_RUN" "exit status, stdout and stderr"
-e2e_expect_equal "status --json --issue 7" "$(grep '^status' "$E2E_DIR/ff-calls.log" | LC_ALL=C sort -u)" "the status call"
+e2e_expect_equal "status --json --issue 7 --jobs-only" "$(grep '^status' "$E2E_DIR/ff-calls.log" | LC_ALL=C sort -u)" "the status call"
 e2e_expect_equal "$MS_NSH" "$(ms_status_calls)" "status calls, one per shell"
 e2e_expect_equal "" "$(ms_gh_calls)" "gh calls"
 fi

@@ -444,7 +444,7 @@ such a clone by hand.
 ## The off-mode live-job guard
 
 `bin/flow-live-job.sh <N>` tells a person's command whether issue N has a live factory job. It reads
-`flow-factory.sh status --json --issue <N>` and prints nothing when the issue has no job or its job is
+`flow-factory.sh status --json --issue <N> --jobs-only` (only the `jobs` and `unreadable` lists; none of the status lines, so no `claude --version` or `gh --version` runs) and prints nothing when the issue has no job or its job is
 terminal, `factory job <key> is in <state>; cancel it or act through the factory` for a live job, and
 `factory: unavailable (<reason>)` when it cannot tell, and the caller goes on. `<reason>` is one of:
 

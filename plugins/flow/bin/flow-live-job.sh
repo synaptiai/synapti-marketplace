@@ -5,10 +5,12 @@
 # Usage: flow-live-job.sh <N>     (N a positive integer; any other argument
 #                                  shape exits 2)
 #
-# It runs `flow-factory.sh status --json --issue <N>` from this folder as a
-# child, with the caller's working directory (which decides the factory the
-# wrapper finds, and whether it refuses job_clone), and prints at most one
-# line on stdout:
+# It runs `flow-factory.sh status --json --issue <N> --jobs-only` from this
+# folder as a child, with the caller's working directory (which decides the
+# factory the wrapper finds, and whether it refuses job_clone). --jobs-only
+# prints the two job lists and computes none of the status lines, so no
+# claude --version or gh --version runs in a person's command. It prints at
+# most one line on stdout:
 #   (nothing)                     the issue has no job, or its job is in a
 #                                 terminal state (merged, rejected, cancelled)
 #   factory job <key> is in <state>; cancel it or act through the factory
@@ -53,7 +55,7 @@ unavailable() {
 
 here=$(cd "$(dirname -- "$0")" && pwd) || unavailable plugin_unreadable
 command -v jq >/dev/null 2>&1 || unavailable "jq_missing next: install jq"
-out=$("$here/flow-factory.sh" status --json --issue "$n" < /dev/null 2>/dev/null)
+out=$("$here/flow-factory.sh" status --json --issue "$n" --jobs-only < /dev/null 2>/dev/null)
 rc=$?
 if [ "$rc" -ne 0 ]; then
   first=${out%%$'\n'*}

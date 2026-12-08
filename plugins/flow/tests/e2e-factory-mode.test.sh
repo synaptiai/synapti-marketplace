@@ -946,6 +946,17 @@ for FM_V in x 0 07 +7 -7 "8 " 1_0; do
   e2e_expect_equal "2" "$E2E_RC" "exit status for --issue '$FM_V'"
   e2e_expect_equal "" "$E2E_OUT" "stdout for --issue '$FM_V'"
 done
+e2e_describe "status --json --issue 8 --jobs-only: only the jobs and unreadable lists (the live-job guard's read, design-step D-21); the call without it keeps every key"
+e2e_run_bin bin/flow-factory.sh status --json --issue 8 --jobs-only < /dev/null
+e2e_expect_equal 0 "$E2E_RC" "exit status for --jobs-only ($E2E_ERR)"
+e2e_expect_equal "jobs,unreadable issue-8-j1" "$(printf '%s' "$E2E_OUT" | jq -r '"\(keys | join(",")) \(.jobs | map(.key) | join(";"))"' 2>&1)" "--jobs-only: the keys and the jobs listed"
+e2e_run_bin bin/flow-factory.sh status --json --issue 8 < /dev/null
+e2e_expect_equal "true true true" "$(printf '%s' "$E2E_OUT" | jq -r '"\(has("status_lines")) \(has("outbox")) \(has("orphan_groups"))"' 2>&1)" "without --jobs-only: status_lines, outbox and orphan_groups still printed"
+for FM_V in "--jobs-only" "--brief --jobs-only" "--json --jobs-only --jobs-only"; do
+  # shellcheck disable=SC2086 # the argument shapes are words
+  e2e_run_bin bin/flow-factory.sh status $FM_V < /dev/null
+  e2e_expect_equal "2 <>" "$E2E_RC <$E2E_OUT>" "status $FM_V: the usage error (--jobs-only goes with --json, once)"
+done
 e2e_describe "status --json --issue with no value, and --issue twice: the usage error"
 e2e_run_bin bin/flow-factory.sh status --json --issue < /dev/null
 e2e_expect_equal "2" "$E2E_RC" "exit status for --issue with no value"
@@ -974,8 +985,19 @@ fe_job 11 cancelled
 mkdir -p "$(fe_factory_dir)/jobs/issue-13"
 printf '{not json\n' > "$(fe_factory_dir)/jobs/issue-13/job.json"
 fe_job 14 build "d['issue'] = 99"
+# The guard runs in every person's command when the factory is enabled, so
+# its status read asks no tool for its version (the staleness lines read
+# gh --version and claude --version, and the guard uses none of them). A
+# claude on PATH that logs its arguments; the factory gh stub logs its own.
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/claude-args.log"\nprintf "%%s\\n" "2.1.0 (Claude Code)"\n' "$E2E_DIR" > "$E2E_BIN/claude"
+chmod +x "$E2E_BIN/claude"
+: > "$E2E_DIR/claude-args.log"; : > "$E2E_BIN/fe-gh-calls.log"
+e2e_run_bin bin/flow-factory.sh status --json --issue 7 < /dev/null
+e2e_expect_equal "yes yes" "$(grep -qx -- --version "$E2E_DIR/claude-args.log" && echo yes || echo no) $(grep -qx -- --version "$E2E_BIN/fe-gh-calls.log" && echo yes || echo no)" "control: status --json --issue 7 without --jobs-only reads claude --version and gh --version"
+: > "$E2E_DIR/claude-args.log"; : > "$E2E_BIN/fe-gh-calls.log"
 e2e_run_bin bin/flow-live-job.sh 7 < /dev/null
 e2e_expect_equal "0 factory job issue-7-j1 is in build; cancel it or act through the factory" "$E2E_RC $E2E_OUT" "job 7 in build"
+e2e_expect_equal "<> <>" "<$(cat "$E2E_DIR/claude-args.log")> <$(cat "$E2E_BIN/fe-gh-calls.log")>" "flow-live-job.sh 7: the claude calls and the gh calls (none)"
 e2e_run_bin bin/flow-live-job.sh 8 < /dev/null
 e2e_expect_equal "0 factory job issue-8-j1 is in needs_human; cancel it or act through the factory" "$E2E_RC $E2E_OUT" "job 8 in needs_human"
 for FM_N in 9 10 11 12; do
@@ -1071,7 +1093,7 @@ FM_U='factory: unavailable (status_output_unreadable)'
 FM_J='{"key":"issue-7-j1","state":"build"}'
 fm_live3 0 "factory job issue-7-j1 is in build; cancel it or act through the factory" "control: one live job" \
   '{"jobs":['"$FM_J"'],"unreadable":[]}'
-e2e_expect_equal "status --json --issue 7" "$(head -n 1 "$FM_SB/status-args.log")" "the arguments the stand-in got"
+e2e_expect_equal "status --json --issue 7 --jobs-only" "$(head -n 1 "$FM_SB/status-args.log")" "the arguments the stand-in got"
 fm_live3 0 "$FM_U" "two jobs listed for the one issue" \
   '{"jobs":['"$FM_J"',{"key":"issue-7-j2","state":"build"}],"unreadable":[]}'
 fm_live3 0 "$FM_U" "a key that is a number" '{"jobs":[{"key":7,"state":"build"}],"unreadable":[]}'

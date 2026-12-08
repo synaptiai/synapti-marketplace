@@ -857,7 +857,7 @@ e2e_user_settings '{"flow":{"factory":{"enabled":true}}}'
 if mr_run MR-GUARD2; then
   e2e_describe "(MR-GUARD2) enabled true, status lists no job for issue 7"
   mr_guard_run none
-  e2e_expect_equal "status --json --issue 7" "$(grep '^status' "$MR_SB/stand-in.log" | sort -u)" "(MR-GUARD2) the guard asked status about issue 7, the linked issue"
+  e2e_expect_equal "status --json --issue 7 --jobs-only" "$(grep '^status' "$MR_SB/stand-in.log" | sort -u)" "(MR-GUARD2) the guard asked status about issue 7, the linked issue"
   e2e_expect_equal "$MR_G_unset" "$MR_G_none" "(MR-GUARD2) exit status, stdout and stderr equal the enabled-unset run"
 fi
 if mr_run MR-GUARD1; then

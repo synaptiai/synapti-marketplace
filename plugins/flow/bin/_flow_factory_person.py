@@ -9,7 +9,8 @@
   cmd_rebuild(argv)       rebuild <job>: row 68, applied here; job.json is
                           rebuilt from events.jsonl and the directive files,
                           the old bytes kept in job.json.bak
-  cmd_status(argv)        status [--brief|--json] [--issue N], status --intent <id>
+  cmd_status(argv)        status [--brief|--json] [--issue N], status --json --issue N --jobs-only,
+                          status --intent <id>
   cmd_context(argv)       context --mode: FACTORY_MODE=off|on|invalid
 
 An outbox intent (plan 1b 2.2) is shown and checked through the write
@@ -1205,6 +1206,17 @@ def cmd_status_intent(argv):
     return 0
 
 
+def _json_job(j):
+    """One job of status --json's jobs list."""
+    return {"key": j["key"], "issue": j["issue"], "state": j["state"], "attempt": j.get("attempt", 0),
+            "reason": j.get("reason"), "paused_reason": j.get("paused_reason"),
+            "slot": j.get("holds_slot") is True,
+            # The journal path and the commit its spec hash was taken at,
+            # null when absent (tier-factory's approve-spec ask text reads
+            # them).
+            "spec_file": j.get("spec_file"), "spec_commit": j.get("spec_commit")}
+
+
 def cmd_status(argv):
     if argv[:1] == ["--intent"]:
         return cmd_status_intent(argv[1:])
@@ -1212,11 +1224,14 @@ def cmd_status(argv):
         return cmd_status_intent([argv[0][len("--intent="):]] + list(argv[1:]))
     mode = None
     issue = None
+    jobs_only = False
     args = list(argv)
     while args:
         a = args.pop(0)
         if a in ("--brief", "--json") and mode is None:
             mode = a
+        elif a == "--jobs-only" and not jobs_only:
+            jobs_only = True
         elif (a == "--issue" or a.startswith("--issue=")) and issue is None:
             if a == "--issue":
                 if not args:
@@ -1230,7 +1245,9 @@ def cmd_status(argv):
                 return _usage("status", f"--issue takes a positive integer, not {value!r}")
             issue = int(value)
         else:
-            return _usage("status", f"unexpected argument {a!r} (takes --brief or --json, and --issue N)")
+            return _usage("status", f"unexpected argument {a!r} (takes --brief or --json, --issue N, and --jobs-only with --json)")
+    if jobs_only and mode != "--json":
+        return _usage("status", "--jobs-only goes with --json")
     paths = _status_paths()
     table = ftable.load_table()
     found = jobs.jobs(paths)
@@ -1248,6 +1265,15 @@ def cmd_status(argv):
         for job in readable:
             print(_job_line(job))
         return 0
+    if jobs_only:
+        # The off-mode live-job guard's read (bin/flow-live-job.sh, design-step
+        # D-21): the two job lists only. It runs in every person's command
+        # while the factory is enabled, so it computes none of the status
+        # lines, whose staleness part runs claude --version and gh --version.
+        print(json.dumps({"jobs": [_json_job(j) for j in readable],
+                          "unreadable": [{"folder": j.folder, "issue": n, "reason": j.reason} for n, j in unreadable]},
+                         sort_keys=True))
+        return 0
     try:
         state = jobs.read_state(paths)
     except Refused:
@@ -1262,13 +1288,7 @@ def cmd_status(argv):
         lines += groups[g]
     if mode == "--json":
         until = state.get("paused_until")
-        out = {"jobs": [{"key": j["key"], "issue": j["issue"], "state": j["state"], "attempt": j.get("attempt", 0),
-                         "reason": j.get("reason"), "paused_reason": j.get("paused_reason"),
-                         "slot": j.get("holds_slot") is True,
-                         # The journal path and the commit its spec hash was
-                         # taken at, null when absent (tier-factory's
-                         # approve-spec ask text reads them).
-                         "spec_file": j.get("spec_file"), "spec_commit": j.get("spec_commit")} for j in readable],
+        out = {"jobs": [_json_job(j) for j in readable],
                "unreadable": [{"folder": j.folder, "issue": n, "reason": j.reason} for n, j in unreadable],
                "status_lines": lines, "orphan_groups": orphans, "outbox": outbox,
                "paused_until": until if isinstance(until, str) and until > ff.utc_now() else None}
