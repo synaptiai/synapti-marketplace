@@ -2683,10 +2683,19 @@ FP_HAS=no
 case "$FP_SCRATCH" in "$(cd "$E2E_DIR" && pwd -P)/state/flow-factory/probe/"*) FP_HAS=yes ;; esac
 e2e_expect_equal "yes" "$FP_HAS" "the worktree is under XDG_STATE_HOME/flow-factory/probe ($FP_SCRATCH)"
 # Source: goal-acs AC3/AC9 (the pipeline), design-step D-26 (the repository
-# that holds the plugin copy's source).
+# that holds the plugin copy's source; plugin_tree is null, with the reason
+# in plugin_tree_refused, when git status shows a change under the five
+# folders there, untracked files included).
 FP_TOP=$(git -C "$E2E_ACTIVE_PLUGIN" rev-parse --show-toplevel)
-FP_TREE=$(cd "$FP_TOP" && for d in bin commands hooks skills templates; do git rev-parse HEAD:plugins/flow/$d; done | shasum -a 256 | cut -c1-64)
-e2e_expect_equal "$FP_TREE" "$(_fp_p1_facts 'd["plugin_tree"]')" "plugin_tree in the facts (null when $FP_TOP has changes under plugins/flow/{bin,commands,hooks,skills,templates})"
+FP_REL=$(python3 -c 'import os, sys; print(os.path.relpath(os.path.realpath(sys.argv[1]), os.path.realpath(sys.argv[2])))' "$E2E_ACTIVE_PLUGIN" "$FP_TOP")
+FP_DIRTY=$(cd "$FP_TOP" && git status --porcelain -- "$FP_REL/bin" "$FP_REL/commands" "$FP_REL/hooks" "$FP_REL/skills" "$FP_REL/templates")
+if [ -n "$FP_DIRTY" ]; then
+  e2e_describe "$FP_TOP has changes under $FP_REL/{bin,commands,hooks,skills,templates}, so plugin_tree is null"
+  e2e_expect_equal "null yes" "$(_fp_p1_facts '"%s %s" % (json.dumps(d["plugin_tree"]), "yes" if d.get("plugin_tree_refused") else "no")')" "plugin_tree in the facts, and whether plugin_tree_refused says why"
+else
+  FP_TREE=$(cd "$FP_TOP" && for d in bin commands hooks skills templates; do git rev-parse "HEAD:$FP_REL/$d"; done | shasum -a 256 | cut -c1-64)
+  e2e_expect_equal "$FP_TREE no" "$(_fp_p1_facts '"%s %s" % (d["plugin_tree"], "yes" if "plugin_tree_refused" in d else "no")')" "plugin_tree in the facts, and whether plugin_tree_refused is there"
+fi
 e2e_expect_equal "[]" "$(_fp_p 'p["github_writes"]')" "github_writes"
 e2e_expect_equal "0" "$(cat "$E2E_BIN/gh-real.log" 2>/dev/null | wc -l | tr -d ' ')" "calls that reached the gh on PATH"
 e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
