@@ -204,6 +204,18 @@ e2e_expect_equal yes "$(grep -qF "$MS_SPEC_REF" "$E2E_PLUGIN_DIR/$MS_SPEC_MD" &&
 for MS_B in SPEC_FACTORY_MARKER SPEC_FACTORY_REWRITE SPEC_FACTORY_DRAFT; do
   e2e_expect_equal 1 "$(grep -c "^# ${MS_B}_BEGIN\$" "$E2E_PLUGIN_DIR/$MS_SPEC_REF")" "$MS_B is in $MS_SPEC_REF once"
 done
+# Source: git show 57c9667b:plugins/flow/skills/specification-capture/SKILL.md
+# (the skill before factory mode). Ordinary-mode rules stay in the skill
+# body, word for word, so an ordinary run reads no factory reference for them.
+for MS_RULE in \
+  'Cues. Non-goals: `## Non-goals`, `## Out of scope`, "Does NOT". Failure modes: `## Failure modes`, `## Error cases`, "timeout", "fallback". Interface contracts: `## API`, `## Schema`, `## Contract`, type definitions, signatures. Risk map: `## Risks`, `## Tricky parts`, "edge", "subtle", "off-by-one".' \
+  'Risk map draft: 2-6 rows from the issue and the touched files. Each: where the logic is likeliest subtly wrong; what the plausible wrong version does (reversed order, off-by-one, wrong precedence, wrong empty case); one input where right and wrong differ.' \
+  '(3) reject (update the issue first)' \
+  '(replace if present, append otherwise)' \
+  'MUST verify'; do
+  e2e_expect_equal 1 "$(grep -cF -- "$MS_RULE" "$E2E_PLUGIN_DIR/$MS_SPEC_MD")" "the skill keeps the ordinary-mode rule: ${MS_RULE:0:40}"
+done
+e2e_expect_equal 0 "$(grep -c 'the reference' "$E2E_PLUGIN_DIR/$MS_SPEC_MD")" "the skill names each reference file instead of saying \"the reference\""
 fi
 
 # ---------------------------------------------------------------- MS-SKILL2
