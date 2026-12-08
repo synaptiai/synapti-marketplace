@@ -87,6 +87,19 @@ print(json.dumps(s.get("attribution"), sort_keys=True), (s.get("sandbox") or {})
 PY
 )" "launch $FP_N's --settings: attribution and sandbox.enabled"
 done
+# Source: design-step D-26 (P1's launches keep --plugin-dir with the plugin
+# copy and --add-dir with the job's io folder; the P1 repository's .gitignore
+# is empty, so nothing it lists hides a leftover path).
+FP_COPY=$(_fp_p1_facts 'd["plugin_copy"]')
+for FP_N in 1 2 3 4 5; do
+  e2e_expect_equal "--plugin-dir $FP_COPY --add-dir $FP_AREA/io" "$(python3 - "$E2E_BIN/claude-launches.log" "$FP_N" <<'PY2'
+import sys
+argv = open(sys.argv[1], encoding="utf-8").read().splitlines()[int(sys.argv[2]) - 1].split()
+print(" ".join(f"{o} {argv[argv.index(o) + 1] if o in argv else '(none)'}" for o in ("--plugin-dir", "--add-dir")))
+PY2
+)" "launch $FP_N's --plugin-dir and --add-dir"
+done
+e2e_expect_equal "file empty" "$([ -f "$FP_SCRATCH/.gitignore" ] && echo file || echo none) $([ -s "$FP_SCRATCH/.gitignore" ] && echo not-empty || echo empty)" "the worktree's .gitignore: present, and empty"
 e2e_expect_equal "feature/issue-1-x" "$(cat "$E2E_BIN/p1-branch-before-start.txt")" "the P1 repository's branch when the start run began"
 e2e_expect_equal "outside" "$([[ "$FP_AREA/main/" == "$FP_SCRATCH"/* ]] && echo inside || echo outside)" "FLOW_FACTORY_MAIN against the P1 repository"
 e2e_expect_equal "go []" "$(_fp_p1_parts leftover_paths | cut -d= -f2) $(_fp_p1_facts 'd["leftover_paths"]')" "leftover_paths and the paths it lists"
