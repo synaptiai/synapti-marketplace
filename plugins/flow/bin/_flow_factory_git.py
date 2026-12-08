@@ -581,19 +581,22 @@ def commit_identity(fdir, clone, copy_dir, gitconfig):
     machine with no user.email anywhere and a host name with no domain).
     Each of user.name and user.email is read as git reads it in the clone
     with GIT_CONFIG_GLOBAL=<gitconfig> (the clone's own config, then the
-    person's identity the job's gitconfig copies, design-step D-15); one
-    that is unset or empty is the engine's (SNAPSHOT_IDENTITY). Raises
+    person's identity the job's gitconfig copies, design-step D-15). The
+    two are one identity: the configured pair is used only when both are set
+    and not empty, else the engine's pair (SNAPSHOT_IDENTITY) whole, so a
+    config with only a name never gives "<name> <engine email>". Raises
     GitFailed when git cannot read the config."""
     found = {}
-    for key, fallback in (("user.name", SNAPSHOT_IDENTITY["GIT_AUTHOR_NAME"]),
-                          ("user.email", SNAPSHOT_IDENTITY["GIT_AUTHOR_EMAIL"])):
+    for key in ("user.name", "user.email"):
         rc, out, err = git(fdir, ["config", "--get", key], clone, clone=clone, copy_dir=copy_dir,
                            extra_env={"GIT_CONFIG_GLOBAL": gitconfig})
         value = out.rstrip("\n") if rc == 0 else ""
         if rc not in (0, 1):
             cls = GitTimedOut if rc is None and str(err).startswith(p0.TIMED_OUT) else GitFailed
             raise cls(f"git config {p0.exit_text(rc, p0.first_text(err))}")
-        found[key] = value if value.strip() else fallback
+        found[key] = value
+    if not (found["user.name"].strip() and found["user.email"].strip()):
+        found = {"user.name": SNAPSHOT_IDENTITY["GIT_AUTHOR_NAME"], "user.email": SNAPSHOT_IDENTITY["GIT_AUTHOR_EMAIL"]}
     return {"GIT_AUTHOR_NAME": found["user.name"], "GIT_AUTHOR_EMAIL": found["user.email"],
             "GIT_COMMITTER_NAME": found["user.name"], "GIT_COMMITTER_EMAIL": found["user.email"]}
 

@@ -989,7 +989,7 @@ fi
 
 # ---------------------------------------------------------------- SG-IDENT1
 if sg_run_id SG-IDENT1; then
-for VJ_HALF in none person; do
+for VJ_HALF in none person name-only email-only; do
 sg_new "sg-ident1-$VJ_HALF"
 # Source: design-step D-15 (the finalize commit takes the person's identity
 # from the job's gitconfig) and D-28 (the verdict commit is the engine's).
@@ -997,16 +997,27 @@ sg_new "sg-ident1-$VJ_HALF"
 # config, a host name with no domain) is made here by removing the clone's
 # own identity and setting user.useConfigOnly in it (the engine's git drops
 # GIT_CONFIG_COUNT, so the setting cannot come from the environment). The
-# expected authors: the person's when their global config names one, else
-# the engine's fixed identity flow-factory <engine@flow-factory.invalid>
-# (bin/_flow_factory_git.py SNAPSHOT_IDENTITY, the snapshot commit's).
+# expected authors: the person's when their global config names both a name
+# and an email, else the engine's fixed identity flow-factory
+# <engine@flow-factory.invalid> (bin/_flow_factory_git.py SNAPSHOT_IDENTITY,
+# the snapshot commit's), whole: a name and an email are one identity, so a
+# config with only one of them never lends it to the engine's other half
+# (the lead's fix list of 2026-12-08, item 3).
 if [ "$VJ_HALF" = none ]; then
   e2e_describe "a PASS build where git cannot work out an identity: no identity in the clone or the person's config, user.useConfigOnly true"
   VJ_WHO="flow-factory <engine@flow-factory.invalid>"
-else
+elif [ "$VJ_HALF" = person ]; then
   e2e_describe "a PASS build where the clone has no identity and user.useConfigOnly true, and the person's global config names Person One"
   VJ_WHO="Person One <p1@example.invalid>"
   printf '[user]\n\tname = Person One\n\temail = p1@example.invalid\n' >> "$E2E_HOME/.gitconfig"
+elif [ "$VJ_HALF" = name-only ]; then
+  e2e_describe "a PASS build where the clone has no identity and user.useConfigOnly true, and the person's global config names Person One with no email"
+  VJ_WHO="flow-factory <engine@flow-factory.invalid>"
+  printf '[user]\n\tname = Person One\n' >> "$E2E_HOME/.gitconfig"
+else
+  e2e_describe "a PASS build where the clone has no identity and user.useConfigOnly true, and the person's global config names p1@example.invalid with no name"
+  VJ_WHO="flow-factory <engine@flow-factory.invalid>"
+  printf '[user]\n\temail = p1@example.invalid\n' >> "$E2E_HOME/.gitconfig"
 fi
 vj_build
 sg_git config --unset user.email
