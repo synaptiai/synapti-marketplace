@@ -186,13 +186,16 @@ old design
 
 # ---------------------------------------------------------------- MS-SKILL1
 if ms_run MS-SKILL1; then
-_flow_test_begin "specification-capture Step 1 states the job marker rule and that updatedAt staleness is not applied in factory mode (MS-SKILL1)"
+_flow_test_begin "specification-capture's factory Step 1 states the job marker rule and that updatedAt staleness is not applied in factory mode (MS-SKILL1)"
 e2e_new ms-skill1-text
 # Source: design factory_mode_in_commands "skills/specification-capture"
 # Step 1 (the updatedAt rule is not applied; a section counts as present only
-# with `<!-- flow-factory job=<job key> -->`); plan W3-3 step 1.
-e2e_describe "the text of Step 1 of $MS_SPEC_MD"
-MS_STEP1=$(awk '/^### Step 1:/ { on = 1; next } /^### Step 2:/ { on = 0 } on' "$E2E_PLUGIN_DIR/$MS_SPEC_MD")
+# with `<!-- flow-factory job=<job key> -->`); plan W3-3 step 1. The
+# factory text of Step 1 is in $MS_SPEC_REF's "## Step 1" section, so the
+# skill keeps only ordinary-mode rules and its factory pointer (the lead's
+# fix list of 2026-12-08, item 5).
+e2e_describe "the text of Step 1 of $MS_SPEC_REF"
+MS_STEP1=$(awk '/^## Step 1:/ { on = 1; next } /^## Step 2:/ { on = 0 } on' "$E2E_PLUGIN_DIR/$MS_SPEC_REF")
 printf 'Step 1:\n%s\n' "$MS_STEP1" | _e2e_art
 e2e_expect_equal yes "$(printf '%s' "$MS_STEP1" | grep -qF '<!-- flow-factory job=<job key> -->' && echo yes || echo no)" "Step 1 names the job marker"
 e2e_expect_equal yes "$(printf '%s' "$MS_STEP1" | grep -i 'factory mode' | grep -q 'updatedAt' && printf '%s' "$MS_STEP1" | grep -qi 'not applied' && echo yes || echo no)" "Step 1 says the updatedAt staleness rule is not applied in factory mode"

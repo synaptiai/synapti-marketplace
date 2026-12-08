@@ -15,7 +15,7 @@ Iron law: **every issue gets the four elements (non-goals, failure modes, interf
 
 Issue context, journal path (`<journal dir>/issue-{N}.md`, the journal dir being what `bin/journal-dir.sh` prints; never a hand-built `.decisions/`), invocation reason (`start` | `design` | `brainstorm`). Any missing: halt with `SPEC_CAPTURE_BLOCK: missing input <name>`. Toggle: `bin/cascade-resolve.sh --default true '.specFirst.riskMap'`, run from the flow plugin root (`references/plugin-root-resolution.md`).
 
-[ask: none] Factory mode (`factory_mode: on`, `factory_stage`, `job_key`): steps follow `references/specification-capture.md`; no AskUserQuestion.
+[ask: none] Factory mode: `references/specification-capture.md`; no AskUserQuestion.
 
 ## Process
 
@@ -23,11 +23,9 @@ Issue context, journal path (`<journal dir>/issue-{N}.md`, the journal dir being
 
 Run `bin/journal-read-section.sh --file "$JOURNAL" --heading '## Specification'` and record which of `### Non-goals`, `### Failure modes`, `### Interface contracts`, `### Risk map` exist. All four present and the issue not newer than the journal (staleness rule in the reference): return verbatim. Otherwise fill only the gaps.
 
-Factory mode: `updatedAt` staleness is not applied; a section counts only under the job marker `<!-- flow-factory job=<job key> -->`; at build, none is `SPEC_CAPTURE_BLOCK: spec_marker_missing <heading>`.
-
 ### Step 2: Extract from the issue body
 
-Look for each element's cues (`references/specification-capture.md`).
+Cues. Non-goals: `## Non-goals`, `## Out of scope`, "Does NOT". Failure modes: `## Failure modes`, `## Error cases`, "timeout", "fallback". Interface contracts: `## API`, `## Schema`, `## Contract`, type definitions, signatures. Risk map: `## Risks`, `## Tricky parts`, "edge", "subtle", "off-by-one".
 
 Verbatim matches are `extracted-from-issue`; never prompt for what the issue states. A journal `## Design` (`references/design-step.md`) is merged in even when the element exists: `Does not add` items are non-goals, `Invariants` interface contracts, marked `from-design`.
 
@@ -35,7 +33,7 @@ Verbatim matches are `extracted-from-issue`; never prompt for what the issue sta
 
 [ask: decision] Draft each missing element, then surface one blocking six-field escalation per element via `AskUserQuestion` (`metadata.source`: `flow:decision`) per [`references/escalation-format.md`](../../references/escalation-format.md). Options: (1) accept draft, (2) edit, (3) reject (update the issue first). Recommend (1).
 
-Risk map draft: the rows `references/specification-capture.md` gives.
+Risk map draft: 2-6 rows from the issue and the touched files. Each: where the logic is likeliest subtly wrong; what the plausible wrong version does (reversed order, off-by-one, wrong precedence, wrong empty case); one input where right and wrong differ.
 
 ### Step 4: Write the journal
 
@@ -56,7 +54,7 @@ Return the `## Captured Specification` payload; consumers cite subsections as `N
 
 ## Anti-patterns
 
-The reasons the acceptance criteria alone, a capture deferred to PLAN, or the failure-mode categories do not stand in for the specification: `references/specification-journal-format.md`.
+Why acceptance criteria alone, a capture deferred to PLAN, or failure-mode categories are no substitute: `references/specification-journal-format.md`.
 
 ## Verification gates
 

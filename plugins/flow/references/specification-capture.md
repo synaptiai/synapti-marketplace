@@ -1,14 +1,6 @@
 # Specification Capture: detail
 
-Detail for `skills/specification-capture/SKILL.md`. The first two sections, Step 2's cues and Step 3's risk map draft, apply in every mode. Every later section is factory mode: it applies only when the skill's invoker passes `factory_mode: on`, and without it nothing in those sections applies.
-
-## Step 2: the cues of each element (every mode)
-
-Non-goals: `## Non-goals`, `## Out of scope`, "Does NOT". Failure modes: `## Failure modes`, `## Error cases`, "timeout", "fallback". Interface contracts: `## API`, `## Schema`, `## Contract`, type definitions, signatures. Risk map: `## Risks`, `## Tricky parts`, "edge", "subtle", "off-by-one".
-
-## Step 3: the risk map draft (every mode)
-
-Risk map draft: 2-6 rows from the issue and the touched files. Each: where the logic is likeliest subtly wrong; what the plausible wrong version does (reversed order, off-by-one, wrong precedence, wrong empty case); one input where right and wrong differ.
+Detail for `skills/specification-capture/SKILL.md` in factory mode. Every section applies only when the skill's invoker passes `factory_mode: on`; without it nothing here applies, and the skill's own steps are the whole process.
 
 ## Inputs
 
