@@ -27,9 +27,11 @@
 #                                 could not be read (job_unreadable); the
 #                                 caller goes on
 #
-# Callers: none yet. Later steps of issue #357 (plan tasks W4-1, W4-3 and
-# W4-4) call it from the fences of start, review and address that run when
-# flow.factory.enabled is true and the factory mode is off. Its name, unlike
+# Callers: commands/start.md's preflight fence (the issue number), the PR
+# context fence of commands/review.md and the Phase 1 fence of
+# commands/address.md (each with the pull request's linked issue), when
+# flow.factory.enabled is true in the user settings and the factory mode is
+# off. A `factory job ` line stops that command. Its name, unlike
 # the wrapper's, holds none of the names tier-gate looks for, and the hook
 # reads only the Bash command text, not what this script runs (D-27).
 #

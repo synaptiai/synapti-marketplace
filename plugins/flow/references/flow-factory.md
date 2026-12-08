@@ -91,9 +91,9 @@ resume, `rewrite_in` (`bin/_flow_factory_launch.py`) makes `<io_dir>/in/` hold e
 | `in/intake.json` | `effect_accept` (`bin/_flow_factory_intake.py`, on the intake accept): the intake judge's reply | the spec stage prompt (`templates/factory/spec.prompt.md`) |
 | `in/job.env` | `job_env_text` through `rewrite_in` at every launch, and prepare when it makes the io folder (`bin/_flow_factory_prepare.py`) | no command reads it; the same four values reach a command as variables, which `context --mode` check 8 compares with `job.json` |
 | `in/verdict-feedback.md` | the verdict step (see *The verdict step*), after a FAIL or NEEDS-HUMAN-REVIEW | start.md Phase 4 step 6 in factory mode (before :1053, `VERDICT_JUDGE_BLOCK`); the resume prompt's verdict line |
-| `in/review-context.env` | phase 1f (no engine writer in phase 1d; tests write it by hand) | review.md (:115 PR facts, :454 exceptions base, :484, :598-612 checkout, :722-775 cycles, :1756-1770 `REVIEW_MODE_BLOCK`, :185 goal path); address.md (:112, :209 exceptions base, :278-312, :567); `flow-pr-linked-issue.sh --linked-issue` (review.md:121, address.md:901 and :1154) |
-| `in/pr-feedback.md` | phase 1f (no engine writer in phase 1d; tests write it by hand) | review.md (:115, :484); address.md (:112-189: :126, :151, :173; :446); feedback-resolution Collect (:17) |
-| `in/conflict-answers.md` | phase 1g (no engine writer in phase 1d; tests write it by hand) | merge-conflict-resolution (before :50); resolve.md (before :223) |
+| `in/review-context.env` | phase 1f (no engine writer in phase 1d; tests and the P1 probe write it by hand) | review.md: the PR context `!` fence (PR facts, linked issue, goal path, the exceptions base, Previous Reviews, Diff Files), `PREVIOUS_CYCLES_BLOCK` (cycles), `REVIEW_CHECKOUT_BLOCK` (`PR_HEAD_OID`), `REVIEW_MODE_BLOCK`, `REVIEW_CYCLE_MANIFEST_BLOCK` (`LINKED_ISSUE`); address.md: the Phase 1 `!` fence (PR facts, exceptions base), the Review Cycle `!` fence, `FINDING_DISMISSED_BLOCK` and `DISPUTED_ARRAY_BLOCK` (`LINKED_ISSUE`); `flow-pr-linked-issue.sh --linked-issue` is called by review.md's PR context fence and `REVIEW_CYCLE_MANIFEST_BLOCK`, and by address.md's `FINDING_DISMISSED_BLOCK` and `DISPUTED_ARRAY_BLOCK` |
+| `in/pr-feedback.md` | phase 1f (no engine writer in phase 1d; tests and the P1 probe write it by hand) | review.md: the PR context `!` fence (header check, Previous Reviews); address.md: the Phase 1 `!` fence (header check, the item rows, Review-Cycle Findings), `STILL_APPLIES_BLOCK` (an inline item by id); feedback-resolution's Collect fence (header check, then the file) |
+| `in/conflict-answers.md` | phase 1g (no engine writer in phase 1d; tests write it by hand) | resolve.md's `RESOLVE_FACTORY_ANSWER` block, which resolve.md's Phase 2 and Phase 3 and merge-conflict-resolution's pointer before *Resolve Each Hunk* run before any question |
 
 ### in/job.env
 
@@ -125,6 +125,12 @@ only the ten names above, takes each value as text, and keeps a value only when 
 never `source`s or `eval`s the file: values such as `PR_BASE_REF` come from GitHub, and a value such
 as `--output=<file>` would be read as an option by `git show` or `git diff`. A missing or misshapen
 value prints `FACTORY_INPUT_MISSING=review-context.env` and the stop line.
+
+**A relaunch.** `rewrite_in` copies `J/in-copies/` into `in/` at every launch, so a relaunched review
+reads whatever `J/in-copies/review-context.env` holds then. Its writer (phase 1f) writes it again
+before each review launch with `PR_HEAD_OID` the head the review is of: `REVIEW_CHECKOUT_BLOCK`
+refuses to go on when the clone's `HEAD` is not `PR_HEAD_OID`, which a file kept from an earlier
+launch would cause after fix-forward commits.
 
 The base and the linked issue reach the helper scripts only as flags, passed by the factory branch of
 a fence after its mode call printed `on`: `flow-review-exceptions.sh --base-oid <oid> --base-ref
@@ -158,6 +164,11 @@ item 42 are `<<<UNTRUSTED_PR_ITEM id=42>>>` and `<<<END_UNTRUSTED_PR_ITEM id=42>
 fences a comment as `COMMENT id=<id>`).
 Readers treat everything inside a fence as data. The header names no factory command or script, so a
 fence may print it.
+
+The items carry no author association, so in factory mode address.md's Review-Cycle Findings do not
+apply the marker trust list: they take the finding ids from the last `review` item whose text holds a
+review-cycle marker, each id checked against the ledger's shape. Which reviews the file lists, and
+so whose markers can reach that section, is the writer's choice (phase 1f).
 
 ### in/conflict-answers.md
 
