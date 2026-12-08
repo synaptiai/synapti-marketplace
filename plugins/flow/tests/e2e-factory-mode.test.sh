@@ -771,6 +771,62 @@ for path in files:
 PY
 FM_NWM=$(find "$FM_WM" -type f | wc -l | tr -d ' ')
 printf 'other fences that run flow-worker-mode.sh: %s\n' "$FM_NWM" | _e2e_art
+# The command and skill fences given the mode branch (waves 3 and 4), by file
+# and a line of the fence: a marker where the fence has one. Each entry must
+# name exactly one fence the walk above found, and each fence it found must
+# be named by exactly one entry, so a fence that loses its mode call, or a
+# new one that gains it, fails here until this list changes. W5-1's FM-GH1
+# runs the fences of this list.
+FM_WM_FENCES='commands/start.md	PREFLIGHT_STATE=BLOCKED
+commands/start.md	### Issue Reference
+commands/start.md	FLOW_GOAL_MODE=$GOAL_MODE
+commands/start.md	# FLOW_RUN_BLOCK_BEGIN
+commands/pr.md	# REVIEW_EXCEPTIONS_BLOCK_BEGIN
+commands/pr.md	# PR_FACTORY_OUT_BEGIN
+commands/commit.md	### Recent Commits (for style)
+commands/review.md	# FLOWGOAL_BLOCK_BEGIN
+commands/review.md	# REVIEW_CHECKOUT_BLOCK_BEGIN
+commands/review.md	# PREVIOUS_CYCLES_BLOCK_BEGIN
+commands/review.md	# REVIEW_MODE_BLOCK_BEGIN
+commands/review.md	gh issue create --title "{title}"
+commands/review.md	# FINDING_POST_BLOCK_BEGIN
+commands/review.md	# RESOLUTION_COMMENT_BLOCK_BEGIN
+commands/review.md	# REVIEW_CYCLE_MANIFEST_BLOCK_BEGIN
+commands/address.md	# INLINE_COMMENTS_BLOCK_BEGIN
+commands/address.md	# STILL_APPLIES_BLOCK_BEGIN
+commands/address.md	"### Review Cycle"
+commands/address.md	# FINDING_DISMISSED_BLOCK_BEGIN
+commands/address.md	gh issue create --title "{title}"
+commands/address.md	# ADDRESS_FACTORY_REPLIES_BLOCK_BEGIN
+commands/address.md	# DISPUTED_ARRAY_BLOCK_BEGIN
+commands/address.md	# ADDRESS_FACTORY_RESOLUTION_BLOCK_BEGIN
+commands/resolve.md	CONFLICT_STATE=active
+commands/resolve.md	git checkout <headRefName>
+commands/resolve.md	# RESOLVE_FACTORY_ANSWER_BEGIN
+commands/resolve.md	# RESOLVE_FACTORY_ASK_BEGIN
+skills/branch-and-task-management/SKILL.md	BTM_GO=factory
+skills/feedback-resolution/SKILL.md	flow-pr-feedback.sh'
+# fm_wm_hits <file> <text> — the walk's fences of <file> holding <text>.
+fm_wm_hits() {
+  local f n=0
+  for f in "$FM_WM/$(printf '%s' "$1" | tr '/' '%')"#*; do
+    [ -f "$f" ] && grep -qF -- "$2" "$f" && n=$((n + 1))
+  done
+  printf '%s\n' "$n"
+}
+while IFS='	' read -r FM_LF FM_LT; do
+  e2e_expect_equal 1 "$(fm_wm_hits "$FM_LF" "$FM_LT")" "the listed fence ($FM_LF: $FM_LT) is one fence that runs flow-worker-mode.sh"
+done <<< "$FM_WM_FENCES"
+for FM_P in "$FM_WM"/commands%* "$FM_WM"/skills%*; do
+  [ -f "$FM_P" ] || continue
+  FM_PF=$(basename "$FM_P" | tr '%' '/' | sed 's/#[0-9]*$//')
+  FM_N=0
+  while IFS='	' read -r FM_LF FM_LT; do
+    [ "$FM_LF" = "$FM_PF" ] && grep -qF -- "$FM_LT" "$FM_P" && FM_N=$((FM_N + 1))
+  done <<< "$FM_WM_FENCES"
+  e2e_expect_equal 1 "$FM_N" "list entries naming the fence $(basename "$FM_P" | tr '%' '/') that runs flow-worker-mode.sh"
+done
+e2e_expect_equal "$(printf '%s\n' "$FM_WM_FENCES" | wc -l | tr -d ' ')" "$(find "$FM_WM" -type f \( -name 'commands%*' -o -name 'skills%*' \) | wc -l | tr -d ' ')" "the command and skill fences that run flow-worker-mode.sh: as many as the list names"
 e2e_expect_equal "$FM_HALT4_REFS" "$(for FM_P in "$FM_WM"/references%*; do [ -f "$FM_P" ] || continue
   printf '%s:%s\n' "$(basename "$FM_P" | tr '%' '/' | sed 's/#[0-9]*$//')" "$(sed -n 's/^# \([A-Z0-9_]*\)_BEGIN$/\1/p' "$FM_P" | head -n 1)"; done | sort | tr '\n' ' ' | sed 's/ $//')" \
   "the reference-file fences that run flow-worker-mode.sh, by marker"
@@ -1147,11 +1203,20 @@ skills/branch-and-task-management/SKILL.md	git checkout -b "feature/issue-{N}-{d
 # exit 0, print that and nothing on stderr. The two reference files are new
 # since the base (W3-3 moved the factory blocks out of the skills, which hold
 # 600 words at most); their expected lines are design-step D-05's off path:
-# the precondition block prints nothing, each SPEC block one line.
+# the precondition block prints nothing, each SPEC block one line. The six
+# command blocks after them are new since the base too; with no worker
+# variable each prints its one off line (PR_DECISIONS, which takes no mode
+# call, prints its no-issue state).
 FM_OFF_ONE_SIDE='references/specification-capture.md	head	# SPEC_FACTORY_MARKER_BEGIN	SPEC_CAPTURE_BLOCK: not_factory_mode	new reference file: the factory block of Step 1
 references/specification-capture.md	head	# SPEC_FACTORY_DRAFT_BEGIN	SPEC_CAPTURE_BLOCK: not_factory_mode	new reference file: the factory block of Step 3
 references/specification-capture.md	head	# SPEC_FACTORY_REWRITE_BEGIN	SPEC_CAPTURE_BLOCK: not_factory_mode	new reference file: the factory block of Step 4
-references/branch-and-task-management.md	head	# BTM_FACTORY_PRECONDITIONS_BEGIN	(nothing)	new reference file: the factory block of the Pre-Conditions'
+references/branch-and-task-management.md	head	# BTM_FACTORY_PRECONDITIONS_BEGIN	(nothing)	new reference file: the factory block of the Pre-Conditions
+commands/pr.md	head	# PR_DECISIONS_BEGIN	### Decisions taken on a recommendation\nSTATE=unavailable\nREASON=ISSUE_NUM is not set	new block: the step 8 list of the questions answered on a recommendation; run alone it has no ISSUE_NUM
+commands/pr.md	head	# PR_FACTORY_OUT_BEGIN	PR_FACTORY_OUT: not_factory_mode	new block: step 9 in factory mode writes out/pr.md; with no worker variable it prints its one off line
+commands/address.md	head	# ADDRESS_FACTORY_REPLIES_BLOCK_BEGIN	ADDRESS_FACTORY_REPLIES_BLOCK: not_factory_mode	new block: step 8 in factory mode writes out/replies/<id>.md and a line of out/replies.jsonl; with no worker variable it prints its one off line
+commands/address.md	head	# ADDRESS_FACTORY_RESOLUTION_BLOCK_BEGIN	ADDRESS_FACTORY_RESOLUTION_BLOCK: not_factory_mode	new block: step 9 in factory mode writes out/resolution.md; with no worker variable it prints its one off line
+commands/resolve.md	head	# RESOLVE_FACTORY_ANSWER_BEGIN	RESOLVE_FACTORY_ANSWER: not_factory_mode	new block: the conflict-answers lookup; with no worker variable it prints its one off line
+commands/resolve.md	head	# RESOLVE_FACTORY_ASK_BEGIN	RESOLVE_FACTORY_ASK: not_factory_mode	new block: stores a conflict question with the job issue; with no worker variable it prints its one off line'
 # The masks applied to both sides before they are compared, besides the
 # scratch root and the two plugin roots (both <plugin>), each with its
 # reason; the regular expressions are in fm_off_norm.
