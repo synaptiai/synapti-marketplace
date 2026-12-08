@@ -650,7 +650,7 @@ for SP_HALF in default-3 max-4; do
 sp_new "sp-16-$SP_HALF"
 # Source: T:16; D-09 (spec_rounds_exhausted: spec_round >= maxRounds,
 # default 3).
-e2e_describe "needs_spec_approval, spec_round $([ "$SP_HALF" = max-4 ] && echo '3, maxRounds 4' || echo '2, maxRounds unset'); person_answer SPEC-<k> 1 with a change"
+e2e_describe "needs_spec_approval, spec_round $([ "$SP_HALF" = max-4 ] && echo '3, maxRounds 4' || echo '2, maxRounds unset'); the terminal answer SPEC-7-<spec_round + 1> --choice 1 with a change"
 if [ "$SP_HALF" = max-4 ]; then
   sp_parked "d['spec_round'] = 3"
   sp_settings '.flow.factory.spec.maxRounds = 4'
@@ -659,7 +659,16 @@ else
   sp_parked "d['spec_round'] = 2"
   SP_WANT=3
 fi
-sp_pend 5 person_answer "{\"qid\": \"SPEC-$SP_WANT\", \"choice\": 1, \"text\": \"use port 9\"}"
+# The id is the one the round's notice gives, SPEC-<issue>-<spec_round + 1>
+# (the spec module's question_id), raised by the terminal answer, which
+# refuses any other round's id. Its question file is the one the notice step
+# writes (job, id, text redraft, round), written here by hand as the job was
+# parked by hand.
+mkdir -p "$SP_J/questions"
+jq -n --arg j "$SP_KEY" --arg q "SPEC-7-$SP_WANT" --argjson k "$SP_WANT" '{job: $j, id: $q, text: "redraft", round: $k}' \
+  > "$SP_J/questions/SPEC-7-$SP_WANT.json"
+fe_person_terminal "$SP_KEY" "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" answer "SPEC-7-$SP_WANT" --choice 1 --text "use port 9"
+e2e_expect_equal "0 RAISED person_answer job=$SP_KEY" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | tail -n 1)" "the terminal answer to SPEC-7-$SP_WANT: exit status and last line"
 sp_next
 e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
 e2e_expect_equal "16 spec $SP_WANT" "$(sp_rows) $(sp_jq '"\(.state) \(.spec_round)"')" "row 16, spec_round"
@@ -1079,7 +1088,7 @@ if sp_run SP-NOTICE; then
 _flow_test_begin "the posted notice is the template with one marker line (SP-NOTICE)"
 sp_new sp-notice-layout
 # Source: D-19 (the template, no marker line in it; the outbox adds the
-# marker as line 1; the hash, SPEC-<k>, the two approve commands, the redraft
+# marker as line 1; the hash, SPEC-<issue>-<round>, the two approve commands, the redraft
 # and spec lines).
 e2e_describe "row 14; the posted body file against the template filled by hand"
 printf '## Specification\n%s\n## Factory criteria\n%s\n## Design\n%s\n' "$SP_SPEC" "$SP_CRIT" "$SP_DES" > "$E2E_DIR/clean"
