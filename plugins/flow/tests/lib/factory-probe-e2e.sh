@@ -345,6 +345,8 @@ print(json.dumps(d))' "$mode" "$2")"
 #   p1-start-branch   start: `git checkout -q <its line>` first (`-b own`, `main`)
 #   p1-start-goal     start: the goal file name under .flow/goals (default
 #                     issue-1-f2.goal.yaml; an empty file writes none)
+#   p1-start-goal-branch  start: the goal file's scope.branch (default
+#                     feature/issue-1-x)
 #   p1-start-msg-<k>  start: one commit per file, k = 1, 2, ..., its message
 #                     the file's text (default: one, `Add hello.txt`)
 #   p1-start-extra    start: run with bash at the end
@@ -388,10 +390,12 @@ case "$run" in
     [ -f "$here/p1-start-branch" ] && git checkout -q $(cat "$here/p1-start-branch")
     goal=issue-1-f2.goal.yaml
     [ -f "$here/p1-start-goal" ] && goal=$(cat "$here/p1-start-goal")
+    goal_branch=feature/issue-1-x
+    [ -f "$here/p1-start-goal-branch" ] && goal_branch=$(cat "$here/p1-start-goal-branch")
     if [ -n "$goal" ]; then
       mkdir -p .flow/goals
-      printf 'apiVersion: flow.synapti.ai/v1\nkind: FlowGoal\nmetadata:\n  id: %s\nscope:\n  branch: feature/issue-1-x\nlifecycle:\n  status: active\n' \
-        "${goal%.goal.yaml}" > ".flow/goals/$goal"
+      printf 'apiVersion: flow.synapti.ai/v1\nkind: FlowGoal\nmetadata:\n  id: %s\nscope:\n  branch: %s\nlifecycle:\n  status: active\n' \
+        "${goal%.goal.yaml}" "$goal_branch" > ".flow/goals/$goal"
     fi
     mkdir -p .flow/runs/r1
     printf 'status: completed\n' > .flow/runs/r1/run.yaml

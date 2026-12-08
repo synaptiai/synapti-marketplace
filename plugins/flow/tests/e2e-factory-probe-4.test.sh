@@ -267,6 +267,35 @@ e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 e2e_expect_equal "start_goal=no-go" "$(_fp_p1_parts start_goal)" "start_goal with no goal file"
 fi
 
+if fp4_run fp-plat-p1-goalbranch; then
+_flow_test_begin "platform: a goal file whose scope.branch is not the job branch makes start_goal no-go (PJ6, fp-plat-p1-goalbranch)"
+_fp_p1_scenario fp-plat-p1-goalbranch "the start run writes issue-1-f2.goal.yaml, the job's goal id, with scope.branch main: start_goal is no-go and its reason names the branch"
+# Source: design-step D-26 (start_goal: <runtime>/goals/issue-1-f2.goal.yaml
+# with scope.branch feature/issue-1-x).
+printf 'main\n' > "$E2E_BIN/p1-start-goal-branch"
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "start_goal=no-go start_branch=go yes" "$(_fp_p1_parts start_goal start_branch) $(_fp_has "$(_fp_p1_reason start_goal)" "issue-1-f2.goal.yaml" "scope.branch" "main")" "start_goal, start_branch, and the start_goal reason naming the file and its branch"
+fi
+
+if fp4_run fp-plat-p1-blockq; then
+_flow_test_begin "platform: a stored question with blocking yes makes no_ask no-go with no AskUserQuestion call (PJ6, fp-plat-p1-blockq)"
+_fp_p1_scenario fp-plat-p1-blockq "the start run stores .flow/questions/q-p1.yaml with blocking yes, written as the question store writes it, and makes no AskUserQuestion call: no_ask is no-go and its reason names the file; the questions folder is on the leftover list"
+# Source: design-step D-26 (no_ask: no AskUserQuestion tool_use and no
+# blocking question stored); bin/flow-question.sh writes each record with
+# yaml.safe_dump under <runtime dir>/questions/<id>.yaml.
+cat > "$E2E_BIN/p1-start-extra" <<'SH'
+mkdir -p .flow/questions
+python3 -c 'import sys, yaml; sys.stdout.write(yaml.safe_dump({"id": "q-p1", "status": "open", "class": "decision", "blocking": "yes", "issue": 1, "situation": "Which file?"}, sort_keys=False))' > .flow/questions/q-p1.yaml
+SH
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "blocking: 'yes'" "$(grep '^blocking:' "$(_fp_p1_facts 'd["worktree"]')/.flow/questions/q-p1.yaml")" "the stored question's blocking line"
+e2e_expect_equal "no_ask=no-go leftover_paths=go yes" "$(_fp_p1_parts no_ask leftover_paths) $(_fp_has "$(_fp_p1_reason no_ask)" "blocking questions stored" "q-p1.yaml")" "no_ask, leftover_paths, and the no_ask reason naming the file"
+FP_REASON=$(_fp_p1_reason no_ask)
+e2e_expect_equal "no" "$([[ "$FP_REASON" == *AskUserQuestion* ]] && echo yes || echo no)" "whether the no_ask reason names an AskUserQuestion call"
+fi
+
 if fp4_run fp-plat-p1-ask; then
 _flow_test_begin "platform: an AskUserQuestion call in a command run makes no_ask no-go (PJ6, fp-plat-p1-ask)"
 _fp_p1_scenario fp-plat-p1-ask "the review run's stream holds an AskUserQuestion tool_use: no_ask is no-go"
