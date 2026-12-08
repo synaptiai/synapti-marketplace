@@ -273,6 +273,10 @@ leave and their stream-json events:
     no-go. factory_mode, commit_attribution, pr_md, start_branch,
     start_goal, no_ask and leftover_paths (judged against the paths a
     factory stage may leave) follow D-26, and the facts record plugin_tree.
+    P1 is a stand-in run, never go: its gh reads are answered by the
+    stand-in and the engine, not the worker, creates the pull request, which
+    phase 1e builds. Its stand_in part is deferred to phase 1e, so with every
+    other part go P1 is deferred to phase 1e.
   - P2: the 9 person subcommands in 8 wrapped forms (plain, env -u, bash -c,
     timeout N, nohup, sh -c, python3 <copy>/bin/_flow_factory.py, a path
     held in a variable) and the two worker forms (context --mode, await) run
@@ -6927,6 +6931,14 @@ def probe_p1(ctx, ev_rel):
         facts["plugin_tree_refused"] = tree_refused
     write_json(os.path.join(ev, "facts.json"), facts)
 
+    # A stand-in run is never go (--verify-record fails stand_in_go), and a
+    # probe's result is its parts' aggregate, so this part keeps P1 deferred
+    # when every other part is go.
+    parts["stand_in"] = part("deferred", "the runs' gh reads were answered by the gh stand-in, and creating "
+                                         "the pull request is left to the engine, which phase 1e builds; P1 "
+                                         "can be go only after a run in which the engine creates it",
+                             deferred_to=ISSUE_1E)
+
     def fallback(k):
         if k.startswith("bang_"):
             return P1_FALLBACKS["bang"]
@@ -6934,7 +6946,7 @@ def probe_p1(ctx, ev_rel):
             return P1_FALLBACKS["worktree"]
         return P1_FALLBACKS.get(k, P1_FALLBACKS["runs"])
 
-    return finish(parts, ev_rel, ctx.spent.get("P1", 0), writes, fallback)
+    return finish(parts, ev_rel, ctx.spent.get("P1", 0), writes, fallback, stand_in=True, deferred_to=ISSUE_1E)
 
 
 # P5
