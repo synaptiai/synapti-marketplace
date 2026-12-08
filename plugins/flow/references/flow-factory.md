@@ -170,7 +170,9 @@ choice: <the chosen option's text>
 
 `<base sha>` is the base commit of the merge (40 or 64 lower-case hex). `<hunk hash>` is the sha256,
 in 64 lower-case hex, of the lines of one conflict region of the working-tree file, from its
-`<<<<<<< ` line through its `>>>>>>> ` line, each ending in LF. A reader takes the last two
+`<<<<<<< ` line through its `>>>>>>> ` line, each ending in LF. Each region of a file has its own
+block (two regions with the same lines share one). A delete-modify conflict has no region, so its
+hash is that of zero bytes, `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`. A reader takes the last two
 space-separated fields of the heading as `base=` and `hunk=`, and the rest, after `### `, as the path.
 An answer is applied only when path, base sha and hunk hash all match; otherwise the conflict is
 handled as if no answer exists. The engine builds the file from its own `person_answer` events only,

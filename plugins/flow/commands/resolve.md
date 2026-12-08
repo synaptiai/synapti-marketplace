@@ -353,7 +353,7 @@ Only in a factory worker (`FACTORY_MODE=on` in Phase 0). Outside one each block 
 
 - `CONFLICT_PATH`: the conflicted file's path from the top of the repository, as `git diff --name-only --diff-filter=U` prints it.
 - `BASE_SHA`: the base commit of the merge, `git rev-parse MERGE_HEAD` (the commit the engine merged into the job's branch).
-- `HUNK_FILE`: a file holding one conflict region of the working-tree file, from its `<<<<<<< ` line through its `>>>>>>> ` line, each line ending in LF, for example `sed -n '/^<<<<<<< /,/^>>>>>>> /p'` for the first region, written to a file made with `mktemp`.
+- `HUNK_FILE`: a file made with `mktemp` holding one conflict region of the working-tree file, from its `<<<<<<< ` line through its `>>>>>>> ` line, each line ending in LF. Cut the N-th region (N = 1 for the first) with `awk -v n=<N> '/^<<<<<<< /{k++} k==n{print} k==n&&/^>>>>>>> /{exit}' <path> > "$HUNK_FILE"`, and run the blocks once per region: each region has its own key, so an answer for one region is never applied to another. Two regions with the same lines have the same key. A delete-modify conflict has no region (one side deleted the file), so `HUNK_FILE` is left empty and its key's hash is the sha256 of zero bytes, `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`.
 
 `RESOLVE_FACTORY_ANSWER` looks the conflict up in `$FLOW_FACTORY_IO/in/conflict-answers.md` (format in [`references/flow-factory.md`](../references/flow-factory.md)) by path, base sha and the sha256 of the region, and prints the answer's `choice:` text, or `NO_ANSWER` when no block matches all three. The engine writes that file only from answers a person gave; an answer recorded in the question store by a worker is never in it.
 

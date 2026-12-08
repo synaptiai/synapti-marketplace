@@ -139,20 +139,24 @@ UU \"dir/x y.txt\"" "$(mv_git "$MV_WT" status --porcelain=v1 --untracked-files=n
     FLOW_FACTORY_BRANCH=feature/issue-7-x-2 FLOW_FACTORY_GOAL_ID=issue-7-f2)
 }
 
-# mv_hunk <file in the clone> <out> — the first conflict region of the file
-# (its <<<<<<< line through its >>>>>>> line, each ending in LF), written to
-# <out> by sed, as the model would write HUNK_FILE.
-mv_hunk() { sed -n '/^<<<<<<< /,/^>>>>>>> /p' "$MV_WT/$1" > "$2"; }
-# mv_hash <file in the clone> — the expected hunk hash, computed here by
-# Python's hashlib over the region found by a regular expression, a
-# different route from the block's (references/flow-factory.md: sha256 in
-# 64 lower-case hex of the region's lines, each ending in LF).
+# MV_CUT — the awk program resolve.md gives for HUNK_FILE: the N-th conflict
+# region of the file (its <<<<<<< line through its >>>>>>> line, each ending
+# in LF), with N passed as n. MV-SCAN1 checks resolve.md shows exactly it.
+MV_CUT='/^<<<<<<< /{k++} k==n{print} k==n&&/^>>>>>>> /{exit}'
+# mv_hunk <file in the clone> <out> [n] — region n (default 1) of the file,
+# written to <out> by MV_CUT, as the model would write HUNK_FILE.
+mv_hunk() { awk -v n="${3:-1}" "$MV_CUT" "$MV_WT/$1" > "$2"; }
+# mv_hash <file in the clone> [n] — the expected hash of region n (default
+# 1), computed here by Python's hashlib over the n-th region a regular
+# expression finds, a different route from the block's and from MV_CUT's
+# (references/flow-factory.md: sha256 in 64 lower-case hex of the region's
+# lines, each ending in LF).
 mv_hash() {
   "$(fe_python)" -I -c '
 import hashlib, re, sys
 t = open(sys.argv[1], "rb").read()
-m = re.search(rb"^<<<<<<< [^\n]*\n.*?^>>>>>>> [^\n]*\n", t, re.S | re.M)
-print(hashlib.sha256(m.group(0)).hexdigest())' "$MV_WT/$1"
+m = list(re.finditer(rb"^<<<<<<< [^\n]*\n.*?^>>>>>>> [^\n]*\n", t, re.S | re.M))[int(sys.argv[2]) - 1]
+print(hashlib.sha256(m.group(0)).hexdigest())' "$MV_WT/$1" "${2:-1}"
 }
 
 # mv_in <cwd> <call...> — the call with <cwd> as the working directory.
@@ -404,6 +408,64 @@ e2e_expect_equal "" "$(mv_list)" "(invalid) questions stored for issue 7"
 e2e_expect_equal "" "$(cat "$E2E_GH/calls.log")" "gh calls"
 fi
 
+# ---------------------------------------------------------------- MV-ANS3
+if mv_run MV-ANS3; then
+_flow_test_begin "factory resolve: each conflict region of a file has its own key, and an answer for one region is not applied to another; a delete-modify conflict has no region and its key uses the sha256 of zero bytes (MV-ANS3)"
+fe_new mv-ans3-regions
+# Source: references/flow-factory.md "in/conflict-answers.md" (the hunk hash
+# is the sha256 of one conflict region, from its <<<<<<< line through its
+# >>>>>>> line; a delete-modify conflict has no region, so HUNK_FILE is
+# empty and the hash is that of zero bytes); the sha256 of zero bytes is
+# the standard's e3b0c442...b855 (FIPS 180-4 test value). The region hashes
+# are mv_hash's, not the block's.
+mv_gh
+mv_seed
+e2e_describe "a second merge in another clone state: two.txt conflicting in two regions seven lines apart (different text; git joins conflicts three lines apart into one region), and gone.txt deleted on the job branch and changed on the base"
+_fe_in_scratch git -C "$MV_WT" merge --abort || _e2e_result fail "aborted the first merge"
+printf 'a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n' > "$MV_WT/two.txt"
+printf 'keep\n' > "$MV_WT/gone.txt"
+{ mv_git "$MV_WT" add two.txt gone.txt && mv_git "$MV_WT" commit -q -m "two.txt and gone.txt" \
+    && mv_git "$MV_WT" branch -f mv-base2 \
+    && printf 'a\nB-branch\nc\nd\ne\nf\ng\nh\ni\nJ-branch\n' > "$MV_WT/two.txt" && mv_git "$MV_WT" rm -q gone.txt \
+    && mv_git "$MV_WT" commit -q -am "branch side" \
+    && mv_git "$MV_WT" checkout -q mv-base2 \
+    && printf 'a\nB-base\nc\nd\ne\nf\ng\nh\ni\nJ-base\n' > "$MV_WT/two.txt" && printf 'keep\nchanged\n' > "$MV_WT/gone.txt" \
+    && mv_git "$MV_WT" commit -q -am "base side" \
+    && mv_git "$MV_WT" checkout -q feature/issue-7-x-2; } || _e2e_result fail "made the two sides"
+_fe_in_scratch git -C "$MV_WT" merge -q mv-base2 >/dev/null 2>&1
+e2e_expect_equal "DU gone.txt
+UU two.txt" "$(mv_git "$MV_WT" status --porcelain=v1 --untracked-files=no)" "the merge stopped on two.txt (both changed) and gone.txt (deleted here, changed on the base)"
+MV_TIP2=$(mv_git "$MV_WT" rev-parse MERGE_HEAD)
+fe_mask_text "$MV_TIP2" '<base tip 2>'
+e2e_expect_equal 2 "$(grep -c '^<<<<<<< ' "$MV_WT/two.txt")" "two.txt holds two conflict regions"
+e2e_expect_equal "present 0" "$([ -f "$MV_WT/gone.txt" ] && echo present || echo absent) $({ grep -c '^<<<<<<< ' "$MV_WT/gone.txt" 2>/dev/null || true; })" "gone.txt is in the working tree (the base's text) and holds no conflict region"
+mv_hunk two.txt "$E2E_DIR/hunk-two-1" 1
+mv_hunk two.txt "$E2E_DIR/hunk-two-2" 2
+MV_H1=$(mv_hash two.txt 1)
+MV_H2=$(mv_hash two.txt 2)
+fe_mask_text "$MV_H1" '<hunk hash of two.txt region 1>'
+fe_mask_text "$MV_H2" '<hunk hash of two.txt region 2>'
+e2e_expect_equal yes "$([ "$MV_H1" != "$MV_H2" ] && echo yes || echo no)" "the two regions hash differently"
+e2e_expect_equal "1 1" "$(grep -c '^<<<<<<< ' "$E2E_DIR/hunk-two-1") $(grep -c '^<<<<<<< ' "$E2E_DIR/hunk-two-2")" "each cut holds one region"
+: > "$E2E_DIR/hunk-gone"
+MV_E0=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+printf '### two.txt base=%s hunk=%s\nchoice: keep-first-branch\n\n### gone.txt base=%s hunk=%s\nchoice: keep-deletion\n' \
+  "$MV_TIP2" "$MV_H1" "$MV_TIP2" "$MV_E0" > "$MV_IO/in/conflict-answers.md"
+fe_art < "$MV_IO/in/conflict-answers.md"
+e2e_describe "RESOLVE_FACTORY_ANSWER for two.txt region 1, region 2, and gone.txt with an empty HUNK_FILE"
+mv_block RESOLVE_FACTORY_ANSWER CONFLICT_PATH=two.txt BASE_SHA="$MV_TIP2" HUNK_FILE="$E2E_DIR/hunk-two-1"
+e2e_expect_equal "0|FACTORY_MODE=on
+keep-first-branch|" "$E2E_RC|$E2E_OUT|$E2E_ERR" "region 1: exit status|stdout|stderr"
+mv_block RESOLVE_FACTORY_ANSWER CONFLICT_PATH=two.txt BASE_SHA="$MV_TIP2" HUNK_FILE="$E2E_DIR/hunk-two-2"
+e2e_expect_equal "0|FACTORY_MODE=on
+NO_ANSWER|" "$E2E_RC|$E2E_OUT|$E2E_ERR" "region 2 (the answer is region 1's): exit status|stdout|stderr"
+mv_block RESOLVE_FACTORY_ANSWER CONFLICT_PATH=gone.txt BASE_SHA="$MV_TIP2" HUNK_FILE="$E2E_DIR/hunk-gone"
+e2e_expect_equal "0|FACTORY_MODE=on
+keep-deletion|" "$E2E_RC|$E2E_OUT|$E2E_ERR" "gone.txt, delete-modify: exit status|stdout|stderr"
+e2e_expect_equal "" "$(mv_list)" "flow-question.sh list --status all --issue 7"
+e2e_expect_equal "" "$(cat "$E2E_GH/calls.log")" "gh calls"
+fi
+
 # ---------------------------------------------------------------- MV-SCAN1
 if mv_run MV-SCAN1; then
 _flow_test_begin "factory resolve: the prose sends each question place of resolve.md and the skill to the two blocks first (MV-SCAN1)"
@@ -423,6 +485,12 @@ done
 e2e_expect_equal 1 "$(grep -c -F 'RESOLVE_FACTORY_ANSWER' "$E2E_ACTIVE_PLUGIN/$MV_SKILL")" "the skill names RESOLVE_FACTORY_ANSWER once"
 e2e_expect_equal 1 "$(grep -c -F 'RESOLVE_FACTORY_ASK' "$E2E_ACTIVE_PLUGIN/$MV_SKILL")" "the skill names RESOLVE_FACTORY_ASK once"
 e2e_expect_equal 1 "$(grep -c -F 'git commit -q --no-edit' "$MV_R")" "the merge commit stays git commit -q --no-edit"
+e2e_describe "the HUNK_FILE input: the example cuts the N-th region with the program the scenarios use, and a delete-modify conflict's empty file and key are named"
+MV_HF=$(grep -F -- '- `HUNK_FILE`:' "$MV_R")
+printf 'HUNK_FILE bullet:\n%s\n' "$MV_HF" | _e2e_art
+e2e_expect_equal yes "$(printf '%s' "$MV_HF" | grep -qF -- "awk -v n=<N> '$MV_CUT'" && echo yes || echo no)" "the HUNK_FILE example is MV_CUT with n=<N>"
+e2e_expect_equal no "$(printf '%s' "$MV_HF" | grep -qF -- "sed -n '/^<<<<<<< /,/^>>>>>>> /p'" && echo yes || echo no)" "the HUNK_FILE example is not the sed range, which prints every region"
+e2e_expect_equal yes "$(printf '%s' "$MV_HF" | grep -qF -- 'delete-modify' && printf '%s' "$MV_HF" | grep -qF -- 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' && echo yes || echo no)" "the HUNK_FILE bullet names the delete-modify case and the zero-byte hash"
 fi
 
 # An id that names no scenario is reported in a scenario of its own, so the
