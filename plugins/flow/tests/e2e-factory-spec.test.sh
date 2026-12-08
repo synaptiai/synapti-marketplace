@@ -1161,11 +1161,14 @@ e2e_expect_equal 0 "$E2E_RC" "pass 1 exit status ($E2E_ERR)"
 for SP_N in 7 8; do
   sp_on "$SP_N"
   e2e_expect_equal "14 needs_spec_approval" "$(sp_rows) $(sp_jq .state)" "pass 1: job $SP_N's row and state"
-  e2e_expect_equal "SPEC-$SP_N-1" "$(grep -o '/flow-factory answer SPEC-[0-9-]* ' "$(sp_notice_file 14)" | head -n 1 | cut -d' ' -f3)" "the id job $SP_N's notice gives"
+  eval "SP_ID$SP_N=\$(grep -o '/flow-factory answer SPEC-[0-9-]* ' \"\$(sp_notice_file 14)\" | head -n 1 | cut -d' ' -f3)"
 done
-fe_world_comment 7 103 maintainer write 2026-11-16T02:10:00Z "/flow-factory answer SPEC-8-1 1 add W"
-fe_person_terminal issue-8-j1 "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" answer SPEC-8-1 --choice 1 --text "add Z"
-e2e_expect_equal "0 RAISED person_answer job=issue-8-j1" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | tail -n 1)" "answer SPEC-8-1 from a terminal: exit status and last line"
+# The answers below use the ids the notices gave, so ids two jobs share
+# would reach the terminal's lookup (QUESTION_AMBIGUOUS).
+e2e_expect_equal "SPEC-7-1 SPEC-8-1" "$SP_ID7 $SP_ID8" "the ids the notices of jobs 7 and 8 give"
+fe_world_comment 7 103 maintainer write 2026-11-16T02:10:00Z "/flow-factory answer $SP_ID8 1 add W"
+fe_person_terminal issue-8-j1 "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" answer "$SP_ID8" --choice 1 --text "add Z"
+e2e_expect_equal "0 RAISED person_answer job=issue-8-j1" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | tail -n 1)" "answer $SP_ID8 from a terminal: exit status and last line"
 sp_next
 e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
 sp_on 8
@@ -1175,8 +1178,8 @@ e2e_expect_equal "<<<UNTRUSTED_ISSUE_SPEC_CHANGE>>>
 <<<END_UNTRUSTED_ISSUE_SPEC_CHANGE>>>" "$(cat "$SP_J/in-copies/spec-change.md" 2>/dev/null)" "job 8's in-copies/spec-change.md"
 sp_on 7
 e2e_expect_equal "14 needs_spec_approval absent" "$(sp_rows) $(sp_jq .state) $([ -e "$SP_J/in-copies/spec-change.md" ] && echo present || echo absent)" "pass 2: job 7 stays, no change request (the comment named job 8's id)"
-fe_person_terminal issue-7-j1 "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" answer SPEC-7-1 --choice 1 --text "add Y"
-e2e_expect_equal "0 RAISED person_answer job=issue-7-j1" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | tail -n 1)" "answer SPEC-7-1 from a terminal: exit status and last line"
+fe_person_terminal issue-7-j1 "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" answer "$SP_ID7" --choice 1 --text "add Y"
+e2e_expect_equal "0 RAISED person_answer job=issue-7-j1" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | tail -n 1)" "answer $SP_ID7 from a terminal: exit status and last line"
 sp_next
 e2e_expect_equal "14 16 spec" "$(sp_rows) $(sp_jq .state)" "pass 3: job 7 moved by row 16"
 e2e_expect_equal "<<<UNTRUSTED_ISSUE_SPEC_CHANGE>>>
