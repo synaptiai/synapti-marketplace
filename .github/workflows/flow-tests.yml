@@ -56,17 +56,19 @@ jobs:
     # every later file to another part, so two long files could fall together
     # again. e2e-factory-executors.test.sh carries it too: it is marked alone
     # and waits past a time window, so it would run by itself at the end of a
-    # shared part. The probe scenarios are in three files that carry it,
-    # e2e-factory-probe.test.sh, e2e-factory-probe-2.test.sh and
-    # e2e-factory-probe-3.test.sh, with their shared helpers in
-    # tests/lib/factory-probe-e2e.sh: as one file they passed the 45-minute
-    # limit of their part on Linux (runs at 634fcdff and 0b3a5a52 were
-    # cancelled at 45m14s). e2e-factory-engine-next.test.sh carries it too:
-    # marked alone in a shared part, it took 1269 s after the part's other
-    # files, and the part took 36 minutes (run 46621809236, 2b2c59cd). A
-    # file that adds a marker adds a ubuntu row with it;
-    # flow-ci-workflow.test.sh fails when the Linux part count is not the
-    # marked files plus four.
+    # shared part. The probe scenarios are in four files that carry it,
+    # e2e-factory-probe.test.sh, e2e-factory-probe-2.test.sh,
+    # e2e-factory-probe-3.test.sh and e2e-factory-probe-4.test.sh, with their
+    # shared helpers in tests/lib/factory-probe-e2e.sh: as one file they
+    # passed the 45-minute limit of their part on Linux (runs at 634fcdff and
+    # 0b3a5a52 were cancelled at 45m14s), and the P1 job-context scenarios
+    # (issue #357) would have taken e2e-factory-probe.test.sh to about 27 to
+    # 31 Linux minutes, so they are in e2e-factory-probe-4.test.sh.
+    # e2e-factory-engine-next.test.sh carries it too: marked alone in a
+    # shared part, it took 1269 s after the part's other files, and the part
+    # took 36 minutes (run 46621809236, 2b2c59cd). A file that adds a marker
+    # adds a ubuntu row with it; flow-ci-workflow.test.sh fails when the
+    # Linux part count is not the marked files plus four.
     #
     # Linux part times in run 46621809236 (2b2c59cd), the last run before
     # e2e-factory-engine-next.test.sh had a part of its own:
@@ -85,6 +87,9 @@ jobs:
     # In run 46977339841 (2b0fea30) the e2e-factory-executors.test.sh part
     # took 30m35s, and 30m25s when re-run (the file 1811 and 1825 s); that
     # part is accepted at about 30.5 minutes (q-20261202T230505Z-1f9d8d).
+    # e2e-factory-probe-4.test.sh took 582 s alone on a local Mac (2026-12-09),
+    # where the rest of e2e-factory-probe.test.sh ran about 1.3 times its
+    # Linux time, so it is planned at about 8 Linux minutes plus setup.
     # Each Linux part keeps the 45-minute limit.
     #
     # macOS skips the System One suites and runs in seven parts over the
@@ -105,16 +110,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, shard: 1, shards: 10, timeout: 45 }
-          - { os: ubuntu-latest, shard: 2, shards: 10, timeout: 45 }
-          - { os: ubuntu-latest, shard: 3, shards: 10, timeout: 45 }
-          - { os: ubuntu-latest, shard: 4, shards: 10, timeout: 45 }
-          - { os: ubuntu-latest, shard: 5, shards: 10, timeout: 45 }
-          - { os: ubuntu-latest, shard: 6, shards: 10, timeout: 45 }
-          - { os: ubuntu-latest, shard: 7, shards: 10, timeout: 45 }
-          - { os: ubuntu-latest, shard: 8, shards: 10, timeout: 45 }
-          - { os: ubuntu-latest, shard: 9, shards: 10, timeout: 45 }
-          - { os: ubuntu-latest, shard: 10, shards: 10, timeout: 45 }
+          - { os: ubuntu-latest, shard: 1, shards: 11, timeout: 45 }
+          - { os: ubuntu-latest, shard: 2, shards: 11, timeout: 45 }
+          - { os: ubuntu-latest, shard: 3, shards: 11, timeout: 45 }
+          - { os: ubuntu-latest, shard: 4, shards: 11, timeout: 45 }
+          - { os: ubuntu-latest, shard: 5, shards: 11, timeout: 45 }
+          - { os: ubuntu-latest, shard: 6, shards: 11, timeout: 45 }
+          - { os: ubuntu-latest, shard: 7, shards: 11, timeout: 45 }
+          - { os: ubuntu-latest, shard: 8, shards: 11, timeout: 45 }
+          - { os: ubuntu-latest, shard: 9, shards: 11, timeout: 45 }
+          - { os: ubuntu-latest, shard: 10, shards: 11, timeout: 45 }
+          - { os: ubuntu-latest, shard: 11, shards: 11, timeout: 45 }
           - { os: macos-latest, shard: 1, shards: 7, timeout: 60 }
           - { os: macos-latest, shard: 2, shards: 7, timeout: 60 }
           - { os: macos-latest, shard: 3, shards: 7, timeout: 60 }

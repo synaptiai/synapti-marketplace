@@ -1,11 +1,12 @@
 # shellcheck shell=bash
 # Helpers for the factory probe test files (e2e-factory-probe.test.sh,
-# e2e-factory-probe-2.test.sh and e2e-factory-probe-3.test.sh), sourced
-# after tests/lib/e2e.sh and tests/lib/factory-e2e.sh: the scenario setups,
-# the probe record readers and editors, the scratch-factory drivers, and the
-# values they read. Each probe file defines _fp_env_scenario itself, because
-# the line in it that starts the stub API server is how the workflow keeps a
-# file off macOS.
+# e2e-factory-probe-2.test.sh, e2e-factory-probe-3.test.sh and
+# e2e-factory-probe-4.test.sh), sourced after tests/lib/e2e.sh and
+# tests/lib/factory-e2e.sh: the scenario setups, the probe record readers and
+# editors, the scratch-factory drivers, and the values they read. Each probe
+# file has its own line that starts the stub API server (in _fp_env_scenario,
+# or in e2e-factory-probe-4.test.sh a helper no scenario calls), because that
+# line is how the workflow keeps a file off macOS.
 
 # The wrapper runs Python with -E, so PYTHONPATH (which run.sh uses to keep a
 # --user PyYAML visible under a scratch HOME) does not reach it. Give the
@@ -239,7 +240,7 @@ _fp_no_local_signing() {
 }
 
 # The checksum of the plugin's own hooks folder, taken when a probe file loads
-# this library at its start; each of the three probe files compares against
+# this library at its start; each of the four probe files compares against
 # it in its own closing PL11 check, so each file's scenarios are covered in
 # the CI job that runs that file.
 FP_HOOKS_SUM_BEFORE=$(cd "$REPO_ROOT/plugins/flow/hooks" && find . -type f -print | LC_ALL=C sort | xargs cksum | cksum)
