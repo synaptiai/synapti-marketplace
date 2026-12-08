@@ -1385,6 +1385,12 @@ e2e_gh_fixture issue-12 '{"number":12,"title":"Off mode","body":"Text.","state":
 e2e_gh_fixture pr-12 '{"number":12,"baseRefName":"main","statusCheckRollup":[]}'
 e2e_gh_fixture pr-head-12 '{"headRefName":"feature/issue-7-off-mode","headRefOid":"0000000000000000000000000000000000000000"}'
 e2e_gh_fixture pr-reviews-12 '{"reviews":[]}'
+# The linked-issue lookup (bin/flow-pr-linked-issue.sh --pr): no linked
+# issue. With the factory enabled, address.md's guard makes this call where
+# the base made none; answered alike on both sides, it adds no line to the
+# unanswered calls, and with no linked issue the guard asks status nothing.
+e2e_gh_fixture pr-closing-7 '{"closingIssuesReferences":[]}'
+e2e_gh_fixture pr-closing-12 '{"closingIssuesReferences":[]}'
 e2e_gh_fixture reviews-12 '[]'
 e2e_gh_fixture comments-12 '[]'
 e2e_gh_fixture pull-comments-12 '[]'
