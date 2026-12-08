@@ -384,6 +384,12 @@ if mr_run MR-CTX1; then
     mr_has "$MR_L" "MR-CTX1"
   done
   e2e_expect_equal 0 "$(mr_line "REVIEW=id=999 by=@mallory at=2026-12-01T10:00:00Z")" "MR-CTX1: the heading-shaped line inside a quoted item is not a review"
+  # Claude Code replaces $N in a fence with argument N when it exists, so a
+  # field reference written $3 would read a word of the invocation: the same
+  # fence run with free-form context after the number prints the same item.
+  MR_CTX_OUT="$E2E_OUT"
+  mr_in "$MR_WT" e2e_run_fence "${MR_ENV[@]}" "$E2E_ACTIVE_PLUGIN/$MR_MD" '# FLOWGOAL_BLOCK_BEGIN' "12 a b c d e f g h"
+  e2e_expect_equal "$(printf '%s\n' "$MR_CTX_OUT" | grep '^REVIEW')" "$(printf '%s\n' "$E2E_OUT" | grep '^REVIEW')" "MR-CTX1: the Previous Reviews lines with free-form context after the number"
   printf 'gh calls:\n%s\n' "$(mr_calls)" | fe_art
   e2e_expect_equal "" "$(grep -E '^pr (view|diff)|^api .*(reviews|comments|commits|contents|files)' "$E2E_GH/calls.log")" "MR-CTX1: gh pr view, pr diff and api reviews|comments|commits|contents|files calls"
   e2e_expect_equal "" "$(mr_bad_calls)" "MR-CTX1: gh calls outside D-24's allowed reads"

@@ -619,7 +619,7 @@ FLOW_GOAL_READ
   if [ "$RV_GO" = factory ]; then
     # The review items of in/pr-feedback.md: each heading outside the quoted
     # texts, which are data.
-    PREV_LINES=$(awk '/^<<<UNTRUSTED_PR_/ { q = 1; next } /^<<<END_UNTRUSTED_PR_/ { q = 0; next } !q && /^### review [0-9]+ by @[^ ]+ at [^ ]+$/ { print "REVIEW=id=" $3 " by=" $5 " at=" $7 }' "$RV_FEEDBACK")
+    PREV_LINES=$(awk '/^<<<UNTRUSTED_PR_/ { q = 1; next } /^<<<END_UNTRUSTED_PR_/ { q = 0; next } !q && /^### review [0-9]+ by @[^ ]+ at [^ ]+$/ { print "REVIEW=id=" $(3) " by=" $(5) " at=" $(7) }' "$RV_FEEDBACK")
     if [ -z "$PREV_LINES" ]; then
       printf '%s\n' "REVIEW_COUNT=0" "STATE=empty"
     else
