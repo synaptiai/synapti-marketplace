@@ -401,6 +401,17 @@ if mr_run MR-DIFF1; then
 DIFF_FILE=.flow/goals/issue-7-f2.goal.yaml
 DIFF_FILE=README.md
 DIFF_FILE=src/a.txt" "$(printf '%s\n' "$E2E_OUT" | sed -n '/^### Diff Files$/,$p' | grep '^DIFF_FILE')" "MR-DIFF1: the Diff Files section (the files the head commit changed, from the merge base)"
+  # With a base commit the clone does not hold there is no merge base, so
+  # the changed files are unknown: the section says unavailable, never that
+  # the pull request changes no file.
+  e2e_describe "PR_BASE_OID a commit id the clone does not hold: the context fence's Diff Files section"
+  mr_ctx PR_BASE_OID=1111111111111111111111111111111111111111
+  mr_fence '# FLOWGOAL_BLOCK_BEGIN'
+  MR_DF=$(printf '%s\n' "$E2E_OUT" | sed -n '/^### Diff Files$/,$p' | sed '1d')
+  printf 'Diff Files section, base not in the clone:\n%s\n' "$MR_DF" | fe_art
+  e2e_expect_line "MERGE_BASE=unavailable"
+  e2e_expect_equal "STATE=unavailable" "$(printf '%s\n' "$MR_DF" | grep '^STATE=')" "MR-DIFF1: the Diff Files section's state with no merge base"
+  e2e_expect_equal 0 "$(printf '%s\n' "$MR_DF" | grep -c '^DIFF_FILE_COUNT=0$')" "MR-DIFF1: DIFF_FILE_COUNT=0 lines with no merge base"
 fi
 fi
 

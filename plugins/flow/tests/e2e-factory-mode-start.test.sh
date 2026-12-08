@@ -1028,34 +1028,23 @@ e2e_expect_equal yes "$(ms_has "$MS_T" 'In factory mode' '`VERDICT_EMIT_BLOCK`' 
 fi
 
 if ms_run MS-NOASK1; then
-_flow_test_begin "start.md from Phase 1 up to the FlowRun section: every [ask: decision] and [ask: permission] line says what factory mode does, or is an accepted park (MS-NOASK1)"
+_flow_test_begin "start.md from Phase 1 up to the FlowRun section: every [ask: decision] and [ask: permission] line says what factory mode does (MS-NOASK1)"
 e2e_new ms-noask1-scan
-# Source: design factory_mode_in_commands "Other ask sites: accepted parks on
-# abnormal runs" (start.md 692, 756, 999, 1008, 1044, 1115, 1122, 1169 at
-# 8b8d34e8, mapped here by their opening words: all lie after the FlowRun
-# section, so none is in this range) and "start.md" items 3 and 5 (the
+# Source: design factory_mode_in_commands "start.md" items 3 and 5 (the
 # zero-criteria question and the terminal-goal question cannot run in a
-# build).
+# build). The accepted parks of "Other ask sites: accepted parks on abnormal
+# runs" (start.md 692, 756, 999, 1008, 1044, 1115, 1122, 1169 at 8b8d34e8)
+# all lie after the FlowRun section, so none is in this range and each line
+# here must carry its own factory-mode sentence.
 e2e_describe "the lines of start.md from '## Phase 1: EXPLORE' up to '### FlowRun' carrying [ask: decision] or [ask: permission]"
 MS_T=$(ms_text '## Phase 1: EXPLORE' '### FlowRun')
-MS_PARKS='If ANY task fails the Stranger Test
-Approaching `closedLoop.maxDebugIterations`
-Skipping the build-and-run step is ONLY permitted
-Invoke `Skill(runtime-verification)`
-Assemble the evidence bundle
-`VERDICT_JUDGE_STATE=disabled` means
-**Any FAIL** → enter fix loop
-**Visual verification escalation**'
 MS_N=0
 while IFS= read -r MS_L; do
   case "$MS_L" in *'[ask: decision]'*|*'[ask: permission]'*) ;; *) continue ;; esac
   MS_N=$((MS_N + 1))
   MS_OK=no
   printf '%s' "$MS_L" | grep -qi 'factory mode' && MS_OK=yes
-  while IFS= read -r MS_P; do
-    case "$MS_L" in *"$MS_P"*) MS_OK=yes ;; esac
-  done <<< "$MS_PARKS"
-  e2e_expect_equal yes "$MS_OK" "factory-mode sentence or accepted park: ${MS_L:0:90}"
+  e2e_expect_equal yes "$MS_OK" "factory-mode sentence: ${MS_L:0:90}"
 done <<< "$MS_T"
 # The four in range at this commit: zero criteria, specification capture,
 # the Spec Validation Gate's BLOCK, the terminal goal.

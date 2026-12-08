@@ -649,12 +649,21 @@ FLOW_GOAL_READ
   # Section: Diff Files
   printf '%s\n' ""
   printf '%s\n' "### Diff Files"
+  DIFF_OK=1
   if [ "$RV_GO" = factory ]; then
-    # From git, between the merge base and the head (design-step D-24).
-    DIFF_FILES=$(git -c core.quotepath=off diff --name-only "${RV_MB:-}" "$RC_PR_HEAD_OID" 2>/dev/null) || DIFF_FILES=""
+    # From git, between the merge base and the head (design-step D-24). With
+    # no merge base, or a diff git could not make, the files are unknown,
+    # which is not the same as no files.
+    if [ -z "${RV_MB:-}" ] || ! DIFF_FILES=$(git -c core.quotepath=off diff --name-only "$RV_MB" "$RC_PR_HEAD_OID" 2>/dev/null); then
+      DIFF_OK=0
+    fi
   else
     DIFF_FILES=$(gh pr diff "$PR_NUM" --repo "$REPO" --name-only 2>/dev/null)
   fi
+  if [ "$DIFF_OK" = 0 ]; then
+    printf '%s\n' "STATE=unavailable"
+    printf '%s\n' "REASON=the clone holds no merge base of PR_BASE_OID and PR_HEAD_OID, so the changed files are unknown"
+  else
   # `grep -c '.' || echo 0` produces multi-line `0\n0` on empty input — use
   # explicit empty-check.
   if [ -z "$DIFF_FILES" ]; then
@@ -667,6 +676,7 @@ FLOW_GOAL_READ
     printf '%s\n' "STATE=empty"
   else
     printf '%s\n' "$DIFF_FILES" | sed 's/^/DIFF_FILE=/'
+  fi
   fi
   fi
 fi
@@ -1652,6 +1662,8 @@ fi
 
 Run it once per dropped finding. Before each run, run `mktemp` (it makes the file directly in `$TMPDIR`) and write one JSON object to that file with the Write tool: `finding_id`, `facet` (the facet whose two variants both disagreed), `skeptic_reason` and `verifier_reason` (each variant's DISAGREE reason). Then run the block with `DROP_FILE=<that path>`, `CYCLE_NUMBER` and `PR_NUM`. The block reads the file and removes it; it refuses a drop that lacks either reason. Never put these values on the command line or in a here-document: they come from reviewers and from the pull request. The freeform `## Dropped after challenge` section preserves the verbose details (both DISAGREE reasons, file:line); the manifest entry is the queryable index.
 
+In factory mode (`FACTORY_MODE=on` above): Path A does not run, because the factory launches a worker without agent teams, so this block is not run either; a drop in Path B is recorded by `DROPPED_FINDING_BLOCK` with `ISSUE` the `LINKED_ISSUE` the context fence printed. If Path A were reached in factory mode, set `ISSUE` the same way before the block, which then reads no pull request from GitHub.
+
 #### A.5 — Per-facet fallback application
 
 If any of A.1's variants failed (timeout, error, did-not-spawn), apply the fallback semantics from `references/paired-review-protocol.md` per facet — never block the review:
@@ -2276,7 +2288,6 @@ fi
      printf '%s\n' "$FM" "MINIMAL_SCOPE=not followed in factory mode; no follow-up issue is created"
    elif [ "$RV_GO" = stop ]; then
      [ -z "$FM" ] || printf '%s\n' "$FM"
-     [ -z "$RV_MISSING" ] || printf '%s\n' "FACTORY_INPUT_MISSING=$RV_MISSING"
      printf '%s\n' "factory context invalid; stopping"
      exit 1
    else
@@ -2390,7 +2401,6 @@ case "$FM" in
 esac
 if [ "$RV_GO" = stop ]; then
   [ -z "$FM" ] || printf '%s\n' "$FM"
-  [ -z "$RV_MISSING" ] || printf '%s\n' "FACTORY_INPUT_MISSING=$RV_MISSING"
   printf '%s\n' "factory context invalid; stopping"
   exit 1
 elif [ "$RV_GO" = factory ]; then
@@ -2635,7 +2645,6 @@ printf '%s\n' "COUNT_TOTAL=$(( $(sed -n 's/^COUNT_P1=//p' <<<"$ROUTED") + $(sed 
    esac
    if [ "$RV_GO" = stop ]; then
      [ -z "$FM" ] || printf '%s\n' "$FM"
-     [ -z "$RV_MISSING" ] || printf '%s\n' "FACTORY_INPUT_MISSING=$RV_MISSING"
      printf '%s\n' "factory context invalid; stopping"
      exit 1
    elif [ "$RV_GO" = factory ]; then
