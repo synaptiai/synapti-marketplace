@@ -992,7 +992,9 @@ if sg_run_id SG-IDENT1; then
 for VJ_HALF in none person name-only email-only; do
 sg_new "sg-ident1-$VJ_HALF"
 # Source: design-step D-15 (the finalize commit takes the person's identity
-# from the job's gitconfig) and D-28 (the verdict commit is the engine's).
+# from the job's gitconfig) and D-28 step (4) (the verdict commit-tree runs
+# with GIT_CONFIG_GLOBAL set to that same gitconfig, so it takes the
+# worker's identity too).
 # A machine where git cannot work out an identity (no user.email in any
 # config, a host name with no domain) is made here by removing the clone's
 # own identity and setting user.useConfigOnly in it (the engine's git drops
