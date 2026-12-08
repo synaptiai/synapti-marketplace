@@ -104,6 +104,11 @@ mp_seed() {
     > "$MP_F/jobs/issue-7/directives/issue-7-j1-build-1.lease.json"
   printf 'lease: job 7, heartbeat now\n' | _e2e_art
   MP_WT="$E2E_DIR/area/worktrees/issue-7"
+  # The clone's one commit is made at the time of the run: its id is masked
+  # so two runs of the same code write the same artifact.
+  MP_HEAD=$(mp_git "$MP_WT" rev-parse HEAD)
+  fe_mask_text "$MP_HEAD" "<clone head>"
+  fe_mask_text "$(mp_git "$MP_WT" rev-parse --short HEAD)" "<clone head short>"
   MP_IO=$(mp_io 7)
   printf '%s' "$MP_ISSUE_MD" > "$MP_IO/in/issue.md"
   printf 'in/issue.md:\n%s\n' "$MP_ISSUE_MD" | _e2e_art
