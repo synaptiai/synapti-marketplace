@@ -257,9 +257,11 @@ ma_block() {
   local b="$1"; shift
   ma_in "$MA_WT" e2e_run_block "${MA_ENV[@]}" "$@" "$MA_MD" "$b" 3
 }
-# ma_skill [NAME=value ...] — the skill's Collect fence, as ma_fence.
+# ma_skill [NAME=value ...] — the skill's Collect fence, as ma_fence, with
+# PR_NUM=3, the number /flow:address passes (the file's PR_NUM in factory
+# mode); a NAME=value given after it wins.
 ma_skill() {
-  ma_in "$MA_WT" e2e_run_fence "${MA_ENV[@]}" "$@" "$E2E_ACTIVE_PLUGIN/$MA_SKILL" "$MA_COLLECT" 3
+  ma_in "$MA_WT" e2e_run_fence "${MA_ENV[@]}" PR_NUM=3 "$@" "$E2E_ACTIVE_PLUGIN/$MA_SKILL" "$MA_COLLECT" 3
 }
 # ma_indented <text in the fence> [NAME=value ...] — a fence of address.md at
 # any indentation holding the text, dedented, run as ma_fence runs one.
@@ -591,6 +593,15 @@ for MA_CASE in "no-marker" "cycle" "blank"; do
 done
 e2e_expect_equal "$MA_SNAP" "$(cd "$MA_IO/out" && find . -type f | LC_ALL=C sort | while read -r MA_P; do printf '%s %s\n' "$MA_P" "$(_e2e_sha256 "$MA_P")"; done)" "the out files after the refusals"
 e2e_expect_equal "" "$(ma_calls)" "gh calls after the refusals"
+e2e_describe "an invalid context (a directive that is not the job's current one): each block prints the stop line and exits 1, as the other factory blocks do, so step 8 keeps the reply file; the out files stay as they were"
+for MA_B in ADDRESS_FACTORY_REPLIES_BLOCK ADDRESS_FACTORY_RESOLUTION_BLOCK; do
+  MA_T=$(ma_tmpfile 'Text.')
+  ma_in "$MA_WT" e2e_run_block "${MA_ENV[@]/FLOW_FACTORY_DIRECTIVE=issue-7-j1-build-1/FLOW_FACTORY_DIRECTIVE=issue-7-j1-build-9}" \
+    COMMENT_ID=905 REPLY_FILE="$MA_T" CYCLE_NUMBER=4 RES_BODY_FILE="$MA_T" "$MA_MD" "$MA_B" 3
+  e2e_expect_equal "1|$MA_STOP" "$E2E_RC|$(printf '%s\n' "$E2E_OUT" | tail -n 1)" "$MA_B, invalid context: exit status|the last line of stdout"
+  e2e_expect_equal yes "$([ -f "$MA_T" ] && echo yes || echo no)" "$MA_B, invalid context: the body file is kept"
+done
+e2e_expect_equal "$MA_SNAP" "$(cd "$MA_IO/out" && find . -type f | LC_ALL=C sort | while read -r MA_P; do printf '%s %s\n' "$MA_P" "$(_e2e_sha256 "$MA_P")"; done)" "the out files after the invalid-context runs"
 e2e_describe "off mode (no worker variable): each block prints its one off line and writes nothing"
 for MA_B in ADDRESS_FACTORY_REPLIES_BLOCK ADDRESS_FACTORY_RESOLUTION_BLOCK; do
   ma_in "$MA_WT" e2e_run_block "$MA_MD" "$MA_B" 3
@@ -637,6 +648,31 @@ e2e_describe "off mode (no worker variable, PR_NUM=3): the script runs as before
 ma_in "$MA_WT" e2e_run_fence PR_NUM=3 "$E2E_ACTIVE_PLUGIN/$MA_SKILL" "$MA_COLLECT" 3
 e2e_expect_equal "0|feedback from the shim" "$E2E_RC|$E2E_OUT" "exit status|stdout ($E2E_ERR)"
 e2e_expect_equal 1 "$(sort -u "$E2E_DIR/feedback-calls.log" | grep -c -x 3)" "flow-pr-feedback.sh called with 3"
+e2e_describe "in/pr-feedback.md whose first line names another pull request, or a PR_NUM that is not a number: the input line and the stop line, as Phase 1's check gives"
+: > "$E2E_DIR/feedback-calls.log"
+cp "$MA_IO/in/pr-feedback.md" "$MA_IO/in/pr-feedback.keep"
+sed '1s/pr=3 /pr=4 /' "$MA_IO/in/pr-feedback.keep" > "$MA_IO/in/pr-feedback.md"
+for MA_CASE in "header pr=4" "PR_NUM=3x" "PR_NUM=.*"; do
+  ma_lease
+  case "$MA_CASE" in
+    header*) ma_skill ;;
+    *) cp "$MA_IO/in/pr-feedback.keep" "$MA_IO/in/pr-feedback.md"; ma_skill "$MA_CASE" ;;
+  esac
+  e2e_expect_equal "FACTORY_MODE=on
+FACTORY_INPUT_MISSING=pr-feedback.md
+$MA_STOP" "$E2E_OUT" "($MA_CASE) stdout"
+done
+e2e_expect_equal "" "$(cat "$E2E_DIR/feedback-calls.log")" "flow-pr-feedback.sh calls (header cases)"
+cp "$MA_IO/in/pr-feedback.keep" "$MA_IO/in/pr-feedback.md"
+e2e_describe "off mode with no plugin root set and no install under HOME, from a clone that holds its own plugins/flow (a cascade-resolve.sh and a flow-pr-feedback.sh that log): the clone's copy is not run (the post-checkout plugin-root form)"
+mkdir -p "$MA_WT/plugins/flow/bin"
+printf '#!/bin/sh\nexit 0\n' > "$MA_WT/plugins/flow/bin/cascade-resolve.sh"
+printf '#!/bin/sh\nprintf "%%s\\n" planted >> "%s/planted.log"\n' "$E2E_DIR" > "$MA_WT/plugins/flow/bin/flow-pr-feedback.sh"
+chmod +x "$MA_WT/plugins/flow/bin/cascade-resolve.sh" "$MA_WT/plugins/flow/bin/flow-pr-feedback.sh"
+: > "$E2E_DIR/planted.log"
+ma_in "$MA_WT" e2e_run_fence CLAUDE_PLUGIN_ROOT= HOME="$E2E_DIR/empty-home" CLAUDE_CONFIG_DIR= PR_NUM=3 "$E2E_ACTIVE_PLUGIN/$MA_SKILL" "$MA_COLLECT" 3
+e2e_expect_equal "" "$(cat "$E2E_DIR/planted.log")" "runs of the clone's own flow-pr-feedback.sh"
+"$(fe_python)" -I -c 'import shutil, sys; shutil.rmtree(sys.argv[1])' "$MA_WT/plugins"
 fi
 
 # ---------------------------------------------------------------- MA-VERIFY1

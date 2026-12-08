@@ -1437,7 +1437,7 @@ In the dispatches below, `$BASE_BRANCH` is the `BASE_BRANCH=` value from Phase 1
    # INLINE_REPLY_BLOCK_END
    ```
 
-   In factory mode (`FACTORY_MODE=on` in Phase 1): post nothing. For each reply, write the text to a file made with `mktemp` as above and run `ADDRESS_FACTORY_REPLIES_BLOCK` below with `COMMENT_ID=<id> REPLY_FILE=<the path>`, followed in the same call by `rm -f <the path>`. It writes `out/replies/<id>.md` and one line of `out/replies.jsonl`, which the engine posts. `INLINE_REPLY_BLOCK` is not run.
+   In factory mode (`FACTORY_MODE=on` in Phase 1): post nothing. For each reply, write the text to a file made with `mktemp` as above and run `ADDRESS_FACTORY_REPLIES_BLOCK` below with `COMMENT_ID=<id> REPLY_FILE=<the path>`, followed in the same call by `&& rm -- <the path>`, so the file is removed only when the block exits 0; after a refusal or the stop line the file is kept, to correct and write again. It writes `out/replies/<id>.md` and one line of `out/replies.jsonl`, which the engine posts. `INLINE_REPLY_BLOCK` is not run.
 
    ```bash
    # ADDRESS_FACTORY_REPLIES_BLOCK_BEGIN
@@ -1464,7 +1464,7 @@ In the dispatches below, `$BASE_BRANCH` is the `BASE_BRANCH=` value from Phase 1
      printf '%s\n' "ADDRESS_FACTORY_REPLIES_BLOCK: not_factory_mode"; exit 0
    elif [ "$AD_GO" = stop ]; then
      [ -z "$FM" ] || printf '%s\n' "$FM"
-     printf '%s\n' "factory context invalid; stopping"; exit 0
+     printf '%s\n' "factory context invalid; stopping"; exit 1
    fi
    printf '%s\n' "$FM"
    _ad_refuse() { printf '%s\n' "ADDRESS_FACTORY_REFUSED=$AD_WHY"; exit 1; }
@@ -1877,7 +1877,7 @@ true
      printf '%s\n' "ADDRESS_FACTORY_RESOLUTION_BLOCK: not_factory_mode"; exit 0
    elif [ "$AD_GO" = stop ]; then
      [ -z "$FM" ] || printf '%s\n' "$FM"
-     printf '%s\n' "factory context invalid; stopping"; exit 0
+     printf '%s\n' "factory context invalid; stopping"; exit 1
    fi
    printf '%s\n' "$FM"
    _ad_refuse() { printf '%s\n' "ADDRESS_FACTORY_REFUSED=$AD_WHY"; exit 1; }

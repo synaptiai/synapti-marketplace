@@ -54,7 +54,7 @@ Commands cannot preload skills from frontmatter, so each command with Required S
 | criterion-verification-map | dispatched | 598 | Transform acceptance criteria into plan-time runnable verification commands (behavioral, API, UI, error... |
 | debugging-patterns | dispatched | 578 | Isolate root causes through structured evidence gathering, pattern analysis, hypothesis testing (max 3 at... |
 | evidence-based-development | ambient | 439 | Enforce evidence-based claims through file:line citations, P1/P2/P3 prioritization proportional to eviden... |
-| feedback-resolution | dispatched | 600 | Address PR review feedback through surgical fixes traceable to specific comments, apply the Boy Scout Rul... |
+| feedback-resolution | dispatched | 593 | Address PR review feedback through surgical fixes traceable to specific comments, apply the Boy Scout Rul... |
 | goal-contract-capture | dispatched | 599 | Capture a FlowGoal contract as `<runtime dir>/goals/<id>.goal.yaml` — outcome, acceptance criteria with v... |
 | goal-evaluator | dispatched | 600 | Evaluate a FlowGoal against its evidence ledger: run every deterministic verification command first, disp... |
 | goal-evidence-ledger | dispatched | 554 | Maintain the append-only evidence ledger: `<runtime dir>/runs/<run-id>/evidence/*.evidence.yaml` sidecars... |
