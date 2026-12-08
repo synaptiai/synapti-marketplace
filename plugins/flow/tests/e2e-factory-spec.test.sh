@@ -198,7 +198,7 @@ sp_event() {
   fe_directive "$did"
   sp_job "d['directive'] = '$did'; d['holds_slot'] = True"
   mkdir -p "$SP_J/results"
-  jq -n --arg d "$did" --argjson x "${2:-{\}}" '{directive: $d, outcome: "completed",
+  jq -n --arg d "$did" --argjson x "${2:-"{}"}" '{directive: $d, outcome: "completed",
     written_at: "2026-11-16T00:00:00Z", event: "stage_succeeded", session_id: null, num_turns: null,
     api_error_status: null, is_error: null, permission_denials: null, terminal_reason: null,
     charged_usd: null, charge_basis: null, total_cost_usd: null, since_last_usd: null} + $x' \
