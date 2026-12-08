@@ -1786,7 +1786,7 @@ _tg_factory_rules() {
     # reads every command: a repository's own src/sessions/modes path is
     # denied too, which errs toward denying. The condition is a second check
     # for a payload with no factory text anywhere, which a worker sends only
-    # when flow.factory.worktreeRoot names a folder whose path holds none
+    # when the worktreeRoot setting names a folder whose path holds none
     # (its git commands reach these rules without factory text): there, as
     # for a session, the command is not read.
     [ "${TG_FTEXT:-1}" = 1 ] && _tf_sessions_deny "$gtext"
