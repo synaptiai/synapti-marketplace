@@ -605,6 +605,583 @@ ms_tg c "$E2E_REPO" PATH="$(e2e_path_without jq)"
 ms_tg d "$MS_WT" "${MS_ENV[@]}"
 fi
 
+# ======================================================= /flow:start (W4-1)
+# start.md's fences in factory mode and its off-mode live-job guard (design
+# factory_mode_in_commands "start.md" items 1-8; design-step D-05, D-06,
+# D-08, D-21, D-28). The fences are found by a line of their text, as other
+# suites find them: the preflight by `PREFLIGHT_STATE=BLOCKED`, EXPLORE by
+# `### Issue Reference`, the goal block by `FLOW_GOAL_MODE=$GOAL_MODE`, the
+# FlowRun block by its markers.
+#
+# Ways it can be wrong, written down before the checks:
+#   MS-F10 a fence in a worker runs its ordinary path, or prints output
+#          before it stops in an invalid context or when the mode script
+#          cannot start (an empty answer read as off) (D-05)
+#   MS-F11 EXPLORE still reads the issue and its comments from GitHub in a
+#          worker, or goes on with no issue text when in/issue.md is missing
+#   MS-F12 the goal block keeps issue-N as the goal id, prints `terminal`
+#          for the job's own goal of an earlier build, says `create` for an
+#          achieved goal without removing it (so --create refuses), or reads
+#          goalCreation/enabled from the clone's settings in a worker (D-06)
+#   MS-F13 the FlowRun block links the run to issue-N, not the job's goal
+#   MS-F14 the clean-tree check fails in a job clone on the lock files and
+#          auto-log the prepare ignore rules hide
+#   MS-F15 the off-mode guard runs when flow.factory.enabled is unset or
+#          false (a status call, a new line), prints a line when the issue
+#          has no job, stops on an unavailable factory, or does not stop on
+#          a live job (D-21)
+#   MS-F16 the factory-mode sentences that tell the model which steps do not
+#          run in a build (risk check, design step, verdict judge and its
+#          manifest emit, goal evaluation, each question of Phase 1) are
+#          missing, so a worker runs them (D-08, D-28)
+
+MS_START_MD=commands/start.md
+MS_PRE='PREFLIGHT_STATE=BLOCKED'
+MS_EXPLORE='### Issue Reference'
+MS_GOALB='FLOW_GOAL_MODE=$GOAL_MODE'
+MS_STOP='factory context invalid; stopping'
+# The in/ file the engine writes for EXPLORE (references/flow-factory.md,
+# `in/issue.md`): the issue quoted inside an UNTRUSTED fence.
+MS_ISSUE_MD='<<<UNTRUSTED_ISSUE_ITEM id=body>>>
+# Off mode guard
+
+- [ ] The start command reads the issue from the in/ file.
+<<<END_UNTRUSTED_ISSUE_ITEM id=body>>>'
+
+# ms_new <name> — a scenario on e2e.sh's gh stub (it answers from fixtures
+# and logs every other call), with the factory's user site for fe_python.
+ms_new() {
+  _fe_cleanup
+  e2e_new "$1"
+  fe_user_site
+}
+# ms_gh_log — put a shim in front of the gh stub that writes each call's
+# arguments to $E2E_DIR/gh-calls.log: the stub itself logs only the calls
+# no fixture answers, and every `issue view N ...` form shares one fixture.
+ms_gh_log() {
+  mv "$E2E_BIN/gh" "$E2E_BIN/gh-fixtures"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/gh-calls.log"\nexec "%s/gh-fixtures" "$@"\n' "$E2E_DIR" "$E2E_BIN" > "$E2E_BIN/gh"
+  chmod +x "$E2E_BIN/gh"
+  : > "$E2E_DIR/gh-calls.log"
+}
+# ms_gh_calls — the logged gh calls, each once: a fence runs once per shell
+# in E2E_FENCE_SHELLS, and each run makes the same calls.
+ms_gh_calls() { LC_ALL=C sort -u "$E2E_DIR/gh-calls.log"; }
+# ms_start <fence text> [NAME=value ...] — the start.md fence holding that
+# text, from job 7's clone, with the eight worker variables and the argument 7.
+ms_start() {
+  local m="$1"; shift
+  ms_in "$MS_WT" e2e_run_fence "${MS_ENV[@]}" "$@" "$E2E_ACTIVE_PLUGIN/$MS_START_MD" "$m" 7
+}
+ms_issue_fixtures() {
+  e2e_gh_fixture auth 'Logged in to github.com account e2e-user'
+  e2e_gh_fixture issue-7 '{"number":7,"title":"Off mode guard","body":"From GitHub.","state":"OPEN","labels":[],"assignees":[],"milestone":null}'
+  e2e_gh_fixture repo '{"nameWithOwner":"flow-e2e/scratch","defaultBranchRef":{"name":"main"}}'
+  e2e_gh_fixture comments-7 '[{"user":{"login":"e2e-user"},"created_at":"2026-12-01T00:00:00Z","body":"From GitHub."}]'
+}
+# ms_goal_file <id> <status> — a goal in the clone's .flow/goals, committed.
+ms_goal_file() {
+  ms_in "$MS_WT" e2e_goal "$1" feature/issue-7-x-2 "$2" "true"
+  ms_git "$MS_WT" add ".flow/goals/$1.goal.yaml" && ms_git "$MS_WT" commit -q -m "goal $1" \
+    || _e2e_result fail "committed goal $1 in the clone"
+  printf 'goal %s (%s) in the clone, committed\n' "$1" "$2" | _e2e_art
+}
+# ms_text <from> <to> — start.md's lines from the first line starting with
+# <from> (leading blanks ignored) up to the line before the next line
+# holding <to>.
+ms_text() {
+  awk -v a="$1" -v b="$2" '{ t = $0; sub(/^[ \t]+/, "", t) } index(t, a) == 1 && !on && !done { on = 1 } on && index($0, b) { on = 0; done = 1 } on' "$E2E_PLUGIN_DIR/$MS_START_MD"
+}
+# ms_holds <text> <part> — yes when <text> holds <part>.
+ms_holds() { case "$1" in *"$2"*) printf yes ;; *) printf no ;; esac; }
+# ms_has <text> <word>... — yes when one line of <text> holds every word.
+ms_has() {
+  local t="$1"; shift
+  printf '%s\n' "$t" | "$(fe_python)" -I -c '
+import sys
+words = sys.argv[1:]
+print("yes" if any(all(w in l for w in words) for l in sys.stdin.read().split("\n")) else "no")' "$@"
+}
+
+# ---------------------------------------------------------------- MS-PRE1
+if ms_run MS-PRE1; then
+_flow_test_begin "start.md preflight in a worker prints FACTORY_MODE=on and keeps its checks; in an invalid context it prints the mode and the stop line and nothing else (MS-PRE1, D-05)"
+ms_new ms-pre1-preflight
+# Source: design factory_mode_in_commands "start.md" item 1 (prints
+# FACTORY_MODE; gh auth status, issue state and ls-remote run as in an
+# ordinary run); design-step D-05 (invalid: the value it got and the stop
+# line, before any other output); D-03 check 7 (cwd the main checkout is
+# invalid).
+e2e_describe "job 7 valid, its clone on feature/issue-7-x-2; gh answers auth status and issue 7 (state OPEN); (a) from the clone; (b) the same variables from the main checkout"
+ms_seed
+ms_issue_fixtures
+ms_gh_log
+ms_start "$MS_PRE"
+e2e_expect_equal 0 "$E2E_RC" "(a) exit status"
+e2e_expect_equal "FACTORY_MODE=on" "$(printf '%s\n' "$E2E_OUT" | head -n 1)" "(a) the first line of stdout"
+e2e_expect_line "### Pre-Flight"
+e2e_expect_line "ISSUE_NUM=7"
+e2e_expect_line "PREFLIGHT_STATE=PASSED"
+e2e_expect_no_line "$MS_STOP"
+e2e_expect_equal "auth status
+issue view 7 --json state --jq .state" "$(ms_gh_calls)" "(a) gh calls: the auth and issue-state reads only"
+: > "$E2E_DIR/gh-calls.log"
+ms_in "$E2E_REPO" e2e_run_fence "${MS_ENV[@]}" "$E2E_ACTIVE_PLUGIN/$MS_START_MD" "$MS_PRE" 7
+e2e_expect_equal 0 "$E2E_RC" "(b) exit status"
+e2e_expect_equal "FACTORY_MODE=invalid
+$MS_STOP" "$E2E_OUT" "(b) stdout: the mode and the stop line only"
+e2e_expect_equal "" "$(ms_gh_calls)" "(b) gh calls"
+fi
+
+# ---------------------------------------------------------------- MS-PRE2
+if ms_run MS-PRE2; then
+_flow_test_begin "start.md preflight in a job clone after a spec finalize commit: the clean-tree check passes with the ignored lock files, auto-log and runs/ present, and fails on another untracked file (MS-PRE2)"
+ms_new ms-pre2-clean-tree
+# Source: design factory_mode_in_commands "start.md" item 1 (the :101
+# clean-tree check is unchanged and passes: io is outside the worktree,
+# runs/ ignores itself, lock files and auto-log are in info/exclude, the
+# finalize commit clears tracked dirt). The ignore lines are the prepare
+# list of design stages L52-L58, as _flow_factory_git.ignore_lines states
+# it for the default folders (.flow, .decisions); prepare writes them, and
+# fe_job_clone (a plain clone) does not, so they are written here.
+e2e_describe "job 7's clone with the prepare ignore lines in .git/info/exclude and runs/.gitignore '*'; the spec stage's journal committed (the finalize commit); then a goal lock, a journal lock, a .claude lock, an auto-log file, a watch/ file and a run folder; (b) one more untracked file, notes.txt"
+ms_seed
+ms_issue_fixtures
+printf '%s\n' '.flow/goals/*.lock' '.flow/watch/' '.claude/*.lock' '.decisions/*.lock' '.decisions/auto-log/' >> "$MS_WT/.git/info/exclude"
+mkdir -p "$MS_WT/.flow/runs" "$MS_WT/.flow/goals" "$MS_WT/.flow/watch" "$MS_WT/.claude" "$MS_WT/.decisions/auto-log" "$MS_WT/.flow/runs/2026-12-08T000000Z-issue-7"
+printf '*\n' > "$MS_WT/.flow/runs/.gitignore"
+ms_journal "$MS_OLD_JOURNAL"
+printf 'x\n' > "$MS_WT/.flow/goals/issue-7-f2.goal.yaml.lock"
+printf 'x\n' > "$MS_WT/.decisions/issue-7.md.lock"
+printf 'x\n' > "$MS_WT/.claude/settings.lock"
+printf '{}\n' > "$MS_WT/.decisions/auto-log/2026-12-08.jsonl"
+printf 'x\n' > "$MS_WT/.flow/watch/pid"
+printf 'x\n' > "$MS_WT/.flow/runs/2026-12-08T000000Z-issue-7/run.yaml"
+printf 'clone status --ignored:\n%s\n' "$(ms_git "$MS_WT" status --porcelain --ignored --untracked-files=all)" | _e2e_art
+ms_start "$MS_PRE"
+e2e_expect_equal 0 "$E2E_RC" "(a) exit status"
+e2e_expect_line "FACTORY_MODE=on"
+e2e_expect_no_line "PREFLIGHT_FAIL=Uncommitted changes"
+e2e_expect_line "PREFLIGHT_ERRORS=0"
+e2e_expect_line "PREFLIGHT_STATE=PASSED"
+printf 'notes\n' > "$MS_WT/notes.txt"
+ms_start "$MS_PRE"
+e2e_expect_line "FACTORY_MODE=on"
+e2e_expect_line "PREFLIGHT_FAIL=Uncommitted changes"
+e2e_expect_line "PREFLIGHT_STATE=BLOCKED"
+fi
+
+# ---------------------------------------------------------------- MS-PRE3
+if ms_run MS-PRE3; then
+_flow_test_begin "start.md's factory-mode fences in a worker whose mode script cannot start: each prints the stop line and nothing else (MS-PRE3, D-05)"
+ms_new ms-pre3-no-mode
+# Source: design-step D-05 (anything but FACTORY_MODE=on or off with a
+# worker variable set, an empty answer from a script that cannot start
+# among them, prints the value when not empty and the stop line, and stops
+# before any other output; only with no worker variable does an empty
+# answer run the ordinary path).
+e2e_describe "job 7 valid; a plugin copy with bin/flow-worker-mode.sh not executable; the preflight, EXPLORE, the goal block and the FlowRun block from the clone with the eight variables"
+ms_seed
+ms_issue_fixtures
+ms_gh_log
+e2e_copy_plugin "$E2E_PLUGIN_DIR" "$E2E_DIR/plugin" || _e2e_result fail "copied the plugin"
+E2E_ACTIVE_PLUGIN="$E2E_DIR/plugin"
+chmod a-x "$E2E_ACTIVE_PLUGIN/bin/flow-worker-mode.sh"
+printf 'plugin: a copy with bin/flow-worker-mode.sh mode a-x\n' | _e2e_art
+for MS_F in "$MS_PRE" "$MS_EXPLORE" "$MS_GOALB"; do
+  ms_start "$MS_F"
+  e2e_expect_equal "0|$MS_STOP" "$E2E_RC|$E2E_OUT" "(fence with $MS_F) exit status|stdout"
+done
+ms_in "$MS_WT" e2e_run_block "${MS_ENV[@]}" "$MS_START_MD" FLOW_RUN_BLOCK 7
+e2e_expect_equal "0|$MS_STOP" "$E2E_RC|$E2E_OUT" "(FLOW_RUN_BLOCK) exit status|stdout"
+e2e_expect_equal "" "$(ms_gh_calls)" "gh calls"
+e2e_expect_equal "" "$(ms_git "$MS_WT" status --porcelain --untracked-files=all)" "the clone's status"
+E2E_ACTIVE_PLUGIN="$E2E_PLUGIN_DIR"
+fi
+
+# ---------------------------------------------------------------- MS-EXPLORE1
+if ms_run MS-EXPLORE1; then
+_flow_test_begin "start.md EXPLORE in a worker prints in/issue.md and reads neither the issue nor its comments from GitHub; with in/issue.md missing it stops (MS-EXPLORE1)"
+ms_new ms-explore1-issue-md
+# Source: design factory_mode_in_commands "start.md" item 2 (in/issue.md
+# instead of gh issue view; plan W4-1 step 2: skip the comment count);
+# plan section 3 row 6; W4 common text (a fence that cannot get a value
+# prints FACTORY_INPUT_MISSING=<file> and the stop line; a missing in/
+# file is never replaced by a gh call).
+e2e_describe "job 7 valid; in/issue.md holds a quoted issue; gh has fixtures for the issue and its comments, so a call would succeed and be logged; (b) in/issue.md removed"
+ms_seed
+ms_issue_fixtures
+ms_gh_log
+printf '%s\n' "$MS_ISSUE_MD" > "$(ms_io 7)/in/issue.md"
+ms_start "$MS_EXPLORE"
+e2e_expect_equal 0 "$E2E_RC" "(a) exit status"
+e2e_expect_equal "FACTORY_MODE=on" "$(printf '%s\n' "$E2E_OUT" | head -n 1)" "(a) the first line of stdout"
+e2e_expect_line "ISSUE_NUM=7"
+e2e_expect_equal yes "$(ms_holds "$E2E_OUT" "### Issue Details
+$MS_ISSUE_MD")" "(a) in/issue.md follows ### Issue Details"
+e2e_expect_no_line "COMMENT_COUNT=0"
+e2e_expect_equal 0 "$(printf '%s\n' "$E2E_OUT" | grep -c '^COMMENT')" "(a) comment lines"
+e2e_expect_equal 0 "$(grep -c '^issue view' "$E2E_DIR/gh-calls.log")" "(a) gh issue view calls"
+e2e_expect_equal 0 "$(grep -c 'comments' "$E2E_DIR/gh-calls.log")" "(a) gh comment reads"
+e2e_expect_equal 0 "$(grep -vc '^repo view ' "$E2E_DIR/gh-calls.log")" "(a) gh calls other than repo view ($(tr '\n' ';' < "$E2E_DIR/gh-calls.log"))"
+rm "$(ms_io 7)/in/issue.md"
+: > "$E2E_DIR/gh-calls.log"
+ms_start "$MS_EXPLORE"
+e2e_expect_equal "0|FACTORY_MODE=on
+FACTORY_INPUT_MISSING=in/issue.md
+$MS_STOP" "$E2E_RC|$E2E_OUT" "(b) exit status|stdout"
+e2e_expect_equal "" "$(ms_gh_calls)" "(b) gh calls"
+fi
+
+# ---------------------------------------------------------------- MS-CRIT1
+if ms_run MS-CRIT1; then
+_flow_test_begin "start.md's factory-mode criteria read command, run as the prose writes it, prints the marked ## Factory criteria's two items (MS-CRIT1)"
+ms_new ms-crit1-criteria
+# Source: design factory_mode_in_commands "start.md" item 3 (criteria come
+# from `## Factory criteria` carrying this job's marker); plan W4-1 step 3
+# (the `- [ ]` lines, read with journal-read-section.sh). The journal's two
+# items are the expected lines; the other lines of the section are not
+# criteria.
+e2e_describe "the command in start.md's factory-mode criteria sentence (the code span naming journal-read-section.sh), run from job 7's clone with FLOW_ROOT the plugin and ISSUE_NUM=7, on a journal whose three sections carry the job marker"
+ms_seed
+ms_journal "# Decision Journal: Issue #7 — x
+
+## Specification
+
+$MS_MARK
+_Captured by specification-capture on 2026-12-06. Source: drafted-by-factory._
+
+### Non-goals
+- none
+
+## Factory criteria
+
+$MS_MARK
+Two criteria:
+- [ ] The command reads in/issue.md.
+- [ ] The goal id is the job's.
+
+## Design
+
+$MS_MARK
+Short.
+"
+MS_CMD=$("$(fe_python)" -I -c '
+import re, sys
+for line in open(sys.argv[1], encoding="utf-8"):
+    if "factory mode" not in line.lower() or "## Factory criteria" not in line:
+        continue
+    for span in re.findall(r"`([^`]*journal-read-section\.sh[^`]*)`", line):
+        print(span)
+        sys.exit(0)' "$E2E_PLUGIN_DIR/$MS_START_MD")
+e2e_expect_equal yes "$([ -n "$MS_CMD" ] && echo yes || echo no)" "start.md names the criteria read command in a factory-mode sentence"
+printf '%s\n' "$MS_CMD" > "$E2E_DIR/fence.sh.raw"
+MS_KEEP="$E2E_REPO"; E2E_REPO="$MS_WT"
+_e2e_run_code "$MS_START_MD (factory-mode criteria read command)" 7 FLOW_ROOT="$E2E_PLUGIN_DIR" ISSUE_NUM=7
+E2E_REPO="$MS_KEEP"
+e2e_expect_equal "0|- [ ] The command reads in/issue.md.
+- [ ] The goal id is the job's." "$E2E_RC|$E2E_OUT" "exit status|stdout: the two criteria"
+fi
+
+# ---------------------------------------------------------------- MS-GOAL1..4
+if ms_run MS-GOAL1; then
+_flow_test_begin "start.md goal block in a worker uses the job's goal id; the base's achieved issue-7 goal is left as it is (MS-GOAL1, D-06)"
+ms_new ms-goal1-id
+# Source: design-step D-06 (GOAL_ID="$FLOW_FACTORY_GOAL_ID"); fe_job
+# (goal_id issue-7-f2).
+e2e_describe "job 7 valid (goal id issue-7-f2); the clone holds an achieved issue-7.goal.yaml, committed, and no issue-7-f2 goal"
+ms_seed
+ms_goal_file issue-7 achieved
+MS_SUM=$(_e2e_sha256 "$MS_WT/.flow/goals/issue-7.goal.yaml")
+ms_start "$MS_GOALB"
+e2e_expect_equal 0 "$E2E_RC" "exit status"
+e2e_expect_equal "FACTORY_MODE=on" "$(printf '%s\n' "$E2E_OUT" | head -n 1)" "the first line of stdout"
+e2e_expect_line "FLOW_GOAL_STATE=create"
+e2e_expect_line "GOAL_ID=issue-7-f2"
+e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -cE '^GOAL_PATH=(.*/)?\.flow/goals/issue-7-f2\.goal\.yaml$')" "GOAL_PATH names issue-7-f2.goal.yaml"
+e2e_expect_no_line "FLOW_GOAL_STATE=terminal"
+e2e_expect_equal "$MS_SUM" "$(_e2e_sha256 "$MS_WT/.flow/goals/issue-7.goal.yaml")" "issue-7.goal.yaml unchanged"
+fi
+
+if ms_run MS-GOAL2; then
+_flow_test_begin "start.md goal block in a worker: a failed or cancelled goal under the job's id gives create, and its file stays for --create to replace (MS-GOAL2, D-06)"
+ms_new ms-goal2-failed
+# Source: design-step D-06 (every terminal status prints create; only an
+# achieved goal is removed first, because --create replaces a failed or
+# cancelled one, bin/flow-goal-record.sh).
+e2e_describe "job 7 valid; issue-7-f2.goal.yaml failed, then cancelled, committed in the clone"
+ms_seed
+for MS_ST in failed cancelled; do
+  ms_goal_file issue-7-f2 "$MS_ST"
+  ms_start "$MS_GOALB"
+  e2e_expect_equal 0 "$E2E_RC" "($MS_ST) exit status"
+  e2e_expect_line "FLOW_GOAL_STATE=create"
+  e2e_expect_line "GOAL_ID=issue-7-f2"
+  e2e_expect_no_line "FLOW_GOAL_STATE=terminal"
+  e2e_expect_equal yes "$([ -f "$MS_WT/.flow/goals/issue-7-f2.goal.yaml" ] && echo yes || echo no)" "($MS_ST) the goal file is still there"
+done
+fi
+
+if ms_run MS-GOAL3; then
+_flow_test_begin "start.md goal block in a worker: an achieved goal under the job's id gives create, and its file is removed first (MS-GOAL3, D-06)"
+ms_new ms-goal3-achieved
+# Source: design-step D-06 (an achieved goal file is removed first, because
+# flow-goal-record.sh --create refuses to replace an achieved goal; no
+# terminal line, so the :482 question cannot run).
+e2e_describe "job 7 valid; issue-7-f2.goal.yaml achieved, committed in the clone"
+ms_seed
+ms_goal_file issue-7-f2 achieved
+ms_start "$MS_GOALB"
+e2e_expect_equal 0 "$E2E_RC" "exit status"
+e2e_expect_line "FLOW_GOAL_STATE=create"
+e2e_expect_line "GOAL_ID=issue-7-f2"
+e2e_expect_no_line "FLOW_GOAL_STATE=terminal"
+e2e_expect_no_line "GOAL_STATUS=achieved"
+e2e_expect_equal no "$([ -e "$MS_WT/.flow/goals/issue-7-f2.goal.yaml" ] && echo yes || echo no)" "the achieved goal file is there after the block"
+fi
+
+if ms_run MS-GOAL4; then
+_flow_test_begin "start.md goal block in a worker creates the goal whatever the clone's goalCreation and enabled say (MS-GOAL4, D-06)"
+ms_new ms-goal4-always
+# Source: design-step D-06 (in factory mode the creation mode is always, and
+# flow.goals.enabled and flow.goals.goalCreation are not read). The (b)
+# half, with no worker variable, shows those settings are read there.
+e2e_describe "job 7 valid; the clone's .claude/settings.flow.json sets flow.goals.goalCreation off and flow.goals.enabled false; (a) the goal block with the worker variables; (b) the same block from the clone with none"
+ms_seed
+mkdir -p "$MS_WT/.claude"
+printf '%s\n' '{"flow":{"goals":{"goalCreation":"off","enabled":false}}}' > "$MS_WT/.claude/settings.flow.json"
+ms_start "$MS_GOALB"
+e2e_expect_equal 0 "$E2E_RC" "(a) exit status"
+e2e_expect_line "FLOW_GOAL_MODE=always"
+e2e_expect_line "FLOW_GOAL_STATE=create"
+e2e_expect_line "GOAL_ID=issue-7-f2"
+ms_in "$MS_WT" e2e_run_fence "$E2E_ACTIVE_PLUGIN/$MS_START_MD" "$MS_GOALB" 7
+e2e_expect_equal "0|FLOW_GOAL_MODE=off
+FLOW_GOAL_STATE=skip" "$E2E_RC|$E2E_OUT" "(b) exit status|stdout"
+fi
+
+# ---------------------------------------------------------------- MS-LINK1
+if ms_run MS-LINK1; then
+_flow_test_begin "start.md FlowRun block in a worker links the run to the job's goal (MS-LINK1, D-06)"
+ms_new ms-link1-goal-link
+# Source: design-step D-06 (the FlowRun block prints
+# GOAL_LINK=$FLOW_FACTORY_GOAL_ID); design "start.md" item 6.
+e2e_describe "job 7 valid; FLOW_RUN_BLOCK with the argument 7, (a) with the worker variables, (b) without"
+ms_seed
+# RUN_ID holds the time to the second, so each shell runs on its own: two
+# shells a second apart print different ids.
+MS_SHELLS="$E2E_FENCE_SHELLS"
+for MS_SH in $MS_SHELLS; do
+  E2E_FENCE_SHELLS="$MS_SH"
+  ms_in "$MS_WT" e2e_run_block "${MS_ENV[@]}" "$MS_START_MD" FLOW_RUN_BLOCK 7
+  e2e_expect_equal 0 "$E2E_RC" "(a, $MS_SH) exit status"
+  e2e_expect_equal "FACTORY_MODE=on" "$(printf '%s\n' "$E2E_OUT" | head -n 1)" "(a, $MS_SH) the first line of stdout"
+  e2e_expect_line "FLOW_RUN_STATE=create"
+  e2e_expect_line "GOAL_LINK=issue-7-f2"
+  e2e_expect_no_line "GOAL_LINK=issue-7"
+  ms_in "$MS_WT" e2e_run_block "$MS_START_MD" FLOW_RUN_BLOCK 7
+  e2e_expect_line "GOAL_LINK=issue-7"
+  e2e_expect_no_line "FACTORY_MODE=on"
+done
+E2E_FENCE_SHELLS="$MS_SHELLS"
+fi
+
+# ---------------------------------------------------------------- scans
+if ms_run MS-NOEVAL1; then
+_flow_test_begin "start.md step 9a: in factory mode GOAL_EVALUATE_BLOCK does not run, the goal stays active and the engine evaluates it (MS-NOEVAL1, D-28)"
+e2e_new ms-noeval1-scan
+# Source: design-step D-28 (step 9a does not run: the worker leaves the goal
+# active; the engine runs the verdict judge and moves the goal); plan W4-1
+# step 6.
+e2e_describe "the text of step 9a before GOAL_EVALUATE_BLOCK_BEGIN"
+MS_T=$(ms_text '9a. **Goal evaluation**' '# GOAL_EVALUATE_BLOCK_BEGIN')
+printf '%s\n' "$MS_T" | _e2e_art
+e2e_expect_equal yes "$(ms_has "$MS_T" 'In factory mode' '`GOAL_EVALUATE_BLOCK`' 'not run' '`active`' 'engine')" "one sentence: in factory mode the block does not run, the goal stays active, the engine evaluates it"
+fi
+
+if ms_run MS-DESIGN2; then
+_flow_test_begin "start.md risk check and design step: in factory mode neither runs, and the marked ## Design is the design (MS-DESIGN2, D-08)"
+e2e_new ms-design2-scan
+# Source: design-step D-08 (at build start.md does not run RISK_CHECK_BLOCK
+# and does not run the design step: the marked ## Design is the design; the
+# build post-check fails a build whose ## Design lacks this job's marker).
+e2e_describe "the text from **Risk check** up to **Specification capture**"
+MS_T=$(ms_text '**Risk check**' '**Specification capture**')
+printf '%s\n' "$MS_T" | _e2e_art
+e2e_expect_equal yes "$(ms_has "$MS_T" 'In factory mode' '`RISK_CHECK_BLOCK`' 'design step' 'neither' '`## Design`' 'marker')" "one sentence: in factory mode neither the risk check block nor the design step runs; the marked ## Design is the design"
+fi
+
+if ms_run MS-VERDICT1; then
+_flow_test_begin "start.md step 6: in factory mode the worker writes the bundle and holdout to out/ and runs neither VERDICT_JUDGE_BLOCK nor VERDICT_EMIT_BLOCK (MS-VERDICT1, D-28)"
+e2e_new ms-verdict1-scan
+# Source: design-step D-28, worker side (no VERDICT_JUDGE_BLOCK and no
+# VERDICT_EMIT_BLOCK; in/verdict-feedback.md read first when it exists;
+# out/verdict-bundle.md and out/verdict-holdout.md; the engine runs the
+# judge after the stage).
+e2e_describe "the text of step 6 before VERDICT_JUDGE_BLOCK_BEGIN, and the manifest-emit paragraph before VERDICT_EMIT_BLOCK_BEGIN"
+MS_T=$(ms_text '6. **Independent verdict**' '# VERDICT_JUDGE_BLOCK_BEGIN')
+printf 'step 6:\n%s\n' "$MS_T" | _e2e_art
+e2e_expect_equal yes "$(ms_has "$MS_T" 'In factory mode' '`VERDICT_JUDGE_BLOCK`' 'not run' 'in/verdict-feedback.md' 'out/verdict-bundle.md' 'out/verdict-holdout.md' 'engine' 'verdict judge')" "step 6: one factory-mode sentence naming the two out/ files, in/verdict-feedback.md, the block not run and the engine's judge"
+MS_T=$(ms_text '**Manifest emit** — record the verdict' '# VERDICT_EMIT_BLOCK_BEGIN')
+printf 'manifest emit:\n%s\n' "$MS_T" | _e2e_art
+e2e_expect_equal yes "$(ms_has "$MS_T" 'In factory mode' '`VERDICT_EMIT_BLOCK`' 'not run')" "manifest emit: the factory-mode sentence that VERDICT_EMIT_BLOCK is not run"
+fi
+
+if ms_run MS-NOASK1; then
+_flow_test_begin "start.md from Phase 1 up to the FlowRun section: every [ask: decision] and [ask: permission] line says what factory mode does, or is an accepted park (MS-NOASK1)"
+e2e_new ms-noask1-scan
+# Source: design factory_mode_in_commands "Other ask sites: accepted parks on
+# abnormal runs" (start.md 692, 756, 999, 1008, 1044, 1115, 1122, 1169 at
+# 8b8d34e8, mapped here by their opening words: all lie after the FlowRun
+# section, so none is in this range) and "start.md" items 3 and 5 (the
+# zero-criteria question and the terminal-goal question cannot run in a
+# build).
+e2e_describe "the lines of start.md from '## Phase 1: EXPLORE' up to '### FlowRun' carrying [ask: decision] or [ask: permission]"
+MS_T=$(ms_text '## Phase 1: EXPLORE' '### FlowRun')
+MS_PARKS='If ANY task fails the Stranger Test
+Approaching `closedLoop.maxDebugIterations`
+Skipping the build-and-run step is ONLY permitted
+Invoke `Skill(runtime-verification)`
+Assemble the evidence bundle
+`VERDICT_JUDGE_STATE=disabled` means
+**Any FAIL** → enter fix loop
+**Visual verification escalation**'
+MS_N=0
+while IFS= read -r MS_L; do
+  case "$MS_L" in *'[ask: decision]'*|*'[ask: permission]'*) ;; *) continue ;; esac
+  MS_N=$((MS_N + 1))
+  MS_OK=no
+  printf '%s' "$MS_L" | grep -qi 'factory mode' && MS_OK=yes
+  while IFS= read -r MS_P; do
+    case "$MS_L" in *"$MS_P"*) MS_OK=yes ;; esac
+  done <<< "$MS_PARKS"
+  e2e_expect_equal yes "$MS_OK" "factory-mode sentence or accepted park: ${MS_L:0:90}"
+done <<< "$MS_T"
+# The four in range at this commit: zero criteria, specification capture,
+# the Spec Validation Gate's BLOCK, the terminal goal.
+e2e_expect_equal 4 "$MS_N" "[ask: decision] and [ask: permission] lines in range"
+fi
+
+# ---------------------------------------------------------------- MS-GUARD1..5
+# ms_guard_seed — a main checkout with no job (e2e_repo), the gh shim and the
+# issue fixtures; with a plugin copy whose bin/flow-factory.sh is a stand-in:
+# it logs each call to $E2E_DIR/ff-calls.log, answers `context --mode` with
+# FACTORY_MODE=off (the wrapper's answer with no worker variable) and
+# `status` with $E2E_DIR/status.json.
+ms_guard_seed() {
+  e2e_repo main
+  ms_issue_fixtures
+  ms_gh_log
+  : > "$E2E_DIR/ff-calls.log"
+  if [ "${1:-}" = standin ]; then
+    e2e_plugin_copy bin/flow-factory.sh "#!/bin/sh
+printf '%s\n' \"\$*\" >> '$E2E_DIR/ff-calls.log'
+case \"\$1\" in
+  context) printf '%s\n' FACTORY_MODE=off ;;
+  status) cat '$E2E_DIR/status.json' ;;
+  *) exit 9 ;;
+esac"
+  fi
+}
+# ms_guard_run — the preflight from the main checkout with the argument 7, no
+# worker variable; prints exit status, stdout and stderr.
+ms_guard_run() {
+  e2e_run_fence "$E2E_ACTIVE_PLUGIN/$MS_START_MD" "$MS_PRE" 7
+  MS_RUN="rc=$E2E_RC
+--- stdout
+$E2E_OUT
+--- stderr
+$E2E_ERR"
+}
+ms_status_calls() { grep -c '^status' "$E2E_DIR/ff-calls.log"; }
+MS_NSH=$(printf '%s' "$E2E_FENCE_SHELLS" | wc -w | tr -d ' ')
+
+if ms_run MS-GUARD1; then
+_flow_test_begin "start.md preflight, off mode, factory enabled, a live job for the issue: it prints the job line and stops (MS-GUARD1, D-21)"
+ms_new ms-guard1-live
+# Source: design-step D-21 (with flow.factory.enabled resolving to true and
+# the mode off, flow-live-job.sh N; a live job prints `factory job <key> is
+# in <state>; cancel it or act through the factory` and the fence stops);
+# bin/flow-live-job.sh (the line's text).
+e2e_describe "user settings flow.factory.enabled true; the stand-in's status lists job issue-7-j1 in build"
+ms_guard_seed standin
+printf '%s\n' '{"jobs":[{"key":"issue-7-j1","state":"build"}],"unreadable":[]}' > "$E2E_DIR/status.json"
+e2e_user_settings '{"flow":{"factory":{"enabled":true}}}'
+ms_guard_run
+e2e_expect_equal "rc=0
+--- stdout
+factory job issue-7-j1 is in build; cancel it or act through the factory
+--- stderr
+" "$MS_RUN" "exit status, stdout and stderr"
+e2e_expect_equal "status --json --issue 7" "$(grep '^status' "$E2E_DIR/ff-calls.log" | LC_ALL=C sort -u)" "the status call"
+e2e_expect_equal "$MS_NSH" "$(ms_status_calls)" "status calls, one per shell"
+e2e_expect_equal "" "$(ms_gh_calls)" "gh calls"
+fi
+
+if ms_run MS-GUARD2; then
+_flow_test_begin "start.md preflight, off mode, factory enabled, status refused: it prints factory: unavailable and goes on (MS-GUARD2, D-21)"
+ms_new ms-guard2-unavailable
+# Source: design-step D-21 (`factory: unavailable (<reason>)` when status is
+# refused; the command goes on); the real wrapper with no probe record
+# refuses status with no_probe_record.
+e2e_describe "user settings flow.factory.enabled true; the real plugin; no probe record, so status is refused"
+ms_guard_seed
+e2e_user_settings '{"flow":{"factory":{"enabled":true}}}'
+ms_guard_run
+e2e_expect_equal 0 "$E2E_RC" "exit status"
+e2e_expect_equal yes "$(printf '%s\n' "$E2E_OUT" | head -n 1 | grep -qE '^factory: unavailable \(no_probe_record.*\)$' && echo yes || echo no)" "the first line is factory: unavailable (no_probe_record ...) ($(printf '%s\n' "$E2E_OUT" | head -n 1))"
+e2e_expect_line "### Pre-Flight"
+e2e_expect_line "ISSUE_NUM=7"
+e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -c '^PREFLIGHT_STATE=')" "the preflight goes on to its state line"
+fi
+
+if ms_run MS-GUARD3; then
+_flow_test_begin "start.md preflight, off mode, flow.factory.enabled unset: no status call (MS-GUARD3, D-21)"
+ms_new ms-guard3-unset
+# Source: design-step D-21 (with the setting false, unset or unreadable,
+# nothing runs and nothing is printed). FM-OFF1 compares the whole output
+# with the base commit's.
+e2e_describe "no user settings; the stand-in would list a live job for issue 7"
+ms_guard_seed standin
+printf '%s\n' '{"jobs":[{"key":"issue-7-j1","state":"build"}],"unreadable":[]}' > "$E2E_DIR/status.json"
+ms_guard_run
+e2e_expect_equal 0 "$(ms_status_calls)" "status calls"
+e2e_expect_no_line "factory job issue-7-j1 is in build; cancel it or act through the factory"
+e2e_expect_line "### Pre-Flight"
+fi
+
+if ms_run MS-GUARD4; then
+_flow_test_begin "start.md preflight, off mode, factory enabled, no job for the issue: the output is the enabled-unset run's (MS-GUARD4, D-21)"
+ms_new ms-guard4-no-job
+# Source: design-step D-21 (with the setting true and no live job, nothing
+# is printed either).
+e2e_describe "the stand-in's status lists no job; (a) no user settings; (b) flow.factory.enabled true"
+ms_guard_seed standin
+printf '%s\n' '{"jobs":[],"unreadable":[]}' > "$E2E_DIR/status.json"
+ms_guard_run
+MS_UNSET="$MS_RUN"
+e2e_user_settings '{"flow":{"factory":{"enabled":true}}}'
+ms_guard_run
+e2e_expect_equal "$MS_NSH" "$(ms_status_calls)" "(b) status calls, one per shell"
+e2e_expect_equal "$MS_UNSET" "$MS_RUN" "(b) exit status, stdout and stderr equal (a)'s"
+fi
+
+if ms_run MS-GUARD5; then
+_flow_test_begin "start.md preflight, off mode, flow.factory.enabled false: no status call and the enabled-unset run's output (MS-GUARD5, D-21)"
+ms_new ms-guard5-false
+# Source: design-step D-21 (the guard runs only when the value resolves to
+# exactly true).
+e2e_describe "the stand-in would list a live job; (a) no user settings; (b) flow.factory.enabled false"
+ms_guard_seed standin
+printf '%s\n' '{"jobs":[{"key":"issue-7-j1","state":"build"}],"unreadable":[]}' > "$E2E_DIR/status.json"
+ms_guard_run
+MS_UNSET="$MS_RUN"
+e2e_user_settings '{"flow":{"factory":{"enabled":false}}}'
+ms_guard_run
+e2e_expect_equal 0 "$(ms_status_calls)" "status calls"
+e2e_expect_equal "$MS_UNSET" "$MS_RUN" "(b) exit status, stdout and stderr equal (a)'s"
+fi
+
 # An id that names no scenario is reported in a scenario of its own, so the
 # failure has an artifact to go to even when no scenario ran.
 _ms_unknown=""
