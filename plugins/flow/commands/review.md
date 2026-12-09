@@ -649,20 +649,22 @@ FLOW_GOAL_READ
   # Section: Diff Files
   printf '%s\n' ""
   printf '%s\n' "### Diff Files"
-  DIFF_OK=1
+  DIFF_WHY=""
   if [ "$RV_GO" = factory ]; then
     # From git, between the merge base and the head (design-step D-24). With
     # no merge base, or a diff git could not make, the files are unknown,
-    # which is not the same as no files.
-    if [ -z "${RV_MB:-}" ] || ! DIFF_FILES=$(git -c core.quotepath=off diff --name-only "$RV_MB" "$RC_PR_HEAD_OID" 2>/dev/null); then
-      DIFF_OK=0
+    # which is not the same as no files; the reason names which.
+    if [ -z "${RV_MB:-}" ]; then
+      DIFF_WHY="the clone holds no merge base of PR_BASE_OID and PR_HEAD_OID"
+    elif ! DIFF_FILES=$(git -c core.quotepath=off diff --name-only "$RV_MB" "$RC_PR_HEAD_OID" 2>/dev/null); then
+      DIFF_WHY="git diff --name-only between the merge base and PR_HEAD_OID failed"
     fi
   else
     DIFF_FILES=$(gh pr diff "$PR_NUM" --repo "$REPO" --name-only 2>/dev/null)
   fi
-  if [ "$DIFF_OK" = 0 ]; then
+  if [ -n "$DIFF_WHY" ]; then
     printf '%s\n' "STATE=unavailable"
-    printf '%s\n' "REASON=the clone holds no merge base of PR_BASE_OID and PR_HEAD_OID, so the changed files are unknown"
+    printf '%s\n' "REASON=$DIFF_WHY, so the changed files are unknown"
   else
   # `grep -c '.' || echo 0` produces multi-line `0\n0` on empty input — use
   # explicit empty-check.

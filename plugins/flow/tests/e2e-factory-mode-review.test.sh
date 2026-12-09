@@ -412,6 +412,24 @@ DIFF_FILE=src/a.txt" "$(printf '%s\n' "$E2E_OUT" | sed -n '/^### Diff Files$/,$p
   e2e_expect_line "MERGE_BASE=unavailable"
   e2e_expect_equal "STATE=unavailable" "$(printf '%s\n' "$MR_DF" | grep '^STATE=')" "MR-DIFF1: the Diff Files section's state with no merge base"
   e2e_expect_equal 0 "$(printf '%s\n' "$MR_DF" | grep -c '^DIFF_FILE_COUNT=0$')" "MR-DIFF1: DIFF_FILE_COUNT=0 lines with no merge base"
+  e2e_expect_equal "REASON=the clone holds no merge base of PR_BASE_OID and PR_HEAD_OID, so the changed files are unknown" "$(printf '%s\n' "$MR_DF" | grep '^REASON=')" "MR-DIFF1: the Diff Files reason with no merge base"
+  # With a merge base, a git diff that fails (a missing object, a broken
+  # clone) leaves the files unknown too, and the reason names that failure,
+  # not a missing merge base. A git on PATH that fails only the
+  # diff --name-only call and runs the real git for every other call.
+  e2e_describe "the merge base found, git diff --name-only failing: the context fence's Diff Files section"
+  MR_GIT=$(command -v git)
+  printf '#!/bin/sh\ncase " $* " in *" diff --name-only "*) printf "%%s\\n" "fatal: bad object" >&2; exit 128 ;; esac\nexec %s "$@"\n' "'$MR_GIT'" > "$E2E_BIN/git"
+  chmod +x "$E2E_BIN/git"
+  mr_ctx
+  mr_fence '# FLOWGOAL_BLOCK_BEGIN'
+  rm -f "$E2E_BIN/git"
+  MR_DF=$(printf '%s\n' "$E2E_OUT" | sed -n '/^### Diff Files$/,$p' | sed '1d')
+  printf 'Diff Files section, git diff failing:\n%s\n' "$MR_DF" | fe_art
+  e2e_expect_line "MERGE_BASE=$MR_BASE"
+  e2e_expect_equal "STATE=unavailable
+REASON=git diff --name-only between the merge base and PR_HEAD_OID failed, so the changed files are unknown" "$(printf '%s\n' "$MR_DF" | grep -E '^(STATE|REASON)=')" "MR-DIFF1: the Diff Files state and reason when git diff fails"
+  e2e_expect_equal 0 "$(printf '%s\n' "$MR_DF" | grep -c '^DIFF_FILE_COUNT=')" "MR-DIFF1: DIFF_FILE_COUNT lines when git diff fails"
 fi
 fi
 
