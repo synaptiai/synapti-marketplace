@@ -521,6 +521,7 @@ When the System One block below printed `S1_STILL_APPLIES=on`, hold this check: 
 Addressing review feedback is a long-running workflow, so it gets a durable FlowRun. Runs are gated by `flow.runtime.enabled` (default `true`); when it is not `true` the block prints `FLOW_RUN_STATE=skip` and the wiring is a no-op.
 
 ```!
+# factory-mode: read-only
 # FLOW_RUN_BLOCK_BEGIN
 CASCADE="$(__fr="${CLAUDE_PLUGIN_ROOT:-}";[ -x "$__fr/bin/cascade-resolve.sh" ]||__fr=$({ ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/synapti-marketplace/flow/*/ 2>/dev/null|sort -Vr;printf '%s\n' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/marketplaces/synapti-marketplace/plugins/flow" plugins/flow; }|while read -r __p;do [ -x "${__p%/}/bin/cascade-resolve.sh" ]&&{ printf '%s\n' "${__p%/}";break;};done);printf '%s\n' "$__fr")/bin/cascade-resolve.sh"
 if [ ! -x "$CASCADE" ]; then
@@ -550,6 +551,7 @@ When `FLOW_RUN_STATE=create`, invoke `Skill(run-state-management)` to create `ru
 Two decisions in this command can be asked of a System One provider (`references/system-one.md`): whether an inline review comment still applies to the code now (`address.still_applies`), and which priority a feedback item has (`address.category`). The block below prints one line for each that is active, and nothing for one that is off, which is the default. With no line for a decision, skip the steps that name it: the Explore check runs as written and your own category stands.
 
 ```!
+# factory-mode: read-only
 # S1_ADDRESS_MODES_BLOCK_BEGIN
 # One line per System One decision point of this command that is active: a
 # provider is set in the user settings and the site is shadow or on. Nothing
@@ -989,6 +991,8 @@ TaskCreate(
   description: "Write or update tests for each feedback fix. At minimum one test per fix that would have caught the issue."
 )
 ```
+
+In factory mode (`FACTORY_MODE=on` in Phase 1) the "Post resolution comment" task is met by `out/resolution.md`, which step 9 writes; run no `gh pr comment`.
 
 Group related feedback. Set dependencies for sequential fixes.
 

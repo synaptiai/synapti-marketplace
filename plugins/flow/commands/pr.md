@@ -434,6 +434,7 @@ In factory mode (`FACTORY_MODE=on` in Phase 1): skip steps 1-6, so step 7 has no
 **Findings that describe the same defect (System One, optional).** After the file:line merge above, synthesis can ask a System One provider (`references/system-one.md`) whether two remaining findings in one file describe the same defect (`review.dedup`). With no `S1_DEDUP=` line from the block below, which is the default, skip this step and the block after it: the finding set is the one the merge above produced. A pair is asked about only when both findings are in the same file, both cite a line or both cite the whole file, their reviewer lists differ (at least one reviewer raised one and not the other), each was raised by `code-reviewer`, `error-handler-inspector` or `integration-verifier`, and neither is a security finding (raised by a security reviewer, with an id starting `SEC-` or `DEP-`, or with a category that is neither one of the non-security categories of `references/finding-schema.md` nor one of the error-handling sub-types `error-handler-inspector` may write, nor `error-handling/<sub-type>` with one of those sub-types or `edge-case` or `missing-validation`; any other `error-handling/<sub-type>`, such as `error-handling/csrf`, is a security finding). A security finding is never merged. The block below also reports the mode of `review.confidence`, whose step follows the grounding pass.
 
 ```!
+# factory-mode: read-only
 # S1_REVIEW_MODES_BLOCK_BEGIN
 # One line per System One decision point of the review synthesis that is
 # active: a provider is set in the user settings and the site is shadow or
@@ -507,6 +508,7 @@ FLOW_ROOT="$(__t=$(git rev-parse --show-toplevel 2>/dev/null);__x=0;[ -z "$__t" 
 **Grounding pass** (immediately after step 1's synthesis, before anything is displayed, fixed or posted). Phase 3 dispatches the Path B fan-out and nothing else, so this pass applies to every `/flow:pr` review. Runs only when `review.groundingCritic` is `on`; default `off`, because the pass costs one critic call plus at most five re-pass calls on top of the six this fan-out already spends, and whether it earns them is what the review-precision eval measures (`references/review-precision-eval.md`).
 
 ```!
+# factory-mode: read-only
 # GROUNDING_CRITIC_BEGIN
 # Resolve review.groundingCritic through the settings cascade. /flow:pr reads
 # every tier (local > project > user > plugin default); /flow:review ignores

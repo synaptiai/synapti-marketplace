@@ -708,39 +708,19 @@ if fm_run FM-HALT3; then
 fi
 fi
 
-# ---------------------------------------------------------------- FM-HALT4, 5
-if fm_run FM-HALT4 || fm_run FM-HALT5; then
-_flow_test_begin "factory mode: in a valid worker whose mode script cannot start, every reader of the policy and every fence that runs the mode script stops with the stop line and changes nothing; with no worker variable the readers are attended (FM-HALT4, FM-HALT5, D-05)"
-fe_new fm-halt4-no-mode
-# Source: design-step D-05 (the fallback prints halt for an empty output or a
-# script that cannot start; a changed fence prints `factory context invalid;
-# stopping` and stops before any other output; for a person with a broken
-# install, no worker variable, the ordinary path). A fallback written as
-# "halt only on an exact FACTORY_MODE=invalid" gives autonomous here, the
-# empty answer of a script that cannot start.
-e2e_describe "job 7 valid (FM-CTX2's seeding: its clone, current directive $FM_D7, a live lease); control first: the shipped flow-worker-mode.sh from the clone with job 7's variables prints FACTORY_MODE=on"
-fm_seed
-# shellcheck disable=SC2046
-fm_in "$(fm_wt 7)" $(fm_vars7) bin/flow-worker-mode.sh < /dev/null
-fm_expect on
-e2e_describe "a plugin copy with bin/flow-ask-policy.sh removed and bin/flow-worker-mode.sh not executable; two questions open in the clone for the resume block"
-fm_qseed "$(fm_wt 7)"
-e2e_copy_plugin "$E2E_PLUGIN_DIR" "$E2E_DIR/plugin" || _e2e_result fail "copied the plugin"
-E2E_ACTIVE_PLUGIN="$E2E_DIR/plugin"
-rm -f "$E2E_ACTIVE_PLUGIN/bin/flow-ask-policy.sh"
-chmod a-x "$E2E_ACTIVE_PLUGIN/bin/flow-worker-mode.sh"
-e2e_expect_equal "absent no" "$([ -e "$E2E_ACTIVE_PLUGIN/bin/flow-ask-policy.sh" ] && echo present || echo absent) $([ -x "$E2E_ACTIVE_PLUGIN/bin/flow-worker-mode.sh" ] && echo yes || echo no)" "flow-ask-policy.sh in the copy; flow-worker-mode.sh executable"
-printf 'plugin: a copy without bin/flow-ask-policy.sh, bin/flow-worker-mode.sh mode a-x\n' | _e2e_art
-# Every other fence whose text runs flow-worker-mode.sh (the factory-mode
-# fences of the commands, the skills and the skills' reference files), one
-# file each under $E2E_DIR/wm, named <path with / as %>#<n>: the n-th such
-# fence of the file. The reference files' blocks must be exactly
-# FM_HALT4_REFS (W3-3 moved them out of the skills); the W4 fences' markers
-# are added to FM_HALT_SITES or found here.
+# ---------------------------------------------------------------- the mode fences
+# The fences that run flow-worker-mode.sh besides the readers of the ask
+# policy (the factory-mode fences of the commands, the skills and the skills'
+# reference files). FM-HALT4 stops each in a worker whose mode script cannot
+# start; FM-GH1 runs each in a valid worker. The reference files' blocks must
+# be exactly FM_HALT4_REFS (W3-3 moved them out of the skills).
 FM_HALT4_REFS="references/branch-and-task-management.md:BTM_FACTORY_PRECONDITIONS references/specification-capture.md:SPEC_FACTORY_DRAFT references/specification-capture.md:SPEC_FACTORY_MARKER references/specification-capture.md:SPEC_FACTORY_REWRITE"
-FM_WM="$E2E_DIR/wm"
-mkdir -p "$FM_WM"
-"$(fe_python)" -I - "$E2E_ACTIVE_PLUGIN" "$FM_WM" <<'PY' || _e2e_result fail "read the fences that run flow-worker-mode.sh"
+# fm_wm_walk <plugin root> <out dir> — one file per such fence under <out
+# dir>, named <path with / as %>#<n>: the n-th such fence of the file,
+# dedented as e2e_fence dedents one.
+fm_wm_walk() {
+  mkdir -p "$2"
+  "$(fe_python)" -I - "$1" "$2" <<'PY' || _e2e_result fail "read the fences that run flow-worker-mode.sh"
 import glob, os, re, sys
 root, out = sys.argv[1], sys.argv[2]
 files = sorted(glob.glob(os.path.join(root, "commands", "*.md")) + glob.glob(os.path.join(root, "skills", "*", "SKILL.md"))
@@ -769,8 +749,7 @@ for path in files:
         with open(os.path.join(out, "%s#%d" % (rel.replace("/", "%"), n)), "w", encoding="utf-8") as w:
             w.write(text)
 PY
-FM_NWM=$(find "$FM_WM" -type f | wc -l | tr -d ' ')
-printf 'other fences that run flow-worker-mode.sh: %s\n' "$FM_NWM" | _e2e_art
+}
 # The command and skill fences given the mode branch (waves 3 and 4), by file
 # and a line of the fence: a marker where the fence has one. Each entry must
 # name exactly one fence the walk above found, and each fence it found must
@@ -814,6 +793,34 @@ fm_wm_hits() {
   done
   printf '%s\n' "$n"
 }
+
+# ---------------------------------------------------------------- FM-HALT4, 5
+if fm_run FM-HALT4 || fm_run FM-HALT5; then
+_flow_test_begin "factory mode: in a valid worker whose mode script cannot start, every reader of the policy and every fence that runs the mode script stops with the stop line and changes nothing; with no worker variable the readers are attended (FM-HALT4, FM-HALT5, D-05)"
+fe_new fm-halt4-no-mode
+# Source: design-step D-05 (the fallback prints halt for an empty output or a
+# script that cannot start; a changed fence prints `factory context invalid;
+# stopping` and stops before any other output; for a person with a broken
+# install, no worker variable, the ordinary path). A fallback written as
+# "halt only on an exact FACTORY_MODE=invalid" gives autonomous here, the
+# empty answer of a script that cannot start.
+e2e_describe "job 7 valid (FM-CTX2's seeding: its clone, current directive $FM_D7, a live lease); control first: the shipped flow-worker-mode.sh from the clone with job 7's variables prints FACTORY_MODE=on"
+fm_seed
+# shellcheck disable=SC2046
+fm_in "$(fm_wt 7)" $(fm_vars7) bin/flow-worker-mode.sh < /dev/null
+fm_expect on
+e2e_describe "a plugin copy with bin/flow-ask-policy.sh removed and bin/flow-worker-mode.sh not executable; two questions open in the clone for the resume block"
+fm_qseed "$(fm_wt 7)"
+e2e_copy_plugin "$E2E_PLUGIN_DIR" "$E2E_DIR/plugin" || _e2e_result fail "copied the plugin"
+E2E_ACTIVE_PLUGIN="$E2E_DIR/plugin"
+rm -f "$E2E_ACTIVE_PLUGIN/bin/flow-ask-policy.sh"
+chmod a-x "$E2E_ACTIVE_PLUGIN/bin/flow-worker-mode.sh"
+e2e_expect_equal "absent no" "$([ -e "$E2E_ACTIVE_PLUGIN/bin/flow-ask-policy.sh" ] && echo present || echo absent) $([ -x "$E2E_ACTIVE_PLUGIN/bin/flow-worker-mode.sh" ] && echo yes || echo no)" "flow-ask-policy.sh in the copy; flow-worker-mode.sh executable"
+printf 'plugin: a copy without bin/flow-ask-policy.sh, bin/flow-worker-mode.sh mode a-x\n' | _e2e_art
+FM_WM="$E2E_DIR/wm"
+fm_wm_walk "$E2E_ACTIVE_PLUGIN" "$FM_WM"
+FM_NWM=$(find "$FM_WM" -type f | wc -l | tr -d ' ')
+printf 'other fences that run flow-worker-mode.sh: %s\n' "$FM_NWM" | _e2e_art
 while IFS='	' read -r FM_LF FM_LT; do
   e2e_expect_equal 1 "$(fm_wm_hits "$FM_LF" "$FM_LT")" "the listed fence ($FM_LF: $FM_LT) is one fence that runs flow-worker-mode.sh"
 done <<< "$FM_WM_FENCES"
@@ -1163,6 +1170,936 @@ fm_live3 0 "$FM_U" "two live job documents" '{"jobs":['"$FM_J"'],"unreadable":[]
 fm_live3 3 "factory: unavailable (status_failed exit=3)" "status exits 3 with no refusal line" ''
 fm_live3 3 "factory: unavailable (status_failed exit=3)" "status exits 3 after printing a live job document" '{"jobs":['"$FM_J"'],"unreadable":[]}'
 e2e_expect_equal 11 "$(wc -l < "$FM_SB/status-args.log" | tr -d ' ')" "calls of the stand-in"
+fi
+
+# ---------------------------------------------------------------- FM-RO1
+# The `!` fences inside a model-run range factory mode skips (design-step
+# D-25; design factory_mode_in_commands "Bang-fenced blocks and skip ranges").
+# Claude Code runs every `!` fence of a command when it loads it, whatever its
+# prose says, so these run in a worker too: each carries the marker comment
+# as its first line and must be read-only. Each entry is <file> TAB <the
+# fence's _BEGIN marker>, written from D-25's list (pr.md 387-408 and
+# 460-497; review.md 803-824, 848-1061, 1499-1520 and 1565-1602; address.md
+# 353-374 and 382-403, line numbers at 57c9667b), re-found at this tree by
+# the settings each reads.
+FM_RO_MARK='# factory-mode: read-only'
+FM_RO_LIST='commands/pr.md	S1_REVIEW_MODES_BLOCK
+commands/pr.md	GROUNDING_CRITIC
+commands/review.md	FLOW_RUN_BLOCK
+commands/review.md	AGENTTEAMS_GATE
+commands/review.md	S1_REVIEW_MODES_BLOCK
+commands/review.md	GROUNDING_CRITIC
+commands/address.md	FLOW_RUN_BLOCK
+commands/address.md	S1_ADDRESS_MODES_BLOCK'
+# fm_ro_check <plugin root> <file>... — print one line per marked fence of
+# the files (each command, skill and reference file when none is given):
+# `<file> <marker>: ok` or the rules it breaks (D-25: no gh write, no git
+# push, no > or >> to a path other than /dev/null and $TMPDIR, no gh issue
+# view or gh pr view of a text field); then `listed <file> <marker>: <n>
+# fences` for each FM_RO_LIST entry, the fences of the file holding that
+# marker, and `marker not on the first line: <file> <fence>` for a marker
+# line elsewhere in a fence.
+fm_ro_check() {
+  local root="$1"; shift
+  "$(fe_python)" -I - "$root" "$FM_RO_MARK" "$FM_RO_LIST" "$@" <<'PY'
+import glob, os, re, sys
+root, mark, listed = sys.argv[1:4]
+rels = sys.argv[4:] or sorted(os.path.relpath(p, root) for p in
+    glob.glob(os.path.join(root, "commands", "*.md")) + glob.glob(os.path.join(root, "skills", "*", "SKILL.md"))
+    + glob.glob(os.path.join(root, "references", "*.md")))
+WRITE = re.compile(r"\bgh +(?:(?:pr|issue) +(?:comment|create|edit|close|reopen|merge|review|ready|lock|unlock|delete|transfer|pin|unpin|develop|checkout)"
+                   r"|(?:repo|label|release|gist|secret|variable|ruleset|workflow|run|project|cache) +(?:create|edit|delete|rename|archive|set|remove|enable|disable|run|cancel|rerun|clone|fork|sync|upload)"
+                   r"|api\b[^\n]*(?:-X|--method)\s*(?!GET\b)[A-Z]+|api\b[^\n]*\s(?:-f|-F|--field|--raw-field|--input)\s)")
+VIEW = re.compile(r"\bgh +(issue|pr) +view\b([^\n]*)")
+TEXT_FIELDS = ("title", "body", "comments", "reviews", "latestReviews")
+def fences(path):
+    lines = open(path, encoding="utf-8").read().split("\n")
+    i, out = 0, []
+    while i < len(lines):
+        m = re.match(r"^([ \t]*)```(!|bash)[ \t]*$", lines[i])
+        if not m:
+            i += 1
+            continue
+        ind, kind, body, start = m.group(1), m.group(2), [], i + 1
+        i += 1
+        while i < len(lines) and not re.match(r"^[ \t]*```[ \t]*$", lines[i]):
+            body.append(lines[i][len(ind):] if lines[i].startswith(ind) else lines[i])
+            i += 1
+        i += 1
+        out.append((start, kind, body))
+    return out
+def code_of(body):
+    return "\n".join("" if l.lstrip().startswith("#") else l for l in body)
+def redirections(code):
+    # The targets of > and >> outside quotes, with a quote-aware walk that
+    # treats $( ... ) as a new command (a redirection inside one is real).
+    out, i, n, stack = [], 0, len(code), ["n"]
+    while i < n:
+        c, st = code[i], stack[-1]
+        if st == "s":
+            if c == "'":
+                stack.pop()
+            i += 1
+            continue
+        if c == "\\":
+            i += 2
+            continue
+        if st == "d":
+            if c == '"':
+                stack.pop()
+            elif code.startswith("$(", i):
+                stack.append("n")
+                i += 2
+                continue
+            i += 1
+            continue
+        if c == "'":
+            stack.append("s")
+        elif c == '"':
+            stack.append("d")
+        elif code.startswith("$(", i):
+            stack.append("n")
+            i += 2
+            continue
+        elif c == ")" and len(stack) > 1:
+            stack.pop()
+        elif c == ">":
+            j = i + 1
+            if j < n and code[j] == ">":
+                j += 1
+            if j < n and code[j] == "&":
+                i = j + 1
+                continue
+            while j < n and code[j] in " \t":
+                j += 1
+            k = j
+            while k < n and code[k] not in " \t\n;|&)":
+                k += 1
+            out.append(code[j:k].strip("'\""))
+            i = k
+            continue
+        i += 1
+    return out
+ents = [l.split("\t") for l in listed.split("\n") if l.strip()]
+for rel in rels:
+    path = os.path.join(root, rel)
+    if not os.path.isfile(path):
+        print("missing file %s" % rel)
+        continue
+    for start, kind, body in fences(path):
+        text = "\n".join(body)
+        mk = re.search(r"^[ \t]*# ([A-Z0-9_]+)_BEGIN[ \t]*$", text, re.M)
+        name = mk.group(1) if mk else "line %d" % start
+        if any(l.strip() == mark for l in body[1:]):
+            print("marker not on the first line: %s %s" % (rel, name))
+        if not body or body[0].rstrip() != mark:
+            continue
+        code, bad = code_of(body), []
+        if kind != "!":
+            bad.append("not a ! fence")
+        if WRITE.search(code):
+            bad.append("gh write: " + WRITE.search(code).group(0))
+        if re.search(r"\bgit +push\b", code):
+            bad.append("git push")
+        for t in redirections(code):
+            if t != "/dev/null" and not re.match(r"^\$\{?TMPDIR\b", t):
+                bad.append("redirection to " + (t or "(nothing)"))
+        for m in VIEW.finditer(code):
+            rest = m.group(2)
+            js = re.search(r"--json[ =]+([A-Za-z,]+)", rest)
+            if "--comments" in rest or not js or set(js.group(1).split(",")) & set(TEXT_FIELDS):
+                bad.append("gh %s view of text" % m.group(1))
+        print("%s %s: %s" % (rel, name, "; ".join(bad) if bad else "ok"))
+for f, m in ents:
+    if f in rels or not sys.argv[4:]:
+        path = os.path.join(root, f)
+        n = sum(1 for _, _, b in fences(path) if any(re.match(r"^[ \t]*# %s_BEGIN[ \t]*$" % re.escape(m), l) for l in b)) if os.path.isfile(path) else 0
+        print("listed %s %s: %d fences" % (f, m, n))
+PY
+}
+
+if fm_run FM-RO1; then
+_flow_test_begin "factory mode: every ! fence in a range factory mode skips carries the read-only marker as its first line, no other fence carries it, and each marked fence is read-only (FM-RO1, D-25)"
+e2e_new fm-ro1-markers
+# Source: design-step D-25 (the marker `# factory-mode: read-only` as the
+# first line of each fence of its list; a marked fence holds no gh write, no
+# git push, no > or >> to a path outside /dev/null and $TMPDIR, and no gh
+# issue view or gh pr view of a text field). The expected set is FM_RO_LIST,
+# written from D-25's list.
+e2e_describe "every ! and bash fence of the commands, the skills and the reference files: which carry the marker, and the rules each marked fence must meet"
+FM_RO_OUT=$(fm_ro_check "$E2E_ACTIVE_PLUGIN")
+printf '%s\n' "$FM_RO_OUT" | _e2e_art
+FM_RO_WANT=$(printf '%s\n' "$FM_RO_LIST" | while IFS='	' read -r FM_A FM_B; do printf '%s %s: ok\n' "$FM_A" "$FM_B"; done | LC_ALL=C sort)
+e2e_expect_equal "$FM_RO_WANT" "$(printf '%s\n' "$FM_RO_OUT" | grep -v '^listed ' | LC_ALL=C sort)" "the marked fences, each with what it breaks (ok: nothing), against D-25's list"
+while IFS='	' read -r FM_A FM_B; do
+  e2e_expect_equal "listed $FM_A $FM_B: 1 fences" "$(printf '%s\n' "$FM_RO_OUT" | grep -F "listed $FM_A $FM_B: ")" "D-25's fence $FM_A $FM_B is one fence"
+done <<< "$FM_RO_LIST"
+# The check itself, on fences written to break one rule each: each must be
+# named, so a scan that read nothing would not pass above.
+e2e_describe "the check on a file of seven marked ! fences, each breaking one rule, and one marked fence that breaks none"
+FM_RO_T="$E2E_DIR/ro-plugin"
+mkdir -p "$FM_RO_T/commands"
+{
+  for FM_L in 'gh pr comment "$PR_NUM" --body x' 'git push origin HEAD' 'printf x > notes.txt' 'printf x >> "$HOME/log"' \
+      'gh pr view "$PR_NUM" --json title,number' 'gh issue view 7 --comments' 'gh api --method POST repos/o/r/issues/7/comments -f body=x'; do
+    printf '```!\n%s\n# T_BEGIN\n%s\n# T_END\ntrue\n```\n\n' "$FM_RO_MARK" "$FM_L"
+  done
+  printf '```!\n%s\n# OK_BEGIN\nX=$(gh pr view "$PR_NUM" --json state --jq .state 2>/dev/null)\nprintf "%%s\\n" "a > b" >&2\nprintf y > "$TMPDIR/x"\n# OK_END\ntrue\n```\n' "$FM_RO_MARK"
+  printf '```bash\n# U_BEGIN\nprintf x\n%s\n# U_END\n```\n' "$FM_RO_MARK"
+} > "$FM_RO_T/commands/t.md"
+FM_RO_SELF=$(fm_ro_check "$FM_RO_T" commands/t.md | grep -v '^listed ')
+printf '%s\n' "$FM_RO_SELF" | _e2e_art
+e2e_expect_equal "commands/t.md T: gh write: gh pr comment
+commands/t.md T: git push
+commands/t.md T: redirection to notes.txt
+commands/t.md T: redirection to \$HOME/log
+commands/t.md T: gh pr view of text
+commands/t.md T: gh issue view of text
+commands/t.md T: gh write: gh api --method POST
+commands/t.md OK: ok
+marker not on the first line: commands/t.md U" "$FM_RO_SELF" "the check on the seven fences that break a rule, the one that breaks none, and a marker inside a fence"
+fi
+
+# ---------------------------------------------------------------- FM-GH1, FM-PATHS1 helpers
+# The fences FM-GH1 runs: every fence of FM_WM_FENCES (the changed fences of
+# start, pr, commit, review, address, resolve and two skills, each named by a
+# line of its text) and the four factory blocks of the skills' reference
+# files, by marker. A plugin copy whose listed fence lost its line runs one
+# fence fewer for that file, and the per-file count fails.
+FM_GH1_LIST="$FM_WM_FENCES
+references/specification-capture.md	# SPEC_FACTORY_MARKER_BEGIN
+references/specification-capture.md	# SPEC_FACTORY_REWRITE_BEGIN
+references/specification-capture.md	# SPEC_FACTORY_DRAFT_BEGIN
+references/branch-and-task-management.md	# BTM_FACTORY_PRECONDITIONS_BEGIN"
+# The paths a worker stage may leave changed (design-step D-14; the journal
+# and the job's goal file), for job 7 with goal issue-7-f2.
+FM_PATHS_ALLOWED='.decisions/issue-7.md
+.flow/goals/issue-7-f2.goal.yaml'
+# fm_gh_stub — gh replaced by a stub that logs every call to
+# $E2E_GH/calls.log and answers the reads P1's stand-in answers
+# (P1_GH_FIXTURES: auth status, api user, issue view, repo view, pr list,
+# issue list, label list); every other call is logged to unhandled.log and
+# exits 99.
+fm_gh_stub() {
+  cat > "$E2E_BIN/gh" <<'STUB'
+#!/usr/bin/env bash
+d="${E2E_GH:?}"
+printf '%s\n' "$*" >> "$d/calls.log"
+jqexpr=""; a=()
+while [ $# -gt 0 ]; do
+  case "$1" in --jq) jqexpr="$2"; shift 2 ;; *) a+=("$1"); shift ;; esac
+done
+out() { if [ -n "$jqexpr" ]; then jq -r "$jqexpr" "$1"; else cat "$1"; fi; }
+case "${a[0]:-} ${a[1]:-}" in
+  "auth status") printf '%s\n' "github.com" "  Logged in to github.com account e2e-user"; exit 0 ;;
+  "api user") out "$d/user.json"; exit ;;
+  "repo view") out "$d/repo.json"; exit ;;
+  "issue view") out "$d/issue.json"; exit ;;
+  "pr list"|"issue list"|"label list") printf '[]\n' > "$d/empty.json"; out "$d/empty.json"; exit ;;
+esac
+printf 'unhandled: %s\n' "${a[*]}" >> "$d/unhandled.log"
+exit 99
+STUB
+  chmod +x "$E2E_BIN/gh"
+  : > "$E2E_GH/calls.log"
+  : > "$E2E_GH/unhandled.log"
+  printf '%s\n' '{"nameWithOwner":"o/r","name":"r","owner":{"login":"o"},"defaultBranchRef":{"name":"main"},"url":"https://github.com/o/r"}' > "$E2E_GH/repo.json"
+  printf '%s\n' '{"login":"e2e-user"}' > "$E2E_GH/user.json"
+  printf '%s\n' '{"number":7,"title":"Factory mode","body":"Text.","state":"OPEN","labels":[],"assignees":[],"milestone":null,"comments":[]}' > "$E2E_GH/issue.json"
+  printf 'gh: a stub logging every call; it answers auth status, api user, issue view (issue 7), repo view (o/r, default branch main), pr list, issue list and label list (empty), the reads of the P1 stand-in\n' | _e2e_art
+}
+# fm_gh_bad — the logged gh calls D-24 does not allow in factory mode
+# (allowed: repo view, issue view --json state[,assignees], pr list --head,
+# auth status, api user).
+fm_gh_bad() {
+  grep -vE '^(repo view( |$)|issue view [0-9]+ .*--json (state|state,assignees|assignees,state)( |$)|pr list --head |auth status( |$)|api user( |$))' "$E2E_GH/calls.log"
+}
+# fm_gh_seed — FM-CTX2's seeding (fm_seed: the main checkout with a probe
+# record, job 7 in build with its clone, current directive FM_D7, a live
+# lease), then: the clone's origin https://github.com/o/r.git (as prepare
+# sets it to the main checkout's; the clone config the engine keeps copied
+# again); prepare's two ignore steps as _write_ignore_rules applies them
+# (fgit.ignore_lines written to .git/info/exclude, <runtime>/runs/.gitignore
+# holding *); a head commit in the clone adding src/a.txt and the job's goal
+# issue-7-f2 (active); the in/ files: issue.md, review-context.env (PR 12 at
+# the head over main), pr-feedback.md (an inline item 901, a review with a
+# review-cycle marker, a conversation item) and conflict-answers.md. Sets
+# FM_WT, FM_IO, FM_HEAD, FM_BASE and FM_GENV.
+fm_gh_seed() {
+  fm_seed
+  FM_WT=$(fm_wt 7)
+  FM_IO=$(fm_io 7)
+  _fe_in_scratch git -C "$FM_WT" remote set-url origin https://github.com/o/r.git || _e2e_result fail "set the clone's origin URL"
+  cp "$FM_WT/.git/config" "$FM_F/jobs/issue-7/clone-config/config"
+  "$(fe_python)" -I - "$E2E_ACTIVE_PLUGIN/bin" "$FM_F" "$FM_WT" <<'PY' || _e2e_result fail "applied prepare's ignore rules to the clone"
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import _flow_factory_git as fgit
+fdir, clone = sys.argv[2:4]
+_, runtime = fgit._flow_dirs(fdir)
+os.makedirs(os.path.join(clone, runtime, "runs"), exist_ok=True)
+with open(os.path.join(clone, runtime, "runs", ".gitignore"), "w", encoding="utf-8") as f:
+    f.write("*\n")
+os.makedirs(os.path.join(clone, ".git", "info"), exist_ok=True)
+with open(os.path.join(clone, ".git", "info", "exclude"), "a", encoding="utf-8") as f:
+    f.write("".join(x + "\n" for x in fgit.ignore_lines(fdir)))
+PY
+  printf 'ignore rules: %s/.git/info/exclude gains:\n%s\n' "$(fm_spell "$FM_WT")" "$(cd "$FM_WT" && tail -n 5 .git/info/exclude)" | fe_art
+  mkdir -p "$FM_WT/src" "$FM_WT/.flow/goals"
+  printf 'one\ntwo\nthree\nfour\nfive\n' > "$FM_WT/src/a.txt"
+  python3 - "$REPO_ROOT/plugins/flow/tests/fixtures/goal/valid.yaml" "$FM_WT/.flow/goals/issue-7-f2.goal.yaml" <<'PY' || _e2e_result fail "wrote the job's goal"
+import sys, yaml
+g = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+g["metadata"]["id"] = "issue-7-f2"
+g["lifecycle"]["status"] = "active"
+yaml.safe_dump(g, open(sys.argv[2], "w", encoding="utf-8"), sort_keys=False)
+PY
+  { _fe_in_scratch git -C "$FM_WT" add -f src/a.txt .flow/goals/issue-7-f2.goal.yaml \
+      && _fe_in_scratch git -C "$FM_WT" commit -q -m "head: the change"; } || _e2e_result fail "committed the head change in the clone"
+  FM_BASE=$(_fe_in_scratch git -C "$FM_WT" rev-parse main)
+  FM_HEAD=$(_fe_in_scratch git -C "$FM_WT" rev-parse HEAD)
+  fe_mask_text "$FM_BASE" '<base oid>'
+  fe_mask_text "$FM_HEAD" '<head oid>'
+  mkdir -p "$FM_IO/in" "$FM_IO/out" "$E2E_DIR/tmp"
+  # in/issue.md as the engine writes it (render_issue_md).
+  "$(fe_python)" -I - "$E2E_ACTIVE_PLUGIN/bin" "$FM_IO/in/issue.md" <<'PY' || _e2e_result fail "wrote in/issue.md"
+import sys
+sys.path.insert(0, sys.argv[1])
+import _flow_factory_text as ftext
+with open(sys.argv[2], "w", encoding="utf-8") as f:
+    text = ftext.render_issue_md([["title", "Factory mode"], ["body", "- [ ] The fences read the in/ files."]], [])
+    f.write(text if text.endswith("\n") else text + "\n")
+PY
+  printf '%s\n' PR_NUM=12 "PR_HEAD_OID=$FM_HEAD" PR_BASE_REF=main "PR_BASE_OID=$FM_BASE" LINKED_ISSUE=7 REVIEW_MODE=self \
+    REVIEW_CYCLE=2 ROUTE_CYCLE=1 MARKER_CYCLE=3 RESOLUTION_CYCLE=4 > "$FM_IO/in/review-context.env"
+  cat > "$FM_IO/in/pr-feedback.md" <<FB
+<!-- factory-pr-feedback pr=12 head=$FM_HEAD -->
+### inline 901 by @alice at 2026-12-01T10:01:00Z
+path: src/a.txt line: 4
+<<<UNTRUSTED_PR_ITEM id=901>>>
+Rename four.
+<<<END_UNTRUSTED_PR_ITEM id=901>>>
+
+### review 902 by @bob at 2026-12-01T10:00:00Z
+<<<UNTRUSTED_PR_ITEM id=902>>>
+Please fix both.
+<!-- FLOW_REVIEW_CYCLE:2 FINDINGS:[F1,F2] -->
+<<<END_UNTRUSTED_PR_ITEM id=902>>>
+
+### conversation 903 by @carol at 2026-12-01T10:03:00Z
+<<<UNTRUSTED_PR_ITEM id=903>>>
+Thanks.
+<<<END_UNTRUSTED_PR_ITEM id=903>>>
+
+FB
+  printf '### src/a.txt base=%s hunk=%s\nchoice: keep-branch\n' "$FM_BASE" "$(printf '' | _e2e_sha256_stdin)" > "$FM_IO/in/conflict-answers.md"
+  printf 'in/: issue.md, review-context.env (PR 12, head and base above, linked issue 7, review mode self, cycles 2 1 3 4), pr-feedback.md (inline 901 on src/a.txt line 4, review 902 with the marker FLOW_REVIEW_CYCLE:2 FINDINGS:[F1,F2], conversation 903), conflict-answers.md (one answer)\n' | _e2e_art
+  printf 'Body of the pull request.\n\nCloses #7\n' > "$E2E_DIR/tmp/pr-body.md"
+  : > "$E2E_DIR/tmp/rows"
+  printf '## Self-review\n\nOne finding, fixed forward.\n' > "$E2E_DIR/tmp/body.md"
+  : > "$E2E_DIR/tmp/hunk"
+  # shellcheck disable=SC2207
+  FM_GENV=($(fm_vars7) TMPDIR="$E2E_DIR/tmp")
+}
+# fm_gh_tmp <text> — a file made by mktemp directly in the fences' TMPDIR,
+# holding the text (the blocks that post or write a file take only such a
+# file, and some remove it).
+fm_gh_tmp() {
+  local f
+  f=$(mktemp "$E2E_DIR/tmp/tmp.XXXXXX")
+  printf '%s\n' "$1" > "$f"
+  printf '%s\n' "$f"
+}
+# fm_gh_one <file> <locator> <fence file> [NAME=value ...] — run one fence
+# of FM_GH1_LIST from job 7's clone with the eight worker variables, the
+# argument and the inputs the model gives it (each fence's own, below).
+# A fence that consumes a file, stores a question or names its run by the
+# time (start's FlowRun block) runs under each shell on its own with a new
+# input each time; E2E_OUT is then the first shell's.
+fm_gh_one() {
+  local rel="$1" loc="$2" src="$3" arg="" per=no keep="$E2E_REPO" sh shells="$E2E_FENCE_SHELLS" out="" first=""
+  shift 3
+  local inputs=()
+  case "$rel" in
+    commands/start.md) arg=7 ;;
+    commands/review.md|commands/address.md|skills/feedback-resolution/SKILL.md) arg=12 ;;
+  esac
+  case "$rel	$loc" in
+    *"	# PR_FACTORY_OUT_BEGIN") inputs=(PR_TITLE="Factory mode" PR_BODY_FILE="$E2E_DIR/tmp/pr-body.md") ;;
+    *"	# FINDING_POST_BLOCK_BEGIN") inputs=(REVIEW_MODE=self PR_NUM=12 CYCLE_NUMBER=3 ROUTE_CYCLE=1 FINDING_TOTAL=0
+        FINDING_ROWS_FILE="$E2E_DIR/tmp/rows" BODY_FILE="$E2E_DIR/tmp/body.md" REVIEW_RUN_PR_COMMANDS=yes) ;;
+    commands/review.md*"	# RESOLUTION_COMMENT_BLOCK_BEGIN") per=review-resolution ;;
+    *"	# REVIEW_CYCLE_MANIFEST_BLOCK_BEGIN") inputs=(REVIEW_PATH=B PR_NUM=12 CYCLE_NUMBER=3 COUNT_TOTAL=0) ;;
+    *"	# STILL_APPLIES_BLOCK_BEGIN") inputs=(PR_NUM=12 COMMENT_ID=901) ;;
+    *"	# FINDING_DISMISSED_BLOCK_BEGIN") per=dismissed ;;
+    *"	# ADDRESS_FACTORY_REPLIES_BLOCK_BEGIN") per=replies ;;
+    *"	# DISPUTED_ARRAY_BLOCK_BEGIN") inputs=(PR_NUM=12) ;;
+    *"	# ADDRESS_FACTORY_RESOLUTION_BLOCK_BEGIN") per=address-resolution ;;
+    commands/resolve.md*"	git checkout <headRefName>") inputs=(RESOLVE_TARGET=12); arg=12 ;;
+    *"	# RESOLVE_FACTORY_ANSWER_BEGIN") inputs=(CONFLICT_PATH=src/a.txt BASE_SHA="$FM_BASE" HUNK_FILE="$E2E_DIR/tmp/hunk") ;;
+    *"	# RESOLVE_FACTORY_ASK_BEGIN") per=ask ;;
+    commands/start.md"	# FLOW_RUN_BLOCK_BEGIN") per=flowrun ;;
+    *"	flow-pr-feedback.sh") inputs=(PR_NUM=12) ;;
+    *"	# SPEC_FACTORY_MARKER_BEGIN") inputs=(FACTORY_STAGE=spec) ;;
+    *"	# SPEC_FACTORY_REWRITE_BEGIN") inputs=(SPEC_BODY="Short spec." CRITERIA_BODY="- [ ] The fences read the in/ files." DESIGN_BODY="One block per step.") ;;
+    *"	# SPEC_FACTORY_DRAFT_BEGIN") per=draft ;;
+  esac
+  E2E_REPO="$FM_WT"
+  if [ "$per" = no ]; then
+    cp "$src" "$E2E_DIR/fence.sh.raw"
+    _e2e_run_code "$rel ($loc)" "$arg" "${FM_GENV[@]}" ${inputs[@]+"${inputs[@]}"} "$@"
+  else
+    for sh in $shells; do
+      case "$per" in
+        review-resolution) inputs=(PR_NUM=12 CYCLE_NUMBER=3 RES_BODY_FILE="$(fm_gh_tmp 'Resolved in this pull request.
+<!-- FLOW_RESOLUTION_CYCLE:3 RESOLVED:[F1] ESCALATED:[] DISPUTED:[] -->')") ;;
+        dismissed) inputs=(PR_NUM=12 CYCLE_NUMBER=2 FINDING_ID=F1 REASON=factually-incorrect
+            DISMISS_FILE="$(fm_gh_tmp '{"category": "logic", "location": "src/a.txt:4", "evidence": "src/a.txt:4 already reads four"}')") ;;
+        replies) inputs=(COMMENT_ID=901 REPLY_FILE="$(fm_gh_tmp 'Fixed in this cycle.')") ;;
+        address-resolution) inputs=(CYCLE_NUMBER=4 RES_BODY_FILE="$(fm_gh_tmp 'Resolved in this cycle.
+<!-- FLOW_RESOLUTION_CYCLE:4 RESOLVED:[F1] ESCALATED:[] DISPUTED:[F2] -->')") ;;
+        ask) inputs=(CONFLICT_PATH=src/a.txt BASE_SHA="$FM_BASE" HUNK_FILE="$E2E_DIR/tmp/hunk" CONFLICT_KIND=semantic
+            QUESTION_SITUATION="Both sides change line 2 of src/a.txt." QUESTION_TRIED="Read both sides; they compete."
+            OPTION_1=keep-branch OPTION_2=keep-base QUESTION_RISK="The other side's line 2 is lost.") ;;
+        draft) inputs=(SPEC_ELEMENT="non-goals" SPEC_DRAFT="No new command.") ;;
+        flowrun) inputs=(FM_FLOW_RUN_SHELL="$sh") ;;
+      esac
+      cp "$src" "$E2E_DIR/fence.sh.raw"
+      E2E_FENCE_SHELLS="$sh"
+      _e2e_run_code "$rel ($loc) under $sh" "$arg" "${FM_GENV[@]}" "${inputs[@]}" "$@"
+      [ -n "$first" ] || { first=1; out="$E2E_OUT|$E2E_ERR|$E2E_RC"; }
+    done
+    E2E_FENCE_SHELLS="$shells"
+    E2E_OUT=${out%%|*}; out=${out#*|}; E2E_ERR=${out%|*}; E2E_RC=${out##*|}
+  fi
+  E2E_REPO="$keep"
+}
+# fm_gh_in <file> <patterns> — true when the file matches one of the case
+# patterns, separated by | (a | inside a variable is not a case alternation).
+fm_gh_in() {
+  local q rest="$2|"
+  while [ -n "$rest" ]; do
+    q=${rest%%|*}; rest=${rest#*|}
+    # shellcheck disable=SC2254
+    case "$1" in $q) return 0 ;; esac
+  done
+  return 1
+}
+# fm_gh_run <what> <file pattern> [NAME=value ...] — run each entry of
+# FM_GH1_LIST whose file matches the pattern (a case pattern), each walker
+# fence holding the entry's line, with the lease written again first. Counts
+# per file go to $E2E_DIR/gh1-<what>.counts (<file> <fences run>); FM_GH_ON,
+# FM_GH_STOPS and FM_GH_MISS count the fences that printed FACTORY_MODE=on,
+# the stop line, and a FACTORY_INPUT_MISSING= line.
+fm_gh_run() {
+  local what="$1" pat="$2" f l p
+  shift 2
+  FM_GH_ON=0; FM_GH_STOPS=0; FM_GH_MISS=0; FM_GH_RAN=0
+  while IFS='	' read -r f l; do
+    fm_gh_in "$f" "$pat" || continue
+    for p in "$FM_WM/$(printf '%s' "$f" | tr '/' '%')"#*; do
+      [ -f "$p" ] && grep -qF -- "$l" "$p" || continue
+      fm_lease 7 0 > /dev/null
+      fm_gh_one "$f" "$l" "$p" "$@"
+      printf '%s\n' "$f" >> "$E2E_DIR/gh1-$what.counts"
+      FM_GH_RAN=$((FM_GH_RAN + 1))
+      printf '(%s) %s: %s: exit %s\n%s\n' "$what" "$f" "$l" "$E2E_RC" "$(printf '%s\n' "$E2E_OUT" | head -n 3)" | fe_art
+      printf '%s\n' "$E2E_OUT" | grep -qx 'FACTORY_MODE=on' && FM_GH_ON=$((FM_GH_ON + 1))
+      printf '%s\n' "$E2E_OUT" | grep -qxF "$FM_STOP" && FM_GH_STOPS=$((FM_GH_STOPS + 1))
+      printf '%s\n' "$E2E_OUT" | grep -q '^FACTORY_INPUT_MISSING=' && FM_GH_MISS=$((FM_GH_MISS + 1))
+    done
+  done <<L
+$FM_GH1_LIST
+L
+}
+# fm_gh_counts <what> <file pattern> — per file: the list's entries and the
+# fences run, one `<file> <listed> <run>` line each.
+fm_gh_counts() {
+  local f
+  printf '%s\n' "$FM_GH1_LIST" | cut -f1 | LC_ALL=C sort -u | while read -r f; do
+    fm_gh_in "$f" "$2" || continue
+    printf '%s %s %s\n' "$f" "$(printf '%s\n' "$FM_GH1_LIST" | cut -f1 | grep -cxF "$f")" \
+      "$(grep -cxF "$f" "$E2E_DIR/gh1-$1.counts" 2>/dev/null || true)"
+  done
+}
+# fm_gh_want_counts <what> <file pattern> — each file ran as many fences as
+# the list names for it.
+fm_gh_want_counts() {
+  local f n r
+  while read -r f n r; do
+    e2e_expect_equal "$n" "${r:-0}" "($1) fences of $f run in factory mode: as many as the list names"
+  done <<L
+$(fm_gh_counts "$1" "$2")
+L
+}
+
+# ---------------------------------------------------------------- FM-GH1, FM-PATHS1
+if fm_run FM-GH1 || fm_run FM-PATHS1; then
+_flow_test_begin "factory mode: every changed fence runs in a valid worker, prints FACTORY_MODE=on, stops nowhere, misses no input and makes only D-24's gh reads; the fences of start, pr, review and address leave only the journal and the goal changed (FM-GH1, FM-PATHS1, D-05, D-14, D-24)"
+fe_new fm-gh1-fences
+# Source: design-step D-24 (in factory mode the reads that stay are gh repo
+# view, issue view --json state[,assignees], pr list --head, auth status and
+# api user; no pr view, pr diff or api comments|reviews|commits|contents|files
+# call); D-05 (a fence prints FACTORY_MODE=on and runs its factory path, and
+# prints the stop line otherwise); D-14 (a build, open_pr, review or rework
+# stage may leave only <journal dir>/issue-N.md and <runtime dir>/goals/<goal
+# id>.goal.yaml changed); plan W5-1 FM-GH1 (the per-file list, the invalid
+# context case for start) and FM-PATHS1 (map-design 8.2: prepare's two
+# ignore steps applied). The fences run are FM_GH1_LIST; with FM_ONLY naming
+# FM-PATHS1 alone only start, pr, review and address run.
+fm_gh_stub
+fm_gh_seed
+FM_WM="$E2E_DIR/wm"
+fm_wm_walk "$E2E_ACTIVE_PLUGIN" "$FM_WM"
+e2e_describe "(valid) job 7's valid context from its clone: the fences of start, pr, review and address"
+fm_gh_run valid 'commands/start.md|commands/pr.md|commands/review.md|commands/address.md'
+FM_GH_A="$FM_GH_RAN $FM_GH_ON $FM_GH_STOPS $FM_GH_MISS"
+FM_PORC=$(_fe_in_scratch git -C "$FM_WT" status --porcelain=v1 --untracked-files=all)
+printf 'clone status after the fences of start, pr, review and address:\n%s\n' "$FM_PORC" | fe_art
+if fm_run FM-PATHS1; then
+  e2e_expect_equal "" "$(printf '%s\n' "$FM_PORC" | sed -n 's/^.. //p' | sed 's/^.* -> //' | grep -vxF "$FM_PATHS_ALLOWED" | grep .)" \
+    "(FM-PATHS1) paths the clone's status names outside D-14's allowed list (the journal and the job's goal file)"
+fi
+if fm_run FM-GH1; then
+  e2e_describe "(valid) the fences of commit, resolve, the two skills and the reference files"
+  fm_gh_run valid 'commands/commit.md|commands/resolve.md|skills/*|references/*'
+  FM_GH_B="$FM_GH_RAN $FM_GH_ON $FM_GH_STOPS $FM_GH_MISS"
+  FM_GH_N=$(printf '%s\n' "$FM_GH1_LIST" | grep -c .)
+  e2e_expect_equal "$FM_GH_N $FM_GH_N 0 0" "$(( ${FM_GH_A%% *} + ${FM_GH_B%% *} )) $(( $(printf '%s' "$FM_GH_A" | cut -d' ' -f2) + $(printf '%s' "$FM_GH_B" | cut -d' ' -f2) )) $(( $(printf '%s' "$FM_GH_A" | cut -d' ' -f3) + $(printf '%s' "$FM_GH_B" | cut -d' ' -f3) )) $(( $(printf '%s' "$FM_GH_A" | cut -d' ' -f4) + $(printf '%s' "$FM_GH_B" | cut -d' ' -f4) ))" \
+    "(valid) fences run, fences printing FACTORY_MODE=on, fences printing the stop line, fences printing FACTORY_INPUT_MISSING="
+  fm_gh_counts valid '*' | _e2e_art
+  fm_gh_want_counts valid '*'
+  printf 'gh calls (union):\n%s\n' "$(LC_ALL=C sort -u "$E2E_GH/calls.log")" | fe_art
+  e2e_expect_equal "" "$(fm_gh_bad | LC_ALL=C sort -u)" "(valid) gh calls outside D-24's allowed reads"
+  e2e_expect_equal "" "$(cat "$E2E_GH/unhandled.log")" "(valid) gh calls the stub could not answer"
+  e2e_describe "(invalid) start's fences with a directive that is not the job's current one: none prints FACTORY_MODE=on"
+  : > "$E2E_GH/calls.log"
+  FM_GENV_KEEP=("${FM_GENV[@]}")
+  FM_GENV=("${FM_GENV[@]/FLOW_FACTORY_DIRECTIVE=$FM_D7/FLOW_FACTORY_DIRECTIVE=issue-7-j1-build-9}")
+  fm_gh_run invalid 'commands/start.md'
+  e2e_expect_equal "4 0 4" "$FM_GH_RAN $FM_GH_ON $FM_GH_STOPS" "(invalid) start's fences run, fences printing FACTORY_MODE=on, fences printing the stop line"
+  e2e_expect_equal "" "$(cat "$E2E_GH/calls.log")" "(invalid) gh calls"
+  FM_GENV=("${FM_GENV_KEEP[@]}")
+fi
+fi
+
+# ---------------------------------------------------------------- FM-GH2
+# Every gh call written in the commands a worker runs and the skills they
+# load, each with its class (plan W5-1 FM-GH2), written by hand from those
+# files. Each entry is <file> TAB <class> TAB <call: gh, its command and,
+# when it is a word, its subcommand> TAB <count> TAB <where>:
+#   a  one of D-24's reads, which P1's stand-in answers (repo view, issue
+#      view --json state[,assignees], pr list --head, auth status, api user);
+#      where is -
+#   b  inside a fence factory mode replaces: where is the line FM_WM_FENCES
+#      names that fence by
+#   c  inside a step whose factory-mode sentence says it is not run: where is
+#      <a line that starts the step> | <the first line after it>; a call on a
+#      code line of a ! fence is never c, because Claude Code runs every !
+#      fence of a command when it loads it
+#   d  a row of the file's Tier Classification table, which names an action
+#      and runs nothing; where is -
+# The scan gives each call it finds to the first entry, in the order b, c,
+# d, a, whose file and call match and whose class holds there; a call no
+# entry takes fails, and so does an entry that takes more or fewer calls
+# than its count.
+FM_GH2_FILES="commands/start.md commands/pr.md commands/review.md commands/address.md commands/commit.md commands/resolve.md skills/specification-capture/SKILL.md skills/branch-and-task-management/SKILL.md skills/feedback-resolution/SKILL.md skills/merge-conflict-resolution/SKILL.md skills/goal-contract-capture/SKILL.md references/specification-capture.md references/branch-and-task-management.md references/feedback-resolution.md"
+FM_GH2_LIST='commands/start.md	b	gh auth status	1	PREFLIGHT_STATE=BLOCKED
+commands/start.md	b	gh issue view	1	PREFLIGHT_STATE=BLOCKED
+commands/start.md	b	gh repo view	3	### Issue Reference
+commands/start.md	b	gh issue view	2	### Issue Reference
+commands/start.md	b	gh api	2	### Issue Reference
+commands/start.md	c	gh issue edit	1	[ask: decision] If zero acceptance criteria found | Only after every criterion shows PASS
+commands/start.md	c	gh issue edit	1	**Assign the issue** | **FlowGoal auto-creation
+commands/start.md	d	gh issue edit	1	-
+commands/pr.md	b	gh repo view	2	# REVIEW_EXCEPTIONS_BLOCK_BEGIN
+commands/pr.md	b	gh issue view	1	# REVIEW_EXCEPTIONS_BLOCK_BEGIN
+commands/pr.md	b	gh pr list	1	# REVIEW_EXCEPTIONS_BLOCK_BEGIN
+commands/pr.md	c	gh pr create	1	9. **Push** | 10. **Create PR**
+commands/pr.md	c	gh pr create	2	10. **Create PR** | 11. **Suggest reviewers**
+commands/pr.md	c	gh pr view	2	12. **Verify** | 13. **Manifest emit**
+commands/pr.md	c	gh repo view	1	13. **Manifest emit** | ### Blocks named by steps 8 and 9
+commands/pr.md	c	gh pr view	1	13. **Manifest emit** | ### Blocks named by steps 8 and 9
+commands/pr.md	c	gh pr list	1	13. **Manifest emit** | ### Blocks named by steps 8 and 9
+commands/pr.md	c	gh issue list	1	13. **Manifest emit** | ### Blocks named by steps 8 and 9
+commands/pr.md	d	gh pr create	1	-
+commands/commit.md	b	gh repo view	1	### Recent Commits (for style)
+commands/commit.md	b	gh issue view	1	### Recent Commits (for style)
+commands/resolve.md	b	gh repo view	1	git checkout <headRefName>
+commands/resolve.md	b	gh pr view	1	git checkout <headRefName>
+commands/resolve.md	a	gh auth status	1	-
+commands/review.md	b	gh repo view	4	# FLOWGOAL_BLOCK_BEGIN
+commands/review.md	b	gh pr view	3	# FLOWGOAL_BLOCK_BEGIN
+commands/review.md	b	gh pr checkout	2	# FLOWGOAL_BLOCK_BEGIN
+commands/review.md	b	gh api	2	# FLOWGOAL_BLOCK_BEGIN
+commands/review.md	b	gh pr diff	1	# FLOWGOAL_BLOCK_BEGIN
+commands/review.md	b	gh repo view	1	# PREVIOUS_CYCLES_BLOCK_BEGIN
+commands/review.md	b	gh api	3	# PREVIOUS_CYCLES_BLOCK_BEGIN
+commands/review.md	b	gh api user	1	# PREVIOUS_CYCLES_BLOCK_BEGIN
+commands/review.md	b	gh repo view	2	# REVIEW_CHECKOUT_BLOCK_BEGIN
+commands/review.md	b	gh pr view	2	# REVIEW_CHECKOUT_BLOCK_BEGIN
+commands/review.md	b	gh api user	1	# REVIEW_CHECKOUT_BLOCK_BEGIN
+commands/review.md	b	gh pr checkout	2	# REVIEW_CHECKOUT_BLOCK_BEGIN
+commands/review.md	b	gh auth git-credential	1	# REVIEW_CHECKOUT_BLOCK_BEGIN
+commands/review.md	b	gh repo view	1	# REVIEW_MODE_BLOCK_BEGIN
+commands/review.md	b	gh pr view	1	# REVIEW_MODE_BLOCK_BEGIN
+commands/review.md	b	gh api user	1	# REVIEW_MODE_BLOCK_BEGIN
+commands/review.md	b	gh issue create	1	gh issue create --title "{title}"
+commands/review.md	b	gh repo view	1	# FINDING_POST_BLOCK_BEGIN
+commands/review.md	b	gh pr review	1	# FINDING_POST_BLOCK_BEGIN
+commands/review.md	b	gh repo view	1	# RESOLUTION_COMMENT_BLOCK_BEGIN
+commands/review.md	b	gh pr comment	1	# RESOLUTION_COMMENT_BLOCK_BEGIN
+commands/review.md	b	gh repo view	1	# REVIEW_CYCLE_MANIFEST_BLOCK_BEGIN
+commands/review.md	c	gh issue view	2	Read the issue text — `gh issue view <LINKED_ISSUE> | RISK_MAP=<area>|<plausible wrong version>
+commands/review.md	c	gh pr diff	1	The goal hunk comes from the file list the section already fetched | Then get the pull request
+commands/review.md	c	gh api	1	The goal hunk comes from the file list the section already fetched | Then get the pull request
+commands/review.md	c	gh pr checkout	1	### Path A: Agent Teams | ### Path B: Single Session
+commands/review.md	c	gh pr view	1	Path B agents carry no `model` parameter | In factory mode (`FACTORY_MODE=on` above): give every
+commands/review.md	c	gh pr diff	1	Path B agents carry no `model` parameter | In factory mode (`FACTORY_MODE=on` above): give every
+commands/review.md	c	gh api	1	Path B agents carry no `model` parameter | In factory mode (`FACTORY_MODE=on` above): give every
+commands/review.md	c	gh pr review	1	## Phase 4: VERIFY | 1. **TaskList**: Confirm all review facets complete
+commands/review.md	c	gh pr review	4	- In factory mode (`FACTORY_MODE=on` above) the two tasks below | - On an external review, LOW-confidence
+commands/review.md	c	gh pr comment	2	- In factory mode (`FACTORY_MODE=on` above) the two tasks below | - On an external review, LOW-confidence
+commands/review.md	c	gh pr comment	1	the block posts nothing. It writes the body to | comment URL). If it is non-zero
+commands/review.md	d	gh pr checkout	1	-
+commands/review.md	d	gh pr review	1	-
+commands/review.md	d	gh pr comment	1	-
+commands/review.md	a	gh repo view	2	-
+commands/address.md	b	gh repo view	3	# INLINE_COMMENTS_BLOCK_BEGIN
+commands/address.md	b	gh pr view	1	# INLINE_COMMENTS_BLOCK_BEGIN
+commands/address.md	b	gh api	4	# INLINE_COMMENTS_BLOCK_BEGIN
+commands/address.md	b	gh repo view	1	# STILL_APPLIES_BLOCK_BEGIN
+commands/address.md	b	gh api	1	# STILL_APPLIES_BLOCK_BEGIN
+commands/address.md	b	gh repo view	1	"### Review Cycle"
+commands/address.md	b	gh pr view	1	"### Review Cycle"
+commands/address.md	b	gh repo view	1	# FINDING_DISMISSED_BLOCK_BEGIN
+commands/address.md	b	gh issue create	1	gh issue create --title "{title}"
+commands/address.md	b	gh repo view	1	# DISPUTED_ARRAY_BLOCK_BEGIN
+commands/address.md	c	gh pr checkout	3	`gh pr checkout` stays inline | Pre-resolve check
+commands/address.md	c	gh repo view	1	`gh pr checkout` stays inline | Pre-resolve check
+commands/address.md	c	gh pr comment	2	subject: "Post resolution comment" | Group related feedback.
+commands/address.md	c	gh repo view	1	8. **Reply to individual review comments** | 9. **Post resolution comment**
+commands/address.md	c	gh api	1	8. **Reply to individual review comments** | 9. **Post resolution comment**
+commands/address.md	c	gh repo view	1	9. **Post resolution comment** | 10. **Update the PR body**
+commands/address.md	c	gh pr comment	2	9. **Post resolution comment** | 10. **Update the PR body**
+commands/address.md	c	gh repo view	1	10. **Update the PR body** | 11. **TaskList**
+commands/address.md	c	gh pr view	2	10. **Update the PR body** | 11. **TaskList**
+commands/address.md	c	gh pr edit	2	10. **Update the PR body** | 11. **TaskList**
+commands/address.md	c	gh pr edit	2	12. **Conditional re-request review** | [ask: decision] If cycle >= `reviewCycleLimit`
+skills/branch-and-task-management/SKILL.md	b	gh repo view	1	BTM_GO=factory
+skills/branch-and-task-management/SKILL.md	c	gh issue view	2	## Issue Context Loading | ## Impact Analysis
+skills/feedback-resolution/SKILL.md	c	gh pr comment	2	## Verify and Re-Request | (end of file)
+skills/feedback-resolution/SKILL.md	c	gh pr edit	2	## Verify and Re-Request | (end of file)'
+# fm_gh2_scan <plugin root> — the scan: one line per entry whose count is not
+# met, one per call no entry takes, then `calls=<n> entries=<n>`.
+fm_gh2_scan() {
+  "$(fe_python)" -I - "$1" "$FM_GH2_LIST" "$FM_WM_FENCES" $FM_GH2_FILES <<'PY'
+import os, re, sys
+root, listed, wm = sys.argv[1:4]
+rels = sys.argv[4:]
+GROUPS = ("agent-task alias api attestation auth browse cache co codespace completion config copilot extension gist "
+          "gpg-key issue label org pr preview project release repo ruleset run search secret ssh-key status variable workflow").split()
+CALL = re.compile(r"(?<![A-Za-z0-9_./$-])gh +(%s)\b( +([a-z][a-z-]*)\b)?" % "|".join(map(re.escape, GROUPS)))
+ALLOWED = re.compile(r"^gh +(repo +view\b|auth +status\b|api +user\b|pr +list\b.*--head\b|issue +view\b.*--json[ =]+(state|state,assignees|assignees,state)\b(?![,\w]))")
+FACTORY = re.compile(r"factory mode", re.I)
+SKIP = re.compile(r"not run|run no |skip|instead|nothing is posted|posts? nothing|\bno [^.]*`gh ", re.I)
+wm_set = [tuple(l.split("\t")) for l in wm.split("\n") if l.strip()]
+ents = []
+for l in listed.split("\n"):
+    if not l.strip():
+        continue
+    f, c, k, n, w = l.split("\t")
+    ents.append({"file": f, "cls": c, "call": k, "want": int(n), "where": w, "got": 0, "line": l})
+calls = 0
+problems = []
+for rel in rels:
+    path = os.path.join(root, rel)
+    lines = open(path, encoding="utf-8").read().split("\n")
+    fence_of, fences, i = {}, [], 0
+    heading = {}
+    cur = None
+    while i < len(lines):
+        m = re.match(r"^([ \t]*)```(\S*)[ \t]*$", lines[i])
+        if m:
+            start, kind = i, m.group(2)
+            i += 1
+            while i < len(lines) and not re.match(r"^[ \t]*```[ \t]*$", lines[i]):
+                fence_of[i] = len(fences)
+                heading[i] = cur
+                i += 1
+            fences.append((start, i, kind, "\n".join(lines[start + 1:i])))
+            i += 1
+            continue
+        if re.match(r"^#{1,6} ", lines[i]):
+            cur = lines[i].strip()
+        heading[i] = cur
+        i += 1
+    def span(where):
+        a, b = where.split(" | ", 1)
+        s = next((j for j, l in enumerate(lines) if a in l), None)
+        if s is None:
+            return None
+        e = len(lines) if b == "(end of file)" else next((j for j in range(s + 1, len(lines)) if b in lines[j]), None)
+        return (s, e) if e is not None else None
+    def holds(e, j, text):
+        cls = e["cls"]
+        fi = fence_of.get(j)
+        if cls == "b":
+            if fi is None or (rel, e["where"]) not in wm_set:
+                return False
+            _, _, kind, body = fences[fi]
+            return kind in ("!", "bash") and "flow-worker-mode.sh" in body and e["where"] in body
+        if cls == "c":
+            sp = span(e["where"])
+            if sp is None or not sp[0] <= j < sp[1]:
+                return False
+            if fi is not None and fences[fi][2] == "!" and not lines[j].lstrip().startswith("#"):
+                return False
+            return any(FACTORY.search(lines[x]) and SKIP.search(lines[x]) for x in range(sp[0], sp[1]))
+        if cls == "d":
+            return fi is None and lines[j].lstrip().startswith("|") and heading.get(j) == "## Tier Classification"
+        if cls == "a":
+            return bool(ALLOWED.match(text))
+        return False
+    order = {"b": 0, "c": 1, "d": 2, "a": 3}
+    cands_all = sorted((e for e in ents if e["file"] == rel), key=lambda e: order.get(e["cls"], 9))
+    for j, l in enumerate(lines):
+        for m in CALL.finditer(l):
+            calls += 1
+            key = "gh " + m.group(1) + (" " + m.group(3) if m.group(3) else "")
+            text = l[m.start():]
+            if fence_of.get(j) is None:
+                text = text.split("`", 1)[0]
+            for e in cands_all:
+                if e["call"] == key and holds(e, j, text):
+                    e["got"] += 1
+                    break
+            else:
+                problems.append("in no class: %s:%d: %s" % (rel, j + 1, text.strip()[:100]))
+for e in ents:
+    if e["got"] != e["want"]:
+        problems.append("entry takes %d calls, its count is %d: %s" % (e["got"], e["want"], e["line"].replace("\t", " | ")))
+for p in problems:
+    print(p)
+print("calls=%d entries=%d" % (calls, len(ents)))
+PY
+}
+
+if fm_run FM-GH2; then
+_flow_test_begin "factory mode: every gh call written in the commands a worker runs and the skills they load is a D-24 read, inside a fence factory mode replaces, in a step factory mode does not run, or a tier-table row, as the hand-written list says (FM-GH2, D-24)"
+e2e_new fm-gh2-classes
+# Source: plan W5-1 FM-GH2 (the classes; the expected list written by hand
+# from start.md, pr.md, review.md, address.md, commit.md and the skills they
+# load; a new gh call in no class fails); design-step D-24 (the allowed
+# reads); D-25 (a ! fence runs when the command loads, so its calls are
+# never in a skipped step); FM_WM_FENCES (the fences factory mode replaces).
+# resolve.md is scanned too: /flow:resolve is a factory stage (W4-5).
+e2e_describe "the files: $FM_GH2_FILES; the list: $(printf '%s\n' "$FM_GH2_LIST" | grep -c .) entries"
+FM_GH2_OUT=$(fm_gh2_scan "$E2E_ACTIVE_PLUGIN")
+printf '%s\n' "$FM_GH2_OUT" | _e2e_art
+e2e_expect_equal "" "$(printf '%s\n' "$FM_GH2_OUT" | grep -v '^calls=')" "gh calls in no class, and entries whose count is not met"
+e2e_expect_equal "calls=$(printf '%s\n' "$FM_GH2_LIST" | cut -f4 | awk '{ s += $1 } END { print s + 0 }') entries=$(printf '%s\n' "$FM_GH2_LIST" | grep -c .)" "$(printf '%s\n' "$FM_GH2_OUT" | grep '^calls=')" "the gh calls the scan found and the entries it read: as many as the list counts and holds"
+e2e_expect_equal yes "$([ "$(printf '%s\n' "$FM_GH2_LIST" | grep -c .)" -ge 80 ] && echo yes || echo no)" "the list holds its entries (a quote inside it would cut it short)"
+# The scan itself: a plugin copy whose address.md step 12 gains a prose
+# line with a gh pr view of the body and no factory-mode sentence of its own.
+e2e_describe "the scan on a plugin copy whose address.md step 12 gains the line: Read the body first with gh pr view --json body."
+e2e_copy_plugin "$E2E_PLUGIN_DIR" "$E2E_DIR/plugin" || _e2e_result fail "copied the plugin"
+"$(fe_python)" -I - "$E2E_DIR/plugin/commands/address.md" <<'PY' || _e2e_result fail "edited the copy's address.md"
+import sys
+p = sys.argv[1]
+t = open(p, encoding="utf-8").read()
+a = "12. **Conditional re-request review**:\n"
+assert t.count(a) == 1
+t = t.replace(a, a + "\n    Read the body first with `gh pr view --json body`.\n", 1)
+open(p, "w", encoding="utf-8").write(t)
+PY
+FM_GH2_NEG=$(fm_gh2_scan "$E2E_DIR/plugin")
+printf '%s\n' "$FM_GH2_NEG" | _e2e_art
+e2e_expect_equal "in no class: commands/address.md: gh pr view --json body" "$(printf '%s\n' "$FM_GH2_NEG" | grep -v '^calls=' | sed 's/:[0-9]*: /: /')" "the scan names the new call and nothing else"
+e2e_expect_equal 1 "$(printf '%s\n' "$FM_GH2_NEG" | grep -c '^calls=')" "the scan of the copy ran to its end"
+fi
+
+# ---------------------------------------------------------------- FM-IFACE1
+# The factory interface (map-design 10.4; plan W5-1 FM-IFACE1): the in/ files
+# and FLOW_FACTORY_* variables references/flow-factory.md names, against
+# (a) what the engine writes: the variables worker_env sets (its own
+# assignment and the slot names it takes from jobs.slot_env), job.env, which
+# rewrite_in writes, and every file the engine writes into J/in-copies/,
+# which rewrite_in copies into in/; plus the files the reference marks as
+# written by phase 1f or 1g; and (b) what the commands, the skills, the
+# skills' reference files and the stage prompts name. The names no command
+# reads, each with its reason, are FM_IFACE_UNREAD.
+FM_IFACE_UNREAD='in/job.env	the same four values reach a command as variables (references/flow-factory.md, in/job.env)
+FLOW_FACTORY_MAIN	read by context --mode, await and the hooks to find the main checkout; a command reads the mode, not this
+FLOW_FACTORY_PORT_BASE	a worker slot'"'"'s first port, for the project'"'"'s own servers and tests (jobs.slot_env)
+FLOW_FACTORY_SLOT	the worker slot index, for the project'"'"'s own servers and tests (jobs.slot_env)'
+if fm_run FM-IFACE1; then
+_flow_test_begin "factory mode: the in/ files and FLOW_FACTORY_* variables references/flow-factory.md names are the ones the engine writes and the ones the commands read (FM-IFACE1)"
+e2e_new fm-iface1-interface
+# Source: map-design 10.4 (the interface list against what the engine writes
+# and what the commands read); plan W5-1 FM-IFACE1; references/flow-factory.md
+# (the tables of "The in/ files" and "FLOW_FACTORY_* variables").
+e2e_describe "references/flow-factory.md's tables; bin/_flow_factory*.py read with ast; commands/, skills/, references/specification-capture.md, references/branch-and-task-management.md and templates/factory/ searched for the names"
+"$(fe_python)" -I - "$E2E_ACTIVE_PLUGIN" "$FM_IFACE_UNREAD" > "$E2E_DIR/iface.out" <<'PY' || _e2e_result fail "read the interface names"
+import ast, glob, os, re, sys
+root, unread_text = sys.argv[1:3]
+doc = open(os.path.join(root, "references", "flow-factory.md"), encoding="utf-8").read()
+doc_files, marked = set(), set()
+for m in re.finditer(r"^\| `in/([a-z-]+\.[a-z]+)` \|([^|]*)\|", doc, re.M):
+    doc_files.add("in/" + m.group(1))
+    if re.search(r"\bphase 1[fg]\b", m.group(2)):
+        marked.add("in/" + m.group(1))
+doc_vars = set(re.findall(r"^\| `(FLOW_FACTORY_[A-Z_]+)` \|", doc, re.M))
+bins = sorted(glob.glob(os.path.join(root, "bin", "_flow_factory*.py")))
+trees = {os.path.basename(p): ast.parse(open(p, encoding="utf-8").read()) for p in bins}
+def func(tree, name):
+    return next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name)
+def is_join(n):
+    return isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "join"
+def consts(n):
+    return [a.value for a in n.args if isinstance(a, ast.Constant) and isinstance(a.value, str)]
+launch = trees["_flow_factory_launch.py"]
+we = func(launch, "worker_env")
+eng_vars = set()
+for n in ast.walk(we):
+    if isinstance(n, ast.Dict):
+        eng_vars |= {k.value for k in n.keys if isinstance(k, ast.Constant) and str(k.value).startswith("FLOW_FACTORY_")}
+calls_slot = any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "slot_env" for n in ast.walk(we))
+if calls_slot:
+    for n in ast.walk(trees["_flow_factory_jobs.py"]):
+        if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "SLOT_NAMES" for t in n.targets):
+            eng_vars |= {e.value for e in n.value.elts if str(e.value).startswith("FLOW_FACTORY_")}
+eng_files = set()
+for n in ast.walk(func(launch, "rewrite_in")):
+    if is_join(n):
+        eng_files |= {"in/" + c for c in consts(n) if re.match(r"^[a-z-]+\.[a-z]+$", c)}
+for name, tree in trees.items():
+    for fn in [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]:
+        copies = set()
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Assign) and is_join(n.value) and consts(n.value)[-1:] == ["in-copies"]:
+                copies |= {t.id for t in n.targets if isinstance(t, ast.Name)}
+            if isinstance(n, ast.Assign) and isinstance(n.value, ast.Attribute) and n.value.attr == "jdir":
+                pass
+        for n in ast.walk(fn):
+            if not is_join(n):
+                continue
+            args = n.args
+            for k, a in enumerate(args[:-1]):
+                nxt = args[k + 1]
+                after_copies = (isinstance(a, ast.Constant) and a.value == "in-copies") or (isinstance(a, ast.Name) and a.id in copies)
+                if after_copies and isinstance(nxt, ast.Constant) and isinstance(nxt.value, str) and re.match(r"^[a-z-]+\.[a-z]+$", nxt.value):
+                    eng_files.add("in/" + nxt.value)
+used = set()
+for p in (glob.glob(os.path.join(root, "commands", "*.md")) + glob.glob(os.path.join(root, "skills", "*", "SKILL.md"))
+          + [os.path.join(root, "references", "specification-capture.md"), os.path.join(root, "references", "branch-and-task-management.md")]
+          + glob.glob(os.path.join(root, "templates", "factory", "*.md"))):
+    used |= set(re.findall(r"(?<![A-Za-z0-9_.-])(FLOW_FACTORY_[A-Z][A-Z_]*[A-Z]|in/[a-z-]+\.[a-z]+)", open(p, encoding="utf-8").read()))
+unread = {l.split("\t")[0] for l in unread_text.split("\n") if l.strip()}
+doc_all = doc_files | doc_vars
+print("doc files: " + " ".join(sorted(doc_files)))
+print("doc variables: " + " ".join(sorted(doc_vars)))
+print("marked 1f/1g: " + " ".join(sorted(marked)))
+print("engine files: " + " ".join(sorted(eng_files)))
+print("engine variables: " + " ".join(sorted(eng_vars)))
+print("named by commands, skills and prompts: " + " ".join(sorted(used)))
+print("CHECK files doc minus engine and 1f/1g: " + " ".join(sorted(doc_files - (eng_files | marked))))
+print("CHECK files engine and 1f/1g minus doc: " + " ".join(sorted((eng_files | marked) - doc_files)))
+print("CHECK variables doc minus engine: " + " ".join(sorted(doc_vars - eng_vars)))
+print("CHECK variables engine minus doc: " + " ".join(sorted(eng_vars - doc_vars)))
+print("CHECK named but not in the doc: " + " ".join(sorted(used - doc_all)))
+print("CHECK in the doc, not named, not in the unread list: " + " ".join(sorted(doc_all - used - unread)))
+print("CHECK in the unread list but named or not in the doc: " + " ".join(sorted(unread & used | unread - doc_all)))
+PY
+FM_IF_OUT=$(cat "$E2E_DIR/iface.out")
+printf '%s\n' "$FM_IF_OUT" | _e2e_art
+printf 'names no command reads:\n%s\n' "$FM_IFACE_UNREAD" | _e2e_art
+e2e_expect_equal yes "$(printf '%s\n' "$FM_IF_OUT" | grep -q '^engine variables: FLOW_FACTORY_' && printf '%s\n' "$FM_IF_OUT" | grep -q '^engine files: in/' && echo yes || echo no)" "the ast read found variables and files"
+for FM_C in "files doc minus engine and 1f/1g" "files engine and 1f/1g minus doc" "variables doc minus engine" "variables engine minus doc" \
+    "named but not in the doc" "in the doc, not named, not in the unread list" "in the unread list but named or not in the doc"; do
+  e2e_expect_equal "CHECK $FM_C: " "$(printf '%s\n' "$FM_IF_OUT" | grep -F "CHECK $FM_C: ")" "$FM_C"
+done
+fi
+
+# ---------------------------------------------------------------- FM-ENV1
+if fm_run FM-ENV1; then
+_flow_test_begin "factory mode: the .env files the engine writes hold one KEY=value line each, with the names and shapes references/flow-factory.md lists, in its order (FM-ENV1)"
+fe_new fm-env1-files
+# Source: references/flow-factory.md "### in/job.env" (one NAME=value line
+# each, LF ends, FLOW_FACTORY_JOB_KEY, FLOW_FACTORY_ISSUE,
+# FLOW_FACTORY_BRANCH, FLOW_FACTORY_GOAL_ID in that order, a null value
+# empty) and "### in/review-context.env" (one KEY=value line per key, the
+# ten keys of its table, each with its shape); plan W5-1 FM-ENV1. The .env
+# files the engine writes, read with ast: job.env (job_env_text, through
+# rewrite_in and prepare) and review-context.env (the P1 probe's
+# p1_review_inputs; phase 1f writes it for a real job).
+e2e_describe "bin/_flow_factory*.py read for the .env names it writes; job_env_text for a job with a goal id and one without; p1_review_inputs into a scratch io folder"
+mkdir -p "$E2E_DIR/io/in"
+"$(fe_python)" -I - "$E2E_ACTIVE_PLUGIN" "$E2E_DIR/io" > "$E2E_DIR/env.out" <<'PY' || _e2e_result fail "read the .env files"
+import ast, glob, os, re, sys
+root, io = sys.argv[1:3]
+sys.path.insert(0, os.path.join(root, "bin"))
+doc = open(os.path.join(root, "references", "flow-factory.md"), encoding="utf-8").read()
+def section(h):
+    return re.search(r"^### %s\n(.*?)(?=^#{2,3} )" % re.escape(h), doc, re.M | re.S).group(1)
+job_names = re.findall(r"`(FLOW_FACTORY_[A-Z_]+)`", section("in/job.env"))
+rc = section("in/review-context.env")
+shapes = []
+for m in re.finditer(r"^\| `([A-Z_]+)` \| ([^|]+) \|", rc, re.M):
+    cell = m.group(2).strip()
+    if cell.startswith("`^"):
+        shapes.append((m.group(1), re.compile(cell.strip("`").replace("\\|", "|"))))
+    else:
+        shapes.append((m.group(1), set(re.findall(r"`([^`]+)`", cell))))
+names = set()
+for p in sorted(glob.glob(os.path.join(root, "bin", "_flow_factory*.py"))):
+    for n in ast.walk(ast.parse(open(p, encoding="utf-8").read())):
+        if isinstance(n, ast.Constant) and isinstance(n.value, str) and re.match(r"^[a-z-]+\.env$", n.value):
+            names.add(n.value)
+print("env files written: " + " ".join(sorted(names)))
+print("job.env names in the reference: " + " ".join(job_names))
+LINE = re.compile(r"^([A-Z_][A-Z0-9_]*)=([^\n\r\0]*)$")
+def check(label, text, want):
+    bad = []
+    if not text.endswith("\n"):
+        bad.append("no LF at the end")
+    lines = text[:-1].split("\n") if text.endswith("\n") else text.split("\n")
+    got = []
+    for l in lines:
+        m = LINE.match(l)
+        if not m:
+            bad.append("not KEY=value: %r" % l)
+            continue
+        got.append((m.group(1), m.group(2)))
+    if [k for k, _ in got] != want:
+        bad.append("names %s" % " ".join(k for k, _ in got))
+    print("%s: %s" % (label, "; ".join(bad) if bad else "ok"))
+    return dict(got)
+import _flow_factory_launch as fl
+v = check("job.env, a job with a goal id", fl.job_env_text({"key": "issue-7-j1", "issue": 7, "branch": "feature/issue-7-x-2", "goal_id": "issue-7-f2"}), job_names)
+print("job.env values: " + " ".join("%s=%s" % kv for kv in v.items()))
+v = check("job.env, a job with no goal id", fl.job_env_text({"key": "issue-7-j1", "issue": 7, "branch": "feature/issue-7-x-2", "goal_id": None}), job_names)
+print("job.env goal id when null: [%s]" % v.get("FLOW_FACTORY_GOAL_ID"))
+import _flow_factory as ff
+ff.p1_review_inputs(io, "a" * 40, "b" * 40)
+text = open(os.path.join(io, "in", "review-context.env"), encoding="utf-8").read()
+v = check("review-context.env of the P1 probe", text, [k for k, _ in shapes])
+for k, s in shapes:
+    ok = bool(s.match(v.get(k, ""))) if hasattr(s, "match") else v.get(k) in s
+    if not ok:
+        print("review-context.env %s=%s does not have its shape" % (k, v.get(k)))
+print("review-context.env shapes checked: %d" % len(shapes))
+PY
+FM_ENV_OUT=$(cat "$E2E_DIR/env.out")
+printf '%s\n' "$FM_ENV_OUT" | _e2e_art
+e2e_expect_equal "env files written: job.env review-context.env
+job.env names in the reference: FLOW_FACTORY_JOB_KEY FLOW_FACTORY_ISSUE FLOW_FACTORY_BRANCH FLOW_FACTORY_GOAL_ID
+job.env, a job with a goal id: ok
+job.env values: FLOW_FACTORY_JOB_KEY=issue-7-j1 FLOW_FACTORY_ISSUE=7 FLOW_FACTORY_BRANCH=feature/issue-7-x-2 FLOW_FACTORY_GOAL_ID=issue-7-f2
+job.env, a job with no goal id: ok
+job.env goal id when null: []
+review-context.env of the P1 probe: ok
+review-context.env shapes checked: 10" "$FM_ENV_OUT" "the .env files the engine writes, their names, order and shapes"
 fi
 
 # ---------------------------------------------------------------- FM-OFF1

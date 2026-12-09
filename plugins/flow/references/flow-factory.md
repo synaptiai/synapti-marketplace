@@ -90,6 +90,7 @@ resume, `rewrite_in` (`bin/_flow_factory_launch.py`) makes `<io_dir>/in/` hold e
 | `in/issue.md` | `effect_issue_md` (`bin/_flow_factory_next.py`): the issue's spec-input set, each item quoted inside an `<<<UNTRUSTED_ISSUE_...>>>` fence, then the other comments listed by author, date and length | start.md EXPLORE (:171-189, the `gh issue view` and comment reads, :184); pr.md Phase 1 (:118); commit.md (:92); branch-and-task-management (:31); the spec stage prompt |
 | `in/intake.json` | `effect_accept` (`bin/_flow_factory_intake.py`, on the intake accept): the intake judge's reply | the spec stage prompt (`templates/factory/spec.prompt.md`) |
 | `in/job.env` | `job_env_text` through `rewrite_in` at every launch, and prepare when it makes the io folder (`bin/_flow_factory_prepare.py`) | no command reads it; the same four values reach a command as variables, which `context --mode` check 8 compares with `job.json` |
+| `in/spec-change.md` | row 16's `spec_redraft` effect (`bin/_flow_factory_next.py`): the person's change request for a redraft, quoted inside an `<<<UNTRUSTED_ISSUE_SPEC_CHANGE>>>` fence; the `spec_record` effect of rows 13 and 14 removes it | the spec stage prompt (`templates/factory/spec.prompt.md`), which applies it to the redraft |
 | `in/verdict-feedback.md` | the verdict step (see *The verdict step*), after a FAIL or NEEDS-HUMAN-REVIEW | start.md Phase 4 step 6 in factory mode (before :1053, `VERDICT_JUDGE_BLOCK`); the resume prompt's verdict line |
 | `in/review-context.env` | phase 1f (no engine writer in phase 1d; tests and the P1 probe write it by hand) | review.md: the PR context `!` fence (PR facts, linked issue, goal path, the exceptions base, Previous Reviews, Diff Files), `PREVIOUS_CYCLES_BLOCK` (cycles), `REVIEW_CHECKOUT_BLOCK` (`PR_HEAD_OID`), `REVIEW_MODE_BLOCK`, `REVIEW_CYCLE_MANIFEST_BLOCK` (`LINKED_ISSUE`); address.md: the Phase 1 `!` fence (PR facts, exceptions base), the Review Cycle `!` fence, `FINDING_DISMISSED_BLOCK` and `DISPUTED_ARRAY_BLOCK` (`LINKED_ISSUE`); `flow-pr-linked-issue.sh --linked-issue` is called by review.md's PR context fence and `REVIEW_CYCLE_MANIFEST_BLOCK`, and by address.md's `FINDING_DISMISSED_BLOCK` and `DISPUTED_ARRAY_BLOCK` |
 | `in/pr-feedback.md` | phase 1f (no engine writer in phase 1d; tests and the P1 probe write it by hand) | review.md: the PR context `!` fence (header check, Previous Reviews); address.md: the Phase 1 `!` fence (header check, the item rows, Review-Cycle Findings), `STILL_APPLIES_BLOCK` (an inline item by id); feedback-resolution's Collect fence (header check, then the file) |
@@ -198,7 +199,7 @@ FAIL or NEEDS-HUMAN-REVIEW: a PASS removes it, and so does the first launch of a
 ## FLOW_FACTORY_* variables
 
 `worker_env` (`bin/_flow_factory_launch.py`) builds the worker environment from nothing and sets
-eight factory variables:
+eight factory variables, and the two slot variables of a job that holds a worker slot:
 
 | Variable | Value | Consumers |
 |---|---|---|
@@ -210,6 +211,8 @@ eight factory variables:
 | `FLOW_FACTORY_ISSUE` | the issue number | `context --mode` check 8; commands' issue number after `on` |
 | `FLOW_FACTORY_BRANCH` | the job branch | `context --mode` check 8; start.md passes it to goal-contract-capture as `branch` (:490) after `on` |
 | `FLOW_FACTORY_GOAL_ID` | the job's goal id | `context --mode` check 8; start.md's goal block (`GOAL_ID`), the FlowRun block (`GOAL_LINK`, :550) and review.md's goal path (:185) after `on` |
+| `FLOW_FACTORY_PORT_BASE` | the first port of the job's worker slot (`jobs.slot_env`; set only when the job holds a slot) | the project's own servers and tests; no flow command reads it |
+| `FLOW_FACTORY_SLOT` | the job's worker slot index (`jobs.slot_env`; set only when the job holds a slot) | the project's own servers and tests; no flow command reads it |
 
 A job's goal id is `issue-<N>` or, when a goal for issue N already exists, `issue-<N>-f<k>`, so no
 command derives it from the issue number.
@@ -468,9 +471,10 @@ terminal, `factory job <key> is in <state>; cancel it or act through the factory
 - `status_output_unreadable`: the status call printed output that is not its JSON.
 - `job_unreadable`: the status call could not read the issue's job file.
 
-No command calls it yet. The plan is that, outside a worker and only when `flow.factory.enabled` is
-`true`, `/flow:start` (before its first write), and `/flow:review` and `/flow:address` on a pull
-request, run it: a live job stops the command, and `factory: unavailable` lets it go on.
+Outside a worker and only when `flow.factory.enabled` is `true`, `/flow:start` (its preflight, before
+its first write), and `/flow:review` and `/flow:address` on a pull request (their pull request context
+fence, with the pull request's linked issue), run it: a live job stops the command, and
+`factory: unavailable` lets it go on.
 
 ## Questions in a worker
 
