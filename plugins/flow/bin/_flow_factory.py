@@ -8664,21 +8664,26 @@ def platform_probes(args):
         for pid in PLATFORM_PROBES:
             if pid not in only:
                 continue
+            # P1's runs answer gh with the stand-in, so each P1 entry is a
+            # stand-in entry, also one recorded here without its function.
+            si = pid == "P1"
             if not ctx.allows(PLATFORM_BUDGETS[pid]):
-                entries[pid] = probe_entry("platform", "not_run", "budget", "", 0, [])
+                entries[pid] = probe_entry("platform", "not_run", "budget", "", 0, [], stand_in=si)
             else:
                 ev_rel = new_evidence_dir(fdir, pid)
                 try:
                     entries[pid] = PLATFORM_FUNCS[pid](ctx, ev_rel)
                 except BudgetStop:
                     entries[pid] = probe_entry("platform", "not_run", "budget", ev_rel, ctx.spent.get(pid, 0),
-                                               evidence_writes(os.path.join(fdir, ev_rel)))
+                                               evidence_writes(os.path.join(fdir, ev_rel)), stand_in=si)
                 except ApiStop as e:
                     entries[pid] = probe_entry("platform", "not_run", f"the run {e}", ev_rel,
-                                               ctx.spent.get(pid, 0), evidence_writes(os.path.join(fdir, ev_rel)))
+                                               ctx.spent.get(pid, 0), evidence_writes(os.path.join(fdir, ev_rel)),
+                                               stand_in=si)
                 except Exception as e:
                     entries[pid] = probe_entry("platform", "not_run", stopped_reason(pid, e), ev_rel,
-                                               ctx.spent.get(pid, 0), evidence_writes(os.path.join(fdir, ev_rel)))
+                                               ctx.spent.get(pid, 0), evidence_writes(os.path.join(fdir, ev_rel)),
+                                               stand_in=si)
             entries.update(record_probes(record, record_path, "platform", keyed, {pid: entries[pid]}, 0,
                                          args.cap_usd))
     print("PROBE_PLATFORM=" + json.dumps({

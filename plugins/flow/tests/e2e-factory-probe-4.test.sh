@@ -323,6 +323,21 @@ e2e_expect_equal "yes" "$([[ "$FP_REASON" == *"blocking questions stored: q-p1b.
 e2e_expect_equal "yes" "$([[ "$FP_REASON" == *"question files that do not parse: .flow/questions/q-bad.yaml"* ]] && echo yes || echo no)" "the no_ask reason names .flow/questions/q-bad.yaml as a file that does not parse"
 fi
 
+if fp4_run fp-plat-p1-budget; then
+_flow_test_begin "platform: P1 recorded not_run by the runner (budget) keeps stand_in true, as every P1 entry does (fp-plat-p1-budget)"
+_fp_p1_scenario fp-plat-p1-budget "with \$29 spent of \$30, P1's run limits do not fit the cap: the runner records P1 not_run with reason budget and stand_in true, and claude never starts"
+# Source: plan W4-6 and design-step D-26 (P1's runs answer gh with the
+# stand-in, so every P1 entry is a stand-in entry, also one the runner
+# records without running it); would_pass_cap ("over" is strictly greater;
+# P1's limits sum to over \$1).
+mkdir -p "$E2E_REPO/.flow/factory"
+_fp_record "$E2E_REPO/$FP_REC" 'd["spend"].update(spent_usd=29, cap_usd=30)'
+_fp_platform_run -- --only P1
+e2e_expect_equal "0 0" "$E2E_RC $(_fp_launches)" "exit status and claude -p starts"
+e2e_expect_equal "not_run budget True" "$(_fp_p '"%s %s %s" % (p["result"], p["reason"], p["stand_in"])')" "P1 result, reason and stand_in"
+e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
+fi
+
 if fp4_run fp-plat-p1-ask; then
 _flow_test_begin "platform: an AskUserQuestion call in a command run makes no_ask no-go (PJ6, fp-plat-p1-ask)"
 _fp_p1_scenario fp-plat-p1-ask "the review run's stream holds an AskUserQuestion tool_use: no_ask is no-go"
