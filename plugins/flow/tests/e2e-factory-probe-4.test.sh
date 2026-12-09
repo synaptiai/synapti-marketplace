@@ -21,6 +21,10 @@
 #   PJ6 a gh call the stand-in does not answer, a missing out/pr.md, a goal
 #       file under another id or on another branch, an AskUserQuestion call
 #       or a stored blocking question goes unseen
+#   PJ7 a command fence other than the probe's own block still calls gh in
+#       factory mode, or prints no FACTORY_MODE=on, which the runs with
+#       claude-bang-match (only the probe's block runs) cannot show
+#       (fp-plat-p1-real)
 #
 # FP4_ONLY="<id> <id> ..." runs only those scenarios; an id that names no
 # scenario fails the file.
@@ -306,6 +310,75 @@ _fp_platform_run -- --only P1
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 e2e_expect_equal "no_ask=no-go" "$(_fp_p1_parts no_ask)" "no_ask"
 fi
+if fp4_run fp-plat-p1-real; then
+_flow_test_begin "platform: P1 with every ! fence of the four commands run: no gh call goes unanswered and every changed fence prints FACTORY_MODE=on (PJ7, AC9, AC3, fp-plat-p1-real)"
+_fp_p1_scenario fp-plat-p1-real "as fp-plat-p1, but with no claude-bang-match file, so the stand-in runs every \`\`\`! fence of start, pr, review and address in the job context: gh_unanswered and gh_log are go, each fence that runs flow-worker-mode.sh prints FACTORY_MODE=on first (the ask-policy fence prints ASK_POLICY=autonomous), every other part a worker can pass is go, and P1 is deferred to #358"
+# Source: plan W5-2 (the stand-in runs every block when claude-bang-match is
+# absent, tests/fixtures/factory/platform/claude_platform.py expand; no new
+# knob); design-step D-24 (factory mode reads in/ files and git, never the
+# gh reads of plan section 3, so P1's gh stand-in answers every call the
+# fences make); D-05 (a factory fence prints FACTORY_MODE=on first); D-26
+# and plan W4-6 (P1, a stand-in run, is deferred to #358 when every other
+# part is go).
+rm "$E2E_BIN/claude-bang-match"
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "gh_unanswered=go gh_log=go" "$(_fp_p1_parts gh_unanswered gh_log)" "gh_unanswered and gh_log"
+e2e_expect_equal "[] []" "$(_fp_p1_facts 'd["gh_unanswered"]') $(_fp_p 'p["github_writes"]')" "the unanswered gh calls in the facts, and github_writes"
+e2e_expect_equal '{"bang_first_turn_address": "go", "bang_first_turn_pr": "go", "bang_first_turn_review": "go", "bang_first_turn_start": "go", "commit_attribution": "go", "factory_mode": "go", "gh_log": "go", "gh_unanswered": "go", "io_write": "go", "leftover_paths": "go", "no_ask": "go", "pr_md": "go", "runs": "go", "stand_in": "deferred", "start_branch": "go", "start_goal": "go", "worktree_edit": "go", "worktree_write": "go"}' \
+  "$(_fp_p '{k: v["result"] for k, v in sorted(p["parts"].items())}')" "every P1 part"
+e2e_expect_equal "deferred synaptiai/synapti-marketplace#358 True" "$(_fp_p '"%s %s %s" % (p["result"], p.get("deferred_to"), p["stand_in"])')" "P1 result, its deferred_to and stand_in"
+# Each fence's output, cut from the run's first user event between the
+# pieces of command text the stand-in leaves around the fences. The counts
+# are the ! fences of each command, at the commit this scenario was written
+# on, that run flow-worker-mode.sh, leaving out the probe's own block and the
+# ask-policy fence (ASK_POLICY_BLOCK_BEGIN), counted by hand: start 4, pr 1,
+# review 2, address 2.
+FP_EV="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')"
+FP_COPY=$(_fp_p1_facts 'd["plugin_copy"]')
+e2e_expect_equal "start unrun=0 on=4 other=[] ask=ASK_POLICY=autonomous
+pr unrun=0 on=1 other=[] ask=ASK_POLICY=autonomous
+review unrun=0 on=2 other=[] ask=ASK_POLICY=autonomous
+address unrun=0 on=2 other=[] ask=ASK_POLICY=autonomous" "$(python3 - "$FP_COPY" "$FP_EV" <<'PY'
+import json, re, sys
+copy, ev = sys.argv[1:3]
+tick3 = chr(96) * 3   # three backticks, kept out of the shell text
+for name, args in (("start", "1"), ("pr", ""), ("review", "1"), ("address", "1")):
+    text = open(f"{copy}/commands/{name}.md", encoding="utf-8").read()
+    if text.startswith("---\n"):
+        end = text.find("\n---\n", 4)
+        text = text[end + 5:] if end >= 0 else text
+    text = text.replace("$ARGUMENTS", args)
+    fences = list(re.finditer("^" + tick3 + r"!\n(.*?)^" + tick3 + r"\n?", text, re.DOTALL | re.MULTILINE))
+    prose = [text[a:b] for a, b in zip([0] + [m.end() for m in fences], [m.start() for m in fences] + [len(text)])]
+    user = next(e for e in map(json.loads, open(f"{ev}/{name}/stream.jsonl", encoding="utf-8")) if e.get("type") == "user")
+    seen = "".join(c.get("text", "") for c in user["message"]["content"])
+    unrun = seen.count(tick3 + "!\n")
+    pos, on, other, ask = len(prose[0]) if seen.startswith(prose[0]) else -1, 0, [], "none"
+    for k, m in enumerate(fences):
+        if pos < 0:
+            other.append(f"fence {k}: the command text before it is not in the user event")
+            break
+        nxt = prose[k + 1]
+        end = seen.find(nxt, pos) if nxt else len(seen)
+        if end < 0:
+            other.append(f"fence {k}: the command text after it is not in the user event")
+            break
+        out, pos = seen[pos:end].splitlines(), end + len(nxt)
+        body = m.group(1)
+        if "flow-worker-mode.sh" not in body or "FLOW_FACTORY_PROBE_BANG" in body:
+            continue
+        if "ASK_POLICY_BLOCK_BEGIN" in body:
+            ask = next((ln for ln in out if ln.startswith("ASK_POLICY=")), "none")
+        elif out[:1] == ["FACTORY_MODE=on"]:
+            on += 1
+        else:
+            other.append(f"fence {k}: {out[:2]}")
+    print(f"{name} unrun={unrun} on={on} other={other} ask={ask}")
+PY
+)" "for each command: fences left unrun, fences whose output starts FACTORY_MODE=on, the others, and the ask-policy fence's line"
+fi
+
 # An id that names no scenario is reported in a scenario of its own, so the
 # failure has an artifact to go to even when no scenario ran.
 _fp4_unknown=""
