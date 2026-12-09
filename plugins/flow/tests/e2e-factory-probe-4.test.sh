@@ -1,6 +1,5 @@
 # shellcheck shell=bash
 # flow-test: own-part
-# flow-test: linux-only
 # The factory probe command, part 4 of 4: P1 in a job context (plan W4-6,
 # design-step D-26), the scenarios for each way P1's job-context parts can be
 # wrong. fp-plat-p1, the case where every part a worker can pass is go, and
@@ -50,12 +49,10 @@ source "$REPO_ROOT/plugins/flow/tests/lib/factory-probe-e2e.sh" || {
   return 1 2>/dev/null; exit 1
 }
 
-# The line `# flow-test: linux-only` at the top keeps this file off the
-# macOS runner (flow-tests.yml leaves out a file with that line, as it does a
-# file that starts the System One stub server). These scenarios ran on Linux
-# only while they were in e2e-factory-probe.test.sh, and their macOS time,
-# about 2.3 times the Linux time, would not fit a macOS part beside its
-# other files.
+# These scenarios start no System One stub server, so flow-tests.yml runs
+# this file on macOS too (they ran on Linux only while they were in
+# e2e-factory-probe.test.sh, which starts one). Its local time is about 21
+# minutes, and with eight macOS parts its part stays under 55 minutes.
 
 _fp4_ran=" "
 fp4_run() {

@@ -215,10 +215,6 @@ jobs:
         # more (under 2 s on Ubuntu and on a local Mac), e2e-system-one.test.sh
         # did not finish in 50 minutes there, and stubs failed to start in time.
         # The rule is by content, so a new stub-based suite needs no edit here.
-        # A file with a line `# flow-test: linux-only` is left out too: its
-        # macOS time would not fit a part (e2e-factory-probe-4.test.sh, the
-        # P1 scenarios, which ran on Linux only while they were in
-        # e2e-factory-probe.test.sh).
         # FLOW_TEST_OWN_PARTS is set on the Linux command only: macOS runs in
         # seven parts and gives no file a part of its own.
         env:
@@ -229,14 +225,14 @@ jobs:
             files=()
             linux_only=()
             for f in plugins/flow/tests/*.test.sh; do
-              if grep -qE '^[[:space:]]*e2e_stub_start[[:space:]]' "$f" || grep -qx '# flow-test: linux-only' "$f"; then
+              if grep -qE '^[[:space:]]*e2e_stub_start[[:space:]]' "$f"; then
                 linux_only+=("${f##*/}")
               else
                 files+=("$f")
               fi
             done
             if [ "${#linux_only[@]}" -gt 0 ]; then
-              echo "Linux only (they start the System One stub server, or carry the linux-only marker): ${linux_only[*]}"
+              echo "Linux only (they start the System One stub server): ${linux_only[*]}"
             fi
             plugins/flow/tests/run.sh "${files[@]}"
           else

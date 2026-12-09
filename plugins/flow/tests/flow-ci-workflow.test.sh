@@ -18,9 +18,7 @@
 #   `# flow-test: own-part` plus WF_REST_PARTS for the other files, so a
 #   marker added without a row takes a part from the other files;
 # - a Linux part with no suite that loads tests/lib/e2e.sh, computed by
-#   run.sh's own-part rule, whose artifact upload would then fail;
-# - e2e-factory-probe-4.test.sh without its linux-only marker, so the macOS
-#   job would run it.
+#   run.sh's own-part rule, whose artifact upload would then fail.
 # tests/lib/flow-workflow-check.py reads the workflow as YAML and makes these
 # checks; a text match passes a commented-out line or a row in another layout.
 # Without PyYAML the checks skip with a pass. CI installs it, and its
@@ -55,17 +53,6 @@ if [ "${STUB_SUITES:-0}" -ge 1 ] && grep -qE "$STUB_RE" "$REPO_ROOT/plugins/flow
   _flow_assert_pass "the pattern matches $STUB_SUITES suite(s), e2e-system-one.test.sh among them"
 else
   _flow_assert_fail "the pattern matches no suite, or not e2e-system-one.test.sh: the macOS job would run the stub suites again"
-fi
-
-_flow_test_begin "the linux-only marker keeps e2e-factory-probe-4.test.sh off macOS"
-# The workflow's macOS rule also leaves out a file with a line that is
-# exactly the marker (the check above pins that line). The marker is built
-# here so no line of this file is it.
-LINUX_MARK="# flow-test: linux-only"
-if grep -qxF "$LINUX_MARK" "$REPO_ROOT/plugins/flow/tests/e2e-factory-probe-4.test.sh"; then
-  _flow_assert_pass "e2e-factory-probe-4.test.sh has the line $LINUX_MARK"
-else
-  _flow_assert_fail "e2e-factory-probe-4.test.sh has no line $LINUX_MARK: the macOS job would run it"
 fi
 
 _flow_test_begin "the Linux command alone sets FLOW_TEST_OWN_PARTS=1"
