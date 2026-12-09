@@ -78,7 +78,7 @@ esac
 
 # Factory mode (design-step D-05): one call of flow-worker-mode.sh decides
 # the path. FACTORY_MODE=off is the ordinary path and prints nothing new;
-# FACTORY_MODE=on reads the job's in/ files and git instead of GitHub;
+# FACTORY_MODE=on reads the in/ files of the job and git instead of GitHub;
 # anything else stops, unless no worker variable is set (a person with a
 # broken install, who gets the ordinary path).
 AD_ROOT="$(__fr="${CLAUDE_PLUGIN_ROOT:-}";[ -x "$__fr/bin/cascade-resolve.sh" ]||__fr=$({ ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/synapti-marketplace/flow/*/ 2>/dev/null|sort -Vr;printf '%s\n' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/marketplaces/synapti-marketplace/plugins/flow" plugins/flow; }|while read -r __p;do [ -x "${__p%/}/bin/cascade-resolve.sh" ]&&{ printf '%s\n' "${__p%/}";break;};done);printf '%s\n' "$__fr")"
@@ -121,7 +121,7 @@ fi
 # The pull request text: in/pr-feedback.md, whose first line names the same
 # pull request. Its items are read by AD_ITEMS below: a heading outside the
 # quoted texts starts an item, and a quoted text ends only at the end fence
-# carrying its own item's id, so a heading-shaped line inside it is data.
+# carrying the id of its own item, so a heading-shaped line inside it is data.
 AD_FEEDBACK=""
 if [ "$AD_GO" = factory ]; then
   AD_FEEDBACK="$FLOW_FACTORY_IO/in/pr-feedback.md"
@@ -195,7 +195,7 @@ else
   fi
 
   # Off mode with the factory enabled (design-step D-21): a live factory job
-  # for the pull request's linked issue owns its journal, goal and branch, so
+  # for the linked issue of the pull request owns its journal, goal and branch, so
   # this run stops here. flow-live-job.sh prints nothing for no job or a
   # finished one, and factory: unavailable (<reason>) when it cannot tell,
   # and the run goes on. Nothing here runs unless the setting is exactly true.
@@ -215,7 +215,7 @@ else
   printf '%s\n' ""
   printf '%s\n' "### PR Details"
   if [ "$AD_GO" = factory ]; then
-    # From the job's in/ files and its branch (design-step D-24). The
+    # From the in/ files of the job and its branch (design-step D-24). The
     # review-context.env format carries no title; the item texts are in the
     # file PR_FEEDBACK names.
     printf '%s\n' "HEAD_BRANCH=${FLOW_FACTORY_BRANCH:-}" "BASE_BRANCH=$RC_PR_BASE_REF" "HEAD_OID=$RC_PR_HEAD_OID" \
@@ -356,7 +356,7 @@ else
     printf '%s\n' "REASON=the repository could not be resolved, so there is no trusted ref to read the exceptions at"
   else
     if [ "$AD_GO" = factory ]; then
-      # The job's base, passed as flags: no pull request read (design-step D-24).
+      # The base of the job, passed as flags: no pull request read (design-step D-24).
       RX_OUT=$("$FLOW_RX_HELPER" --repo "$REPO" --base-oid "$RC_PR_BASE_OID" --base-ref "$RC_PR_BASE_REF"); RX_RC=$?
     else
     RX_OUT=$("$FLOW_RX_HELPER" --repo "$REPO" --pr "$PR_NUM"); RX_RC=$?
@@ -769,7 +769,7 @@ true
 ```!
 # Factory mode (design-step D-05): one call of flow-worker-mode.sh decides
 # the path. FACTORY_MODE=off is the ordinary path and prints nothing new;
-# FACTORY_MODE=on reads the job's in/ files and git instead of GitHub;
+# FACTORY_MODE=on reads the in/ files of the job and git instead of GitHub;
 # anything else stops, unless no worker variable is set (a person with a
 # broken install, who gets the ordinary path).
 AD_ROOT="$(__fr="${CLAUDE_PLUGIN_ROOT:-}";[ -x "$__fr/bin/cascade-resolve.sh" ]||__fr=$({ ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/synapti-marketplace/flow/*/ 2>/dev/null|sort -Vr;printf '%s\n' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/marketplaces/synapti-marketplace/plugins/flow" plugins/flow; }|while read -r __p;do [ -x "${__p%/}/bin/cascade-resolve.sh" ]&&{ printf '%s\n' "${__p%/}";break;};done);printf '%s\n' "$__fr")"
@@ -814,7 +814,7 @@ if [ "$AD_GO" = stop ]; then
   [ -z "$AD_MISSING" ] || printf '%s\n' "FACTORY_INPUT_MISSING=$AD_MISSING"
   printf '%s\n' "factory context invalid; stopping"
 elif [ "$AD_GO" = factory ]; then
-  # The cycles come from the engine's own ledger, never from GitHub.
+  # The cycles come from the ledger the engine keeps, never from GitHub.
   printf '%s\n' "$FM" "### Review Cycle" "STATE=ok" "PR_NUM=$RC_PR_NUM" "REVIEW_CYCLE=$RC_REVIEW_CYCLE" \
     "RESOLUTION_CYCLE=$RC_RESOLUTION_CYCLE"
 else

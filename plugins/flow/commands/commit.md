@@ -116,7 +116,7 @@ fi
 printf '%s\n' ""
 printf '%s\n' "### Issue Context"
 ISSUE_NUM=$(printf '%s\n' "$BRANCH" | grep -oE 'issue-[0-9]+' | grep -oE '[0-9]+')
-# In factory mode the issue is the job's, which context --mode checked.
+# In factory mode the issue is that of the job, which context --mode checked.
 [ "$CM_GO" = factory ] && ISSUE_NUM="$FLOW_FACTORY_ISSUE"
 # Quote parenthesized fallback per command-output-format.md rule 2.
 printf '%s\n' "ISSUE_NUM=${ISSUE_NUM:-\"(none)\"}"

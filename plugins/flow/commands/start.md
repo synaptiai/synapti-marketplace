@@ -99,8 +99,8 @@ esac
 # invalid. On, the line is printed and the checks below run as they are.
 # Anything else with a worker variable set (invalid, an empty answer from a
 # script that cannot start) prints what it got and the stop line, and
-# nothing else runs. With no worker variable an empty answer is a person's
-# broken install, and the checks run as before.
+# nothing else runs. With no worker variable an empty answer is a broken
+# install of a person, and the checks run as before.
 FLOW_ROOT="$(__fr="${CLAUDE_PLUGIN_ROOT:-}";[ -x "$__fr/bin/cascade-resolve.sh" ]||__fr=$({ printf '%s\n' plugins/flow;ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/synapti-marketplace/flow/*/ 2>/dev/null|sort -Vr;printf '%s\n' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/marketplaces/synapti-marketplace/plugins/flow"; }|while read -r __p;do [ -x "${__p%/}/bin/cascade-resolve.sh" ]&&{ printf '%s\n' "${__p%/}";break;};done);printf '%s\n' "$__fr")"
 FM=$("$FLOW_ROOT/bin/flow-worker-mode.sh" 2>/dev/null < /dev/null)
 case "$FM" in
@@ -112,11 +112,11 @@ case "$FM" in
        exit 0
      fi ;;
 esac
-# Live-job guard (design-step D-21): a person's run on an issue the factory
+# Live-job guard (design-step D-21): a run by a person on an issue the factory
 # is working on. Only with flow.factory.enabled resolving to exactly true
 # from the user settings or the plugin default, and only in off mode; then
 # flow-live-job.sh prints nothing (no job, or a finished one), the live
-# job's line (stop here), or factory: unavailable (<reason>) (go on).
+# line of the job (stop here), or factory: unavailable (<reason>) (go on).
 if [ "$FM" = FACTORY_MODE=off ] && [ -n "$ISSUE_NUM" ] \
    && [ "$("$FLOW_ROOT/bin/cascade-resolve.sh" --no-repo-settings --default false '.flow.factory.enabled' 2>/dev/null)" = true ]; then
   case "$ISSUE_NUM" in
@@ -433,7 +433,7 @@ _flow_pp=""; if [ -n "${PYTHONPATH-}" ]; then _flow_pp=$(python3 -I -c 'exec("im
 if [ -n "$_flow_pp" ]; then export PYTHONPATH="$_flow_pp"; else unset PYTHONPATH; fi
 CASCADE="$(__fr="${CLAUDE_PLUGIN_ROOT:-}";[ -x "$__fr/bin/cascade-resolve.sh" ]||__fr=$({ printf '%s\n' plugins/flow;ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/synapti-marketplace/flow/*/ 2>/dev/null|sort -Vr;printf '%s\n' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/marketplaces/synapti-marketplace/plugins/flow"; }|while read -r __p;do [ -x "${__p%/}/bin/cascade-resolve.sh" ]&&{ printf '%s\n' "${__p%/}";break;};done);printf '%s\n' "$__fr")/bin/cascade-resolve.sh"
 # Factory mode (design-step D-05), as in the preflight: on prints the line
-# and takes the job's goal (D-06); anything else in a worker stops here.
+# and takes the goal of the job (D-06); anything else in a worker stops here.
 FM=$("${CASCADE%/cascade-resolve.sh}/flow-worker-mode.sh" 2>/dev/null < /dev/null)
 case "$FM" in
   FACTORY_MODE=on) printf '%s\n' "$FM" ;;
@@ -458,7 +458,7 @@ fi
 # Never rewrites the user settings file, so configured projects are never
 # re-prompted or silently changed.
 # In factory mode every build has a goal (D-06): the mode is always, and
-# neither setting is read, so a target repository's off or enabled: false
+# neither setting is read, so an off in a target repository or enabled: false
 # cannot leave a build without the goal the engine checks.
 if [ "$FM" = FACTORY_MODE=on ]; then
 GOAL_MODE="always"
@@ -480,8 +480,8 @@ esac
 
 if [ "$GOAL_MODE" != "off" ] && [ -n "$ISSUE_NUM" ]; then
   GOAL_ID="issue-$ISSUE_NUM"
-  # In factory mode the goal id is the job's, which the mode check above
-  # compared with the job's record (D-06).
+  # In factory mode the goal id is that of the job, which the mode check above
+  # compared with the record of the job (D-06).
   [ "$FM" = FACTORY_MODE=on ] && GOAL_ID="$FLOW_FACTORY_GOAL_ID"
   # Goals are under the runtime directory, flow.runtime.stateDir (default
   # .flow), printed as RUNTIME_DIR.
@@ -547,8 +547,8 @@ PY
     # In factory mode a terminal goal under the job's id is this job's own,
     # from an earlier build: it is written again from the current criteria
     # (D-06). --create replaces a failed or cancelled goal but refuses an
-    # achieved one, so an achieved goal's file is removed first; the
-    # engine's finalize commit records the removal with the new goal.
+    # achieved one, so the file of an achieved goal is removed first; the
+    # finalize commit of the engine records the removal with the new goal.
     case "$FM:$STATUS" in
       FACTORY_MODE=on:achieved|FACTORY_MODE=on:failed|FACTORY_MODE=on:cancelled)
         if [ "$STATUS" = achieved ] && ! rm -- "$GOAL_PATH" < /dev/null 2>/dev/null; then
@@ -638,7 +638,7 @@ For `FLOW_GOAL_STATE=create`:
 # FLOW_RUN_BLOCK_BEGIN
 CASCADE="$(__fr="${CLAUDE_PLUGIN_ROOT:-}";[ -x "$__fr/bin/cascade-resolve.sh" ]||__fr=$({ printf '%s\n' plugins/flow;ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/synapti-marketplace/flow/*/ 2>/dev/null|sort -Vr;printf '%s\n' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/marketplaces/synapti-marketplace/plugins/flow"; }|while read -r __p;do [ -x "${__p%/}/bin/cascade-resolve.sh" ]&&{ printf '%s\n' "${__p%/}";break;};done);printf '%s\n' "$__fr")/bin/cascade-resolve.sh"
 # Factory mode (design-step D-05), as in the preflight: on prints the line
-# and links the run to the job's goal (D-06).
+# and links the run to the goal of the job (D-06).
 FM=$("${CASCADE%/cascade-resolve.sh}/flow-worker-mode.sh" 2>/dev/null < /dev/null)
 case "$FM" in
   FACTORY_MODE=on) printf '%s\n' "$FM" ;;

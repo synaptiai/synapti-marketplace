@@ -141,7 +141,7 @@ else
   printf '%s\n' ""
   printf '%s\n' "### Issue Context"
   ISSUE_NUM=$(printf '%s\n' "$BRANCH" | grep -oE 'issue-[0-9]+' | grep -oE '[0-9]+')
-  # In factory mode the issue is the job's, which context --mode checked.
+  # In factory mode the issue is that of the job, which context --mode checked.
   [ "$PR_GO" = factory ] && ISSUE_NUM="$FLOW_FACTORY_ISSUE"
   # Quote parenthesized fallback per command-output-format.md rule 2 (values
   # with whitespace/parens must be double-quoted scalars).
@@ -235,7 +235,7 @@ else
     printf '%s\n' "REASON=the default branch could not be resolved, so there is no trusted ref to read the exceptions at"
   else
     if [ "$PR_GO" = factory ]; then
-      # A worker reads the default branch's commit from its clone, not from
+      # A worker reads the commit of the default branch from its clone, not from
       # GitHub (design-step D-24): the helper keeps its default-branch check
       # and reads the file at that commit with git.
       RX_OUT=$("$FLOW_RX_HELPER" --repo "$FLOW_RX_REPO" --base-oid "$(git rev-parse --verify -q "origin/$DEFAULT_BRANCH^{commit}" 2>/dev/null)" --base-ref "$DEFAULT_BRANCH"); RX_RC=$?

@@ -79,7 +79,7 @@ esac
 
 # Factory mode (design-step D-05): one call of flow-worker-mode.sh decides
 # the path. FACTORY_MODE=off is the ordinary path and prints nothing new;
-# FACTORY_MODE=on reads the job's in/ files and git instead of GitHub;
+# FACTORY_MODE=on reads the in/ files of the job and git instead of GitHub;
 # anything else stops, unless no worker variable is set (a person with a
 # broken install, who gets the ordinary path).
 FLOW_ROOT="$(__fr="${CLAUDE_PLUGIN_ROOT:-}";[ -x "$__fr/bin/cascade-resolve.sh" ]||__fr=$({ ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/synapti-marketplace/flow/*/ 2>/dev/null|sort -Vr;printf '%s\n' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/marketplaces/synapti-marketplace/plugins/flow" plugins/flow; }|while read -r __p;do [ -x "${__p%/}/bin/cascade-resolve.sh" ]&&{ printf '%s\n' "${__p%/}";break;};done);printf '%s\n' "$__fr")"
@@ -181,7 +181,7 @@ else
   printf '%s\n' ""
   printf '%s\n' "### PR Details"
   if [ "$RV_GO" = factory ]; then
-    # From the job's in/ files, its branch and git (design-step D-24). The
+    # From the in/ files of the job, its branch and git (design-step D-24). The
     # review-context.env format carries no title. MERGE_BASE is where the
     # changed files and the goal state are taken from. PATH_B_MODEL is the
     # model every Path B dispatch passes: the agentTeamModel setting.
@@ -201,7 +201,7 @@ else
   printf '%s\n' "### Linked Issue"
   LINKED_HELPER="$(__fr="${CLAUDE_PLUGIN_ROOT:-}";[ -x "$__fr/bin/cascade-resolve.sh" ]||__fr=$({ ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/synapti-marketplace/flow/*/ 2>/dev/null|sort -Vr;printf '%s\n' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/marketplaces/synapti-marketplace/plugins/flow" plugins/flow; }|while read -r __p;do [ -x "${__p%/}/bin/cascade-resolve.sh" ]&&{ printf '%s\n' "${__p%/}";break;};done);printf '%s\n' "$__fr")/bin/flow-pr-linked-issue.sh"
   if [ "$RV_GO" = factory ]; then
-    # The job's LINKED_ISSUE, passed as a flag: the helper makes no gh call.
+    # The LINKED_ISSUE of the job, passed as a flag: the helper makes no gh call.
     if [ ! -x "$LINKED_HELPER" ] || ! LINKED=$("$LINKED_HELPER" --linked-issue "$RC_LINKED_ISSUE"); then
       LINKED="unavailable"
     fi
@@ -283,7 +283,7 @@ else
       FLOW_GOAL_RT=$("${LINKED_HELPER%/flow-pr-linked-issue.sh}/flow-runtime-dir.sh") || FLOW_GOAL_RT=""
       FLOW_GOAL_RT=${FLOW_GOAL_RT#./}
       [ -n "$FLOW_GOAL_RT" ] || FLOW_GOAL_RT=".flow"
-      # In factory mode the goal is the job's own goal id (design-step D-24):
+      # In factory mode the goal is the goal id of the job itself (design-step D-24):
       # issue-N-f<k> whenever a goal for issue N already existed.
       if [ "${RV_GO:-}" = factory ]; then
         FLOW_GOAL_PATH="$FLOW_GOAL_RT/goals/${FLOW_FACTORY_GOAL_ID:-}.goal.yaml"
@@ -351,7 +351,7 @@ else
         # error message, which changes with the gh version and the locale. A
         # 404 is the only absent; 403, 5xx and a dead network are unreadable.
         if [ "${RV_GO:-}" = factory ]; then
-          # The contents API's response shape, built from git at the head, so
+          # The response shape of the contents API, built from git at the head, so
           # the one reader below reads both.
           if git cat-file -e "$FLOW_GOAL_SHA:$FLOW_GOAL_PATH" 2>/dev/null; then
             FLOW_GOAL_RESP=$(printf 'HTTP/2.0 200 OK\r\n\r\n{"content":"%s"}' "$(git cat-file blob "$FLOW_GOAL_SHA:$FLOW_GOAL_PATH" | base64 | tr -d '\n')")
@@ -599,7 +599,7 @@ FLOW_GOAL_READ
     printf '%s\n' "REASON=the repository could not be resolved, so there is no trusted ref to read the exceptions at"
   else
     if [ "${RV_GO:-}" = factory ]; then
-      # The job's base, passed as flags: no pull request read (design-step D-24).
+      # The base of the job, passed as flags: no pull request read (design-step D-24).
       RX_OUT=$("$FLOW_RX_HELPER" --repo "$REPO" --base-oid "${RC_PR_BASE_OID:-}" --base-ref "${RC_PR_BASE_REF:-}"); RX_RC=$?
     else
       RX_OUT=$("$FLOW_RX_HELPER" --repo "$REPO" --pr "$PR_NUM"); RX_RC=$?
@@ -934,7 +934,7 @@ Check for previous reviews — if this is a follow-up review, focus on changes s
 ```!
 # Factory mode (design-step D-05): one call of flow-worker-mode.sh decides
 # the path. FACTORY_MODE=off is the ordinary path and prints nothing new;
-# FACTORY_MODE=on reads the job's in/ files and git instead of GitHub;
+# FACTORY_MODE=on reads the in/ files of the job and git instead of GitHub;
 # anything else stops, unless no worker variable is set (a person with a
 # broken install, who gets the ordinary path).
 FLOW_ROOT="$(__fr="${CLAUDE_PLUGIN_ROOT:-}";[ -x "$__fr/bin/cascade-resolve.sh" ]||__fr=$({ ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/synapti-marketplace/flow/*/ 2>/dev/null|sort -Vr;printf '%s\n' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/marketplaces/synapti-marketplace/plugins/flow" plugins/flow; }|while read -r __p;do [ -x "${__p%/}/bin/cascade-resolve.sh" ]&&{ printf '%s\n' "${__p%/}";break;};done);printf '%s\n' "$__fr")"
@@ -979,7 +979,7 @@ if [ "$RV_GO" = stop ]; then
   [ -z "$RV_MISSING" ] || printf '%s\n' "FACTORY_INPUT_MISSING=$RV_MISSING"
   printf '%s\n' "factory context invalid; stopping"
 elif [ "$RV_GO" = factory ]; then
-  # The cycles come from the engine's own ledger, never from GitHub.
+  # The cycles come from the ledger the engine keeps, never from GitHub.
   printf '%s\n' "$FM" "### Previous Review Cycles" "STATE=ok" "REVIEW_CYCLE=$RC_REVIEW_CYCLE" "ROUTE_CYCLE=$RC_ROUTE_CYCLE" \
     "MARKER_CYCLE=$RC_MARKER_CYCLE" "RESOLUTION_CYCLE=$RC_RESOLUTION_CYCLE" "PR_FEEDBACK=$FLOW_FACTORY_IO/in/pr-feedback.md"
 else

@@ -84,7 +84,7 @@ esac
 # a factory worker resolves the merge the engine started, in branch mode
 # only. Anything else with a worker variable set (invalid, an empty answer
 # from a script that cannot start) prints what it got and the stop line. With
-# no worker variable an empty answer is a person's broken install, and the
+# no worker variable an empty answer is a broken install of a person, and the
 # block runs as before.
 FLOW_ROOT="$(__fr="${CLAUDE_PLUGIN_ROOT:-}";[ -x "$__fr/bin/cascade-resolve.sh" ]||__fr=$({ printf '%s\n' plugins/flow;ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/synapti-marketplace/flow/*/ 2>/dev/null|sort -Vr;printf '%s\n' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/marketplaces/synapti-marketplace/plugins/flow"; }|while read -r __p;do [ -x "${__p%/}/bin/cascade-resolve.sh" ]&&{ printf '%s\n' "${__p%/}";break;};done);printf '%s\n' "$__fr")"
 FM=$("$FLOW_ROOT/bin/flow-worker-mode.sh" 2>/dev/null < /dev/null)
