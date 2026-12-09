@@ -387,7 +387,7 @@ for MV_B in RESOLVE_FACTORY_ANSWER RESOLVE_FACTORY_ASK; do
   mv_in "$MV_WT" e2e_run_block "$MV_MD" "$MV_B" ""
   e2e_expect_equal "0|$MV_B: not_factory_mode|" "$E2E_RC|$E2E_OUT|$E2E_ERR" "(off) $MV_B exit status|stdout|stderr"
 done
-e2e_describe "(invalid) a directive that is not job 7's current one: the Validation fence, the PR Mode Setup fence and the two blocks"
+e2e_describe "(invalid) a directive that is not job 7's current one: the Validation fence, the PR Mode Setup fence and the two blocks (each block stops with exit 1, as the address blocks do)"
 MV_BAD=()
 for MV_V in "${MV_ENV[@]}"; do
   case "$MV_V" in FLOW_FACTORY_DIRECTIVE=*) MV_BAD+=(FLOW_FACTORY_DIRECTIVE=issue-7-j1-build-9) ;; *) MV_BAD+=("$MV_V") ;; esac
@@ -401,7 +401,7 @@ e2e_expect_equal "1|FACTORY_MODE=invalid
 $MV_STOP" "$E2E_RC|$E2E_OUT" "(invalid) PR Mode Setup exit status|stdout"
 for MV_B in RESOLVE_FACTORY_ANSWER RESOLVE_FACTORY_ASK; do
   mv_in "$MV_WT" e2e_run_block "${MV_BAD[@]}" CONFLICT_PATH=a.txt "$MV_MD" "$MV_B" ""
-  e2e_expect_equal "0|FACTORY_MODE=invalid
+  e2e_expect_equal "1|FACTORY_MODE=invalid
 $MV_STOP" "$E2E_RC|$E2E_OUT" "(invalid) $MV_B exit status|stdout"
 done
 e2e_expect_equal "" "$(mv_list)" "(invalid) questions stored for issue 7"

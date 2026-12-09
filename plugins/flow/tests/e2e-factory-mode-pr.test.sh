@@ -371,8 +371,11 @@ rm -f "$MP_IO/out/pr.md"
 mp_in "$MP_WT" e2e_run_block PR_TITLE="Add the x switch" PR_BODY_FILE="$MP_BODY" "$MP_PR_MD" PR_FACTORY_OUT
 e2e_expect_equal "0|PR_FACTORY_OUT: not_factory_mode" "$E2E_RC|$E2E_OUT" "(no worker variable) exit status and stdout"
 mp_out_block FLOW_FACTORY_GOAL_ID=issue-7-f9 PR_TITLE="Add the x switch" PR_BODY_FILE="$MP_BODY"
-e2e_expect_equal "FACTORY_MODE=invalid
-$MP_STOP" "$E2E_OUT" "(invalid context) stdout"
+# The stop line ends the command with exit 1, as the address blocks do: a
+# caller that reads only the exit status must not take it for a written
+# out/pr.md.
+e2e_expect_equal "1|FACTORY_MODE=invalid
+$MP_STOP" "$E2E_RC|$E2E_OUT" "(invalid context) exit status and stdout"
 e2e_expect_equal no "$([ -e "$MP_IO/out/pr.md" ] && echo yes || echo no)" "(off and invalid) out/pr.md written"
 fi
 

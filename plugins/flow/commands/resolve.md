@@ -370,7 +370,7 @@ if [ "$RS_GO" = off ]; then
   printf '%s\n' "RESOLVE_FACTORY_ANSWER: not_factory_mode"
 elif [ "$RS_GO" = stop ]; then
   [ -z "$FM" ] || printf '%s\n' "$FM"
-  printf '%s\n' "factory context invalid; stopping"
+  printf '%s\n' "factory context invalid; stopping"; exit 1
 else
   printf '%s\n' "$FM"
   RS_FAIL=""
@@ -426,7 +426,7 @@ if [ "$RS_GO" = off ]; then
   printf '%s\n' "RESOLVE_FACTORY_ASK: not_factory_mode"
 elif [ "$RS_GO" = stop ]; then
   [ -z "$FM" ] || printf '%s\n' "$FM"
-  printf '%s\n' "factory context invalid; stopping"
+  printf '%s\n' "factory context invalid; stopping"; exit 1
 else
   printf '%s\n' "$FM"
   RS_FAIL=""

@@ -1016,7 +1016,7 @@ if [ "$PF_GO" = off ]; then
   printf '%s\n' "PR_FACTORY_OUT: not_factory_mode"; exit 0
 elif [ "$PF_GO" = stop ]; then
   [ -z "$FM" ] || printf '%s\n' "$FM"
-  printf '%s\n' "factory context invalid; stopping"; exit 0
+  printf '%s\n' "factory context invalid; stopping"; exit 1
 fi
 printf '%s\n' "$FM"
 PF_OUT="$FLOW_FACTORY_IO/out/pr.md"
