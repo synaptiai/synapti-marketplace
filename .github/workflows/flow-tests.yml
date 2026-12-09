@@ -87,9 +87,9 @@ jobs:
     # In run 46977339841 (2b0fea30) the e2e-factory-executors.test.sh part
     # took 30m35s, and 30m25s when re-run (the file 1811 and 1825 s); that
     # part is accepted at about 30.5 minutes (q-20261202T230505Z-1f9d8d).
-    # e2e-factory-probe-4.test.sh took 582 s alone on a local Mac (2026-12-09),
+    # e2e-factory-probe-4.test.sh took 670 s alone on a local Mac (2026-12-09),
     # where the rest of e2e-factory-probe.test.sh ran about 1.3 times its
-    # Linux time, so it is planned at about 8 Linux minutes plus setup.
+    # Linux time, so it is planned at about 9 Linux minutes plus setup.
     # Each Linux part keeps the 45-minute limit.
     #
     # macOS skips the System One suites and runs in seven parts over the
