@@ -1316,7 +1316,8 @@ $detail" ;;
 
 # _tf_spec_file <approve-spec detail> — TF_SPEC_DETAIL: the detail with
 # "spec file: none recorded" replaced by "spec file: <spec_file>@<first 12
-# hex of spec_commit>" when the read-only `status --json --issue <n>` of this
+# hex of spec_commit>" when the read-only `status --json --issue <n>
+# --jobs-only` (the job lists alone, none of the status lines) of this
 # plugin's own bin/flow-factory.sh (run as the confirm lookup runs, from the
 # command's cwd, stdin from /dev/null, stderr discarded) gives the job both
 # (design-step D-19). The job is the approve-spec argument, a job key
@@ -1331,7 +1332,7 @@ _tf_spec_file() {
   esac
   case "$n" in ''|*[!0-9]*) return 0 ;; esac
   command -v jq >/dev/null 2>&1 || return 0
-  out=$(cd "$cwd" 2>/dev/null && "$PLUGIN_ROOT/bin/flow-factory.sh" status --json --issue "$n" < /dev/null 2>/dev/null) || return 0
+  out=$(cd "$cwd" 2>/dev/null && "$PLUGIN_ROOT/bin/flow-factory.sh" status --json --issue "$n" --jobs-only < /dev/null 2>/dev/null) || return 0
   file=$(printf '%s' "$out" | jq -r --arg k "$job" --argjson n "$n" \
     '[.jobs[]? | select(.issue == $n and (($k | test("^[0-9]+$")) or .key == $k))][0] | .spec_file // empty | strings' 2>/dev/null) || return 0
   commit=$(printf '%s' "$out" | jq -r --arg k "$job" --argjson n "$n" \

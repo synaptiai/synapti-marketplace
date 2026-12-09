@@ -1267,7 +1267,8 @@ def cmd_status(argv):
         return 0
     if jobs_only:
         # The off-mode live-job guard's read (bin/flow-live-job.sh, design-step
-        # D-21): the two job lists only. It runs in every person's command
+        # D-21), and the spec-file lookup of the approve-spec ask text
+        # (hooks/scripts/lib/tier-factory.sh, D-19): the two job lists only. It runs in every person's command
         # while the factory is enabled, so it computes none of the status
         # lines, whose staleness part runs claude --version and gh --version.
         print(json.dumps({"jobs": [_json_job(j) for j in readable],

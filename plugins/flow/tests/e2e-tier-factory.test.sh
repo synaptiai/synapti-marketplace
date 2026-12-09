@@ -2062,6 +2062,20 @@ tf_run default 'flow-factory.sh approve-spec issue-7-j1 --spec-hash abc123abc123
 tf_expect ask "approve-spec in default mode"
 if [ "$TF_HALF" = recorded ]; then
   e2e_expect_out "spec file: .decisions/issue-7.md@0123456789ab"
+  # The lookup reads job fields only, so it asks status for the job lists
+  # alone (--jobs-only; bin/flow-live-job.sh's read): the full status also
+  # computes the staleness lines, which run claude --version and gh
+  # --version. The half again with a plugin copy whose flow-factory.sh logs
+  # its arguments and runs the real script.
+  e2e_describe "the same lookup through a flow-factory.sh that logs its arguments"
+  e2e_plugin_copy bin/flow-factory-real.sh "$(cat "$E2E_PLUGIN_DIR/bin/flow-factory.sh")"
+  e2e_plugin_copy bin/flow-factory.sh "#!/bin/sh
+printf '%s\\n' \"\$*\" >> '$E2E_DIR/ff-args.log'
+exec \"\$(dirname \"\$0\")/flow-factory-real.sh\" \"\$@\""
+  tf_run default 'flow-factory.sh approve-spec issue-7-j1 --spec-hash abc123abc123'
+  tf_expect ask "approve-spec in default mode, through the logging copy"
+  e2e_expect_out "spec file: .decisions/issue-7.md@0123456789ab"
+  e2e_expect_equal "status --json --issue 7 --jobs-only" "$(cat "$E2E_DIR/ff-args.log" 2>/dev/null)" "the arguments the approve-spec lookup gave flow-factory.sh"
 else
   e2e_expect_out "spec file: none recorded"
 fi
