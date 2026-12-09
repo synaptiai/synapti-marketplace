@@ -1318,6 +1318,48 @@ for f, m in ents:
 PY
 }
 
+# fm_ro_cover <plugin root> <file>... — the D-25 coverage rule for the !
+# fences of each file (pr.md, review.md and address.md in FM-RO1): every !
+# fence is marked read-only (the marker as its first line), runs
+# flow-worker-mode.sh on a code line (not a comment), or is the file's first
+# ! fence and loads the Required Skills (flow-load-skills.sh on a code line).
+# Prints `<file> line <n>: <why>` for each other ! fence, nothing when all
+# hold.
+fm_ro_cover() {
+  local root="$1"; shift
+  "$(fe_python)" -I - "$root" "$FM_RO_MARK" "$@" <<'PY'
+import os, re, sys
+root, mark = sys.argv[1:3]
+WM = re.compile(r"/bin/flow-worker-mode\.sh[\"']?(?:[ \t)]|$)")
+SK = re.compile(r"/bin/flow-load-skills\.sh[\"']?(?:[ \t)]|$)")
+for rel in sys.argv[3:]:
+    lines = open(os.path.join(root, rel), encoding="utf-8").read().split("\n")
+    i, k = 0, 0
+    while i < len(lines):
+        m = re.match(r"^([ \t]*)```!\s*$", lines[i])
+        if not m:
+            i += 1
+            continue
+        start, body = i + 1, []
+        i += 1
+        while i < len(lines) and not re.match(r"^[ \t]*```[ \t]*$", lines[i]):
+            body.append(lines[i])
+            i += 1
+        i += 1
+        k += 1
+        code = [l for l in body if not l.lstrip().startswith("#")]
+        if body and body[0].strip() == mark:
+            continue
+        if any(WM.search(l) for l in code):
+            continue
+        if k == 1 and any(SK.search(l) for l in code):
+            continue
+        why = "a skill-loading ! fence that is not the first ! fence" if any(SK.search(l) for l in code) \
+            else "an unmarked ! fence that does not run flow-worker-mode.sh"
+        print("%s line %d: %s" % (rel, start, why))
+PY
+}
+
 if fm_run FM-RO1; then
 _flow_test_begin "factory mode: every ! fence in a range factory mode skips carries the read-only marker as its first line, no other fence carries it, and each marked fence is read-only (FM-RO1, D-25)"
 e2e_new fm-ro1-markers
@@ -1358,6 +1400,25 @@ commands/t.md T: gh issue view of text
 commands/t.md T: gh write: gh api --method POST
 commands/t.md OK: ok
 marker not on the first line: commands/t.md U" "$FM_RO_SELF" "the check on the seven fences that break a rule, the one that breaks none, and a marker inside a fence"
+# D-25's list is complete in pr.md, review.md and address.md: every other !
+# fence of those files runs flow-worker-mode.sh, so it prints the factory
+# mode and stops in a worker, or is the top skill-loading fence.
+e2e_describe "the ! fences of pr.md, review.md and address.md: each is marked read-only, runs flow-worker-mode.sh, or is the top skill-loading fence"
+FM_RO_COV=$(fm_ro_cover "$E2E_ACTIVE_PLUGIN" commands/pr.md commands/review.md commands/address.md)
+printf 'unmarked ! fences:\n%s\n' "$FM_RO_COV" | _e2e_art
+e2e_expect_equal "" "$FM_RO_COV" "the ! fences of pr.md, review.md and address.md that are not marked, run no flow-worker-mode.sh and are not the top skill-loading fence"
+e2e_describe "the coverage rule on a file of six ! fences: the top skill-loading fence, a fence running flow-worker-mode.sh and a marked fence pass; a second skill-loading fence, a fence naming flow-worker-mode.sh only in a comment and a plain fence are named"
+printf '%s\n' '```!' 'X=$("$R/bin/flow-load-skills.sh" pr)' 'true' '```' '' \
+  '```!' 'FM=$("$R/bin/flow-worker-mode.sh" 2>/dev/null)' 'true' '```' '' \
+  '```!' "$FM_RO_MARK" 'printf x' 'true' '```' '' \
+  '```!' '"$R/bin/flow-load-skills.sh" review' 'true' '```' '' \
+  '```!' '# runs "$R/bin/flow-worker-mode.sh" later' 'printf y' 'true' '```' '' \
+  '```!' 'printf z' 'true' '```' > "$FM_RO_T/commands/c.md"
+FM_RO_CSELF=$(fm_ro_cover "$FM_RO_T" commands/c.md)
+printf '%s\n' "$FM_RO_CSELF" | _e2e_art
+e2e_expect_equal "commands/c.md line 17: a skill-loading ! fence that is not the first ! fence
+commands/c.md line 22: an unmarked ! fence that does not run flow-worker-mode.sh
+commands/c.md line 28: an unmarked ! fence that does not run flow-worker-mode.sh" "$FM_RO_CSELF" "the coverage rule on the six fences"
 fi
 
 # ---------------------------------------------------------------- FM-GH1, FM-PATHS1 helpers
