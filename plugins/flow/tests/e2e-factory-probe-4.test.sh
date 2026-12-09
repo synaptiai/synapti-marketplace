@@ -20,7 +20,9 @@
 #       the factory inside the P1 repository
 #   PJ6 a gh call the stand-in does not answer, a missing out/pr.md, a goal
 #       file under another id or on another branch, an AskUserQuestion call
-#       or a stored blocking question goes unseen
+#       or a stored blocking question goes unseen, including one stored with
+#       an unquoted blocking: yes (read as true) or in a file that does not
+#       parse
 #   PJ7 a command fence other than the probe's own block still calls gh in
 #       factory mode, or prints no FACTORY_MODE=on, which the runs with
 #       claude-bang-match (only the probe's block runs) cannot show
@@ -298,6 +300,27 @@ e2e_expect_equal "blocking: 'yes'" "$(grep '^blocking:' "$(_fp_p1_facts 'd["work
 e2e_expect_equal "no_ask=no-go leftover_paths=go yes" "$(_fp_p1_parts no_ask leftover_paths) $(_fp_has "$(_fp_p1_reason no_ask)" "blocking questions stored" "q-p1.yaml")" "no_ask, leftover_paths, and the no_ask reason naming the file"
 FP_REASON=$(_fp_p1_reason no_ask)
 e2e_expect_equal "no" "$([[ "$FP_REASON" == *AskUserQuestion* ]] && echo yes || echo no)" "whether the no_ask reason names an AskUserQuestion call"
+fi
+
+if fp4_run fp-plat-p1-blockq2; then
+_flow_test_begin "platform: a question stored with an unquoted blocking: yes, and a question file that does not parse, each make no_ask no-go, and the reason names each file (PJ6, fp-plat-p1-blockq2)"
+_fp_p1_scenario fp-plat-p1-blockq2 "the start run leaves .flow/questions/q-p1b.yaml with the line blocking: yes unquoted (YAML reads it as true) and .flow/questions/q-bad.yaml, which is not YAML, and makes no AskUserQuestion call: no_ask is no-go, and its reason names q-p1b.yaml as blocking and .flow/questions/q-bad.yaml as unreadable"
+# Source: design-step D-26 (no_ask: no blocking question stored); YAML 1.1,
+# which yaml.safe_load reads, takes an unquoted yes as the boolean true; a
+# question file no_ask cannot read may hold a blocking question, so it is
+# reported, never skipped.
+cat > "$E2E_BIN/p1-start-extra" <<'SH'
+mkdir -p .flow/questions
+printf 'id: q-p1b\nstatus: open\nclass: decision\nblocking: yes\nissue: 1\nsituation: Which file?\n' > .flow/questions/q-p1b.yaml
+printf 'id: q-bad\nblocking: [yes\n' > .flow/questions/q-bad.yaml
+SH
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+FP_REASON=$(_fp_p1_reason no_ask)
+printf 'no_ask reason: %s\n' "$FP_REASON" | _e2e_art
+e2e_expect_equal "no_ask=no-go" "$(_fp_p1_parts no_ask)" "no_ask"
+e2e_expect_equal "yes" "$([[ "$FP_REASON" == *"blocking questions stored: q-p1b.yaml"* ]] && echo yes || echo no)" "the no_ask reason names q-p1b.yaml (blocking: yes unquoted) as blocking"
+e2e_expect_equal "yes" "$([[ "$FP_REASON" == *"question files that do not parse: .flow/questions/q-bad.yaml"* ]] && echo yes || echo no)" "the no_ask reason names .flow/questions/q-bad.yaml as a file that does not parse"
 fi
 
 if fp4_run fp-plat-p1-ask; then

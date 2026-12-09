@@ -6645,20 +6645,29 @@ def p1_no_ask(runs, repo, runtime):
     asked = [n for n in started if any(t == "AskUserQuestion" for t, _, _ in tool_uses(runs[n]["events"]))]
     import yaml
     blocking = []
+    unparsed = []
     qdir = os.path.join(repo, runtime, "questions")
     for name in sorted(os.listdir(qdir)) if os.path.isdir(qdir) else []:
         if not name.endswith(".yaml"):
             continue
+        # A file that cannot be read as a mapping may hold a blocking
+        # question, so it is reported by its path, never skipped.
         try:
             with open(os.path.join(qdir, name), encoding="utf-8") as f:
                 q = yaml.safe_load(f)
-        except (OSError, yaml.YAMLError):
+        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+            q = None
+        if not isinstance(q, dict):
+            unparsed.append(os.path.join(runtime, "questions", name))
             continue
-        if isinstance(q, dict) and str(q.get("blocking")).lower() == "yes":
+        # YAML 1.1 reads an unquoted yes as the boolean true.
+        b = q.get("blocking")
+        if b is True or (isinstance(b, str) and b.lower() == "yes"):
             blocking.append(name)
-    if asked or blocking:
+    if asked or blocking or unparsed:
         return part("no-go", "; ".join(([f"AskUserQuestion in the {', '.join(asked)} runs"] if asked else [])
-                                      + ([f"blocking questions stored: {', '.join(blocking)}"] if blocking else [])))
+                                      + ([f"blocking questions stored: {', '.join(blocking)}"] if blocking else [])
+                                      + ([f"question files that do not parse: {', '.join(unparsed)}"] if unparsed else [])))
     return part("go", "no run asked the person and no blocking question was stored")
 
 
