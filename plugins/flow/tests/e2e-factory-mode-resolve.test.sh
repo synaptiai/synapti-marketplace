@@ -462,7 +462,29 @@ NO_ANSWER|" "$E2E_RC|$E2E_OUT|$E2E_ERR" "region 2 (the answer is region 1's): ex
 mv_block RESOLVE_FACTORY_ANSWER CONFLICT_PATH=gone.txt BASE_SHA="$MV_TIP2" HUNK_FILE="$E2E_DIR/hunk-gone"
 e2e_expect_equal "0|FACTORY_MODE=on
 keep-deletion|" "$E2E_RC|$E2E_OUT|$E2E_ERR" "gone.txt, delete-modify: exit status|stdout|stderr"
-e2e_expect_equal "" "$(mv_list)" "flow-question.sh list --status all --issue 7"
+e2e_expect_equal "" "$(mv_list)" "flow-question.sh list --status all --issue 7 after the three lookups"
+# The question each case stores starts with that case's key: region 1 and
+# region 2 of two.txt store different keys, and gone.txt's key uses the
+# sha256 of zero bytes. Expected keys: the heading shape of
+# references/flow-factory.md with the base tip and mv_hash's region hashes.
+e2e_describe "RESOLVE_FACTORY_ASK for two.txt region 1, region 2 (semantic) and gone.txt (delete-modify, empty HUNK_FILE), one shell: each question's situation starts with its own key"
+MV_KEYS=""
+for MV_CASE in "two.txt|$E2E_DIR/hunk-two-1|semantic|$MV_H1" "two.txt|$E2E_DIR/hunk-two-2|semantic|$MV_H2" "gone.txt|$E2E_DIR/hunk-gone|delete-modify|$MV_E0"; do
+  IFS='|' read -r MV_P MV_HF MV_K MV_HH <<< "$MV_CASE"
+  E2E_FENCE_SHELLS="${MV_SHELLS%% *}" mv_block RESOLVE_FACTORY_ASK CONFLICT_PATH="$MV_P" BASE_SHA="$MV_TIP2" HUNK_FILE="$MV_HF" CONFLICT_KIND="$MV_K" \
+    QUESTION_SITUATION="Both sides change $MV_P." QUESTION_TRIED="Read both sides." \
+    OPTION_1=keep-branch OPTION_2=keep-base QUESTION_RISK="The other side is lost."
+  e2e_expect_equal 0 "$E2E_RC" "($MV_P ${MV_HF##*/}) exit status ($E2E_ERR)"
+  MV_QID=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^QUESTION_ID=//p')
+  fe_mask_text "$MV_QID" "<qid ${MV_HF##*/}>"
+  MV_KEY=$(mv_q "$MV_QID" situation | head -n 1)
+  e2e_expect_equal "### $MV_P base=$MV_TIP2 hunk=$MV_HH" "$MV_KEY" "($MV_P ${MV_HF##*/}) the stored situation's first line, the conflict's key"
+  MV_KEYS="$MV_KEYS$MV_KEY
+"
+done
+e2e_expect_equal 3 "$(printf '%s' "$MV_KEYS" | sort -u | grep -c '^### ')" "three different keys for region 1, region 2 and gone.txt"
+e2e_expect_equal 1 "$(printf '%s' "$MV_KEYS" | grep -c -F -x "### gone.txt base=$MV_TIP2 hunk=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")" "gone.txt's key uses the sha256 of zero bytes"
+e2e_expect_equal 3 "$(mv_list | wc -l | tr -d ' ')" "questions stored for issue 7: one per ask"
 e2e_expect_equal "" "$(cat "$E2E_GH/calls.log")" "gh calls"
 fi
 
