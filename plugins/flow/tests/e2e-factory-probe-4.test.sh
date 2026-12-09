@@ -51,8 +51,9 @@ source "$REPO_ROOT/plugins/flow/tests/lib/factory-probe-e2e.sh" || {
 
 # These scenarios start no System One stub server, so flow-tests.yml runs
 # this file on macOS too (they ran on Linux only while they were in
-# e2e-factory-probe.test.sh, which starts one). Its local time is about 21
-# minutes, and with eight macOS parts its part stays under 55 minutes.
+# e2e-factory-probe.test.sh, which starts one). It took 848 s alone on a
+# local Mac, and with eight macOS parts its part is planned at about 17
+# minutes.
 
 _fp4_ran=" "
 fp4_run() {
