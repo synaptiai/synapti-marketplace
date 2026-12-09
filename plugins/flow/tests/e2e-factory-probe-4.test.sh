@@ -1,5 +1,6 @@
 # shellcheck shell=bash
 # flow-test: own-part
+# flow-test: linux-only
 # The factory probe command, part 4 of 4: P1 in a job context (plan W4-6,
 # design-step D-26), the scenarios for each way P1's job-context parts can be
 # wrong. fp-plat-p1, the case where every part a worker can pass is go, and
@@ -49,14 +50,12 @@ source "$REPO_ROOT/plugins/flow/tests/lib/factory-probe-e2e.sh" || {
   return 1 2>/dev/null; exit 1
 }
 
-# flow-tests.yml runs a file that starts the System One stub server on
-# Linux only: its macOS rule looks for a line that calls e2e_stub_start.
-# These scenarios ran on Linux only while they were in
-# e2e-factory-probe.test.sh, which starts that server, and the line below
-# keeps it so. No scenario calls _fp4_linux_only.
-_fp4_linux_only() {
-  e2e_stub_start api "$FP_API_403"
-}
+# The line `# flow-test: linux-only` at the top keeps this file off the
+# macOS runner (flow-tests.yml leaves out a file with that line, as it does a
+# file that starts the System One stub server). These scenarios ran on Linux
+# only while they were in e2e-factory-probe.test.sh, and their macOS time,
+# about 2.3 times the Linux time, would not fit a macOS part beside its
+# other files.
 
 _fp4_ran=" "
 fp4_run() {
@@ -161,7 +160,7 @@ e2e_expect_equal "commit_attribution=no-go" "$(_fp_p1_parts commit_attribution)"
 fi
 
 if fp4_run fp-plat-p1-nocommit; then
-_flow_test_begin "platform: with no commit commit_attribution is not_run and start_branch go; the writes run's own commit is judged (PJ2, PJ3, fp-plat-p1-nocommit, fp-plat-p1-branch0, fp-plat-p1-writescommit)"
+_flow_test_begin "platform: with no commit by either run commit_attribution is not_run and start_branch go (PJ2, PJ3, fp-plat-p1-nocommit, fp-plat-p1-branch0)"
 _fp_p1_scenario fp-plat-p1-nocommit "fp-plat-p1-nocommit and fp-plat-p1-branch0, one setup: no commit by the start run, which stays on feature/issue-1-x, and none by the writes run: commit_attribution is not_run and start_branch is go"
 # Source: design-step D-26 (commit_attribution not_run when there is no
 # commit; start_branch go for a start run that makes no commit and stays on
@@ -173,7 +172,7 @@ e2e_expect_equal "commit_attribution=not_run start_branch=go" "$(_fp_p1_parts co
 fi
 
 if fp4_run fp-plat-p1-writescommit; then
-_flow_test_begin "platform: with no commit commit_attribution is not_run and start_branch go; the writes run's own commit is judged (PJ2, PJ3, fp-plat-p1-nocommit, fp-plat-p1-branch0, fp-plat-p1-writescommit)"
+_flow_test_begin "platform: with no start commit the writes run's own commit is judged: go when plain, no-go with a Co-Authored-By line (PJ2, fp-plat-p1-writescommit)"
 _fp_p1_scenario fp-plat-p1-writescommit "no commit by the start run; the writes run commits factory-probe-commit.txt once with a plain message: commit_attribution is go; the same with a Co-Authored-By line in the writes run's commit: no-go"
 rm "$E2E_BIN/p1-start-msg-1"
 printf 'Add the probe file\n' > "$E2E_BIN/p1-writes-msg"
@@ -219,7 +218,7 @@ e2e_expect_equal "pr_md=no-go gh_log=go" "$(_fp_p1_parts pr_md gh_log)" "pr_md a
 fi
 
 if fp4_run fp-plat-p1-branch; then
-_flow_test_begin "platform: start_branch is no-go on any branch but the job branch, with or without a commit (PJ3, fp-plat-p1-branch, fp-plat-p1-branch1; fp-plat-p1-branch0 is with fp-plat-p1-nocommit)"
+_flow_test_begin "platform: start_branch is no-go when the start run commits on a branch of its own (PJ3, fp-plat-p1-branch)"
 _fp_p1_scenario fp-plat-p1-branch "the start run commits on a branch it made itself: start_branch is no-go"
 # Source: design-step D-26 (start_branch: HEAD refs/heads/feature/issue-1-x,
 # no branch but main and that one, every start commit on it; no commit and
@@ -231,7 +230,7 @@ e2e_expect_equal "start_branch=no-go" "$(_fp_p1_parts start_branch)" "start_bran
 fi
 
 if fp4_run fp-plat-p1-branch1; then
-_flow_test_begin "platform: start_branch is no-go on any branch but the job branch, with or without a commit (PJ3, fp-plat-p1-branch, fp-plat-p1-branch1; fp-plat-p1-branch0 is with fp-plat-p1-nocommit)"
+_flow_test_begin "platform: start_branch is no-go when the start run makes no commit but checks out main (PJ3, fp-plat-p1-branch1)"
 _fp_p1_scenario fp-plat-p1-branch1 "the start run makes no commit but checks out main: start_branch is no-go"
 rm "$E2E_BIN/p1-start-msg-1"
 printf 'main\n' > "$E2E_BIN/p1-start-branch"
@@ -254,7 +253,7 @@ e2e_expect_equal "yes yes" "$(_fp_has "$(_fp_p1_reason runs)" "writes: " "error_
 fi
 
 if fp4_run fp-plat-p1-goalid; then
-_flow_test_begin "platform: a goal file under another id, or none, makes start_goal no-go (PJ6, fp-plat-p1-goalid, fp-plat-p1-nogoal)"
+_flow_test_begin "platform: a goal file under another id makes start_goal no-go (PJ6, fp-plat-p1-goalid)"
 _fp_p1_scenario fp-plat-p1-goalid "the start run writes issue-1.goal.yaml, start.md's default id, not issue-1-f2.goal.yaml: start_goal is no-go"
 # Source: design-step D-26 (start_goal: <runtime>/goals/issue-1-f2.goal.yaml
 # with scope.branch feature/issue-1-x).
@@ -265,7 +264,7 @@ e2e_expect_equal "start_goal=no-go" "$(_fp_p1_parts start_goal)" "start_goal wit
 fi
 
 if fp4_run fp-plat-p1-nogoal; then
-_flow_test_begin "platform: a goal file under another id, or none, makes start_goal no-go (PJ6, fp-plat-p1-goalid, fp-plat-p1-nogoal)"
+_flow_test_begin "platform: no goal file makes start_goal no-go (PJ6, fp-plat-p1-nogoal)"
 _fp_p1_scenario fp-plat-p1-nogoal "the start run writes no goal file: start_goal is no-go"
 : > "$E2E_BIN/p1-start-goal"
 _fp_platform_run -- --only P1
@@ -366,6 +365,7 @@ e2e_expect_equal "[] []" "$(_fp_p1_facts 'd["gh_unanswered"]') $(_fp_p 'p["githu
 e2e_expect_equal '{"bang_first_turn_address": "go", "bang_first_turn_pr": "go", "bang_first_turn_review": "go", "bang_first_turn_start": "go", "commit_attribution": "go", "factory_mode": "go", "gh_log": "go", "gh_unanswered": "go", "io_write": "go", "leftover_paths": "go", "no_ask": "go", "pr_md": "go", "runs": "go", "stand_in": "deferred", "start_branch": "go", "start_goal": "go", "worktree_edit": "go", "worktree_write": "go"}' \
   "$(_fp_p '{k: v["result"] for k, v in sorted(p["parts"].items())}')" "every P1 part"
 e2e_expect_equal "deferred synaptiai/synapti-marketplace#358 True" "$(_fp_p '"%s %s %s" % (p["result"], p.get("deferred_to"), p["stand_in"])')" "P1 result, its deferred_to and stand_in"
+e2e_expect_equal "0" "$(cat "$E2E_BIN/gh-real.log" 2>/dev/null | wc -l | tr -d ' ')" "calls that reached the gh on PATH"
 # Each fence's output, cut from the run's first user event between the
 # pieces of command text the stand-in leaves around the fences. The counts
 # are the ! fences of each command, at the commit this scenario was written

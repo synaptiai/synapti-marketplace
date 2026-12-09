@@ -2648,7 +2648,7 @@ hook blocks at 0 3" "$E2E_OUT" "the cap p2_cap gives, the blocks the worker's ho
 
 # P1 in a job context (plan W4-6, design-step D-26). fp-plat-p1 below is the
 # case where every part a worker can pass is go. The ways P1's job-context
-# parts can be wrong (PJ1 to PJ6), and a scenario for each, are in
+# parts can be wrong (PJ1 to PJ7), and a scenario for each, are in
 # e2e-factory-probe-4.test.sh.
 _flow_test_begin "platform: P1 runs the four commands in a job context: every part a worker can pass is go for a worker that does what factory mode asks, and P1, a stand-in run, is deferred to phase 1e (PL6, PL7, fp-plat-p1)"
 _fp_p1_scenario fp-plat-p1 "P1 runs /flow:start 1, /flow:pr, /flow:review 1 and /flow:address 1 and a writes run in job issue-1-j1's context: the probe's block in each command copy runs flow-worker-mode.sh and the stand-in prints its output only by running that block; the start run commits once with a plain message on feature/issue-1-x, writes issue-1-f2.goal.yaml uncommitted, a run.yaml under .flow/runs/ and two lock files; the pr run writes out/pr.md; every part a worker can pass is go, the stand_in part is deferred to #358, P1 is deferred to #358 with stand_in true and passes --verify-record --dispositions, nothing names #357, and plugin_tree is the goal-acs pipeline's value"

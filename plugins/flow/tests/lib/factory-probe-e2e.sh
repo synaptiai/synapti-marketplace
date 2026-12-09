@@ -340,8 +340,10 @@ print(json.dumps(d))' "$mode" "$2")"
 # design-step D-26). claude-script runs at the start of every launch; it
 # finds which P1 run it is in from the launch's prompt, keeps that run's
 # FLOW_FACTORY_* variables in p1-env-<run>.txt, and then does what the knob
-# files below say. The ! blocks still run only through the probe's block
-# text (claude-bang-match), never from a knob.
+# files below say. With claude-bang-match (the probe's block text, which
+# _fp_platform_scenario writes) the stand-in runs only the ! blocks holding
+# that text; fp-plat-p1-real removes it, and every ! fence of the four
+# commands runs. No knob below runs a block.
 #   p1-start-branch   start: `git checkout -q <its line>` first (`-b own`, `main`)
 #   p1-start-goal     start: the goal file name under .flow/goals (default
 #                     issue-1-f2.goal.yaml; an empty file writes none)

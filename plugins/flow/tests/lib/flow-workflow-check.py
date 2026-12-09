@@ -46,7 +46,8 @@ INSTALL = {"name": "Install Python prerequisites",
 # the part FLOW_TEST_SHARD names, with FLOW_TEST_OWN_PARTS=1 on that command
 # only: each file marked `# flow-test: own-part` gets a Linux part of its own.
 # macOS leaves out the suites that start the System One stub, chosen by
-# content, and run.sh takes the part of the files left by position alone.
+# content, and the files with a line `# flow-test: linux-only`; run.sh takes
+# the part of the files left by position alone.
 # Both OSes run in parts, and the matrix check below holds either to parts 1
 # to N; flow-ci-workflow.test.sh checks the Linux count against the marked
 # files.
@@ -74,14 +75,14 @@ STEPS = {
                  "files=()",
                  "linux_only=()",
                  "for f in plugins/flow/tests/*.test.sh; do",
-                 """if grep -qE '^[[:space:]]*e2e_stub_start[[:space:]]' "$f"; then""",
+                 """if grep -qE '^[[:space:]]*e2e_stub_start[[:space:]]' "$f" || grep -qx '# flow-test: linux-only' "$f"; then""",
                  'linux_only+=("${f##*/}")',
                  "else",
                  'files+=("$f")',
                  "fi",
                  "done",
                  'if [ "${#linux_only[@]}" -gt 0 ]; then',
-                 'echo "Linux only (they start the System One stub server): ${linux_only[*]}"',
+                 'echo "Linux only (they start the System One stub server, or carry the linux-only marker): ${linux_only[*]}"',
                  "fi",
                  'plugins/flow/tests/run.sh "${files[@]}"',
                  "else",
