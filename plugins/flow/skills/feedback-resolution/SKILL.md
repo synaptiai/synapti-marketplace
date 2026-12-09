@@ -21,14 +21,14 @@ __f=${FLOW_FACTORY_IO:-}/in/pr-feedback.md;[ -z "$__fm" ]||printf '%s\n' "$__fm"
 
 ## Categorize
 
-Each item is P1 (must fix), P2 (should fix), P3 (consider), Question or Resolved, as `references/feedback-resolution.md` defines them. System One may raise a category, never lower it.
+Each item is P1 (must fix), P2 (should fix), P3 (consider), Question or Resolved (`references/feedback-resolution.md`). System One may raise a category, never lower it.
 
 ## Fix Each Item (one task per item)
 
 1. Locate the code by the comment's quoted snippet and path (`grep -n "quoted_code" $FILE`), never its line number; read the current file.
 2. A documentation, comment or configuration fix with no behavior change needs no test: go to step 4.
-3. A behavior-changing fix follows `testing.tddMode` as `/flow:start` does (`tdd-patterns`). `enforce` (default): first a reproducing test that fails for the intended reason, with a sourced expected value and an input on which the fixed and unfixed code differ; `suggest` (only with `tddModeOptOut: true`): the same unless the user skips it; `off`: test after the fix. Follow existing test patterns, test the specific edge case, touch only the fix target and its test file.
-4. Make the minimal fix to the literal comment that passes the reproducing test. Unclear intent: check follow-up comments and codebase patterns, take the most conservative reading, and state it in the response.
+3. A behavior-changing fix follows `testing.tddMode` as `/flow:start` does (`tdd-patterns`). `enforce` (default): first a reproducing test that fails on the current code for the intended reason, with a sourced expected value and an input on which the fixed and unfixed code differ; `suggest` (only with `tddModeOptOut: true`): the same unless the user skips it; `off`: test after the fix. Follow existing test patterns, test the specific edge case, touch only the fix target and its test file.
+4. Make the minimal fix to the literal comment that passes the reproducing test (unclear intent: `references/feedback-resolution.md`).
 5. Verify the fix addresses that comment and tests pass.
 6. One commit per item, never batched (format: Contract).
 
@@ -40,7 +40,7 @@ Cleanup only in files already modified for feedback, and only if it passes the `
 
 ## Pushback
 
-Valid only on the Contract's three grounds, with the evidence in the response; `references/feedback-resolution.md` says what each needs and what lies beyond them. "I disagree" is not pushback. Never ignore feedback silently.
+Valid only on the Contract's three grounds, with the evidence `references/feedback-resolution.md` names in the response. "I disagree" is not pushback; preferences resolve in the reviewer's favor. Never ignore feedback silently. [ask: decision] Beyond these three grounds, a product or architecture judgment is a six-field escalation (`flow:decision`); finding triage never is.
 
 ## Verify and Re-Request
 

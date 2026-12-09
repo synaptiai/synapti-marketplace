@@ -20,6 +20,10 @@ Pushback replaces a fix only when one of these holds, with the evidence in the r
 
 "I disagree" is not pushback; preferences resolve in the reviewer's favor. Never ignore feedback silently. [ask: decision] Beyond these three grounds, a product or architecture judgment is a six-field escalation (`flow:decision`); finding triage never is (see Escalation below).
 
+## Unclear intent
+
+When a comment's intent is unclear, check its follow-up comments and the codebase's patterns, take the most conservative reading, and state that reading in the response.
+
 ## System One checks
 
 When the System One decision point `address.category` is on, `/flow:address` asks it for each item after the category is chosen; a confident answer can raise the item (P1 > P2 > P3 > Question), never lower it. When `address.still_applies` is on, an inline comment it finds already addressed is listed as "Already addressed", with the path, lines and commit checked and the confidence, in its reply, the Thread Status table and the summary.
