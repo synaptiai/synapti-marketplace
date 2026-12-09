@@ -2190,6 +2190,13 @@ def fences(root):
             body.append(lines[i][len(ind):] if lines[i].startswith(ind) else lines[i])
             i += 1
         i += 1
+        # The read-only marker (design-step D-25) is a comment line this
+        # branch adds as the first line of some ! fences. It is left out of
+        # the head side's text, so the fence's other lines keep the line
+        # numbers zsh prints in its errors; any other change still shows.
+        dropped = root == hroot and kind == "!" and body[:1] == [READ_ONLY]
+        if dropped:
+            body = body[1:]
         text = "\n".join(body) + "\n"
         mk = re.search(r"^[ \t]*# ([A-Z0-9_]+)_BEGIN[ \t]*$", text, re.M)
         if mk:
@@ -2198,7 +2205,11 @@ def fences(root):
             count[kind] = count.get(kind, 0) + 1
             key = "%s#%d" % (kind, count[kind])
         res.append((key, text))
+        if dropped:
+            markers.append(key)
     return res
+READ_ONLY = "# factory-mode: read-only"
+markers = []
 errors, plan = [], []
 sides = {"base": fences(broot), "head": fences(hroot)}
 for side, fs in sides.items():
@@ -2253,6 +2264,8 @@ for k, t in sides["head"]:
         continue
     args = int(bool(re.search(r"\$ARGUMENTS|\$[0-9]", t + sides["base"][bpos[k] - 1][1])))
     plan.append("run\t%s\t%s\t%s\t%d" % (k, os.path.join(out, "base", str(bpos[k])), os.path.join(out, "head", str(hpos[k])), args))
+for k in markers:
+    plan.append("marker\t%s\tthe read-only marker line left out of the head side" % k)
 with open(os.path.join(out, "plan"), "w", encoding="utf-8") as w:
     for e in errors:
         w.write("error\t%s\n" % e)
@@ -2455,6 +2468,11 @@ for FM_F_REL in $FM_OFF_FILES; do
   done < "$FM_FX/plan"
 done
 e2e_expect_equal yes "$([ "$FM_OFF_ALL" -ge 28 ] && echo yes || echo no)" "comparisons made ($FM_OFF_ALL)"
+# The marker is left out only where D-25 puts it: as many fences as FM-RO1's
+# list names, each of them.
+e2e_expect_equal "$(printf '%s\n' "$FM_RO_LIST" | while IFS='	' read -r FM_A FM_B; do printf '%s !:%s\n' "$FM_A" "$FM_B"; done | LC_ALL=C sort)" \
+  "$(for FM_F_REL in $FM_OFF_FILES; do awk -F'\t' -v f="$FM_F_REL" '$1 == "marker" { print f " " $2 }' "$E2E_DIR/fx/$(printf '%s' "$FM_F_REL" | tr '/' '%')/plan"; done | LC_ALL=C sort)" \
+  "the fences whose read-only marker line was left out of the head side: D-25's list"
 fi
 
 # An id that names no scenario is reported in a scenario of its own, so the
