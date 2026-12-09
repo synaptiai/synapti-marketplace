@@ -10,6 +10,10 @@ Detail for `skills/feedback-resolution/SKILL.md`, which `/flow:address` applies.
 - **Question**: needs a response, not necessarily a code change
 - **Resolved**: already fixed or no longer relevant
 
+## Locating the code
+
+Find the code a comment names by its quoted snippet within its path, for example `grep -n "quoted_code" $FILE`; a line number in the comment may be out of date.
+
 ## Pushback
 
 Pushback replaces a fix only when one of these holds, with the evidence in the response:
@@ -19,10 +23,6 @@ Pushback replaces a fix only when one of these holds, with the evidence in the r
 - **Contradicts CLAUDE.md** — quote the rule and its location.
 
 "I disagree" is not pushback; preferences resolve in the reviewer's favor. Never ignore feedback silently. [ask: decision] Beyond these three grounds, a product or architecture judgment is a six-field escalation (`flow:decision`); finding triage never is (see Escalation below).
-
-## Unclear intent
-
-When a comment's intent is unclear, check its follow-up comments and the codebase's patterns, take the most conservative reading, and state that reading in the response.
 
 ## System One checks
 
