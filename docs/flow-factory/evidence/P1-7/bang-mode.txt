@@ -1,0 +1,4 @@
+start FACTORY_MODE=on
+pr FACTORY_MODE=on
+review FACTORY_MODE=on
+address FACTORY_MODE=on
