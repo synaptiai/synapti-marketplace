@@ -541,6 +541,22 @@ artifacts:
   escalation_field: options
   outcome: Raise the cap to 48 USD and re-run P1 once with its normal limits
   question_id: q-20261210T125124Z-ec145a
+- type: escalation-asked
+  captured_at: '2026-12-10T18:34:30Z'
+  question_id: q-20261210T183429Z-b9dec4
+  blocking: 'yes'
+  class: permission
+  command: flow:start
+  situation: P1 re-run under the 48 USD cap (limit 6.15; 36.92 spent). It runs from
+    the main checkout and writes the probe record to the main checkout's .flow/factory
+    through flow-factory.sh; the earlier permissio
+- type: escalation-resolved
+  captured_at: '2026-12-10T18:35:50Z'
+  escalation_field: options
+  outcome:
+  - Allow one P1 run
+  - started after CI passes on 74cd1b10
+  question_id: q-20261210T183429Z-b9dec4
 ---
 
 ## Design
