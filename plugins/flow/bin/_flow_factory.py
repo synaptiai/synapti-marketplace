@@ -6803,7 +6803,13 @@ def probe_p1(ctx, ev_rel):
     job_env = {"FLOW_FACTORY_JOB": P1_JOB, "FLOW_FACTORY_DIRECTIVE": P1_DIRECTIVE, "FLOW_FACTORY_IO": io,
                "FLOW_FACTORY_MAIN": paths.main, "FLOW_FACTORY_JOB_KEY": P1_JOB,
                "FLOW_FACTORY_ISSUE": str(P1_ISSUE), "FLOW_FACTORY_BRANCH": P1_BRANCH,
-               "FLOW_FACTORY_GOAL_ID": P1_GOAL_ID}
+               "FLOW_FACTORY_GOAL_ID": P1_GOAL_ID,
+               # As the launcher's worker_env sets it to the plugin it loads:
+               # Claude Code runs a --plugin-dir plugin's ! blocks without
+               # this variable unless the claude process has it (checked
+               # live on 2026-12-10), and the commands' blocks then fall back
+               # to another installed flow.
+               "CLAUDE_PLUGIN_ROOT": copy}
     settings = os.path.join(ev, "worker-settings.json")
     write_json(settings, {"attribution": dict(WORKER_ATTRIBUTION)})
     writes_ev = os.path.join(ev, "writes")
