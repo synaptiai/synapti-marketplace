@@ -73,6 +73,10 @@
 #          prints on stdout or stderr, or exits, otherwise than at the base
 #          commit 57c9667b, or the comparison runs the base side with this
 #          tree's scripts (D-31)
+#   FM-F20 a ! fence of a command or skill holds rm with a variable in
+#          its operands, which Claude Code refuses at load whatever the
+#          permission mode, or the scan that looks for one reads no fence
+#          (D-06)
 #
 # FM_ONLY="<id> <id> ..." runs only those scenarios; an id that names no
 # scenario fails the file.
@@ -965,6 +969,52 @@ fm_job 7
 fm_tg d "$(fm_wt 7)" FLOW_FACTORY_JOB=issue-7-j1 FLOW_FACTORY_DIRECTIVE="$FM_D7" FLOW_FACTORY_IO="$(fm_io 7)" \
   FLOW_FACTORY_MAIN="$FM_MAIN" FLOW_FACTORY_JOB_KEY=issue-7-j1 FLOW_FACTORY_ISSUE=7 FLOW_FACTORY_BRANCH=feature/issue-7-x-2 \
   FLOW_FACTORY_GOAL_ID=issue-7-f2
+fi
+
+# ---------------------------------------------------------------- FM-RM1
+if fm_run FM-RM1; then
+_flow_test_begin "factory mode: no ! fence of a command or skill holds rm with a variable in its operands, one checked line of learn.md excepted (FM-RM1, D-06)"
+fe_new fm-rm1-fences
+# Source: Claude Code 2.1.337 (checked live 2026-12-10) refuses at load a
+# ! fence holding rm of a path built from a variable ("Dangerous rm
+# operation detected ... cannot be auto-allowed by permission rules"),
+# whatever the permission mode: with no person to ask, the command stops.
+# start.md's goal block had `rm -- "$GOAL_PATH"`, which stopped /flow:start
+# in a factory run. The one exception is learn.md's cleanup line of
+# $LEARN_S1_TMP, which was checked live on Claude Code 2.1.337 on 2026-12-10
+# and is allowed. The scan matches more than the refused form: any line,
+# comments aside, where an rm word has a $ after it, so a form it does not
+# know is reported rather than passed.
+e2e_describe "every ! fence of commands/*.md and skills/*/SKILL.md, line continuations joined, comment lines left out: the lines where an rm word has a \$ after it"
+FM_RM_OUT=$("$(fe_python)" -I - "$E2E_ACTIVE_PLUGIN" <<'PY'
+import glob, os, re, sys
+root = sys.argv[1]
+# Checked live on Claude Code 2.1.337 on 2026-12-10: this line loads.
+allowed = {("commands/learn.md", '[ -n "$LEARN_S1_TMP" ] && { rm "$LEARN_S1_TMP/table.md" "$LEARN_S1_TMP/out" "$LEARN_S1_TMP/err" 2>/dev/null; rmdir "$LEARN_S1_TMP" 2>/dev/null; }')}
+files = sorted(glob.glob(os.path.join(root, "commands", "*.md")) + glob.glob(os.path.join(root, "skills", "*", "SKILL.md")))
+fences = 0
+seen = set()
+for path in files:
+    rel = os.path.relpath(path, root)
+    text = open(path, encoding="utf-8").read()
+    for m in re.finditer(r"```!\n(.*?)```", text, re.S):
+        fences += 1
+        for line in re.sub(r"\\\n", " ", m.group(1)).split("\n"):
+            s = line.strip()
+            if s.startswith("#") or not re.search(r"(?<![\w.-])rm(?![\w.-])[^\n]*\$", s):
+                continue
+            if (rel, s) in allowed:
+                seen.add((rel, s))
+            else:
+                print("found: %s: %s" % (rel, s))
+print("fences: %d" % fences)
+print("exception seen: %d" % len(seen))
+PY
+)
+printf '%s\n' "$FM_RM_OUT" | _e2e_art
+e2e_expect_equal "" "$(printf '%s\n' "$FM_RM_OUT" | grep '^found: ')" "the fence lines with rm of a variable"
+e2e_expect_equal yes "$(n=$(printf '%s\n' "$FM_RM_OUT" | sed -n 's/^fences: //p'); [ "${n:-0}" -ge 40 ] && echo yes || echo no)" "! fences read (at least 40)"
+e2e_expect_equal "exception seen: 1" "$(printf '%s\n' "$FM_RM_OUT" | grep '^exception seen: ')" "learn.md's checked line was read, so the scan reached it"
 fi
 
 # ---------------------------------------------------------------- FM-STATUS1

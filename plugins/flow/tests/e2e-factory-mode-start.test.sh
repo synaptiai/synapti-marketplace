@@ -44,6 +44,13 @@
 #          the base commit 57c9667b when no worker variable is set
 #   MS-F9  a factory-mode block in a reference file is denied by tier-gate
 #          with a factory, without jq or in a valid worker (D-27)
+#   MS-F10 flow-goal-record.sh --remove-achieved removes a goal for a
+#          process that is not a worker, or a worker of an invalid job; for
+#          a goal id other than the job's; for a goal that is active, failed
+#          or cancelled (a check widened to every terminal status); through
+#          a symlink; or reports success for a goal that is not there
+#          (D-06; Claude Code refuses at load a fence with rm of a variable,
+#          so the goal block removes an achieved goal through this mode)
 #
 # MS_ONLY="<id> <id> ..." runs only those scenarios; an id that names no
 # scenario fails the file.
@@ -958,6 +965,145 @@ e2e_expect_line "GOAL_ID=issue-7-f2"
 ms_in "$MS_WT" e2e_run_fence "$E2E_ACTIVE_PLUGIN/$MS_START_MD" "$MS_GOALB" 7
 e2e_expect_equal "0|FLOW_GOAL_MODE=off
 FLOW_GOAL_STATE=skip" "$E2E_RC|$E2E_OUT" "(b) exit status|stdout"
+fi
+
+# ---------------------------------------------------------------- MS-GREM1..7
+# flow-goal-record.sh --remove-achieved, which the goal block calls for an
+# achieved goal under the job's goal id (D-06). Claude Code refuses at load a
+# command fence holding rm with a variable operand, so the removal is made by
+# this script, which checks itself that the caller is a worker of a valid job
+# and that the goal is that job's and achieved. Every refusal below is set up
+# so that one check only can refuse it.
+# ms_grem [NAME=value ...] <goal id> — the script from the clone, stdin closed.
+ms_grem() {
+  local envs=()
+  while [ $# -gt 1 ]; do envs+=("$1"); shift; done
+  ms_in "$MS_WT" e2e_run_bin ${envs[@]+"${envs[@]}"} bin/flow-goal-record.sh --remove-achieved --goal-id "$1" < /dev/null
+}
+# ms_goal_sum <id> — the sha256 of the clone's goal file, or "absent".
+ms_goal_sum() {
+  local p="$MS_WT/.flow/goals/$1.goal.yaml"
+  if [ -e "$p" ] || [ -L "$p" ]; then _e2e_sha256 "$p"; else printf absent; fi
+}
+
+if ms_run MS-GREM1; then
+_flow_test_begin "flow-goal-record.sh --remove-achieved: a worker of a valid job removes the achieved goal under its own goal id (MS-GREM1, D-06)"
+ms_new ms-grem1-removed
+# Source: the --remove-achieved rules (worker of a valid job, FACTORY_MODE=on;
+# --goal-id equal to FLOW_FACTORY_GOAL_ID; a regular file whose
+# lifecycle.status is achieved; exit 0 when removed); fe_job (goal id
+# issue-7-f2).
+e2e_describe "job 7 valid; issue-7-f2.goal.yaml achieved, committed in the clone; the eight worker variables"
+ms_seed
+ms_goal_file issue-7-f2 achieved
+ms_grem "${MS_ENV[@]}" issue-7-f2
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_equal absent "$(ms_goal_sum issue-7-f2)" "issue-7-f2.goal.yaml after the call"
+e2e_expect_err "removed"
+fi
+
+if ms_run MS-GREM2; then
+_flow_test_begin "flow-goal-record.sh --remove-achieved refuses a process that is not a worker, and keeps the file (MS-GREM2, D-06)"
+ms_new ms-grem2-not-worker
+# Source: the --remove-achieved rules (flow-worker-mode.sh must print exactly
+# FACTORY_MODE=on; a refusal of the state exits 1 with one line naming why).
+# FLOW_FACTORY_GOAL_ID is set and matches, so only the mode check can refuse.
+e2e_describe "job 7 valid; issue-7-f2.goal.yaml achieved in the clone; only FLOW_FACTORY_GOAL_ID=issue-7-f2 set (no FLOW_FACTORY_JOB, _DIRECTIVE or _IO)"
+ms_seed
+ms_goal_file issue-7-f2 achieved
+MS_SUM=$(ms_goal_sum issue-7-f2)
+ms_grem FLOW_FACTORY_GOAL_ID=issue-7-f2 issue-7-f2
+e2e_expect_equal 1 "$E2E_RC" "exit status"
+e2e_expect_equal "$MS_SUM" "$(ms_goal_sum issue-7-f2)" "issue-7-f2.goal.yaml unchanged"
+e2e_expect_err "not a factory worker in a valid job"
+e2e_expect_err "FACTORY_MODE=off"
+e2e_expect_equal 1 "$(printf '%s\n' "$E2E_ERR" | grep -c .)" "stderr lines"
+fi
+
+if ms_run MS-GREM3; then
+_flow_test_begin "flow-goal-record.sh --remove-achieved refuses a worker whose job context is invalid, and keeps the file (MS-GREM3, D-03, D-06)"
+ms_new ms-grem3-invalid
+# Source: the --remove-achieved rules (FACTORY_MODE=invalid is refused,
+# exit 1); design-step D-03 check 6 (a revoked lease is invalid). The cwd,
+# the variables and the goal are those of MS-GREM1, so only the mode check
+# can refuse.
+e2e_describe "job 7 with its lease revoked; issue-7-f2.goal.yaml achieved in the clone; the eight worker variables"
+ms_seed
+MS_LEASE="$MS_F/jobs/issue-7/directives/issue-7-j1-build-1.lease.json"
+jq --arg at "$(ms_at 0)" '.revoked_at = $at' "$MS_LEASE" > "$MS_LEASE.new" && mv "$MS_LEASE.new" "$MS_LEASE"
+ms_in "$MS_WT" e2e_run_bin "${MS_ENV[@]}" bin/flow-worker-mode.sh
+e2e_expect_equal "FACTORY_MODE=invalid" "$E2E_OUT" "the worker context is invalid (flow-worker-mode.sh from the clone)"
+ms_goal_file issue-7-f2 achieved
+MS_SUM=$(ms_goal_sum issue-7-f2)
+ms_grem "${MS_ENV[@]}" issue-7-f2
+e2e_expect_equal 1 "$E2E_RC" "exit status"
+e2e_expect_equal "$MS_SUM" "$(ms_goal_sum issue-7-f2)" "issue-7-f2.goal.yaml unchanged"
+e2e_expect_err "not a factory worker in a valid job"
+e2e_expect_err "FACTORY_MODE=invalid"
+fi
+
+if ms_run MS-GREM4; then
+_flow_test_begin "flow-goal-record.sh --remove-achieved refuses a goal id other than the job's, and keeps that goal (MS-GREM4, D-06)"
+ms_new ms-grem4-other-id
+# Source: the --remove-achieved rules (--goal-id must equal
+# FLOW_FACTORY_GOAL_ID, exit 1). The goal named is there and achieved, so
+# only the id check can refuse.
+e2e_describe "job 7 valid (goal id issue-7-f2); issue-7.goal.yaml achieved in the clone; --goal-id issue-7"
+ms_seed
+ms_goal_file issue-7 achieved
+MS_SUM=$(ms_goal_sum issue-7)
+ms_grem "${MS_ENV[@]}" issue-7
+e2e_expect_equal 1 "$E2E_RC" "exit status"
+e2e_expect_equal "$MS_SUM" "$(ms_goal_sum issue-7)" "issue-7.goal.yaml unchanged"
+e2e_expect_err "is not this job's goal id"
+fi
+
+if ms_run MS-GREM5; then
+_flow_test_begin "flow-goal-record.sh --remove-achieved refuses a goal that is active, failed or cancelled, and keeps it (MS-GREM5, D-06)"
+ms_new ms-grem5-status
+# Source: the --remove-achieved rules (lifecycle.status must be exactly
+# achieved, exit 1). failed and cancelled are the other terminal statuses,
+# so a check widened to "terminal" fails here.
+e2e_describe "job 7 valid; issue-7-f2.goal.yaml active, then failed, then cancelled, committed in the clone"
+ms_seed
+for MS_ST in active failed cancelled; do
+  ms_goal_file issue-7-f2 "$MS_ST"
+  MS_SUM=$(ms_goal_sum issue-7-f2)
+  ms_grem "${MS_ENV[@]}" issue-7-f2
+  e2e_expect_equal 1 "$E2E_RC" "($MS_ST) exit status"
+  e2e_expect_equal "$MS_SUM" "$(ms_goal_sum issue-7-f2)" "($MS_ST) issue-7-f2.goal.yaml unchanged"
+  e2e_expect_err "'$MS_ST', not achieved"
+done
+fi
+
+if ms_run MS-GREM6; then
+_flow_test_begin "flow-goal-record.sh --remove-achieved refuses a goal file that is a symlink; the link and its target stay (MS-GREM6, D-06)"
+ms_new ms-grem6-symlink
+# Source: the --remove-achieved rules (a symlink is not read or removed;
+# a file it cannot read exits 2, as --create's pre-flight does).
+e2e_describe "job 7 valid; issue-7-f2.goal.yaml a symlink to an achieved goal outside the clone"
+ms_seed
+ms_goal_file issue-7-f2 achieved
+MS_OUTSIDE="$E2E_DIR/outside.goal.yaml"
+mv "$MS_WT/.flow/goals/issue-7-f2.goal.yaml" "$MS_OUTSIDE"
+ln -s "$MS_OUTSIDE" "$MS_WT/.flow/goals/issue-7-f2.goal.yaml"
+MS_SUM=$(_e2e_sha256 "$MS_OUTSIDE")
+ms_grem "${MS_ENV[@]}" issue-7-f2
+e2e_expect_equal 2 "$E2E_RC" "exit status"
+e2e_expect_equal yes "$([ -L "$MS_WT/.flow/goals/issue-7-f2.goal.yaml" ] && echo yes || echo no)" "the goal path is still the symlink"
+e2e_expect_equal "$MS_SUM" "$(_e2e_sha256 "$MS_OUTSIDE")" "the link's target unchanged"
+e2e_expect_err "is a symlink"
+fi
+
+if ms_run MS-GREM7; then
+_flow_test_begin "flow-goal-record.sh --remove-achieved refuses a goal that is not there (MS-GREM7, D-06)"
+ms_new ms-grem7-missing
+# Source: the --remove-achieved rules (no file: exit 1 with the reason).
+e2e_describe "job 7 valid; no issue-7-f2.goal.yaml in the clone"
+ms_seed
+ms_grem "${MS_ENV[@]}" issue-7-f2
+e2e_expect_equal 1 "$E2E_RC" "exit status"
+e2e_expect_err "does not exist"
 fi
 
 # ---------------------------------------------------------------- MS-LINK1
