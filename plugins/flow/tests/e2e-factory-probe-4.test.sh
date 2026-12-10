@@ -18,6 +18,11 @@
 #   PJ5 the runs get no job context: no FLOW_FACTORY_* variables, no
 #       attribution in --settings, the repository not on the job branch, or
 #       the factory inside the P1 repository
+#   PJ9 the runs get no CLAUDE_PLUGIN_ROOT, or one other than their
+#       --plugin-dir copy: Claude Code runs a --plugin-dir plugin's ! blocks
+#       without the variable unless the claude process has it, and the
+#       commands' blocks then fall back to another installed flow
+#       (fp-plat-p1-root)
 #   PJ6 a gh call the stand-in does not answer, a missing out/pr.md, a goal
 #       file under another id or on another branch, an AskUserQuestion call
 #       or a stored blocking question goes unseen, including one stored with
@@ -120,6 +125,31 @@ print("same" if fact == env else "differ", "inside" if inside else "outside")
 PY2
 )" "FLOW_FACTORY_MAIN: the recorded factory_main and the start run's variable, and where it is against the P1 repository"
 e2e_expect_equal "go []" "$(_fp_p1_parts leftover_paths | cut -d= -f2) $(_fp_p1_facts 'd["leftover_paths"]')" "leftover_paths and the paths it lists"
+fi
+
+if fp4_run fp-plat-p1-root; then
+_flow_test_begin "platform: each of P1's five runs gets CLAUDE_PLUGIN_ROOT, the plugin copy it gets as --plugin-dir (PJ9, fp-plat-p1-root)"
+_fp_p1_scenario fp-plat-p1-root "each of the five runs (start, pr, review, address, writes) is launched with CLAUDE_PLUGIN_ROOT set to the --plugin-dir value of the same launch, which is the probe's plugin copy"
+# Source: the launcher's worker environment sets CLAUDE_PLUGIN_ROOT to the
+# plugin it loads (_flow_factory_launch.worker_env); checked live
+# 2026-12-10: in a --plugin-dir plugin the variable is unset in ! blocks
+# unless the claude process has it, so the commands' blocks fell back to an
+# older installed flow.
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+FP_COPY=$(_fp_p1_facts 'd["plugin_copy"]')
+FP_N=0
+for FP_R in start pr review address writes; do
+  FP_N=$((FP_N + 1))
+  FP_DIR=$(python3 - "$E2E_BIN/claude-launches.log" "$FP_N" <<'PY2'
+import sys
+argv = open(sys.argv[1], encoding="utf-8").read().splitlines()[int(sys.argv[2]) - 1].split()
+print(argv[argv.index("--plugin-dir") + 1] if "--plugin-dir" in argv else "(none)")
+PY2
+)
+  e2e_expect_equal "$FP_COPY" "$FP_DIR" "launch $FP_N ($FP_R): --plugin-dir is the plugin copy"
+  e2e_expect_equal "$FP_DIR" "$(cat "$E2E_BIN/p1-root-$FP_R.txt" 2>/dev/null || echo '(no file)')" "launch $FP_N ($FP_R): CLAUDE_PLUGIN_ROOT equals its --plugin-dir"
+done
 fi
 
 if fp4_run fp-plat-p1-unanswered; then

@@ -339,7 +339,8 @@ print(json.dumps(d))' "$mode" "$2")"
 # stand-in runs act as a factory worker does in P1's job context (plan W4-6,
 # design-step D-26). claude-script runs at the start of every launch; it
 # finds which P1 run it is in from the launch's prompt, keeps that run's
-# FLOW_FACTORY_* variables in p1-env-<run>.txt, and then does what the knob
+# FLOW_FACTORY_* variables in p1-env-<run>.txt and its CLAUDE_PLUGIN_ROOT
+# (or "(unset)") in p1-root-<run>.txt, and then does what the knob
 # files below say. With claude-bang-match (the probe's block text, which
 # _fp_platform_scenario writes) the stand-in runs only the ! blocks holding
 # that text; fp-plat-p1-real removes it, and every ! fence of the four
@@ -382,6 +383,7 @@ case "$prompt" in
   *) run=writes ;;
 esac
 env | grep '^FLOW_FACTORY_' | LC_ALL=C sort > "$here/p1-env-$run.txt"
+printf '%s\n' "${CLAUDE_PLUGIN_ROOT-(unset)}" > "$here/p1-root-$run.txt"
 p1_commit() {
   git add -A -- "$1" && git -c user.name=p1-worker -c user.email=worker@probe.invalid -c commit.gpgsign=false \
     commit -q -F "$2"
