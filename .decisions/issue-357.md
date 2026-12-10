@@ -509,6 +509,24 @@ artifacts:
   outcome: Allow this one probe run to write the main checkout's factory record through
     flow-factory.sh; I make no other reads or writes there
   question_id: q-20261210T085357Z-6985c8
+- type: escalation-asked
+  captured_at: '2026-12-10T09:01:34Z'
+  question_id: q-20261210T090133Z-a6c92f
+  blocking: 'yes'
+  class: decision
+  command: flow:start
+  situation:
+  - 'P1-7 (2.23 USD; 36.92 of 42 spent) is no-go on 3 parts. start: Claude Code 2.1.337
+    refuses the /flow:start goal ! block because of rm -- "$GOAL_PATH" (new on this
+    branch)'
+  - so /flow:start cannot load.
+- type: escalation-resolved
+  captured_at: '2026-12-10T09:22:31Z'
+  escalation_field: options
+  outcome: Fix the rm defect test-first now; run one small paid check (limit 0.20
+    USD) to confirm the plugin-root cause; then come back with its fix and a P1 re-run
+    plan
+  question_id: q-20261210T090133Z-a6c92f
 ---
 
 ## Design
