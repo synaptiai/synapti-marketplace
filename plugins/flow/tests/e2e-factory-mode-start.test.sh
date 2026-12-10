@@ -44,13 +44,24 @@
 #          the base commit 57c9667b when no worker variable is set
 #   MS-F9  a factory-mode block in a reference file is denied by tier-gate
 #          with a factory, without jq or in a valid worker (D-27)
-#   MS-F10 flow-goal-record.sh --remove-achieved removes a goal for a
+#   MS-F17 flow-goal-record.sh --remove-achieved removes a goal for a
 #          process that is not a worker, or a worker of an invalid job; for
-#          a goal id other than the job's; for a goal that is active, failed
-#          or cancelled (a check widened to every terminal status); through
-#          a symlink; or reports success for a goal that is not there
-#          (D-06; Claude Code refuses at load a fence with rm of a variable,
-#          so the goal block removes an achieved goal through this mode)
+#          a goal id other than the job's, or one holding '..' or '/'; for a
+#          goal that is active, failed or cancelled (a check widened to every
+#          terminal status); through a symlink, the goal file's or the goals
+#          directory's, including a goals directory swapped for a symlink
+#          after the checks; a file put in the goal's place while it was
+#          read; or reports success, or exit 2, for a goal that is not there
+#          or that went before it was read (D-06; Claude Code refuses at load
+#          a fence with rm of a variable, so the goal block removes an
+#          achieved goal through this mode)
+#   MS-F18 the goal block, when --remove-achieved refuses, prints anything
+#          but FLOW_GOAL_STATE=blocked, or a FLOW_GOAL_ERROR without the
+#          script's own reason on one line
+#   MS-F19 flow-goal-record.sh takes an option its mode does not use
+#          (--lifecycle-file, --merge, --patch, --increment-turns,
+#          --from-status or --goal-file with --remove-achieved) and goes on
+#          as if it were not there
 #
 # MS_ONLY="<id> <id> ..." runs only those scenarios; an id that names no
 # scenario fails the file.
@@ -967,6 +978,29 @@ e2e_expect_equal "0|FLOW_GOAL_MODE=off
 FLOW_GOAL_STATE=skip" "$E2E_RC|$E2E_OUT" "(b) exit status|stdout"
 fi
 
+if ms_run MS-GOAL5; then
+_flow_test_begin "start.md goal block in a worker: when --remove-achieved refuses, the state is blocked and the error carries the script's reason on one line (MS-GOAL5, D-06)"
+ms_new ms-goal5-remove-refused
+# Source: start.md's dispatch (blocked: surface FLOW_GOAL_ERROR and halt);
+# the --remove-achieved rules (a lockfile that is a symlink is refused, exit
+# 2, "lockfile ... is a symlink"). The block's own checks read the goal and
+# not its lock, so only the script refuses.
+e2e_describe "job 7 valid; issue-7-f2.goal.yaml achieved, committed in the clone; issue-7-f2.goal.yaml.lock a symlink to a file outside the clone"
+ms_seed
+ms_goal_file issue-7-f2 achieved
+: > "$E2E_DIR/outside.lock"
+ln -s "$E2E_DIR/outside.lock" "$MS_WT/.flow/goals/issue-7-f2.goal.yaml.lock"
+MS_SUM=$(_e2e_sha256 "$MS_WT/.flow/goals/issue-7-f2.goal.yaml")
+ms_start "$MS_GOALB"
+e2e_expect_equal 0 "$E2E_RC" "exit status"
+e2e_expect_line "FLOW_GOAL_STATE=blocked"
+e2e_expect_no_line "FLOW_GOAL_STATE=create"
+MS_GERR=$(printf '%s\n' "$E2E_OUT" | grep '^FLOW_GOAL_ERROR=')
+e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -c '^FLOW_GOAL_ERROR=')" "one FLOW_GOAL_ERROR line"
+e2e_expect_equal "yes yes" "$(ms_holds "$MS_GERR" "could not remove the achieved goal") $(ms_holds "$MS_GERR" "issue-7-f2.goal.yaml.lock is a symlink")" "FLOW_GOAL_ERROR: the block's words and the script's reason"
+e2e_expect_equal "$MS_SUM" "$(_e2e_sha256 "$MS_WT/.flow/goals/issue-7-f2.goal.yaml")" "the goal file unchanged"
+fi
+
 # ---------------------------------------------------------------- MS-GREM1..7
 # flow-goal-record.sh --remove-achieved, which the goal block calls for an
 # achieved goal under the job's goal id (D-06). Claude Code refuses at load a
@@ -1104,6 +1138,204 @@ ms_seed
 ms_grem "${MS_ENV[@]}" issue-7-f2
 e2e_expect_equal 1 "$E2E_RC" "exit status"
 e2e_expect_err "does not exist"
+fi
+
+# ms_seam — $E2E_DIR/seam/yaml.py, which flow-goal-record.sh's python3
+# imports in place of PyYAML when PYTHONPATH names that folder (the script
+# keeps a PYTHONPATH folder outside the repository; a module of the same name
+# is honoured wherever PYTHONPATH is, where sitecustomize.py was not on a
+# macOS runner, flow-goal-record-jsonschema.test.sh). It loads the real
+# PyYAML and puts it in its own place, and with MS_SEAM set it changes the
+# goal once, at a set point of the script's run, so a race happens on
+# purpose: gone removes the goal when, with the goal's lock taken, the
+# script opens the goal to read it; file
+# moves the goal aside and writes an achieved goal in its place right after
+# it was parsed; dir, right after it was parsed, moves the goals directory
+# to goals.real and puts in its place a symlink to MS_SEAM_OUTSIDE.
+# MS_SEAM_GOALS is the goals directory, MS_SEAM_ID the goal id; the seam
+# writes seam-done beside the goals directory when it acts.
+ms_seam() {
+  mkdir -p "$E2E_DIR/seam"
+  cat > "$E2E_DIR/seam/yaml.py" <<'PY'
+import os, sys
+_here = os.path.dirname(os.path.abspath(__file__))
+_path = sys.path[:]
+sys.path[:] = [p for p in sys.path if os.path.abspath(p or os.curdir) != _here]
+del sys.modules["yaml"]
+import yaml as _real
+sys.path[:] = _path
+sys.modules["yaml"] = _real
+_mode = os.environ.get("MS_SEAM")
+if _mode:
+    _goals = os.environ["MS_SEAM_GOALS"]
+    _id = os.environ["MS_SEAM_ID"]
+    _target = os.path.join(_goals, _id + ".goal.yaml")
+    _done = os.path.join(os.path.dirname(_goals), "seam-done")
+
+    def _once():
+        if os.path.lexists(_done):
+            return False
+        open(_done, "w").close()
+        return True
+
+    if _mode == "gone":
+        import fcntl
+        _flock, _open, _armed = fcntl.flock, os.open, []
+
+        def _flock_seam(fd, op):
+            r = _flock(fd, op)
+            try:
+                if os.path.samestat(os.fstat(fd), os.stat(_target + ".lock")):
+                    _armed.append(True)
+            except OSError:
+                pass
+            return r
+
+        def _open_seam(path, *a, **k):
+            if _armed and os.path.basename(os.fsdecode(path)) == os.path.basename(_target) and _once():
+                os.unlink(_target)
+            return _open(path, *a, **k)
+        fcntl.flock = _flock_seam
+        os.open = _open_seam
+    else:
+        _load = _real.safe_load
+
+        def _load_seam(stream):
+            r = _load(stream)
+            if isinstance(r, dict) and (r.get("metadata") or {}).get("id") == _id and _once():
+                if _mode == "file":
+                    os.rename(_target, _target + ".moved")
+                    with open(_target, "w", encoding="utf-8") as f:
+                        f.write("lifecycle:\n  status: achieved\n# put in its place\n")
+                elif _mode == "dir":
+                    os.rename(_goals, _goals + ".real")
+                    os.symlink(os.environ["MS_SEAM_OUTSIDE"], _goals)
+            return r
+        _real.safe_load = _load_seam
+PY
+  printf 'seam: %s/seam/yaml.py\n' "$E2E_DIR" | _e2e_art
+}
+
+if ms_run MS-GREM8; then
+_flow_test_begin "flow-goal-record.sh --remove-achieved refuses a goals directory that is a symlink to a folder outside the clone; the goal there stays (MS-GREM8, D-06)"
+ms_new ms-grem8-goals-link
+# Source: the --remove-achieved rules (nothing is removed through a symlink;
+# a goals directory refused exits 2, as the header says for every mode).
+e2e_describe "job 7 valid; the clone's .flow/goals is a symlink to $E2E_DIR/outside-goals, which holds an achieved issue-7-f2.goal.yaml"
+ms_seed
+ms_goal_file issue-7-f2 achieved
+mv "$MS_WT/.flow/goals" "$E2E_DIR/outside-goals"
+ln -s "$E2E_DIR/outside-goals" "$MS_WT/.flow/goals"
+MS_SUM=$(_e2e_sha256 "$E2E_DIR/outside-goals/issue-7-f2.goal.yaml")
+ms_grem "${MS_ENV[@]}" issue-7-f2
+e2e_expect_equal 2 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_equal "$MS_SUM" "$(_e2e_sha256 "$E2E_DIR/outside-goals/issue-7-f2.goal.yaml" 2>/dev/null || echo absent)" "the goal in the outside folder unchanged"
+e2e_expect_equal yes "$([ -L "$MS_WT/.flow/goals" ] && echo yes || echo no)" "the goals directory is still the symlink"
+fi
+
+if ms_run MS-GREM9; then
+_flow_test_begin "flow-goal-record.sh --remove-achieved refuses, exit 2, a goal file put in the goal's place while it was read, and leaves both (MS-GREM9, D-06)"
+ms_new ms-grem9-swapped-file
+# Source: the --remove-achieved rules (the file removed is the one read; a
+# goal that changed while it was read exits 2). The seam moves the goal
+# aside and writes another achieved goal at its name right after the script
+# parsed the first.
+e2e_describe "job 7 valid; issue-7-f2.goal.yaml achieved; the seam swaps the file right after it is parsed"
+ms_seed
+ms_goal_file issue-7-f2 achieved
+ms_seam
+ms_grem "${MS_ENV[@]}" PYTHONPATH="$E2E_DIR/seam" MS_SEAM=file MS_SEAM_GOALS="$MS_WT/.flow/goals" MS_SEAM_ID=issue-7-f2 issue-7-f2
+e2e_expect_equal yes "$([ -e "$MS_WT/.flow/seam-done" ] && echo yes || echo no)" "the seam ran"
+e2e_expect_equal 2 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_err "changed while it was read"
+e2e_expect_equal "lifecycle:
+  status: achieved
+# put in its place" "$(cat "$MS_WT/.flow/goals/issue-7-f2.goal.yaml" 2>/dev/null || echo absent)" "the file put in the goal's place is still there"
+e2e_expect_equal yes "$([ -f "$MS_WT/.flow/goals/issue-7-f2.goal.yaml.moved" ] && echo yes || echo no)" "the goal that was read is still there, moved aside"
+fi
+
+if ms_run MS-GREM10; then
+_flow_test_begin "flow-goal-record.sh --remove-achieved: a goals directory swapped for a symlink after its checks; the file outside the clone stays (MS-GREM10, D-06)"
+ms_new ms-grem10-swapped-dir
+# Source: the --remove-achieved rules (the goals directory is opened once,
+# without following a symlink, checked to be the directory the checks saw,
+# and the goal is read and removed through it). The seam, right after the
+# goal is parsed, moves .flow/goals to .flow/goals.real and puts in its
+# place a symlink to an outside folder holding a hard link to the same
+# goal file, so a check by name sees the same file there, and a removal by
+# name would remove the outside link.
+e2e_describe "job 7 valid; issue-7-f2.goal.yaml achieved, and a hard link to it in $E2E_DIR/outside-goals; the seam swaps .flow/goals for a symlink to that folder right after the goal is parsed"
+ms_seed
+ms_goal_file issue-7-f2 achieved
+mkdir "$E2E_DIR/outside-goals"
+ln "$MS_WT/.flow/goals/issue-7-f2.goal.yaml" "$E2E_DIR/outside-goals/issue-7-f2.goal.yaml"
+MS_SUM=$(_e2e_sha256 "$E2E_DIR/outside-goals/issue-7-f2.goal.yaml")
+ms_seam
+ms_grem "${MS_ENV[@]}" PYTHONPATH="$E2E_DIR/seam" MS_SEAM=dir MS_SEAM_GOALS="$MS_WT/.flow/goals" MS_SEAM_ID=issue-7-f2 MS_SEAM_OUTSIDE="$E2E_DIR/outside-goals" issue-7-f2
+e2e_expect_equal yes "$([ -L "$MS_WT/.flow/goals" ] && echo yes || echo no)" "the seam ran: .flow/goals is now the symlink"
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_equal "$MS_SUM" "$(_e2e_sha256 "$E2E_DIR/outside-goals/issue-7-f2.goal.yaml" 2>/dev/null || echo absent)" "the file outside the clone is still there, unchanged"
+e2e_expect_equal absent "$([ -e "$MS_WT/.flow/goals.real/issue-7-f2.goal.yaml" ] && echo present || echo absent)" "the goal in the directory that was checked (now .flow/goals.real)"
+fi
+
+if ms_run MS-GREM11; then
+_flow_test_begin "flow-goal-record.sh --remove-achieved: a goal that goes between the first check and the read is reported as not there, exit 1 (MS-GREM11, D-06)"
+ms_new ms-grem11-gone
+# Source: the header's exit 1 for --remove-achieved with no goal file; the
+# seam removes the goal after the script took its lock and checked it was
+# there, when the script opens it to read it.
+e2e_describe "job 7 valid; issue-7-f2.goal.yaml achieved; the seam removes it when, with the lock taken, the script opens it to read it"
+ms_seed
+ms_goal_file issue-7-f2 achieved
+ms_seam
+ms_grem "${MS_ENV[@]}" PYTHONPATH="$E2E_DIR/seam" MS_SEAM=gone MS_SEAM_GOALS="$MS_WT/.flow/goals" MS_SEAM_ID=issue-7-f2 issue-7-f2
+e2e_expect_equal yes "$([ -e "$MS_WT/.flow/seam-done" ] && echo yes || echo no)" "the seam ran"
+e2e_expect_equal 1 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_err "does not exist"
+fi
+
+if ms_run MS-GREM12; then
+_flow_test_begin "flow-goal-record.sh --remove-achieved refuses a --goal-id holding '..' or '/', exit 1, and removes nothing (MS-GREM12, D-06)"
+ms_new ms-grem12-id-path
+# Source: the header (a --goal-id holding '..' or '/' exits 1). The goals
+# such an id would reach are there and achieved, and FLOW_FACTORY_GOAL_ID
+# is the same id, so a missing path check would reach them.
+e2e_describe "job 7 valid; achieved goals at .flow/issue-7-f2.goal.yaml and .flow/goals/sub/issue-7-f2.goal.yaml; --goal-id ../issue-7-f2, then sub/issue-7-f2, each also as FLOW_FACTORY_GOAL_ID"
+ms_seed
+ms_goal_file issue-7-f2 achieved
+mkdir -p "$MS_WT/.flow/goals/sub"
+cp "$MS_WT/.flow/goals/issue-7-f2.goal.yaml" "$MS_WT/.flow/issue-7-f2.goal.yaml"
+cp "$MS_WT/.flow/goals/issue-7-f2.goal.yaml" "$MS_WT/.flow/goals/sub/issue-7-f2.goal.yaml"
+for MS_ID in ../issue-7-f2 sub/issue-7-f2; do
+  ms_in "$MS_WT" e2e_run_bin "${MS_ENV[@]}" FLOW_FACTORY_GOAL_ID="$MS_ID" bin/flow-goal-record.sh --remove-achieved --goal-id "$MS_ID" < /dev/null
+  e2e_expect_equal 1 "$E2E_RC" "($MS_ID) exit status"
+  e2e_expect_err "--goal-id contains '..' or '/'"
+done
+e2e_expect_equal "yes yes yes" "$([ -f "$MS_WT/.flow/issue-7-f2.goal.yaml" ] && echo yes || echo no) $([ -f "$MS_WT/.flow/goals/sub/issue-7-f2.goal.yaml" ] && echo yes || echo no) $([ -f "$MS_WT/.flow/goals/issue-7-f2.goal.yaml" ] && echo yes || echo no)" "the three goal files are still there"
+fi
+
+if ms_run MS-GREM13; then
+_flow_test_begin "flow-goal-record.sh --remove-achieved refuses, exit 1, every option it does not use, and keeps the goal (MS-GREM13, D-06)"
+ms_new ms-grem13-unused-options
+# Source: the header's Usage (--remove-achieved --goal-id <id>, and
+# --runtime-dir, which any mode takes). Each call is otherwise the one
+# MS-GREM1 makes, which removes the goal.
+e2e_describe "job 7 valid; issue-7-f2.goal.yaml achieved; --remove-achieved --goal-id issue-7-f2 with each of --lifecycle-file f.yaml, --merge, --patch, --increment-turns, --from-status achieved, --goal-file g.yaml and --goal-file ''"
+ms_seed
+ms_goal_file issue-7-f2 achieved
+printf 'lifecycle:\n  status: achieved\n' > "$MS_WT/f.yaml"
+cp "$MS_WT/.flow/goals/issue-7-f2.goal.yaml" "$MS_WT/g.yaml"
+MS_SUM=$(ms_goal_sum issue-7-f2)
+for MS_OPT in "--lifecycle-file|f.yaml" --merge --patch --increment-turns "--from-status|achieved" "--goal-file|g.yaml" "--goal-file|"; do
+  case "$MS_OPT" in
+    *"|"*) MS_ARGS=("${MS_OPT%%|*}" "${MS_OPT#*|}") ;;
+    *) MS_ARGS=("$MS_OPT") ;;
+  esac
+  ms_in "$MS_WT" e2e_run_bin "${MS_ENV[@]}" bin/flow-goal-record.sh --remove-achieved --goal-id issue-7-f2 "${MS_ARGS[@]}" < /dev/null
+  e2e_expect_equal 1 "$E2E_RC" "($MS_OPT) exit status"
+  e2e_expect_err "${MS_ARGS[0]} is not an option of --remove-achieved"
+  e2e_expect_equal "$MS_SUM" "$(ms_goal_sum issue-7-f2)" "($MS_OPT) issue-7-f2.goal.yaml unchanged"
+done
 fi
 
 # ---------------------------------------------------------------- MS-LINK1
