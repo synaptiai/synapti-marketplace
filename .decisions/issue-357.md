@@ -446,6 +446,19 @@ artifacts:
   decision: The worker and the engine must resolve the same journal folder.
   category: architecture
   by: design step
+- type: escalation-asked
+  captured_at: '2026-12-10T04:33:19Z'
+  question_id: q-20261210T043319Z-61e528
+  blocking: 'yes'
+  class: permission
+  command: /flow:start 357 (W6-2)
+  situation: 'Branch is ready at 0750911a: all factory test files and scans pass locally
+    with 0 failures. The PR body is drafted. Pushing and opening the PR is outward-facing.'
+- type: escalation-resolved
+  captured_at: '2026-12-10T07:28:39Z'
+  escalation_field: options
+  outcome: Push and open the PR with this body
+  question_id: q-20261210T043319Z-61e528
 ---
 
 ## Design
