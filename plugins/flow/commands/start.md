@@ -549,9 +549,13 @@ PY
     # (D-06). --create replaces a failed or cancelled goal but refuses an
     # achieved one, so the file of an achieved goal is removed first; the
     # finalize commit of the engine records the removal with the new goal.
+    # flow-goal-record.sh --remove-achieved removes it, after checking again
+    # that this is a worker of a valid job and the goal its own and achieved:
+    # Claude Code refuses at load a block holding rm of a path built from a
+    # variable.
     case "$FM:$STATUS" in
       FACTORY_MODE=on:achieved|FACTORY_MODE=on:failed|FACTORY_MODE=on:cancelled)
-        if [ "$STATUS" = achieved ] && ! rm -- "$GOAL_PATH" < /dev/null 2>/dev/null; then
+        if [ "$STATUS" = achieved ] && ! "${CASCADE%/cascade-resolve.sh}/flow-goal-record.sh" --remove-achieved --goal-id "$GOAL_ID" < /dev/null >/dev/null 2>&1; then
           printf '%s\n' "FLOW_GOAL_STATE=blocked"
           printf '%s\n' "FLOW_GOAL_ERROR=could not remove the achieved goal $GOAL_PATH of an earlier build"
         else

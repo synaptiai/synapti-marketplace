@@ -3,7 +3,7 @@
 # The runtime directory is flow.runtime.stateDir (bin/flow-runtime-dir.sh,
 # default .flow).
 #
-# Two modes:
+# Three modes:
 #   --create:           write a new goal YAML from scratch. A goal already
 #                       there under that id is replaced only when its
 #                       lifecycle.status is failed or cancelled. The create
@@ -22,6 +22,17 @@
 #                       goals in the wrong place
 #   --update-lifecycle: merge a new lifecycle block into an existing goal
 #                       (used by goal-lifecycle skill)
+#   --remove-achieved:  remove <runtime dir>/goals/<id>.goal.yaml, for a
+#                       factory worker only: in factory mode an achieved goal
+#                       under the job's goal id is from an earlier build, and
+#                       --create refuses to replace it. It removes the file
+#                       only when flow-worker-mode.sh prints exactly
+#                       FACTORY_MODE=on (a worker in a valid job), --goal-id
+#                       is FLOW_FACTORY_GOAL_ID, and the file is a regular
+#                       file, not a symlink, whose lifecycle.status is
+#                       achieved. /flow:start's goal block calls it: Claude
+#                       Code refuses at load a command block holding rm of a
+#                       path built from a variable
 #
 # Atomicity: all writes through bin/_journal_atomic.py — O_NOFOLLOW + flock +
 # tempfile+rename + fsync. Schema validation via jsonschema when available.
@@ -35,6 +46,7 @@
 #   flow-goal-record.sh --create --goal-file <path-to-yaml>
 #   flow-goal-record.sh --update-lifecycle --goal-id <id> --lifecycle-file <path-to-yaml-fragment>
 #                       [--from-status <status>] [--merge | --patch] [--increment-turns]
+#   flow-goal-record.sh --remove-achieved --goal-id <id>
 #
 #   --merge            the fragment's lifecycle fields are merged into the
 #                      goal's current lifecycle instead of replacing it
@@ -43,9 +55,11 @@
 #                      that names it next to a $(...) as a possible gh pr merge
 #   --increment-turns  lifecycle.turns_evaluated becomes its current value + 1
 #   --runtime-dir DIR  the runtime directory the caller already resolved (a
-#                      hook asks once per run); otherwise it is resolved here
-#   Both read the current lifecycle under the goal's lock, so a caller that
-#   changes one field never writes back a stale copy of the others.
+#                      hook asks once per run); otherwise it is resolved here;
+#                      any mode takes it
+#   --merge and --increment-turns read the current lifecycle under the
+#   goal's lock, so a caller that changes one field never writes back a
+#   stale copy of the others.
 #
 # <runtime dir>/goals is the repository top's, wherever below the top this
 # runs (bin/flow-active-goal.sh reads the same directory; from_repo_top() in
@@ -58,12 +72,13 @@
 # earlier check has bounded it, cut (bin/_flow_cli.py).
 #
 # Exits:
-#   0 — goal recorded or updated (a trust ledger that could not be written is
-#       a note); or --help
+#   0 — goal recorded, updated or removed (a trust ledger that could not be
+#       written is a note); or --help
 #   1 — the arguments or the input: an argument that is not an option, or an
-#       option with no value; neither --create nor --update-lifecycle; no
-#       --goal-file for --create, no --goal-id or --lifecycle-file for
-#       --update-lifecycle; a --goal-id holding '..' or '/', or too long for
+#       option with no value; none of --create, --update-lifecycle and
+#       --remove-achieved; no --goal-file for --create, no --goal-id or
+#       --lifecycle-file for --update-lifecycle, no --goal-id for
+#       --remove-achieved; a --goal-id holding '..' or '/', or too long for
 #       the names written for it; a --goal-file or --lifecycle-file that is
 #       not there or not a regular file, or that cannot be read for a reason
 #       of its path; a file that is not UTF-8, not valid YAML (a value PyYAML
@@ -77,14 +92,20 @@
 #       exist, is not a mapping, has a lifecycle that is not a mapping, a
 #       status that is not text or a turns_evaluated that is not a whole
 #       number (with --increment-turns), is terminal, or is not in the
-#       --from-status given; a transition the lifecycle does not permit
+#       --from-status given; a transition the lifecycle does not permit;
+#       for --remove-achieved, a process that is not a worker in a valid job
+#       (flow-worker-mode.sh printed anything but FACTORY_MODE=on), a
+#       --goal-id that is not FLOW_FACTORY_GOAL_ID, no goal file, or a goal
+#       whose lifecycle.status is not achieved
 #   2 — python3 or PyYAML missing; an input that cannot be read for a reason
 #       of the system; <runtime dir>/goals refused or not made (a symlink
 #       included); an existing goal that cannot be read (not UTF-8, not valid
 #       YAML, nested too deep, a symlink or not a regular file), or whose
 #       status cannot be determined: not a mapping, a lifecycle that is not
 #       a mapping, or a lifecycle.status missing, not text or not a status
-#       (--create); the goal's lock refused; the write refused or failing
+#       (--create, --remove-achieved); a goal that changed while it was
+#       read (--remove-achieved); the goal's lock refused; the write or the
+#       removal refused or failing
 
 set -euo pipefail
 # An exported CDPATH makes cd print the directory it found, which turns a
@@ -121,7 +142,7 @@ fi
 wants_help() {
   while [ $# -gt 0 ]; do
     case "$1" in
-      --create|--update-lifecycle|--merge|--patch|--increment-turns) shift ;;
+      --create|--update-lifecycle|--remove-achieved|--merge|--patch|--increment-turns) shift ;;
       --goal-file|--goal-id|--lifecycle-file|--from-status|--runtime-dir) [ $# -ge 2 ] || return 1; shift 2 ;;
       -h|--help) return 0 ;;
       *) return 1 ;;
@@ -183,21 +204,23 @@ def _make_goals_dir():
 options = messages.read_arguments(
     sys.argv[2:],
     ("--goal-file", "--goal-id", "--lifecycle-file", "--from-status", "--runtime-dir"),
-    ("--create", "--update-lifecycle", "--merge", "--patch", "--increment-turns"),
+    ("--create", "--update-lifecycle", "--remove-achieved", "--merge", "--patch", "--increment-turns"),
 )
 # The runtime directory is relative to the repository top: run from a
 # subdirectory, the goals are still the top's, joined to it by
 # from_repo_top() exactly as bin/flow-active-goal.sh reads them (relative when
 # the working directory is the top, so what is printed there does not change).
 GOALS_DIR = from_repo_top(os.path.join(runtime_dir(options["--runtime-dir"] or None), "goals"))
-# The last of --create and --update-lifecycle given wins, as the shell's
-# loop had it.
+# The last of --create, --update-lifecycle and --remove-achieved given wins,
+# as the shell's loop had it.
 mode = ""
 for arg in sys.argv[2:]:
     if arg == "--create" and options["--create"]:
         mode = "create"
     elif arg == "--update-lifecycle" and options["--update-lifecycle"]:
         mode = "update-lifecycle"
+    elif arg == "--remove-achieved" and options["--remove-achieved"]:
+        mode = "remove-achieved"
 goal_file_arg = options["--goal-file"]
 goal_id_arg = options["--goal-id"]
 lifecycle_file_arg = options["--lifecycle-file"]
@@ -265,17 +288,18 @@ def read_existing(target, what):
 
 
 if not mode:
-    refuse("--create or --update-lifecycle is required")
+    refuse("--create, --update-lifecycle or --remove-achieved is required")
 if mode == "create":
     if not goal_file_arg:
         refuse("--goal-file is required for --create")
     check_input("--goal-file", goal_file_arg)
 else:
     if not goal_id_arg:
-        refuse("--goal-id is required for --update-lifecycle")
-    if not lifecycle_file_arg:
-        refuse("--lifecycle-file is required for --update-lifecycle")
-    check_input("--lifecycle-file", lifecycle_file_arg)
+        refuse(f"--goal-id is required for --{mode}")
+    if mode == "update-lifecycle":
+        if not lifecycle_file_arg:
+            refuse("--lifecycle-file is required for --update-lifecycle")
+        check_input("--lifecycle-file", lifecycle_file_arg)
     if ".." in goal_id_arg or "/" in goal_id_arg:
         refuse(f"--goal-id contains '..' or '/' — refusing (got: {shown(goal_id_arg)})")
     if len(goal_id_arg) > ID_LIMIT:
@@ -350,6 +374,59 @@ def _validate_goal(goal):
         )
 
 
+def existing_status_of(existing, target, what):
+    """The lifecycle.status of the goal already at `target`, parsed by
+    read_existing(). A goal whose status cannot be determined (not a mapping,
+    a lifecycle that is not a mapping, a status that is missing, not text or
+    none of the eight) is refused in one line, exit 2: nothing is written over
+    it or removed."""
+    if not isinstance(existing, dict):
+        # Valid YAML that is not a mapping — a list, a scalar, an empty
+        # document. Falling through here overwrote it, which is the same
+        # destructive answer as "no file exists" for a file that does.
+        # Unreadable is unreadable however it got that way; read_existing()
+        # refuses the parse-error form of exactly this.
+        refuse(
+            f"{what} — existing goal at {target} is not a mapping "
+            f"({type(existing).__name__}); its status cannot be determined; investigate manually.",
+            2,
+        )
+    existing_lifecycle = existing.get("lifecycle")
+    if existing_lifecycle is not None and not isinstance(existing_lifecycle, dict):
+        # `lifecycle: active` written as a scalar would raise
+        # AttributeError on .get below; and treating it as absent would
+        # read a goal whose status nobody can determine as a goal safe to
+        # clobber.
+        refuse(
+            f"{what} — existing goal at {target} has a lifecycle that is "
+            f"not a mapping ({type(existing_lifecycle).__name__}); investigate manually.",
+            2,
+        )
+    existing_status = (existing_lifecycle or {}).get("status")
+    # A status that is not one of the lifecycle's (missing, null, a
+    # number, a list, a mapping, a word no status is) says nothing about
+    # whether the goal is done: it is refused, never read as no goal. A
+    # list or a mapping is never looked up in a set, which raised.
+    if not isinstance(existing_status, str) or existing_status not in STATUSES:
+        if existing_lifecycle is None:
+            found = "it has no lifecycle"
+        elif "status" not in existing_lifecycle:
+            found = "it has no lifecycle.status"
+        elif isinstance(existing_status, str):
+            found = f"lifecycle.status '{shown(existing_status)}' is not a status"
+        else:
+            kinds = ((type(None), "null"), (bool, "a boolean"), ((int, float), "a number"),
+                     (list, "a list"), (dict, "a mapping"))
+            kind = next((k for t, k in kinds if isinstance(existing_status, t)), type(existing_status).__name__)
+            found = f"lifecycle.status is {kind}, not text"
+        refuse(
+            f"{what} — {target} has a lifecycle that cannot be read ({found}); "
+            "investigate manually.",
+            2,
+        )
+    return existing_status
+
+
 if mode == "create":
     goal = read_yaml("--goal-file", goal_file_arg)
     if not isinstance(goal, dict):
@@ -396,50 +473,7 @@ if mode == "create":
     # parse_frontmatter branch needed.
     if os.path.lexists(target):
         existing = read_existing(target, "refusing to overwrite")
-        if not isinstance(existing, dict):
-            # Valid YAML that is not a mapping — a list, a scalar, an empty
-            # document. Falling through here overwrote it, which is the same
-            # destructive answer as "no file exists" for a file that does.
-            # Unreadable is unreadable however it got that way; read_existing()
-            # refuses the parse-error form of exactly this.
-            refuse(
-                f"refusing to overwrite — existing goal at {target} is not a mapping "
-                f"({type(existing).__name__}); its status cannot be determined; investigate manually.",
-                2,
-            )
-        existing_lifecycle = existing.get("lifecycle")
-        if existing_lifecycle is not None and not isinstance(existing_lifecycle, dict):
-            # `lifecycle: active` written as a scalar would raise
-            # AttributeError on .get below; and treating it as absent would
-            # read a goal whose status nobody can determine as a goal safe to
-            # clobber.
-            refuse(
-                f"refusing to overwrite — existing goal at {target} has a lifecycle that is "
-                f"not a mapping ({type(existing_lifecycle).__name__}); investigate manually.",
-                2,
-            )
-        existing_status = (existing_lifecycle or {}).get("status")
-        # A status that is not one of the lifecycle's (missing, null, a
-        # number, a list, a mapping, a word no status is) says nothing about
-        # whether the goal is done: it is refused, never read as no goal. A
-        # list or a mapping is never looked up in a set, which raised.
-        if not isinstance(existing_status, str) or existing_status not in STATUSES:
-            if existing_lifecycle is None:
-                found = "it has no lifecycle"
-            elif "status" not in existing_lifecycle:
-                found = "it has no lifecycle.status"
-            elif isinstance(existing_status, str):
-                found = f"lifecycle.status '{shown(existing_status)}' is not a status"
-            else:
-                kinds = ((type(None), "null"), (bool, "a boolean"), ((int, float), "a number"),
-                         (list, "a list"), (dict, "a mapping"))
-                kind = next((k for t, k in kinds if isinstance(existing_status, t)), type(existing_status).__name__)
-                found = f"lifecycle.status is {kind}, not text"
-            refuse(
-                f"refusing to overwrite — {target} has a lifecycle that cannot be read ({found}); "
-                "investigate manually.",
-                2,
-            )
+        existing_status = existing_status_of(existing, target, "refusing to overwrite")
         if existing_status not in TERMINAL_STATES:
             say(f"refusing to overwrite — {target} exists with non-terminal status '{existing_status}'")
             refuse("use /flow:goal clear to cancel before re-creating")
@@ -602,4 +636,83 @@ elif mode == "update-lifecycle":
 
     new_status = (lifecycle_fragment["lifecycle"] or {}).get("status", "<unset>")
     say(f"updated {target} lifecycle.status to '{shown(new_status)}'")
+
+elif mode == "remove-achieved":
+    # In factory mode an achieved goal under the job's goal id is from an
+    # earlier build of the same job, and --create refuses to replace it, so
+    # /flow:start's goal block removes it first, through this mode: Claude
+    # Code refuses at load a command block holding rm of a path built from a
+    # variable. Only a worker of a valid job removes, and only its own
+    # achieved goal; anything else is refused and the file kept.
+    target = os.path.join(GOALS_DIR, f"{goal_id_arg}.goal.yaml")
+    lockfile = target + ".lock"
+
+    # A worker in a valid job: flow-worker-mode.sh prints exactly
+    # FACTORY_MODE=on. off (no worker variable), invalid, nothing, or a
+    # script that cannot start are all refused. It runs through bash, as the
+    # trust ledger script does, with stdin closed.
+    worker_mode = os.path.join(script_dir, "flow-worker-mode.sh")
+    try:
+        probe = subprocess.run(
+            [os.environ.get("FLOW_RECORD_BASH") or "bash", worker_mode],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, errors="replace",
+        )
+        answer, answer_rc = probe.stdout, probe.returncode
+    except OSError as e:
+        answer, answer_rc = "", e.strerror or shown(e)
+    if answer_rc != 0 or answer != "FACTORY_MODE=on\n":
+        printed = shown(answer.split("\n", 1)[0]) or "nothing"
+        why = f"printed {printed}" if answer_rc == 0 else f"printed {printed} and exited {answer_rc}"
+        refuse(f"refusing to remove {target}: not a factory worker in a valid job (flow-worker-mode.sh {why})")
+
+    # The job's own goal only.
+    job_goal_id = os.environ.get("FLOW_FACTORY_GOAL_ID", "")
+    if goal_id_arg != job_goal_id:
+        refuse(
+            f"refusing to remove {target}: --goal-id {shown(goal_id_arg)} is not this job's goal id "
+            f"(FLOW_FACTORY_GOAL_ID is {shown(job_goal_id) or 'empty'})"
+        )
+
+    if not os.path.lexists(target):
+        refuse(f"refusing to remove — {target} does not exist")
+
+    # acquire_lock() refuses, exit 2, a goals directory reached through a
+    # symlink and a lockfile that is one.
+    try:
+        lock_fd = acquire_lock(lockfile)
+    except JournalAtomicError as e:
+        refuse(f"refusing to remove — {e}", e.exit_code)
+    try:
+        # Read again under the lock: the file may have gone since.
+        if not os.path.lexists(target):
+            refuse(f"refusing to remove — {target} does not exist")
+        try:
+            before = os.lstat(target)
+        except OSError as e:
+            refuse(f"refusing to remove — {target} cannot be read: {e.strerror or shown(e)}", 2)
+        # A symlink or a file that is not regular is refused here, exit 2,
+        # and never read or removed.
+        existing = read_existing(target, "refusing to remove")
+        status = existing_status_of(existing, target, "refusing to remove")
+        if status != "achieved":
+            refuse(f"refusing to remove — {target} has lifecycle.status '{status}', not achieved")
+        # The file removed is the one read: a file put in its place while it
+        # was read is left alone.
+        try:
+            after = os.lstat(target)
+        except OSError as e:
+            refuse(f"refusing to remove — {target} cannot be read: {e.strerror or shown(e)}", 2)
+        if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
+            refuse(f"refusing to remove — {target} changed while it was read", 2)
+        try:
+            os.unlink(target)
+        except OSError as e:
+            refuse(f"refusing to remove — {target} cannot be removed: {e.strerror or shown(e)}", 2)
+    finally:
+        try:
+            os.close(lock_fd)
+        except OSError:
+            pass
+    say(f"removed {target}")
 PYTHON
