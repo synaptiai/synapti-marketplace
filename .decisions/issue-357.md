@@ -459,6 +459,56 @@ artifacts:
   escalation_field: options
   outcome: Push and open the PR with this body
   question_id: q-20261210T043319Z-61e528
+- type: escalation-asked
+  captured_at: '2026-12-10T08:42:50Z'
+  question_id: q-20261210T084249Z-807831
+  blocking: 'yes'
+  class: permission
+  command: flow:start
+  situation:
+  - 'CI on PR 387 passed at 8f876e51 (31 pass; longest parts: macOS 53m02s'
+  - Linux 27m17s). The P1 record in the PR is still the phase 0 run; the new P1 parts
+    have not run against this branch.
+- type: escalation-asked
+  captured_at: '2026-12-10T08:42:55Z'
+  question_id: q-20261210T084254Z-43df4f
+  blocking: 'no'
+  class: permission
+  command: flow:start
+  situation:
+  - Plan section 1.4 asks for a scope note on issue 357 that lists what phase 1d shows
+    only with hand-written inputs until phases 1e to 1g merge
+  - and the two limits that hold until then.
+- type: escalation-resolved
+  captured_at: '2026-12-10T08:50:36Z'
+  escalation_field: options
+  outcome:
+  - Run the paid P1 re-run now with a 6.15 USD limit (7.31 USD left of the 42 USD
+    cap; 1.16 after)
+  - commit the evidence and push
+  question_id: q-20261210T084249Z-807831
+- type: escalation-resolved
+  captured_at: '2026-12-10T08:50:37Z'
+  escalation_field: options
+  outcome: Post the scope note on issue 357 as drafted
+  question_id: q-20261210T084254Z-43df4f
+- type: escalation-asked
+  captured_at: '2026-12-10T08:53:58Z'
+  question_id: q-20261210T085357Z-6985c8
+  blocking: 'yes'
+  class: permission
+  command: flow:start
+  situation:
+  - The approved P1 run writes the probe record and the spend in the main checkout's
+    factory folder
+  - as the phase 0 and 1c runs did (run from the main checkout with a plugin copy
+    outside the repo). A stan
+- type: escalation-resolved
+  captured_at: '2026-12-10T08:54:57Z'
+  escalation_field: options
+  outcome: Allow this one probe run to write the main checkout's factory record through
+    flow-factory.sh; I make no other reads or writes there
+  question_id: q-20261210T085357Z-6985c8
 ---
 
 ## Design
