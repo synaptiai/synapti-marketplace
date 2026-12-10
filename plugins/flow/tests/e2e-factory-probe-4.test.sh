@@ -27,6 +27,9 @@
 #       factory mode, or prints no FACTORY_MODE=on, which the runs with
 #       claude-bang-match (only the probe's block runs) cannot show
 #       (fp-plat-p1-real)
+#   PJ8 P1 stopped by the cost cap partway, by an API error or by an
+#       exception after its start run is recorded without stand_in true
+#       (fp-plat-p1-budget-mid, fp-plat-p1-api, fp-plat-p1-error)
 #
 # FP4_ONLY="<id> <id> ..." runs only those scenarios; an id that names no
 # scenario fails the file.

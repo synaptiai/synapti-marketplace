@@ -1007,6 +1007,8 @@ fi
 #         follows a link, reads a FIFO, a large file, a list or a record of
 #         another id, takes another job's qid, or raises while the clone's
 #         config changed or the runtime folder cannot be found
+#   EX-SCB the scan or the post-stage check misses a blocking question stored
+#         with an unquoted blocking: yes, which YAML reads as true
 #   EX12w the hold record's text keeps the read-only token or a ghp_ form;
 #         a second write replaces the record, or another job's copy is written
 #   EX-PC the engine's poll count counts another qid or a half line, misses
