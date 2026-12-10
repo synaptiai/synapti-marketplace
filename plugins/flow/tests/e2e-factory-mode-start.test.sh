@@ -1151,9 +1151,12 @@ fi
 # script opens the goal to read it; file
 # moves the goal aside and writes an achieved goal in its place right after
 # it was parsed; dir, right after it was parsed, moves the goals directory
-# to goals.real and puts in its place a symlink to MS_SEAM_OUTSIDE.
-# MS_SEAM_GOALS is the goals directory, MS_SEAM_ID the goal id; the seam
-# writes seam-done beside the goals directory when it acts.
+# to goals.real and puts in its place a symlink to MS_SEAM_OUTSIDE; parent,
+# right after the goal's lock is taken (after the goals directory was
+# checked), moves the directory above the goals directory to <name>.real and
+# puts in its place a symlink to MS_SEAM_OUTSIDE. MS_SEAM_GOALS is the goals
+# directory, MS_SEAM_ID the goal id; the seam writes seam-done beside the
+# goals directory when it acts.
 ms_seam() {
   mkdir -p "$E2E_DIR/seam"
   cat > "$E2E_DIR/seam/yaml.py" <<'PY'
@@ -1199,6 +1202,22 @@ if _mode:
         os.open = _open_seam
         # It passes dir_fd on, as os.open does.
         os.supports_dir_fd.add(_open_seam)
+    elif _mode == "parent":
+        import fcntl
+        _flock = fcntl.flock
+
+        def _flock_parent(fd, op):
+            r = _flock(fd, op)
+            try:
+                mine = os.path.samestat(os.fstat(fd), os.stat(_target + ".lock"))
+            except OSError:
+                mine = False
+            if mine and _once():
+                parent = os.path.dirname(_goals)
+                os.rename(parent, parent + ".real")
+                os.symlink(os.environ["MS_SEAM_OUTSIDE"], parent)
+            return r
+        fcntl.flock = _flock_parent
     else:
         _load = _real.safe_load
 
@@ -1278,6 +1297,31 @@ e2e_expect_equal yes "$([ -L "$MS_WT/.flow/goals" ] && echo yes || echo no)" "th
 e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
 e2e_expect_equal "$MS_SUM" "$(_e2e_sha256 "$E2E_DIR/outside-goals/issue-7-f2.goal.yaml" 2>/dev/null || echo absent)" "the file outside the clone is still there, unchanged"
 e2e_expect_equal absent "$([ -e "$MS_WT/.flow/goals.real/issue-7-f2.goal.yaml" ] && echo present || echo absent)" "the goal in the directory that was checked (now .flow/goals.real)"
+fi
+
+if ms_run MS-GREM14; then
+_flow_test_begin "flow-goal-record.sh --remove-achieved refuses, exit 2, a goals directory that is not the one checked: .flow swapped for a symlink after the checks; the goal outside stays (MS-GREM14, D-06)"
+ms_new ms-grem14-swapped-parent
+# Source: the --remove-achieved rules (the goals directory opened after the
+# checks must be the one whose identity was taken before them, else exit 2).
+# The seam, right after the goal's lock is taken, moves .flow to .flow.real
+# and puts in its place a symlink to an outside folder whose goals/ holds an
+# achieved issue-7-f2.goal.yaml: opening .flow/goals then reaches the
+# outside folder, since only the last name is opened without following a
+# symlink.
+e2e_describe "job 7 valid; issue-7-f2.goal.yaml achieved in the clone, and a copy in $E2E_DIR/outside-flow/goals; the seam swaps .flow for a symlink to $E2E_DIR/outside-flow right after the lock is taken"
+ms_seed
+ms_goal_file issue-7-f2 achieved
+mkdir -p "$E2E_DIR/outside-flow/goals"
+cp "$MS_WT/.flow/goals/issue-7-f2.goal.yaml" "$E2E_DIR/outside-flow/goals/issue-7-f2.goal.yaml"
+MS_SUM=$(_e2e_sha256 "$E2E_DIR/outside-flow/goals/issue-7-f2.goal.yaml")
+ms_seam
+ms_grem "${MS_ENV[@]}" PYTHONPATH="$E2E_DIR/seam" MS_SEAM=parent MS_SEAM_GOALS="$MS_WT/.flow/goals" MS_SEAM_ID=issue-7-f2 MS_SEAM_OUTSIDE="$E2E_DIR/outside-flow" issue-7-f2
+e2e_expect_equal yes "$([ -L "$MS_WT/.flow" ] && echo yes || echo no)" "the seam ran: .flow is now the symlink"
+e2e_expect_equal 2 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_err "changed while it was checked"
+e2e_expect_equal "$MS_SUM" "$(_e2e_sha256 "$E2E_DIR/outside-flow/goals/issue-7-f2.goal.yaml" 2>/dev/null || echo absent)" "the goal outside the clone is still there, unchanged"
+e2e_expect_equal yes "$([ -f "$MS_WT/.flow.real/goals/issue-7-f2.goal.yaml" ] && echo yes || echo no)" "the clone's goal (now under .flow.real) is still there"
 fi
 
 if ms_run MS-GREM11; then
