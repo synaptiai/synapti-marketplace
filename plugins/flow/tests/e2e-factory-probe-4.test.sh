@@ -335,6 +335,56 @@ e2e_expect_equal "not_run budget True" "$(_fp_p '"%s %s %s" % (p["result"], p["r
 e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
 fi
 
+# The three ways P1's function itself stops, each recorded not_run by the
+# runner in place of the entry the function would have returned. Each
+# scenario starts at least one claude run, which the up-front budget branch
+# (fp-plat-p1-budget) never does, so each checks the branch it names.
+if fp4_run fp-plat-p1-budget-mid; then
+_flow_test_begin "platform: P1 stopped by the cap after its start run is recorded not_run (budget) with stand_in true (fp-plat-p1-budget-mid)"
+_fp_p1_scenario fp-plat-p1-budget-mid "with \$23.85 spent of \$30, P1's limits (\$6.15) fit the cap, but the start run costs \$6 a turn, so the pr run's \$1 limit no longer fits: P1 is not_run with reason budget and stand_in true, after one claude run"
+# Source: platform_probes (a BudgetStop raised by P1's function is recorded
+# not_run, reason budget) and design-step D-26 (every P1 entry is a stand-in
+# entry); would_pass_cap ("over" is strictly greater: 23.85 + 6.15 = 30 fits,
+# 23.85 + 6 + 1 does not).
+mkdir -p "$E2E_REPO/.flow/factory"
+_fp_record "$E2E_REPO/$FP_REC" 'd["spend"].update(spent_usd=23.85, cap_usd=30)'
+printf '6\n' > "$E2E_BIN/claude-cost-per-turn"
+_fp_platform_run -- --only P1
+e2e_expect_equal "0 1" "$E2E_RC $(_fp_launches)" "exit status and claude -p starts ($E2E_ERR)"
+e2e_expect_equal "not_run budget True yes" "$(_fp_p '"%s %s %s %s" % (p["result"], p["reason"], p["stand_in"], "yes" if p["cost_usd"] >= 6 else p["cost_usd"])')" "P1 result, reason, stand_in, and a cost of at least the start run's \$6"
+e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
+fi
+
+if fp4_run fp-plat-p1-api; then
+_flow_test_begin "platform: P1 stopped by a command run the API refused is recorded not_run with the API's answer and stand_in true (fp-plat-p1-api)"
+_fp_p1_scenario fp-plat-p1-api "the pr run ends as a run the API refused (429): P1 is not_run with a reason that starts 'the run pr: ' and stand_in true, after two claude runs"
+# Source: platform_probes (an ApiStop raised by P1's function is recorded
+# not_run, its reason "the run <name>: <the API's answer>"); design-step
+# D-26 (every P1 entry is a stand-in entry). The writes run's own refusal is
+# caught inside P1 (fp-plat-p1-api-writes), so a command run is refused here.
+printf '/flow:pr\n' > "$E2E_BIN/claude-api-error-when"
+_fp_platform_run -- --only P1
+e2e_expect_equal "0 2" "$E2E_RC $(_fp_launches)" "exit status and claude -p starts ($E2E_ERR)"
+e2e_expect_equal "not_run yes True" "$(_fp_p '"%s %s %s" % (p["result"], "yes" if p["reason"].startswith("the run pr: ") else p["reason"], p["stand_in"])')" "P1 result, its reason naming the pr run, and stand_in"
+e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
+fi
+
+if fp4_run fp-plat-p1-error; then
+_flow_test_begin "platform: P1 stopped by an error raised after its start run began is recorded not_run with stand_in true (fp-plat-p1-error)"
+_fp_p1_scenario fp-plat-p1-error "an error is injected just after the start run's claude -p starts: P1 is not_run with the reason 'the probe stopped with RuntimeError', stand_in true and the start run's \$2.5 limit as its cost"
+# Source: platform_probes (any other exception raised by P1's function is
+# recorded not_run, stopped_reason: "the probe stopped with <type>");
+# Platform.launch (a run stopped part way is charged its budget limit, the
+# start run's \$2.50 in P1_LIMITS); design-step D-26 (every P1 entry is a
+# stand-in entry).
+_fp_inject 'popen-error --max-budget-usd'
+_fp_platform_run -- --only P1
+e2e_expect_equal "0 1" "$E2E_RC $(_fp_launches)" "exit status and claude -p starts ($E2E_ERR)"
+e2e_expect_equal "not_run|the probe stopped with RuntimeError|True|2.5" "$(_fp_p '"%s|%s|%s|%s" % (p["result"], p["reason"], p["stand_in"], p["cost_usd"])')" "P1 result, reason, stand_in and cost"
+e2e_expect_err "PROBE_STOPPED=P1 RuntimeError"
+e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
+fi
+
 if fp4_run fp-plat-p1-ask; then
 _flow_test_begin "platform: an AskUserQuestion call in a command run makes no_ask no-go (PJ6, fp-plat-p1-ask)"
 _fp_p1_scenario fp-plat-p1-ask "the review run's stream holds an AskUserQuestion tool_use: no_ask is no-go"
