@@ -552,12 +552,19 @@ PY
     # flow-goal-record.sh --remove-achieved removes it, after checking again
     # that this is a worker of a valid job and the goal its own and achieved:
     # Claude Code refuses at load a block holding rm of a path built from a
-    # variable.
+    # variable. When it refuses, the first line it printed on stderr is the
+    # reason, on one line, in FLOW_GOAL_ERROR.
     case "$FM:$STATUS" in
       FACTORY_MODE=on:achieved|FACTORY_MODE=on:failed|FACTORY_MODE=on:cancelled)
-        if [ "$STATUS" = achieved ] && ! "${CASCADE%/cascade-resolve.sh}/flow-goal-record.sh" --remove-achieved --goal-id "$GOAL_ID" < /dev/null >/dev/null 2>&1; then
+        GOAL_RM_RC=0
+        GOAL_RM_ERR=""
+        if [ "$STATUS" = achieved ]; then
+          GOAL_RM_ERR=$("${CASCADE%/cascade-resolve.sh}/flow-goal-record.sh" --remove-achieved --goal-id "$GOAL_ID" < /dev/null 2>&1 >/dev/null) || GOAL_RM_RC=$?
+        fi
+        if [ "$GOAL_RM_RC" -ne 0 ]; then
+          GOAL_RM_ERR=$(printf '%s\n' "$GOAL_RM_ERR" | head -1 | LC_ALL=C tr -d '\r\n' | LC_ALL=C tr '\000-\037\177' ' ')
           printf '%s\n' "FLOW_GOAL_STATE=blocked"
-          printf '%s\n' "FLOW_GOAL_ERROR=could not remove the achieved goal $GOAL_PATH of an earlier build"
+          printf '%s\n' "FLOW_GOAL_ERROR=could not remove the achieved goal $GOAL_PATH of an earlier build: ${GOAL_RM_ERR:-the script printed no reason and exited $GOAL_RM_RC}"
         else
           printf '%s\n' "FLOW_GOAL_STATE=create"
           printf '%s\n' "GOAL_ID=$GOAL_ID"

@@ -30,9 +30,12 @@
 #                       FACTORY_MODE=on (a worker in a valid job), --goal-id
 #                       is FLOW_FACTORY_GOAL_ID, and the file is a regular
 #                       file, not a symlink, whose lifecycle.status is
-#                       achieved. /flow:start's goal block calls it: Claude
-#                       Code refuses at load a command block holding rm of a
-#                       path built from a variable
+#                       achieved. It opens <runtime dir>/goals once, not
+#                       through a symlink, checks it is the directory it
+#                       checked, and reads and removes the goal through it.
+#                       /flow:start's goal block calls it: Claude Code
+#                       refuses at load a command block holding rm of a path
+#                       built from a variable
 #
 # Atomicity: all writes through bin/_journal_atomic.py — O_NOFOLLOW + flock +
 # tempfile+rename + fsync. Schema validation via jsonschema when available.
@@ -57,6 +60,9 @@
 #   --runtime-dir DIR  the runtime directory the caller already resolved (a
 #                      hook asks once per run); otherwise it is resolved here;
 #                      any mode takes it
+#   A mode refuses, exit 1, any other option of the list above, even with an
+#   empty value: --create takes only --goal-file, and --remove-achieved only
+#   --goal-id.
 #   --merge and --increment-turns read the current lifecycle under the
 #   goal's lock, so a caller that changes one field never writes back a
 #   stale copy of the others.
@@ -76,7 +82,7 @@
 #       written is a note); or --help
 #   1 — the arguments or the input: an argument that is not an option, or an
 #       option with no value; none of --create, --update-lifecycle and
-#       --remove-achieved; no --goal-file for --create, no --goal-id or
+#       --remove-achieved; an option the mode does not use; no --goal-file for --create, no --goal-id or
 #       --lifecycle-file for --update-lifecycle, no --goal-id for
 #       --remove-achieved; a --goal-id holding '..' or '/', or too long for
 #       the names written for it; a --goal-file or --lifecycle-file that is
@@ -95,17 +101,20 @@
 #       --from-status given; a transition the lifecycle does not permit;
 #       for --remove-achieved, a process that is not a worker in a valid job
 #       (flow-worker-mode.sh printed anything but FACTORY_MODE=on), a
-#       --goal-id that is not FLOW_FACTORY_GOAL_ID, no goal file, or a goal
-#       whose lifecycle.status is not achieved
+#       --goal-id that is not FLOW_FACTORY_GOAL_ID, no goal file (also one
+#       that went after the first check, before it was read or removed), or
+#       a goal whose lifecycle.status is not achieved
 #   2 — python3 or PyYAML missing; an input that cannot be read for a reason
 #       of the system; <runtime dir>/goals refused or not made (a symlink
 #       included); an existing goal that cannot be read (not UTF-8, not valid
 #       YAML, nested too deep, a symlink or not a regular file), or whose
 #       status cannot be determined: not a mapping, a lifecycle that is not
 #       a mapping, or a lifecycle.status missing, not text or not a status
-#       (--create, --remove-achieved); a goal that changed while it was
-#       read (--remove-achieved); the goal's lock refused; the write or the
-#       removal refused or failing
+#       (--create, --remove-achieved); for --remove-achieved, a goal that
+#       changed while it was read, a goals directory that changed between
+#       its checks and its opening or cannot be opened, or a system that
+#       cannot remove a file through an open directory (Windows); the goal's
+#       lock refused; the write or the removal refused or failing
 
 set -euo pipefail
 # An exported CDPATH makes cd print the directory it found, which turns a
@@ -175,7 +184,9 @@ import sys
 script_dir = sys.argv[1]
 sys.path.insert(0, script_dir)
 
+import errno
 import os
+import stat
 import subprocess
 import yaml
 from _flow_cli import Messages, name_max, open_regular, schema_problem, shown, yaml_problem
@@ -265,14 +276,15 @@ def read_yaml(flag, path):
         refuse(f"{flag} is not valid YAML: {type(e).__name__}: {shown(e)}")
 
 
-def read_existing(target, what):
+def read_existing(target, what, read=None):
     """The goal already at `target`, parsed. Whatever stops the read (a
     symlink or a file that is not regular, which _read_with_no_follow refuses;
     a read that fails; text that is not UTF-8, not valid YAML, a value PyYAML
     cannot build, or nesting too deep) is refused in one line, exit 2: the
-    goal's status cannot be determined, so nothing is written over it."""
+    goal's status cannot be determined, so nothing is written over it.
+    `read`, when given, returns the text in place of _read_with_no_follow."""
     try:
-        return yaml.safe_load(_read_with_no_follow(target))
+        return yaml.safe_load(read() if read else _read_with_no_follow(target))
     except JournalAtomicError as e:
         refuse(f"{what} — {e}", 2)
     except RecursionError:
@@ -289,6 +301,23 @@ def read_existing(target, what):
 
 if not mode:
     refuse("--create, --update-lifecycle or --remove-achieved is required")
+# An option the mode does not use is refused, given with a value or with an
+# empty one: a caller that passes it expects it to do something. The mode
+# flags themselves are not checked here: the last one given wins.
+MODE_OPTIONS = {
+    "create": {"--goal-file"},
+    "update-lifecycle": {"--goal-id", "--lifecycle-file", "--from-status", "--merge", "--patch", "--increment-turns"},
+    "remove-achieved": {"--goal-id"},
+}
+_args = sys.argv[2:]
+while _args:
+    _opt = _args.pop(0)
+    if _opt in ("--goal-file", "--goal-id", "--lifecycle-file", "--from-status", "--runtime-dir"):
+        _args = _args[1:]
+    elif _opt in ("--create", "--update-lifecycle", "--remove-achieved"):
+        continue
+    if _opt != "--runtime-dir" and _opt not in MODE_OPTIONS[mode]:
+        refuse(f"{_opt} is not an option of --{mode}")
 if mode == "create":
     if not goal_file_arg:
         refuse("--goal-file is required for --create")
@@ -677,42 +706,87 @@ elif mode == "remove-achieved":
     if not os.path.lexists(target):
         refuse(f"refusing to remove — {target} does not exist")
 
+    # The goal is read and removed through the goals directory opened once,
+    # so the file removed is in the directory that was checked, even when a
+    # name on the way to it is replaced while this runs. Its identity is
+    # taken before the checks and compared with the directory opened after
+    # them. A system that cannot name a file relative to an open directory
+    # (Windows) cannot remove this way; no factory worker runs there.
+    name = os.path.basename(target)
+    if not {os.open, os.stat, os.unlink} <= os.supports_dir_fd or not hasattr(os, "O_DIRECTORY"):
+        refuse(f"refusing to remove — {target}: this system cannot remove a file through an open directory", 2)
+    try:
+        checked = os.lstat(GOALS_DIR)
+    except OSError as e:
+        refuse(f"refusing to remove — {GOALS_DIR} cannot be read: {e.strerror or shown(e)}", 2)
+
     # acquire_lock() refuses, exit 2, a goals directory reached through a
     # symlink and a lockfile that is one.
     try:
         lock_fd = acquire_lock(lockfile)
     except JournalAtomicError as e:
         refuse(f"refusing to remove — {e}", e.exit_code)
+    dir_fd = None
     try:
-        # Read again under the lock: the file may have gone since.
-        if not os.path.lexists(target):
-            refuse(f"refusing to remove — {target} does not exist")
         try:
-            before = os.lstat(target)
+            dir_fd = os.open(GOALS_DIR, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+            opened = os.fstat(dir_fd)
         except OSError as e:
+            refuse(f"refusing to remove — {GOALS_DIR} cannot be opened as a directory, not through a symlink: "
+                   f"{e.strerror or shown(e)}", 2)
+        if (opened.st_dev, opened.st_ino) != (checked.st_dev, checked.st_ino):
+            refuse(f"refusing to remove — {GOALS_DIR} changed while it was checked", 2)
+
+        def gone():
+            refuse(f"refusing to remove — {target} does not exist")
+
+        # The goal opened without following a symlink and without waiting
+        # (a FIFO in its place); a symlink or a file that is not regular is
+        # refused, exit 2, and never read or removed. A goal that went since
+        # the first check is not there, exit 1.
+        try:
+            fd = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
+                         dir_fd=dir_fd)
+        except FileNotFoundError:
+            gone()
+        except OSError as e:
+            if e.errno in (errno.ELOOP, errno.EMLINK):
+                refuse(f"refusing to remove — {target} is a symlink", 2)
             refuse(f"refusing to remove — {target} cannot be read: {e.strerror or shown(e)}", 2)
-        # A symlink or a file that is not regular is refused here, exit 2,
-        # and never read or removed.
-        existing = read_existing(target, "refusing to remove")
+        with os.fdopen(fd, "rb") as f:
+            read_st = os.fstat(f.fileno())
+            if not stat.S_ISREG(read_st.st_mode):
+                refuse(f"refusing to remove — {target} is not a regular file", 2)
+            try:
+                data = f.read()
+            except OSError as e:
+                refuse(f"refusing to remove — {target} cannot be read: {e.strerror or shown(e)}", 2)
+        existing = read_existing(target, "refusing to remove", lambda: data.decode("utf-8"))
         status = existing_status_of(existing, target, "refusing to remove")
         if status != "achieved":
             refuse(f"refusing to remove — {target} has lifecycle.status '{status}', not achieved")
         # The file removed is the one read: a file put in its place while it
         # was read is left alone.
         try:
-            after = os.lstat(target)
+            now = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            gone()
         except OSError as e:
             refuse(f"refusing to remove — {target} cannot be read: {e.strerror or shown(e)}", 2)
-        if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
+        if (read_st.st_dev, read_st.st_ino) != (now.st_dev, now.st_ino):
             refuse(f"refusing to remove — {target} changed while it was read", 2)
         try:
-            os.unlink(target)
+            os.unlink(name, dir_fd=dir_fd)
+        except FileNotFoundError:
+            gone()
         except OSError as e:
             refuse(f"refusing to remove — {target} cannot be removed: {e.strerror or shown(e)}", 2)
     finally:
-        try:
-            os.close(lock_fd)
-        except OSError:
-            pass
+        for _fd in (dir_fd, lock_fd):
+            if _fd is not None:
+                try:
+                    os.close(_fd)
+                except OSError:
+                    pass
     say(f"removed {target}")
 PYTHON

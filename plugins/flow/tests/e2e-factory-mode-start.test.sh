@@ -1197,6 +1197,8 @@ if _mode:
             return _open(path, *a, **k)
         fcntl.flock = _flock_seam
         os.open = _open_seam
+        # It passes dir_fd on, as os.open does.
+        os.supports_dir_fd.add(_open_seam)
     else:
         _load = _real.safe_load
 
