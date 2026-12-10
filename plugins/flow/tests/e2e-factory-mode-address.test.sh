@@ -704,6 +704,22 @@ PY
 )" "skill fences running flow-worker-mode.sh"
 fi
 
+# ---------------------------------------------------------------- MA-RULES1
+if ma_run MA-RULES1; then
+_flow_test_begin "the feedback-resolution skill keeps two rules: step 3's test fails on the current code, and preferences resolve in the reviewer's favor (MA-RULES1)"
+e2e_new ma-rules1-scan
+# Source: the skill's Contract (a behavior-changing fix starts from a
+# reproducing test, as tdd-patterns defines RED; pushback only on the three
+# grounds) and commit 3e0f9d04, which kept these rules in the skill body.
+# Each sentence is looked for in its own place: step 3 of "Fix Each Item",
+# and the "Pushback" section.
+MA_STEP3=$(awk '/^## Fix Each Item/ { on = 1; next } /^## / { on = 0 } on' "$E2E_PLUGIN_DIR/$MA_SKILL" | grep -E '^3\. ')
+MA_PUSH=$(awk '/^## Pushback/ { on = 1; next } /^## / { on = 0 } on' "$E2E_PLUGIN_DIR/$MA_SKILL")
+printf 'step 3 of Fix Each Item:\n%s\nPushback:\n%s\n' "$MA_STEP3" "$MA_PUSH" | _e2e_art
+e2e_expect_equal yes "$(printf '%s' "$MA_STEP3" | grep -qF -- 'a reproducing test that fails on the current code for the intended reason' && echo yes || echo no)" "step 3 says the reproducing test fails on the current code for the intended reason"
+e2e_expect_equal yes "$(printf '%s' "$MA_PUSH" | grep -qF -- "preferences resolve in the reviewer's favor" && echo yes || echo no)" "the Pushback section says preferences resolve in the reviewer's favor"
+fi
+
 # ---------------------------------------------------------------- MA-SCOPE1
 if ma_run MA-SCOPE1; then
 _flow_test_begin "factory address: minimalScope is not followed, whatever REVIEW_MODE says; the follow-up issue fence creates nothing (MA-SCOPE1)"
