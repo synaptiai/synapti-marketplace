@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# [flow] Record or update a FlowGoal in <runtime dir>/goals/<id>.goal.yaml.
-# The runtime directory is flow.runtime.stateDir (bin/flow-runtime-dir.sh,
-# default .flow).
+# [flow] Record, update or remove a FlowGoal in
+# <runtime dir>/goals/<id>.goal.yaml. The runtime directory is
+# flow.runtime.stateDir (bin/flow-runtime-dir.sh, default .flow).
 #
 # Three modes:
 #   --create:           write a new goal YAML from scratch. A goal already
