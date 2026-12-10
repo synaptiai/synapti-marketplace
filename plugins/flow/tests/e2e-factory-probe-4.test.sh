@@ -413,6 +413,11 @@ _fp_p1_scenario fp-plat-p1-error "an error is injected just after the start run'
 # stand-in entry).
 _fp_inject 'popen-error --max-budget-usd'
 _fp_platform_run -- --only P1
+# The error stops the probe just after the stand-in claude starts, and the
+# stand-in may write its launch line after the probe has exited (a slow
+# runner): wait for it, as the runner's L15 scenario does.
+FP_I=0
+while [ "$(_fp_launches)" = 0 ] && [ "$FP_I" -lt 50 ]; do sleep 0.1; FP_I=$((FP_I + 1)); done
 e2e_expect_equal "0 1" "$E2E_RC $(_fp_launches)" "exit status and claude -p starts ($E2E_ERR)"
 e2e_expect_equal "not_run|the probe stopped with RuntimeError|True|2.5" "$(_fp_p '"%s|%s|%s|%s" % (p["result"], p["reason"], p["stand_in"], p["cost_usd"])')" "P1 result, reason, stand_in and cost"
 e2e_expect_err "PROBE_STOPPED=P1 RuntimeError"
