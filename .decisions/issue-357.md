@@ -527,6 +527,20 @@ artifacts:
     USD) to confirm the plugin-root cause; then come back with its fix and a P1 re-run
     plan
   question_id: q-20261210T090133Z-a6c92f
+- type: escalation-asked
+  captured_at: '2026-12-10T12:51:25Z'
+  question_id: q-20261210T125124Z-ec145a
+  blocking: 'yes'
+  class: decision
+  command: flow:start
+  situation: 'P1 must re-run: the start fix and the probe fix change the plugin tree.
+    The real launcher already sets CLAUDE_PLUGIN_ROOT; only P1 left it out. P1''s
+    limit is 6.15 USD; 5.08 of the 42 USD cap is left.'
+- type: escalation-resolved
+  captured_at: '2026-12-10T12:55:32Z'
+  escalation_field: options
+  outcome: Raise the cap to 48 USD and re-run P1 once with its normal limits
+  question_id: q-20261210T125124Z-ec145a
 ---
 
 ## Design
