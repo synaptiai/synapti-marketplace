@@ -178,6 +178,274 @@ artifacts:
   goal_id: issue-357
   result: waiting_for_user
   reason: paused-during-build
+- type: design-decision
+  captured_at: '2026-12-10T04:30:44Z'
+  id: D1
+  decision: 'build all of 1d. Parts later phases build are shown through the test
+    seam (tests/fixtures/factory/engine_under_test.py); hand-written in/ files; out/pr.md
+    and a job.json flag: real worker launch facts from 1e/1g; PR create/edit (1e);
+    pr-feedback.md and review-context.env (1f); ready summary and ...'
+  category: architecture
+  by: user; q-20261204T201627Z-66eed5
+- type: design-decision
+  captured_at: '2026-12-10T04:30:44Z'
+  id: D2
+  decision: 'AC9 means P1 run with the probe''s own gh stand-in (_flow_factory.py
+    P1 code): in factory mode the commands read their in/ files instead of calling
+    gh; and /flow:pr writes the PR text only (out/pr.md); a P1 re-run then reports
+    no GitHub write and no unanswered gh call. bin/factory-gh (option 1; ...'
+  category: architecture
+  by: user; q-20261204T201628Z-c7a505
+- type: design-decision
+  captured_at: '2026-12-10T04:30:45Z'
+  id: D3
+  decision: the off-mode guard against a live factory job (map-design 1.6/C1) runs
+    only when flow.factory.enabled resolves true; with the factory off (the setting
+    false or unset) the commands behave exactly as before and print nothing new; so
+    AC1 holds.
+  category: architecture
+  by: lead
+- type: design-decision
+  captured_at: '2026-12-10T04:30:45Z'
+  id: D4
+  decision: context --mode cannot use ps inside the macOS sandbox (1c found /bin/ps
+    cannot run there; await moved its job source to the io-folder probe file; impl-notes
+    item 1135/1203 in ~/.claude/plans/factory-1c/impl-notes.md). 1d makes context
+    --mode find and validate the job the same way await does; so ...
+  category: architecture
+  by: lead
+- type: design-decision
+  captured_at: '2026-12-10T04:30:45Z'
+  id: D5
+  decision: 'worker sandbox settings (_flow_factory_launch.py worker settings) set
+    "attribution": {"commit": ""; "pr": ""} so Claude Code adds no Co-Authored-By
+    trailer (Claude Code settings reference; includeCoAuthoredBy is deprecated). The
+    P1 re-run checks the start run''s commits have no trailer.'
+  category: architecture
+  by: lead
+- type: design-decision
+  captured_at: '2026-12-10T04:30:46Z'
+  id: D6
+  decision: 'inside a worker (factory variables set); nothing falls back to asking
+    a person: the ask hook and every ''|| ASK_POLICY=attended'' fallback must fail
+    closed to halt (one shared definition of which variables mark a worker).'
+  category: architecture
+  by: lead
+- type: design-decision
+  captured_at: '2026-12-10T04:30:46Z'
+  id: D7
+  decision: the risk check gave RISK=high (start.md; pr.md; review.md; address.md;
+    resolve.md; specification-capture SKILL.md have many recent fix commits); so a
+    design step (options; smallest change inside the existing structure chosen; invariants;
+    does-not-add list) is required before specification capture.
+  category: architecture
+  by: lead
+- type: design-decision
+  captured_at: '2026-12-10T04:30:47Z'
+  id: D-01
+  decision: Which variables mark a worker.
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:47Z'
+  id: D-02
+  decision: What `context --mode` prints in every case.
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:47Z'
+  id: D-03
+  decision: The `context --mode` job source (D4).
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:48Z'
+  id: D-04
+  decision: '`flow-ask-policy.sh` in a worker.'
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:48Z'
+  id: D-05
+  decision: Halt behaviour of each reader (D6).
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:49Z'
+  id: D-06
+  decision: Goal id and branch come from the engine.
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:49Z'
+  id: D-07
+  decision: spec_hash input.
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:49Z'
+  id: D-08
+  decision: '`## Design` is written by every spec stage; and build runs no risk check.'
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:50Z'
+  id: D-09
+  decision: spec.maxRounds and the new settings keys.
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:50Z'
+  id: D-10
+  decision: out/pr.md format.
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:51Z'
+  id: D-11
+  decision: out/files.txt format.
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:51Z'
+  id: D-12
+  decision: goal_freeze placement.
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:51Z'
+  id: D-13
+  decision: Where the post-stage checks run.
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:52Z'
+  id: D-14
+  decision: AC8 "tracked files" and committed paths.
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:52Z'
+  id: D-15
+  decision: The finalize commit.
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:53Z'
+  id: D-16
+  decision: Spec stage allowed tools.
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:53Z'
+  id: D-17
+  decision: Effective risk after the spec stage.
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:53Z'
+  id: D-18
+  decision: The approval facts.
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:54Z'
+  id: D-29
+  decision: The spec-hash rule after every worker stage.
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:54Z'
+  id: D-34
+  decision: A build that changed the criteria on a job that needs approval builds
+    again (answer U6; q-20261205T033726Z-3516b9).
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:55Z'
+  id: D-19
+  decision: The spec-approval notice.
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:55Z'
+  id: D-20
+  decision: context --mode costs nothing in off mode.
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:55Z'
+  id: D-21
+  decision: The off-mode live-job guard (D3).
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:56Z'
+  id: D-22
+  decision: Worker commit attribution (D5).
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:56Z'
+  id: D-23
+  decision: Stage prompt templates and placeholders.
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:57Z'
+  id: D-24
+  decision: What factory mode reads instead of GitHub (D2).
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:57Z'
+  id: D-25
+  decision: Read-only marker.
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:57Z'
+  id: D-27
+  decision: Fences reach the mode through `bin/flow-worker-mode.sh`; and fence text
+    never names the factory.
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:58Z'
+  id: D-30
+  decision: Every shell site that decides "worker" uses the three variables.
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:58Z'
+  id: D-28
+  decision: The build's goal reaches achieved only through the engine's verdict step.
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:58Z'
+  id: D-26
+  decision: P1 runs in a job context.
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:59Z'
+  id: D-31
+  decision: How the off-mode comparison (FM-OFF1) is built.
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:30:59Z'
+  id: D-32
+  decision: Engine git reads no replace refs.
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-10T04:31:00Z'
+  id: D-33
+  decision: The worker and the engine must resolve the same journal folder.
+  category: architecture
+  by: design step
 ---
 
 ## Design
