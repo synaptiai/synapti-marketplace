@@ -1460,6 +1460,46 @@ unreadable=question_store_unreadable (the runtime folder lookup exited 1)" "$E2E
 E2E_ACTIVE_PLUGIN="$E2E_PLUGIN_DIR"
 fi
 
+# ---------------------------------------------------------------- EX-SCB
+if ex_run SCB; then
+_flow_test_begin "question hold: a stored question with an unquoted blocking: yes (YAML reads it as true) is raised by the scan and the hint check and held by the post-stage check; an unquoted blocking: no is neither (EX-SCB)"
+fe_new ex-scb-unquoted
+# Source: YAML 1.1, which PyYAML's safe_load follows, reads an unquoted yes
+# as the boolean true and an unquoted no as false; plan B13 contract
+# (raised and held when Blocking: yes, issue the job's, open); P1's no_ask
+# already counts the boolean true as blocking yes. flow-question.sh writes
+# 'yes' quoted, so a worker that writes the file by hand is the case here.
+ex_qbase
+EX_S="$(ex_wt 7)/.flow/questions"
+EX_QN=q-20261126T100000Z-00000f
+"$(fe_python)" -I - "$EX_S/$EX_QA.yaml" "$EX_S/$EX_QB.yaml" "$EX_QB" yes "$EX_S/$EX_QN.yaml" "$EX_QN" no <<'PY'
+import re, sys
+src = open(sys.argv[1], encoding="utf-8").read()
+if len(re.findall(r"(?m)^blocking: .*$", src)) != 1:
+    sys.exit("expected one blocking line in the stored question")
+for dst, qid, word in (sys.argv[2:5], sys.argv[5:8]):
+    text = re.sub(r"(?m)^blocking: .*$", "blocking: " + word, src)
+    text = re.sub(r"(?m)^id: .*$", "id: " + qid, text)
+    open(dst, "w", encoding="utf-8").write(text)
+PY
+printf 'the copy with an unquoted blocking line:\n%s\n' "$(cat "$EX_S/$EX_QB.yaml")" | _e2e_art
+e2e_describe "QB's file says blocking: yes unquoted, QN's blocking: no unquoted, both open questions of issue 7"
+ex_fq "import yaml
+print(repr(yaml.safe_load(open('$EX_S/$EX_QB.yaml', encoding='utf-8'))['blocking']),
+      repr(yaml.safe_load(open('$EX_S/$EX_QN.yaml', encoding='utf-8'))['blocking']))"
+e2e_expect_equal "True False" "$E2E_OUT" "the blocking values YAML reads ($E2E_ERR)"
+ex_fq "j = jobs.read_job(paths, 7)
+print(','.join(q['id'] for q in fq.scan(paths, j).questions))
+for q in ('$EX_QB', '$EX_QN'):
+    rec, why = fq.validate_hint(paths, j, q)
+    print(q, rec is not None, why)
+print(fq.unanswered(paths, j, ['$EX_QA']))"
+e2e_expect_equal "$EX_QA,$EX_QB
+$EX_QB True None
+$EX_QN False not_raised
+(['$EX_QB'], None)" "$E2E_OUT" "the scan, the hint check of QB and QN, and the post-stage check with QA at start ($E2E_ERR)"
+fi
+
 # ---------------------------------------------------------------- EX12w
 if ex_run 12w; then
 _flow_test_begin "question hold: the hold record a scan writes has the read-only token and ghp_ forms replaced, is written once, and never for a second job (EX12w)"

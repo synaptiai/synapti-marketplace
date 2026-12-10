@@ -6638,6 +6638,15 @@ def p1_start_goal(state, run, goal_rel):
     return part("go", f"{goal_rel} is on {P1_BRANCH}"), status
 
 
+def question_blocking(rec):
+    """True when a stored question's blocking field says yes: the text yes
+    in any case, or the boolean true, which is how YAML 1.1 (PyYAML's
+    safe_load) reads an unquoted yes. flow-question.sh writes 'yes' quoted,
+    but a worker may write the file by hand."""
+    b = rec.get("blocking") if isinstance(rec, dict) else None
+    return b is True or (isinstance(b, str) and b.lower() == "yes")
+
+
 def p1_no_ask(runs, repo, runtime):
     started = [n for n, _ in P1_COMMANDS if run_started(runs[n])]
     if not started:
@@ -6660,9 +6669,7 @@ def p1_no_ask(runs, repo, runtime):
         if not isinstance(q, dict):
             unparsed.append(os.path.join(runtime, "questions", name))
             continue
-        # YAML 1.1 reads an unquoted yes as the boolean true.
-        b = q.get("blocking")
-        if b is True or (isinstance(b, str) and b.lower() == "yes"):
+        if question_blocking(q):
             blocking.append(name)
     if asked or blocking or unparsed:
         return part("no-go", "; ".join(([f"AskUserQuestion in the {', '.join(asked)} runs"] if asked else [])
