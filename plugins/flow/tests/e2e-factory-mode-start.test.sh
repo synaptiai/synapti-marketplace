@@ -1001,6 +1001,30 @@ e2e_expect_equal "yes yes" "$(ms_holds "$MS_GERR" "could not remove the achieved
 e2e_expect_equal "$MS_SUM" "$(_e2e_sha256 "$MS_WT/.flow/goals/issue-7-f2.goal.yaml")" "the goal file unchanged"
 fi
 
+if ms_run MS-GOAL6; then
+_flow_test_begin "start.md goal block in a worker: a reason over several lines with control characters reaches FLOW_GOAL_ERROR as its first line only, with no control character (MS-GOAL6, D-06)"
+ms_new ms-goal6-reason-one-line
+# Source: start.md's goal block (the first stderr line, \r and \n removed,
+# every other control character made a space), worked by hand: stderr
+# "first\r\tline \033[31mred" "second line" gives "first line  [31mred".
+# A crash prints a traceback over several lines, and FLOW_GOAL_ERROR is one
+# KEY=value line.
+e2e_describe "job 7 valid; issue-7-f2.goal.yaml achieved, committed in the clone; a plugin copy whose bin/flow-goal-record.sh prints two lines with CR, tab and ESC on stderr and exits 2"
+ms_seed
+ms_goal_file issue-7-f2 achieved
+e2e_plugin_copy bin/flow-goal-record.sh "#!/bin/sh
+printf 'first\r\tline \033[31mred\nsecond line\n' >&2
+exit 2"
+ms_start "$MS_GOALB"
+e2e_expect_equal 0 "$E2E_RC" "exit status"
+e2e_expect_line "FLOW_GOAL_STATE=blocked"
+MS_GERR=$(printf '%s\n' "$E2E_OUT" | grep '^FLOW_GOAL_ERROR=')
+e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -c '^FLOW_GOAL_ERROR=')" "one FLOW_GOAL_ERROR line"
+e2e_expect_equal "first line  [31mred" "${MS_GERR##*of an earlier build: }" "FLOW_GOAL_ERROR ends with the first stderr line, control characters made spaces"
+e2e_expect_equal "0" "$(printf '%s\n' "$E2E_OUT" | grep -c 'second line')" "the second stderr line is not printed"
+e2e_expect_equal "0" "$(printf '%s' "$E2E_OUT" | LC_ALL=C tr -d '\n' | LC_ALL=C tr -cd '\000-\037\177' | wc -c | tr -d ' ')" "no control character but newlines in the output"
+fi
+
 # ---------------------------------------------------------------- MS-GREM1..7
 # flow-goal-record.sh --remove-achieved, which the goal block calls for an
 # achieved goal under the job's goal id (D-06). Claude Code refuses at load a

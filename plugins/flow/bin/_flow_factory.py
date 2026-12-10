@@ -6807,8 +6807,9 @@ def probe_p1(ctx, ev_rel):
                # As the launcher's worker_env sets it to the plugin it loads:
                # Claude Code runs a --plugin-dir plugin's ! blocks without
                # this variable unless the claude process has it (checked
-               # live on 2026-12-10), and the commands' blocks then fall back
-               # to another installed flow.
+               # live on 2026-12-10 with Claude Code 2.1.337 and a test
+               # plugin whose ! block printed it), and the commands' blocks
+               # then fall back to another installed flow.
                "CLAUDE_PLUGIN_ROOT": copy}
     settings = os.path.join(ev, "worker-settings.json")
     write_json(settings, {"attribution": dict(WORKER_ATTRIBUTION)})

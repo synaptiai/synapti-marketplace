@@ -131,10 +131,11 @@ if fp4_run fp-plat-p1-root; then
 _flow_test_begin "platform: each of P1's five runs gets CLAUDE_PLUGIN_ROOT, the plugin copy it gets as --plugin-dir (PJ9, fp-plat-p1-root)"
 _fp_p1_scenario fp-plat-p1-root "each of the five runs (start, pr, review, address, writes) is launched with CLAUDE_PLUGIN_ROOT set to the --plugin-dir value of the same launch, which is the probe's plugin copy"
 # Source: the launcher's worker environment sets CLAUDE_PLUGIN_ROOT to the
-# plugin it loads (_flow_factory_launch.worker_env); checked live
-# 2026-12-10: in a --plugin-dir plugin the variable is unset in ! blocks
-# unless the claude process has it, so the commands' blocks fell back to an
-# older installed flow.
+# plugin it loads (_flow_factory_launch.worker_env). Checked live on
+# 2026-12-10 with Claude Code 2.1.337 and a one-command --plugin-dir test
+# plugin whose ! block printed the variable: it was unset, and set when the
+# claude process had it. In P1-7 the commands' blocks therefore fell back to
+# an older installed flow.
 _fp_platform_run -- --only P1
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 FP_COPY=$(_fp_p1_facts 'd["plugin_copy"]')
