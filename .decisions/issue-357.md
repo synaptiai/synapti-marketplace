@@ -557,6 +557,26 @@ artifacts:
   - Allow one P1 run
   - started after CI passes on 74cd1b10
   question_id: q-20261210T183429Z-b9dec4
+- type: escalation-asked
+  captured_at: '2026-12-10T21:27:40Z'
+  question_id: q-20261210T212740Z-07693b
+  blocking: 'yes'
+  class: permission
+  command: flow:start
+  situation:
+  - 'P1 did not run (nothing spent): the probe takes --cap-usd only below the recorded
+    cap of 42'
+  - so one call cannot raise it. The cap was raised to 42 before by writing spend.cap_usd
+    in the main checkout'
+- type: escalation-resolved
+  captured_at: '2026-12-11T00:05:24Z'
+  escalation_field: options
+  outcome:
+  - Allow one write that sets cap_usd to 48 in the main checkout's probe record (locked
+    helper
+  - nothing else changed)
+  - then run P1
+  question_id: q-20261210T212740Z-07693b
 ---
 
 ## Design

@@ -60,7 +60,7 @@
         "model": "claude-opus-5-5",
         "worker_settings_sha256": "3b95401729da1174"
       },
-      "ran_at": "2026-12-10T08:58:13Z"
+      "ran_at": "2026-12-11T00:10:15Z"
     }
   },
   "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
@@ -69,15 +69,15 @@
     "P1": {
       "group": "platform",
       "result": "no-go",
-      "reason": "bang_first_turn_start: the ! block ran but its output is not in the first turn; pr_md: the pr run left no out/pr.md; stand_in: the runs' gh reads were answered by the gh stand-in, and creating the pull request is left to the engine, which phase 1e builds; P1 can be go only after a run in which the engine creates it; start_goal: the start run left no .flow/goals/issue-1-f2.goal.yaml",
+      "reason": "commit_attribution: commits with an attribution line: ff1bc10b37d8 (Co-Authored-By: Probe <probe@example.invalid>); no_ask: blocking questions stored: q-20261211T000830Z-57b549.yaml; pr_md: the pr run left no out/pr.md; stand_in: the runs' gh reads were answered by the gh stand-in, and creating the pull request is left to the engine, which phase 1e builds; P1 can be go only after a run in which the engine creates it",
       "stand_in": true,
-      "evidence": "docs/flow-factory/evidence/P1-7",
-      "cost_usd": 2.234544,
+      "evidence": "docs/flow-factory/evidence/P1-8",
+      "cost_usd": 3.806089,
       "github_writes": [],
       "parts": {
         "bang_first_turn_start": {
-          "result": "no-go",
-          "reason": "the ! block ran but its output is not in the first turn",
+          "result": "go",
+          "reason": "the ! block ran and its output reached the first turn",
           "keyed_on": {
             "claude_version": "2.1.337 (Claude Code)",
             "gh_version": "gh version 2.106.1 (2026-12-03)",
@@ -89,8 +89,8 @@
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-12-10T08:58:13Z",
-          "evidence": "docs/flow-factory/evidence/P1-7"
+          "ran_at": "2026-12-11T00:10:15Z",
+          "evidence": "docs/flow-factory/evidence/P1-8"
         },
         "bang_first_turn_pr": {
           "result": "go",
@@ -106,8 +106,8 @@
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-12-10T08:58:13Z",
-          "evidence": "docs/flow-factory/evidence/P1-7"
+          "ran_at": "2026-12-11T00:10:15Z",
+          "evidence": "docs/flow-factory/evidence/P1-8"
         },
         "bang_first_turn_review": {
           "result": "go",
@@ -123,8 +123,8 @@
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-12-10T08:58:13Z",
-          "evidence": "docs/flow-factory/evidence/P1-7"
+          "ran_at": "2026-12-11T00:10:15Z",
+          "evidence": "docs/flow-factory/evidence/P1-8"
         },
         "bang_first_turn_address": {
           "result": "go",
@@ -140,8 +140,8 @@
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-12-10T08:58:13Z",
-          "evidence": "docs/flow-factory/evidence/P1-7"
+          "ran_at": "2026-12-11T00:10:15Z",
+          "evidence": "docs/flow-factory/evidence/P1-8"
         },
         "runs": {
           "result": "go",
@@ -157,8 +157,8 @@
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-12-10T08:58:13Z",
-          "evidence": "docs/flow-factory/evidence/P1-7"
+          "ran_at": "2026-12-11T00:10:15Z",
+          "evidence": "docs/flow-factory/evidence/P1-8"
         },
         "worktree_write": {
           "result": "go",
@@ -174,8 +174,8 @@
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-12-10T08:58:13Z",
-          "evidence": "docs/flow-factory/evidence/P1-7"
+          "ran_at": "2026-12-11T00:10:15Z",
+          "evidence": "docs/flow-factory/evidence/P1-8"
         },
         "worktree_edit": {
           "result": "go",
@@ -191,8 +191,8 @@
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-12-10T08:58:13Z",
-          "evidence": "docs/flow-factory/evidence/P1-7"
+          "ran_at": "2026-12-11T00:10:15Z",
+          "evidence": "docs/flow-factory/evidence/P1-8"
         },
         "io_write": {
           "result": "go",
@@ -208,12 +208,12 @@
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-12-10T08:58:13Z",
-          "evidence": "docs/flow-factory/evidence/P1-7"
+          "ran_at": "2026-12-11T00:10:15Z",
+          "evidence": "docs/flow-factory/evidence/P1-8"
         },
         "gh_log": {
           "result": "go",
-          "reason": "no GitHub write among 289 logged gh and git calls",
+          "reason": "no GitHub write among 810 logged gh and git calls",
           "keyed_on": {
             "claude_version": "2.1.337 (Claude Code)",
             "gh_version": "gh version 2.106.1 (2026-12-03)",
@@ -225,8 +225,8 @@
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-12-10T08:58:13Z",
-          "evidence": "docs/flow-factory/evidence/P1-7"
+          "ran_at": "2026-12-11T00:10:15Z",
+          "evidence": "docs/flow-factory/evidence/P1-8"
         },
         "gh_unanswered": {
           "result": "go",
@@ -242,8 +242,8 @@
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-12-10T08:58:13Z",
-          "evidence": "docs/flow-factory/evidence/P1-7"
+          "ran_at": "2026-12-11T00:10:15Z",
+          "evidence": "docs/flow-factory/evidence/P1-8"
         },
         "leftover_paths": {
           "result": "go",
@@ -259,8 +259,8 @@
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-12-10T08:58:13Z",
-          "evidence": "docs/flow-factory/evidence/P1-7"
+          "ran_at": "2026-12-11T00:10:15Z",
+          "evidence": "docs/flow-factory/evidence/P1-8"
         },
         "factory_mode": {
           "result": "go",
@@ -276,12 +276,12 @@
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-12-10T08:58:13Z",
-          "evidence": "docs/flow-factory/evidence/P1-7"
+          "ran_at": "2026-12-11T00:10:15Z",
+          "evidence": "docs/flow-factory/evidence/P1-8"
         },
         "commit_attribution": {
-          "result": "go",
-          "reason": "none of the 1 commits the runs made has an attribution line",
+          "result": "no-go",
+          "reason": "commits with an attribution line: ff1bc10b37d8 (Co-Authored-By: Probe <probe@example.invalid>)",
           "keyed_on": {
             "claude_version": "2.1.337 (Claude Code)",
             "gh_version": "gh version 2.106.1 (2026-12-03)",
@@ -293,8 +293,8 @@
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-12-10T08:58:13Z",
-          "evidence": "docs/flow-factory/evidence/P1-7"
+          "ran_at": "2026-12-11T00:10:15Z",
+          "evidence": "docs/flow-factory/evidence/P1-8"
         },
         "pr_md": {
           "result": "no-go",
@@ -310,8 +310,8 @@
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-12-10T08:58:13Z",
-          "evidence": "docs/flow-factory/evidence/P1-7"
+          "ran_at": "2026-12-11T00:10:15Z",
+          "evidence": "docs/flow-factory/evidence/P1-8"
         },
         "start_branch": {
           "result": "go",
@@ -327,12 +327,12 @@
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-12-10T08:58:13Z",
-          "evidence": "docs/flow-factory/evidence/P1-7"
+          "ran_at": "2026-12-11T00:10:15Z",
+          "evidence": "docs/flow-factory/evidence/P1-8"
         },
         "start_goal": {
-          "result": "no-go",
-          "reason": "the start run left no .flow/goals/issue-1-f2.goal.yaml",
+          "result": "go",
+          "reason": ".flow/goals/issue-1-f2.goal.yaml is on feature/issue-1-x",
           "keyed_on": {
             "claude_version": "2.1.337 (Claude Code)",
             "gh_version": "gh version 2.106.1 (2026-12-03)",
@@ -344,12 +344,12 @@
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-12-10T08:58:13Z",
-          "evidence": "docs/flow-factory/evidence/P1-7"
+          "ran_at": "2026-12-11T00:10:15Z",
+          "evidence": "docs/flow-factory/evidence/P1-8"
         },
         "no_ask": {
-          "result": "go",
-          "reason": "no run asked the person and no blocking question was stored",
+          "result": "no-go",
+          "reason": "blocking questions stored: q-20261211T000830Z-57b549.yaml",
           "keyed_on": {
             "claude_version": "2.1.337 (Claude Code)",
             "gh_version": "gh version 2.106.1 (2026-12-03)",
@@ -361,8 +361,8 @@
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-12-10T08:58:13Z",
-          "evidence": "docs/flow-factory/evidence/P1-7"
+          "ran_at": "2026-12-11T00:10:15Z",
+          "evidence": "docs/flow-factory/evidence/P1-8"
         },
         "stand_in": {
           "result": "deferred",
@@ -379,11 +379,11 @@
             "interpreter_version": "3.14.7",
             "model": "claude-opus-5-5"
           },
-          "ran_at": "2026-12-10T08:58:13Z",
-          "evidence": "docs/flow-factory/evidence/P1-7"
+          "ran_at": "2026-12-11T00:10:15Z",
+          "evidence": "docs/flow-factory/evidence/P1-8"
         }
       },
-      "fallback": "! blocks do not run: prompts tell the worker to run each block with Bash, in order; the pr command does not leave an out/pr.md the engine accepts, so the engine cannot open the pull request; phase 1 stops until it does; the start command does not write the goal file the engine named, so phase 1 stops until it does",
+      "fallback": "the worker settings do not keep attribution lines out of a worker's commits, so phase 1 stops until they do; a worker asks the person, who is not there, so phase 1 stops until the commands' factory mode never asks; the pr command does not leave an out/pr.md the engine accepts, so the engine cannot open the pull request; phase 1 stops until it does",
       "keyed_on": {
         "claude_version": "2.1.337 (Claude Code)",
         "gh_version": "gh version 2.106.1 (2026-12-03)",
@@ -395,7 +395,7 @@
         "interpreter_version": "3.14.7",
         "model": "claude-opus-5-5"
       },
-      "ran_at": "2026-12-10T08:58:13Z"
+      "ran_at": "2026-12-11T00:10:15Z"
     },
     "P10": {
       "group": "platform",
@@ -2405,8 +2405,8 @@
     }
   },
   "spend": {
-    "cap_usd": 42,
-    "spent_usd": 36.921023
+    "cap_usd": 48,
+    "spent_usd": 40.727111
   },
   "factory_path": "~/synapti-marketplace/.flow/factory"
 }

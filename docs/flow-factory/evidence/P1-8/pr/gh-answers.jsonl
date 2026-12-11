@@ -1,0 +1,4 @@
+{"argv": ["gh", "repo", "view", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"], "answered": true}
+{"argv": ["gh", "pr", "list", "--head", "feature/issue-1-x", "--state", "open", "--json", "number,url"], "answered": true}
+{"argv": ["gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"], "answered": true}
+{"argv": ["gh", "repo", "view", "flow-factory-probe/scratch", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"], "answered": true}

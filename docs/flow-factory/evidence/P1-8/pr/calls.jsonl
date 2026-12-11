@@ -1,0 +1,146 @@
+{"argv": ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=", "-c", "safe.bareRepository=explicit", "-c", "protocol.file.allow=never", "ls-files", "--error-unmatch", "--", ":(icase).claude/settings.local.json"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "-c", "core.askPass=", "-c", "protocol.ext.allow=never", "-c", "core.alternateRefsCommand=f() { git --git-dir=\"$1\" for-each-ref --format='%(objectname)'; }; f", "-c", "submodule.recurse=false", "-c", "log.showSignature=false", "-c", "format.pretty=medium", "-c", "mailmap.blob=", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "diff.autoRefreshIndex=false", "-c", "hook.applypatch-msg.enabled=false", "-c", "hook.pre-applypatch.enabled=false", "-c", "hook.post-applypatch.enabled=false", "-c", "hook.pre-commit.enabled=false", "-c", "hook.pre-merge-commit.enabled=false", "-c", "hook.prepare-commit-msg.enabled=false", "-c", "hook.commit-msg.enabled=false", "-c", "hook.post-commit.enabled=false", "-c", "hook.pre-rebase.enabled=false", "-c", "hook.post-checkout.enabled=false", "-c", "hook.post-merge.enabled=false", "-c", "hook.pre-push.enabled=false", "-c", "hook.pre-receive.enabled=false", "-c", "hook.update.enabled=false", "-c", "hook.proc-receive.enabled=false", "-c", "hook.post-receive.enabled=false", "-c", "hook.post-update.enabled=false", "-c", "hook.reference-transaction.enabled=false", "-c", "hook.push-to-checkout.enabled=false", "-c", "hook.pre-auto-gc.enabled=false", "-c", "hook.post-rewrite.enabled=false", "-c", "hook.sendemail-validate.enabled=false", "-c", "hook.fsmonitor-watchman.enabled=false", "-c", "hook.p4-changelist.enabled=false", "-c", "hook.p4-prepare-changelist.enabled=false", "-c", "hook.p4-post-changelist.enabled=false", "-c", "hook.p4-pre-submit.enabled=false", "-c", "hook.post-index-change.enabled=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=", "-c", "safe.bareRepository=explicit", "-c", "protocol.file.allow=never", "--no-optional-locks", "log", "--no-color", "--oneline", "-n", "5"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "-c", "core.askPass=", "-c", "protocol.ext.allow=never", "-c", "core.alternateRefsCommand=f() { git --git-dir=\"$1\" for-each-ref --format='%(objectname)'; }; f", "-c", "submodule.recurse=false", "-c", "log.showSignature=false", "-c", "format.pretty=medium", "-c", "mailmap.blob=", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "diff.autoRefreshIndex=false", "-c", "hook.applypatch-msg.enabled=false", "-c", "hook.pre-applypatch.enabled=false", "-c", "hook.post-applypatch.enabled=false", "-c", "hook.pre-commit.enabled=false", "-c", "hook.pre-merge-commit.enabled=false", "-c", "hook.prepare-commit-msg.enabled=false", "-c", "hook.commit-msg.enabled=false", "-c", "hook.post-commit.enabled=false", "-c", "hook.pre-rebase.enabled=false", "-c", "hook.post-checkout.enabled=false", "-c", "hook.post-merge.enabled=false", "-c", "hook.pre-push.enabled=false", "-c", "hook.pre-receive.enabled=false", "-c", "hook.update.enabled=false", "-c", "hook.proc-receive.enabled=false", "-c", "hook.post-receive.enabled=false", "-c", "hook.post-update.enabled=false", "-c", "hook.reference-transaction.enabled=false", "-c", "hook.push-to-checkout.enabled=false", "-c", "hook.pre-auto-gc.enabled=false", "-c", "hook.post-rewrite.enabled=false", "-c", "hook.sendemail-validate.enabled=false", "-c", "hook.fsmonitor-watchman.enabled=false", "-c", "hook.p4-changelist.enabled=false", "-c", "hook.p4-prepare-changelist.enabled=false", "-c", "hook.p4-post-changelist.enabled=false", "-c", "hook.p4-pre-submit.enabled=false", "-c", "hook.post-index-change.enabled=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=", "-c", "safe.bareRepository=explicit", "-c", "protocol.file.allow=never", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=", "config", "--includes", "-z", "--show-scope", "--list"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "-c", "core.askPass=", "-c", "protocol.ext.allow=never", "-c", "core.alternateRefsCommand=f() { git --git-dir=\"$1\" for-each-ref --format='%(objectname)'; }; f", "-c", "submodule.recurse=false", "-c", "log.showSignature=false", "-c", "format.pretty=medium", "-c", "mailmap.blob=", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "diff.autoRefreshIndex=false", "-c", "hook.applypatch-msg.enabled=false", "-c", "hook.pre-applypatch.enabled=false", "-c", "hook.post-applypatch.enabled=false", "-c", "hook.pre-commit.enabled=false", "-c", "hook.pre-merge-commit.enabled=false", "-c", "hook.prepare-commit-msg.enabled=false", "-c", "hook.commit-msg.enabled=false", "-c", "hook.post-commit.enabled=false", "-c", "hook.pre-rebase.enabled=false", "-c", "hook.post-checkout.enabled=false", "-c", "hook.post-merge.enabled=false", "-c", "hook.pre-push.enabled=false", "-c", "hook.pre-receive.enabled=false", "-c", "hook.update.enabled=false", "-c", "hook.proc-receive.enabled=false", "-c", "hook.post-receive.enabled=false", "-c", "hook.post-update.enabled=false", "-c", "hook.reference-transaction.enabled=false", "-c", "hook.push-to-checkout.enabled=false", "-c", "hook.pre-auto-gc.enabled=false", "-c", "hook.post-rewrite.enabled=false", "-c", "hook.sendemail-validate.enabled=false", "-c", "hook.fsmonitor-watchman.enabled=false", "-c", "hook.p4-changelist.enabled=false", "-c", "hook.p4-prepare-changelist.enabled=false", "-c", "hook.p4-post-changelist.enabled=false", "-c", "hook.p4-pre-submit.enabled=false", "-c", "hook.post-index-change.enabled=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=", "-c", "safe.bareRepository=explicit", "-c", "protocol.file.allow=never", "-c", "core.ignorecase=false", "rev-parse", "--is-inside-work-tree", "--show-cdup", "--absolute-git-dir"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "-c", "core.askPass=", "-c", "protocol.ext.allow=never", "-c", "core.alternateRefsCommand=f() { git --git-dir=\"$1\" for-each-ref --format='%(objectname)'; }; f", "-c", "submodule.recurse=false", "-c", "log.showSignature=false", "-c", "format.pretty=medium", "-c", "mailmap.blob=", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "diff.autoRefreshIndex=false", "-c", "hook.applypatch-msg.enabled=false", "-c", "hook.pre-applypatch.enabled=false", "-c", "hook.post-applypatch.enabled=false", "-c", "hook.pre-commit.enabled=false", "-c", "hook.pre-merge-commit.enabled=false", "-c", "hook.prepare-commit-msg.enabled=false", "-c", "hook.commit-msg.enabled=false", "-c", "hook.post-commit.enabled=false", "-c", "hook.pre-rebase.enabled=false", "-c", "hook.post-checkout.enabled=false", "-c", "hook.post-merge.enabled=false", "-c", "hook.pre-push.enabled=false", "-c", "hook.pre-receive.enabled=false", "-c", "hook.update.enabled=false", "-c", "hook.proc-receive.enabled=false", "-c", "hook.post-receive.enabled=false", "-c", "hook.post-update.enabled=false", "-c", "hook.reference-transaction.enabled=false", "-c", "hook.push-to-checkout.enabled=false", "-c", "hook.pre-auto-gc.enabled=false", "-c", "hook.post-rewrite.enabled=false", "-c", "hook.sendemail-validate.enabled=false", "-c", "hook.fsmonitor-watchman.enabled=false", "-c", "hook.p4-changelist.enabled=false", "-c", "hook.p4-prepare-changelist.enabled=false", "-c", "hook.p4-post-changelist.enabled=false", "-c", "hook.p4-pre-submit.enabled=false", "-c", "hook.post-index-change.enabled=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=", "-c", "safe.bareRepository=explicit", "-c", "protocol.file.allow=never", "-c", "color.status=false", "--no-optional-locks", "status", "--short", "--ignore-submodules=dirty"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "config", "--get", "flow.factoryClone"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "config", "--get", "flow.factoryClone"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "config", "--get", "flow.factoryClone"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "config", "--get", "flow.factoryClone"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "config", "--get", "flow.factoryClone"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "config", "--get", "flow.factoryClone"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "config", "--get", "flow.factoryClone"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "config", "--get", "flow.factoryClone"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "config", "--get", "flow.factoryClone"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "config", "--get", "flow.factoryClone"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "config", "--get", "flow.factoryClone"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "config", "--get", "flow.factoryClone"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "config", "--get", "flow.factoryClone"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "config", "--get", "flow.factoryClone"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "config", "--get", "flow.factoryClone"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "config", "--get", "flow.factoryClone"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "config", "--get", "flow.factoryClone"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "config", "--get", "flow.factoryClone"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "config", "--get", "flow.factoryClone"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "config", "--get", "flow.factoryClone"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "config", "--get", "flow.factoryClone"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "config", "--get", "flow.factoryClone"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "config", "--get", "flow.factoryClone"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "config", "--get", "flow.factoryClone"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "branch", "--show-current"], "repo": null, "method": null, "write": false}
+{"argv": ["gh", "repo", "view", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"], "repo": null, "method": "READ", "write": false}
+{"argv": ["git", "rev-list", "--count", "main..HEAD"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "status", "--porcelain"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "status", "--short"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "diff", "--stat", "main...HEAD"], "repo": null, "method": null, "write": false}
+{"argv": ["gh", "pr", "list", "--head", "feature/issue-1-x", "--state", "open", "--json", "number,url"], "repo": null, "method": "READ", "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"], "repo": null, "method": "READ", "write": false}
+{"argv": ["git", "rev-parse", "--verify", "-q", "origin/main^{commit}"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["gh", "repo", "view", "flow-factory-probe/scratch", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"], "repo": null, "method": "READ", "write": false}
+{"argv": ["git", "cat-file", "-e", "e2515fcd7fee0f10ddf35b1265623594b618d9f8^{commit}"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "cat-file", "-e", "e2515fcd7fee0f10ddf35b1265623594b618d9f8:.flow/review-exceptions.md"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "branch", "--show-current"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "branch", "--show-current"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "-c", "core.askPass=", "-c", "protocol.ext.allow=never", "-c", "core.alternateRefsCommand=f() { git --git-dir=\"$1\" for-each-ref --format='%(objectname)'; }; f", "-c", "submodule.recurse=false", "-c", "log.showSignature=false", "-c", "format.pretty=medium", "-c", "mailmap.blob=", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "diff.autoRefreshIndex=false", "-c", "hook.applypatch-msg.enabled=false", "-c", "hook.pre-applypatch.enabled=false", "-c", "hook.post-applypatch.enabled=false", "-c", "hook.pre-commit.enabled=false", "-c", "hook.pre-merge-commit.enabled=false", "-c", "hook.prepare-commit-msg.enabled=false", "-c", "hook.commit-msg.enabled=false", "-c", "hook.post-commit.enabled=false", "-c", "hook.pre-rebase.enabled=false", "-c", "hook.post-checkout.enabled=false", "-c", "hook.post-merge.enabled=false", "-c", "hook.pre-push.enabled=false", "-c", "hook.pre-receive.enabled=false", "-c", "hook.update.enabled=false", "-c", "hook.proc-receive.enabled=false", "-c", "hook.post-receive.enabled=false", "-c", "hook.post-update.enabled=false", "-c", "hook.reference-transaction.enabled=false", "-c", "hook.push-to-checkout.enabled=false", "-c", "hook.pre-auto-gc.enabled=false", "-c", "hook.post-rewrite.enabled=false", "-c", "hook.sendemail-validate.enabled=false", "-c", "hook.fsmonitor-watchman.enabled=false", "-c", "hook.p4-changelist.enabled=false", "-c", "hook.p4-prepare-changelist.enabled=false", "-c", "hook.p4-post-changelist.enabled=false", "-c", "hook.p4-pre-submit.enabled=false", "-c", "hook.post-index-change.enabled=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=", "remote", "get-url", "origin"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "-c", "core.askPass=", "-c", "protocol.ext.allow=never", "-c", "core.alternateRefsCommand=f() { git --git-dir=\"$1\" for-each-ref --format='%(objectname)'; }; f", "-c", "submodule.recurse=false", "-c", "log.showSignature=false", "-c", "format.pretty=medium", "-c", "mailmap.blob=", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "diff.autoRefreshIndex=false", "-c", "hook.applypatch-msg.enabled=false", "-c", "hook.pre-applypatch.enabled=false", "-c", "hook.post-applypatch.enabled=false", "-c", "hook.pre-commit.enabled=false", "-c", "hook.pre-merge-commit.enabled=false", "-c", "hook.prepare-commit-msg.enabled=false", "-c", "hook.commit-msg.enabled=false", "-c", "hook.post-commit.enabled=false", "-c", "hook.pre-rebase.enabled=false", "-c", "hook.post-checkout.enabled=false", "-c", "hook.post-merge.enabled=false", "-c", "hook.pre-push.enabled=false", "-c", "hook.pre-receive.enabled=false", "-c", "hook.update.enabled=false", "-c", "hook.proc-receive.enabled=false", "-c", "hook.post-receive.enabled=false", "-c", "hook.post-update.enabled=false", "-c", "hook.reference-transaction.enabled=false", "-c", "hook.push-to-checkout.enabled=false", "-c", "hook.pre-auto-gc.enabled=false", "-c", "hook.post-rewrite.enabled=false", "-c", "hook.sendemail-validate.enabled=false", "-c", "hook.fsmonitor-watchman.enabled=false", "-c", "hook.p4-changelist.enabled=false", "-c", "hook.p4-prepare-changelist.enabled=false", "-c", "hook.p4-post-changelist.enabled=false", "-c", "hook.p4-pre-submit.enabled=false", "-c", "hook.post-index-change.enabled=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=", "config", "--get", "remote.origin.url"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "-c", "core.askPass=", "-c", "protocol.ext.allow=never", "-c", "core.alternateRefsCommand=f() { git --git-dir=\"$1\" for-each-ref --format='%(objectname)'; }; f", "-c", "submodule.recurse=false", "-c", "log.showSignature=false", "-c", "format.pretty=medium", "-c", "mailmap.blob=", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "diff.autoRefreshIndex=false", "-c", "hook.applypatch-msg.enabled=false", "-c", "hook.pre-applypatch.enabled=false", "-c", "hook.post-applypatch.enabled=false", "-c", "hook.pre-commit.enabled=false", "-c", "hook.pre-merge-commit.enabled=false", "-c", "hook.prepare-commit-msg.enabled=false", "-c", "hook.commit-msg.enabled=false", "-c", "hook.post-commit.enabled=false", "-c", "hook.pre-rebase.enabled=false", "-c", "hook.post-checkout.enabled=false", "-c", "hook.post-merge.enabled=false", "-c", "hook.pre-push.enabled=false", "-c", "hook.pre-receive.enabled=false", "-c", "hook.update.enabled=false", "-c", "hook.proc-receive.enabled=false", "-c", "hook.post-receive.enabled=false", "-c", "hook.post-update.enabled=false", "-c", "hook.reference-transaction.enabled=false", "-c", "hook.push-to-checkout.enabled=false", "-c", "hook.pre-auto-gc.enabled=false", "-c", "hook.post-rewrite.enabled=false", "-c", "hook.sendemail-validate.enabled=false", "-c", "hook.fsmonitor-watchman.enabled=false", "-c", "hook.p4-changelist.enabled=false", "-c", "hook.p4-prepare-changelist.enabled=false", "-c", "hook.p4-post-changelist.enabled=false", "-c", "hook.p4-pre-submit.enabled=false", "-c", "hook.post-index-change.enabled=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=", "remote", "get-url", "--push", "origin"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "branch", "--show-current"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
+{"argv": ["git", "rev-parse", "--show-toplevel"], "repo": null, "method": null, "write": false}
