@@ -26,7 +26,8 @@
 #   MP-F4  out/pr.md does not have D-10's shape: the marker line not first,
 #          another job's key, no blank third line, a carriage return, a
 #          "Generated with" attribution line kept, so the engine's reader
-#          (fspec.read_pr_md) refuses it or the PR carries the line
+#          (fspec.read_pr_md) refuses it or the PR carries the line; or the
+#          writer and the engine's attribution rule disagree on a line
 #   MP-F5  writing out/pr.md pushes, creates a pull request or commits the
 #          journal churn (steps 9 and 10 run in factory mode)
 #   MP-F6  a bad title (a line break, over 256 characters) or a body that
@@ -441,6 +442,54 @@ mp_in "$MP_WT" e2e_run_block "$MP_PR_MD" PR_DECISIONS
 e2e_expect_equal "0|### Decisions taken on a recommendation
 STATE=unavailable
 REASON=ISSUE_NUM is not set" "$E2E_RC|$E2E_OUT" "(no ISSUE_NUM) exit status and stdout"
+fi
+
+# ---------------------------------------------------------------- MP-OUT3
+if mp_run MP-OUT3; then
+_flow_test_begin "PR_FACTORY_OUT drops exactly the lines the engine's attribution rule names, and keeps every other line (MP-OUT3, D-10)"
+fe_new mp-out3-attribution-lines
+# Source: the review's P3-2: the pr command's pr.md writer, the post-stage
+# check and P1 judge a line by one rule (bin/_flow_attribution.py's
+# attribution_line). The list below is fixed here: the first nine lines are
+# attribution lines by that rule as the reference states it, the last five
+# are ordinary lines; the expected pr.md is the ordinary lines only, built
+# by hand. The same list is then put to attribution_line, which must name
+# the same nine.
+e2e_describe "job 7's clone in a valid worker context; a body file holding Closes #7 and fourteen lines: a Co-Authored-By trailer, a Claude-Session trailer, a trailer as a list item, a quoted trailer, a bold trailer key, a key with a zero-width space before the colon, the emoji footer, a list item footer with runs of spaces, a line that is only a session URL; then a plain Generated with line, a mid-line co-authored-by: mention, a sentence holding a session URL, a list item, and a quote"
+mp_seed
+MP_BODY="$E2E_DIR/body.md"
+printf '%s\n' 'Closes #7' \
+  'Co-Authored-By: A Person <ap@example.invalid>' \
+  'Claude-Session: https://claude.ai/code/session_x' \
+  '- Co-Authored-By: A Person <ap@example.invalid>' \
+  '> claude-session: x' \
+  '**Co-Authored-By:** A Person <ap@example.invalid>' \
+  $'Co-Authored-By\xe2\x80\x8b: A Person <ap@example.invalid>' \
+  $'\xf0\x9f\xa4\x96 Generated with [Claude Code](https://claude.com/claude-code)' \
+  '*   Generated   with   [Claude Code](https://claude.com/claude-code)' \
+  'https://claude.ai/code/session_01AbCdEf' \
+  'Generated with a script.' \
+  'This drops the co-authored-by: lines the old script added.' \
+  'See https://claude.ai/code/session_01AbCdEf for the log.' \
+  '- a list item' \
+  '> a quote' > "$MP_BODY"
+printf 'body file:\n%s\n' "$(cat "$MP_BODY")" | _e2e_art
+mp_out_block PR_TITLE="Add the x switch" PR_BODY_FILE="$MP_BODY"
+e2e_expect_equal "0|FACTORY_MODE=on
+PR_FACTORY_OUT=out/pr.md" "$E2E_RC|$E2E_OUT" "exit status and stdout"
+e2e_expect_equal '<!-- factory-pr job=issue-7-j1 -->
+# Add the x switch
+
+Closes #7
+Generated with a script.
+This drops the co-authored-by: lines the old script added.
+See https://claude.ai/code/session_01AbCdEf for the log.
+- a list item
+> a quote' "$(cat "$MP_IO/out/pr.md" 2>/dev/null)" "out/pr.md"
+fe_py "import _flow_attribution as A
+lines = open('$MP_BODY', encoding='utf-8').read().split('\\n')[:-1]
+print(' '.join(str(i) for i, x in enumerate(lines) if A.attribution_line(x)))"
+e2e_expect_equal "1 2 3 4 5 6 7 8 9" "$E2E_OUT" "the lines attribution_line names (0 is Closes #7) ($E2E_ERR)"
 fi
 
 # ---------------------------------------------------------------- MP-SCAN1

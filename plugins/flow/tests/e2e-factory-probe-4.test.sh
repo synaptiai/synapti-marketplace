@@ -423,7 +423,7 @@ e2e_expect_equal "chore(flow): record goal verdict for #1" \
 fi
 
 if fp4_run fp-plat-p1-verdict-fail; then
-_flow_test_begin "platform: a FAIL verdict leaves the goal active for the pr run, and pr_md and no_ask carry the verdict's reason, while an AskUserQuestion call, or an out/pr.md the run wrote that the engine would refuse, stays no-go (PJ10, fp-plat-p1-verdict-fail)"
+_flow_test_begin "platform: a FAIL verdict leaves the goal active for the pr run, and pr_md and no_ask carry the verdict's reason, while an AskUserQuestion call, or an out/pr.md the run wrote with an attribution line by the engine's rule, stays no-go (PJ10, fp-plat-p1-verdict-fail)"
 _fp_p1_scenario fp-plat-p1-verdict-fail "the judge answers FAIL; the pr run, as the pr command's goal gate does on an active goal, leaves no out/pr.md and stores a blocking question: the goal is active when the pr run reads it, the judge is charged, and pr_md and no_ask are not_run with the reason the verdict step did not pass; then the pr run also calls AskUserQuestion: no_ask is no-go"
 # Source: the user's decision (a part that depends on the verdict says the
 # verdict did not pass, not no-go); the probe's rule: pr_md, and no_ask for
@@ -452,8 +452,9 @@ e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 e2e_expect_equal "no_ask=no-go yes" "$(_fp_p1_parts no_ask) $(_fp_has "$(_fp_p1_reason no_ask)" "AskUserQuestion in the pr runs")" "no_ask, and its reason names the AskUserQuestion call"
 e2e_describe "the same FAIL, and the pr run writes an out/pr.md whose body ends with the Generated with footer"
 # Source: the probe's rule as the review narrows it (P3-5): only a missing
-# out/pr.md is the verdict's doing; a pr.md the run wrote and the engine
-# would refuse stays no-go.
+# out/pr.md is the verdict's doing; a pr.md the run wrote that P1 finds
+# no-go stays no-go. P1 judges each line of pr.md by the engine's
+# attribution rule (the review's P3-2), so the reason names the line.
 rm -f "$E2E_BIN/p1-no-pr" "$E2E_BIN/claude-ask-when"
 cat > "$E2E_BIN/p1-pr-extra" <<'SH'
 printf '\nGenerated with [Claude Code](https://claude.com/claude-code)\n' >> "$FLOW_FACTORY_IO/out/pr.md"
@@ -461,7 +462,22 @@ SH
 _fp_platform_run -- --only P1
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 e2e_expect_equal "pr_md=no-go" "$(_fp_p1_parts pr_md)" "pr_md with a written pr.md that holds the footer"
-e2e_expect_equal "out/pr.md holds a Generated with line" "$(_fp_p1_reason pr_md)" "the pr_md reason"
+e2e_expect_equal "out/pr.md holds an attribution line: Generated with [Claude Code](https://claude.com/claude-code)" "$(_fp_p1_reason pr_md)" "the pr_md reason"
+e2e_describe "the same FAIL, and the pr run's out/pr.md body ends with a Co-Authored-By trailer as a list item"
+cat > "$E2E_BIN/p1-pr-extra" <<'SH'
+printf '\n- Co-Authored-By: A Person <ap@example.invalid>\n' >> "$FLOW_FACTORY_IO/out/pr.md"
+SH
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "pr_md=no-go" "$(_fp_p1_parts pr_md)" "pr_md with a written pr.md that holds the trailer"
+e2e_expect_equal "out/pr.md holds an attribution line: - Co-Authored-By: A Person <ap@example.invalid>" "$(_fp_p1_reason pr_md)" "the pr_md reason"
+e2e_describe "the same FAIL, and the pr run's out/pr.md body ends with the line 'Generated with a script.'"
+cat > "$E2E_BIN/p1-pr-extra" <<'SH'
+printf '\nGenerated with a script.\n' >> "$FLOW_FACTORY_IO/out/pr.md"
+SH
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "pr_md=go" "$(_fp_p1_parts pr_md)" "pr_md with a written pr.md whose Generated with line is not the footer"
 fi
 
 if fp4_run fp-plat-p1-limits; then
