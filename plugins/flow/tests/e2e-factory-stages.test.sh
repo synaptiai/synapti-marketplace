@@ -857,14 +857,14 @@ if sg_run_id SG-ATTR8; then
 sg_new sg-attr8-base-commits
 # Source: the rule (commits origin/<base> holds are other people's, not the
 # worker's); a resolve stage merges origin/<base> into the job branch.
-e2e_describe "main gains a commit with a Co-Authored-By trailer after the clone was made; the clone fetches it; the resolve worker merges origin/main"
+e2e_describe "after the clone was made, the origin's main gains a commit with a Co-Authored-By trailer; the launch's base fetch brings it into the clone's origin/main; the resolve worker merges origin/main"
 sg_seed resolve
-_fe_in_scratch sh -c 'cd "$1" && printf "m\n" > m.txt && git add m.txt && git -c commit.gpgsign=false commit -q -m "feat: m" -m "Co-Authored-By: A Person <ap@example.invalid>"' _ "$E2E_REPO" \
-  || _e2e_result fail "the commit on main"
-sg_git fetch -q origin
+_fe_in_scratch sh -c 'cd "$1" && m=$(git commit-tree "HEAD^{tree}" -p HEAD -m "feat: m" -m "Co-Authored-By: A Person <ap@example.invalid>") && git push -q origin "$m:refs/heads/main"' _ "$E2E_REPO" \
+  || _e2e_result fail "the commit on the origin's main"
 fe_worker_says "worker-result=$SG_OK" "worker-script=git -c commit.gpgsign=false merge -q --no-ff --no-edit origin/main || exit 3"
 sg_run
 sg_expect stage_succeeded
+e2e_expect_equal "feat: m" "$(sg_git log -1 --format=%s refs/remotes/origin/main)" "the clone's origin/main after the launch"
 e2e_expect_equal 1 "$(sg_git log --format=%B HEAD | grep -c 'Co-Authored-By: A Person')" "the job branch's history holds the merged commit's trailer"
 fi
 
