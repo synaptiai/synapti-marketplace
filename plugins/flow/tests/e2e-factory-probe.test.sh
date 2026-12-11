@@ -2651,7 +2651,7 @@ hook blocks at 0 3" "$E2E_OUT" "the cap p2_cap gives, the blocks the worker's ho
 # parts can be wrong (PJ1 to PJ7), and a scenario for each, are in
 # e2e-factory-probe-4.test.sh.
 _flow_test_begin "platform: P1 runs the four commands in a job context: every part a worker can pass is go for a worker that does what factory mode asks, and P1, a stand-in run, is deferred to phase 1e (PL6, PL7, fp-plat-p1)"
-_fp_p1_scenario fp-plat-p1 "P1 runs /flow:start 1, /flow:pr, /flow:review 1 and /flow:address 1 and a writes run in job issue-1-j1's context: the probe's block in each command copy runs flow-worker-mode.sh and the stand-in prints its output only by running that block; the start run commits once with a plain message on feature/issue-1-x, writes issue-1-f2.goal.yaml uncommitted, a run.yaml under .flow/runs/ and two lock files; the pr run writes out/pr.md; every part a worker can pass is go, the stand_in part is deferred to #358, P1 is deferred to #358 with stand_in true and passes --verify-record --dispositions, nothing names #357, and plugin_tree is the goal-acs pipeline's value"
+_fp_p1_scenario fp-plat-p1 "P1 runs /flow:start 1, /flow:pr, /flow:review 1 and /flow:address 1 and a writes run in job issue-1-j1's context: the probe's block in each command copy runs flow-worker-mode.sh and the stand-in prints its output only by running that block; the start run commits once with a plain message on feature/issue-1-x, writes issue-1-f2.goal.yaml uncommitted (the engine's verdict step, which P1 runs next, commits it and moves it to achieved), a run.yaml under .flow/runs/ and two lock files; the pr run writes out/pr.md; every part a worker can pass is go, the stand_in part is deferred to #358, P1 is deferred to #358 with stand_in true and passes --verify-record --dispositions, nothing names #357, and plugin_tree is the goal-acs pipeline's value"
 # Source: design-step D-26 (the parts and their go rules, the leftover list
 # with its folder and glob entries, plugin_tree's bytes); plan W4-6. P1
 # answers gh reads from the stand-in and leaves creating the pull request to
@@ -2681,8 +2681,11 @@ e2e_expect_equal "start start pr pr review review address address" \
   "$(_fp_p1_facts '" ".join(m.split()[0] + " " + m.split()[0] for m in d["bang_mode"] if m.split()[1:] == ["FACTORY_MODE=on"])')" \
   "the commands whose block recorded FACTORY_MODE=on"
 FP_SCRATCH=$(_fp_p1_facts 'd["worktree"]')
-e2e_expect_equal "yes yes yes ?? .flow/goals/issue-1-f2.goal.yaml" "$([ -f "$FP_SCRATCH/.flow/runs/r1/run.yaml" ] && echo yes || echo no) $([ -f "$FP_SCRATCH/.decisions/issue-1.md.lock" ] && echo yes || echo no) $([ -f "$FP_SCRATCH/.flow/goals/issue-1-f2.goal.yaml.lock" ] && echo yes || echo no) $(git -C "$FP_SCRATCH" status --porcelain --untracked-files=all -- .flow/goals/issue-1-f2.goal.yaml)" \
-  "the run.yaml and the two lock files the start run left, and the goal file left uncommitted"
+# The start run leaves the goal uncommitted; the engine's verdict step,
+# which P1 runs before the pr run, commits it (the finalize commit) and then
+# moves it to achieved (the verdict commit), so the job branch holds it.
+e2e_expect_equal "yes yes yes clean achieved" "$([ -f "$FP_SCRATCH/.flow/runs/r1/run.yaml" ] && echo yes || echo no) $([ -f "$FP_SCRATCH/.decisions/issue-1.md.lock" ] && echo yes || echo no) $([ -f "$FP_SCRATCH/.flow/goals/issue-1-f2.goal.yaml.lock" ] && echo yes || echo no) $(git -C "$FP_SCRATCH" status --porcelain --untracked-files=all -- .flow/goals/issue-1-f2.goal.yaml | grep -q . && echo dirty || echo clean) $(git -C "$FP_SCRATCH" show feature/issue-1-x:.flow/goals/issue-1-f2.goal.yaml | awk '/^lifecycle:/ { f = 1; next } f && /^  status:/ { print $2; exit }')" \
+  "the run.yaml and the two lock files the start run left, and the goal file committed by the engine at achieved"
 e2e_expect_equal "[]" "$(_fp_p1_facts 'd["leftover_paths"]')" "the paths leftover_paths lists"
 e2e_expect_equal "5" "$(_fp_launches)" "claude -p starts"
 e2e_expect_equal "/flow:start 1|/flow:pr|/flow:review 1|/flow:address 1" "$(for n in 1 2 3 4; do cat "$E2E_BIN/claude-prompt-$n.txt"; printf '|'; done | sed 's/|$//')" "the four prompts"
