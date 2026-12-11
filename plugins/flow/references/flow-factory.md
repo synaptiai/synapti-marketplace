@@ -385,18 +385,37 @@ stand-in"), or holds a session URL inside a sentence, does not count. The probe'
 `out/pr.md`) and the pr command's `pr.md` writer (`bin/flow-attribution-lines.sh`) use the same rule.
 The check runs before the finalize commit, so the engine's own commits (finalize and verdict) are never the ones it fails on.
 
-A relaunch keeps the start head, so the flagged commits stay in range and a retry would fail on them
-again. On this failure the engine therefore writes a fix into `J/in-copies`, which the next launch
-copies to `in/`: `attribution-fix.sh` and, for each flagged commit, `attribution-msg-<commit>.txt`
-holding its message without the attribution lines. The next launch's prompt, the resume prompt or the
-fresh one after a reset, names the commits and tells the worker to run
-`sh "$FLOW_FACTORY_IO/in/attribution-fix.sh"` once. The script makes each flagged commit again with
-its cleaned message, and each later commit of the stage again on top, keeping every tree, parent
-(a merge keeps its second parent), author and date; it then moves the branch with `git update-ref`, so
-HEAD stays on the job branch and the working tree and index are not touched. Commits before the start
-head or held by origin are left as they are. An earlier attempt's finalize commit is made again with its
-own message and tree, and the next finalize commit sees the same dirty paths as before. A check that
-finds no attribution line, and a launch that takes a new start head, remove the fix files.
+## The engine's repair before a relaunch
+
+A relaunch keeps the start head, so the commits that failed a stage `commit_attribution` or
+`stage_committed` stay in range and a retry would fail on them again. The worker is not asked to fix
+them. When the stage's last attempt failed either way, the engine repairs the job branch at the next
+launch of the stage whose cause row is not `first` or `52e`, in the clone, under the job lock, before
+the worker starts and after the start-head file is written for that launch (so the origin commits it
+leaves out are the ones origin holds then). Both repairs run after either failure, each only when it
+finds something:
+
+- Attribution lines: each commit in the range (HEAD, less the start head and the origin commits) whose
+  message has an attribution line is made again with only those lines taken out; every other byte of
+  the message stays, and no line end is added. Each later commit in the range is made again with its
+  own message. Every new commit keeps its tree, its parents (a merge keeps its second parent) and its
+  author and committer lines: name, email, date and time zone. A signature or mergetag header is not
+  kept; the new commits are signed when `commit.gpgSign` is set, as the finalize commit is. Each new
+  commit is read back and compared, and the branch moves only if it still names the old head. The
+  working tree and the index are not touched. A commit with an `encoding` header is not repaired.
+- Paths the stage may not commit (spec and open_pr): one commit, with the finalize commit's identity
+  and signing, puts each committed path outside the stage's allowed paths back to its state at the
+  start head (removed when it was not there); every other path stays as it is. A path with no
+  uncommitted change is also set back in the index and the working tree. A path with an uncommitted
+  change keeps it, so no work is lost; it is then dirty, and the stage fails `tree_dirty` on it until
+  the worker deals with it.
+
+Each repair is recorded as a `stage_repair` event with its kind, the old and new head and what changed
+(`rewritten` pairs of commits, or `restored` and `kept_dirty` paths). A repair that git refuses, or a
+branch that is not the job branch, is recorded as `stage_repair_failed` with the reason; the launch
+goes on, and the stage's checks fail as before. The failed attempt still counts. A resume prompt gets
+a fixed sentence saying what was repaired; a fresh prompt gets nothing, because nothing may follow the
+slash command it starts with.
 
 ## The finalize commit
 

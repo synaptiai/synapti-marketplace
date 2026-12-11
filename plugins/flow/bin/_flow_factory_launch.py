@@ -830,61 +830,120 @@ def feedback_path(paths, n):
     return os.path.join(_job_dir(paths, n), "in-copies", "verdict-feedback.md")
 
 
-# The fix a commit_attribution failure leaves for the next launch of the
-# stage, in J/in-copies (so in/ at that launch): the script, filled from
-# templates/factory/attribution-fix.sh, and for each flagged commit its
-# message without the attribution lines.
-ATTR_FIX_NAME = "attribution-fix.sh"
-ATTR_MSG = re.compile(r"^attribution-msg-([0-9a-f]{40,64})\.txt$")
+# The failures the engine repairs on the job branch before it relaunches the
+# stage (repair_branch), and the fixed sentence a resume prompt gets for each
+# repair made (no shell character and nothing the worker wrote: the resume
+# prompt goes on stdin as it is).
+REPAIR_FAILURES = ("commit_attribution", "stage_committed")
+REPAIR_LINES = {
+    "commit_attribution": "Before this run the factory removed the attribution lines from this stage's commit "
+                          "messages, so those commits and the ones after them have new ids; their changes are "
+                          "the same.",
+    "stage_committed": "Before this run the factory added a commit that puts the files this stage may not "
+                       "commit back as they were when the stage started.",
+}
 
 
-def clear_attribution_fix(paths, n):
-    """Remove the attribution fix files from J/in-copies."""
-    copies = os.path.join(_job_dir(paths, n), "in-copies")
+def repairs_path(paths, n, did):
+    """<results dir>/<did>.repairs.json: the kinds of repair repair_branch
+    made before this launch, which the launcher's resume prompt names."""
+    return os.path.join(_results_dir(paths, n), did + ".repairs.json")
+
+
+def previous_failure(paths, n, did):
+    """The detail of the result of the last earlier directive of the same
+    job and stage (<key>-<stage>-<k> with the highest k below did's), or
+    None when there is none or it cannot be read."""
+    m = re.fullmatch(r"(.+)-([0-9]+)", did or "")
+    if not m:
+        return None
+    prefix, k = m.group(1), int(m.group(2))
+    rdir = _results_dir(paths, n)
     try:
-        names = os.listdir(copies)
-    except FileNotFoundError:
-        return
-    for name in names:
-        if name == ATTR_FIX_NAME or ATTR_MSG.match(name):
-            _unlink_quiet(os.path.join(copies, name))
-
-
-def write_attribution_fix(paths, n, start, exclude, found):
-    """After a commit_attribution failure: the fix files in J/in-copies (the
-    earlier ones removed first). found is fgit.attribution_messages's list;
-    start and exclude are the commits the script leaves alone. A message
-    byte that is not UTF-8 is written as U+FFFD."""
-    clear_attribution_fix(paths, n)
-    copies = os.path.join(_job_dir(paths, n), "in-copies")
-    _real_dir(copies)
-    for sha, message in found:
-        _atomic_write(os.path.join(copies, f"attribution-msg-{sha}.txt"),
-                      message.encode("utf-8", "replace").decode("utf-8"))
-    with open(os.path.join(ff.PLUGIN_ROOT, "templates", "factory", ATTR_FIX_NAME), encoding="utf-8") as f:
-        text = f.read()
-    ids = [x for x in [start] + list(exclude) if re.fullmatch(r"[0-9a-f]{40,64}", x)]
-    _atomic_write(os.path.join(copies, ATTR_FIX_NAME), text.replace("{not}", " ".join(ids)))
-
-
-def attribution_prompt_line(in_dir):
-    """The prompt line for a launch whose in/ holds the attribution fix
-    (empty when it does not): why the last run failed, the commits, and the
-    one command that removes the lines."""
-    if not os.path.isfile(os.path.join(in_dir, ATTR_FIX_NAME)):
-        return ""
-    try:
-        names = os.listdir(in_dir)
+        names = os.listdir(rdir)
     except OSError:
-        names = []
-    shas = sorted(m.group(1)[:12] for m in (ATTR_MSG.match(x) for x in names) if m)
-    return ("The stage's last run failed because commits " + " ".join(shas) + " have an attribution line in "
-            "their message (a Co-Authored-By or Claude-Session trailer, or the Claude Code \"Generated with\" "
-            "footer), and the factory does not accept those. Before anything else, run "
-            "`sh \"$FLOW_FACTORY_IO/in/attribution-fix.sh\"` once, from the clone: it removes those lines from "
-            "those commits' messages and changes nothing else (each commit keeps its changes, parents and "
-            "author, and the working tree and index stay as they are). Do not edit the history any other way, "
-            "and add no such line to a commit.")
+        return None
+    best = None
+    for name in names:
+        mm = re.fullmatch(re.escape(prefix) + r"-([0-9]+)\.json", name)
+        if mm and int(mm.group(1)) < k and (best is None or int(mm.group(1)) > best):
+            best = int(mm.group(1))
+    if best is None:
+        return None
+    try:
+        data = _read_json_or_raise(os.path.join(rdir, f"{prefix}-{best}.json"))
+    except (ValueError, OSError):
+        return None
+    detail = data.get("detail") if isinstance(data, dict) else None
+    return detail if isinstance(detail, str) else None
+
+
+def repair_branch(paths, n, job, did, directive):
+    """At a relaunch (a cause row other than first and 52e) whose stage's
+    last attempt failed commit_attribution or stage_committed: repair the
+    job branch in the clone before the worker starts, outside the sandbox,
+    under the job lock, after write_stage_start (so the origin commits the
+    stage-start-head file lists are the ones it holds now). Both repairs
+    run after either failure, each only when it finds something:
+    fgit.rewrite_attribution over the stage's range, then, for spec and
+    open_pr, fgit.restore_paths for the committed paths outside the
+    stage's allowed paths. The job's gh gitconfig gives the identity and
+    signing, as for the finalize commit. Each repair is recorded as a
+    stage_repair event; a repair git refuses (the branch moved, a read-back
+    that differs) as stage_repair_failed, and the launch goes on (the
+    stage's checks then fail as before). The stage still counts as failed:
+    nothing about its attempts changes. Writes repairs_path. Returns the
+    kinds repaired."""
+    stage = directive["stage"]
+    done = []
+    if directive.get("cause_row") in BASELINE_ROWS:
+        return done
+    detail = previous_failure(paths, n, did) or ""
+    if detail.split(" ", 1)[0] not in REPAIR_FAILURES:
+        return done
+    F = paths.fdir
+    clone = job["worktree"]
+    copy_dir = os.path.join(_job_dir(paths, n), "clone-config")
+    gitconfig = os.path.join(jobs.gh_dir(job["io_dir"]), "gitconfig")
+    base = {"job": job["key"], "directive": did, "stage": stage}
+
+    def failed(kind, why):
+        jobs.append_event(paths, n, dict(base, type="stage_repair_failed", kind=kind, reason=str(why)))
+
+    ref = f"refs/heads/{job.get('branch')}"
+    rc, out, _ = fgit.git(F, ["symbolic-ref", "-q", "HEAD"], clone, clone=clone, copy_dir=copy_dir)
+    if rc != 0 or out.strip() != ref:
+        failed(detail.split(" ", 1)[0], f"branch_moved {out.strip() or 'detached'}")
+        return done
+    start = read_stage_start(paths, n, stage)
+    if start is None:
+        failed(detail.split(" ", 1)[0], "stage_start_head_missing")
+        return done
+    try:
+        got = fgit.rewrite_attribution(F, clone, copy_dir, ref, start, read_stage_exclude(paths, n, stage),
+                                       gitconfig)
+    except fgit.GitFailed as e:
+        failed("commit_attribution", e)
+    else:
+        if got:
+            jobs.append_event(paths, n, dict(base, type="stage_repair", kind="commit_attribution", **got))
+            done.append("commit_attribution")
+    if stage in ("spec", "open_pr"):
+        try:
+            allowed = fgit.allowed_paths(F, n, job.get("goal_id"), stage)
+            bad = [p for p in fgit.committed_paths(F, clone, copy_dir, start) if not fgit.is_allowed(p, allowed)]
+            got = fgit.restore_paths(F, clone, copy_dir, ref, start, bad, gitconfig,
+                                     f"chore(flow): restore the paths the {stage} stage may not commit for "
+                                     f"#{int(n)}") if bad else None
+        except fgit.GitFailed as e:
+            failed("stage_committed", e)
+        else:
+            if got:
+                jobs.append_event(paths, n, dict(base, type="stage_repair", kind="stage_committed", **got))
+                done.append("stage_committed")
+    _real_dir(_results_dir(paths, n))
+    _atomic_write(repairs_path(paths, n, did), json.dumps(done) + "\n")
+    return done
 
 
 def pending_verdict_check(paths, n, job):
@@ -1029,7 +1088,7 @@ def prompt_unfilled(plugin, directive, job):
     return None
 
 
-def render_prompt(plugin, directive, job, question_line="", outputs_line="", verdict_line="", attribution_line=""):
+def render_prompt(plugin, directive, job, question_line="", outputs_line="", verdict_line="", repair_line=""):
     """The prompt text: the stage template for a fresh launch, {issue},
     {job_key} and {pr} replaced from job.json by exact replacement of those
     three strings only (design-step D-23), with a line naming the snapshot
@@ -1040,9 +1099,10 @@ def render_prompt(plugin, directive, job, question_line="", outputs_line="", ver
     that holds another placeholder is not expanded. outputs_line and
     verdict_line fill {outputs_line} (the out/ files the launch removed) and
     {verdict_line} (in/verdict-feedback.md is there), design-step D-13 and
-    D-28; each line is dropped when empty. attribution_line
-    (attribution_prompt_line) fills {attribution_line} of a resume, and is
-    added after the template of a fresh launch, as the snapshot line is."""
+    D-28; each line is dropped when empty. repair_line fills {repair_line}
+    of a resume (the fixed REPAIR_LINES sentences for the repairs made
+    before this launch); a fresh launch never gets it, since nothing may
+    follow the slash command its template starts with."""
     snap = directive.get("snapshot_ref")
     snapshot_line = f"Edits from an earlier session are kept in {snap}." if snap else ""
     if directive["start_mode"] == "resume":
@@ -1052,7 +1112,7 @@ def render_prompt(plugin, directive, job, question_line="", outputs_line="", ver
                  "{snapshot_line}": snapshot_line,
                  "{outputs_line}": outputs_line,
                  "{verdict_line}": verdict_line,
-                 "{attribution_line}": attribution_line,
+                 "{repair_line}": repair_line,
                  "{question_line}": question_line}
         out = []
         for line in text.splitlines():
@@ -1070,9 +1130,8 @@ def render_prompt(plugin, directive, job, question_line="", outputs_line="", ver
     # string: any other {name} in the template stays as it is.
     for k, v in _fresh_fills(job).items():
         text = text.replace(k, v)
-    for extra in (snapshot_line, attribution_line):
-        if extra:
-            text = text + ("" if text.endswith("\n") or not text else "\n") + extra + "\n"
+    if snapshot_line:
+        text = text + ("" if text.endswith("\n") or not text else "\n") + snapshot_line + "\n"
     return text
 
 
@@ -1319,10 +1378,6 @@ def _claim_worker(paths, n, job_key, did, stage, directive, job, record, fetch=N
     # removed before rewrite_in copies J/in-copies to in/ (design-step D-28).
     if stage == "build" and directive.get("cause_row") == "first":
         _unlink_quiet(feedback_path(paths, n))
-    # A stage entered anew takes a new start head, so an earlier attribution
-    # fix no longer applies.
-    if directive.get("cause_row") in BASELINE_ROWS:
-        clear_attribution_fix(paths, n)
     # in/ first: a refusal there leaves the tree as it was, so a retry
     # still finds the dirty tree and snapshots it.
     try:
@@ -1338,6 +1393,7 @@ def _claim_worker(paths, n, job_key, did, stage, directive, job, record, fetch=N
             pending_verdict_check(paths, n, job)
         remove_stage_outputs(paths, n, job, did, stage)
         write_stage_start(paths, n, job, directive)
+        repair_branch(paths, n, job, did, directive)
     except fgit.CloneConfigChanged as e:
         jobs.append_event(paths, n, {"type": "clone_config_changed", "job": job["key"], "directive": did,
                                      "file": e.file, "key": e.key})
@@ -1672,9 +1728,16 @@ class Launcher:
             if os.path.isfile(os.path.join(job["io_dir"], "in", "verdict-feedback.md")):
                 verdict_line = ("The factory's verdict judge did not pass the last attempt; its reply is in "
                                 "in/verdict-feedback.md. Read it before you write the evidence files again.")
-        attribution_line = attribution_prompt_line(os.path.join(job["io_dir"], "in"))
+        repair_line = ""
+        if directive.get("start_mode") == "resume":
+            try:
+                done = _read_json_or_raise(repairs_path(self.paths, self.n, self.did))
+            except (ValueError, OSError):
+                done = []
+            done = done if isinstance(done, list) else []
+            repair_line = " ".join(REPAIR_LINES[k] for k in REPAIR_FAILURES if k in done)
         _atomic_write(prompt_path, render_prompt(plugin, directive, job, question_line, outputs_line, verdict_line,
-                                                 attribution_line))
+                                                 repair_line))
         self.questions_at_start(job)
         self.stream = os.path.join(self.rdir, self.did + ".stream.jsonl")
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
@@ -2048,15 +2111,11 @@ class Launcher:
         start = read_stage_start(self.paths, n, stage)
         if start is None:
             return "stage_start_head_missing"
-        exclude = read_stage_exclude(self.paths, n, stage)
-        found = fgit.attribution_messages(F, clone, copy_dir, start, exclude)
+        found = fgit.attribution_commits(F, clone, copy_dir, start, read_stage_exclude(self.paths, n, stage))
         if found:
-            # The next launch's prompt names the failure and the fix
-            # (attribution_prompt_line): a relaunch keeps the start head, so
-            # without it a retry fails on the same commits.
-            write_attribution_fix(self.paths, n, start, exclude, found)
-            return "commit_attribution " + " ".join(sha[:12] for sha, _ in found)
-        clear_attribution_fix(self.paths, n)
+            # A relaunch keeps the start head; the engine repairs these
+            # commits before it (repair_branch), so a retry can pass.
+            return "commit_attribution " + " ".join(sha[:12] for sha in found)
         flagged = fgit.index_flagged(F, clone, copy_dir)
         if flagged:
             return "index_flags " + " ".join(flagged)
