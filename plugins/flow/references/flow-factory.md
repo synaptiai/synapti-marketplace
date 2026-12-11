@@ -373,13 +373,15 @@ keeps the start head, they include an earlier attempt's commits and that attempt
 whose message has no attribution line. The commits a merge of the base branch brings in are left
 out, so another person's trailer there does not count. A commit whose message has an attribution
 line fails the stage `commit_attribution <commit>...`, each commit by its first 12 characters, oldest
-first. Case does not matter. A line is first normalised: the zero-width characters U+200B, U+200C,
-U+200D, U+2060 and the byte order mark are taken out, then leading whitespace (Unicode whitespace
-counts) and leading markdown markers (`- `, `* `, `>`, `**`), and each run of whitespace becomes one
-space. The normalised line is an attribution line when it is a trailer whose key is `Co-Authored-By` or
-`Claude-Session`, with optional whitespace and up to two `*` or `_` before the colon; or the Claude Code
-footer: an optional emoji, then `Generated with` followed by `[Claude Code]` or `Claude Code`, such as
-`🤖 Generated with [Claude Code](<url>)`; or only a Claude Code session URL
+first. Case does not matter. A message is split into lines at every line end of its raw bytes: CR LF, a
+lone CR and a lone LF each end a line. A line is then read as markdown: the zero-width characters
+U+200B, U+200C, U+200D, U+2060 and the byte order mark are taken out; leading block markers go, one
+at a time and in any order, with the whitespace around them (a quote `>`, a bullet `-`, `+` or `*`, an
+ordered item `N.` or `N)`, a task box `[ ]` or `[x]`); every `*`, `_` and `` ` `` is taken out; and each
+run of whitespace becomes one space. The line is an attribution line when it is then a trailer whose
+key is `Co-Authored-By` or `Claude-Session`, with an optional space before the colon; or the Claude
+Code footer: an optional emoji, then `Generated with` followed by `[Claude Code]` or `Claude Code`,
+such as `🤖 Generated with [Claude Code](<url>)`; or only a Claude Code session URL
 (`https://claude.ai/code/session_<id>`). A line that mentions co-authored-by after other text, says
 "generated with" and "claude" in any other way (such as "fixtures regenerated with the claude
 stand-in"), or holds a session URL inside a sentence, does not count. The probe's P1 (on commits and on
@@ -397,12 +399,14 @@ leaves out are the ones origin holds then). Both repairs run after either failur
 finds something:
 
 - Attribution lines: each commit in the range (HEAD, less the start head and the origin commits) whose
-  message has an attribution line is made again with only those lines taken out; every other byte of
-  the message stays, and no line end is added. Each later commit in the range is made again with its
+  message has an attribution line is made again with only those lines, each with its line end, taken
+  out; every other byte of the message stays, and no line end is added. Each later commit in the range is made again with its
   own message. Every new commit keeps its tree, its parents (a merge keeps its second parent) and its
   author and committer lines: name, email, date and time zone. A signature or mergetag header is not
   kept; the new commits are signed when `commit.gpgSign` is set, as the finalize commit is. Each new
-  commit is read back and compared, and the branch moves only if it still names the old head. The
+  commit is read back and compared, its header names included (a header git adds, such as the
+  `encoding` header under a non-UTF-8 `i18n.commitEncoding`, refuses the repair), and the branch moves
+  only if it still names the old head. The
   working tree and the index are not touched. A commit with an `encoding` header is not repaired.
 - Paths the stage may not commit (spec and open_pr): one commit, with the finalize commit's identity
   and signing, puts each committed path outside the stage's allowed paths back to its state at the

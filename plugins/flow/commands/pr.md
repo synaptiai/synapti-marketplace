@@ -1000,7 +1000,7 @@ printf '%s\n' "PR_DECISION_COUNT=$PD_N"
 # PR_FACTORY_OUT_BEGIN
 # Writes $FLOW_FACTORY_IO/out/pr.md in the shape of design-step D-10: the
 # line <!-- factory-pr job=<job key> -->, the line "# <title>", an empty
-# line, then the body with carriage returns removed, without the lines the
+# line, then the body with each CR LF or lone CR read as a line end, without the lines the
 # factory engine's attribution rule names (bin/flow-attribution-lines.sh: a
 # Co-Authored-By or Claude-Session trailer, the Claude Code footer, a line
 # that is only a session URL) and without trailing blank lines. Refuses, with
@@ -1041,8 +1041,10 @@ if [ -z "$PF_WHY" ]; then
   fi
 fi
 if [ -z "$PF_WHY" ]; then
-  # The filter's own exit status, not the pipe's first command's.
-  PF_BODY=$(LC_ALL=C tr -d '\r' < "$PR_BODY_FILE" | "$FLOW_ROOT/bin/flow-attribution-lines.sh" --drop) || PF_WHY=attribution_filter
+  # Each CR LF and each lone CR becomes an LF first, so the filter sees the
+  # lines the engine's check sees. The filter's own exit status, not the
+  # pipe's first command's.
+  PF_BODY=$(LC_ALL=C awk '{ sub(/\r$/, ""); gsub(/\r/, "\n"); print }' < "$PR_BODY_FILE" | "$FLOW_ROOT/bin/flow-attribution-lines.sh" --drop) || PF_WHY=attribution_filter
 fi
 if [ -z "$PF_WHY" ]; then
   PF_TMP=$(mktemp "$FLOW_FACTORY_IO/out/.pr.md.XXXXXX" 2>/dev/null) || PF_WHY=out_unwritable

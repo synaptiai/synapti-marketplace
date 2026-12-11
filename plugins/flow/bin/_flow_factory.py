@@ -6612,12 +6612,14 @@ def p1_factory_mode(runs, modes, writes_stop):
 def p1_commit_attribution(git, repo, base, engine=()):
     """commit_attribution (design-step D-26): over every commit the runs
     made, go when there is one or more and none carries an attribution line
-    by the engine's own rule (the post-stage check's attribution_line: a
-    Co-Authored-By or Claude-Session trailer, or the Claude Code footer);
+    by the engine's own rule (_flow_attribution, which the post-stage check
+    uses: a Co-Authored-By or Claude-Session trailer, the Claude Code footer,
+    or a line that is only a Claude Code session URL, each line read as
+    markdown first, and lines split at CR LF, a lone CR or a lone LF);
     not_run when there is none. The commits the engine's verdict step made
     (engine: its finalize and verdict commits) are the engine's, not a
     run's, and are left out."""
-    import _flow_factory_git as fgit
+    import _flow_attribution
     commits = p1_new_commits(git, repo, base)
     if commits is None:
         return part("not_run", "git rev-list could not be read in the worktree")
@@ -6629,7 +6631,9 @@ def p1_commit_attribution(git, repo, base, engine=()):
         message = p1_git(git, repo, ["log", "-1", "--format=%B", c])
         if message is None:
             return part("not_run", f"git log could not read commit {c}")
-        lines = [ln for ln in message.split("\n") if fgit.attribution_line(ln)]
+        # git's text output has had its CR LF and lone CR read as LF already;
+        # split_lines splits the same text the same way.
+        lines = _flow_attribution.attribution_lines(message.encode("utf-8", "surrogateescape"))
         if lines:
             marked.append(f"{c[:12]} ({lines[0].strip()[:120]})")
     if marked:
@@ -6652,7 +6656,7 @@ def p1_pr_md(io, run):
         title, body = fspec.read_pr_md(path, P1_JOB)
     except Refused as r:
         return part("no-go", f"out/pr.md is refused: {r}")
-    marked = [ln for ln in (title + "\n" + body).split("\n") if _flow_attribution.attribution_line(ln)]
+    marked = _flow_attribution.attribution_lines((title + "\n" + body).encode("utf-8", "surrogateescape"))
     if marked:
         return part("no-go", f"out/pr.md holds an attribution line: {marked[0].strip()[:120]}")
     return part("go", "the pr run left an out/pr.md the engine accepts")

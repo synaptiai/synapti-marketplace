@@ -565,22 +565,19 @@ def attribution_line(line):
     """Whether one commit message line is an attribution line: the shared
     rule of _flow_attribution (a Co-Authored-By or Claude-Session trailer,
     the Claude Code footer, or a line that is only a Claude Code session URL,
-    after markdown markers and hidden characters are taken out)."""
+    the line read as markdown first)."""
     return _flow_attribution.attribution_line(line)
 
 
 def attribution_commits(fdir, clone, copy_dir, start, exclude=()):
-    """The ids, oldest first, of the commits reachable from HEAD and not from
-    start or any of the exclude commits whose message has an attribution
-    line (attribution_line)."""
-    out = _must(fdir, ["log", "-z", "--reverse", "--format=%H%n%B", "HEAD", "--not", start] + list(exclude),
-                clone, copy_dir)
-    found = []
-    for entry in out.split("\0"):
-        sha, _, message = entry.partition("\n")
-        if sha.strip() and any(attribution_line(x) for x in message.split("\n")):
-            found.append(sha.strip())
-    return found
+    """The ids, oldest first (`git rev-list --reverse`), of the commits
+    reachable from HEAD and not from start or any of the exclude commits
+    whose message has an attribution line. Each message is read as the
+    repair reads it (_commit_object, raw bytes) and split into lines by the
+    shared rule (_flow_attribution.split_lines), so a commit is named here
+    exactly when without_attribution would change its message."""
+    ids = _must(fdir, ["rev-list", "--reverse", "HEAD", "--not", start] + list(exclude), clone, copy_dir).split()
+    return [c for c in ids if _flow_attribution.attribution_lines(_commit_object(fdir, clone, copy_dir, c)["message"])]
 
 
 # ------------------------------------------------- the engine's branch repair
@@ -639,11 +636,19 @@ def _ident_env(prefix, value):
 
 
 def without_attribution(message):
-    """message (bytes) without its attribution lines; every other byte kept,
-    no line end added. Each line is judged as attribution_commits judges it
-    (decoded with surrogateescape)."""
-    lines = message.split(b"\n")
-    return b"\n".join(x for x in lines if not attribution_line(x.decode("utf-8", "surrogateescape")))
+    """message (bytes) without its attribution lines, each with its line end;
+    every other byte kept, no line end added (_flow_attribution.drop, the
+    lines split as attribution_commits splits them)."""
+    return _flow_attribution.drop(message)
+
+
+# Header lines a repair does not keep (rewrite_attribution's doc): a new
+# commit may lack them, and the read-back leaves them out of its compare.
+_UNKEPT_HEADERS = (b"gpgsig", b"gpgsig-sha256", b"mergetag")
+
+
+def _kept_headers(obj):
+    return [h for h in obj["headers"] if h not in _UNKEPT_HEADERS]
 
 
 def _commit_tree(fdir, clone, copy_dir, tree, parents, message, env, sign):
@@ -686,11 +691,15 @@ def rewrite_attribution(fdir, clone, copy_dir, ref, start, exclude, gitconfig):
     name, email, date and time zone (GIT_AUTHOR_* and GIT_COMMITTER_*). A
     commit's signature or mergetag header is not kept; the new commit is
     signed when commit.gpgSign is set (sign_args). Each new commit is read
-    back and compared with what was asked; then ref moves from the old HEAD
-    to the new one with update-ref's compare. The working tree and the index
-    are not touched (every tree is the same). A commit with an encoding
-    header, a read-back that differs, or a branch that moved raise
-    GitFailed with nothing moved. Returns None when nothing is flagged,
+    back and compared with what was asked, its header names too (gpgsig,
+    gpgsig-sha256 and mergetag left out), so a header git adds, such as the
+    encoding header commit-tree writes under a non-UTF-8
+    i18n.commitEncoding, refuses the repair; then ref moves from the old
+    HEAD to the new one with update-ref's compare. The working tree and the
+    index are not touched (every tree is the same). A commit with an
+    encoding header, a read-back that differs (repair_read_back,
+    repair_header_changed), or a branch that moved raise GitFailed with
+    nothing moved. Returns None when nothing is flagged,
     else {old_head, new_head, rewritten: [[old id, new id], ...]}."""
     old = _must(fdir, ["rev-parse", "--verify", "-q", "HEAD^{commit}"], clone, copy_dir).strip()
     ids = _must(fdir, ["rev-list", "--topo-order", "--reverse", "HEAD", "--not", start] + list(exclude),
@@ -717,6 +726,9 @@ def rewrite_attribution(fdir, clone, copy_dir, ref, start, exclude, gitconfig):
         if (n_obj["tree"], [p.decode() for p in n_obj["parents"]], n_obj["author"], n_obj["committer"],
                 n_obj["message"]) != (o["tree"], parents, o["author"], o["committer"], message):
             raise GitFailed(f"repair_read_back {c}")
+        if _kept_headers(n_obj) != _kept_headers(o):
+            raise GitFailed(f"repair_header_changed {c} "
+                            + ",".join(h.decode("utf-8", "replace") for h in _kept_headers(n_obj)))
         made[c] = new
         rewritten.append([c, new])
     new_head = made.get(old, old)
