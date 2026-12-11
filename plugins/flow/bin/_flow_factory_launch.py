@@ -791,21 +791,27 @@ def write_stage_start(paths, n, job, directive):
     clone's HEAD and, as exclude, the commits refs/remotes/origin/<base>
     and refs/remotes/origin/<job branch> name in the clone, those that
     exist. Written at a launch whose cause_row is first or 52e, or when the
-    file is missing or names another stage; a relaunch keeps it."""
+    file is missing or names another stage; a relaunch keeps the head and
+    adds the origin commits it finds to exclude (every launch copies the
+    main checkout's origin refs into the clone first, fetch_into_clone, so
+    the worker does not set them)."""
     stage = directive["stage"]
-    if directive.get("cause_row") not in BASELINE_ROWS and read_stage_start(paths, n, stage) is not None:
-        return
     clone = job["worktree"]
     copy_dir = os.path.join(_job_dir(paths, n), "clone-config")
-    head = fgit._must(paths.fdir, ["rev-parse", "--verify", "-q", "HEAD^{commit}"], clone, copy_dir).strip()
-    exclude = []
+    if directive.get("cause_row") not in BASELINE_ROWS and read_stage_start(paths, n, stage) is not None:
+        head = read_stage_start(paths, n, stage)
+        exclude = read_stage_exclude(paths, n, stage)
+    else:
+        head = fgit._must(paths.fdir, ["rev-parse", "--verify", "-q", "HEAD^{commit}"], clone, copy_dir).strip()
+        exclude = []
     for name in (job.get("base"), job.get("branch")):
         if not isinstance(name, str) or not name:
             continue
         rc, out, err = fgit.git(paths.fdir, ["rev-parse", "--verify", "-q", f"refs/remotes/origin/{name}^{{commit}}"],
                                 clone, clone=clone, copy_dir=copy_dir)
-        if rc == 0 and out.strip() and out.strip() not in exclude:
-            exclude.append(out.strip())
+        if rc == 0:
+            if out.strip() and out.strip() not in exclude:
+                exclude.append(out.strip())
         elif rc != 1:
             raise fgit.GitFailed(f"git rev-parse {ff.exit_text(rc, ff.first_text(err))}")
     _atomic_write(stage_start_path(paths, n), json.dumps({"stage": stage, "head": head, "exclude": exclude}) + "\n")

@@ -355,7 +355,8 @@ never by prefix.
 
 For every worker stage the launcher records the HEAD a stage began at in `J/stage-start-head`, with
 the commits the clone's `refs/remotes/origin/<base>` and `refs/remotes/origin/<job branch>` name at
-that moment, those that exist. After a spec or open_pr stage, the commits since then may change only that
+that moment, those that exist; a relaunch keeps the head and adds the origin commits it finds then. After
+a spec or open_pr stage, the commits since then may change only that
 stage's allowed paths, else the stage fails `stage_committed <paths>`. After the first build of a job,
 they must change a path outside the allowed paths, else `build_no_commits`; a later build of the same
 job is not counted, and its goal check carries that case. The baseline is written only when the stage
