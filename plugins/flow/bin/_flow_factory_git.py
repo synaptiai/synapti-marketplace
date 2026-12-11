@@ -746,9 +746,11 @@ def restore_paths(fdir, clone, copy_dir, ref, start, paths, gitconfig, message):
     read with a fresh index as _changed reads, so no index flag hides one),
     the clone's index and file are set to the new state; a path with an
     uncommitted change is left as the worker left it (its work is kept) and
-    listed in kept_dirty. Raises GitFailed with nothing moved when a commit
-    step fails or the branch moved. Returns {old_head, new_head, restored,
-    kept_dirty}."""
+    listed in kept_dirty. Raises GitFailed with nothing moved when making
+    the commit fails or the branch moved. The index entries and files are
+    set after the branch moved, so a git failure there raises with the
+    branch moved and those paths dirty (the stage then fails tree_dirty on
+    them). Returns {old_head, new_head, restored, kept_dirty}."""
     old = _must(fdir, ["rev-parse", "--verify", "-q", "HEAD^{commit}"], clone, copy_dir).strip()
     lit = {"GIT_LITERAL_PATHSPECS": "1"}
     staged = set(_record_paths(_must(fdir, ["--no-optional-locks", "diff", "--cached", "--name-status", "-z", "HEAD",

@@ -1101,8 +1101,7 @@ def render_prompt(plugin, directive, job, question_line="", outputs_line="", ver
     {verdict_line} (in/verdict-feedback.md is there), design-step D-13 and
     D-28; each line is dropped when empty. repair_line fills {repair_line}
     of a resume (the fixed REPAIR_LINES sentences for the repairs made
-    before this launch); a fresh launch never gets it, since nothing may
-    follow the slash command its template starts with."""
+    before this launch); a fresh launch does not get it."""
     snap = directive.get("snapshot_ref")
     snapshot_line = f"Edits from an earlier session are kept in {snap}." if snap else ""
     if directive["start_mode"] == "resume":

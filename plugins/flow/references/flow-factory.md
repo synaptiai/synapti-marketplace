@@ -414,8 +414,7 @@ Each repair is recorded as a `stage_repair` event with its kind, the old and new
 (`rewritten` pairs of commits, or `restored` and `kept_dirty` paths). A repair that git refuses, or a
 branch that is not the job branch, is recorded as `stage_repair_failed` with the reason; the launch
 goes on, and the stage's checks fail as before. The failed attempt still counts. A resume prompt gets
-a fixed sentence saying what was repaired; a fresh prompt gets nothing, because nothing may follow the
-slash command it starts with.
+a fixed sentence saying what was repaired; a fresh prompt gets nothing about the repair.
 
 ## The finalize commit
 
