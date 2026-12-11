@@ -321,7 +321,7 @@ elif { [ -n "$REBASE_MERGE_PATH" ] && [ -d "$REBASE_MERGE_PATH" ]; } ||
 fi
 ```
 
-In factory mode (`FACTORY_MODE=on` in Phase 0) the block keeps git's own merge message; a commit message carries no `Co-Authored-By:` or `Claude-Session:` line and no Claude Code `Generated with` line. Attribution keys in a repository's `.claude` settings files (`attribution`, `includeCoAuthoredBy`) are Claude Code configuration, not a commit convention of the repository: do not copy them into a message. The engine fails a stage whose commits carry such a line.
+In factory mode (`FACTORY_MODE=on` in Phase 0) the block keeps git's own merge message; a commit message carries no `Co-Authored-By:` or `Claude-Session:` line, no Claude Code `Generated with` line, and no line that is only a Claude session URL (`https://claude.ai/code/session_...`). Attribution keys in a repository's `.claude` settings files (`attribution`, `includeCoAuthoredBy`) are Claude Code configuration, not a commit convention of the repository: do not copy them into a message. The engine fails a stage whose commits carry such a line.
 
 ### 3. Quality Verification
 

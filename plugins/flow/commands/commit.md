@@ -379,7 +379,7 @@ For each commit group:
    - Subject: imperative, describes what and why
    - Written from the staged change (`git diff --cached`), not from the plan or the task list: it says what this commit does. When the commit does part of a task, the body says what it leaves undone
    - If `$ARGUMENTS` provided, use as message (validate format first)
-   - In factory mode (`FACTORY_MODE=on` in Phase 1) a commit message carries no `Co-Authored-By:` or `Claude-Session:` line and no Claude Code `Generated with` line. Attribution keys in a repository's `.claude` settings files (`attribution`, `includeCoAuthoredBy`) are Claude Code configuration, not a commit convention of the repository: do not copy them into a message. The engine fails a stage whose commits carry such a line.
+   - In factory mode (`FACTORY_MODE=on` in Phase 1) a commit message carries no `Co-Authored-By:` or `Claude-Session:` line, no Claude Code `Generated with` line, and no line that is only a Claude session URL (`https://claude.ai/code/session_...`). Attribution keys in a repository's `.claude` settings files (`attribution`, `includeCoAuthoredBy`) are Claude Code configuration, not a commit convention of the repository: do not copy them into a message. The engine fails a stage whose commits carry such a line.
    - Check it: stage the group first (`git add <specific-files>`), then write the message to a file made with `mktemp`, with the Write tool, and run the block with `DESC_FILE=<that path>` and `DESC_STAGED=1`. Correct every `MISMATCH` and `STALE_PATH` line before committing, and commit with `git commit -F <that path>`
 
    ```bash

@@ -1099,7 +1099,7 @@ __ic=""
 true
 ```
 
-**Step 9: commit messages.** In factory mode (`FACTORY_MODE=on` above) a commit message carries no `Co-Authored-By:` or `Claude-Session:` line and no Claude Code `Generated with` line. Attribution keys in a repository's `.claude` settings files (`attribution`, `includeCoAuthoredBy`) are Claude Code configuration, not a commit convention of the repository: do not copy them into a message. The engine fails a stage whose commits carry such a line.
+**Step 9: commit messages.** In factory mode (`FACTORY_MODE=on` above) a commit message carries no `Co-Authored-By:` or `Claude-Session:` line, no Claude Code `Generated with` line, and no line that is only a Claude session URL (`https://claude.ai/code/session_...`). Attribution keys in a repository's `.claude` settings files (`attribution`, `includeCoAuthoredBy`) are Claude Code configuration, not a commit convention of the repository: do not copy them into a message. The engine fails a stage whose commits carry such a line.
 
 **Parallel task detection**: If tasks have no overlapping files and agent teams are enabled, suggest parallel execution via agent team.
 
