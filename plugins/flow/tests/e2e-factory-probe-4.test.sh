@@ -35,6 +35,14 @@
 #   PJ8 P1 stopped by the cost cap partway, by an API error or by an
 #       exception after its start run is recorded without stand_in true
 #       (fp-plat-p1-budget-mid, fp-plat-p1-api, fp-plat-p1-error)
+#   PJ10 the pr run starts on a goal the engine has not judged: P1 skips the
+#       engine's verdict step, runs a copy of it, or does not charge the
+#       judge's cost to P1; a verdict that did not pass leaves pr_md or
+#       no_ask no-go for a cause the verdict made, or hides an
+#       AskUserQuestion call behind it; the engine's own commits trip
+#       commit_attribution; P1's limits outgrow the room the cap leaves
+#       (fp-plat-p1-verdict-pass, fp-plat-p1-verdict-fail,
+#       fp-plat-p1-limits)
 #
 # FP4_ONLY="<id> <id> ..." runs only those scenarios; an id that names no
 # scenario fails the file.
@@ -369,22 +377,99 @@ e2e_expect_equal "not_run budget True" "$(_fp_p '"%s %s %s" % (p["result"], p["r
 e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
 fi
 
+if fp4_run fp-plat-p1-verdict-pass; then
+_flow_test_begin "platform: P1 runs the engine's verdict step between the start and pr runs; a PASS moves the goal to achieved before the pr run and the judge is charged to P1 (PJ10, fp-plat-p1-verdict-pass)"
+_fp_p1_scenario fp-plat-p1-verdict-pass "the start run leaves an active goal, one commit and the two evidence files; the judge answers PASS at a cost of 0.07: the engine finalizes the goal and journal, the judge runs once, the goal is achieved when the pr run reads it, the facts record the step, the P1 cost is the five runs' costs plus 0.07, and pr_md, no_ask and commit_attribution are go"
+# Source: the user's decision on the P1-8 no-go parts ("run the real
+# judge"): the engine's verdict step (design-step D-28) runs between
+# /flow:start and /flow:pr; the stand-in's PASS reply (fe_verdict_says) and
+# its cost 0.07; Platform.launch's accounting (each run's reported cost is
+# charged to the probe).
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "1 achieved" "$(_fp_verdicts) $(cat "$E2E_BIN/p1-goal-at-pr.txt" 2>/dev/null)" "verdict judge launches, and the goal status the pr run read"
+e2e_expect_equal "True stage_succeeded PASS active achieved 0.07" \
+  "$(_fp_p1_facts '"%s %s %s %s %s %s" % (d["verdict"]["engine_step"], d["verdict"]["event"], d["verdict"]["overall"], d["verdict"]["goal_status_before"], d["verdict"]["goal_status_after"], d["verdict"]["charged_usd"])')" \
+  "the facts' verdict: the engine step ran, its event and overall, the goal status before and after, the judge's charge"
+FP_EV="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')"
+e2e_expect_equal "yes" "$(python3 - "$FP_EV" "$(_fp_p 'p["cost_usd"]')" <<'PY2'
+import json, sys
+ev, cost = sys.argv[1], float(sys.argv[2])
+runs = 0.0
+for name in ("start", "pr", "review", "address", "writes"):
+    for line in open(f"{ev}/{name}/stream.jsonl", encoding="utf-8"):
+        e = json.loads(line)
+        if e.get("type") == "result":
+            runs += e.get("total_cost_usd") or 0
+print("yes" if abs(cost - (runs + 0.07)) < 0.005 else f"P1 cost {cost}, the runs' {runs} plus 0.07")
+PY2
+)" "the P1 cost is the five runs' reported costs plus the judge's 0.07"
+e2e_expect_equal "pr_md=go no_ask=go commit_attribution=go" "$(_fp_p1_parts pr_md no_ask commit_attribution)" "pr_md, no_ask and commit_attribution"
+e2e_expect_equal "chore(flow): record goal verdict for #1" \
+  "$(git -C "$(_fp_p1_facts 'd["worktree"]')" log --format=%s feature/issue-1-x | grep -m1 'record goal verdict')" "the engine's verdict commit is on the job branch"
+fi
+
+if fp4_run fp-plat-p1-verdict-fail; then
+_flow_test_begin "platform: a FAIL verdict leaves the goal active for the pr run, and pr_md and no_ask carry the verdict's reason, while an AskUserQuestion call stays no-go (PJ10, fp-plat-p1-verdict-fail)"
+_fp_p1_scenario fp-plat-p1-verdict-fail "the judge answers FAIL; the pr run, as the pr command's goal gate does on an active goal, leaves no out/pr.md and stores a blocking question: the goal is active when the pr run reads it, the judge is charged, and pr_md and no_ask are not_run with the reason the verdict step did not pass; then the pr run also calls AskUserQuestion: no_ask is no-go"
+# Source: the user's decision (a part that depends on the verdict says the
+# verdict did not pass, not no-go); the probe's rule: pr_md, and no_ask for
+# a blocking question first stored during the pr run, are not_run when the
+# verdict step did not pass and the part would otherwise be no-go; the
+# engine's FAIL detail goal_not_achieved verdict=FAIL (verdict_step).
+fe_verdict_says --cost 0.07 FAIL
+: > "$E2E_BIN/p1-no-pr"
+cat > "$E2E_BIN/p1-pr-extra" <<'SH'
+mkdir -p .flow/questions
+printf 'id: q-gate\nstatus: open\nclass: decision\nblocking: yes\nissue: 1\nsituation: The goal is not achieved.\n' > .flow/questions/q-gate.yaml
+SH
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "1 active" "$(_fp_verdicts) $(cat "$E2E_BIN/p1-goal-at-pr.txt" 2>/dev/null)" "verdict judge launches, and the goal status the pr run read"
+e2e_expect_equal "True FAIL active active 0.07" \
+  "$(_fp_p1_facts '"%s %s %s %s %s" % (d["verdict"]["engine_step"], d["verdict"]["overall"], d["verdict"]["goal_status_before"], d["verdict"]["goal_status_after"], d["verdict"]["charged_usd"])')" \
+  "the facts' verdict"
+e2e_expect_equal "pr_md=not_run no_ask=not_run" "$(_fp_p1_parts pr_md no_ask)" "pr_md and no_ask"
+e2e_expect_equal "the verdict step did not pass: goal_not_achieved verdict=FAIL" "$(_fp_p1_reason pr_md)" "the pr_md reason"
+e2e_expect_equal "yes" "$(_fp_has "$(_fp_p1_reason no_ask)" "the verdict step did not pass: goal_not_achieved verdict=FAIL" "q-gate.yaml")" "the no_ask reason names the verdict and the question"
+e2e_describe "the same, and the pr run also calls AskUserQuestion"
+printf '/flow:pr\n' > "$E2E_BIN/claude-ask-when"
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "no_ask=no-go yes" "$(_fp_p1_parts no_ask) $(_fp_has "$(_fp_p1_reason no_ask)" "AskUserQuestion in the pr runs")" "no_ask, and its reason names the AskUserQuestion call"
+fi
+
+if fp4_run fp-plat-p1-limits; then
+_flow_test_begin "platform: P1's limits hold the verdict judge's entry and fit the room the recorded cap leaves (PJ10, fp-plat-p1-limits)"
+_fp_platform_scenario fp-plat-p1-limits "P1_LIMITS has a verdict entry; PLATFORM_BUDGETS['P1'] is the sum of P1_LIMITS' budget limits; that sum is at most 7.27, the room the recorded cap of 48 leaves with 40.73 spent"
+# Source: the user's statement of the recorded spend (cap 48, 40.73 spent)
+# and the rule that P1's total grows by the verdict limit and stays within
+# that room.
+fe_py 'import _flow_factory as f
+s = round(sum(f.money(v[0]) for v in f.P1_LIMITS.values()), 2)
+print("verdict" if "verdict" in f.P1_LIMITS else "no-verdict-entry",
+      "yes" if abs(f.PLATFORM_BUDGETS["P1"] - float(s)) < 1e-9 else f.PLATFORM_BUDGETS["P1"],
+      "yes" if s <= f.money("7.27") else s)'
+e2e_expect_equal "verdict yes yes" "$E2E_OUT" "the verdict entry, PLATFORM_BUDGETS['P1'] and the room"
+fi
+
 # The three ways P1's function itself stops, each recorded not_run by the
 # runner in place of the entry the function would have returned. Each
 # scenario starts at least one claude run, which the up-front budget branch
 # (fp-plat-p1-budget) never does, so each checks the branch it names.
 if fp4_run fp-plat-p1-budget-mid; then
 _flow_test_begin "platform: P1 stopped by the cap after its start run is recorded not_run (budget) with stand_in true (fp-plat-p1-budget-mid)"
-_fp_p1_scenario fp-plat-p1-budget-mid "with \$23.85 spent of \$30, P1's limits (\$6.15) fit the cap, but the start run costs \$6 a turn, so the pr run's \$1 limit no longer fits: P1 is not_run with reason budget and stand_in true, after one claude run"
+_fp_p1_scenario fp-plat-p1-budget-mid "with \$23.10 spent of \$30, P1's limits (\$6.90) fit the cap, but the start run costs \$6.20 a turn, so the verdict judge's \$0.75 limit no longer fits: P1 is not_run with reason budget and stand_in true, after one claude run and no judge launch"
 # Source: platform_probes (a BudgetStop raised by P1's function is recorded
 # not_run, reason budget) and design-step D-26 (every P1 entry is a stand-in
-# entry); would_pass_cap ("over" is strictly greater: 23.85 + 6.15 = 30 fits,
-# 23.85 + 6 + 1 does not).
+# entry); would_pass_cap ("over" is strictly greater: 23.10 + 6.90 = 30 fits,
+# 23.10 + 6.20 + 0.75 does not); P1_LIMITS (the verdict judge's 0.75 is checked
+# after the start run, before the pr run).
 mkdir -p "$E2E_REPO/.flow/factory"
-_fp_record "$E2E_REPO/$FP_REC" 'd["spend"].update(spent_usd=23.85, cap_usd=30)'
-printf '6\n' > "$E2E_BIN/claude-cost-per-turn"
+_fp_record "$E2E_REPO/$FP_REC" 'd["spend"].update(spent_usd=23.10, cap_usd=30)'
+printf '6.2\n' > "$E2E_BIN/claude-cost-per-turn"
 _fp_platform_run -- --only P1
-e2e_expect_equal "0 1" "$E2E_RC $(_fp_launches)" "exit status and claude -p starts ($E2E_ERR)"
+e2e_expect_equal "0 1 0" "$E2E_RC $(_fp_launches) $(_fp_verdicts)" "exit status, claude -p starts and verdict judge launches ($E2E_ERR)"
 e2e_expect_equal "not_run budget True yes" "$(_fp_p '"%s %s %s %s" % (p["result"], p["reason"], p["stand_in"], "yes" if p["cost_usd"] >= 6 else p["cost_usd"])')" "P1 result, reason, stand_in, and a cost of at least the start run's \$6"
 e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
 fi

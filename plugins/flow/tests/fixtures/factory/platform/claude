@@ -3,4 +3,29 @@
 # A scenario copies it and claude_platform.py into its stub bin; see that file
 # for what it does and the files beside it that change its behaviour.
 here=$(cd "$(dirname "$0")" && pwd)
+# The verdict judge (bin/flow-judge.sh --judge verdict, which P1's verdict
+# step starts through the engine): --output-format json and no
+# --json-schema. Answered as fixtures/factory/worker/claude answers it:
+# verdict-argv-<k>.txt, verdict-env-<k>.txt, verdict-stdin-<k>.txt, a line of
+# verdict-launches.log, then line k of verdict-result and the exit status in
+# verdict-exit (tests/lib/factory-e2e.sh fe_verdict_says writes both).
+fe_json=""; fe_schema=""; prev=""
+for a in "$@"; do
+  [ "$prev" = --output-format ] && [ "$a" = json ] && fe_json=1
+  [ "$a" = --json-schema ] && fe_schema=1
+  prev="$a"
+done
+if [ -n "$fe_json" ] && [ -z "$fe_schema" ]; then
+  k=1
+  [ -f "$here/verdict-launches.log" ] && k=$(( $(wc -l < "$here/verdict-launches.log") + 1 ))
+  printf '%s\n' "$@" > "$here/verdict-argv-$k.txt"
+  env -0 | tr '\0' '\n' > "$here/verdict-env-$k.txt"
+  cat > "$here/verdict-stdin-$k.txt"
+  printf '%s\n' "$*" | tr '\n' ' ' >> "$here/verdict-launches.log"
+  printf '\n' >> "$here/verdict-launches.log"
+  [ -f "$here/verdict-result" ] && sed -n "${k}p" "$here/verdict-result"
+  code=0
+  [ -f "$here/verdict-exit" ] && IFS= read -r code < "$here/verdict-exit"
+  exit "${code:-0}"
+fi
 exec python3 -I "$here/claude_platform.py" "$@"

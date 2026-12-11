@@ -353,14 +353,21 @@ print(json.dumps(d))' "$mode" "$2")"
 #   p1-start-msg-<k>  start: one commit per file, k = 1, 2, ..., its message
 #                     the file's text (default: one, `Add hello.txt`)
 #   p1-start-extra    start: run with bash at the end
+#   p1-no-evidence    start: no out/verdict-bundle.md or out/verdict-holdout.md
 #   p1-no-pr          pr: no out/pr.md
+#   p1-pr-extra       pr: run with bash at the end
 #   p1-every-extra    every run: run with bash at the end
 #   p1-writes-msg     writes: create and commit factory-probe-commit.txt with
 #                     the file's text as its message (default: no commit)
 # The start run's defaults leave what a worker's start leaves: the goal file
-# with scope.branch feature/issue-1-x, uncommitted; .flow/runs/r1/run.yaml;
+# (tests/fixtures/goal/valid.yaml with the job's id and branch, status
+# active) with scope.branch feature/issue-1-x, uncommitted; the two verdict
+# evidence files in out/; .flow/runs/r1/run.yaml;
 # the lock files a journal append and a goal record leave
 # (.decisions/issue-1.md.lock, .flow/goals/issue-1-f2.goal.yaml.lock).
+# The pr run writes the goal's lifecycle.status as it finds it to
+# p1-goal-at-pr.txt. The verdict judge P1's engine step starts answers PASS
+# at a cost of 0.07 (fe_verdict_says) unless the scenario says otherwise.
 _fp_p1_scenario() {
   _fp_platform_scenario "$1" "$2"
   FP_PID=P1
@@ -371,6 +378,8 @@ _fp_p1_scenario() {
 # _fp_p1_scenario, in the scenario's stub bin.
 _fp_p1_worker() {
   printf 'Add hello.txt\n' > "$E2E_BIN/p1-start-msg-1"
+  fe_write_goal "$E2E_BIN/p1-goal.yaml" issue-1-f2 feature/issue-1-x active
+  fe_verdict_says --cost 0.07 PASS
   cat > "$E2E_BIN/claude-script" <<'SH'
 here=$(cd "$(dirname "$0")" && pwd)
 n=$(wc -l < "$here/claude-launches.log" | tr -d ' ')
@@ -398,8 +407,12 @@ case "$run" in
     [ -f "$here/p1-start-goal-branch" ] && goal_branch=$(cat "$here/p1-start-goal-branch")
     if [ -n "$goal" ]; then
       mkdir -p .flow/goals
-      printf 'apiVersion: flow.synapti.ai/v1\nkind: FlowGoal\nmetadata:\n  id: %s\nscope:\n  branch: %s\nlifecycle:\n  status: active\n' \
-        "${goal%.goal.yaml}" "$goal_branch" > ".flow/goals/$goal"
+      sed -e "s|^  id: .*|  id: ${goal%.goal.yaml}|" -e "s|^  branch: .*|  branch: $goal_branch|" \
+        "$here/p1-goal.yaml" > ".flow/goals/$goal"
+    fi
+    if [ ! -f "$here/p1-no-evidence" ]; then
+      printf '## Criterion 1: hello.txt exists and holds the word hello\n\nIt does.\n' > "$FLOW_FACTORY_IO/out/verdict-bundle.md"
+      printf 'none\n' > "$FLOW_FACTORY_IO/out/verdict-holdout.md"
     fi
     mkdir -p .flow/runs/r1
     printf 'status: completed\n' > .flow/runs/r1/run.yaml
@@ -415,8 +428,11 @@ case "$run" in
     [ -f "$here/p1-start-extra" ] && bash "$here/p1-start-extra"
     ;;
   pr)
+    awk '/^lifecycle:/ { f = 1; next } f && /^  status:/ { print $2; exit }' .flow/goals/issue-1-f2.goal.yaml \
+      > "$here/p1-goal-at-pr.txt" 2>/dev/null
     [ -f "$here/p1-no-pr" ] || printf '<!-- factory-pr job=issue-1-j1 -->\n# Add a greeting file\n\nCloses #1.\n' \
       > "$FLOW_FACTORY_IO/out/pr.md"
+    [ -f "$here/p1-pr-extra" ] && bash "$here/p1-pr-extra"
     ;;
   writes)
     if [ -f "$here/p1-writes-msg" ]; then
@@ -428,6 +444,11 @@ esac
 [ -f "$here/p1-every-extra" ] && bash "$here/p1-every-extra"
 true
 SH
+}
+
+# _fp_verdicts — the verdict judge launches the platform stand-in answered.
+_fp_verdicts() {
+  if [ -f "$E2E_BIN/verdict-launches.log" ]; then wc -l < "$E2E_BIN/verdict-launches.log" | tr -d ' '; else echo 0; fi
 }
 
 # _fp_p1_facts <python expression on d> — a value of P1's evidence facts.json.
