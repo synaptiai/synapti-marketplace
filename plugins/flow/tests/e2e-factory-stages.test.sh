@@ -927,11 +927,13 @@ fi
 if sg_run_id SG-ATTR12; then
 sg_new sg-attr12-ordinary-generated-with
 # Source: the review's two ordinary lines (P2-2): "generated with" and
-# "claude" in a line that is not the Claude Code footer.
-e2e_describe "a resolve worker makes two commits whose messages say 'test(flow): fixtures regenerated with the claude stand-in' and 'docs: output generated with claude-judge.sh'"
+# "claude" in a line that is not the Claude Code footer; and the rule's
+# anchor: the footer's words after other text on the line are not the footer.
+e2e_describe "a resolve worker makes three commits whose messages say 'test(flow): fixtures regenerated with the claude stand-in', 'docs: output generated with claude-judge.sh' and 'docs: drop the Generated with Claude Code footer from the template'"
 sg_seed resolve
 fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attr_commit f1.txt 'test(flow): fixtures regenerated with the claude stand-in')
-$(sg_attr_commit f2.txt 'docs: a doc' 'docs: output generated with claude-judge.sh')"
+$(sg_attr_commit f2.txt 'docs: a doc' 'docs: output generated with claude-judge.sh')
+$(sg_attr_commit f3.txt 'docs: drop the Generated with Claude Code footer from the template')"
 sg_run
 sg_expect stage_succeeded
 fi
