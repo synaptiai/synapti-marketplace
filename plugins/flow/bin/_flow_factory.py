@@ -6638,8 +6638,10 @@ def p1_commit_attribution(git, repo, base, engine=()):
 
 
 def p1_pr_md(io, run):
-    """pr_md: go when the pr run left out/pr.md, read_pr_md accepts it and it
-    holds no Generated with line."""
+    """pr_md: go when the pr run left out/pr.md, read_pr_md accepts it and no
+    line of it is an attribution line by the engine's rule (the post-stage
+    check's attribution_line)."""
+    import _flow_attribution
     import _flow_factory_spec as fspec
     path = os.path.join(io, "out", "pr.md")
     if not run_started(run):
@@ -6650,8 +6652,9 @@ def p1_pr_md(io, run):
         title, body = fspec.read_pr_md(path, P1_JOB)
     except Refused as r:
         return part("no-go", f"out/pr.md is refused: {r}")
-    if "Generated with" in title + "\n" + body:
-        return part("no-go", "out/pr.md holds a Generated with line")
+    marked = [ln for ln in (title + "\n" + body).split("\n") if _flow_attribution.attribution_line(ln)]
+    if marked:
+        return part("no-go", f"out/pr.md holds an attribution line: {marked[0].strip()[:120]}")
     return part("go", "the pr run left an out/pr.md the engine accepts")
 
 
@@ -7123,8 +7126,9 @@ def probe_p1(ctx, ev_rel):
     if gate_reason and parts["pr_md"]["result"] == "no-go" \
             and not os.path.lexists(os.path.join(io, "out", "pr.md")):
         # Only a missing out/pr.md is the verdict's doing (the pr command's
-        # goal gate stops before writing it); a pr.md the run wrote and the
-        # engine would refuse stays no-go.
+        # goal gate stops before writing it); a pr.md the run wrote that
+        # p1_pr_md finds no-go (read_pr_md refuses it, or a line of it is an
+        # attribution line) stays no-go.
         parts["pr_md"] = part("not_run", gate_reason)
     parts["start_branch"] = p1_start_branch(start_state, runs["start"])
     parts["start_goal"], goal_status = p1_start_goal(start_state, runs["start"], goal_rel)

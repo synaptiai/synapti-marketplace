@@ -1000,12 +1000,15 @@ printf '%s\n' "PR_DECISION_COUNT=$PD_N"
 # PR_FACTORY_OUT_BEGIN
 # Writes $FLOW_FACTORY_IO/out/pr.md in the shape of design-step D-10: the
 # line <!-- factory-pr job=<job key> -->, the line "# <title>", an empty
-# line, then the body with carriage returns removed, without a "Generated
-# with Claude Code" line and without trailing blank lines. Refuses, with
+# line, then the body with carriage returns removed, without the lines the
+# factory engine's attribution rule names (bin/flow-attribution-lines.sh: a
+# Co-Authored-By or Claude-Session trailer, the Claude Code footer, a line
+# that is only a session URL) and without trailing blank lines. Refuses, with
 # PR_FACTORY_OUT_REFUSED=<what> and exit 1, a title that is blank, not
 # UTF-8, longer than 256 characters or holds a control character; a body
 # file that is missing, a link or not UTF-8; a body with no non-blank line or
-# no "Closes #<issue>"; a file over 65536 bytes. A refusal leaves no
+# no "Closes #<issue>"; a file over 65536 bytes; and stops with
+# attribution_filter when the filter fails (python3 missing). A refusal leaves no
 # out/pr.md, so an earlier one is never read as this one.
 FLOW_ROOT="$(__fr="${CLAUDE_PLUGIN_ROOT:-}";[ -x "$__fr/bin/cascade-resolve.sh" ]||__fr=$({ printf '%s\n' plugins/flow;ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/synapti-marketplace/flow/*/ 2>/dev/null|sort -Vr;printf '%s\n' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/marketplaces/synapti-marketplace/plugins/flow"; }|while read -r __p;do [ -x "${__p%/}/bin/cascade-resolve.sh" ]&&{ printf '%s\n' "${__p%/}";break;};done);printf '%s\n' "$__fr")"
 FM=$("$FLOW_ROOT/bin/flow-worker-mode.sh" 2>/dev/null)
@@ -1038,13 +1041,17 @@ if [ -z "$PF_WHY" ]; then
   fi
 fi
 if [ -z "$PF_WHY" ]; then
+  # The filter's own exit status, not the pipe's first command's.
+  PF_BODY=$(LC_ALL=C tr -d '\r' < "$PR_BODY_FILE" | "$FLOW_ROOT/bin/flow-attribution-lines.sh" --drop) || PF_WHY=attribution_filter
+fi
+if [ -z "$PF_WHY" ]; then
   PF_TMP=$(mktemp "$FLOW_FACTORY_IO/out/.pr.md.XXXXXX" 2>/dev/null) || PF_WHY=out_unwritable
 fi
 if [ -z "$PF_WHY" ]; then
   {
     printf '%s\n' "<!-- factory-pr job=$FLOW_FACTORY_JOB_KEY -->"
     printf '# %s\n\n' "$PR_TITLE"
-    LC_ALL=C tr -d '\r' < "$PR_BODY_FILE" | awk '!/Generated with \[?Claude Code/ { n++; line[n] = $(0) } END { while (n > 0 && line[n] ~ /^[[:space:]]*$/) n--; for (i = 1; i <= n; i++) print line[i] }'
+    printf '%s\n' "$PF_BODY" | awk '{ n++; line[n] = $(0) } END { while (n > 0 && line[n] ~ /^[[:space:]]*$/) n--; for (i = 1; i <= n; i++) print line[i] }'
   } > "$PF_TMP" || PF_WHY=out_unwritable
 fi
 if [ -z "$PF_WHY" ]; then

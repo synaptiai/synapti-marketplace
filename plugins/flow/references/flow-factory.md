@@ -381,8 +381,9 @@ footer: an optional emoji, then `Generated with` followed by `[Claude Code]` or 
 `🤖 Generated with [Claude Code](<url>)`; or only a Claude Code session URL
 (`https://claude.ai/code/session_<id>`). A line that mentions co-authored-by after other text, says
 "generated with" and "claude" in any other way (such as "fixtures regenerated with the claude
-stand-in"), or holds a session URL inside a sentence, does not count. The probe's P1 uses the same rule. The check runs before the finalize
-commit, so the engine's own commits (finalize and verdict) are never the ones it fails on.
+stand-in"), or holds a session URL inside a sentence, does not count. The probe's P1 (on commits and on
+`out/pr.md`) and the pr command's `pr.md` writer (`bin/flow-attribution-lines.sh`) use the same rule.
+The check runs before the finalize commit, so the engine's own commits (finalize and verdict) are never the ones it fails on.
 
 A relaunch keeps the start head, so the flagged commits stay in range and a retry would fail on them
 again. On this failure the engine therefore writes a fix into `J/in-copies`, which the next launch
