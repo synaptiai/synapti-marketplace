@@ -372,13 +372,16 @@ keeps the start head, they include an earlier attempt's commits and that attempt
 whose message has no attribution line. The commits a merge of the base branch brings in are left
 out, so another person's trailer there does not count. A commit whose message has an attribution
 line fails the stage `commit_attribution <commit>...`, each commit by its first 12 characters, oldest
-first. Case does not matter. An attribution line is either a trailer whose key is `Co-Authored-By` or
-`Claude-Session`, after optional whitespace (a no-break space or other Unicode whitespace counts), with
-optional whitespace before the colon; or the Claude Code footer: after optional whitespace and an
-optional emoji, `Generated with` followed by `[Claude Code]` or `Claude Code`, such as
-`🤖 Generated with [Claude Code](<url>)`. A line that mentions co-authored-by after other text, or says
+first. Case does not matter. A line is first normalised: the zero-width characters U+200B, U+200C,
+U+200D, U+2060 and the byte order mark are taken out, then leading whitespace (Unicode whitespace
+counts) and leading markdown markers (`- `, `* `, `>`, `**`), and each run of whitespace becomes one
+space. The normalised line is an attribution line when it is a trailer whose key is `Co-Authored-By` or
+`Claude-Session`, with optional whitespace and up to two `*` or `_` before the colon; or the Claude Code
+footer: an optional emoji, then `Generated with` followed by `[Claude Code]` or `Claude Code`, such as
+`🤖 Generated with [Claude Code](<url>)`; or only a Claude Code session URL
+(`https://claude.ai/code/session_<id>`). A line that mentions co-authored-by after other text, says
 "generated with" and "claude" in any other way (such as "fixtures regenerated with the claude
-stand-in"), does not count. The check runs before the finalize
+stand-in"), or holds a session URL inside a sentence, does not count. The probe's P1 uses the same rule. The check runs before the finalize
 commit, so the engine's own commits (finalize and verdict) are never the ones it fails on.
 
 A relaunch keeps the start head, so the flagged commits stay in range and a retry would fail on them

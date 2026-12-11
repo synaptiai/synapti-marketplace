@@ -84,6 +84,7 @@ import subprocess
 import tempfile
 import time
 
+import _flow_attribution
 import _flow_factory as p0
 from _journal_atomic import JournalAtomicError, _atomic_write
 
@@ -560,22 +561,12 @@ def committed_paths(fdir, clone, copy_dir, start, head="HEAD"):
     return byte_sorted(set(_record_paths(out, True)))
 
 
-# A commit message line that is an attribution line, in any case: a
-# Co-Authored-By or Claude-Session trailer (the key after optional
-# whitespace, a no-break space or other Unicode whitespace included, then
-# optional whitespace and the colon), or the Claude Code footer: after
-# optional whitespace and an optional emoji, "Generated with" followed by
-# "[Claude Code]" or "Claude Code", such as
-# "🤖 Generated with [Claude Code](<url>)". A line that only mentions
-# "generated with" and "claude" somewhere else is not one.
-_ATTR_TRAILER = re.compile(r"\s*(?:co-authored-by|claude-session)\s*:", re.IGNORECASE)
-_ATTR_FOOTER = re.compile(r"\s*(?:[^\w\s\x00-\x7f]{1,8}\s*)?generated with\s+(?:\[claude code\]|claude code\b)",
-                          re.IGNORECASE)
-
-
 def attribution_line(line):
-    """Whether one commit message line is an attribution line."""
-    return bool(_ATTR_TRAILER.match(line) or _ATTR_FOOTER.match(line))
+    """Whether one commit message line is an attribution line: the shared
+    rule of _flow_attribution (a Co-Authored-By or Claude-Session trailer,
+    the Claude Code footer, or a line that is only a Claude Code session URL,
+    after markdown markers and hidden characters are taken out)."""
+    return _flow_attribution.attribution_line(line)
 
 
 def attribution_messages(fdir, clone, copy_dir, start, exclude=()):
