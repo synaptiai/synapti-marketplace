@@ -1033,6 +1033,7 @@ e2e_expect_equal "$SG_HEX_M" "$(sg_msg_hex HEAD)" "the merge commit's message by
 e2e_expect_equal "no no no" "$(for c in "$SG_A" "$SG_B" "$SG_M"; do sg_git merge-base --is-ancestor "$c" HEAD && printf 'yes ' || printf 'no '; done | sed 's/ $//')" "the old commits are no longer on the branch"
 e2e_expect_equal 1 "$(sg_git log --format=%B HEAD | grep -c 'Co-Authored-By: A Person')" "the merged commit from origin/main keeps its trailer"
 e2e_expect_equal "$SG_M $(sg_git rev-parse HEAD)" "$(sg_repairs commit_attribution)" "the stage_repair event's old and new head"
+e2e_expect_equal 1 "$(grep -c "^Before this run the factory removed the attribution lines from this stage's commit messages" "$E2E_BIN/claude-stdin-2.txt")" "the resume prompt's fixed sentence on the repair"
 fi
 
 if sg_run_id SG-ATTR14; then
@@ -1070,13 +1071,13 @@ sg_new sg-attr15-repair-stage-committed
 # that puts each disallowed committed path back to its state at the stage's
 # start head (deleted when it was absent there), and leaves every other
 # path, the allowed journal included, as it is.
-e2e_describe "open_pr attempt 1 makes one commit that changes src/x.txt, adds new.txt and adds a line to the journal, writes a valid out/pr.md, and fails stage_committed; attempt 2 (row 39d, fresh) writes out/pr.md again and nothing else"
+e2e_describe "open_pr attempt 1 makes one commit that changes src/x.txt, adds new.txt and adds a PR notes section to the end of the journal (after the approved spec sections), writes a valid out/pr.md, and fails stage_committed; attempt 2 (row 39d, fresh) writes out/pr.md again and nothing else"
 sg_seed open_pr
 fe_seed_spec "$SG_WT" "$SG_KEY"
 SG_H0=$(sg_head)
 fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attempt)
 if [ \$A = 1 ]; then
-printf 'pr edit\\n' > src/x.txt && printf 'new\\n' > new.txt && printf 'a pr note\\n' >> $SG_JOURNAL || exit 3
+printf 'pr edit\\n' > src/x.txt && printf 'new\\n' > new.txt && printf '\\n## PR notes\\n\\nA pr note.\\n' >> $SG_JOURNAL || exit 3
 git add src/x.txt new.txt $SG_JOURNAL && git -c commit.gpgsign=false commit -q -m 'pr: edits' || exit 3
 fi"
 sg_run
@@ -1088,7 +1089,7 @@ sg_run "$SG_KEY-open_pr-2"
 sg_expect stage_succeeded "" "$SG_KEY-open_pr-2"
 e2e_expect_equal "$(sg_git rev-parse "$SG_H0:src/x.txt")" "$(sg_git rev-parse HEAD:src/x.txt)" "src/x.txt at HEAD is its start-head blob"
 e2e_expect_equal no "$(sg_git cat-file -e HEAD:new.txt 2>/dev/null && echo yes || echo no)" "new.txt is in HEAD"
-e2e_expect_equal "$(sg_git rev-parse "$SG_H1:$SG_JOURNAL")" "$(sg_git rev-parse "HEAD:$SG_JOURNAL")" "the journal at HEAD keeps attempt 1's line"
+e2e_expect_equal "$(sg_git rev-parse "$SG_H1:$SG_JOURNAL")" "$(sg_git rev-parse "HEAD:$SG_JOURNAL")" "the journal at HEAD keeps attempt 1's section"
 e2e_expect_equal "$SG_H1" "$(sg_git rev-parse HEAD~1)" "attempt 1's commit stays, under the engine's commit"
 e2e_expect_equal "$(sg_git log -1 --format='%an <%ae>' "$SG_H0")" "$(sg_git log -1 --format='%an <%ae>' HEAD)" "the repair commit's author (the finalize identity)"
 e2e_expect_equal "x" "$(cat "$SG_WT/src/x.txt")" "src/x.txt in the working tree"
@@ -1121,6 +1122,7 @@ sg_expect stage_failed "tree_dirty src/x.txt" "$SG_KEY-open_pr-2"
 e2e_expect_equal "second edit" "$(cat "$SG_WT/src/x.txt")" "src/x.txt in the working tree keeps the uncommitted edit"
 e2e_expect_equal "$(sg_git rev-parse "$SG_H0:src/x.txt")" "$(sg_git rev-parse HEAD:src/x.txt)" "src/x.txt at HEAD is its start-head blob"
 e2e_expect_equal "src/x.txt" "$(jq -r 'select(.type == "stage_repair") | .kept_dirty[]?' "$SG_J/events.jsonl" 2>/dev/null)" "the event names the path whose uncommitted change was kept"
+e2e_expect_equal 1 "$(grep -c '^Before this run the factory added a commit that puts the files this stage may not commit back' "$E2E_BIN/claude-stdin-2.txt")" "the resume prompt's fixed sentence on the repair"
 fi
 
 # ---------------------------------------------------------------- SG-REPL2
