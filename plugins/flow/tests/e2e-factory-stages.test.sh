@@ -745,7 +745,7 @@ e2e_expect_equal 5 "$E2E_RC" "launch exit status"
 e2e_expect_equal 0 "$(sg_launches)" "claude launches"
 fi
 
-# ---------------------------------------------------------------- SG-ATTR1..SG-ATTR9
+# ---------------------------------------------------------------- SG-ATTR1..SG-ATTR10
 # The attribution check (P1-8: a worker copied the repository's
 # attribution.commit setting into its own commit message). The commits
 # checked are the worker's in this stage: from J/stage-start-head to the
@@ -887,6 +887,20 @@ sg_job "d['directive'] = '$SG_KEY-resolve-2'"
 sg_run "$SG_KEY-resolve-2"
 sg_expect stage_succeeded "" "$SG_KEY-resolve-2"
 e2e_expect_equal 1 "$(sg_git log --format=%B HEAD | grep -c 'Co-Authored-By: A Person')" "the job branch's history holds the merged commit's trailer"
+fi
+
+if sg_run_id SG-ATTR10; then
+sg_new sg-attr10-same-origin-commit
+# Source: the rule (the exclude list holds each origin commit once);
+# write_stage_start reads origin/<base> and origin/<job branch> in turn.
+e2e_describe "the main checkout's origin/<job branch> names the same commit as its origin/main, so the clone gets both refs at that commit; a resolve worker commits a plain message and the launch and stage go through"
+sg_seed resolve
+_fe_in_scratch sh -c 'cd "$1" && git update-ref "refs/remotes/origin/$2" refs/remotes/origin/main' _ "$E2E_REPO" "$SG_BRANCH" \
+  || _e2e_result fail "origin/<job branch> in the main checkout"
+fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attr_commit fix.txt 'fix: a fix')"
+sg_run
+sg_expect stage_succeeded
+e2e_expect_equal 1 "$(jq '.exclude | length' "$SG_J/stage-start-head")" "commits in the exclude list"
 fi
 
 # ---------------------------------------------------------------- SG-REPL2
