@@ -605,7 +605,7 @@ if sg_run_id SG-COMMIT3; then
 sg_new sg-commit3-baseline-kept
 # Source: design-step D-14 (the baseline is written only at a cause_row first
 # or 52e launch, or when missing); T:39d.
-e2e_describe "spec attempt 1 commits src/x.txt and leaves notes.txt; the row 39d relaunch writes valid outputs"
+e2e_describe "spec attempt 1 commits src/x.txt and leaves notes.txt; the row 39d relaunch writes valid outputs and passes"
 sg_seed spec
 SG_H0=$(sg_head)
 fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attempt)
@@ -615,7 +615,10 @@ sg_expect stage_failed "stage_committed src/x.txt"
 sg_next
 sg_wait "$SG_KEY-spec-2"
 e2e_expect_equal 39d "$(sg_rows | cut -d' ' -f1)" "the first row next applies (tree_dirty: notes.txt)"
-sg_expect stage_failed "stage_committed src/x.txt" "$SG_KEY-spec-2"
+# The relaunch's engine repair puts src/x.txt back (SG-ATTR15), so the
+# kept start head no longer finds the failed attempt's change.
+sg_expect stage_succeeded "" "$SG_KEY-spec-2"
+e2e_expect_equal "x" "$(sg_git show HEAD:src/x.txt)" "src/x.txt at HEAD"
 e2e_expect_equal "spec $SG_H0" "$(jq -r '"\(.stage) \(.head)"' "$SG_J/stage-start-head")" "J/stage-start-head"
 fi
 
@@ -745,7 +748,7 @@ e2e_expect_equal 5 "$E2E_RC" "launch exit status"
 e2e_expect_equal 0 "$(sg_launches)" "claude launches"
 fi
 
-# ---------------------------------------------------------------- SG-ATTR1..SG-ATTR15
+# ---------------------------------------------------------------- SG-ATTR1..SG-ATTR16
 # The attribution check (P1-8: a worker copied the repository's
 # attribution.commit setting into its own commit message). The commits
 # checked are the worker's in this stage: from J/stage-start-head to the
@@ -955,107 +958,169 @@ sg_run
 sg_expect stage_succeeded
 fi
 
-# sg_fix_from_prompt <k> — worker-script lines that run the command the
-# k-th launch's prompt gives in backquotes, the first one starting "sh ",
-# as a worker that follows the prompt does; exit 3 when there is none.
-sg_fix_from_prompt() {
-  printf 'cmd=$(sed -n %q %q | head -n 1); [ -n "$cmd" ] || exit 3; eval "$cmd" || exit 3\n' \
-    's/.*`\(sh [^`]*\)`.*/\1/p' "$E2E_BIN/claude-stdin-$1.txt"
+# sg_msg_hex <commit> — the commit's message bytes (everything after the
+# first empty line of `git cat-file commit`), as hex: no tool on the way
+# adds or drops a line end.
+sg_msg_hex() {
+  sg_git cat-file commit "$1" | perl -0777 -ne 'my ($h, $m) = split /\n\n/, $_, 2; print unpack("H*", $m // "")'
 }
+# sg_hex <printf format> — the bytes printf writes, as hex.
+sg_hex() { printf "$1" | od -An -tx1 | tr -d ' \n'; }
+# sg_idents <commit> — the commit's author and committer lines, as stored.
+sg_idents() { sg_git cat-file commit "$1" | grep -E '^(author|committer) '; }
+# sg_tree_state_lines <file> — worker-script lines (or a test's own, run in
+# the clone) that write to <file> one checksum over the clone's status
+# (porcelain v1, -z, untracked files listed), its unstaged and staged diffs
+# and notes.txt: the working tree and index as a person sees them, with no
+# commit id in it.
+sg_tree_state_lines() {
+  printf '{ git status --porcelain=v1 -z --untracked-files=all; git diff; git diff --cached; cat notes.txt; } 2>&1 | cksum > %q\n' "$1"
+}
+# sg_repairs <kind> — the stage_repair events of that kind, one line each:
+# "<old head> <new head>".
+sg_repairs() { jq -r --arg k "$1" 'select(.type == "stage_repair" and .kind == $k) | "\(.old_head) \(.new_head)"' "$SG_J/events.jsonl" 2>/dev/null; }
 SG_SID=44444444-4444-4444-8444-444444444444
 
 if sg_run_id SG-ATTR13; then
-sg_new sg-attr13-retry-resume
-# Source: the review (P2-1): a commit_attribution failure must be fixable
-# by a retry. The relaunch keeps the stage's start head, so the flagged
-# commit stays in range unless its message changes; the resume prompt (row
-# 39) must say why the run failed and how to remove the lines without an
-# interactive editor. A merge commit is the flagged one, so a fix that
-# drops its second parent (a soft reset, a plain rebase) is caught.
-e2e_describe "the origin's main gains a commit with someone's Co-Authored-By trailer; resolve attempt 1 merges origin/main with a merge message that carries a Co-Authored-By trailer, then commits fix.txt plainly, and fails commit_attribution naming the merge commit; attempt 2 (row 39, a resume) runs the command its prompt gives and passes"
+sg_new sg-attr13-repair-resume
+# Source: the lead's decision on the review's P2-a and P2-b: after a
+# commit_attribution failure, the engine, not the worker, removes the
+# flagged lines before it relaunches the stage. It rewrites only the
+# messages of the commits in the stage's range (start head..HEAD, less the
+# origin commits) that carry such a line, removes only those lines, and
+# makes each later commit of the range again with its own message, tree,
+# parents (a merge keeps its second parent) and author and committer lines;
+# the working tree and the index are not touched. Expected bytes are built
+# here: the flagged message "fix: a\n\nCo-Authored-By: ...\n" without its
+# trailer line is "fix: a\n\n"; the plain commit's message, made with
+# commit-tree from a file, is "fix: b\n\nbody" with no line end.
+e2e_describe "the origin's main gains a commit with someone's Co-Authored-By trailer; resolve attempt 1 commits a.txt with a Co-Authored-By trailer, then b.txt with the message 'fix: b<LF><LF>body' (no line end, its own author and committer), then merges origin/main, then leaves a staged change to src/a.txt, an unstaged change to src/x.txt and an untracked notes.txt, and fails commit_attribution naming the first commit; attempt 2 (row 39, a resume) first records the tree's state, then puts the tree back to HEAD"
 sg_seed resolve "" "d['sessions'] = {'resolve': '$SG_SID'}" "d['session_id'] = '$SG_SID'"
 _fe_in_scratch sh -c 'cd "$1" && m=$(git commit-tree "HEAD^{tree}" -p HEAD -m "feat: m" -m "Co-Authored-By: A Person <ap@example.invalid>") && git push -q origin "$m:refs/heads/main"' _ "$E2E_REPO" \
   || _e2e_result fail "the commit on the origin's main"
+printf 'fix: b\n\nbody' > "$E2E_DIR/msg-b"
 fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attempt)
 if [ \$A = 1 ]; then
-git -c commit.gpgsign=false merge -q --no-ff -m 'Merge origin/main' -m 'Co-Authored-By: Probe <probe@example.invalid>' origin/main || exit 3
-$(sg_attr_commit fix.txt 'fix: a fix')
+$(sg_attr_commit a.txt 'fix: a' 'Co-Authored-By: Probe <probe@example.invalid>')
+printf 'b\\n' > b.txt && git add b.txt || exit 3
+C=\$(GIT_AUTHOR_NAME='Author B' GIT_AUTHOR_EMAIL=ab@example.invalid GIT_AUTHOR_DATE='1700000000 +0130' GIT_COMMITTER_NAME='Committer B' GIT_COMMITTER_EMAIL=cb@example.invalid GIT_COMMITTER_DATE='1700000100 -0500' git commit-tree \"\$(git write-tree)\" -p HEAD -F $(printf %q "$E2E_DIR/msg-b")) && git update-ref HEAD \"\$C\" || exit 3
+git -c commit.gpgsign=false merge -q --no-ff -m 'Merge origin/main' origin/main || exit 3
+printf 'staged\\n' > src/a.txt && git add src/a.txt && printf 'unstaged\\n' > src/x.txt && printf 'n\\n' > notes.txt || exit 3
 else
-$(sg_fix_from_prompt 2)
+$(sg_tree_state_lines "$E2E_DIR/state-2")
+git reset -q && git checkout -q -- . && rm -f notes.txt || exit 3
 fi"
 sg_run
-SG_MERGE=$(sg_git rev-parse HEAD~1)
-sg_expect stage_failed "commit_attribution $(sg_short HEAD~1)"
-SG_TREE=$(sg_git rev-parse 'HEAD^{tree}')
-SG_SIDE=$(sg_git rev-parse HEAD~1^2)
-SG_AUTHOR=$(sg_git log -1 --format='%an <%ae> %ad' HEAD~1)
+SG_A=$(sg_git rev-parse HEAD~2); SG_B=$(sg_git rev-parse HEAD~1); SG_M=$(sg_git rev-parse HEAD)
+sg_expect stage_failed "commit_attribution ${SG_A:0:12}"
+_fe_in_scratch sh -c "cd \"\$1\" && $(sg_tree_state_lines "$E2E_DIR/state-1")" _ "$SG_WT" || _e2e_result fail "the tree's state after attempt 1"
+SG_SIDE=$(sg_git rev-parse "$SG_M^2"); SG_START=$(sg_git rev-parse "$SG_A^")
+SG_TREES="$(sg_git rev-parse "$SG_A^{tree}" "$SG_B^{tree}" "$SG_M^{tree}" | tr '\n' ' ')"
+SG_IDS_A=$(sg_idents "$SG_A"); SG_IDS_B=$(sg_idents "$SG_B"); SG_IDS_M=$(sg_idents "$SG_M")
+SG_HEX_B=$(sg_msg_hex "$SG_B"); SG_HEX_M=$(sg_msg_hex "$SG_M")
 fe_directive "$SG_KEY-resolve-2" "d['start_mode'] = 'resume'; d['cause_row'] = '39'; d['prompt_template'] = 'templates/factory/resume.prompt.md'; d['session_id'] = '$SG_SID'"
 sg_job "d['directive'] = '$SG_KEY-resolve-2'"
 sg_run "$SG_KEY-resolve-2"
-e2e_expect_equal 1 "$(grep -c "commits ${SG_MERGE:0:12} " "$E2E_BIN/claude-stdin-2.txt")" "the resume prompt names the flagged commit"
-e2e_expect_equal 1 "$(grep -c 'attribution line' "$E2E_BIN/claude-stdin-2.txt")" "the resume prompt says the run failed on an attribution line"
 sg_expect stage_succeeded "" "$SG_KEY-resolve-2"
-e2e_expect_equal "$SG_TREE" "$(sg_git rev-parse 'HEAD^{tree}')" "HEAD's tree is the tree before the fix"
-e2e_expect_equal "fix: a fix|Merge origin/main" "$(sg_git log -1 --format=%s HEAD)|$(sg_git log -1 --format=%s HEAD~1)" "the two commits' subjects"
-e2e_expect_equal "$SG_SIDE" "$(sg_git rev-parse HEAD~1^2)" "the merge commit keeps origin/main's commit as its second parent"
-e2e_expect_equal "$SG_AUTHOR" "$(sg_git log -1 --format='%an <%ae> %ad' HEAD~1)" "the merge commit keeps its author and date"
-e2e_expect_equal 0 "$(sg_git log --format=%B "refs/remotes/origin/main..HEAD" | grep -c 'Co-Authored-By: Probe')" "the worker's trailer is gone from the job branch"
-e2e_expect_equal 1 "$(sg_git log --format=%B HEAD | grep -c 'Co-Authored-By: A Person')" "the merged commit from origin/main keeps its trailer"
+e2e_expect_equal "$(cat "$E2E_DIR/state-1")" "$(cat "$E2E_DIR/state-2" 2>/dev/null)" "the tree's status, diffs and untracked file when attempt 2 starts, as attempt 1 left them"
 e2e_expect_equal "refs/heads/$SG_BRANCH" "$(sg_git symbolic-ref -q HEAD)" "HEAD is still the job branch"
-e2e_expect_equal "" "$(sg_git status --porcelain)" "the clone is clean"
+e2e_expect_equal "$SG_TREES" "$(sg_git rev-parse 'HEAD~2^{tree}' 'HEAD~1^{tree}' 'HEAD^{tree}' | tr '\n' ' ')" "the three commits' trees"
+e2e_expect_equal "$SG_START $SG_SIDE" "$(sg_git rev-parse HEAD~2^ HEAD^2 | tr '\n' ' ' | sed 's/ $//')" "the first commit's parent (the start head) and the merge's second parent (origin/main)"
+e2e_expect_equal "$SG_IDS_A|$SG_IDS_B|$SG_IDS_M" "$(sg_idents HEAD~2)|$(sg_idents HEAD~1)|$(sg_idents HEAD)" "the author and committer lines of the three commits"
+e2e_expect_equal "$(sg_hex 'fix: a\n\n')" "$(sg_msg_hex HEAD~2)" "the flagged commit's message bytes, without the trailer line"
+e2e_expect_equal "$(sg_hex 'fix: b\n\nbody')|$(sg_hex 'fix: b\n\nbody')" "$SG_HEX_B|$(sg_msg_hex HEAD~1)" "the plain commit's message bytes (before the repair, and after it)"
+e2e_expect_equal "$SG_HEX_M" "$(sg_msg_hex HEAD)" "the merge commit's message bytes"
+e2e_expect_equal "no no no" "$(for c in "$SG_A" "$SG_B" "$SG_M"; do sg_git merge-base --is-ancestor "$c" HEAD && printf 'yes ' || printf 'no '; done | sed 's/ $//')" "the old commits are no longer on the branch"
+e2e_expect_equal 1 "$(sg_git log --format=%B HEAD | grep -c 'Co-Authored-By: A Person')" "the merged commit from origin/main keeps its trailer"
+e2e_expect_equal "$SG_M $(sg_git rev-parse HEAD)" "$(sg_repairs commit_attribution)" "the stage_repair event's old and new head"
 fi
 
 if sg_run_id SG-ATTR14; then
-sg_new sg-attr14-retry-fresh
-# Source: the review (P2-1); row 39d relaunches fresh with the stage's
-# first-launch prompt after the reset, which keeps the commits, so that
-# prompt must name the failure and the fix too.
-e2e_describe "resolve attempt 1 commits fix.txt with a Claude-Session trailer and leaves an untracked notes.txt; it fails commit_attribution; attempt 2 (row 39d, fresh, the tree reset) runs the command its prompt gives and passes"
+sg_new sg-attr14-repair-origin-moved
+# Source: the lead's decision: the commits left out are the origin commits
+# the stage-start-head file lists when the repair runs, so a commit that
+# reached origin/<job branch> between the failure and the relaunch is not
+# rewritten; and (the review's P2-a) nothing is added after the slash
+# command of a fresh relaunch, so the row 39d prompt equals the first one.
+e2e_describe "resolve attempt 1 commits one.txt with a Claude-Session trailer, then two.txt with the Claude Code footer, and fails commit_attribution naming both; then the main checkout's origin/<job branch> is set to the first commit; attempt 2 (row 39d, fresh) changes nothing"
 sg_seed resolve
 fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attempt)
 if [ \$A = 1 ]; then
-$(sg_attr_commit fix.txt 'fix: a fix' 'Claude-Session: https://claude.ai/code/session_x')
-printf 'n\\n' > notes.txt
-else
-$(sg_fix_from_prompt 2)
+$(sg_attr_commit one.txt 'fix: one' 'Claude-Session: https://claude.ai/code/session_x')
+$(sg_attr_commit two.txt 'fix: two' '🤖 Generated with [Claude Code](https://claude.com/claude-code)')
 fi"
 sg_run
-SG_FLAGGED=$(sg_short HEAD)
-sg_expect stage_failed "commit_attribution $SG_FLAGGED"
+SG_ONE=$(sg_git rev-parse HEAD~1); SG_TWO=$(sg_git rev-parse HEAD)
+sg_expect stage_failed "commit_attribution ${SG_ONE:0:12} ${SG_TWO:0:12}"
+_fe_in_scratch sh -c 'cd "$1" && git fetch -q "$2" "refs/heads/$3:refs/e2e/clone" && git update-ref "refs/remotes/origin/$3" "$4"' _ "$E2E_REPO" "$SG_WT" "$SG_BRANCH" "$SG_ONE" \
+  || _e2e_result fail "origin/<job branch> in the main checkout"
 fe_directive "$SG_KEY-resolve-2" "d['cause_row'] = '39d'"
 sg_job "d['directive'] = '$SG_KEY-resolve-2'"
 sg_run "$SG_KEY-resolve-2"
-e2e_expect_equal "/flow:resolve" "$(head -n 1 "$E2E_BIN/claude-stdin-2.txt")" "the fresh prompt starts with the stage's command"
-e2e_expect_equal 1 "$(grep -c "commits $SG_FLAGGED " "$E2E_BIN/claude-stdin-2.txt")" "the fresh prompt names the flagged commit"
 sg_expect stage_succeeded "" "$SG_KEY-resolve-2"
-e2e_expect_equal "fix: a fix" "$(sg_git log -1 --format=%B HEAD | sed '/^$/d')" "the commit's message without the trailer"
+e2e_expect_equal "$SG_ONE" "$(sg_git rev-parse HEAD~1)" "the commit origin/<job branch> holds is kept as it is"
+e2e_expect_equal "$(sg_hex 'fix: two\n\n')" "$(sg_msg_hex HEAD)" "the second commit's message bytes, without the footer line"
+e2e_expect_equal "" "$(cmp "$E2E_BIN/claude-stdin-1.txt" "$E2E_BIN/claude-stdin-2.txt" 2>&1)" "the row 39d prompt is the first launch's prompt, byte for byte"
 fi
 
 if sg_run_id SG-ATTR15; then
-sg_new sg-attr15-fix-files-cleared
-# Source: the fix is for the failure it names: a check that finds no
-# attribution line removes the fix files, so a later launch of the stage
-# gets neither the files nor the prompt line.
-e2e_describe "resolve attempt 1 fails commit_attribution; attempt 2 (row 39d) follows the prompt and passes; then a third launch of the stage (row 39) gets no fix line and no fix file"
-sg_seed resolve "" "d['sessions'] = {'resolve': '$SG_SID'}" "d['session_id'] = '$SG_SID'"
+sg_new sg-attr15-repair-stage-committed
+# Source: the lead's decision on the review's P2-b: after a stage_committed
+# failure the engine makes one commit, with the finalize commit's identity,
+# that puts each disallowed committed path back to its state at the stage's
+# start head (deleted when it was absent there), and leaves every other
+# path, the allowed journal included, as it is.
+e2e_describe "open_pr attempt 1 makes one commit that changes src/x.txt, adds new.txt and adds a line to the journal, writes a valid out/pr.md, and fails stage_committed; attempt 2 (row 39d, fresh) writes out/pr.md again and nothing else"
+sg_seed open_pr
+fe_seed_spec "$SG_WT" "$SG_KEY"
+SG_H0=$(sg_head)
 fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attempt)
 if [ \$A = 1 ]; then
-$(sg_attr_commit fix.txt 'fix: a fix' 'Co-Authored-By: Probe <probe@example.invalid>')
-elif [ ! -e $(printf %q "$E2E_DIR/attempt-2") ]; then
-: > $(printf %q "$E2E_DIR/attempt-2")
-$(sg_fix_from_prompt 2)
+printf 'pr edit\\n' > src/x.txt && printf 'new\\n' > new.txt && printf 'a pr note\\n' >> $SG_JOURNAL || exit 3
+git add src/x.txt new.txt $SG_JOURNAL && git -c commit.gpgsign=false commit -q -m 'pr: edits' || exit 3
 fi"
 sg_run
-sg_expect stage_failed "commit_attribution $(sg_short HEAD)"
-fe_directive "$SG_KEY-resolve-2" "d['cause_row'] = '39d'"
-sg_job "d['directive'] = '$SG_KEY-resolve-2'"
-sg_run "$SG_KEY-resolve-2"
-sg_expect stage_succeeded "" "$SG_KEY-resolve-2"
-fe_directive "$SG_KEY-resolve-3" "d['start_mode'] = 'resume'; d['cause_row'] = '39'; d['prompt_template'] = 'templates/factory/resume.prompt.md'; d['session_id'] = '$SG_SID'"
-sg_job "d['directive'] = '$SG_KEY-resolve-3'"
-sg_run "$SG_KEY-resolve-3"
-e2e_expect_equal 0 "$(grep -c 'attribution' "$E2E_BIN/claude-stdin-3.txt")" "the third prompt's attribution lines"
-e2e_expect_equal 0 "$(find "$SG_IO/in" -name 'attribution*' | wc -l | tr -d ' ')" "attribution files in in/"
+SG_H1=$(sg_head)
+sg_expect stage_failed "stage_committed new.txt src/x.txt"
+fe_directive "$SG_KEY-open_pr-2" "d['cause_row'] = '39d'"
+sg_job "d['directive'] = '$SG_KEY-open_pr-2'"
+sg_run "$SG_KEY-open_pr-2"
+sg_expect stage_succeeded "" "$SG_KEY-open_pr-2"
+e2e_expect_equal "$(sg_git rev-parse "$SG_H0:src/x.txt")" "$(sg_git rev-parse HEAD:src/x.txt)" "src/x.txt at HEAD is its start-head blob"
+e2e_expect_equal no "$(sg_git cat-file -e HEAD:new.txt 2>/dev/null && echo yes || echo no)" "new.txt is in HEAD"
+e2e_expect_equal "$(sg_git rev-parse "$SG_H1:$SG_JOURNAL")" "$(sg_git rev-parse "HEAD:$SG_JOURNAL")" "the journal at HEAD keeps attempt 1's line"
+e2e_expect_equal "$SG_H1" "$(sg_git rev-parse HEAD~1)" "attempt 1's commit stays, under the engine's commit"
+e2e_expect_equal "$(sg_git log -1 --format='%an <%ae>' "$SG_H0")" "$(sg_git log -1 --format='%an <%ae>' HEAD)" "the repair commit's author (the finalize identity)"
+e2e_expect_equal "x" "$(cat "$SG_WT/src/x.txt")" "src/x.txt in the working tree"
+e2e_expect_equal "" "$(sg_git status --porcelain)" "the clone is clean"
+e2e_expect_equal "$SG_H1 $(sg_head)" "$(sg_repairs stage_committed)" "the stage_repair event's old and new head"
+fi
+
+if sg_run_id SG-ATTR16; then
+sg_new sg-attr16-repair-keeps-uncommitted
+# Source: the rule this repair follows for a disallowed path with
+# uncommitted changes on a resume: the engine's commit still puts the
+# committed path back, but the path's index entry and working-tree file are
+# left as the worker left them, so no uncommitted work is lost; the path is
+# then dirty against the new HEAD, and the stage fails tree_dirty on it
+# until the worker deals with it.
+e2e_describe "open_pr attempt 1 commits a change to src/x.txt, then changes src/x.txt again without committing, and fails stage_committed; attempt 2 (row 39, a resume) does nothing"
+sg_seed open_pr "" "d['sessions'] = {'open_pr': '$SG_SID'}" "d['session_id'] = '$SG_SID'"
+fe_seed_spec "$SG_WT" "$SG_KEY"
+SG_H0=$(sg_head)
+fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attempt)
+if [ \$A = 1 ]; then
+printf 'pr edit\\n' > src/x.txt && git -c commit.gpgsign=false commit -q -m x -- src/x.txt && printf 'second edit\\n' > src/x.txt || exit 3
+fi"
+sg_run
+sg_expect stage_failed "stage_committed src/x.txt"
+fe_directive "$SG_KEY-open_pr-2" "d['start_mode'] = 'resume'; d['cause_row'] = '39'; d['prompt_template'] = 'templates/factory/resume.prompt.md'; d['session_id'] = '$SG_SID'"
+sg_job "d['directive'] = '$SG_KEY-open_pr-2'"
+sg_run "$SG_KEY-open_pr-2"
+sg_expect stage_failed "tree_dirty src/x.txt" "$SG_KEY-open_pr-2"
+e2e_expect_equal "second edit" "$(cat "$SG_WT/src/x.txt")" "src/x.txt in the working tree keeps the uncommitted edit"
+e2e_expect_equal "$(sg_git rev-parse "$SG_H0:src/x.txt")" "$(sg_git rev-parse HEAD:src/x.txt)" "src/x.txt at HEAD is its start-head blob"
+e2e_expect_equal "src/x.txt" "$(jq -r 'select(.type == "stage_repair") | .kept_dirty[]?' "$SG_J/events.jsonl" 2>/dev/null)" "the event names the path whose uncommitted change was kept"
 fi
 
 # ---------------------------------------------------------------- SG-REPL2
