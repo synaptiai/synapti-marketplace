@@ -1091,8 +1091,10 @@ def prompt_unfilled(plugin, directive, job):
 def render_prompt(plugin, directive, job, question_line="", outputs_line="", verdict_line="", repair_line=""):
     """The prompt text: the stage template for a fresh launch, {issue},
     {job_key} and {pr} replaced from job.json by exact replacement of those
-    three strings only (design-step D-23), with a line naming the snapshot
-    ref when one was made; resume.prompt.md for a resume, its placeholders
+    three strings only (design-step D-23), and nothing else: the templates
+    start with a slash command, which takes the rest of the prompt as its
+    argument, so a snapshot ref goes to in/snapshot.md (snapshot_note), not
+    into the prompt; resume.prompt.md for a resume, its placeholders
     filled and the lines they emptied removed. question_line fills
     {question_line} (Launcher.run passes a row 44 relaunch's answered
     questions, fquestions.question_lines); it is filled last, so worker text
@@ -1103,7 +1105,7 @@ def render_prompt(plugin, directive, job, question_line="", outputs_line="", ver
     of a resume (the fixed REPAIR_LINES sentences for the repairs made
     before this launch); a fresh launch does not get it."""
     snap = directive.get("snapshot_ref")
-    snapshot_line = f"Edits from an earlier session are kept in {snap}." if snap else ""
+    snapshot_line = snapshot_note_text(snap).rstrip("\n") if snap else ""
     if directive["start_mode"] == "resume":
         with open(os.path.join(plugin, "templates", "factory", "resume.prompt.md"), encoding="utf-8") as f:
             text = f.read()
@@ -1129,9 +1131,27 @@ def render_prompt(plugin, directive, job, question_line="", outputs_line="", ver
     # string: any other {name} in the template stays as it is.
     for k, v in _fresh_fills(job).items():
         text = text.replace(k, v)
-    if snapshot_line:
-        text = text + ("" if text.endswith("\n") or not text else "\n") + snapshot_line + "\n"
     return text
+
+
+def snapshot_note_text(ref):
+    """in/snapshot.md: the line the resume prompt gives for a snapshot ref."""
+    return f"Edits from an earlier session are kept in {ref}.\n"
+
+
+def snapshot_note(paths, n, job, ref):
+    """At a fresh launch, after the snapshot: write J/in-copies/snapshot.md
+    and in/snapshot.md naming ref, or, with no ref, remove both, so a note
+    from an earlier launch is not read as this one's. A resume keeps the
+    note of the fresh launch it continues (rewrite_in copies it)."""
+    copy = os.path.join(_job_dir(paths, n), "in-copies", "snapshot.md")
+    live = os.path.join(job["io_dir"], "in", "snapshot.md")
+    if not ref:
+        _unlink_quiet(copy)
+        _unlink_quiet(live)
+        return
+    _atomic_write(copy, snapshot_note_text(ref))
+    _atomic_write(live, snapshot_note_text(ref))
 
 
 def template_path(plugin, directive):
@@ -1388,6 +1408,8 @@ def _claim_worker(paths, n, job_key, did, stage, directive, job, record, fetch=N
         if snap:
             directive["snapshot_ref"] = snap
     try:
+        if directive["start_mode"] == "fresh":
+            snapshot_note(paths, n, job, directive.get("snapshot_ref"))
         if stage == "build":
             pending_verdict_check(paths, n, job)
         remove_stage_outputs(paths, n, job, did, stage)
