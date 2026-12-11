@@ -405,6 +405,7 @@ print("yes" if abs(cost - (runs + 0.07)) < 0.005 else f"P1 cost {cost}, the runs
 PY2
 )" "the P1 cost is the five runs' reported costs plus the judge's 0.07"
 e2e_expect_equal "pr_md=go no_ask=go commit_attribution=go" "$(_fp_p1_parts pr_md no_ask commit_attribution)" "pr_md, no_ask and commit_attribution"
+e2e_expect_equal "yes yes" "$([ -s "$FP_EV/verdict/verdict-prompt.md" ] && echo yes || echo no) $(grep -q '### Overall: PASS' "$FP_EV/verdict/verdict.json" 2>/dev/null && echo yes || echo no)" "the judge's prompt and reply copied into P1's evidence"
 e2e_expect_equal "chore(flow): record goal verdict for #1" \
   "$(git -C "$(_fp_p1_facts 'd["worktree"]')" log --format=%s feature/issue-1-x | grep -m1 'record goal verdict')" "the engine's verdict commit is on the job branch"
 fi
