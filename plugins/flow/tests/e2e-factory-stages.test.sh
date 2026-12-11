@@ -745,7 +745,7 @@ e2e_expect_equal 5 "$E2E_RC" "launch exit status"
 e2e_expect_equal 0 "$(sg_launches)" "claude launches"
 fi
 
-# ---------------------------------------------------------------- SG-ATTR1..SG-ATTR8
+# ---------------------------------------------------------------- SG-ATTR1..SG-ATTR9
 # The attribution check (P1-8: a worker copied the repository's
 # attribution.commit setting into its own commit message). The commits
 # checked are the worker's in this stage: from J/stage-start-head to the
@@ -865,6 +865,27 @@ fe_worker_says "worker-result=$SG_OK" "worker-script=git -c commit.gpgsign=false
 sg_run
 sg_expect stage_succeeded
 e2e_expect_equal "feat: m" "$(sg_git log -1 --format=%s refs/remotes/origin/main)" "the clone's origin/main after the launch"
+e2e_expect_equal 1 "$(sg_git log --format=%B HEAD | grep -c 'Co-Authored-By: A Person')" "the job branch's history holds the merged commit's trailer"
+fi
+
+if sg_run_id SG-ATTR9; then
+sg_new sg-attr9-base-moves-on-relaunch
+# Source: the rule (commits origin/<base> holds are other people's); every
+# launch copies the main checkout's origin refs into the clone before the
+# claim (fetch_into_clone), so a relaunch that keeps J/stage-start-head
+# still leaves out what origin/<base> holds at that relaunch.
+e2e_describe "resolve attempt 1 leaves an untracked notes.txt and fails tree_dirty; the origin's main then gains a commit with a Co-Authored-By trailer; attempt 2 (cause row 39d, the start head kept) merges origin/main and passes"
+sg_seed resolve
+fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attempt)
+if [ \$A = 1 ]; then printf 'n\\n' > notes.txt; else git -c commit.gpgsign=false merge -q --no-ff --no-edit origin/main || exit 3; fi"
+sg_run
+sg_expect stage_failed "tree_dirty notes.txt"
+_fe_in_scratch sh -c 'cd "$1" && m=$(git commit-tree "HEAD^{tree}" -p HEAD -m "feat: m" -m "Co-Authored-By: A Person <ap@example.invalid>") && git push -q origin "$m:refs/heads/main"' _ "$E2E_REPO" \
+  || _e2e_result fail "the commit on the origin's main"
+fe_directive "$SG_KEY-resolve-2" "d['cause_row'] = '39d'"
+sg_job "d['directive'] = '$SG_KEY-resolve-2'"
+sg_run "$SG_KEY-resolve-2"
+sg_expect stage_succeeded "" "$SG_KEY-resolve-2"
 e2e_expect_equal 1 "$(sg_git log --format=%B HEAD | grep -c 'Co-Authored-By: A Person')" "the job branch's history holds the merged commit's trailer"
 fi
 
