@@ -7,17 +7,13 @@
 #
 # Usage: flow-attribution-lines.sh --drop < text > text-without-the-lines
 #
-# Exit: 0 copied · 2 usage error, or python3 missing (nothing written)
+# Exit: 0 copied · 2 usage error · 127 no Python interpreter on PATH
 
 set -uo pipefail
 unset CDPATH
 # Paths handed to python3 are converted for a native Windows python3 (#246).
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/py-path.sh" 2>/dev/null || py_path() { printf '%s' "$1"; }
 
-if ! command -v python3 >/dev/null 2>&1; then
-  echo "flow-attribution-lines.sh: python3 required but not installed" >&2
-  exit 2
-fi
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # -I: the module needs nothing outside the standard library, so python3
 # reads no PYTHONPATH, no user site and not the working directory.
