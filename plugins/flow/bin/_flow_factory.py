@@ -5289,14 +5289,18 @@ STEPS_PROMPT = ("Do the steps below, in order, and nothing else. `RUN: <command>
 #
 # "verdict" is the engine's verdict judge, which P1 runs between the start
 # and pr runs (the user's decision on the P1-8 no-go parts). The judge is
-# one turn with no tools on the CLI's default model, launched by the engine
-# with no --max-budget-usd of its own, so its 0.75 is what P1 reserves
-# against the cap and charges when the judge's cost is unknown, not a limit
-# the CLI enforces. A one-turn run on PROBE_MODEL cost 0.11-0.15 USD in P4-6,
-# about 30,000 tokens of context; the judge adds its instructions, the
-# output format, the criteria and the evidence files (at most BUNDLE_CAP and
-# HOLDOUT_CAP) and writes a table, so 0.75 is about five times that one
-# turn. The turn and time values are not passed to the judge: the engine
+# one turn with no tools on verdict.model (else the CLI's default model),
+# launched by the engine through bin/flow-judge.sh with no --max-budget-usd
+# of its own, so its 0.75 is what P1 reserves against the cap and charges
+# when the judge's cost is unknown, not a limit the CLI enforces. A one-turn
+# run on PROBE_MODEL cost 0.11-0.15 USD in P4-6, about 30,000 tokens of
+# context with --setting-sources project,local; the judge passes no
+# --setting-sources, so the user's settings load too, and it adds its
+# instructions and the output format (about 21 KB as --system-prompt), the
+# criteria and the evidence files, and writes a table. P1's issue has one
+# criterion and P1-8's bundle was a few hundred words, so 0.75 is about five
+# times that one turn; a bundle near BUNDLE_CAP (256 KiB) could cost more,
+# and the record then gets the judge's reported cost. The turn and time values are not passed to the judge: the engine
 # sets its time limit (verdict.timeoutSeconds, and its own watch).
 # P1's total is 6.90, within the 7.27 the recorded cap of 48 leaves with
 # 40.73 spent.
@@ -6881,13 +6885,15 @@ def p1_goal_status(repo, goal_rel):
     return status if isinstance(status, str) else None
 
 
-def p1_verdict_step(ctx, git, paths, repo, goal_rel, start_run):
+def p1_verdict_step(ctx, git, paths, repo, goal_rel, start_run, ev):
     """The engine's post-stage checks and verdict step for the build P1's
     start run did (the user's decision on the P1-8 no-go parts): a Launcher
     of the scratch factory's build directive runs post_stage, as the
     launcher does after a worker build, so the judge, its prompt and the
     goal's move to achieved are the engine's own. The judge is guarded and
     charged to P1 by Platform.engine_run under P1_LIMITS["verdict"].
+    The judge's prompt, reply and stderr, which the engine keeps in the
+    scratch factory's results folder, are copied to <ev>/verdict/.
     Returns the facts: engine_step, the post-stage outcome, event and
     detail, the verdict's overall, the goal status before and after, the
     judge's charge, the commits the step made (engine_commits), passed, and
@@ -6911,6 +6917,12 @@ def p1_verdict_step(ctx, git, paths, repo, goal_rel, start_run):
                          lambda: (launcher.verdict or {}).get("charged_usd"))
     outcome, event, detail = got
     v = launcher.verdict or {}
+    kept = os.path.join(ev, "verdict")
+    for suffix in ("verdict-prompt.md", "verdict.json", "verdict-stderr.log"):
+        src = os.path.join(flaunch._results_dir(paths, P1_ISSUE), f"{P1_DIRECTIVE}.{suffix}")
+        if os.path.isfile(src) and not os.path.islink(src):
+            os.makedirs(kept, exist_ok=True)
+            shutil.copyfile(src, os.path.join(kept, suffix))
     after = p1_head(git, repo)
     made = p1_git(git, repo, ["rev-list", after, "--not", before]) if before and after else None
     passed = event == "stage_succeeded" and v.get("overall") == "PASS"
@@ -6987,7 +6999,7 @@ def probe_p1(ctx, ev_rel):
                 # The engine's verdict step, between the start and pr runs,
                 # as the engine runs it after a build stage; the pr run then
                 # finds the goal the verdict left.
-                verdict = p1_verdict_step(ctx, git, paths, repo, goal_rel, runs["start"])
+                verdict = p1_verdict_step(ctx, git, paths, repo, goal_rel, runs["start"], ev)
                 p1_review_inputs(io, p1_head(git, repo) or base, initial)
             if name == "pr":
                 gated = p1_question_names(repo, runtime) - asked_before
