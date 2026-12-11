@@ -745,7 +745,7 @@ e2e_expect_equal 5 "$E2E_RC" "launch exit status"
 e2e_expect_equal 0 "$(sg_launches)" "claude launches"
 fi
 
-# ---------------------------------------------------------------- SG-ATTR1..SG-ATTR12
+# ---------------------------------------------------------------- SG-ATTR1..SG-ATTR15
 # The attribution check (P1-8: a worker copied the repository's
 # attribution.commit setting into its own commit message). The commits
 # checked are the worker's in this stage: from J/stage-start-head to the
@@ -934,6 +934,109 @@ fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attr_commit f1.txt 'te
 $(sg_attr_commit f2.txt 'docs: a doc' 'docs: output generated with claude-judge.sh')"
 sg_run
 sg_expect stage_succeeded
+fi
+
+# sg_fix_from_prompt <k> — worker-script lines that run the command the
+# k-th launch's prompt gives in backquotes, the first one starting "sh ",
+# as a worker that follows the prompt does; exit 3 when there is none.
+sg_fix_from_prompt() {
+  printf 'cmd=$(sed -n %q %q | head -n 1); [ -n "$cmd" ] || exit 3; eval "$cmd" || exit 3\n' \
+    's/.*`\(sh [^`]*\)`.*/\1/p' "$E2E_BIN/claude-stdin-$1.txt"
+}
+SG_SID=44444444-4444-4444-8444-444444444444
+
+if sg_run_id SG-ATTR13; then
+sg_new sg-attr13-retry-resume
+# Source: the review (P2-1): a commit_attribution failure must be fixable
+# by a retry. The relaunch keeps the stage's start head, so the flagged
+# commit stays in range unless its message changes; the resume prompt (row
+# 39) must say why the run failed and how to remove the lines without an
+# interactive editor. A merge commit is the flagged one, so a fix that
+# drops its second parent (a soft reset, a plain rebase) is caught.
+e2e_describe "the origin's main gains a commit with someone's Co-Authored-By trailer; resolve attempt 1 merges origin/main with a merge message that carries a Co-Authored-By trailer, then commits fix.txt plainly, and fails commit_attribution naming the merge commit; attempt 2 (row 39, a resume) runs the command its prompt gives and passes"
+sg_seed resolve "" "d['sessions'] = {'resolve': '$SG_SID'}" "d['session_id'] = '$SG_SID'"
+_fe_in_scratch sh -c 'cd "$1" && m=$(git commit-tree "HEAD^{tree}" -p HEAD -m "feat: m" -m "Co-Authored-By: A Person <ap@example.invalid>") && git push -q origin "$m:refs/heads/main"' _ "$E2E_REPO" \
+  || _e2e_result fail "the commit on the origin's main"
+fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attempt)
+if [ \$A = 1 ]; then
+git -c commit.gpgsign=false merge -q --no-ff -m 'Merge origin/main' -m 'Co-Authored-By: Probe <probe@example.invalid>' origin/main || exit 3
+$(sg_attr_commit fix.txt 'fix: a fix')
+else
+$(sg_fix_from_prompt 2)
+fi"
+sg_run
+SG_MERGE=$(sg_git rev-parse HEAD~1)
+sg_expect stage_failed "commit_attribution $(sg_short HEAD~1)"
+SG_TREE=$(sg_git rev-parse 'HEAD^{tree}')
+SG_SIDE=$(sg_git rev-parse HEAD~1^2)
+SG_AUTHOR=$(sg_git log -1 --format='%an <%ae> %ad' HEAD~1)
+fe_directive "$SG_KEY-resolve-2" "d['start_mode'] = 'resume'; d['cause_row'] = '39'; d['prompt_template'] = 'templates/factory/resume.prompt.md'; d['session_id'] = '$SG_SID'"
+sg_job "d['directive'] = '$SG_KEY-resolve-2'"
+sg_run "$SG_KEY-resolve-2"
+e2e_expect_equal 1 "$(grep -c "commits ${SG_MERGE:0:12} " "$E2E_BIN/claude-stdin-2.txt")" "the resume prompt names the flagged commit"
+e2e_expect_equal 1 "$(grep -c 'attribution line' "$E2E_BIN/claude-stdin-2.txt")" "the resume prompt says the run failed on an attribution line"
+sg_expect stage_succeeded "" "$SG_KEY-resolve-2"
+e2e_expect_equal "$SG_TREE" "$(sg_git rev-parse 'HEAD^{tree}')" "HEAD's tree is the tree before the fix"
+e2e_expect_equal "fix: a fix|Merge origin/main" "$(sg_git log -1 --format=%s HEAD)|$(sg_git log -1 --format=%s HEAD~1)" "the two commits' subjects"
+e2e_expect_equal "$SG_SIDE" "$(sg_git rev-parse HEAD~1^2)" "the merge commit keeps origin/main's commit as its second parent"
+e2e_expect_equal "$SG_AUTHOR" "$(sg_git log -1 --format='%an <%ae> %ad' HEAD~1)" "the merge commit keeps its author and date"
+e2e_expect_equal 0 "$(sg_git log --format=%B "refs/remotes/origin/main..HEAD" | grep -c 'Co-Authored-By: Probe')" "the worker's trailer is gone from the job branch"
+e2e_expect_equal 1 "$(sg_git log --format=%B HEAD | grep -c 'Co-Authored-By: A Person')" "the merged commit from origin/main keeps its trailer"
+e2e_expect_equal "refs/heads/$SG_BRANCH" "$(sg_git symbolic-ref -q HEAD)" "HEAD is still the job branch"
+e2e_expect_equal "" "$(sg_git status --porcelain)" "the clone is clean"
+fi
+
+if sg_run_id SG-ATTR14; then
+sg_new sg-attr14-retry-fresh
+# Source: the review (P2-1); row 39d relaunches fresh with the stage's
+# first-launch prompt after the reset, which keeps the commits, so that
+# prompt must name the failure and the fix too.
+e2e_describe "resolve attempt 1 commits fix.txt with a Claude-Session trailer and leaves an untracked notes.txt; it fails commit_attribution; attempt 2 (row 39d, fresh, the tree reset) runs the command its prompt gives and passes"
+sg_seed resolve
+fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attempt)
+if [ \$A = 1 ]; then
+$(sg_attr_commit fix.txt 'fix: a fix' 'Claude-Session: https://claude.ai/code/session_x')
+printf 'n\\n' > notes.txt
+else
+$(sg_fix_from_prompt 2)
+fi"
+sg_run
+SG_FLAGGED=$(sg_short HEAD)
+sg_expect stage_failed "commit_attribution $SG_FLAGGED"
+fe_directive "$SG_KEY-resolve-2" "d['cause_row'] = '39d'"
+sg_job "d['directive'] = '$SG_KEY-resolve-2'"
+sg_run "$SG_KEY-resolve-2"
+e2e_expect_equal "/flow:resolve" "$(head -n 1 "$E2E_BIN/claude-stdin-2.txt")" "the fresh prompt starts with the stage's command"
+e2e_expect_equal 1 "$(grep -c "commits $SG_FLAGGED " "$E2E_BIN/claude-stdin-2.txt")" "the fresh prompt names the flagged commit"
+sg_expect stage_succeeded "" "$SG_KEY-resolve-2"
+e2e_expect_equal "fix: a fix" "$(sg_git log -1 --format=%B HEAD | sed '/^$/d')" "the commit's message without the trailer"
+fi
+
+if sg_run_id SG-ATTR15; then
+sg_new sg-attr15-fix-files-cleared
+# Source: the fix is for the failure it names: a check that finds no
+# attribution line removes the fix files, so a later launch of the stage
+# gets neither the files nor the prompt line.
+e2e_describe "resolve attempt 1 fails commit_attribution; attempt 2 (row 39d) follows the prompt and passes; then a third launch of the stage (row 39) gets no fix line and no fix file"
+sg_seed resolve "" "d['sessions'] = {'resolve': '$SG_SID'}" "d['session_id'] = '$SG_SID'"
+fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attempt)
+if [ \$A = 1 ]; then
+$(sg_attr_commit fix.txt 'fix: a fix' 'Co-Authored-By: Probe <probe@example.invalid>')
+elif [ ! -e $(printf %q "$E2E_DIR/attempt-2") ]; then
+: > $(printf %q "$E2E_DIR/attempt-2")
+$(sg_fix_from_prompt 2)
+fi"
+sg_run
+sg_expect stage_failed "commit_attribution $(sg_short HEAD)"
+fe_directive "$SG_KEY-resolve-2" "d['cause_row'] = '39d'"
+sg_job "d['directive'] = '$SG_KEY-resolve-2'"
+sg_run "$SG_KEY-resolve-2"
+sg_expect stage_succeeded "" "$SG_KEY-resolve-2"
+fe_directive "$SG_KEY-resolve-3" "d['start_mode'] = 'resume'; d['cause_row'] = '39'; d['prompt_template'] = 'templates/factory/resume.prompt.md'; d['session_id'] = '$SG_SID'"
+sg_job "d['directive'] = '$SG_KEY-resolve-3'"
+sg_run "$SG_KEY-resolve-3"
+e2e_expect_equal 0 "$(grep -c 'attribution' "$E2E_BIN/claude-stdin-3.txt")" "the third prompt's attribution lines"
+e2e_expect_equal 0 "$(find "$SG_IO/in" -name 'attribution*' | wc -l | tr -d ' ')" "attribution files in in/"
 fi
 
 # ---------------------------------------------------------------- SG-REPL2
