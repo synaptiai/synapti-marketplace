@@ -910,8 +910,12 @@ sg_new sg-attr11-trailer-and-footer-forms
 # Unicode whitespace such as a no-break space included, with optional
 # whitespace before the colon; or a line that is, after optional whitespace
 # and an optional emoji, "Generated with" followed by "[Claude Code]" or
-# "Claude Code". Each form is one commit, so each must be named on its own.
-e2e_describe "a resolve worker makes seven commits, one attribution form each: a Claude-Session trailer, a space before the colon, a no-break space before the key, a lower-case claude-session with no-break spaces, the bare 'Generated with Claude Code' footer, the indented emoji footer with the bracket, and a lower-case bracket footer"
+# "Claude Code"; and (the review's P3-1) the same after leading markdown
+# list, quote or bold markers ("- ", "* ", "> ", "**"), with zero-width
+# characters and byte order marks taken out and runs of whitespace
+# collapsed, and a line that is only a https://claude.ai/code/session_ URL.
+# Each form is one commit, so each must be named on its own.
+e2e_describe "a resolve worker makes fourteen commits, one attribution form each: a Claude-Session trailer, a space before the colon, a no-break space before the key, a lower-case claude-session with no-break spaces, the bare 'Generated with Claude Code' footer, the indented emoji footer with the bracket, a lower-case bracket footer, a trailer as a list item, a quoted trailer, a bold trailer key, a zero-width space before the colon, a byte order mark before the key, a list item footer with runs of spaces, and a line that is only a Claude Code session URL"
 sg_seed resolve
 fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attr_commit f1.txt 'fix: one' 'Claude-Session: https://claude.ai/code/session_x')
 $(sg_attr_commit f2.txt 'fix: two' 'Co-Authored-By : A Person <ap@example.invalid>')
@@ -919,21 +923,34 @@ $(sg_attr_commit f3.txt 'fix: three' $'\xc2\xa0Co-Authored-By: A Person <ap@exam
 $(sg_attr_commit f4.txt 'fix: four' $'\xc2\xa0claude-session\xc2\xa0: x')
 $(sg_attr_commit f5.txt 'fix: five' 'Generated with Claude Code')
 $(sg_attr_commit f6.txt 'fix: six' '  🤖 Generated with [Claude Code](https://claude.ai/code)')
-$(sg_attr_commit f7.txt 'fix: seven' 'generated with [claude code]')"
+$(sg_attr_commit f7.txt 'fix: seven' 'generated with [claude code]')
+$(sg_attr_commit f8.txt 'fix: eight' '- Co-Authored-By: A Person <ap@example.invalid>')
+$(sg_attr_commit f9.txt 'fix: nine' '> claude-session: x')
+$(sg_attr_commit f10.txt 'fix: ten' '**Co-Authored-By:** A Person <ap@example.invalid>')
+$(sg_attr_commit f11.txt 'fix: eleven' $'Co-Authored-By\xe2\x80\x8b: A Person <ap@example.invalid>')
+$(sg_attr_commit f12.txt 'fix: twelve' $'\xef\xbb\xbfCo-Authored-By: A Person <ap@example.invalid>')
+$(sg_attr_commit f13.txt 'fix: thirteen' '*   Generated   with   [Claude Code](https://claude.com/claude-code)')
+$(sg_attr_commit f14.txt 'fix: fourteen' 'https://claude.ai/code/session_01AbCdEf')"
 sg_run
-sg_expect stage_failed "commit_attribution $(sg_short HEAD~6) $(sg_short HEAD~5) $(sg_short HEAD~4) $(sg_short HEAD~3) $(sg_short HEAD~2) $(sg_short HEAD~1) $(sg_short HEAD)"
+SG_WANT=""
+for k in 13 12 11 10 9 8 7 6 5 4 3 2 1 0; do SG_WANT="$SG_WANT $(sg_short "HEAD~$k")"; done
+sg_expect stage_failed "commit_attribution${SG_WANT}"
 fi
 
 if sg_run_id SG-ATTR12; then
 sg_new sg-attr12-ordinary-generated-with
 # Source: the review's two ordinary lines (P2-2): "generated with" and
 # "claude" in a line that is not the Claude Code footer; and the rule's
-# anchor: the footer's words after other text on the line are not the footer.
-e2e_describe "a resolve worker makes three commits whose messages say 'test(flow): fixtures regenerated with the claude stand-in', 'docs: output generated with claude-judge.sh' and 'docs: drop the Generated with Claude Code footer from the template'"
+# anchor: the footer's words after other text on the line are not the footer,
+# a list item that mentions a trailer key mid-line is not a trailer, and a
+# session URL inside a sentence is not a URL-only line.
+e2e_describe "a resolve worker makes five commits whose messages say 'test(flow): fixtures regenerated with the claude stand-in', 'docs: output generated with claude-judge.sh', 'docs: drop the Generated with Claude Code footer from the template', a list item that mentions co-authored-by: mid-line, and a sentence that holds a Claude Code session URL"
 sg_seed resolve
 fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attr_commit f1.txt 'test(flow): fixtures regenerated with the claude stand-in')
 $(sg_attr_commit f2.txt 'docs: a doc' 'docs: output generated with claude-judge.sh')
-$(sg_attr_commit f3.txt 'docs: drop the Generated with Claude Code footer from the template')"
+$(sg_attr_commit f3.txt 'docs: drop the Generated with Claude Code footer from the template')
+$(sg_attr_commit f4.txt 'fix: four' '- this drops the co-authored-by: lines the old script added')
+$(sg_attr_commit f5.txt 'fix: five' 'See https://claude.ai/code/session_01AbCdEf for the log.')"
 sg_run
 sg_expect stage_succeeded
 fi
