@@ -32,6 +32,14 @@
 #          expected (D-33), or a job.env value with a newline is written
 #   SG-F10 the spec stage may leave the goal file (one allowed list for
 #          every stage)
+#   SG-F11 the engine's repair before a relaunch after commit_attribution
+#          or stage_committed is skipped; rewrites an origin commit, a tree,
+#          a parent, an author or committer line or a message byte it should
+#          keep (a line end added); touches the working tree or index; puts
+#          back an allowed path or loses uncommitted work in a path it puts
+#          back; takes the engine's identity instead of the person's or does
+#          not sign; or moves the branch when signing or the read-back fails
+#          (SG-ATTR13 to SG-ATTR20)
 # SG-DIRTY9 (the untracked cache) is not here: on git 2.55.0 a file created
 # after the cache was filled, with its folder's mtime set back, is still
 # listed by plain `git status --untracked-files=all`, so its precondition
@@ -748,7 +756,7 @@ e2e_expect_equal 5 "$E2E_RC" "launch exit status"
 e2e_expect_equal 0 "$(sg_launches)" "claude launches"
 fi
 
-# ---------------------------------------------------------------- SG-ATTR1..SG-ATTR16
+# ---------------------------------------------------------------- SG-ATTR1..SG-ATTR20
 # The attribution check (P1-8: a worker copied the repository's
 # attribution.commit setting into its own commit message). The commits
 # checked are the worker's in this stage: from J/stage-start-head to the
@@ -1123,6 +1131,131 @@ e2e_expect_equal "second edit" "$(cat "$SG_WT/src/x.txt")" "src/x.txt in the wor
 e2e_expect_equal "$(sg_git rev-parse "$SG_H0:src/x.txt")" "$(sg_git rev-parse HEAD:src/x.txt)" "src/x.txt at HEAD is its start-head blob"
 e2e_expect_equal "src/x.txt" "$(jq -r 'select(.type == "stage_repair") | .kept_dirty[]?' "$SG_J/events.jsonl" 2>/dev/null)" "the event names the path whose uncommitted change was kept"
 e2e_expect_equal 1 "$(grep -c '^Before this run the factory added a commit that puts the files this stage may not commit back' "$E2E_BIN/claude-stdin-2.txt")" "the resume prompt's fixed sentence on the repair"
+fi
+
+# sg_person <gpg program or empty> — the person's global git config names
+# Person One, and, with a program, sets commit.gpgSign with that program;
+# the clone's own identity is removed (SG-ID1's setup), so an engine commit
+# can only take the person's identity through the job's gh gitconfig; with a
+# program, the clone's own commit.gpgsign=false (the test clone's setting) is
+# removed too, so the person's setting is the one git reads.
+sg_person() {
+  printf '[user]\n\tname = Person One\n\temail = p1@example.invalid\n' >> "$E2E_HOME/.gitconfig"
+  if [ -n "$1" ]; then
+    printf '\tsigningKey = ABCDEF\n[commit]\n\tgpgSign = true\n[gpg]\n\tprogram = %s\n' "$1" >> "$E2E_HOME/.gitconfig"
+    sg_git config --unset commit.gpgsign
+  fi
+  sg_git config --unset user.name
+  sg_git config --unset user.email
+  cp "$SG_WT/.git/config" "$SG_J/clone-config/config"
+}
+# sg_fake_gpg <ok|fail> — $E2E_DIR/gpg-<ok|fail>: a gpg stand-in that signs
+# (prints the status line git waits for and an armoured block) or fails.
+sg_fake_gpg() {
+  if [ "$1" = ok ]; then
+    printf '%s\n' '#!/bin/sh' 'cat > /dev/null' "echo '[GNUPG:] SIG_CREATED D 1 8 00 1700000000 ABCDEF' >&2" \
+      "printf '%s\\n' '-----BEGIN PGP SIGNATURE-----' '' 'ZmFrZQ==' '-----END PGP SIGNATURE-----'" > "$E2E_DIR/gpg-ok"
+  else
+    printf '%s\n' '#!/bin/sh' 'cat > /dev/null' 'echo "the stand-in signer fails" >&2' 'exit 1' > "$E2E_DIR/gpg-fail"
+  fi
+  chmod +x "$E2E_DIR/gpg-$1"
+}
+# sg_wc <commit> — W: the worker's own commit identity flags for git.
+SG_WC="-c commit.gpgsign=false -c user.name=Worker -c user.email=w@example.invalid"
+
+if sg_run_id SG-ATTR17; then
+sg_new sg-attr17-restore-identity-signing
+# Source: the lead's decision: the stage_committed repair commit has the
+# finalize commit's identity and signing, which the job's gh gitconfig
+# carries from the person's global git config (design-step D-15).
+e2e_describe "the person's global git config names Person One and signs commits with a stand-in signer; the clone has no identity of its own; open_pr attempt 1 commits a change to src/x.txt as Worker and fails stage_committed; attempt 2 (row 39d) writes out/pr.md"
+sg_seed open_pr
+fe_seed_spec "$SG_WT" "$SG_KEY"
+sg_fake_gpg ok
+sg_person "$E2E_DIR/gpg-ok"
+fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attempt)
+if [ \$A = 1 ]; then printf 'pr edit\\n' > src/x.txt && git $SG_WC commit -q -m x -- src/x.txt || exit 3; fi"
+sg_run
+sg_expect stage_failed "stage_committed src/x.txt"
+fe_directive "$SG_KEY-open_pr-2" "d['cause_row'] = '39d'"
+sg_job "d['directive'] = '$SG_KEY-open_pr-2'"
+sg_run "$SG_KEY-open_pr-2"
+sg_expect stage_succeeded "" "$SG_KEY-open_pr-2"
+e2e_expect_equal "Person One <p1@example.invalid>|Person One <p1@example.invalid>" "$(sg_git log -1 --format='%an <%ae>|%cn <%ce>' HEAD)" "the repair commit's author and committer"
+e2e_expect_equal 1 "$(sg_git cat-file commit HEAD | grep -c '^gpgsig ')" "signature headers on the repair commit"
+fi
+
+if sg_run_id SG-ATTR18; then
+sg_new sg-attr18-rewrite-signing
+# Source: the lead's decision: the rewritten commits follow commit.gpgSign
+# as the finalize commit does; the committer line is kept.
+e2e_describe "the person's global git config signs commits with a stand-in signer; resolve attempt 1 commits fix.txt as Worker with a Co-Authored-By trailer and fails commit_attribution; attempt 2 (row 39d) changes nothing"
+sg_seed resolve
+sg_fake_gpg ok
+sg_person "$E2E_DIR/gpg-ok"
+fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attempt)
+if [ \$A = 1 ]; then printf 'f\\n' > fix.txt && git add fix.txt && git $SG_WC commit -q -m 'fix: a fix' -m 'Co-Authored-By: Probe <probe@example.invalid>' || exit 3; fi"
+sg_run
+SG_OLD=$(sg_head)
+sg_expect stage_failed "commit_attribution ${SG_OLD:0:12}"
+SG_IDS=$(sg_idents HEAD)
+fe_directive "$SG_KEY-resolve-2" "d['cause_row'] = '39d'"
+sg_job "d['directive'] = '$SG_KEY-resolve-2'"
+sg_run "$SG_KEY-resolve-2"
+sg_expect stage_succeeded "" "$SG_KEY-resolve-2"
+e2e_expect_equal "$SG_IDS" "$(sg_idents HEAD)" "the rewritten commit's author and committer lines"
+e2e_expect_equal 1 "$(sg_git cat-file commit HEAD | grep -c '^gpgsig ')" "signature headers on the rewritten commit"
+fi
+
+if sg_run_id SG-ATTR19; then
+sg_new sg-attr19-rewrite-signer-fails
+# Source: the lead's decision (signing as finalize does) and the rule that a
+# repair git refuses moves nothing and is recorded: the branch keeps its
+# commits, a stage_repair_failed event names the kind, and the stage fails
+# commit_attribution as before.
+e2e_describe "the person's global git config signs commits with a stand-in signer that fails; resolve attempt 1 commits fix.txt with a Co-Authored-By trailer and fails commit_attribution; attempt 2 (row 39d) changes nothing"
+sg_seed resolve
+sg_fake_gpg fail
+sg_person "$E2E_DIR/gpg-fail"
+fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attempt)
+if [ \$A = 1 ]; then printf 'f\\n' > fix.txt && git add fix.txt && git $SG_WC commit -q -m 'fix: a fix' -m 'Co-Authored-By: Probe <probe@example.invalid>' || exit 3; fi"
+sg_run
+SG_OLD=$(sg_head)
+sg_expect stage_failed "commit_attribution ${SG_OLD:0:12}"
+fe_directive "$SG_KEY-resolve-2" "d['cause_row'] = '39d'"
+sg_job "d['directive'] = '$SG_KEY-resolve-2'"
+sg_run "$SG_KEY-resolve-2"
+sg_expect stage_failed "commit_attribution ${SG_OLD:0:12}" "$SG_KEY-resolve-2"
+e2e_expect_equal "$SG_OLD" "$(sg_head)" "HEAD (the branch did not move)"
+e2e_expect_equal "commit_attribution" "$(jq -r 'select(.type == "stage_repair_failed") | .kind' "$SG_J/events.jsonl" 2>/dev/null)" "the stage_repair_failed event's kind"
+e2e_expect_equal "" "$(sg_repairs commit_attribution)" "stage_repair events"
+fi
+
+if sg_run_id SG-ATTR20; then
+sg_new sg-attr20-rewrite-read-back
+# Source: the rule that each new commit is read back and compared before the
+# branch moves. git commit-tree turns a message byte that is not UTF-8 into
+# UTF-8 (it takes the message as Latin-1; checked on git 2.56.1), so a
+# commit whose stored message holds such a byte cannot be made again with
+# the same bytes; the repair must stop with nothing moved. The worker writes
+# that commit object with hash-object, since commit-tree would convert it.
+e2e_describe "resolve attempt 1 commits one.txt with a Co-Authored-By trailer, then two.txt with the message 'fix: two <0xff>' written as a raw commit object, and fails commit_attribution naming the first; attempt 2 (row 39d) changes nothing"
+sg_seed resolve
+fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attempt)
+if [ \$A = 1 ]; then
+$(sg_attr_commit one.txt 'fix: one' 'Co-Authored-By: Probe <probe@example.invalid>')
+printf 't\\n' > two.txt && git add two.txt && T=\$(git write-tree) && P=\$(git rev-parse HEAD) || exit 3
+C=\$(printf 'tree %s\\nparent %s\\nauthor W <w@example.invalid> 1700000000 +0000\\ncommitter W <w@example.invalid> 1700000000 +0000\\n\\nfix: two \\377\\n' \"\$T\" \"\$P\" | git hash-object -t commit -w --stdin) && git update-ref HEAD \"\$C\" || exit 3
+fi"
+sg_run
+SG_OLD=$(sg_head)
+sg_expect stage_failed "commit_attribution $(sg_short HEAD~1)"
+fe_directive "$SG_KEY-resolve-2" "d['cause_row'] = '39d'"
+sg_job "d['directive'] = '$SG_KEY-resolve-2'"
+sg_run "$SG_KEY-resolve-2"
+sg_expect stage_failed "commit_attribution $(sg_short HEAD~1)" "$SG_KEY-resolve-2"
+e2e_expect_equal "$SG_OLD" "$(sg_head)" "HEAD (the branch did not move)"
+e2e_expect_equal "commit_attribution repair_read_back" "$(jq -r 'select(.type == "stage_repair_failed") | "\(.kind) \(.reason | split(" ")[0])"' "$SG_J/events.jsonl" 2>/dev/null)" "the stage_repair_failed event's kind and reason"
 fi
 
 # ---------------------------------------------------------------- SG-REPL2

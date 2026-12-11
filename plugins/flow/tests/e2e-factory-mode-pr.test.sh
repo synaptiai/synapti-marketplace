@@ -490,6 +490,15 @@ fe_py "import _flow_attribution as A
 lines = open('$MP_BODY', encoding='utf-8').read().split('\\n')[:-1]
 print(' '.join(str(i) for i, x in enumerate(lines) if A.attribution_line(x)))"
 e2e_expect_equal "1 2 3 4 5 6 7 8 9" "$E2E_OUT" "the lines attribution_line names (0 is Closes #7) ($E2E_ERR)"
+# A filter that fails stops the block: no pr.md, the earlier one removed.
+e2e_describe "the same, with a plugin copy whose bin/flow-attribution-lines.sh exits 2"
+e2e_plugin_copy bin/flow-attribution-lines.sh '#!/bin/sh
+exit 2'
+printf 'earlier\n' > "$MP_IO/out/pr.md"
+mp_out_block PR_TITLE="Add the x switch" PR_BODY_FILE="$MP_BODY"
+e2e_expect_equal "1|FACTORY_MODE=on
+PR_FACTORY_OUT_REFUSED=attribution_filter" "$E2E_RC|$E2E_OUT" "(failing filter) exit status and stdout"
+e2e_expect_equal "" "$(ls -A "$MP_IO/out")" "(failing filter) files in out/"
 fi
 
 # ---------------------------------------------------------------- MP-SCAN1
