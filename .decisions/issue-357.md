@@ -577,6 +577,41 @@ artifacts:
   - nothing else changed)
   - then run P1
   question_id: q-20261210T212740Z-07693b
+- type: escalation-asked
+  captured_at: '2026-12-11T00:13:14Z'
+  question_id: q-20261211T001313Z-8e1606
+  blocking: 'yes'
+  class: decision
+  command: flow:start
+  situation: 'P1-8 commit_attribution no-go: the start worker read the test repo''s
+    .claude/settings.json (planted with a Co-Authored-By line) and typed that line
+    into its own git commit -m. Claude Code''s automatic'
+- type: escalation-asked
+  captured_at: '2026-12-11T00:13:14Z'
+  question_id: q-20261211T001314Z-56d104
+  blocking: 'yes'
+  class: decision
+  command: flow:start
+  situation:
+  - 'P1-8 no_ask and pr_md no-go have one cause: the probe skips the engine''s verdict
+    step between start and pr'
+  - so the goal stayed active and /flow:pr's goal gate correctly stored a blocking
+    question and
+- type: escalation-resolved
+  captured_at: '2026-12-11T00:17:58Z'
+  escalation_field: options
+  outcome:
+  - Engine post-stage check fails a stage whose new worker commits carry a Co-Authored-By
+    or Generated-with line
+  - plus a factory-mode sentence in the commit steps
+  question_id: q-20261211T001313Z-8e1606
+- type: escalation-resolved
+  captured_at: '2026-12-11T00:17:58Z'
+  escalation_field: options
+  outcome:
+  - Probe runs the engine's real verdict step
+  - with the paid judge
+  question_id: q-20261211T001314Z-56d104
 ---
 
 ## Design
