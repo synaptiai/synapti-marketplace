@@ -1034,6 +1034,8 @@ For each feedback task (in priority order):
 8. TaskUpdate(taskId, status: "completed")
 ```
 
+In factory mode (`FACTORY_MODE=on` above) a commit message carries no `Co-Authored-By:` line and no `Generated with` line. Attribution keys in a repository's `.claude` settings files (`attribution`, `includeCoAuthoredBy`) are Claude Code configuration, not a commit convention of the repository: do not copy them into a message. The engine fails a stage whose commits carry such a line.
+
 **Boy Scout pass** — after all feedback fixes:
 - Scan all modified files for lint/format/obvious issues that pass the proximity test
 - If cycle >= 2, also scan the entire file for P1/P2 issues
