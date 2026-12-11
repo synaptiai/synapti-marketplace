@@ -745,6 +745,129 @@ e2e_expect_equal 5 "$E2E_RC" "launch exit status"
 e2e_expect_equal 0 "$(sg_launches)" "claude launches"
 fi
 
+# ---------------------------------------------------------------- SG-ATTR1..SG-ATTR8
+# The attribution check (P1-8: a worker copied the repository's
+# attribution.commit setting into its own commit message). The commits
+# checked are the worker's in this stage: from J/stage-start-head to the
+# HEAD before the finalize commit, less what origin/<base> and
+# origin/<job branch> already hold. Expected details are built here from the
+# commit ids the scenario made: the 12-character prefix of each commit with a
+# marked line, oldest first.
+sg_attr_commit() {   # <file> <message lines...> — worker-script lines for one commit
+  local f="$1" m=""; shift
+  for x in "$@"; do m="$m -m $(printf '%q' "$x")"; done
+  printf 'printf "%%s\\n" %q >> %q && git add -- %q && git -c commit.gpgsign=false commit -q%s || exit 3\n' \
+    "$f" "$f" "$f" "$m"
+}
+sg_short() { sg_git rev-parse "$1" | cut -c1-12; }
+
+if sg_run_id SG-ATTR1; then
+sg_new sg-attr1-trailer
+# Source: the P1-8 finding (the trailer the probe planted in
+# .claude/settings.json attribution.commit, typed into the worker's commit).
+e2e_describe "a resolve worker commits fix.txt with a Co-Authored-By trailer; the stage fails commit_attribution naming that commit, and no finalize commit is made"
+sg_seed resolve
+fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attr_commit fix.txt 'fix: a fix' 'Co-Authored-By: Probe <probe@example.invalid>')"
+sg_run
+sg_expect stage_failed "commit_attribution $(sg_short HEAD)"
+e2e_expect_equal "fix: a fix" "$(sg_git log -1 --format=%s)" "HEAD is the worker's commit (no finalize commit on top)"
+fi
+
+if sg_run_id SG-ATTR2; then
+sg_new sg-attr2-generated-with
+# Source: the Claude Code footer form "🤖 Generated with [Claude Code](<url>)".
+e2e_describe "a resolve worker's commit body ends with the Generated with [Claude Code] footer"
+sg_seed resolve
+fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attr_commit fix.txt 'fix: a fix' '🤖 Generated with [Claude Code](https://claude.com/claude-code)')"
+sg_run
+sg_expect stage_failed "commit_attribution $(sg_short HEAD)"
+fi
+
+if sg_run_id SG-ATTR3; then
+sg_new sg-attr3-lower-case
+# Source: the rule (case-insensitive, after optional leading whitespace).
+e2e_describe "a resolve worker's trailer is written '  co-authored-by: someone <s@example.invalid>' (lower case, two leading spaces)"
+sg_seed resolve
+fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attr_commit fix.txt 'fix: a fix' '  co-authored-by: someone <s@example.invalid>')"
+sg_run
+sg_expect stage_failed "commit_attribution $(sg_short HEAD)"
+fi
+
+if sg_run_id SG-ATTR4; then
+sg_new sg-attr4-earlier-commit
+# Source: the rule (every commit of the stage, not HEAD alone).
+e2e_describe "a resolve worker makes two commits: the first carries a Co-Authored-By trailer, the second (HEAD) is clean"
+sg_seed resolve
+fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attr_commit one.txt 'fix: one' 'Co-Authored-By: Probe <probe@example.invalid>')
+$(sg_attr_commit two.txt 'fix: two')"
+sg_run
+sg_expect stage_failed "commit_attribution $(sg_short HEAD~1)"
+fi
+
+if sg_run_id SG-ATTR5; then
+sg_new sg-attr5-clean
+# Source: the rule (a commit with no marked line passes).
+e2e_describe "a resolve worker commits fix.txt with a plain message"
+sg_seed resolve
+fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attr_commit fix.txt 'fix: a fix' 'The body says why.')"
+sg_run
+sg_expect stage_succeeded
+fi
+
+if sg_run_id SG-ATTR6; then
+sg_new sg-attr6-mid-sentence
+# Source: the rule (a co-authored-by line must start with it; a Generated
+# with line must name Claude after it).
+e2e_describe "a resolve worker's commit body mentions co-authored-by: lines mid-sentence and has a 'Generated with a script' line"
+sg_seed resolve
+fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attr_commit fix.txt 'fix: a fix' 'This drops the co-authored-by: lines the old script added.' 'Generated with a script.')"
+sg_run
+sg_expect stage_succeeded
+fi
+
+if sg_run_id SG-ATTR7; then
+sg_new sg-attr7-engine-commits
+# Source: the rule (the engine's own finalize and verdict commits never trip
+# it); design-step D-14 (a relaunch keeps J/stage-start-head, so the first
+# attempt's finalize commit is inside the second attempt's range).
+e2e_describe "build attempt 1 commits code and a journal note and leaves no evidence: the engine makes its finalize commit and the stage fails verdict_bundle_missing; attempt 2 (cause row 39d, the start head kept) writes only the evidence and passes, with the attempt-1 finalize commit inside its range"
+sg_seed build
+fe_seed_spec "$SG_WT" "$SG_KEY"
+sg_prep_goal active
+fe_worker_says "worker-result=$SG_OK" worker-outputs=none "worker-script=$(sg_attempt)
+if [ \$A = 1 ]; then
+$(sg_attr_commit code.txt 'feat: code')
+printf 'a build note\n' >> $SG_JOURNAL
+$(sg_goal_lines)
+else
+$(sg_evidence_lines)
+fi"
+fe_verdict_says PASS
+sg_run
+sg_expect stage_failed verdict_bundle_missing
+e2e_expect_equal "chore(flow): record journal and goal for #7" "$(sg_git log -1 --format=%s)" "attempt 1's last commit is the finalize commit"
+fe_directive "$SG_KEY-build-2" "d['cause_row'] = '39d'"
+sg_job "d['directive'] = '$SG_KEY-build-2'"
+sg_run "$SG_KEY-build-2"
+sg_expect stage_succeeded "" "$SG_KEY-build-2"
+e2e_expect_equal "chore(flow): record goal verdict for #7" "$(sg_git log -1 --format=%s)" "the verdict commit on top"
+fi
+
+if sg_run_id SG-ATTR8; then
+sg_new sg-attr8-base-commits
+# Source: the rule (commits origin/<base> holds are other people's, not the
+# worker's); a resolve stage merges origin/<base> into the job branch.
+e2e_describe "main gains a commit with a Co-Authored-By trailer after the clone was made; the clone fetches it; the resolve worker merges origin/main"
+sg_seed resolve
+_fe_in_scratch sh -c 'cd "$1" && printf "m\n" > m.txt && git add m.txt && git -c commit.gpgsign=false commit -q -m "feat: m" -m "Co-Authored-By: A Person <ap@example.invalid>"' _ "$E2E_REPO" \
+  || _e2e_result fail "the commit on main"
+sg_git fetch -q origin
+fe_worker_says "worker-result=$SG_OK" "worker-script=git -c commit.gpgsign=false merge -q --no-ff --no-edit origin/main || exit 3"
+sg_run
+sg_expect stage_succeeded
+e2e_expect_equal 1 "$(sg_git log --format=%B HEAD | grep -c 'Co-Authored-By: A Person')" "the job branch's history holds the merged commit's trailer"
+fi
+
 # ---------------------------------------------------------------- SG-REPL2
 if sg_run_id SG-REPL2; then
 sg_new sg-repl2-replaced-blob
