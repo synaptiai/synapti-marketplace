@@ -501,6 +501,46 @@ PR_FACTORY_OUT_REFUSED=attribution_filter" "$E2E_RC|$E2E_OUT" "(failing filter) 
 e2e_expect_equal "" "$(ls -A "$MP_IO/out")" "(failing filter) files in out/"
 fi
 
+# ---------------------------------------------------------------- MP-OUT4
+if mp_run MP-OUT4; then
+_flow_test_begin "PR_FACTORY_OUT reads the body as markdown and splits it at every line end, as the engine's check does (MP-OUT4)"
+fe_new mp-out4-markdown-and-cr
+# Source: the review's P3-2 and P3-4 and the lead's rules: one rule for the
+# check, P1 and this filter; a line is read as markdown (leading block
+# markers, then every *, _ and ` taken out) before the anchored rules, and a
+# CR LF, a lone CR or a lone LF each end a line. The expected pr.md is built
+# by hand: the eight marked lines and the line after the lone CR are
+# dropped, the ordinary lines kept, and the block then removes the CR.
+e2e_describe "job 7's clone in a valid worker context; a body file holding Closes #7, the eight markdown forms of SG-ATTR23, a line 'Notes<CR>Co-Authored-By: A Person <ap@example.invalid>', and three ordinary lines with underscores and asterisks"
+mp_seed
+MP_BODY="$E2E_DIR/body.md"
+printf '%s\n' 'Closes #7' \
+  '_Co-Authored-By: A Person <ap@example.invalid>_' \
+  '*Co-Authored-By: A Person <ap@example.invalid>*' \
+  $'\xf0\x9f\xa4\x96 **Generated with [Claude Code](https://claude.com/claude-code)**' \
+  '__Co-Authored-By__: A Person <ap@example.invalid>' \
+  '*Claude-Session*: https://claude.ai/code/session_x' \
+  '+ Co-Authored-By: A Person <ap@example.invalid>' \
+  '1. Co-Authored-By: A Person <ap@example.invalid>' \
+  '- [ ] Co-Authored-By: A Person <ap@example.invalid>' \
+  $'Notes\rCo-Authored-By: A Person <ap@example.invalid>' \
+  'Renames the snake_case field co_authored_by.' \
+  'Lists the files with the a* glob.' \
+  '- [ ] check the __init__ file' > "$MP_BODY"
+printf 'body file:\n%s\n' "$(cat "$MP_BODY")" | _e2e_art
+mp_out_block PR_TITLE="Add the x switch" PR_BODY_FILE="$MP_BODY"
+e2e_expect_equal "0|FACTORY_MODE=on
+PR_FACTORY_OUT=out/pr.md" "$E2E_RC|$E2E_OUT" "exit status and stdout"
+e2e_expect_equal '<!-- factory-pr job=issue-7-j1 -->
+# Add the x switch
+
+Closes #7
+Notes
+Renames the snake_case field co_authored_by.
+Lists the files with the a* glob.
+- [ ] check the __init__ file' "$(cat "$MP_IO/out/pr.md" 2>/dev/null)" "out/pr.md"
+fi
+
 # ---------------------------------------------------------------- MP-SCAN1
 if mp_run MP-SCAN1; then
 _flow_test_begin "pr.md's steps 9, 10, 11, 12 and 13, Phase 3 and Phase 4 steps 1-6 each carry their factory-mode sentence (MP-SCAN1)"
