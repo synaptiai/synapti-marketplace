@@ -359,8 +359,10 @@ that moment, those that exist; a relaunch keeps the head and adds the origin com
 a spec or open_pr stage, the commits since then may change only that
 stage's allowed paths, else the stage fails `stage_committed <paths>`. After the first build of a job,
 they must change a path outside the allowed paths, else `build_no_commits`; a later build of the same
-job is not counted, and its goal check carries that case. The baseline is written only when the stage
-is entered, not at a relaunch, so a failed attempt's commits are not taken as a new start.
+job is not counted, and its goal check carries that case. The start head is taken anew only at a
+launch whose cause row is `first` or `52e`, or when the file is missing or names another stage. Every
+other relaunch keeps the head and rewrites only the exclude list, so a failed attempt's commits are
+not taken as a new start.
 
 ## Attribution lines in worker commits
 
@@ -378,6 +380,19 @@ optional emoji, `Generated with` followed by `[Claude Code]` or `Claude Code`, s
 "generated with" and "claude" in any other way (such as "fixtures regenerated with the claude
 stand-in"), does not count. The check runs before the finalize
 commit, so the engine's own commits (finalize and verdict) are never the ones it fails on.
+
+A relaunch keeps the start head, so the flagged commits stay in range and a retry would fail on them
+again. On this failure the engine therefore writes a fix into `J/in-copies`, which the next launch
+copies to `in/`: `attribution-fix.sh` and, for each flagged commit, `attribution-msg-<commit>.txt`
+holding its message without the attribution lines. The next launch's prompt, the resume prompt or the
+fresh one after a reset, names the commits and tells the worker to run
+`sh "$FLOW_FACTORY_IO/in/attribution-fix.sh"` once. The script makes each flagged commit again with
+its cleaned message, and each later commit of the stage again on top, keeping every tree, parent
+(a merge keeps its second parent), author and date; it then moves the branch with `git update-ref`, so
+HEAD stays on the job branch and the working tree and index are not touched. Commits before the start
+head or held by origin are left as they are. An earlier attempt's finalize commit is made again with its
+own message and tree, and the next finalize commit sees the same dirty paths as before. A check that
+finds no attribution line, and a launch that takes a new start head, remove the fix files.
 
 ## The finalize commit
 

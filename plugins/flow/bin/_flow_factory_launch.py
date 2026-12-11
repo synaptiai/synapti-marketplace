@@ -830,6 +830,63 @@ def feedback_path(paths, n):
     return os.path.join(_job_dir(paths, n), "in-copies", "verdict-feedback.md")
 
 
+# The fix a commit_attribution failure leaves for the next launch of the
+# stage, in J/in-copies (so in/ at that launch): the script, filled from
+# templates/factory/attribution-fix.sh, and for each flagged commit its
+# message without the attribution lines.
+ATTR_FIX_NAME = "attribution-fix.sh"
+ATTR_MSG = re.compile(r"^attribution-msg-([0-9a-f]{40,64})\.txt$")
+
+
+def clear_attribution_fix(paths, n):
+    """Remove the attribution fix files from J/in-copies."""
+    copies = os.path.join(_job_dir(paths, n), "in-copies")
+    try:
+        names = os.listdir(copies)
+    except FileNotFoundError:
+        return
+    for name in names:
+        if name == ATTR_FIX_NAME or ATTR_MSG.match(name):
+            _unlink_quiet(os.path.join(copies, name))
+
+
+def write_attribution_fix(paths, n, start, exclude, found):
+    """After a commit_attribution failure: the fix files in J/in-copies (the
+    earlier ones removed first). found is fgit.attribution_messages's list;
+    start and exclude are the commits the script leaves alone. A message
+    byte that is not UTF-8 is written as U+FFFD."""
+    clear_attribution_fix(paths, n)
+    copies = os.path.join(_job_dir(paths, n), "in-copies")
+    _real_dir(copies)
+    for sha, message in found:
+        _atomic_write(os.path.join(copies, f"attribution-msg-{sha}.txt"),
+                      message.encode("utf-8", "replace").decode("utf-8"))
+    with open(os.path.join(ff.PLUGIN_ROOT, "templates", "factory", ATTR_FIX_NAME), encoding="utf-8") as f:
+        text = f.read()
+    ids = [x for x in [start] + list(exclude) if re.fullmatch(r"[0-9a-f]{40,64}", x)]
+    _atomic_write(os.path.join(copies, ATTR_FIX_NAME), text.replace("{not}", " ".join(ids)))
+
+
+def attribution_prompt_line(in_dir):
+    """The prompt line for a launch whose in/ holds the attribution fix
+    (empty when it does not): why the last run failed, the commits, and the
+    one command that removes the lines."""
+    if not os.path.isfile(os.path.join(in_dir, ATTR_FIX_NAME)):
+        return ""
+    try:
+        names = os.listdir(in_dir)
+    except OSError:
+        names = []
+    shas = sorted(m.group(1)[:12] for m in (ATTR_MSG.match(x) for x in names) if m)
+    return ("The stage's last run failed because commits " + " ".join(shas) + " have an attribution line in "
+            "their message (a Co-Authored-By or Claude-Session trailer, or the Claude Code \"Generated with\" "
+            "footer), and the factory does not accept those. Before anything else, run "
+            "`sh \"$FLOW_FACTORY_IO/in/attribution-fix.sh\"` once, from the clone: it removes those lines from "
+            "those commits' messages and changes nothing else (each commit keeps its changes, parents and "
+            "author, and the working tree and index stay as they are). Do not edit the history any other way, "
+            "and add no such line to a commit.")
+
+
 def pending_verdict_check(paths, n, job):
     """At every build launch, after rewrite_in (and _fresh_tree on a fresh
     launch), before the worker starts (design-step D-28, A verdict commit
@@ -972,7 +1029,7 @@ def prompt_unfilled(plugin, directive, job):
     return None
 
 
-def render_prompt(plugin, directive, job, question_line="", outputs_line="", verdict_line=""):
+def render_prompt(plugin, directive, job, question_line="", outputs_line="", verdict_line="", attribution_line=""):
     """The prompt text: the stage template for a fresh launch, {issue},
     {job_key} and {pr} replaced from job.json by exact replacement of those
     three strings only (design-step D-23), with a line naming the snapshot
@@ -983,7 +1040,9 @@ def render_prompt(plugin, directive, job, question_line="", outputs_line="", ver
     that holds another placeholder is not expanded. outputs_line and
     verdict_line fill {outputs_line} (the out/ files the launch removed) and
     {verdict_line} (in/verdict-feedback.md is there), design-step D-13 and
-    D-28; each line is dropped when empty."""
+    D-28; each line is dropped when empty. attribution_line
+    (attribution_prompt_line) fills {attribution_line} of a resume, and is
+    added after the template of a fresh launch, as the snapshot line is."""
     snap = directive.get("snapshot_ref")
     snapshot_line = f"Edits from an earlier session are kept in {snap}." if snap else ""
     if directive["start_mode"] == "resume":
@@ -993,6 +1052,7 @@ def render_prompt(plugin, directive, job, question_line="", outputs_line="", ver
                  "{snapshot_line}": snapshot_line,
                  "{outputs_line}": outputs_line,
                  "{verdict_line}": verdict_line,
+                 "{attribution_line}": attribution_line,
                  "{question_line}": question_line}
         out = []
         for line in text.splitlines():
@@ -1010,8 +1070,9 @@ def render_prompt(plugin, directive, job, question_line="", outputs_line="", ver
     # string: any other {name} in the template stays as it is.
     for k, v in _fresh_fills(job).items():
         text = text.replace(k, v)
-    if snapshot_line:
-        text = text + ("" if text.endswith("\n") or not text else "\n") + snapshot_line + "\n"
+    for extra in (snapshot_line, attribution_line):
+        if extra:
+            text = text + ("" if text.endswith("\n") or not text else "\n") + extra + "\n"
     return text
 
 
@@ -1258,6 +1319,10 @@ def _claim_worker(paths, n, job_key, did, stage, directive, job, record, fetch=N
     # removed before rewrite_in copies J/in-copies to in/ (design-step D-28).
     if stage == "build" and directive.get("cause_row") == "first":
         _unlink_quiet(feedback_path(paths, n))
+    # A stage entered anew takes a new start head, so an earlier attribution
+    # fix no longer applies.
+    if directive.get("cause_row") in BASELINE_ROWS:
+        clear_attribution_fix(paths, n)
     # in/ first: a refusal there leaves the tree as it was, so a retry
     # still finds the dirty tree and snapshots it.
     try:
@@ -1607,7 +1672,9 @@ class Launcher:
             if os.path.isfile(os.path.join(job["io_dir"], "in", "verdict-feedback.md")):
                 verdict_line = ("The factory's verdict judge did not pass the last attempt; its reply is in "
                                 "in/verdict-feedback.md. Read it before you write the evidence files again.")
-        _atomic_write(prompt_path, render_prompt(plugin, directive, job, question_line, outputs_line, verdict_line))
+        attribution_line = attribution_prompt_line(os.path.join(job["io_dir"], "in"))
+        _atomic_write(prompt_path, render_prompt(plugin, directive, job, question_line, outputs_line, verdict_line,
+                                                 attribution_line))
         self.questions_at_start(job)
         self.stream = os.path.join(self.rdir, self.did + ".stream.jsonl")
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
@@ -1981,9 +2048,15 @@ class Launcher:
         start = read_stage_start(self.paths, n, stage)
         if start is None:
             return "stage_start_head_missing"
-        marked = fgit.attribution_commits(F, clone, copy_dir, start, read_stage_exclude(self.paths, n, stage))
-        if marked:
-            return "commit_attribution " + " ".join(marked)
+        exclude = read_stage_exclude(self.paths, n, stage)
+        found = fgit.attribution_messages(F, clone, copy_dir, start, exclude)
+        if found:
+            # The next launch's prompt names the failure and the fix
+            # (attribution_prompt_line): a relaunch keeps the start head, so
+            # without it a retry fails on the same commits.
+            write_attribution_fix(self.paths, n, start, exclude, found)
+            return "commit_attribution " + " ".join(sha[:12] for sha, _ in found)
+        clear_attribution_fix(self.paths, n)
         flagged = fgit.index_flagged(F, clone, copy_dir)
         if flagged:
             return "index_flags " + " ".join(flagged)

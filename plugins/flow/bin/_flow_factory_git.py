@@ -578,18 +578,30 @@ def attribution_line(line):
     return bool(_ATTR_TRAILER.match(line) or _ATTR_FOOTER.match(line))
 
 
-def attribution_commits(fdir, clone, copy_dir, start, exclude=()):
-    """The 12-character prefixes, oldest first, of the commits reachable from
-    HEAD and not from start or any of the exclude commits whose message has
-    an attribution line (attribution_line)."""
+def attribution_messages(fdir, clone, copy_dir, start, exclude=()):
+    """(commit id, message without its attribution lines), oldest first, for
+    each commit reachable from HEAD and not from start or any of the exclude
+    commits whose message has an attribution line (attribution_line). The
+    message keeps every other line; trailing empty lines are dropped and it
+    ends with one newline."""
     out = _must(fdir, ["log", "-z", "--reverse", "--format=%H%n%B", "HEAD", "--not", start] + list(exclude),
                 clone, copy_dir)
     found = []
     for entry in out.split("\0"):
         sha, _, message = entry.partition("\n")
-        if sha and any(attribution_line(x) for x in message.split("\n")):
-            found.append(sha.strip()[:12])
+        lines = message.split("\n")
+        if sha.strip() and any(attribution_line(x) for x in lines):
+            kept = [x for x in lines if not attribution_line(x)]
+            while kept and not kept[-1].strip():
+                kept.pop()
+            found.append((sha.strip(), "\n".join(kept) + "\n"))
     return found
+
+
+def attribution_commits(fdir, clone, copy_dir, start, exclude=()):
+    """The 12-character prefixes, oldest first, of the commits
+    attribution_messages names."""
+    return [sha[:12] for sha, _ in attribution_messages(fdir, clone, copy_dir, start, exclude)]
 
 
 def index_flagged(fdir, clone, copy_dir):
