@@ -745,7 +745,7 @@ e2e_expect_equal 5 "$E2E_RC" "launch exit status"
 e2e_expect_equal 0 "$(sg_launches)" "claude launches"
 fi
 
-# ---------------------------------------------------------------- SG-ATTR1..SG-ATTR10
+# ---------------------------------------------------------------- SG-ATTR1..SG-ATTR12
 # The attribution check (P1-8: a worker copied the repository's
 # attribution.commit setting into its own commit message). The commits
 # checked are the worker's in this stage: from J/stage-start-head to the
@@ -901,6 +901,39 @@ fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attr_commit fix.txt 'f
 sg_run
 sg_expect stage_succeeded
 e2e_expect_equal 1 "$(jq '.exclude | length' "$SG_J/stage-start-head")" "commits in the exclude list"
+fi
+
+if sg_run_id SG-ATTR11; then
+sg_new sg-attr11-trailer-and-footer-forms
+# Source: the rule as the review states it (P2-2, P2-3): a trailer key
+# (Co-Authored-By or Claude-Session, any case) after optional whitespace,
+# Unicode whitespace such as a no-break space included, with optional
+# whitespace before the colon; or a line that is, after optional whitespace
+# and an optional emoji, "Generated with" followed by "[Claude Code]" or
+# "Claude Code". Each form is one commit, so each must be named on its own.
+e2e_describe "a resolve worker makes seven commits, one attribution form each: a Claude-Session trailer, a space before the colon, a no-break space before the key, a lower-case claude-session with no-break spaces, the bare 'Generated with Claude Code' footer, the indented emoji footer with the bracket, and a lower-case bracket footer"
+sg_seed resolve
+fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attr_commit f1.txt 'fix: one' 'Claude-Session: https://claude.ai/code/session_x')
+$(sg_attr_commit f2.txt 'fix: two' 'Co-Authored-By : A Person <ap@example.invalid>')
+$(sg_attr_commit f3.txt 'fix: three' $'\xc2\xa0Co-Authored-By: A Person <ap@example.invalid>')
+$(sg_attr_commit f4.txt 'fix: four' $'\xc2\xa0claude-session\xc2\xa0: x')
+$(sg_attr_commit f5.txt 'fix: five' 'Generated with Claude Code')
+$(sg_attr_commit f6.txt 'fix: six' '  🤖 Generated with [Claude Code](https://claude.ai/code)')
+$(sg_attr_commit f7.txt 'fix: seven' 'generated with [claude code]')"
+sg_run
+sg_expect stage_failed "commit_attribution $(sg_short HEAD~6) $(sg_short HEAD~5) $(sg_short HEAD~4) $(sg_short HEAD~3) $(sg_short HEAD~2) $(sg_short HEAD~1) $(sg_short HEAD)"
+fi
+
+if sg_run_id SG-ATTR12; then
+sg_new sg-attr12-ordinary-generated-with
+# Source: the review's two ordinary lines (P2-2): "generated with" and
+# "claude" in a line that is not the Claude Code footer.
+e2e_describe "a resolve worker makes two commits whose messages say 'test(flow): fixtures regenerated with the claude stand-in' and 'docs: output generated with claude-judge.sh'"
+sg_seed resolve
+fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attr_commit f1.txt 'test(flow): fixtures regenerated with the claude stand-in')
+$(sg_attr_commit f2.txt 'docs: a doc' 'docs: output generated with claude-judge.sh')"
+sg_run
+sg_expect stage_succeeded
 fi
 
 # ---------------------------------------------------------------- SG-REPL2
