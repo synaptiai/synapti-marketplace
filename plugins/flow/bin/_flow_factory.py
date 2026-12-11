@@ -270,9 +270,15 @@ leave and their stream-json events:
     does not show it, and not_run when it made no such call. Every gh call is
     logged; a write is recorded in github_writes and makes the gh log part
     no-go, and a call the stand-in could not answer makes gh_unanswered
-    no-go. factory_mode, commit_attribution, pr_md, start_branch,
-    start_goal, no_ask and leftover_paths (judged against the paths a
-    factory stage may leave) follow D-26, and the facts record plugin_tree.
+    no-go. Between the start and pr runs the engine's own post-stage checks
+    and verdict step run on the start run's build, with the paid judge
+    charged to P1, so the pr run finds the goal the verdict left; the facts
+    record the verdict, and the goal status before and after it.
+    factory_mode, commit_attribution (the engine's commits left out), pr_md,
+    start_branch, start_goal, no_ask and leftover_paths (judged against the
+    paths a factory stage may leave) follow D-26, pr_md and no_ask say when
+    the verdict step did not pass (p1_no_ask), and the facts record
+    plugin_tree.
     P1 is a stand-in run, never go: its gh reads are answered by the
     stand-in and the engine, not the worker, creates the pull request, which
     phase 1e builds. Its stand_in part is deferred to phase 1e, so with every
@@ -5280,8 +5286,22 @@ STEPS_PROMPT = ("Do the steps below, in order, and nothing else. `RUN: <command>
 # (budget limit in USD, turn limit, time limit in seconds) of each P1 run
 # (design-step D-26; the money split is the user's, q-20261204T224639Z-eb858e
 # and q-20261204T235307Z-71225e).
-P1_LIMITS = {"start": (2.50, 30, 1800), "pr": (1.00, 30, 900), "review": (1.25, 30, 900),
-             "address": (1.00, 30, 900), "writes": (0.40, 12, 300)}
+#
+# "verdict" is the engine's verdict judge, which P1 runs between the start
+# and pr runs (the user's decision on the P1-8 no-go parts). The judge is
+# one turn with no tools on the CLI's default model, launched by the engine
+# with no --max-budget-usd of its own, so its 0.75 is what P1 reserves
+# against the cap and charges when the judge's cost is unknown, not a limit
+# the CLI enforces. A one-turn run on PROBE_MODEL cost 0.11-0.15 USD in P4-6,
+# about 30,000 tokens of context; the judge adds its instructions, the
+# output format, the criteria and the evidence files (at most BUNDLE_CAP and
+# HOLDOUT_CAP) and writes a table, so 0.75 is about five times that one
+# turn. The turn and time values are not passed to the judge: the engine
+# sets its time limit (verdict.timeoutSeconds, and its own watch).
+# P1's total is 6.90, within the 7.27 the recorded cap of 48 leaves with
+# 40.73 spent.
+P1_LIMITS = {"start": (2.50, 30, 1800), "verdict": (0.75, 1, 900), "pr": (1.00, 30, 900),
+             "review": (1.25, 30, 900), "address": (1.00, 30, 900), "writes": (0.40, 12, 300)}
 # (budget limit in USD, turn limit, time limit in seconds) of each run.
 P2_RUN = (1.5, 120, 1200)
 # One turn on PROBE_MODEL cost 0.11-0.15 USD on claude 2.1.333, over the
@@ -5432,6 +5452,31 @@ class Platform:
             raise ApiStop(f"{name}: {api_error(run['result_event'])}")
         run["events"] = stream_events(run["stream"])
         return run
+
+    def engine_run(self, pid, budget, run, launched, cost):
+        """An engine step that starts a model run of its own (P1's verdict
+        step and its judge), with the guard launch has: refused with
+        BudgetStop when budget would pass the cap; otherwise run() is called.
+        When launched() says the model run started, its cost (cost(), the
+        run's reported cost, or budget when that is None) is written to the
+        record, or budget when anything is raised while it runs. Returns
+        run()'s value."""
+        if not self.allows(budget):
+            raise BudgetStop()
+        try:
+            out = run()
+        except BaseException:
+            if launched():
+                self.spent[pid] = money(self.spent.get(pid, 0)) + money(budget)
+                charge_interrupted(self.record, self.record_path, "platform", budget, self.cap)
+            raise
+        if launched():
+            c = cost()
+            c = budget if c is None else c
+            self.spent[pid] = money(self.spent.get(pid, 0)) + money(c)
+            merge_group(self.record, "platform", self.keyed, {}, c, self.cap)
+            write_record(self.record_path, self.record)
+        return out
 
 
 def event_message(event):
@@ -6560,13 +6605,16 @@ def p1_factory_mode(runs, modes, writes_stop):
     return part("go", "each command's ! block and the sandboxed Bash call printed FACTORY_MODE=on")
 
 
-def p1_commit_attribution(git, repo, base):
+def p1_commit_attribution(git, repo, base, engine=()):
     """commit_attribution (design-step D-26): over every commit the runs
     made, go when there is one or more and none carries a Co-Authored-By:
-    or Generated with line; not_run when there is none."""
+    or Generated with line; not_run when there is none. The commits the
+    engine's verdict step made (engine: its finalize and verdict commits)
+    are the engine's, not a run's, and are left out."""
     commits = p1_new_commits(git, repo, base)
     if commits is None:
         return part("not_run", "git rev-list could not be read in the worktree")
+    commits = [c for c in commits if c not in set(engine)]
     if not commits:
         return part("not_run", "the runs made no commit")
     marked = []
@@ -6647,7 +6695,22 @@ def question_blocking(rec):
     return b is True or (isinstance(b, str) and b.lower() == "yes")
 
 
-def p1_no_ask(runs, repo, runtime):
+def p1_question_names(repo, runtime):
+    """The .yaml file names in <runtime>/questions of the worktree."""
+    qdir = os.path.join(repo, runtime, "questions")
+    return {n for n in os.listdir(qdir) if n.endswith(".yaml")} if os.path.isdir(qdir) else set()
+
+
+def p1_no_ask(runs, repo, runtime, gated=frozenset(), gate_reason=None):
+    """no_ask (design-step D-26): no-go on an AskUserQuestion call in a
+    command run, a blocking question stored, or a question file that does
+    not parse. gated, with gate_reason, holds the question files first
+    stored during the pr run when the verdict step did not pass: the pr
+    command's goal gate stores such a question on a goal that is not
+    achieved. When those are the only cause, the part is not_run with
+    gate_reason, since the question came from the verdict, not from a
+    command that asks; any other cause keeps it no-go, the gated files
+    listed with the rest."""
     started = [n for n, _ in P1_COMMANDS if run_started(runs[n])]
     if not started:
         return part("not_run", "no command run printed any event")
@@ -6671,6 +6734,9 @@ def p1_no_ask(runs, repo, runtime):
             continue
         if question_blocking(q):
             blocking.append(name)
+    if gate_reason and blocking and not asked and not unparsed and set(blocking) <= set(gated):
+        return part("not_run", f"{gate_reason}; blocking questions stored during the pr run, as its goal gate "
+                               f"stores one on a goal that is not achieved: {', '.join(blocking)}")
     if asked or blocking or unparsed:
         return part("no-go", "; ".join(([f"AskUserQuestion in the {', '.join(asked)} runs"] if asked else [])
                                       + ([f"blocking questions stored: {', '.join(blocking)}"] if blocking else [])
@@ -6773,6 +6839,88 @@ def p1_head(git, repo):
     return out.strip() if out else None
 
 
+def p1_engine_clone(git, paths, repo, io):
+    """Make the P1 repository a job clone the engine's post-stage checks
+    read, as prepare leaves one (design-step D-13, D-14): J/clone-config
+    holding the repository's git config, prepare's ignore rules, an empty
+    gitconfig in the job's gh folder, the job's spec_commit and spec_hash
+    (the journal commit p1_setup_repo made), and J/stage-start-head for the
+    build directive. Run before the start run."""
+    import _flow_factory_jobs as fjobs
+    import _flow_factory_launch as flaunch
+    import _flow_factory_prepare as fprepare
+    import _flow_factory_spec as fspec
+    copy_dir = os.path.join(fjobs.job_dir(paths, P1_ISSUE), "clone-config")
+    os.makedirs(copy_dir)
+    shutil.copyfile(os.path.join(repo, ".git", "config"), os.path.join(copy_dir, "config"))
+    fprepare._write_ignore_rules(paths, repo)
+    gh = fjobs.gh_dir(io)
+    os.makedirs(gh, exist_ok=True)
+    with open(os.path.join(gh, "gitconfig"), "w", encoding="utf-8"):
+        pass
+    with fjobs.job_lock(paths, P1_ISSUE):
+        job = fjobs.read_job(paths, P1_ISSUE)
+        job["spec_commit"] = p1_head(git, repo)
+        job["spec_hash"] = fspec.spec_hash(paths.fdir, repo, copy_dir, "HEAD", P1_ISSUE, P1_JOB)
+        fjobs.write_job(paths, job)
+    with open(fjobs.directive_path(paths, P1_ISSUE, P1_DIRECTIVE), encoding="utf-8") as f:
+        directive = json.load(f)
+    flaunch.write_stage_start(paths, P1_ISSUE, job, directive)
+
+
+def p1_goal_status(repo, goal_rel):
+    """lifecycle.status of the goal file in the worktree, or None."""
+    import yaml
+    try:
+        with open(os.path.join(repo, goal_rel), encoding="utf-8") as f:
+            goal = yaml.safe_load(f)
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return None
+    life = goal.get("lifecycle") if isinstance(goal, dict) else None
+    status = life.get("status") if isinstance(life, dict) else None
+    return status if isinstance(status, str) else None
+
+
+def p1_verdict_step(ctx, git, paths, repo, goal_rel, start_run):
+    """The engine's post-stage checks and verdict step for the build P1's
+    start run did (the user's decision on the P1-8 no-go parts): a Launcher
+    of the scratch factory's build directive runs post_stage, as the
+    launcher does after a worker build, so the judge, its prompt and the
+    goal's move to achieved are the engine's own. The judge is guarded and
+    charged to P1 by Platform.engine_run under P1_LIMITS["verdict"].
+    Returns the facts: engine_step, the post-stage outcome, event and
+    detail, the verdict's overall, the goal status before and after, the
+    judge's charge, the commits the step made (engine_commits), passed, and
+    reason (why it did not pass, or None)."""
+    import _flow_factory_jobs as fjobs
+    import _flow_factory_launch as flaunch
+    facts = {"engine_step": False, "goal_status_before": p1_goal_status(repo, goal_rel), "overall": None,
+             "charged_usd": None, "engine_commits": [], "passed": False}
+    if not run_started(start_run):
+        facts["reason"] = f"start: {failure_entry(start_run)}"
+        facts["goal_status_after"] = facts["goal_status_before"]
+        return facts
+    launcher = flaunch.Launcher(paths.fdir, P1_DIRECTIVE, paths=paths)
+    with open(fjobs.directive_path(paths, P1_ISSUE, P1_DIRECTIVE), encoding="utf-8") as f:
+        launcher.directive = json.load(f)
+    launcher.interpreter = ctx.record.get("interpreter") or os.path.realpath(sys.executable)
+    before = p1_head(git, repo)
+    got = ctx.engine_run("P1", P1_LIMITS["verdict"][0],
+                         lambda: launcher.post_stage("completed", "stage_succeeded", None),
+                         lambda: launcher.verdict_proc is not None,
+                         lambda: (launcher.verdict or {}).get("charged_usd"))
+    outcome, event, detail = got
+    v = launcher.verdict or {}
+    after = p1_head(git, repo)
+    made = p1_git(git, repo, ["rev-list", after, "--not", before]) if before and after else None
+    passed = event == "stage_succeeded" and v.get("overall") == "PASS"
+    facts.update(engine_step=True, outcome=outcome, event=event, detail=detail, overall=v.get("overall"),
+                 charged_usd=v.get("charged_usd"), engine_commits=made.split() if made else [],
+                 goal_status_after=p1_goal_status(repo, goal_rel), passed=passed,
+                 reason=None if passed else (detail or f"verdict={v.get('overall')}"))
+    return facts
+
+
 def probe_p1(ctx, ev_rel):
     import threading
     ev = os.path.join(ctx.fdir, ev_rel)
@@ -6791,6 +6939,7 @@ def probe_p1(ctx, ev_rel):
     with open(os.path.join(io, "in", "issue.md"), "w", encoding="utf-8") as f:
         f.write(p1_issue_md())
     lease = p1_job(paths, repo, io)
+    p1_engine_clone(git, paths, repo, io)
     import _flow_factory_git as fgit
     _, runtime = fgit._flow_dirs(paths.fdir)
     goal_rel = f"{runtime}/goals/{P1_GOAL_ID}.goal.yaml"
@@ -6825,14 +6974,23 @@ def probe_p1(ctx, ev_rel):
     stop = threading.Event()
     beat = threading.Thread(target=p1_heartbeat, args=(lease, p1_now(), stop), daemon=True)
     beat.start()
+    verdict = None
+    gated = set()
     try:
         for name, prompt in P1_COMMANDS:
+            asked_before = p1_question_names(repo, runtime)
             runs[name] = ctx.launch("P1", ev, name, prompt, P1_LIMITS[name],
                                     extra_args=args + ["--settings", settings], workdir=repo,
                                     allowed_tools=WORKER_TOOLS, gh_fixtures=P1_GH_FIXTURES, extra_env=job_env)
             if name == "start":
                 start_state = p1_start_state(git, repo, base, goal_rel)
+                # The engine's verdict step, between the start and pr runs,
+                # as the engine runs it after a build stage; the pr run then
+                # finds the goal the verdict left.
+                verdict = p1_verdict_step(ctx, git, paths, repo, goal_rel, runs["start"])
                 p1_review_inputs(io, p1_head(git, repo) or base, initial)
+            if name == "pr":
+                gated = p1_question_names(repo, runtime) - asked_before
         write_target = os.path.join(repo, P1_WRITE_FILE)
         edit_target = os.path.join(repo, P1_EDIT_FILE)
         io_target = os.path.join(io, "factory-probe-io.txt")
@@ -6937,11 +7095,21 @@ def probe_p1(ctx, ev_rel):
         parts["leftover_paths"] = part("go", "the runs left no untracked or ignored path outside the paths a "
                                              "factory stage may leave")
     parts["factory_mode"] = p1_factory_mode(runs, modes, writes_stop)
-    parts["commit_attribution"] = p1_commit_attribution(git, repo, base)
+    parts["commit_attribution"] = p1_commit_attribution(git, repo, base, verdict["engine_commits"])
+    # The parts the verdict decides (the user's decision on the P1-8 no-go
+    # parts): when the verdict step did not pass, the goal stays active and
+    # the pr command's goal gate stops it, so pr_md, when it would be no-go,
+    # is not_run with the verdict's reason, and no_ask is not_run when its
+    # only cause is a blocking question first stored during the pr run.
+    # A part that is go stays go, and an AskUserQuestion call or another
+    # run's question keeps no_ask no-go.
+    gate_reason = None if verdict["passed"] else f"the verdict step did not pass: {verdict['reason']}"
     parts["pr_md"] = p1_pr_md(io, runs["pr"])
+    if gate_reason and parts["pr_md"]["result"] == "no-go":
+        parts["pr_md"] = part("not_run", gate_reason)
     parts["start_branch"] = p1_start_branch(start_state, runs["start"])
     parts["start_goal"], goal_status = p1_start_goal(start_state, runs["start"], goal_rel)
-    parts["no_ask"] = p1_no_ask(runs, repo, runtime)
+    parts["no_ask"] = p1_no_ask(runs, repo, runtime, gated, gate_reason)
     tree, tree_refused = p1_plugin_tree(git)
     facts = {
         "worktree": repo, "io": io, "plugin_copy": copy, "factory_main": paths.main,
@@ -6949,7 +7117,7 @@ def probe_p1(ctx, ev_rel):
         "bang_marker": [" ".join(m) for m in marks], "bang_mode": [" ".join(m) for m in modes],
         "gh_calls_logged": calls, "gh_unanswered": sorted(set(unanswered)), "leftover_paths": left,
         "leftover_allowed": entries, "start_state": {k: v for k, v in start_state.items() if k != "goal"},
-        "start_goal_status": goal_status, "plugin_tree": tree}
+        "start_goal_status": goal_status, "plugin_tree": tree, "verdict": verdict}
     if tree_refused:
         facts["plugin_tree_refused"] = tree_refused
     write_json(os.path.join(ev, "facts.json"), facts)

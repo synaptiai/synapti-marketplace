@@ -1409,7 +1409,10 @@ def cmd_report(argv):
 # ---------------------------------------------------------------- launcher
 
 class Launcher:
-    def __init__(self, fdir, did):
+    def __init__(self, fdir, did, paths=None):
+        """paths, when given, are the factory's paths, used in place of the
+        ones jobs.resolve finds from the working directory (the P1 probe
+        runs the post-stage checks on its scratch factory this way)."""
         m = DIRECTIVE_ID.match(did)
         if not m:
             raise Refused("directive_id_invalid")
@@ -1452,7 +1455,7 @@ class Launcher:
         # by its heartbeat thread alike: the job-lock bookkeeping is per
         # process, so two threads must not hold it at once.
         self.mutex = threading.Lock()
-        self.paths = jobs.resolve(create=False)
+        self.paths = paths if paths is not None else jobs.resolve(create=False)
         if os.path.realpath(self.paths.fdir) != os.path.realpath(fdir):
             raise Refused(f"factory_dir_mismatch marker={fdir} current={self.paths.fdir}")
         self.rdir = _results_dir(self.paths, self.n)
