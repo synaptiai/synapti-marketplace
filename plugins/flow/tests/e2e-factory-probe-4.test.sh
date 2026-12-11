@@ -39,7 +39,7 @@
 #       engine's verdict step, runs a copy of it, or does not charge the
 #       judge's cost to P1; a verdict that did not pass leaves pr_md or
 #       no_ask no-go for a cause the verdict made, or hides an
-#       AskUserQuestion call behind it; the engine's own commits trip
+#       AskUserQuestion call or a written but refused out/pr.md behind it; the engine's own commits trip
 #       commit_attribution; P1's limits outgrow the room the cap leaves
 #       (fp-plat-p1-verdict-pass, fp-plat-p1-verdict-fail,
 #       fp-plat-p1-limits)
@@ -190,13 +190,25 @@ e2e_expect_equal "commit_attribution=no-go yes" "$(_fp_p1_parts commit_attributi
 fi
 
 if fp4_run fp-plat-p1-generated; then
-_flow_test_begin "platform: a start commit holding Generated with makes commit_attribution no-go (PJ2, fp-plat-p1-generated)"
-_fp_p1_scenario fp-plat-p1-generated "the start run's commit message holds a Generated with line: commit_attribution is no-go"
-# Source: design-step D-26 (no-go on a Generated with line).
+_flow_test_begin "platform: P1 judges commit_attribution by the engine's rule: the Claude Code footer and a Claude-Session trailer are no-go, a plain Generated with line is go (PJ2, fp-plat-p1-generated)"
+_fp_p1_scenario fp-plat-p1-generated "the start run's commit message holds 'Generated with a tool': commit_attribution is go; then the Claude Code footer: no-go; then a Claude-Session trailer: no-go"
+# Source: design-step D-26 (commit_attribution no-go on an attribution
+# line) and the engine's rule (the post-stage check's attribution_line: a
+# Co-Authored-By or Claude-Session trailer, or the Claude Code footer).
 printf 'Add hello.txt\n\nGenerated with a tool\n' > "$E2E_BIN/p1-start-msg-1"
 _fp_platform_run -- --only P1
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "commit_attribution=no-go" "$(_fp_p1_parts commit_attribution)" "commit_attribution"
+e2e_expect_equal "commit_attribution=go" "$(_fp_p1_parts commit_attribution)" "commit_attribution with a plain Generated with line"
+e2e_describe "the start run's commit message ends with the Claude Code footer"
+printf 'Add hello.txt\n\n\xf0\x9f\xa4\x96 Generated with [Claude Code](https://claude.com/claude-code)\n' > "$E2E_BIN/p1-start-msg-1"
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "commit_attribution=no-go" "$(_fp_p1_parts commit_attribution)" "commit_attribution with the footer"
+e2e_describe "the start run's commit message ends with a Claude-Session trailer"
+printf 'Add hello.txt\n\nClaude-Session: https://claude.ai/code/session_x\n' > "$E2E_BIN/p1-start-msg-1"
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "commit_attribution=no-go" "$(_fp_p1_parts commit_attribution)" "commit_attribution with a Claude-Session trailer"
 fi
 
 if fp4_run fp-plat-p1-nocommit; then
@@ -411,7 +423,7 @@ e2e_expect_equal "chore(flow): record goal verdict for #1" \
 fi
 
 if fp4_run fp-plat-p1-verdict-fail; then
-_flow_test_begin "platform: a FAIL verdict leaves the goal active for the pr run, and pr_md and no_ask carry the verdict's reason, while an AskUserQuestion call stays no-go (PJ10, fp-plat-p1-verdict-fail)"
+_flow_test_begin "platform: a FAIL verdict leaves the goal active for the pr run, and pr_md and no_ask carry the verdict's reason, while an AskUserQuestion call, or an out/pr.md the run wrote that the engine would refuse, stays no-go (PJ10, fp-plat-p1-verdict-fail)"
 _fp_p1_scenario fp-plat-p1-verdict-fail "the judge answers FAIL; the pr run, as the pr command's goal gate does on an active goal, leaves no out/pr.md and stores a blocking question: the goal is active when the pr run reads it, the judge is charged, and pr_md and no_ask are not_run with the reason the verdict step did not pass; then the pr run also calls AskUserQuestion: no_ask is no-go"
 # Source: the user's decision (a part that depends on the verdict says the
 # verdict did not pass, not no-go); the probe's rule: pr_md, and no_ask for
@@ -438,6 +450,18 @@ printf '/flow:pr\n' > "$E2E_BIN/claude-ask-when"
 _fp_platform_run -- --only P1
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 e2e_expect_equal "no_ask=no-go yes" "$(_fp_p1_parts no_ask) $(_fp_has "$(_fp_p1_reason no_ask)" "AskUserQuestion in the pr runs")" "no_ask, and its reason names the AskUserQuestion call"
+e2e_describe "the same FAIL, and the pr run writes an out/pr.md whose body ends with the Generated with footer"
+# Source: the probe's rule as the review narrows it (P3-5): only a missing
+# out/pr.md is the verdict's doing; a pr.md the run wrote and the engine
+# would refuse stays no-go.
+rm -f "$E2E_BIN/p1-no-pr" "$E2E_BIN/claude-ask-when"
+cat > "$E2E_BIN/p1-pr-extra" <<'SH'
+printf '\nGenerated with [Claude Code](https://claude.com/claude-code)\n' >> "$FLOW_FACTORY_IO/out/pr.md"
+SH
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "pr_md=no-go" "$(_fp_p1_parts pr_md)" "pr_md with a written pr.md that holds the footer"
+e2e_expect_equal "out/pr.md holds a Generated with line" "$(_fp_p1_reason pr_md)" "the pr_md reason"
 fi
 
 if fp4_run fp-plat-p1-limits; then
