@@ -17,7 +17,9 @@
 #   LA6  a fresh launch passes --resume, or a resume passes --session-id or a
 #        slash-command prompt (RM3)
 #   LA7  a first fresh launch keeps a dirty tree, or the snapshot loses the
-#        untracked file
+#        untracked file; a fresh prompt carries text after its slash command,
+#        so the command's argument parse reads an empty issue or PR number
+#        (LA7, LA7r); in/snapshot.md is missing, or a stale one is kept
 #   LA8  a resumed run is charged the session total (RM4)
 #   LA9  the overshoot is not held back (old rule or a halves cap), or a
 #        killed run is charged only its limit (G3, A.10)
@@ -126,7 +128,7 @@
 # Amounts are compared in whole cents (or tenths of a cent) through jq, so
 # 1.2 and 1.20 compare equal and a float's last digit does not matter.
 #
-# LA_ONLY=<id> (LA1 ... LA25, LA-S1 ... LA-S6, SB-L1 ... SB-L24, SB-L5b, SB-L7d, SB-L18b, LA-ATTR1,
+# LA_ONLY=<id> (LA1 ... LA25, LA7r, LA-S1 ... LA-S6, SB-L1 ... SB-L24, SB-L5b, SB-L7d, SB-L18b, LA-ATTR1,
 # LA-RENDER1 ... LA-RENDER4, LA-TPL1, or e.g. LA9vi; SB-L15's cases run with SB-L14) runs only that
 # scenario; several ids separated by spaces run each of them. An id that names no scenario fails the file.
 
@@ -228,6 +230,46 @@ la_env_value() { sed -n "s/^$2=//p" "$E2E_BIN/claude-env-$1.txt" 2>/dev/null | h
 la_block() { awk -v n="$1" '$0 == "--- start" { k++; next } k == n' "$E2E_BIN/claude-script.out" 2>/dev/null; }
 
 la_launches() { if [ -f "$E2E_BIN/claude-launches.log" ]; then wc -l < "$E2E_BIN/claude-launches.log" | tr -d ' '; else echo 0; fi; }
+
+# la_note_script — worker-script lines that write, for the directive
+# running, the clone's git status to $E2E_DIR/status-<id>.txt and
+# in/snapshot.md (or the word absent) to $E2E_DIR/note-<id>.txt. The worker
+# stand-in runs it in place of the platform stand-in, which would run the
+# slash command's whole command file.
+la_note_script() {
+  printf '%s\n' "git status --porcelain > $E2E_DIR/status-\$FLOW_FACTORY_DIRECTIVE.txt" \
+    "if [ -e \"\$FLOW_FACTORY_IO/in/snapshot.md\" ]; then cat \"\$FLOW_FACTORY_IO/in/snapshot.md\"; else echo absent; fi > $E2E_DIR/note-\$FLOW_FACTORY_DIRECTIVE.txt"
+}
+
+# la_expect_template_prompt <template> <sed expression> <n> — the prompt of
+# start n is the shipped template with the sed expression applied, byte for
+# byte (the expected text comes from the shipped file, not the launcher).
+la_expect_template_prompt() {
+  sed "$2" "$E2E_PLUGIN_DIR/templates/factory/$1" > "$E2E_DIR/want-prompt-$3.txt"
+  e2e_expect_equal "" "$(cmp "$E2E_DIR/want-prompt-$3.txt" "$E2E_BIN/claude-stdin-$3.txt" 2>&1)" "the prompt of start $3 is $1 filled, byte for byte"
+}
+
+# la_parse_arg <command.md> <variable> <n> — run the argument parse of the
+# shipped command file (the lines from `_RAW="$ARGUMENTS"` to the first
+# `esac` of the fence that holds it) with $ARGUMENTS replaced, as Claude Code
+# replaces it, by the text of start n's prompt after the command word and its
+# space, with the prompt's trailing line end trimmed (Claude Code trims the
+# argument string; a trailing LF left in would itself fail the digits test).
+# Prints the variable's value to E2E_OUT.
+la_parse_arg() {
+  e2e_fence "$E2E_PLUGIN_DIR/commands/$1" '_RAW="$ARGUMENTS"' \
+    | awk 'index($0, "_RAW=\"$ARGUMENTS\"") == 1 { p = 1 } p { print } p && /^esac/ { exit }' > "$E2E_DIR/parse.sh.raw"
+  python3 - "$E2E_DIR/parse.sh.raw" "$E2E_BIN/claude-stdin-$3.txt" "$2" > "$E2E_DIR/parse.sh" <<'LAPARSE'
+import sys
+code = open(sys.argv[1], encoding="utf-8").read()
+prompt = open(sys.argv[2], encoding="utf-8").read().rstrip("\n")
+arg = prompt.split(" ", 1)[1] if " " in prompt else ""
+sys.stdout.write(code.replace("$ARGUMENTS", arg) + 'printf "%s" "$' + sys.argv[3] + '"\n')
+LAPARSE
+  { printf 'argument parse of %s run on start %s prompt:\n' "$1" "$3"; cat "$E2E_DIR/parse.sh"; } | _e2e_art
+  E2E_OUT=$(bash "$E2E_DIR/parse.sh" 2>&1)
+  printf '%s=%s\n' "$2" "$E2E_OUT" | _e2e_art
+}
 
 LA_SUCCESS='{"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0.05}'
 
@@ -395,16 +437,20 @@ LA_F=$(fe_factory_dir); LA_J="$LA_F/jobs/issue-7"
 LA_WT=$(la_jq "$LA_J/job.json" .worktree)
 printf 'edited\n' > "$LA_WT/a.txt"
 printf 'new\n' > "$LA_WT/new.txt"
-la_plugin 'RUN: true'
-fe_worker_says "claude-script=echo '--- start'; git status --porcelain"
+fe_worker_says "worker-result=$LA_SUCCESS" "worker-script=$(la_note_script)"
 la_launch
 e2e_expect_line "LAUNCHED directive=$LA_ID"
 la_wait
 LA_REF=refs/flow-factory/issue-7/snapshot-1
 e2e_expect_equal edited "$(_fe_in_scratch git -C "$LA_WT" show "$LA_REF:a.txt" 2>&1)" "a.txt in $LA_REF"
 e2e_expect_equal new "$(_fe_in_scratch git -C "$LA_WT" show "$LA_REF:new.txt" 2>&1)" "new.txt in $LA_REF"
-e2e_expect_equal "" "$(la_block 1)" "git status at the start of launch 1"
-e2e_expect_equal 1 "$(grep -cxF "Edits from an earlier session are kept in $LA_REF." "$E2E_BIN/claude-stdin-1.txt")" "prompt names the snapshot"
+e2e_expect_equal "" "$(cat "$E2E_DIR/status-$LA_ID.txt" 2>&1)" "git status at the start of launch 1"
+# The shipped build template, filled: a fresh prompt is the template and
+# nothing after it, so the slash command's argument is the issue number.
+la_expect_template_prompt build.prompt.md 's/{issue}/7/' 1
+e2e_expect_equal "Edits from an earlier session are kept in $LA_REF." "$(cat "$E2E_DIR/note-$LA_ID.txt" 2>&1)" "in/snapshot.md as the worker reads it"
+la_parse_arg start.md ISSUE_NUM 1
+e2e_expect_equal 7 "$E2E_OUT" "ISSUE_NUM that start.md's argument parse reads from the prompt"
 e2e_expect_equal "$LA_REF" "$(la_jq "$LA_J/directives/$LA_ID.json" .snapshot_ref)" "directive snapshot_ref"
 # The job's record lists the snapshot as the engine's own snapshots do
 # ({ref, k, reason, at}), and a snapshot event carries the whole list, so the
@@ -414,6 +460,37 @@ e2e_expect_equal "$LA_SNAP_WANT" "$(jq -c '[.snapshots[]? | {ref, k, reason}]' "
 e2e_expect_equal yes "$(jq -r 'if (.snapshots | length) == 1 and (.snapshots[0].at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}")) then "yes" else "no" end' "$LA_J/job.json" 2>&1)" "job.json snapshot has a UTC time"
 e2e_expect_equal "$LA_SNAP_WANT" "$(jq -c 'select(.type == "snapshot") | [.snapshots[] | {ref, k, reason}]' "$LA_J/events.jsonl" 2>&1)" "one snapshot event with the whole list"
 e2e_expect_equal "$LA_REF 1 fresh launch of $LA_ID" "$(jq -r 'select(.type == "snapshot") | "\(.ref) \(.k) \(.reason)"' "$LA_J/events.jsonl" 2>&1)" "snapshot event names the ref"
+fi
+
+# ---------------------------------------------------------------- LA7r
+# Source: the review's P2 and the lead's decision (option A): a fresh prompt
+# is the stage template and nothing after it; the snapshot ref goes to
+# in/snapshot.md. Row 39d's directive carries the job's last snapshot ref
+# (create_directive in _flow_factory_next.py), and the tree is clean at the
+# launch because the engine reset it after the failed stage.
+if la_run LA7r; then
+fe_new la7r-rework-39d-snapshot
+e2e_describe "job issue-7-j1 in rework with pr 12 and one snapshot; its directive is a row 39d fresh relaunch naming that snapshot, and the clone is clean"
+LA_RW=issue-7-j1-rework-2
+LA_REF=refs/flow-factory/issue-7/snapshot-1
+la_seed "d['state'] = 'rework'; d['pr'] = 12; d['directive'] = '$LA_RW'; d['snapshots'] = [{'ref': '$LA_REF', 'k': 1, 'reason': 'stage failed', 'at': '2026-11-16T00:00:00Z'}]"
+fe_directive "$LA_RW" "d['cause_row'] = '39d'; d['snapshot_ref'] = '$LA_REF'"
+fe_worker_says "worker-result=$LA_SUCCESS" "worker-script=$(la_note_script)"
+la_launch "$LA_RW"
+e2e_expect_line "LAUNCHED directive=$LA_RW"
+la_wait "$LA_RW"
+la_expect_template_prompt rework.prompt.md 's/{pr}/12/' 1
+e2e_expect_equal "Edits from an earlier session are kept in $LA_REF." "$(cat "$E2E_DIR/note-$LA_RW.txt" 2>&1)" "in/snapshot.md as the worker reads it"
+la_parse_arg address.md PR_NUM 1
+e2e_expect_equal 12 "$E2E_OUT" "PR_NUM that address.md's argument parse reads from the prompt"
+# The next fresh launch has no snapshot ref: the earlier note is not kept.
+la_next_directive issue-7-j1-rework-3 "d['cause_row'] = '39d'"
+la_launch issue-7-j1-rework-3
+e2e_expect_line "LAUNCHED directive=issue-7-j1-rework-3"
+la_wait issue-7-j1-rework-3
+e2e_expect_equal absent "$(cat "$E2E_DIR/note-issue-7-j1-rework-3.txt" 2>&1)" "in/snapshot.md at the next fresh launch, which has no snapshot ref"
+e2e_expect_equal no "$([ -e "$LA_J/in-copies/snapshot.md" ] && echo yes || echo no)" "the engine's copy J/in-copies/snapshot.md is there"
+la_expect_template_prompt rework.prompt.md 's/{pr}/12/' 2
 fi
 
 # ---------------------------------------------------------------- LA8
