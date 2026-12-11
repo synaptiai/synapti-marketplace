@@ -47,7 +47,7 @@ Commands cannot preload skills from frontmatter, so each command with Required S
 | brainstorming | dispatched | 450 | Generate 2-4 distinct approaches with trade-off analysis across simplicity, flexibility, performance, eff... |
 | branch-and-task-management | dispatched | 547 | Create feature branches with naming conventions, load full issue context and impact analysis, and decompo... |
 | capability-discovery | dispatched | 556 | Discover available agents, skills, quality commands (lint, test, typecheck), tech stack, verification cap... |
-| change-classification | dispatched | 592 | Classify code changes as in-context, uncertain, or out-of-context using primary signals (branch diff, iss... |
+| change-classification | dispatched | 598 | Classify code changes as in-context, uncertain, or out-of-context using primary signals (branch diff, iss... |
 | code-quality-principles | ambient | 587 | Enforce code quality through the Boy Scout Rule (leave code better than found), secret-free commits, prod... |
 | code-review-methodology | dispatched | 598 | Conduct two-stage code review: Stage 1 verifies spec compliance (criterion-to-code mapping), Stage 2 eval... |
 | convention-enforcement | dispatched | 435 | Validate git conventions (commit messages, branch naming, PR format, issue linkage) by detecting project-... |
