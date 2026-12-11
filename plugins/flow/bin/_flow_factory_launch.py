@@ -705,8 +705,6 @@ STAGE_OUT_FILES = {
     "review": ("review-body.md", "resolution-marker.md"),
     "rework": ("resolution.md", "replies.jsonl", "replies/"),
 }
-# The stages whose launch records J/stage-start-head (design-step D-14).
-BASELINE_STAGES = ("spec", "open_pr", "build")
 # A baseline is written anew only at a launch with one of these cause rows.
 BASELINE_ROWS = ("first", "52e")
 JOB_ENV_NAMES = ("FLOW_FACTORY_JOB_KEY", "FLOW_FACTORY_ISSUE", "FLOW_FACTORY_BRANCH", "FLOW_FACTORY_GOAL_ID")
@@ -762,31 +760,55 @@ def stage_start_path(paths, n):
     return os.path.join(_job_dir(paths, n), "stage-start-head")
 
 
-def read_stage_start(paths, n, stage):
-    """The head J/stage-start-head records for stage, or None when the file
-    is missing, unreadable or names another stage."""
+def _read_stage_file(paths, n, stage):
     try:
         data = _read_json_or_raise(stage_start_path(paths, n))
     except (ValueError, OSError):
         return None
     if not isinstance(data, dict) or data.get("stage") != stage or not isinstance(data.get("head"), str):
         return None
-    return data["head"]
+    return data
+
+
+def read_stage_start(paths, n, stage):
+    """The head J/stage-start-head records for stage, or None when the file
+    is missing, unreadable or names another stage."""
+    data = _read_stage_file(paths, n, stage)
+    return None if data is None else data["head"]
+
+
+def read_stage_exclude(paths, n, stage):
+    """The commit ids J/stage-start-head records as other people's for stage
+    (its exclude list; [] for a file written without one)."""
+    data = _read_stage_file(paths, n, stage) or {}
+    ex = data.get("exclude")
+    return [x for x in ex if isinstance(x, str) and re.fullmatch(r"[0-9a-f]{40,64}", x)] if isinstance(ex, list) \
+        else []
 
 
 def write_stage_start(paths, n, job, directive):
-    """J/stage-start-head for spec, open_pr and build (design-step D-14):
-    written at a launch whose cause_row is first or 52e, or when the file is
-    missing or names another stage; a relaunch keeps it."""
+    """J/stage-start-head for every worker stage (design-step D-14): the
+    clone's HEAD and, as exclude, the commits refs/remotes/origin/<base>
+    and refs/remotes/origin/<job branch> name in the clone, those that
+    exist. Written at a launch whose cause_row is first or 52e, or when the
+    file is missing or names another stage; a relaunch keeps it."""
     stage = directive["stage"]
-    if stage not in BASELINE_STAGES:
-        return
     if directive.get("cause_row") not in BASELINE_ROWS and read_stage_start(paths, n, stage) is not None:
         return
     clone = job["worktree"]
     copy_dir = os.path.join(_job_dir(paths, n), "clone-config")
     head = fgit._must(paths.fdir, ["rev-parse", "--verify", "-q", "HEAD^{commit}"], clone, copy_dir).strip()
-    _atomic_write(stage_start_path(paths, n), json.dumps({"stage": stage, "head": head}) + "\n")
+    exclude = []
+    for name in (job.get("base"), job.get("branch")):
+        if not isinstance(name, str) or not name:
+            continue
+        rc, out, err = fgit.git(paths.fdir, ["rev-parse", "--verify", "-q", f"refs/remotes/origin/{name}^{{commit}}"],
+                                clone, clone=clone, copy_dir=copy_dir)
+        if rc == 0 and out.strip() and out.strip() not in exclude:
+            exclude.append(out.strip())
+        elif rc != 1:
+            raise fgit.GitFailed(f"git rev-parse {ff.exit_text(rc, ff.first_text(err))}")
+    _atomic_write(stage_start_path(paths, n), json.dumps({"stage": stage, "head": head, "exclude": exclude}) + "\n")
 
 
 def verdict_dir(paths, n, did=None):
@@ -1891,7 +1913,8 @@ class Launcher:
 
     def stage_checks(self, outcome, event):
         """Steps (0)-(5) of design-step D-13, under the job lock: (0) the
-        branch, (1) the committed paths of spec and open_pr, (2) the index
+        branch, (1) the committed paths of spec and open_pr and, for every
+        stage, no attribution line in the worker's commits, (2) the index
         flags, (3) the finalize commit, (4) the clean tree and the ignored
         config-loading files, (5) the stage's outputs (skipped by the probe
         scratch directive). (outcome, event, detail)."""
@@ -1943,6 +1966,15 @@ class Launcher:
             bad = [p for p in fgit.committed_paths(F, clone, copy_dir, start) if not fgit.is_allowed(p, allowed)]
             if bad:
                 return "stage_committed " + " ".join(bad)
+        # The worker's commits in this stage (from the stage's start head to
+        # HEAD before the finalize commit, less the commits origin held at
+        # that start) carry no attribution line.
+        start = read_stage_start(self.paths, n, stage)
+        if start is None:
+            return "stage_start_head_missing"
+        marked = fgit.attribution_commits(F, clone, copy_dir, start, read_stage_exclude(self.paths, n, stage))
+        if marked:
+            return "commit_attribution " + " ".join(marked)
         flagged = fgit.index_flagged(F, clone, copy_dir)
         if flagged:
             return "index_flags " + " ".join(flagged)

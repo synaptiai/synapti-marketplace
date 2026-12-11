@@ -353,12 +353,26 @@ never by prefix.
 
 ## Committed paths
 
-For the spec, open_pr and build stages the launcher records the HEAD a stage began at in
-`J/stage-start-head`. After a spec or open_pr stage, the commits since then may change only that
+For every worker stage the launcher records the HEAD a stage began at in `J/stage-start-head`, with
+the commits the clone's `refs/remotes/origin/<base>` and `refs/remotes/origin/<job branch>` name at
+that moment, those that exist. After a spec or open_pr stage, the commits since then may change only that
 stage's allowed paths, else the stage fails `stage_committed <paths>`. After the first build of a job,
 they must change a path outside the allowed paths, else `build_no_commits`; a later build of the same
 job is not counted, and its goal check carries that case. The baseline is written only when the stage
 is entered, not at a relaunch, so a failed attempt's commits are not taken as a new start.
+
+## Attribution lines in worker commits
+
+The worker's commits in a stage are the commits reachable from HEAD, read before the finalize commit,
+and not from the stage's start head or from either origin commit recorded with it. Since a relaunch
+keeps the start head, they include an earlier attempt's commits and that attempt's finalize commit,
+whose message has no attribution line. The commits a merge of the base branch brings in are left
+out, so another person's trailer there does not count. A commit whose message has a line that starts,
+after optional spaces or tabs, with `Co-Authored-By:` in any case, or a line holding `Generated with`
+and, after it, `Claude` (in any case, such as `🤖 Generated with [Claude Code](<url>)`), fails the
+stage `commit_attribution <commit>...`, each commit by its first 12 characters, oldest first. A line
+that mentions co-authored-by after other text does not count. The check runs before the finalize
+commit, so the engine's own commits (finalize and verdict) are never the ones it fails on.
 
 ## The finalize commit
 
@@ -371,7 +385,10 @@ has the same author and signing as the worker's own commits. A failed commit fai
 `finalize_failed <git's first error line>`.
 
 Worker commits follow the repository's rules: the worker's settings file sets
-`"attribution": {"commit": "", "pr": ""}`, so Claude Code adds no attribution line.
+`"attribution": {"commit": "", "pr": ""}`, so Claude Code adds no attribution line, and the commands'
+factory mode tells the worker not to type one either: attribution keys in a repository's `.claude`
+settings files are Claude Code configuration, not a commit convention. The post-stage check above
+fails a stage whose commits still carry one.
 
 ## The verdict step
 

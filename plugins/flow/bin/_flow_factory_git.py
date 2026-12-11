@@ -560,6 +560,33 @@ def committed_paths(fdir, clone, copy_dir, start, head="HEAD"):
     return byte_sorted(set(_record_paths(out, True)))
 
 
+# A commit message line that is an attribution line: a Co-Authored-By
+# trailer (after optional leading whitespace, any case), or a line holding
+# "Generated with" and, after it, "Claude" (the Claude Code footer, such as
+# "Generated with [Claude Code](<url>)").
+_ATTR_TRAILER = re.compile(r"[ \t]*co-authored-by:", re.IGNORECASE)
+_ATTR_FOOTER = re.compile(r"generated with.*claude", re.IGNORECASE)
+
+
+def attribution_line(line):
+    """Whether one commit message line is an attribution line."""
+    return bool(_ATTR_TRAILER.match(line) or _ATTR_FOOTER.search(line))
+
+
+def attribution_commits(fdir, clone, copy_dir, start, exclude=()):
+    """The 12-character prefixes, oldest first, of the commits reachable from
+    HEAD and not from start or any of the exclude commits whose message has
+    an attribution line (attribution_line)."""
+    out = _must(fdir, ["log", "-z", "--reverse", "--format=%H%n%B", "HEAD", "--not", start] + list(exclude),
+                clone, copy_dir)
+    found = []
+    for entry in out.split("\0"):
+        sha, _, message = entry.partition("\n")
+        if sha and any(attribution_line(x) for x in message.split("\n")):
+            found.append(sha.strip()[:12])
+    return found
+
+
 def index_flagged(fdir, clone, copy_dir):
     """The paths of the clone's own index whose `git ls-files -v` tag is S
     (skip-worktree) or lower case (assume-unchanged), in byte order."""
