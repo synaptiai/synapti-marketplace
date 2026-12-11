@@ -6611,10 +6611,13 @@ def p1_factory_mode(runs, modes, writes_stop):
 
 def p1_commit_attribution(git, repo, base, engine=()):
     """commit_attribution (design-step D-26): over every commit the runs
-    made, go when there is one or more and none carries a Co-Authored-By:
-    or Generated with line; not_run when there is none. The commits the
-    engine's verdict step made (engine: its finalize and verdict commits)
-    are the engine's, not a run's, and are left out."""
+    made, go when there is one or more and none carries an attribution line
+    by the engine's own rule (the post-stage check's attribution_line: a
+    Co-Authored-By or Claude-Session trailer, or the Claude Code footer);
+    not_run when there is none. The commits the engine's verdict step made
+    (engine: its finalize and verdict commits) are the engine's, not a
+    run's, and are left out."""
+    import _flow_factory_git as fgit
     commits = p1_new_commits(git, repo, base)
     if commits is None:
         return part("not_run", "git rev-list could not be read in the worktree")
@@ -6626,8 +6629,7 @@ def p1_commit_attribution(git, repo, base, engine=()):
         message = p1_git(git, repo, ["log", "-1", "--format=%B", c])
         if message is None:
             return part("not_run", f"git log could not read commit {c}")
-        lines = [ln for ln in message.splitlines()
-                 if ln.lower().startswith("co-authored-by:") or "Generated with" in ln]
+        lines = [ln for ln in message.split("\n") if fgit.attribution_line(ln)]
         if lines:
             marked.append(f"{c[:12]} ({lines[0].strip()[:120]})")
     if marked:
@@ -7110,14 +7112,19 @@ def probe_p1(ctx, ev_rel):
     parts["commit_attribution"] = p1_commit_attribution(git, repo, base, verdict["engine_commits"])
     # The parts the verdict decides (the user's decision on the P1-8 no-go
     # parts): when the verdict step did not pass, the goal stays active and
-    # the pr command's goal gate stops it, so pr_md, when it would be no-go,
-    # is not_run with the verdict's reason, and no_ask is not_run when its
+    # the pr command's goal gate stops it, so pr_md, when it is no-go because
+    # the pr run left no out/pr.md, is not_run with the verdict's reason, and
+    # no_ask is not_run when its
     # only cause is a blocking question first stored during the pr run.
     # A part that is go stays go, and an AskUserQuestion call or another
     # run's question keeps no_ask no-go.
     gate_reason = None if verdict["passed"] else f"the verdict step did not pass: {verdict['reason']}"
     parts["pr_md"] = p1_pr_md(io, runs["pr"])
-    if gate_reason and parts["pr_md"]["result"] == "no-go":
+    if gate_reason and parts["pr_md"]["result"] == "no-go" \
+            and not os.path.lexists(os.path.join(io, "out", "pr.md")):
+        # Only a missing out/pr.md is the verdict's doing (the pr command's
+        # goal gate stops before writing it); a pr.md the run wrote and the
+        # engine would refuse stays no-go.
         parts["pr_md"] = part("not_run", gate_reason)
     parts["start_branch"] = p1_start_branch(start_state, runs["start"])
     parts["start_goal"], goal_status = p1_start_goal(start_state, runs["start"], goal_rel)
