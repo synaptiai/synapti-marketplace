@@ -324,6 +324,38 @@
         "architecture",
         "simplicity"
       ]
+    },
+    {
+      "name": "lead-scorer-outreach",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/nymphar-ai/lead-scorer-plugin.git",
+        "path": "plugins/lead-scorer-outreach",
+        "ref": "main",
+        "sha": "466f8005185bf2b3d2c2374ed349e2d2b78a9020"
+      },
+      "description": "Run B2B marketing and sales from Claude Code with 32 skills and the Lead Scorer MCP. Monitor posts and comments, schedule approved LinkedIn content, qualify leads, prepare outreach, and track opportunities through closing.",
+      "version": "1.0.26",
+      "author": {
+        "name": "Nymphar.AI"
+      },
+      "homepage": "https://lead-scorer.com/plugin",
+      "repository": "https://github.com/nymphar-ai/lead-scorer-plugin",
+      "license": "UNLICENSED",
+      "category": "sales-marketing",
+      "keywords": [
+        "market-monitoring",
+        "content-marketing",
+        "linkedin",
+        "sales",
+        "crm",
+        "mcp"
+      ],
+      "tags": [
+        "marketing",
+        "sales",
+        "crm"
+      ]
     }
   ]
 }
