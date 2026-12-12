@@ -489,7 +489,7 @@ la_launch issue-7-j1-rework-3
 e2e_expect_line "LAUNCHED directive=issue-7-j1-rework-3"
 la_wait issue-7-j1-rework-3
 e2e_expect_equal absent "$(cat "$E2E_DIR/note-issue-7-j1-rework-3.txt" 2>&1)" "in/snapshot.md at the next fresh launch, which has no snapshot ref"
-e2e_expect_equal no "$([ -e "$LA_J/in-copies/snapshot.md" ] && echo yes || echo no)" "the engine's copy J/in-copies/snapshot.md is there"
+e2e_expect_equal no "$([ -e "$LA_J/in-copies/snapshot.md" ] && echo yes || echo no)" "the engine's copy J/in-copies/snapshot.md is gone"
 la_expect_template_prompt rework.prompt.md 's/{pr}/12/' 2
 fi
 
