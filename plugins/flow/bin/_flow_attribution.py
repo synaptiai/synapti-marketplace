@@ -20,13 +20,14 @@ U+200B, U+200C, U+200D, U+2060 and the byte order mark U+FEFF; then takes off
 leading block markers, one at a time and in any order, with the whitespace
 around them: a quote ">", a bullet ("-", "+" or "*" and a space), an
 ordered item ("N." or "N)" and a space) and a task box ("[ ]", "[x]" or
-"[X]" and a space); then removes every emphasis and code character (*, _
-and `); then turns each run of whitespace into one space and trims the ends.
+"[X]" and a space); then removes every emphasis character (* and _); then turns each run of whitespace into one space and trims the ends.
 The session URL is matched before the emphasis characters go (its id holds
 an underscore), on the line with only those characters at its ends taken
 off. A line that only mentions these words after other text, such as
 "fixtures regenerated with the claude stand-in" or a sentence that holds a
-session URL, is not one.
+session URL, is not one; nor is a line that starts with a trailer key as a
+code span (`Co-Authored-By:` names the key), or "Claude Code" followed by a
+letter, digit, underscore or hyphen ("Claude Code-gen" is another word).
 
 Run as a script with --drop, it copies standard input to standard output
 without its attribution lines (bytes that are not UTF-8 are judged as U+FFFD
@@ -50,10 +51,10 @@ import re
 
 _HIDDEN = re.compile("[​‌‍⁠﻿]")
 _BLOCK = re.compile(r"\s+|>|[-+*]\s|[0-9]{1,9}[.)]\s|\[[ xX]\]\s")
-_INLINE = re.compile(r"[*_`]")
+_INLINE = re.compile(r"[*_]")
 _SPACES = re.compile(r"\s+")
 _TRAILER = re.compile(r"(?:co-authored-by|claude-session) ?:", re.IGNORECASE)
-_FOOTER = re.compile(r"(?:[^\w\s\x00-\x7f]{1,8} ?)?generated with (?:\[claude code\]|claude code\b)", re.IGNORECASE)
+_FOOTER = re.compile(r"(?:[^\w\s\x00-\x7f]{1,8} ?)?generated with (?:\[claude code\]|claude code(?![\w-]))", re.IGNORECASE)
 _SESSION_URL = re.compile(r"<?https://claude\.ai/code/session_[^\s<>]*>?", re.IGNORECASE)
 _EOL = re.compile(rb"\r\n|\r|\n")
 
