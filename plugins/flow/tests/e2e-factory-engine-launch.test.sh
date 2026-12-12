@@ -2830,6 +2830,7 @@ for m in re.finditer(r"(\S*?)((?:references|bin|skills|commands|templates|hooks|
 print("spec: plugin files named by a bare relative path " + (" ".join(bare) or "none"))
 print("spec: plugin files named through CLAUDE_PLUGIN_ROOT that do not exist " + (" ".join(absent) or "none"))
 print("spec: plugin files named through CLAUDE_PLUGIN_ROOT " + str(len(named)))
+print("spec: names in/snapshot.md " + ("yes" if "$FLOW_FACTORY_IO/in/snapshot.md" in spec else "no"))
 LATPL
 )
 printf '%s\n' "$LA_TPL_OUT" | _e2e_art
@@ -2840,6 +2841,11 @@ done
 e2e_expect_equal "spec: plugin files named by a bare relative path none" "$(printf '%s\n' "$LA_TPL_OUT" | grep -F 'bare relative path')" "the spec prompt names no plugin file by a bare relative path"
 e2e_expect_equal "spec: plugin files named through CLAUDE_PLUGIN_ROOT that do not exist none" "$(printf '%s\n' "$LA_TPL_OUT" | grep -F 'that do not exist')" "every plugin file the spec prompt names exists"
 e2e_expect_equal "spec: plugin files named through CLAUDE_PLUGIN_ROOT 3" "$(printf '%s\n' "$LA_TPL_OUT" | grep -E '^spec: plugin files named through CLAUDE_PLUGIN_ROOT [0-9]+$')" "the spec prompt names its three plugin files (the design step, journal-append.sh, the escalation format) through CLAUDE_PLUGIN_ROOT"
+# Source: the launcher writes in/snapshot.md at a fresh launch that has a
+# snapshot ref, and a fresh prompt carries nothing after its template; the
+# spec template is the one fresh prompt that is not a command reading it, so
+# it names the file itself (the review of 1841547d).
+e2e_expect_equal "spec: names in/snapshot.md yes" "$(printf '%s\n' "$LA_TPL_OUT" | grep -F 'spec: names in/snapshot.md')" "the spec prompt names in/snapshot.md"
 fi
 
 # ---------------------------------------------------------------- reaping
