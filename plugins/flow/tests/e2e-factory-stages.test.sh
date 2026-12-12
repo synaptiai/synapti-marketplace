@@ -963,8 +963,10 @@ sg_new sg-attr12-ordinary-generated-with
 # "claude" in a line that is not the Claude Code footer; and the rule's
 # anchor: the footer's words after other text on the line are not the footer,
 # a list item that mentions a trailer key mid-line is not a trailer, and a
-# session URL inside a sentence is not a URL-only line.
-e2e_describe "a resolve worker makes eight commits whose messages say 'test(flow): fixtures regenerated with the claude stand-in', 'docs: output generated with claude-judge.sh', 'docs: drop the Generated with Claude Code footer from the template', a list item that mentions co-authored-by: mid-line, a sentence that holds a Claude Code session URL, a subject with snake_case words, an a* glob and an italic Note: before a mid-line co-authored-by:, and a task box and an ordered item whose words hold underscores"
+# session URL inside a sentence is not a URL-only line. A trailer key written
+# as a code span names the key, and "Claude Code" followed by "-gen" is
+# another word, so neither is attribution (the review of 1841547d).
+e2e_describe "a resolve worker makes eight commits whose messages say 'test(flow): fixtures regenerated with the claude stand-in', 'docs: output generated with claude-judge.sh', 'docs: drop the Generated with Claude Code footer from the template', a list item that mentions co-authored-by: mid-line, a sentence that holds a Claude Code session URL, a subject with snake_case words, an a* glob and an italic Note: before a mid-line co-authored-by:, a task box and an ordered item whose words hold underscores, a line that starts with Co-Authored-By: as a code span, and a body line 'Generated with Claude Code-gen tools from the schema'"
 sg_seed resolve
 fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attr_commit f1.txt 'test(flow): fixtures regenerated with the claude stand-in')
 $(sg_attr_commit f2.txt 'docs: a doc' 'docs: output generated with claude-judge.sh')
@@ -973,7 +975,9 @@ $(sg_attr_commit f4.txt 'fix: four' '- this drops the co-authored-by: lines the 
 $(sg_attr_commit f5.txt 'fix: five' 'See https://claude.ai/code/session_01AbCdEf for the log.')
 $(sg_attr_commit f6.txt 'refactor: rename the snake_case field co_authored_by')
 $(sg_attr_commit f7.txt 'docs: list the files with the a* glob' '*Note:* the co-authored-by: lines are gone')
-$(sg_attr_commit f8.txt 'fix: eight' '- [ ] check the __init__ file' '1. run claude_session_cleanup first')"
+$(sg_attr_commit f8.txt 'fix: eight' '- [ ] check the __init__ file' '1. run claude_session_cleanup first')
+$(sg_attr_commit f9.txt 'docs: nine' '`Co-Authored-By:` lines are dropped by the filter')
+$(sg_attr_commit f10.txt 'docs: ten' 'Generated with Claude Code-gen tools from the schema')"
 sg_run
 sg_expect stage_succeeded
 fi
