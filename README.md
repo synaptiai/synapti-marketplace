@@ -30,6 +30,7 @@ The **Synapti Plugin Marketplace** is a curated collection of Claude Code plugin
 | [Dossier](./plugins/dossier/) | Documentation | Evidence-first project documentation: builds a 23-file audit-ready package where every claim carries a state and a citation, verifies it by falsification, and refuses to certify a package it cannot ground. Includes post-merge CI that refreshes affected documents after a PR merges. | 1.2.2 |
 | [Flow](./plugins/flow/) | Workflow, Automation | Skill-driven workflow plugin for GitHub development with excellence-by-default quality gates. Composable skills, safety hooks, agent teams, LSP code intelligence, holdout validation, and learning loop. | 3.12.0 |
 | [gh-workflow](./plugins/gh-workflow/) | Workflow, Automation | Generic GitHub workflow commands for issue management, PR creation, code review, and releases. Works with any repository by auto-detecting settings. | 1.9.1 |
+| [Lead Scorer Outreach ↗](https://github.com/nymphar-ai/lead-scorer-plugin/tree/466f8005185bf2b3d2c2374ed349e2d2b78a9020/plugins/lead-scorer-outreach) | Marketing, Sales | Run B2B marketing and sales from Claude Code. The 32 skills and OAuth-connected MCP support market monitoring, approved LinkedIn scheduling, prospect qualification, outreach drafts, and opportunity tracking. | 1.0.26 |
 | [Prompt Decorators ↗](https://github.com/synaptiai/prompt-decorators/tree/main/claude-code-plugin) | Prompt Engineering | Enhance prompts automatically with composable decorators (143 across 14 categories — reasoning, structure, tone, verification, and eight developer categories). Inline `::Name`/`+++Name` syntax, always-on config, and an opt-in Haiku-powered auto-selector that picks 0-3 decorators per prompt. | 0.1.1 |
 | [Thanos](./plugins/thanos/) | Code Review, Architecture | Read-only simplicity reviewer for code diffs, design documents and architecture: lists what can be removed, merged or simplified, each with a simpler alternative. `/thanos:snap` reviews, `/thanos:rethink` redesigns a subsystem from its essence. | 0.1.0 |
 
@@ -119,7 +120,7 @@ Every skill of every plugin kept in this repository is packaged, one ZIP per ski
 | gh-workflow | 7 |
 | Thanos | 1 (`thanos-doctrine`) |
 
-Agent Capability Standard and Prompt Decorators are maintained in their own repositories and are not packaged here.
+Agent Capability Standard, Lead Scorer Outreach, and Prompt Decorators are maintained and distributed from their own repositories.
 
 > **Note**: Desktop packages are automatically generated during releases. They contain the same skill content with Claude Code-specific frontmatter fields (`context`, `agent`, `hooks`, etc.) removed for compatibility.
 
@@ -735,7 +736,7 @@ synapti-marketplace/
         └── tests/                     # End-to-end suite (tests/e2e.sh) and fixtures
 ```
 
-Agent Capability Standard and Prompt Decorators are not in this tree. The marketplace installs each from its own repository at a pinned commit.
+The marketplace installs Agent Capability Standard, Lead Scorer Outreach, and Prompt Decorators from pinned commits in their own repositories.
 
 ---
 
