@@ -34,7 +34,8 @@ settings cannot turn it on.
   and `rebuild` exits 4 with `PERSON_ONLY_REFUSED`.
 - The `flow.factory.*` settings: `enabled`, `label`, `concurrency`,
   `maxOpenJobs`, `leaseSeconds`, `heartbeatSeconds`, `nextBudgetSeconds`,
-  `syncIntervalSeconds`, `maxRounds`, `intake.maxRounds`, the label names
+  `syncIntervalSeconds`, `maxRounds`, `intake.maxRounds`, `spec.maxRounds`,
+  `specApproval`, `resolve.nonTrivial`, the label names
   `labels.inProgress`, `labels.needsInfo`, `labels.needsHuman`,
   `labels.priorityHigh`, `labels.specReview` and `labels.ready` (the last two
   not read yet), `trustedPermission` and `trustedBots`,

@@ -70,7 +70,8 @@
 #         compose name keeps characters Compose refuses
 #   CL15  concurrency above 4 gives a fifth slot
 #
-# CL_ONLY=<id> (CL1 ... CL15, CL11a ... CL11k, CL12a ... CL12m, CL6b) runs only that scenario.
+# CL_ONLY=<id> or "<id> <id> ..." (CL1 ... CL15, CL11a ... CL11k, CL12a ... CL12m, CL6b)
+# runs only those scenarios.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -80,7 +81,11 @@
 # shellcheck source=lib/factory-e2e.sh
 source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh"
 
-cl_run() { [ -z "${CL_ONLY:-}" ] || [ "$CL_ONLY" = "$1" ]; }
+_cl_ran=" "
+cl_run() {
+  [ -z "${CL_ONLY:-}" ] || case " $CL_ONLY " in *" $1 "*) ;; *) return 1 ;; esac
+  _cl_ran="$_cl_ran$1 "
+}
 
 # The statements every module call starts with: the main checkout's paths,
 # and show(), which prints OK <value> or the refusal line the engine prints.
@@ -1362,7 +1367,7 @@ mkdir -p "$CL_WT/.decisions/sub"
 touch "$CL_WT/.decisions/sub/x.lock"
 CL_TD='import _flow_factory_git as fgit, _flow_factory_jobs as jobs
 p = jobs.resolve()
-print("tree_dirty", fgit.tree_dirty(p.fdir, "'"$CL_WT"'", "'"$CL_J"'/clone-config", 7, None))'
+print("tree_dirty", fgit.tree_dirty(p.fdir, "'"$CL_WT"'", "'"$CL_J"'/clone-config", 7, None, "prepare"))'
 fe_py "$CL_TD"
 e2e_expect_line "tree_dirty True"
 e2e_expect_equal "?? .decisions/sub/x.lock" "$(cl_rgit status --porcelain --untracked-files=all)" "git status lists .decisions/sub/x.lock"
@@ -1795,4 +1800,19 @@ cl_rgit checkout -q -b other
 cl_new_prepare 4
 cl_launch issue-7-j1-prepare-4
 e2e_expect_equal "error clone_refused path=$CL_WT reason=branch_unknown head=other" "$(cl_res issue-7-j1-prepare-4 '"\(.outcome) \(.terminal_reason) \(.detail)"')" "a clone on another branch"
+fi
+
+# An id that names no scenario is reported in a scenario of its own, so the
+# failure has an artifact to go to even when no scenario ran.
+_cl_unknown=""
+for _cl_id in ${CL_ONLY:-}; do
+  case "$_cl_ran" in *" $_cl_id "*) ;; *) _cl_unknown="$_cl_unknown $_cl_id" ;; esac
+done
+if [ -n "$_cl_unknown" ]; then
+  _flow_test_begin "CL_ONLY names only scenarios of this file"
+  e2e_new cl-only-unknown-id
+  e2e_describe "CL_ONLY='${CL_ONLY}' names ids that are not scenarios of this file:$_cl_unknown"
+  for _cl_id in $_cl_unknown; do
+    _e2e_result fail "CL_ONLY names $_cl_id, which is not a scenario of this file"
+  done
 fi

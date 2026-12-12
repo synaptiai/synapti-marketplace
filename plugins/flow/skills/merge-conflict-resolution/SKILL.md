@@ -49,6 +49,8 @@ git status --porcelain
 
 [ask: decision] Create one task per file (type, complexity, strategy, hunks) and display the Conflict Analysis table. Trivial files auto-proceed when `autoResolveTrivial` is true; semantic, structural, and delete-modify files show both sides and the proposed strategy via `AskUserQuestion` (`metadata.source`: `flow:decision`) first. Never "take ours for everything" — analyze each conflict individually, and verify that "identical" changes really are identical.
 
+Factory worker: before any question of this skill, run the `RESOLVE_FACTORY_ANSWER` and `RESOLVE_FACTORY_ASK` blocks of `commands/resolve.md`.
+
 ## Resolve Each Hunk
 
 1. Parse the ours block (`<<<<<<<` to `=======`) and theirs block (`=======` to `>>>>>>>`).

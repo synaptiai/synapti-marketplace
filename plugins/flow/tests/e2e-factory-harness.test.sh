@@ -84,9 +84,13 @@
 FH_FILE="$REPO_ROOT/plugins/flow/tests/e2e-factory-harness.test.sh"
 FH_SCHEMAS="$REPO_ROOT/plugins/flow/schemas/v1"
 
-# fh_run <id> — whether this scenario runs. FE_HARNESS_ONLY=<id> runs only that
-# one; H5 uses it to run H2 alone, twice.
-fh_run() { [ -z "${FE_HARNESS_ONLY:-}" ] || [ "$FE_HARNESS_ONLY" = "$1" ]; }
+# fh_run <id> — whether this scenario runs. FE_HARNESS_ONLY=<id> or
+# "<id> <id> ..." runs only those; H5 uses it to run H2 alone, twice.
+_fh_ran=" "
+fh_run() {
+  [ -z "${FE_HARNESS_ONLY:-}" ] || case " $FE_HARNESS_ONLY " in *" $1 "*) ;; *) return 1 ;; esac
+  _fh_ran="$_fh_ran$1 "
+}
 
 # The real main checkout's factory folder: the parent of the common git
 # directory, which for this worktree is the main checkout, not the worktree.
@@ -327,8 +331,10 @@ fi
 # The inner half of H19, run only by H19's nested run: a job seeded with
 # fe_job, its temp folder made as the launcher makes it (mode 0700), and then
 # job.json made unreadable, as la23b in e2e-factory-engine-launch does while
-# its worker runs. The file's exit must still remove the folder.
-if [ "${FE_HARNESS_ONLY:-}" = h19-inner ]; then
+# its worker runs. The file's exit must still remove the folder. It runs only
+# when FE_HARNESS_ONLY names it, alone or with other ids.
+if case " ${FE_HARNESS_ONLY:-} " in *" h19-inner "*) true ;; *) false ;; esac; then
+_fh_ran="${_fh_ran}h19-inner "
 _flow_test_begin "factory helpers: inner run for H19"
 fe_new fh-tmp-inner
 e2e_describe "fe_job 7 build, its temp folder made, job.json then made unreadable ('{')"
@@ -1087,6 +1093,42 @@ e2e_expect_equal 0 "$E2E_RC" "exit status (worker-on-answer continue, with a res
 e2e_expect_equal absent "$([ -e "$E2E_BIN/await.log" ] && echo present || echo absent)" "await.log after a script exit 99"
 fi
 
+if fh_run hs6; then
+_flow_test_begin "factory helpers: a build success writes default outputs only with the three launch variables, one new commit per launch (H-S6)"
+fe_new fh-worker-default-outputs
+# Source: plan W2-2 step 4 (i) and (ii): the default outputs need
+# FLOW_FACTORY_IO, FLOW_FACTORY_GOAL_ID and FLOW_FACTORY_BRANCH, and
+# factory-build.txt holds the job key and stage, then one more than the
+# "factory build" commits in HEAD's history (1, then 2), so a second
+# launch's commit is not empty.
+e2e_describe "two stand-in runs in one clone with the three variables set and a worker-result success; then one run without FLOW_FACTORY_GOAL_ID"
+e2e_repo main
+fh_clone c7
+mkdir -p "$E2E_DIR/io7/out"
+FH_BASE7=$(git -C "$E2E_DIR/c7" rev-parse HEAD)
+fe_worker_says 'worker-result={"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0}'
+fh_build_run() {
+  _e2e_exec env FLOW_FACTORY_JOB_KEY=issue-7-j1 FLOW_FACTORY_DIRECTIVE=issue-7-j1-build-1 FLOW_FACTORY_ISSUE=7 \
+    FLOW_FACTORY_IO="$E2E_DIR/io7" FLOW_FACTORY_BRANCH=feature/issue-7-x-2 "$@" bash -c \
+    'cd "$1" && exec "$2" -p --session-id 11111111-2222-4333-8444-555555555555 --output-format stream-json < /dev/null' \
+    _ "$E2E_DIR/c7" "$E2E_BIN/claude"
+}
+fh_build_run FLOW_FACTORY_GOAL_ID=issue-7-f2
+e2e_expect_equal 0 "$E2E_RC" "run 1's exit status"
+fh_build_run FLOW_FACTORY_GOAL_ID=issue-7-f2
+e2e_expect_equal 0 "$E2E_RC" "run 2's exit status"
+e2e_expect_equal 2 "$(git -C "$E2E_DIR/c7" rev-list --count "$FH_BASE7..HEAD" 2>&1)" "new commits after two runs"
+e2e_expect_equal "issue-7-j1 build;2;" "$(tr '\n' ';' < "$E2E_DIR/c7/factory-build.txt")" "factory-build.txt after run 2"
+e2e_expect_equal "active feature/issue-7-x-2 issue-7-f2" \
+  "$(sed -n -e 's/^  status: //p' -e 's/^  id: //p' -e 's/^  branch: //p' "$E2E_DIR/c7/.flow/goals/issue-7-f2.goal.yaml" | sort | tr '\n' ' ' | sed 's/ $//')" \
+  "the goal file's status, id and branch"
+e2e_expect_equal "yes yes" "$([ -s "$E2E_DIR/io7/out/verdict-bundle.md" ] && echo yes || echo no) $([ -s "$E2E_DIR/io7/out/verdict-holdout.md" ] && echo yes || echo no)" "the two evidence files"
+FH_HEAD7=$(git -C "$E2E_DIR/c7" rev-parse HEAD)
+fh_build_run FLOW_FACTORY_GOAL_ID=
+e2e_expect_equal 0 "$E2E_RC" "run 3's exit status"
+e2e_expect_equal "$FH_HEAD7" "$(git -C "$E2E_DIR/c7" rev-parse HEAD)" "HEAD after a run without FLOW_FACTORY_GOAL_ID"
+fi
+
 if fh_run hd1; then
 _flow_test_begin "factory helpers: fe_detached --timeout bounds the command and records 124 (H-D1)"
 fe_new fh-detached-timeout
@@ -1160,4 +1202,19 @@ if [ -z "$FH_CHANGED" ] && [ -n "$FH_FACTORY_AFTER" ]; then
 else
   e2e_expect_equal unchanged "changed: ${FH_CHANGED:-no listing}" "the main checkout's factory folder $FH_REAL_FACTORY (another session, such as a probe, may also write there)"
 fi
+fi
+
+# An id that names no scenario is reported in a scenario of its own, so the
+# failure has an artifact to go to even when no scenario ran.
+_fh_unknown=""
+for _fh_id in ${FE_HARNESS_ONLY:-}; do
+  case "$_fh_ran" in *" $_fh_id "*) ;; *) _fh_unknown="$_fh_unknown $_fh_id" ;; esac
+done
+if [ -n "$_fh_unknown" ]; then
+  _flow_test_begin "FE_HARNESS_ONLY names only scenarios of this file"
+  e2e_new fe-harness-only-unknown-id
+  e2e_describe "FE_HARNESS_ONLY='${FE_HARNESS_ONLY}' names ids that are not scenarios of this file:$_fh_unknown"
+  for _fh_id in $_fh_unknown; do
+    _e2e_result fail "FE_HARNESS_ONLY names $_fh_id, which is not a scenario of this file"
+  done
 fi

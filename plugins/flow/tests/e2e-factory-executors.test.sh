@@ -62,7 +62,11 @@ source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh" || {
 }
 
 # EX_ONLY=<id> or "<id> <id> ..." runs only those scenarios.
-ex_run() { [ -z "${EX_ONLY:-}" ] || case " $EX_ONLY " in *" $1 "*) true ;; *) false ;; esac; }
+_ex_ran=" "
+ex_run() {
+  [ -z "${EX_ONLY:-}" ] || case " $EX_ONLY " in *" $1 "*) ;; *) return 1 ;; esac
+  _ex_ran="$_ex_ran$1 "
+}
 
 # ex_base — a scratch repository with a probe record (sessions_root the
 # scratch HOME's .local/state), the factory enabled and an empty world.
@@ -556,11 +560,22 @@ ex_jobs_base() {
 }
 # ex_build7 — job 7 in build, launch due (no directive, no slot held), with
 # its clone, a worker stand-in that succeeds and build's first-launch prompt.
+# The build can succeed (phase 1d, plan W2-2 step 6): ex_build_ok.
 ex_build7() {
   fe_job 7 build "d['vouch_at'] = '2026-11-16T00:00:00Z'; d['build_started'] = True"
   fe_job_clone 7
+  ex_build_ok 7
   e2e_plugin_copy templates/factory/build.prompt.md 'RUN: true'
   fe_worker_says 'worker-result={"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0.05}'
+}
+# ex_build_ok <n> — job n's marked spec sections committed in its clone
+# (fe_seed_spec) and a PASS from the verdict judge stand-in, which charges
+# nothing: with the worker stand-in's default build outputs (a commit, an
+# active goal, the two evidence files) a build run that ends with a success
+# result passes the post-stage checks and the verdict step.
+ex_build_ok() {
+  fe_seed_spec "$(jq -r .worktree "$(fe_factory_dir)/jobs/issue-$1/job.json")" "issue-$1-j1"
+  fe_verdict_says PASS
 }
 # ex_tier <jq filter> — edit the user settings file.
 ex_tier() { fe_settings "$(jq -c "$1" "$E2E_HOME/.claude/settings.flow.json")"; }
@@ -992,6 +1007,8 @@ fi
 #         follows a link, reads a FIFO, a large file, a list or a record of
 #         another id, takes another job's qid, or raises while the clone's
 #         config changed or the runtime folder cannot be found
+#   EX-SCB the scan or the post-stage check misses a blocking question stored
+#         with an unquoted blocking: yes, which YAML reads as true
 #   EX12w the hold record's text keeps the read-only token or a ghp_ form;
 #         a second write replaces the record, or another job's copy is written
 #   EX-PC the engine's poll count counts another qid or a half line, misses
@@ -1445,6 +1462,46 @@ unreadable=question_store_unreadable (the runtime folder lookup exited 1)" "$E2E
 E2E_ACTIVE_PLUGIN="$E2E_PLUGIN_DIR"
 fi
 
+# ---------------------------------------------------------------- EX-SCB
+if ex_run SCB; then
+_flow_test_begin "question hold: a stored question with an unquoted blocking: yes (YAML reads it as true) is raised by the scan and the hint check and held by the post-stage check; an unquoted blocking: no is neither (EX-SCB)"
+fe_new ex-scb-unquoted
+# Source: YAML 1.1, which PyYAML's safe_load follows, reads an unquoted yes
+# as the boolean true and an unquoted no as false; plan B13 contract
+# (raised and held when Blocking: yes, issue the job's, open); P1's no_ask
+# already counts the boolean true as blocking yes. flow-question.sh writes
+# 'yes' quoted, so a worker that writes the file by hand is the case here.
+ex_qbase
+EX_S="$(ex_wt 7)/.flow/questions"
+EX_QN=q-20261126T100000Z-00000f
+"$(fe_python)" -I - "$EX_S/$EX_QA.yaml" "$EX_S/$EX_QB.yaml" "$EX_QB" yes "$EX_S/$EX_QN.yaml" "$EX_QN" no <<'PY'
+import re, sys
+src = open(sys.argv[1], encoding="utf-8").read()
+if len(re.findall(r"(?m)^blocking: .*$", src)) != 1:
+    sys.exit("expected one blocking line in the stored question")
+for dst, qid, word in (sys.argv[2:5], sys.argv[5:8]):
+    text = re.sub(r"(?m)^blocking: .*$", "blocking: " + word, src)
+    text = re.sub(r"(?m)^id: .*$", "id: " + qid, text)
+    open(dst, "w", encoding="utf-8").write(text)
+PY
+printf 'the copy with an unquoted blocking line:\n%s\n' "$(cat "$EX_S/$EX_QB.yaml")" | _e2e_art
+e2e_describe "QB's file says blocking: yes unquoted, QN's blocking: no unquoted, both open questions of issue 7"
+ex_fq "import yaml
+print(repr(yaml.safe_load(open('$EX_S/$EX_QB.yaml', encoding='utf-8'))['blocking']),
+      repr(yaml.safe_load(open('$EX_S/$EX_QN.yaml', encoding='utf-8'))['blocking']))"
+e2e_expect_equal "True False" "$E2E_OUT" "the blocking values YAML reads ($E2E_ERR)"
+ex_fq "j = jobs.read_job(paths, 7)
+print(','.join(q['id'] for q in fq.scan(paths, j).questions))
+for q in ('$EX_QB', '$EX_QN'):
+    rec, why = fq.validate_hint(paths, j, q)
+    print(q, rec is not None, why)
+print(fq.unanswered(paths, j, ['$EX_QA']))"
+e2e_expect_equal "$EX_QA,$EX_QB
+$EX_QB True None
+$EX_QN False not_raised
+(['$EX_QB'], None)" "$E2E_OUT" "the scan, the hint check of QB and QN, and the post-stage check with QA at start ($E2E_ERR)"
+fi
+
 # ---------------------------------------------------------------- EX12w
 if ex_run 12w; then
 _flow_test_begin "question hold: the hold record a scan writes has the read-only token and ghp_ forms replaced, is written once, and never for a second job (EX12w)"
@@ -1846,12 +1903,14 @@ ex_pend() {
 }
 # ex_hpass — a headless pass of E whose seam gives no unbuilt fact.
 ex_hpass() { fe_e "$E2E_DIR/empty.json" next --executor headless; }
-# ex_l7 <knob>... — job 7 in build, launch due, with its clone, a plugin copy
-# with build's first-launch prompt and the worker stand-in with the knobs.
+# ex_l7 <knob>... — job 7 in build, launch due, with its clone (ex_build_ok),
+# a plugin copy with build's first-launch prompt and the worker stand-in with
+# the knobs.
 ex_l7() {
   ex_jobs_base
   fe_job 7 build "d['vouch_at'] = '2026-11-16T00:00:00Z'; d['build_started'] = True"
   fe_job_clone 7
+  ex_build_ok 7
   e2e_plugin_copy templates/factory/build.prompt.md 'RUN: true'
   fe_worker_says "$@"
 }
@@ -5094,7 +5153,8 @@ EX_FIXED_AT=2026-01-01T00:00:00Z
 # scenario), a local bare origin, issues 7 and 8 labelled by a trusted author,
 # the judge stand-in answering ACCEPT (it prints line n of its file for the
 # n-th claude launch of the scenario, judge or worker, so every line is
-# ACCEPT), the worker stand-in with worker-result success, worker-commit and
+# ACCEPT), the worker stand-in with worker-result success, worker-commit (in
+# build only) and
 # the knobs given, a prompt template for each worker stage the path reaches,
 # and the drain's seam: the 1d-1g facts the path from queued to ready reads
 # (gate_pass, valid_review_at_head, ledger_passes, marker_agreement and
@@ -5124,7 +5184,12 @@ ex_drain_base() {
   fe_world_label 8 flow:factory wrt write 2026-11-16T00:00:00Z
   for i in $(seq 1 30); do acc+=("$EX_ACC"); done
   fe_judge_says "${acc[@]}"
-  fe_worker_says "$EX_OK" worker-commit "$@"
+  # worker-commit only in build (the handoff's lead note): a spec stage may
+  # commit only the journal, and open_pr no code (design-step D-13, D-14).
+  fe_worker_says "$EX_OK" worker-commit@issue-7-j1@build worker-commit@issue-8-j1@build "$@"
+  # Each build's verdict judge passes (design-step D-28): one PASS reply per
+  # verdict launch, more than the drains make.
+  fe_verdict_says PASS PASS PASS PASS PASS PASS PASS PASS
   for i in spec build open_pr; do e2e_plugin_copy "templates/factory/$i.prompt.md" 'RUN: true'; done
   jq -n '{default_unbuilt: false,
           unbuilt: {"*": {gate_pass: true, valid_review_at_head: true, ledger_passes: true,
@@ -5171,13 +5236,15 @@ ex_drain() {
 # ex_rs_same <set a> <set b> — same when the two result sets are equal JSON.
 ex_rs_same() { if [ "$(printf '%s' "$1" | jq -cS . 2>&1)" = "$(printf '%s' "$2" | jq -cS . 2>&1)" ]; then printf same; else printf differ; fi; }
 # ex_rs_check <what> <set> <n> — the set is not vacuous: in ready, a branch,
-# a head that is a commit other than the base, a list of at least one label
-# (fe_result_set's "unreadable: world" string is not one), and a pr null (no
-# 1c code writes one).
+# a head other than the base (a chain of at least one commit from the base;
+# fe_result_set's "unreadable: ..." string is not one), at least one worker
+# commit's tree (40 hex each), a list of at least one label (the
+# "unreadable: world" string is not one), and a pr null (no 1c code writes
+# one).
 ex_rs_check() {
-  e2e_expect_equal "ready yes yes yes null" \
-    "$(printf '%s' "$2" | jq -r --arg b "$EX_BASE_SHA" '"\(.state) \(.branch | type == "string" and length > 0 | if . then "yes" else "no" end) \(.head | test("^[0-9a-f]{40}$") and . != $b | if . then "yes" else "no" end) \(.labels | type == "array" and length > 0 | if . then "yes" else "no" end) \(.pr)"' 2>&1)" \
-    "$1: job $3's result set: state, a branch, a head other than the base, labels, then pr"
+  e2e_expect_equal "ready yes yes yes yes null" \
+    "$(printf '%s' "$2" | jq -r '"\(.state) \(.branch | type == "string" and length > 0 | if . then "yes" else "no" end) \(.chain | type == "array" and length > 0 | if . then "yes" else "no" end) \(.worker_trees | type == "array" and length > 0 and all(.[]; test("^[0-9a-f]{40}$")) | if . then "yes" else "no" end) \(.labels | type == "array" and length > 0 | if . then "yes" else "no" end) \(.pr)"' 2>&1)" \
+    "$1: job $3's result set: state, a branch, a head other than the base, worker trees, labels, then pr"
 }
 # ex_drain_art <n> — a short record of job n into the artifact: its job.json
 # fields that are not times, and one line per transition (row, event, from,
@@ -5255,7 +5322,7 @@ fe_new ex-9h-headless
 # presence: await parks), T:44 (a trusted comment answer), T:67, T:67c (held,
 # answered in the session); B10a's once-per-question rule and worker-commit
 # (fixed identity and dates, so equal bases and equal stages give equal
-# heads). Option 2 of QA is 5110 (EX_QJSON).
+# worker commits; the head's id is not compared, fe_result_set). Option 2 of QA is 5110 (EX_QJSON).
 e2e_describe "EX9h: two labelled issues, job 7's build stores blocking QA; (1) a headless drain parks job 7 (T:43) and takes job 8 to ready; (2) a trusted comment /flow-factory answer QA 2; (3) a second drain"
 ex_drain_base "$EX_9Q" "$EX_9AW"
 EX_BASE_H=$EX_BASE_SHA
@@ -5270,7 +5337,7 @@ ex_drain EX9h-2
 e2e_expect_equal "ready ready" "$(ex_job 7 .state) $(ex_job 8 .state)" "after the second drain: the states"
 EX_HR=$(ex_rows 7)
 e2e_expect_equal "43 44" "$(printf '%s\n' "$EX_HR" | tr ' ' '\n' | grep -xE '43|44' | tr '\n' ' ' | sed 's/ $//')" "the headless history: T:43 then T:44"
-EX_RS7H=$(fe_result_set 7); EX_RS8H=$(fe_result_set 8)
+EX_RS7H=$(fe_result_set 7 "$EX_BASE_SHA"); EX_RS8H=$(fe_result_set 8 "$EX_BASE_SHA")
 printf 'headless result sets:\n7 %s\n8 %s\n' "$EX_RS7H" "$EX_RS8H" | fe_art
 ex_rs_check headless "$EX_RS7H" 7
 ex_rs_check headless "$EX_RS8H" 8
@@ -5322,7 +5389,7 @@ e2e_expect_equal " $EX_QA" "$EX_ASKED" "EX9i: the questions the session was aske
 e2e_expect_equal "ready ready" "$(ex_job 7 .state) $(ex_job 8 .state)" "EX9i: the states"
 e2e_expect_equal "67 67c" "$(ex_last 7 question_stored) $(ex_last 7 person_answer)" "EX9i: QA held (T:67) and answered in the session (T:67c)"
 e2e_expect_equal "" "$(ex_rows 7 | tr ' ' '\n' | grep -xE '43|44' | tr '\n' ' ' | sed 's/ $//')" "the interactive history: no T:43 and no T:44"
-EX_RS7I=$(fe_result_set 7); EX_RS8I=$(fe_result_set 8)
+EX_RS7I=$(fe_result_set 7 "$EX_BASE_SHA"); EX_RS8I=$(fe_result_set 8 "$EX_BASE_SHA")
 printf 'interactive result sets:\n7 %s\n8 %s\n' "$EX_RS7I" "$EX_RS8I" | fe_art
 ex_rs_check interactive "$EX_RS7I" 7
 ex_rs_check interactive "$EX_RS8I" 8
@@ -5330,11 +5397,26 @@ e2e_expect_equal same "$(ex_rs_same "$EX_RS7H" "$EX_RS7I")" "job 7's result set,
 e2e_expect_equal same "$(ex_rs_same "$EX_RS8H" "$EX_RS8I")" "job 8's result set, headless against interactive (headless $EX_RS8H, interactive $EX_RS8I)"
 e2e_describe "EX9-M: after the interactive run, issue 7 gets one more label in the world; job 7's result set read again compares different"
 fe_world_label 7 flow:mutated wrt write 2026-11-27T02:00:00Z
-EX_RS7M=$(fe_result_set 7)
+EX_RS7M=$(fe_result_set 7 "$EX_BASE_SHA")
 printf 'EX9-M: job 7 %s\n' "$EX_RS7M" | fe_art
 e2e_expect_equal differ "$(ex_rs_same "$EX_RS7H" "$EX_RS7M")" "EX9-M: a changed labels field"
 ex_clone_log 7
 ex_clone_log 8
 ex_drain_art 7
 ex_drain_art 8
+fi
+
+# An id that names no scenario is reported in a scenario of its own, so the
+# failure has an artifact to go to even when no scenario ran.
+_ex_unknown=""
+for _ex_id in ${EX_ONLY:-}; do
+  case "$_ex_ran" in *" $_ex_id "*) ;; *) _ex_unknown="$_ex_unknown $_ex_id" ;; esac
+done
+if [ -n "$_ex_unknown" ]; then
+  _flow_test_begin "EX_ONLY names only scenarios of this file"
+  e2e_new ex-only-unknown-id
+  e2e_describe "EX_ONLY='${EX_ONLY}' names ids that are not scenarios of this file:$_ex_unknown"
+  for _ex_id in $_ex_unknown; do
+    _e2e_result fail "EX_ONLY names $_ex_id, which is not a scenario of this file"
+  done
 fi

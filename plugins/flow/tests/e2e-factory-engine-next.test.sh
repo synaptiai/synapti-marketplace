@@ -102,7 +102,8 @@
 # Amounts are compared in whole cents through jq. Elapsed times go to stdout,
 # not to the artifacts, so the artifacts stay the same from run to run.
 #
-# NX_ONLY=<id> (NX1 ... NX68, NXAC7, NXAC8, NX12b) runs only that scenario.
+# NX_ONLY=<id> or "<id> <id> ..." (NX1 ... NX68, NXAC7, NXAC8, NX12b) runs only
+# those scenarios.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -112,7 +113,11 @@
 # shellcheck source=lib/factory-e2e.sh
 source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh"
 
-nx_run() { [ -z "${NX_ONLY:-}" ] || [ "$NX_ONLY" = "$1" ]; }
+_nx_ran=" "
+nx_run() {
+  [ -z "${NX_ONLY:-}" ] || case " $NX_ONLY " in *" $1 "*) ;; *) return 1 ;; esac
+  _nx_ran="$_nx_ran$1 "
+}
 nx_now() { perl -MTime::HiRes=time -e 'printf "%.3f", time'; }
 nx_secs() { perl -e 'printf "%.2f", $ARGV[1] - $ARGV[0]' "$1" "$2"; }
 # A file's modification time in seconds since the epoch. Not stat: macOS takes
@@ -158,6 +163,17 @@ nx_seed() {
   fe_job_clone 7
   NX_F=$(fe_factory_dir)
   NX_J="$NX_F/jobs/issue-7"
+}
+
+# nx_build_ok [n] — after nx_seed, for a scenario whose build run must end in
+# stage_succeeded (phase 1d, plan W2-2 step 6): the job's marked spec
+# sections committed in its clone (fe_seed_spec) and a PASS from the verdict
+# judge stand-in, which charges nothing; the worker stand-in's default build
+# outputs give the commit, the active goal and the two evidence files.
+nx_build_ok() {
+  local n="${1:-7}"
+  fe_seed_spec "$(jq -r .worktree "$NX_F/jobs/issue-$n/job.json")" "issue-$n-j1"
+  fe_verdict_says PASS
 }
 
 # nx_next [fixture] — `next --executor headless` through E, then the output
@@ -263,6 +279,7 @@ fe_new nx10-normal-report
 # 20b needs it true) -> open_pr; amendment B.7, C.2.
 e2e_describe "base seeds, a normal worker result; pass 1 launches, pass 2 applies stage_succeeded"
 nx_seed
+nx_build_ok
 nx_plugin 'RUN: true'
 fe_worker_says "worker-result=$NX_SUCCESS"
 nx_next
@@ -1101,6 +1118,7 @@ ${1:-}"
   fe_job_clone 7
   fe_directive "$D1" "${2:-}"
   NX_F=$(fe_factory_dir); NX_J="$NX_F/jobs/issue-7"
+  nx_build_ok
   nx_plugin 'RUN: true'
   fe_worker_says "worker-result=${3:-$NX_SUCCESS}" worker-sleep=3
   e2e_run_bin bin/flow-factory.sh launch "$D1"
@@ -1698,12 +1716,104 @@ e2e_expect_equal 1 "$(nx_line_count '"EFFECT_FAILED job=issue-7-j1 row=53 outbox
 e2e_expect_equal "build 1 issue-7-j1-build-1 limit_plus_turn" "$(nx_jq "$NX_J/job.json" '"\(.state) \(.cost.runs | length) \(.cost.runs[0].directive) \(.cost.runs[0].basis)"')" "state kept, the lost run charged once"
 e2e_expect_equal yes "$(nx_jq "$NX_J/directives/issue-7-j1-build-1.lease.json" 'if .revoked_at then "yes" else "no" end')" "the lease revoked"
 e2e_expect_equal 1 "$(find "$NX_J/pending" -name '*-person_cancel.json' | grep -c .)" "the cancel kept for the next pass"
+# A job whose stored event's effect failed in this pass is not launched in
+# the same pass: the person asked to stop it, and the shipped build
+# template would otherwise let row 66b start a fresh build here.
+e2e_expect_equal absent "$([ -e "$NX_J/directives/$D2.json" ] && echo present || echo absent)" "pass 1 makes no new directive"
+e2e_expect_equal "" "$(nx_rows)" "pass 1 rows (no 66b)"
 rm -f "$NX_J/outbox"
 nx_next
 e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
 e2e_expect_equal "cancelled 1" "$(nx_jq "$NX_J/job.json" '"\(.state) \(.cost.runs | length)"')" "cancelled, no second charge"
 e2e_expect_equal 53 "$(nx_rows)" "rows"
 e2e_expect_equal 1 "$(cat "$NX_J/outbox/"*.json 2>/dev/null | jq -s 'map(select(.kind == "pr_close")) | length')" "one pr_close item"
+# A launch makes a directive before the claude stand-in runs, so the
+# directive count, not the stand-in's launch log, shows a launch here.
+e2e_expect_equal 1 "$(nx_directives)" "directives after both passes (build-1 only: no launch in either pass)"
+
+fe_new nx25b-failed-effect-no-launch
+# Source: T:53 (person_cancel -> cancelled; the cancel is the person's
+# decision to stop the job); T:66b (launch_due in build launches a stage);
+# the pass applies a stored event before launch_due (event_order), and an
+# event whose effect failed is kept for the next pass (carry item 2), so the
+# job stays in build only because the cancel has not applied yet: launching
+# it in the same pass would start the work the person cancelled.
+e2e_describe "job 7 in build with no directive yet (a launch is due, the shipped build template is used), PR 12, a stored person_cancel, and J/outbox a regular file: pass 1 reports EFFECT_FAILED row=53 and launches nothing; pass 2 with the outbox fixed applies row 53 and launches nothing"
+e2e_repo main
+fe_record
+fe_enable
+fe_gh api_repos_flow-e2e_scratch_pulls_12 '{"number": 12, "state": "open", "merged": false, "merged_at": null, "head": {"sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}'
+fe_job 7 build "d['pr'] = 12; d['head_sha'] = 'a' * 40"
+fe_job_clone 7
+NX_F=$(fe_factory_dir); NX_J="$NX_F/jobs/issue-7"; NX_FIX=""
+mkdir -p "$NX_J/pending"
+jq -n '{event: "person_cancel", args: {}, channel: "terminal",
+  caller: {pid: 4242, start: "Mon Nov 16 00:00:00 2026", ancestry: [4242, 1]},
+  facts: {unvouched_session_action: false}, raised_at: "2026-11-16T00:00:00Z"}' > "$NX_J/pending/00000000000000000001-person_cancel.json"
+printf 'not a folder\n' > "$NX_J/outbox"
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "pass 1 exit status ($E2E_ERR)"
+e2e_expect_equal 1 "$(nx_line_count '"EFFECT_FAILED job=issue-7-j1 row=53 outbox_unwritable')" "the EFFECT_FAILED line"
+e2e_expect_equal "build 0" "$(nx_jq "$NX_J/job.json" '.state') $(nx_directives)" "pass 1: still in build, no directive"
+e2e_expect_equal "" "$(nx_rows)" "pass 1 rows (no 66b)"
+rm -f "$NX_J/outbox"
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+e2e_expect_equal "cancelled 0" "$(nx_jq "$NX_J/job.json" '.state') $(nx_directives)" "pass 2: cancelled, no directive in either pass"
+e2e_expect_equal 53 "$(nx_rows)" "pass 2 rows"
+
+fe_new nx25c-failed-fact-no-launch
+# Source: T:53c (github_change with pr_closed_by_person -> cancelled);
+# T:66b (launch_due in build launches a stage); every github_change row
+# from build reads cancel_signal, an issue fact, and a job whose issue
+# reads did not answer gets no issue-sync entry, so its issue facts wait
+# for a later pass (plan 3.1, R88); the change stays in pending_changes
+# for the next pass. The job stays in build only because github_change
+# could not be decided: launching it in the same pass would start a build
+# on a PR the person closed.
+e2e_describe "job 7 in build with no directive yet (a launch is due, the shipped build template is used) and PR 12, which the person closed; pass 1: the issue reads fail (list_fails repos/flow-e2e/scratch/issues/7), so github_change cannot be decided, and nothing is launched; pass 2 with the reads answering applies row 53c"
+nx_base build "d['pr'] = 12; d['head_sha'] = 'a' * 40"
+fe_job_clone 7
+fe_world_pull 12 issue-7-j1 flow-e2e-engine write ""
+_fe_world "close pull 12 at head a*40" '.pulls |= map(if .number == 12 then .state = "closed" | .head_sha = ("a" * 40) else . end)'
+fe_world_knob list_fails '["repos/flow-e2e/scratch/issues/7"]'
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "pass 1 exit status ($E2E_ERR)"
+e2e_expect_equal 1 "$(nx_line_count 'ISSUE_READ_FAILED job=issue-7-j1')" "the ISSUE_READ_FAILED line"
+e2e_expect_equal 'build ["pr_closed_by_person"] 0' "$(nx_jq "$NX_J/job.json" '"\(.state) \(.pending_changes | tojson)"') $(nx_directives)" "pass 1: still in build, the change kept, no directive"
+e2e_expect_equal "" "$(nx_rows)" "pass 1 rows (no 66b)"
+fe_world_knob list_fails '[]'
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+e2e_expect_equal "cancelled 0" "$(nx_jq "$NX_J/job.json" '.state') $(nx_directives)" "pass 2: cancelled, no directive"
+e2e_expect_equal 53c "$(nx_rows)" "pass 2 rows"
+
+fe_new nx25d-blocked-event-no-launch
+# Source: T:37 (approve, github_change reads trusted_changes_requested, an
+# unbuilt 1g fact; true -> rework); T:66b (approve, launch_due with
+# cost_cap_reached, prelaunch_protected_failed, probes_stale and
+# tier_confirm_blocking false launches the approver); T:66x and T:66a
+# (automerge_enabled true and automerge_switch_off false leave 66b the
+# winner); plan 3.1 (github_change is raised when the sync's fingerprint
+# differs from sync_seen, which a new job does not have, and sync_seen is
+# stored only once github_change applied or did not move). A github_change
+# that is Blocked has not been decided, like one whose fact failed: the job
+# stays in approve only because that event is still waiting, and launching
+# the approver in the same pass would ignore a change request it may hold.
+e2e_describe "job 7 in approve (issue 7 synced every pass, no sync_seen yet); pass 1 under a seam that gives launch_due's unbuilt facts (cost_cap_reached, prelaunch_protected_failed and automerge_switch_off false, automerge_enabled true) and an approver body, but not trusted_changes_requested: github_change is Blocked and nothing is launched; pass 2 under the same seam with trusted_changes_requested false: github_change does not move the job and the approver is launched"
+nx_base approve
+printf '%s\n' '{"unbuilt": {"*": {"cost_cap_reached": false, "prelaunch_protected_failed": false, "automerge_switch_off": false, "automerge_enabled": true}}, "bodies": {"judge:approve": "judge_approve"}}' > "$E2E_DIR/no-tcr.json"
+jq -c '.unbuilt["*"].trusted_changes_requested = false' "$E2E_DIR/no-tcr.json" > "$E2E_DIR/tcr.json"
+nx_next "$E2E_DIR/no-tcr.json"
+e2e_expect_equal 0 "$E2E_RC" "pass 1 exit status ($E2E_ERR)"
+e2e_expect_equal 1 "$(nx_line_count 'BLOCKED_UNBUILT job=issue-7-j1 state=approve event=github_change fact=trusted_changes_requested phase=1g')" "pass 1: the BLOCKED_UNBUILT line of github_change"
+e2e_expect_equal "approve null 0" "$(nx_jq "$NX_J/job.json" '"\(.state) \(.sync_seen)"') $(nx_directives)" "pass 1: still in approve, sync_seen not stored, no directive"
+e2e_expect_equal "" "$(nx_rows)" "pass 1 rows (no 66b)"
+nx_next "$E2E_DIR/tcr.json"
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+e2e_expect_equal 0 "$(nx_line_count 'BLOCKED_UNBUILT')" "pass 2: no BLOCKED_UNBUILT line"
+e2e_expect_equal "approve 1" "$(nx_jq "$NX_J/job.json" '.state') $(nx_directives)" "pass 2: the approver launched (one directive)"
+e2e_expect_equal 66b "$(nx_rows)" "pass 2 rows"
 fi
 
 # ---------------------------------------------------------------- NX26
@@ -3949,6 +4059,7 @@ fe_new nx68a-launch-refused
 # guards apply to it as to a new launch.
 e2e_describe "job 7 due in build; the stand-in ps refuses the launch's own ancestry read in pass 1 (PERSON_ONLY_REFUSED=ancestry_unreadable, exit 4); pass 2 runs with the stand-in passing every read"
 nx_seed
+nx_build_ok
 nx_plugin 'RUN: true'
 NX_PSD="$E2E_DIR/nx68-ps"
 nx_ps_standin "$NX_PSD"
@@ -4129,7 +4240,12 @@ fe_new nx68g-control-current
 # job.directive runs (the refusal comes from the job.directive check alone).
 e2e_describe "as nx68g, but job.directive is $D1: the launcher marker runs claude and writes the lease"
 nx_seed "d['directive'] = '$D1'; d['holds_slot'] = True; d['slot'] = 0; d['stage_launches'] = {'build': 1}"
+nx_build_ok
 fe_directive "$D1" "d['started_at'] = '2026-11-16T00:00:00Z'; d['max_budget_usd'] = 0.5; d['model'] = 'claude-opus-5-5'"
+# The claim that the launch skips here would write the build's baseline
+# (phase 1d, design-step D-14); the launcher's post-stage check reads it.
+jq -n --arg h "$(_fe_in_scratch git -C "$(nx_jq "$NX_J/job.json" .worktree)" rev-parse HEAD)" '{stage: "build", head: $h}' \
+  > "$NX_J/stage-start-head"
 nx_plugin 'RUN: true'
 fe_worker_says "worker-result=$NX_SUCCESS"
 _e2e_exec "$(fe_python)" -E "$E2E_ACTIVE_PLUGIN/bin/_flow_factory_launch.py" --factory-dir "$NX_F" "$D1"
@@ -4221,4 +4337,19 @@ e2e_expect_equal "needs_human attempts_exhausted 2" "$(nx_jq "$NX_J/job.json" '"
 e2e_expect_equal "39l 39l 43l" "$(nx_rows | tr ' ' '\n' | grep -E '^(39l|43l)$' | tr '\n' ' ' | sed 's/ $//')" "the expiry rows in order"
 e2e_expect_equal "3 0" "$(nx_directives) $(nx_launches)" "directives, claude launches"
 fe_art_state 7
+fi
+
+# An id that names no scenario is reported in a scenario of its own, so the
+# failure has an artifact to go to even when no scenario ran.
+_nx_unknown=""
+for _nx_id in ${NX_ONLY:-}; do
+  case "$_nx_ran" in *" $_nx_id "*) ;; *) _nx_unknown="$_nx_unknown $_nx_id" ;; esac
+done
+if [ -n "$_nx_unknown" ]; then
+  _flow_test_begin "NX_ONLY names only scenarios of this file"
+  e2e_new nx-only-unknown-id
+  e2e_describe "NX_ONLY='${NX_ONLY}' names ids that are not scenarios of this file:$_nx_unknown"
+  for _nx_id in $_nx_unknown; do
+    _e2e_result fail "NX_ONLY names $_nx_id, which is not a scenario of this file"
+  done
 fi

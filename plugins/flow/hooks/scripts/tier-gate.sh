@@ -284,10 +284,10 @@
 #     /factory, with FLOW_FACTORY_JOB, _DIRECTIVE,       decide first, before jq is needed; a deny
 #     _IO or _MAIN set or <main checkout>/<runtime       there is the answer, whatever else the
 #     dir>/factory present; in a worker session          command does. A rules file that does not
-#     (FLOW_FACTORY_JOB or _DIRECTIVE set), a command    load denies the command
-#     with git in it; in any repository, a session
-#     command naming flow-factory, _flow_factory or   -> the session rules (mode record, sessions
-#     sessions/modes                                     folder) and, with no factory, rule 4 for
+#     (FLOW_FACTORY_JOB, _DIRECTIVE or _IO set), a       load denies the command
+#     command with git in it; in any repository, a
+#     session command naming flow-factory,            -> the session rules (mode record, sessions
+#     _flow_factory or sessions/modes                    folder) and, with no factory, rule 4 for
 #                                                        a text naming flow-factory.sh or
 #                                                        _flow_factory.py itself
 #   text this hook cannot read: a program, gh         -> no action is named for it: exit 0, no
@@ -582,7 +582,7 @@ INPUT=$(cat 2>/dev/null) || INPUT=""
 # <main checkout>/<runtime dir>/factory exists for the repository the command
 # runs in (the main checkout is the parent of the common git directory, so a
 # linked worktree finds it). The session rules apply in every repository, to
-# a session payload (no FLOW_FACTORY_JOB or _DIRECTIVE) with factory text:
+# a session payload (no FLOW_FACTORY_JOB, _DIRECTIVE or _IO) with factory text:
 # _tg_session_rules writes the session's mode record before any decision
 # and denies a command naming a sessions folder, and outside a factory
 # _tg_person_rules then asks about or denies a person call (plan B11,
@@ -596,7 +596,7 @@ INPUT=$(cat 2>/dev/null) || INPUT=""
 # (_tg_factory_text below): flow-factory, _flow_factory or /factory in any
 # case, also once quotes and backslashes are removed, or a pattern that
 # could match only names like the engine's. In a worker session
-# (FLOW_FACTORY_JOB or _DIRECTIVE set) a payload with git in it, in any case
+# (FLOW_FACTORY_JOB, _DIRECTIVE or _IO set) a payload with git in it, in any case
 # and with quotes and backslashes removed, goes to the rules as well: they
 # read which program a git call names for the remote side (decisions
 # "--upload-pack"), and such a call has no factory text. So an ordinary
@@ -734,13 +734,13 @@ _tg_factory_text() {
   return "$r"
 }
 
-# _tg_worker_git_text — a worker session (FLOW_FACTORY_JOB or
-# FLOW_FACTORY_DIRECTIVE set) and a payload that, with quotes and backslashes
+# _tg_worker_git_text — a worker session (FLOW_FACTORY_JOB,
+# FLOW_FACTORY_DIRECTIVE or FLOW_FACTORY_IO set) and a payload that, with quotes and backslashes
 # removed, has git in it in any case: the factory rules read what program
 # the call names for git's remote side (decisions "--upload-pack"), which a
 # command can do with no factory text in it.
 _tg_worker_git_text() {
-  [ -n "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}" ] || return 1
+  [ -n "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ] || return 1
   case "$INPUT" in *[Gg][Ii][Tt]*) return 0 ;; esac
   case "$(printf '%s' "$INPUT" | LC_ALL=C tr -d "'\"\\\\")" in *[Gg][Ii][Tt]*) return 0 ;; esac
   return 1
@@ -758,8 +758,8 @@ _tg_session_text() {
   return 1
 }
 
-# The factory rules. A session payload (neither FLOW_FACTORY_JOB nor
-# _DIRECTIVE set) with factory text gets the session rules in every
+# The factory rules. A session payload (none of FLOW_FACTORY_JOB,
+# _DIRECTIVE or _IO set) with factory text gets the session rules in every
 # repository, before the in-a-factory check (plan B11 step 2, decisions
 # q-20261124T182001Z-5db5c0): the session's mode record is written before
 # any decision, a command naming a sessions folder is denied, and outside a
@@ -772,7 +772,11 @@ if [ "$TG_FTEXT" = 1 ] || _tg_worker_git_text; then
   TG_INF=0
   _tg_in_factory && TG_INF=1
   TG_SESSION=0
-  if [ "$TG_FTEXT" = 1 ] && [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}" ]; then
+  # A second check, which no input reaches alone: any worker variable already
+  # makes _tg_in_factory true, and _tg_session_rules returns at once for a
+  # worker. Each of the two covers the other; a payload is treated as a
+  # session's here only when both say so (design-step D-30).
+  if [ "$TG_FTEXT" = 1 ] && [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ]; then
     if [ "$TG_INF" = 1 ] || _tg_session_text; then TG_SESSION=1; fi
   fi
   if [ "$TG_INF" = 1 ] || [ "$TG_SESSION" = 1 ]; then

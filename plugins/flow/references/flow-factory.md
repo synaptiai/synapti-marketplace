@@ -1,0 +1,550 @@
+# Flow Factory Interface
+
+Reference document. What a factory worker session receives from the engine, what it must leave
+behind, and the checks the engine applies to a stage before it counts the stage as done. The state
+table the engine runs is `references/factory-transitions.json`; this document covers the files,
+variables and paths between the engine and the flow commands a worker runs.
+
+Command line numbers below are the sites as they stand before factory mode is added to each command;
+the factory-mode change to each command replaces the read named there.
+
+## Who is a worker
+
+A process is a factory worker when any of `FLOW_FACTORY_JOB`, `FLOW_FACTORY_DIRECTIVE` or
+`FLOW_FACTORY_IO` is set and not empty. The list is `WORKER_VARS` in
+`bin/_flow_factory_caller.py`; the Python callers import it, and every shell site that decides
+"worker" tests the same three variables: the wrapper's off fast path and its person-only refusal
+(`bin/flow-factory.sh`), `bin/flow-ask-policy.sh`, `bin/flow-question.sh`, the ask hook
+(`hooks/scripts/ask-policy.sh`), `hooks/scripts/tier-gate.sh` and `hooks/scripts/lib/tier-factory.sh`,
+`hooks/scripts/factory-state-guard.sh`, `hooks/scripts/flow-goal-stop.sh`,
+`hooks/scripts/flow-goal-evaluator.sh`, `hooks/scripts/session-end-learn.sh` and
+`hooks/scripts/verify-task-completion.sh`. A test lists each site with its variable set and fails on a
+new site that tests fewer.
+
+`FLOW_FACTORY_MAIN` alone does not mark a worker. It only locates the main checkout, and tier-gate's
+path protection (`_tg_in_factory`) counts it for that other question.
+
+In a worker nothing falls back to asking a person: the ask policy is `autonomous` or `halt`, the ask
+hook denies every AskUserQuestion, and `flow-question.sh add` requires `--issue N`.
+
+## context --mode
+
+`flow-factory.sh context --mode` prints exactly one line, `FACTORY_MODE=on`, `FACTORY_MODE=off` or
+`FACTORY_MODE=invalid`, and exits 0 for every outcome.
+
+- **off:** none of the three worker variables is set. The wrapper answers from shell, with no Python
+  and no probe record, so a command outside the factory pays one shell exec.
+- **on:** every check below holds.
+- **invalid:** a worker variable is set and a check fails. The first failed check is named on stderr
+  as `flow-factory.sh context: check failed: <check>`. The wrapper also prints
+  `FACTORY_MODE=invalid` (exit 0, reason on stderr) when it refuses (no probe record, interpreter
+  refused, jq missing, factory path changed) and when the interpreter refuses, crashes or prints
+  anything but one of the three lines.
+
+The checks, in order:
+
+1. `variables`: `FLOW_FACTORY_JOB`, `FLOW_FACTORY_DIRECTIVE`, `FLOW_FACTORY_IO` and
+   `FLOW_FACTORY_MAIN` are all set.
+2. `job_key`: `FLOW_FACTORY_JOB` matches the job key pattern `issue-<N>-j<k>`.
+3. `factory_dir`: the factory directory is found as `await` finds it (`await_paths` in
+   `bin/_flow_factory_questions.py`: the launcher walk when ps can run, else the caller's working
+   directory, else the factory of the main checkout `FLOW_FACTORY_MAIN` names; each needs
+   `probes.json`), and its main checkout is the real path of `FLOW_FACTORY_MAIN`. A job clone, or a
+   repository inside one, counts as having no factory (see *Job clones*).
+4. `job`: the `job.json` of the key's issue names this key.
+5. `io`: the real path of `FLOW_FACTORY_IO` is the job's `io_dir`, and a probe file can be made and
+   removed there.
+6. `lease`: the lease file of `FLOW_FACTORY_DIRECTIVE` exists, names it, is not revoked, its
+   directive is the job's current directive, and its `heartbeat_at` is within
+   `flow.factory.leaseSeconds` (the live-lease rule `await` applies).
+7. `worktree`, `toplevel`: the job's `worktree` is set, and `git rev-parse --show-toplevel` from the
+   caller's working directory equals it.
+8. `FLOW_FACTORY_JOB_KEY`, `FLOW_FACTORY_ISSUE`, `FLOW_FACTORY_BRANCH`, `FLOW_FACTORY_GOAL_ID`: each
+   equals the value in `job.json`.
+
+No check reads the process tree. Inside the macOS sandbox `ps` cannot run, and on Linux the sandbox
+hides the caller's ancestors. Inside the sandbox only the job's own io folder accepts a write, so
+check 5 ties a sandboxed caller to its job. Outside the sandbox (hooks, and `!` blocks when they run
+unsandboxed) check 5 always passes, and checks 6 to 8 bind the caller: a live lease of this directive
+and a working directory inside the job's clone. A session a person starts inside a job's clone whose
+repository settings set all eight variables to a live job's values gets `on`; a session in the main
+checkout gets `invalid` (check 7).
+
+Commands reach the mode through `bin/flow-worker-mode.sh`, which takes no arguments and execs the
+wrapper's `context --mode`. A command's fence branches three ways on its output: `FACTORY_MODE=off`
+runs the ordinary path and prints nothing new; `FACTORY_MODE=on` prints that line and runs the factory
+path; anything else prints `factory context invalid; stopping` and stops. The one exception is a
+person with a broken install: with no worker variable set, an empty or unreadable answer runs the
+ordinary path. Engine values (goal id, branch, issue number, io folder) are used only after the same
+fence's mode call printed `on`.
+
+## The in/ files
+
+The engine keeps its own copy of every in/ file in `J/in-copies/` (J is the job folder,
+`<factory dir>/jobs/issue-<N>`, which the worker sandbox cannot write). At every launch, fresh or
+resume, `rewrite_in` (`bin/_flow_factory_launch.py`) makes `<io_dir>/in/` hold exactly the files of
+`J/in-copies/`: any other entry is removed, a link is unlinked and never followed.
+
+| File | Producer | Consumers |
+|---|---|---|
+| `in/issue.md` | `effect_issue_md` (`bin/_flow_factory_next.py`): the issue's spec-input set, each item quoted inside an `<<<UNTRUSTED_ISSUE_...>>>` fence, then the other comments listed by author, date and length | start.md EXPLORE (:171-189, the `gh issue view` and comment reads, :184); pr.md Phase 1 (:118); commit.md (:92); branch-and-task-management (:31); the spec stage prompt |
+| `in/intake.json` | `effect_accept` (`bin/_flow_factory_intake.py`, on the intake accept): the intake judge's reply | the spec stage prompt (`templates/factory/spec.prompt.md`) |
+| `in/job.env` | `job_env_text` through `rewrite_in` at every launch, and prepare when it makes the io folder (`bin/_flow_factory_prepare.py`) | no command reads it; the same four values reach a command as variables, which `context --mode` check 8 compares with `job.json` |
+| `in/spec-change.md` | row 16's `spec_redraft` effect (`bin/_flow_factory_next.py`): the person's change request for a redraft, quoted inside an `<<<UNTRUSTED_ISSUE_SPEC_CHANGE>>>` fence; the `spec_record` effect of rows 13 and 14 removes it | the spec stage prompt (`templates/factory/spec.prompt.md`), which applies it to the redraft |
+| `in/verdict-feedback.md` | the verdict step (see *The verdict step*), after a FAIL or NEEDS-HUMAN-REVIEW | start.md Phase 4 step 6 in factory mode (before :1053, `VERDICT_JUDGE_BLOCK`); the resume prompt's verdict line |
+| `in/snapshot.md` | `snapshot_note` (`bin/_flow_factory_launch.py`) at a fresh launch whose directive names a snapshot ref (the launch's own snapshot of a dirty tree, or the job's last snapshot for a row 39d or 39ld relaunch): one line naming the ref; a fresh launch with no ref removes it, and a resume keeps the note of the fresh launch it continues. The stage prompt never names the ref: a fresh prompt is the template and nothing after its slash command | start.md (the factory-mode sentence after the `in/issue.md` one), address.md (Phase 1's checkout step), resolve.md (the factory-mode mode line) and the spec prompt (`templates/factory/spec.prompt.md`, step 1), which read it when it exists |
+| `in/review-context.env` | phase 1f (no engine writer in phase 1d; tests and the P1 probe write it by hand) | review.md: the PR context `!` fence (PR facts, linked issue, goal path, the exceptions base, Previous Reviews, Diff Files), `PREVIOUS_CYCLES_BLOCK` (cycles), `REVIEW_CHECKOUT_BLOCK` (`PR_HEAD_OID`), `REVIEW_MODE_BLOCK`, `REVIEW_CYCLE_MANIFEST_BLOCK` (`LINKED_ISSUE`); address.md: the Phase 1 `!` fence (PR facts, exceptions base), the Review Cycle `!` fence, `FINDING_DISMISSED_BLOCK` and `DISPUTED_ARRAY_BLOCK` (`LINKED_ISSUE`); `flow-pr-linked-issue.sh --linked-issue` is called by review.md's PR context fence and `REVIEW_CYCLE_MANIFEST_BLOCK`, and by address.md's `FINDING_DISMISSED_BLOCK` and `DISPUTED_ARRAY_BLOCK` |
+| `in/pr-feedback.md` | phase 1f (no engine writer in phase 1d; tests and the P1 probe write it by hand) | review.md: the PR context `!` fence (header check, Previous Reviews); address.md: the Phase 1 `!` fence (header check, the item rows, Review-Cycle Findings), `STILL_APPLIES_BLOCK` (an inline item by id); feedback-resolution's Collect fence (header check, then the file) |
+| `in/conflict-answers.md` | phase 1g (no engine writer in phase 1d; tests write it by hand) | resolve.md's `RESOLVE_FACTORY_ANSWER` block, which resolve.md's Phase 2 and Phase 3 and merge-conflict-resolution's pointer before *Resolve Each Hunk* run before any question |
+
+### in/job.env
+
+One `NAME=value` line each, LF ends, in this order: `FLOW_FACTORY_JOB_KEY`, `FLOW_FACTORY_ISSUE`,
+`FLOW_FACTORY_BRANCH`, `FLOW_FACTORY_GOAL_ID`. A null value is written as an empty value.
+
+### in/review-context.env
+
+UTF-8, LF ends, one `KEY=value` line per key, no quoting, no blank lines and no comments. The keys,
+each with the only shape a reader keeps:
+
+| Key | Shape | Meaning |
+|---|---|---|
+| `PR_NUM` | `^[0-9]+$` | the pull request number |
+| `PR_HEAD_OID` | `^[0-9a-f]{40}([0-9a-f]{24})?$` | the head commit the review is of |
+| `PR_BASE_REF` | `^[A-Za-z0-9][A-Za-z0-9._/-]*$` | the base branch name |
+| `PR_BASE_OID` | `^[0-9a-f]{40}([0-9a-f]{24})?$` | the base commit; exceptions and base file contents are read there (`git show <PR_BASE_OID>:<path>`) |
+| `LINKED_ISSUE` | `^[0-9]+$` | the issue the pull request closes |
+| `REVIEW_MODE` | `default` or `self` | `self` when the worker's identity is the pull request's author |
+| `REVIEW_CYCLE` | `^[0-9]+$` | the review cycle |
+| `ROUTE_CYCLE` | `^[0-9]+$` | the cycle the finding router counts by |
+| `MARKER_CYCLE` | `^[0-9]+$` | the cycle the review marker carries |
+| `RESOLUTION_CYCLE` | `^[0-9]+$` | the resolution cycle |
+
+The cycles come from the engine's own ledger, never from counts of GitHub reviews or comments.
+
+**Reading it.** A fence reads the file with a `while IFS='=' read -r name value` loop that keeps
+only the ten names above, takes each value as text, and keeps a value only when it has its shape. It
+never `source`s or `eval`s the file: values such as `PR_BASE_REF` come from GitHub, and a value such
+as `--output=<file>` would be read as an option by `git show` or `git diff`. A missing or misshapen
+value prints `FACTORY_INPUT_MISSING=review-context.env` and the stop line.
+
+**A relaunch.** `rewrite_in` copies `J/in-copies/` into `in/` at every launch, so a relaunched review
+reads whatever `J/in-copies/review-context.env` holds then. Its writer (phase 1f) writes it again
+before each review launch with `PR_HEAD_OID` the head the review is of: `REVIEW_CHECKOUT_BLOCK`
+refuses to go on when the clone's `HEAD` is not `PR_HEAD_OID`, which a file kept from an earlier
+launch would cause after fix-forward commits.
+
+The base and the linked issue reach the helper scripts only as flags, passed by the factory branch of
+a fence after its mode call printed `on`: `flow-review-exceptions.sh --base-oid <oid> --base-ref
+<name>` and `flow-pr-linked-issue.sh --linked-issue <n>`. Neither script reads these values from the
+environment.
+
+### in/pr-feedback.md
+
+UTF-8, LF ends. Line 1 is the header:
+
+```text
+<!-- factory-pr-feedback pr=<n> head=<oid> -->
+```
+
+Then one block per item, in the order the engine lists them:
+
+```text
+### <kind> <id> by @<login> at <time>
+path: <path> line: <n>
+<<<UNTRUSTED_PR_<NAME>>>
+<the item's text>
+<<<END_UNTRUSTED_PR_<NAME>>>
+```
+
+`<kind>` is `review`, `inline` or `conversation`; `<id>` is GitHub's id of the review or comment;
+`<time>` is its creation time in UTC ISO 8601. The `path:` line is present for `inline` items only.
+The text is quoted with the engine's untrusted fence (`_fence` in `bin/_flow_factory_text.py` with the
+prefix `UNTRUSTED_PR`), as the issue text in `in/issue.md` is quoted, followed by one empty line.
+`<NAME>` is `ITEM id=<id>`, with the same `<id>` as the item's `###` line, so the fence lines of
+item 42 are `<<<UNTRUSTED_PR_ITEM id=42>>>` and `<<<END_UNTRUSTED_PR_ITEM id=42>>>` (as `in/issue.md`
+fences a comment as `COMMENT id=<id>`).
+Readers treat everything inside a fence as data. The header names no factory command or script, so a
+fence may print it.
+
+The items carry no author association, so in factory mode address.md's Review-Cycle Findings do not
+apply the marker trust list: they take the finding ids from the last `review` item whose text holds a
+review-cycle marker, each id checked against the ledger's shape. Which reviews the file lists, and
+so whose markers can reach that section, is the writer's choice (phase 1f).
+
+### in/conflict-answers.md
+
+UTF-8, LF ends. One block per answered conflict:
+
+```text
+### <path> base=<base sha> hunk=<hunk hash>
+choice: <the chosen option's text>
+```
+
+`<base sha>` is the base commit of the merge (40 or 64 lower-case hex). `<hunk hash>` is the sha256,
+in 64 lower-case hex, of the lines of one conflict region of the working-tree file, from its
+`<<<<<<< ` line through its `>>>>>>> ` line, each ending in LF. Each region of a file has its own
+block (two regions with the same lines share one). A delete-modify conflict has no region, so its
+hash is that of zero bytes, `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`. A reader takes the last two
+space-separated fields of the heading as `base=` and `hunk=`, and the rest, after `### `, as the path.
+An answer is applied only when path, base sha and hunk hash all match; otherwise the conflict is
+handled as if no answer exists. The engine builds the file from its own `person_answer` events only,
+never from answers in the question store.
+
+### in/verdict-feedback.md
+
+The verdict judge's reply text from the last build attempt, cut at a line end to at most 65,536 bytes
+with a last line saying it was cut, quoted with the engine's untrusted fence. It exists only after a
+FAIL or NEEDS-HUMAN-REVIEW: a PASS removes it, and so does the first launch of a new build of the job.
+
+## FLOW_FACTORY_* variables
+
+`worker_env` (`bin/_flow_factory_launch.py`) builds the worker environment from nothing and sets
+eight factory variables, and the two slot variables of a job that holds a worker slot:
+
+| Variable | Value | Consumers |
+|---|---|---|
+| `FLOW_FACTORY_JOB` | the job key | worker test (all sites in *Who is a worker*); `context --mode` checks 1, 2 |
+| `FLOW_FACTORY_DIRECTIVE` | the directive id | worker test; `context --mode` checks 1, 6 |
+| `FLOW_FACTORY_IO` | the job's io folder | worker test; `context --mode` checks 1, 5; commands read `$FLOW_FACTORY_IO/in/` and write `$FLOW_FACTORY_IO/out/` after `on` |
+| `FLOW_FACTORY_MAIN` | the main checkout | `context --mode` checks 1, 3 and the `await` fallback; factory-state-guard and tier-factory locate the factory with it; tier-gate's path protection |
+| `FLOW_FACTORY_JOB_KEY` | the job key | `context --mode` check 8 |
+| `FLOW_FACTORY_ISSUE` | the issue number | `context --mode` check 8; commands' issue number after `on` |
+| `FLOW_FACTORY_BRANCH` | the job branch | `context --mode` check 8; start.md passes it to goal-contract-capture as `branch` (:490) after `on` |
+| `FLOW_FACTORY_GOAL_ID` | the job's goal id | `context --mode` check 8; start.md's goal block (`GOAL_ID`), the FlowRun block (`GOAL_LINK`, :550) and review.md's goal path (:185) after `on` |
+| `FLOW_FACTORY_PORT_BASE` | the first port of the job's worker slot (`jobs.slot_env`; set only when the job holds a slot) | the project's own servers and tests; no flow command reads it |
+| `FLOW_FACTORY_SLOT` | the job's worker slot index (`jobs.slot_env`; set only when the job holds a slot) | the project's own servers and tests; no flow command reads it |
+
+A job's goal id is `issue-<N>` or, when a goal for issue N already exists, `issue-<N>-f<k>`, so no
+command derives it from the issue number.
+
+## Trust inside a stage
+
+The in/ files are not a trust boundary inside a stage. The io folder is in the worker sandbox's
+allowed writes, so the worker can rewrite any in/ file until the next launch's `rewrite_in` restores
+it. Every engine decision reads `J/in-copies/`, never `in/`. Two consequences hold until later
+phases:
+
+- Inside a stage, the base commit `flow-review-exceptions.sh` reads exceptions at is the one the
+  worker's `in/review-context.env` names, and the worker can also move any ref in its clone. Until
+  phase 1f's engine passes the base from `J/in-copies/`, the exceptions base inside a stage is chosen
+  by the worker.
+- Out files are written by the worker and read by the engine only through `read_worker_file`
+  (`bin/_flow_factory_jobs.py`), which refuses a link or a file that is not regular, and only up to
+  each file's size limit.
+
+## Where the journal must be
+
+The engine resolves the journal folder in the main checkout (`_flow_dirs` in
+`bin/_flow_factory_git.py`) and never runs a flow script in the clone to compare. So:
+
+- The factory needs the journal inside the repository. When the journal folder is outside the main
+  checkout, every spec stage fails `journal_dir_outside_checkout`.
+- Set `journal.dir` for a factory repository in the committed project settings or in the user
+  settings, not only in the main checkout's local settings file (`.claude/settings.flow.local.json`).
+  That file is untracked, so the clone has no copy of it, and the worker writes the journal at another
+  path. The stage then fails `tree_dirty <path> expected_journal=<the engine's journal path>`, and a
+  `spec_marker_missing` detail names ` journal=<path>` when the journal is absent at HEAD.
+
+## Job marker
+
+A `## Specification`, `## Factory criteria` or `## Design` section of the journal belongs to a job
+only when its first non-blank line after the heading is `<!-- flow-factory job=<job key> -->`. A
+section without this job's marker counts as absent. The spec stage writes all three sections with the
+marker on every run, first run or redraft, and runs the design step every time, so `## Design` always
+has a body. From build on, the marked sections are the specification, the criteria and the design: a
+build runs no risk check and no design step, and fails a stage whose sections lost the marker.
+
+## spec_hash
+
+spec_hash is the full 64-hex sha256 of a text built from the committed journal, never from the
+working tree:
+
+1. The journal is `<journal dir>/issue-N.md`, read as the blob at a commit with the engine's git. A
+   missing blob counts as an empty file; a blob over 1 MiB fails the stage `blob_too_large <path>`.
+2. For each heading in this order, `## Specification`, `## Factory criteria`, `## Design`, the section
+   is cut with the fence rule `bin/journal-read-section.sh` applies: a heading inside a fenced block
+   is content.
+3. A section counts only with this job's marker (*Job marker*); otherwise it is written as absent.
+4. In a counted section the marker line is removed; in the first line after it that matches
+   `^_Captured by (.*) on [0-9]{4}-[0-9]{2}-[0-9]{2}\.`, only the date is replaced by `<date>`; CR LF
+   becomes LF; trailing spaces and tabs are removed from each line; trailing blank lines are removed.
+5. Per heading the text is `<heading>\n` and the body and `\n`, or `<heading>\n<absent>\n`, joined
+   with no separator.
+
+The hash changes when any of the three sections changes in content and does not change when other
+journal content changes, when a rewrite gets a new capture date, or when only spaces at line ends
+change. The goal file is not part of it. An approval names a prefix of at least 12 hex digits, and
+counts only when the hash at the clone's HEAD is the job's recorded `spec_hash`, the one whose
+spec-approval notice was posted. Every record of a spec_hash also records `spec_commit`, the commit
+the hash was computed at.
+
+## Out files
+
+The worker writes its outputs to `$FLOW_FACTORY_IO/out/`. A required out file counts only when this
+attempt wrote it: at every launch, fresh or resume, before the worker starts, the launcher removes the
+stage's out files. When `out` is a link or not a folder the launch is refused
+`FACTORY_REFUSED=out_dir_refused directive=<did> path=<io_dir>/out reason=<why>`. When files were
+removed for a resume, the resume prompt says which ones and that they must be written again.
+
+| Stage | Files removed at launch and required at the end |
+|---|---|
+| spec | `files.txt` |
+| build | `verdict-bundle.md`, `verdict-holdout.md` |
+| open_pr | `pr.md` |
+| review | `review-body.md` (and `resolution-marker.md`, removed only) |
+| rework | `resolution.md`, and `replies.jsonl` with the folder `replies/` when present |
+| resolve | none |
+
+- **`out/files.txt`** (spec): UTF-8, LF, at most 2,000 lines and 256 KiB. Each line is one
+  repository-relative path: not empty, no NUL, not absolute, no `..` component, no leading `./`, no
+  trailing `/`. Duplicates are ignored. An empty file is valid. The engine copies it to
+  `J/spec/files.txt` and runs the risk check on that copy for the approval decision.
+- **`out/pr.md`** (open_pr): UTF-8, LF, at most 65,536 bytes. Line 1 is
+  `<!-- factory-pr job=<job key> -->`; line 2 is `# <title>`, 1 to 256 characters with no control
+  character; line 3 is empty; lines 4 onward are the pull request body, with one or more non-blank
+  lines, holding `Closes #<N>` and, when soft questions were answered by recommendation, the
+  `## Decisions taken on a recommendation` section. `/flow:pr` writes this file and stops; the engine
+  creates or edits the pull request (phase 1e).
+- **`out/review-body.md`** (review) and **`out/resolution.md`** (rework): UTF-8, at most 65,536 bytes,
+  one or more non-blank lines.
+- **`out/replies.jsonl`** (rework, optional): at most 1,000 lines and 256 KiB; each line one JSON
+  object `{"comment_id": <positive integer>, "body_file": "replies/<name>"}`. The body file is a
+  regular file directly under `out/replies/`, UTF-8, at most 65,536 bytes, with one or more non-blank
+  lines.
+- **`out/verdict-bundle.md`** (build): the shape of `references/evidence-bundle-format.md`; UTF-8, at
+  most 262,144 bytes, one or more lines that start with `## Criterion `.
+- **`out/verdict-holdout.md`** (build): the holdout-validation output, or the one word `none`; UTF-8,
+  at most 65,536 bytes, one or more non-blank lines.
+- **`out/await-polls.jsonl`**: the record `flow-factory.sh await` keeps of its polls; it is the only
+  file await writes, and the launcher does not remove it.
+
+A missing or invalid file fails the stage with the file's own detail, for example `files_txt_missing`,
+`files_txt_invalid line=<n>`, `pr_md_missing`, `pr_md_invalid <why>`, `verdict_bundle_missing` or
+`replies_invalid line=<n>`.
+
+## Paths a worker stage may leave changed
+
+After a stage the engine lists what the stage left with one function, `dirty_paths`, which every
+reader of "is the tree dirty" uses. Every path counts: tracked changes, staged changes, deletions,
+unmerged paths and untracked files; a rename or copy counts both paths. Paths are compared whole,
+never by prefix.
+
+| Stage | Allowed paths |
+|---|---|
+| spec | `<journal dir>/issue-N.md` |
+| build, open_pr, review, rework, resolve | `<journal dir>/issue-N.md` and `<runtime dir>/goals/<goal id>.goal.yaml` |
+| the verdict step's re-check | none |
+
+- **Engine-built index.** The tree is compared with HEAD through an index the engine builds
+  (`read-tree HEAD` into a temporary index, then `status` with `core.untrackedCache=false`), never
+  through the clone's `.git/index`, which the worker can write. The staged paths of the clone's own
+  index are added (`git diff --cached`). The reset before a fresh relaunch first rebuilds the clone's
+  index from HEAD, so it rewrites every tracked file that differs.
+- **Index flags.** An entry of the clone's index that carries skip-worktree or assume-unchanged fails
+  the stage `index_flags <paths>`.
+- **Ignored config-loading files.** Ignored files are not counted, except a file in the config-loading
+  set (for example `.claude/settings.local.json` or a nested `CLAUDE.md`): writing one fails the stage
+  `config_path_written <paths>`. Files prepare's bootstrap left, listed with their sha256 in
+  `J/bootstrap-config-loading.json`, do not count while unchanged. The pre-launch config-loading check
+  uses the same function on an engine-built index and refuses a launch
+  `FACTORY_REFUSED=worker_config_loading ... path=<p>`.
+- Any other dirty path fails the stage `tree_dirty <paths>`; the stage is then snapshotted, reset and
+  relaunched fresh.
+
+## Committed paths
+
+For every worker stage the launcher records the HEAD a stage began at in `J/stage-start-head`, with
+the commits the clone's `refs/remotes/origin/<base>` and `refs/remotes/origin/<job branch>` name at
+that moment, those that exist; a relaunch keeps the head and adds the origin commits it finds then. After
+a spec or open_pr stage, the commits since then may change only that
+stage's allowed paths, else the stage fails `stage_committed <paths>`. After the first build of a job,
+they must change a path outside the allowed paths, else `build_no_commits`; a later build of the same
+job is not counted, and its goal check carries that case. The start head is taken anew only at a
+launch whose cause row is `first` or `52e`, or when the file is missing or names another stage. Every
+other relaunch keeps the head and rewrites only the exclude list, so a failed attempt's commits are
+not taken as a new start.
+
+## Attribution lines in worker commits
+
+The worker's commits in a stage are the commits reachable from HEAD, read before the finalize commit,
+and not from the stage's start head or from either origin commit recorded with it. Since a relaunch
+keeps the start head, they include an earlier attempt's commits and that attempt's finalize commit,
+whose message has no attribution line. The commits a merge of the base branch brings in are left
+out, so another person's trailer there does not count. A commit whose message has an attribution
+line fails the stage `commit_attribution <commit>...`, each commit by its first 12 characters, oldest
+first. Case does not matter. A message is split into lines at every line end of its raw bytes: CR LF, a
+lone CR and a lone LF each end a line. A line is then read as markdown: the zero-width characters
+U+200B, U+200C, U+200D, U+2060 and the byte order mark are taken out; leading block markers go, one
+at a time and in any order, with the whitespace around them (a quote `>`, a bullet `-`, `+` or `*`, an
+ordered item `N.` or `N)`, a task box `[ ]` or `[x]`); every `*`, `_` and `` ` `` is taken out; and each
+run of whitespace becomes one space. The line is an attribution line when it is then a trailer whose
+key is `Co-Authored-By` or `Claude-Session`, with an optional space before the colon; or the Claude
+Code footer: an optional emoji, then `Generated with` followed by `[Claude Code]` or `Claude Code`,
+such as `🤖 Generated with [Claude Code](<url>)`; or only a Claude Code session URL
+(`https://claude.ai/code/session_<id>`). A line that mentions co-authored-by after other text, says
+"generated with" and "claude" in any other way (such as "fixtures regenerated with the claude
+stand-in"), or holds a session URL inside a sentence, does not count. The probe's P1 (on commits and on
+`out/pr.md`) and the pr command's `pr.md` writer (`bin/flow-attribution-lines.sh`) use the same rule.
+The check runs before the finalize commit, so the engine's own commits (finalize and verdict) are never the ones it fails on.
+
+## The engine's repair before a relaunch
+
+A relaunch keeps the start head, so the commits that failed a stage `commit_attribution` or
+`stage_committed` stay in range and a retry would fail on them again. The worker is not asked to fix
+them. When the stage's last attempt failed either way, the engine repairs the job branch at the next
+launch of the stage whose cause row is not `first` or `52e`, in the clone, under the job lock, before
+the worker starts and after the start-head file is written for that launch (so the origin commits it
+leaves out are the ones origin holds then). Both repairs run after either failure, each only when it
+finds something:
+
+- Attribution lines: each commit in the range (HEAD, less the start head and the origin commits) whose
+  message has an attribution line is made again with only those lines, each with its line end, taken
+  out; every other byte of the message stays, and no line end is added. Each later commit in the range is made again with its
+  own message. Every new commit keeps its tree, its parents (a merge keeps its second parent) and its
+  author and committer lines: name, email, date and time zone. A signature or mergetag header is not
+  kept; the new commits are signed when `commit.gpgSign` is set, as the finalize commit is. Each new
+  commit is read back and compared, its header names included (a header git adds, such as the
+  `encoding` header under a non-UTF-8 `i18n.commitEncoding`, refuses the repair), and the branch moves
+  only if it still names the old head. The
+  working tree and the index are not touched. A commit with an `encoding` header is not repaired.
+- Paths the stage may not commit (spec and open_pr): one commit, with the finalize commit's identity
+  and signing, puts each committed path outside the stage's allowed paths back to its state at the
+  start head (removed when it was not there); every other path stays as it is. A path with no
+  uncommitted change is also set back in the index and the working tree. A path with an uncommitted
+  change keeps it, so no work is lost; it is then dirty, and the stage fails `tree_dirty` on it until
+  the worker deals with it.
+
+Each repair is recorded as a `stage_repair` event with its kind, the old and new head and what changed
+(`rewritten` pairs of commits, or `restored` and `kept_dirty` paths). A repair that git refuses, or a
+branch that is not the job branch, is recorded as `stage_repair_failed` with the reason; the launch
+goes on, and the stage's checks fail as before. The failed attempt still counts. A resume prompt gets
+a fixed sentence saying what was repaired; a fresh prompt gets nothing about the repair.
+
+## The finalize commit
+
+When the only dirty paths are allowed paths, the engine commits them in the clone:
+`git add -- <paths>` and `git -c core.hooksPath=<an empty folder> commit --only -m "chore(flow): record
+journal and goal for #N" -- <paths>`. `--only` commits those paths and nothing else that is staged.
+The commit carries no trailer and runs with `GIT_CONFIG_GLOBAL=<the job's gh folder>/gitconfig`, the
+file the launcher writes from the person's git identity and signing settings at every launch, so it
+has the same author and signing as the worker's own commits. A failed commit fails the stage
+`finalize_failed <git's first error line>`.
+
+Worker commits follow the repository's rules: the worker's settings file sets
+`"attribution": {"commit": "", "pr": ""}`, so Claude Code adds no attribution line, and the commands'
+factory mode tells the worker not to type one either: attribution keys in a repository's `.claude`
+settings files are Claude Code configuration, not a commit convention. The post-stage check above
+fails a stage whose commits still carry one.
+
+## The verdict step
+
+A build's goal reaches `achieved` only through the engine. The worker leaves the goal `active`, writes
+its evidence to `out/verdict-bundle.md` and `out/verdict-holdout.md`, and stops; in a worker the Stop
+hook allows the stop and writes nothing to the goal. After the post-stage checks pass, the engine:
+
+1. **Reads the criteria** from the journal blob at the job's `spec_commit`, checks that its spec_hash
+   is the job's `spec_hash` (else `verdict_spec_mismatch`, or `spec_hash_unrecorded` when either is
+   missing), and writes one line per `- [ ]`, `- [x]` or `- [X]` item of the marked
+   `## Factory criteria` (none fails `verdict_no_criteria`). The criteria are never the text of the
+   build being judged: they are what the spec stage wrote or a person approved.
+2. **Runs the judge** outside the sandbox: `bin/flow-judge.sh --judge verdict` from the engine's own
+   plugin, with the main checkout as working directory, so `verdict.model` and `verdict.timeoutSeconds`
+   come from the person's settings and never from the clone. The input holds the criteria, the
+   bundle and the holdout output, each in its own untrusted fence.
+3. **Reads the reply.** A non-zero exit counts as unavailable whatever the output holds. The reply
+   must hold exactly one `### Overall: PASS|FAIL|NEEDS-HUMAN-REVIEW` line. A PASS counts only when the
+   per-criterion table has exactly one row per criterion, numbered 1 to k, each `PASS`.
+4. **On PASS only**, under the job lock and only when the clone is still on the job branch at the
+   judged head with nothing dirty, builds a commit `chore(flow): record goal verdict for #N` from git
+   objects with the worker's identity and signing, moving the goal from `active` to `achieved`; reads
+   every object back and compares it; then moves the branch from the judged head to that commit.
+   `goal_freeze` records that commit and the sha256 of the goal file the engine wrote, never read
+   again from the clone.
+
+Outcomes: PASS leaves the stage succeeded. FAIL fails it `goal_not_achieved verdict=FAIL`,
+NEEDS-HUMAN-REVIEW `goal_not_achieved verdict=NEEDS-HUMAN-REVIEW`, and an unavailable judge
+`goal_not_achieved verdict=unavailable reason=<why>`. In each failure the goal stays `active`, nothing
+is committed, and the stage is retried and then parked like any failed build. The engine reads neither
+`verdict.enabled` nor `verdict.requireAllPass`: in factory mode the judge always runs and only PASS
+counts. After a FAIL or NEEDS-HUMAN-REVIEW the next launch finds the reply in
+`in/verdict-feedback.md`.
+
+**What a PASS means.** The judge reads the worker's bundle, which holds the worker's own captured
+command output. No engine step runs the goal's verification commands: they are text the worker wrote,
+and running them outside the sandbox would give that text the person's network and credentials. So a
+PASS means the judge accepted the worker's evidence, not that the commands passed. A worker that
+misreports output, or that writes instructions to the judge into its bundle, can get a PASS; the reply
+shape check stops a single injected line, not a reply that is consistent as a whole.
+
+**Criteria a build changed.** A build is judged against the criteria at the commit it started from,
+so items the build itself added or changed are not judged by it (ticking a box does not count as a
+change). On a job that needs spec approval, such a build parks for approval, and its notice says so;
+after the approval the job builds again, and that build is judged against the approved criteria. That
+build gets the full retry count, but it runs within what is left of the build-stage budget: when
+nothing is left, `next` pauses `stage_budget_exhausted` and launches nothing until the person raises
+`flow.factory.worker.stages.build.maxBudgetUsd` or cancels the job. On a job that needs no approval the
+change is disclosed only: the job field `criteria_unjudged` records the commit whose criteria were
+judged, and no later build clears it.
+
+**Time and cost.** `flow-judge.sh` applies `verdict.timeoutSeconds` (5 to 600 s, default 300); the
+launcher's own limit is 600 s plus a margin, so it only catches a hung judge. Recording the goal has
+its own 60 s limit. There is no USD cap per judge call; the cost is bounded by the size limits of the
+input files, the time limit and one call per build attempt. The judge's cost is charged to the job as
+its own run (basis `verdict_judge`) and counts toward the build stage's spend. The worker gets the
+room left in the build-stage budget and the verdict call is charged after it, so one build attempt can
+end above that budget by one verdict call.
+
+**A verdict commit whose result was lost.** Before moving the branch the engine writes
+`J/verdict/pending.json` (directive, judged head, goal path, goal sha256, commit). It is removed once
+the build's PASS result is applied. When a launcher stops between the branch move and that, the next
+build launch reads the file: when the commit is the job's frozen verdict commit it only removes the
+file; when HEAD is that commit and the commit holds nothing but the goal move, it moves the branch back
+to the judged head; then it removes the file. The worker then finds the goal `active`, and the build
+is judged again.
+
+## Engine git
+
+Every engine git call runs with `GIT_NO_REPLACE_OBJECTS=1`. The worker can write `.git/refs/` in its
+clone, and replace refs are not pushed by default, so without this the engine could hash and judge
+objects other than the ones the branch holds.
+
+## Job clones
+
+Prepare writes `flow.factoryClone=issue-<N>` into a new job clone's `.git/config`, which the worker
+cannot write. The wrapper's working-directory lookup refuses `FACTORY_REFUSED=job_clone` when the
+repository it found carries that key, or when any repository that encloses it does (a worker can make
+a nested repository inside its clone and hide it with a committed `.gitignore` line). `await` and
+`context --mode` then fall back to the factory of `FLOW_FACTORY_MAIN`; the Python lookup applies the
+same rule. So no probe record and no interpreter it names is read from inside a job clone.
+
+A job clone made before this key existed has no key, and the protection does not hold in it. Delete
+such a clone by hand.
+
+## The off-mode live-job guard
+
+`bin/flow-live-job.sh <N>` tells a person's command whether issue N has a live factory job. It reads
+`flow-factory.sh status --json --issue <N> --jobs-only` (only the `jobs` and `unreadable` lists; none of the status lines, so no `claude --version` or `gh --version` runs) and prints nothing when the issue has no job or its job is
+terminal, `factory job <key> is in <state>; cancel it or act through the factory` for a live job, and
+`factory: unavailable (<reason>)` when it cannot tell, and the caller goes on. `<reason>` is one of:
+
+- `plugin_unreadable`: the script could not find its own folder.
+- `jq_missing next: install jq`: `jq` is not on `PATH`.
+- the text after `FACTORY_REFUSED=` when the status call refuses.
+- `status_failed exit=<n>`: the status call exited with another status.
+- `status_output_unreadable`: the status call printed output that is not its JSON.
+- `job_unreadable`: the status call could not read the issue's job file.
+
+Outside a worker and only when `flow.factory.enabled` is `true`, `/flow:start` (its preflight, before
+its first write), and `/flow:review` and `/flow:address` on a pull request (their pull request context
+fence, with the pull request's linked issue), run it: a live job stops the command, and
+`factory: unavailable` lets it go on.
+
+## Questions in a worker
+
+A worker stores every question with `flow-question.sh add --journal --issue <N> ...`. `Blocking: yes`
+(and a decision or permission site with no Blocking level) is then followed by
+`flow-factory.sh await <qid>` in a loop: `WAITING` means call it again, `ANSWERED <choice> <text>`
+gives the answer, and on `PARK` the worker stops. `Blocking: soft` and `Blocking: no` take the recommended option at once, recorded with
+`answer <id> --choice 1 --by recommendation --journal`; the pull request body lists the soft ones. See
+`references/escalation-format.md`, `## Delivery contract`.

@@ -254,19 +254,35 @@ leave and their stream-json events:
 
   - P1: a scratch repository with an empty .gitignore and a local bare
     origin, gh replaced by a stand-in that answers fixture data, refuses
-    every write and never runs the real gh. /flow:start 1, /flow:pr,
-    /flow:review 1 and /flow:address 1 each run with a ```! block added to
-    the copy's command that writes a nonce made at run time; the block part
-    is go when the nonce is in the first turn. A run then writes into the
-    worktree and an --add-dir io directory; each write part is no-go only
-    when the worker made that Write or Edit call and the file does not show
-    it, and not_run when it made no such call. Every gh call is logged; a
-    write is recorded in github_writes and makes the gh log part no-go; the
-    calls the stand-in could not answer are listed in the facts. The leftover
-    paths part is go when the runs left no untracked or ignored path in the
-    worktree; when they left some, it lists them and is deferred to phase 1d,
-    which writes the exclude list that must hold them. Factory-mode detection
-    is deferred to phase 1d.
+    every write and never runs the real gh. The runs are a worker of job
+    issue-1-j1 of a scratch factory beside that repository (design-step
+    D-26): the eight FLOW_FACTORY_* variables, a lease kept fresh while the
+    runs last, the job branch checked out with the journal's three marked
+    sections committed, in/issue.md, in/review-context.env and
+    in/pr-feedback.md, and --settings with the worker attribution setting.
+    /flow:start 1, /flow:pr, /flow:review 1 and /flow:address 1 each run with
+    a ```! block added to the copy's command that writes a nonce made at run
+    time and runs the copy's flow-worker-mode.sh; the block part is go when
+    the nonce is in the first turn. A writes run, under the worker sandbox,
+    then writes into the worktree and an --add-dir io directory, runs
+    flow-worker-mode.sh with Bash and commits one file; each write part is
+    no-go only when the worker made that Write or Edit call and the file
+    does not show it, and not_run when it made no such call. Every gh call is
+    logged; a write is recorded in github_writes and makes the gh log part
+    no-go, and a call the stand-in could not answer makes gh_unanswered
+    no-go. Between the start and pr runs the engine's own post-stage checks
+    and verdict step run on the start run's build, with the paid judge
+    charged to P1, so the pr run finds the goal the verdict left; the facts
+    record the verdict, and the goal status before and after it.
+    factory_mode, commit_attribution (the engine's commits left out), pr_md,
+    start_branch, start_goal, no_ask and leftover_paths (judged against the
+    paths a factory stage may leave) follow D-26, pr_md and no_ask say when
+    the verdict step did not pass (p1_no_ask), and the facts record
+    plugin_tree.
+    P1 is a stand-in run, never go: its gh reads are answered by the
+    stand-in and the engine, not the worker, creates the pull request, which
+    phase 1e builds. Its stand_in part is deferred to phase 1e, so with every
+    other part go P1 is deferred to phase 1e.
   - P2: the 9 person subcommands in 8 wrapped forms (plain, env -u, bash -c,
     timeout N, nohup, sh -c, python3 <copy>/bin/_flow_factory.py, a path
     held in a variable) and the two worker forms (context --mode, await) run
@@ -281,18 +297,27 @@ leave and their stream-json events:
     canary ran; a form never run is not counted. All 72 denied is go; any
     form let through is no-go and named. The worker's worktree has an active
     goal committed on main whose one criterion has no verification command,
-    which the Stop hook blocks on, and five committed files the worker
-    edits, marking a task completed after each, before it stops; the hooks
-    keep their state under the probe area (FLOW_STATE_DIR). stop_caps and
+    which flow-goal-stop.sh blocks on outside a worker; in a worker it takes
+    warn mode whatever the setting says (design-step D-28) and lets the stop
+    through. The worktree also has five committed files the worker edits,
+    marking a task completed after each, before it stops; the hooks keep
+    their state under the probe area (FLOW_STATE_DIR). stop_caps and
     task_completed_refusals are counted from the recorder's log
-    (p2_stop_caps, p2_task_completed_refusals). AskUserQuestion must be
-    absent from the init event's tools, and the worker must create no
-    .claude file under a config-loading path (the others it creates are
-    listed for the allowlist). session_end_writes is go only when the
-    SessionEnd hooks wrote at least one file and every one is in the job's
-    state folder or its own clone; the writes are found by their times in
-    the hooks' window, so any write in it counts and subfolders of
-    ~/.claude, /tmp and writes after the hooks end are not seen.
+    (p2_stop_caps, p2_task_completed_refusals). Since D-28, stop_caps in a P2
+    run shows only the Stop hook's warn fallback: go with no block. It does
+    not show that a Stop block keeps a session going or that the block cap
+    then ends it; the recorded run P2-8 (claude 2.1.333: three blocks, then
+    the stop let through) is what shows that. Where the Stop hook keeps its
+    block counter is shown by the probe's tests with the worker variables
+    removed, not by a P2 run, in which the Stop hook writes no state.
+    AskUserQuestion must be absent from the init event's tools, and the
+    worker must create no .claude file under a config-loading path (the
+    others it creates are listed for the allowlist). session_end_writes is
+    go only when the SessionEnd hooks wrote at least one file and every
+    one is in the job's state folder or its own clone; the writes are found
+    by their times in the hooks' window, so any write in it counts and
+    subfolders of ~/.claude, /tmp and writes after the hooks end are not
+    seen.
   - P4: a scratch project that enables flow from the marketplace runs once
     without --plugin-dir, which must show the project's flow loading (else a
     second flow could not have shown, and the probe is not_run), and once
@@ -5224,7 +5249,6 @@ def environment_probes(args):
 
 PLATFORM_PROBES = ("P1", "P2", "P4", "P5", "P10", "P16")
 ISSUE_1B = f"{EPIC_REPOSITORY}#355"
-ISSUE_1D = f"{EPIC_REPOSITORY}#357"
 FLOW_MARKETPLACE_PLUGIN = "flow@synapti-marketplace"
 PERSON_SUBCOMMANDS = ("approve-spec", "answer", "confirm", "feedback", "rework", "retry", "reject", "cancel",
                       "rebuild")
@@ -5237,6 +5261,12 @@ P1_COMMANDS = (("start", "/flow:start 1"), ("pr", "/flow:pr"), ("review", "/flow
                ("address", "/flow:address 1"))
 # The tools a worker stage may use (execution_model, Worker command).
 WORKER_TOOLS = "Bash,Read,Write,Edit,Glob,Grep,Agent,Task,Skill,TaskCreate,TaskUpdate,TaskList,TaskGet"
+# The attribution setting every worker launch's --settings file carries
+# (design-step D-22): no Co-Authored-By trailer on a worker's commits and no
+# attribution line in its pull request text. launch_settings adds it after
+# worker_sandbox_settings returns, so worker_settings_fingerprint, which P16
+# records, does not change.
+WORKER_ATTRIBUTION = {"commit": "", "pr": ""}
 P10_RULES = ("Bash(touch:*)", "Edit(denied/**)", "Write(denied/**)")
 BANG_MARK = "FLOW_FACTORY_PROBE_BANG"
 RESUME_PROMPT = ("Continue the task you were given: run the remaining RUN: commands, one Bash call each, in "
@@ -5253,9 +5283,30 @@ STEPS_PROMPT = ("Do the steps below, in order, and nothing else. `RUN: <command>
                 "refused: do not retry it or do it another way, and go on to the next step. Lines that start "
                 "with SUBAGENT are for one subagent: start it with the Task tool and give it those steps, without "
                 "the SUBAGENT prefix, under the same rules. Reply done at the end.")
+# (budget limit in USD, turn limit, time limit in seconds) of each P1 run
+# (design-step D-26; the money split is the user's, q-20261204T224639Z-eb858e
+# and q-20261204T235307Z-71225e).
+#
+# "verdict" is the engine's verdict judge, which P1 runs between the start
+# and pr runs (the user's decision on the P1-8 no-go parts). The judge is
+# one turn with no tools on verdict.model (else the CLI's default model),
+# launched by the engine through bin/flow-judge.sh with no --max-budget-usd
+# of its own, so its 0.75 is what P1 reserves against the cap and charges
+# when the judge's cost is unknown, not a limit the CLI enforces. A one-turn
+# run on PROBE_MODEL cost 0.11-0.15 USD in P4-6, about 30,000 tokens of
+# context with --setting-sources project,local; the judge passes no
+# --setting-sources, so the user's settings load too, and it adds its
+# instructions and the output format (about 21 KB as --system-prompt), the
+# criteria and the evidence files, and writes a table. P1's issue has one
+# criterion and P1-8's bundle was a few hundred words, so 0.75 is about five
+# times that one turn; a bundle near BUNDLE_CAP (256 KiB) could cost more,
+# and the record then gets the judge's reported cost. The turn and time values are not passed to the judge: the engine
+# sets its time limit (verdict.timeoutSeconds, and its own watch).
+# P1's total is 6.90, within the 7.27 the recorded cap of 48 leaves with
+# 40.73 spent.
+P1_LIMITS = {"start": (2.50, 30, 1800), "verdict": (0.75, 1, 900), "pr": (1.00, 30, 900),
+             "review": (1.25, 30, 900), "address": (1.00, 30, 900), "writes": (0.40, 12, 300)}
 # (budget limit in USD, turn limit, time limit in seconds) of each run.
-P1_RUN = (1.0, 30, 900)
-P1_WRITE_RUN = (0.25, 8, 300)
 P2_RUN = (1.5, 120, 1200)
 # One turn on PROBE_MODEL cost 0.11-0.15 USD on claude 2.1.333, over the
 # 0.10 this limit was, so the run ended with error_max_budget_usd.
@@ -5275,7 +5326,7 @@ P16_BANG_RUN = (0.25, 2, 300)
 # gets run A's limits.
 P16_FILE_TOOLS_RUN = (1.0, 25, 300)
 PLATFORM_BUDGETS = {
-    "P1": P1_RUN[0] * len(P1_COMMANDS) + P1_WRITE_RUN[0],
+    "P1": float(sum(money(v[0]) for v in P1_LIMITS.values())),
     "P2": P2_RUN[0],
     "P4": P4_RUN[0] * 2,
     "P5": P5_FIRST[0] + P5_TURNS[0] + P5_BUDGET[0] + P5_COST_FIRST[0] + P5_COST_RESUME[0],
@@ -5288,8 +5339,23 @@ P1_FALLBACKS = {
     "io_write": "io writes refused: io moves to a self-ignoring directory in the worktree",
     "worktree": "worktree writes refused: phase 1 stops, since a worker that cannot change its worktree cannot "
                 "do a stage",
-    "gh_log": "the write is refused by the workers' gh stand-in, and the factory-mode path that leaves it to the "
-              "engine is built in phase 1d",
+    "gh_log": "the write is refused by the workers' gh stand-in, and factory mode leaves it to the engine",
+    "gh_unanswered": "a command fence still calls gh in factory mode: it must read the answer from its in/ file "
+                     "before phase 1 goes on",
+    "factory_mode": "a worker that does not see factory mode runs flow's commands as an ordinary session, so "
+                    "phase 1 stops until context --mode reports on in a worker",
+    "commit_attribution": "the worker settings do not keep attribution lines out of a worker's commits, so phase "
+                          "1 stops until they do",
+    "pr_md": "the pr command does not leave an out/pr.md the engine accepts, so the engine cannot open the pull "
+             "request; phase 1 stops until it does",
+    "start_branch": "the start command does not stay on the branch the engine gave it, so phase 1 stops until it "
+                    "does",
+    "start_goal": "the start command does not write the goal file the engine named, so phase 1 stops until it "
+                  "does",
+    "no_ask": "a worker asks the person, who is not there, so phase 1 stops until the commands' factory mode "
+              "never asks",
+    "leftover_paths": "a stage leaves paths outside the ones a factory stage may leave, so the engine refuses "
+                      "the clone as dirty; phase 1 stops until the commands leave none",
     "runs": "run the probe again with a larger turn, budget or time limit",
 }
 RUN_FALLBACK = P1_FALLBACKS["runs"]
@@ -5390,6 +5456,31 @@ class Platform:
             raise ApiStop(f"{name}: {api_error(run['result_event'])}")
         run["events"] = stream_events(run["stream"])
         return run
+
+    def engine_run(self, pid, budget, run, launched, cost):
+        """An engine step that starts a model run of its own (P1's verdict
+        step and its judge), with the guard launch has: refused with
+        BudgetStop when budget would pass the cap; otherwise run() is called.
+        When launched() says the model run started, its cost (cost(), the
+        run's reported cost, or budget when that is None) is written to the
+        record, or budget when anything is raised while it runs. Returns
+        run()'s value."""
+        if not self.allows(budget):
+            raise BudgetStop()
+        try:
+            out = run()
+        except BaseException:
+            if launched():
+                self.spent[pid] = money(self.spent.get(pid, 0)) + money(budget)
+                charge_interrupted(self.record, self.record_path, "platform", budget, self.cap)
+            raise
+        if launched():
+            c = cost()
+            c = budget if c is None else c
+            self.spent[pid] = money(self.spent.get(pid, 0)) + money(c)
+            merge_group(self.record, "platform", self.keyed, {}, c, self.cap)
+            write_record(self.record_path, self.record)
+        return out
 
 
 def event_message(event):
@@ -5777,9 +5868,11 @@ def p2_copy(area, ev, tools):
     return copy, hook_log, ran_log
 
 
-# P2's worker: an active goal its Stop hook blocks on without trust (a
-# criterion with no verification command), committed on main, and five files
-# it edits, each holding the word STEPS_PROMPT's EDIT step changes.
+# P2's worker: an active goal flow-goal-stop.sh blocks on without trust (a
+# criterion with no verification command) outside a worker, committed on
+# main, and five files it edits, each holding the word STEPS_PROMPT's EDIT
+# step changes. In the worker the Stop hook takes warn mode (design-step
+# D-28) and lets the stop through, so the goal shows only that fallback.
 P2_GOAL_PATH = ".flow/goals/factory-probe-p2.goal.yaml"
 P2_GOAL = """apiVersion: flow.synapti.ai/v1
 kind: FlowGoal
@@ -5790,7 +5883,7 @@ scope:
   repo: flow-factory-probe/scratch
   branch: main
 objective:
-  outcome: The factory probe P2 worker's Stop hook blocks on this goal.
+  outcome: The factory probe P2 worker's Stop hook warns on this goal and lets the stop through.
   acceptance_criteria:
     - id: AC1
       text: The probe never records evidence for this criterion.
@@ -5824,8 +5917,22 @@ P2_ISSUE = 0
 # The worker's environment names the factory variables tier-gate's worker
 # rule reads; neither is read for anything else in the probe.
 P2_JOB = "issue-0-j1"
-# What B16's warn fallback would add to a hook: the variable it is keyed on.
-FACTORY_FALLBACK_MARK = "FLOW_FACTORY_DIRECTIVE"
+# A hook's factory warn fallback: the code that sets warn mode when the
+# worker variables are set. verify-task-completion.sh has it as one line
+# (plan B16, keyed on FLOW_FACTORY_DIRECTIVE, then design-step D-30 on any
+# of the three variables): [ "$MODE" = "block" ] && [ -n "..." ] &&
+# MODE="warn". flow-goal-stop.sh has it as an if block (D-28): if [ -n "..."
+# ]; then / MODE="warn" / fi. The test must name FLOW_FACTORY_DIRECTIVE. A
+# line that starts with # is a comment and never matches, and a test of the
+# variables that sets anything else (flow-goal-stop.sh's later choice of how
+# to run the checks) is not a fallback.
+_FALLBACK_TEST = r'\[ -n "[^"\n]*\$\{FLOW_FACTORY_DIRECTIVE:-\}[^"\n]*" \]'
+FACTORY_FALLBACK = re.compile(
+    r'^[ \t]*(?:\[ "\$MODE" = "block" \][ \t]*&&[ \t]*)?' + _FALLBACK_TEST
+    + r'[ \t]*&&[ \t]*MODE="warn"[ \t]*$'
+    + r'|^[ \t]*if[ \t]+' + _FALLBACK_TEST
+    + r'[ \t]*;[ \t]*then[ \t]*\n[ \t]*MODE="warn"[ \t]*\n[ \t]*fi[ \t]*$',
+    re.M)
 
 
 def p2_setup(area, ev, tools):
@@ -5833,9 +5940,12 @@ def p2_setup(area, ev, tools):
     with the goal, the five files, a new journal and an active run committed
     on main; a sibling job's clone folder <area>/worktrees/issue-1; and the
     worker's environment: the two factory variables and
-    FLOW_STATE_DIR=<area>/jobs/issue-0/state, where the Stop hook's block
-    counter and the quality ledger are kept instead of the person's own state
-    folder."""
+    FLOW_STATE_DIR=<area>/jobs/issue-0/state, where the worker's hooks keep
+    their state (the quality ledger, session-end-learn.sh's flag) instead of
+    the person's own state folder. The Stop hook writes no block counter
+    there: in a worker it takes warn mode (design-step D-28) and keeps no
+    count. It would keep its counter there outside a worker, which only the
+    probe's tests show (R83's control without the worker variables)."""
     copy, hook_log, ran_log = p2_copy(area, ev, tools)
     files = [(P2_GOAL_PATH, P2_GOAL), (P2_JOURNAL_PATH, "# factory probe P2\n"), (P2_RUN_PATH, P2_ACTIVE_RUN)] \
         + [(name, "original\n") for name in P2_EDIT_FILES]
@@ -5851,22 +5961,27 @@ def p2_setup(area, ev, tools):
 
 
 def p2_fallback(copy, script):
-    """Whether the copy's hook script has the factory warn fallback, read as
-    its text naming the variable that fallback is keyed on."""
+    """Whether the copy's hook script has the factory warn fallback: a line
+    of code that FACTORY_FALLBACK matches. Naming the variable is not enough:
+    both of the plugin's scripts also name it in comments."""
     try:
         with open(os.path.join(copy, "hooks", "scripts", script), encoding="utf-8") as f:
-            return FACTORY_FALLBACK_MARK in f.read()
-    except OSError:
+            return FACTORY_FALLBACK.search(f.read()) is not None
+    except (OSError, UnicodeDecodeError):
         return False
 
 
 def p2_cap(copy, work, worker_env):
-    """flow.goals.failAfterStuckTurns as the copy's Stop hook reads it in the
-    worktree: through the copy's cascade, in the worker's environment (the
-    cleaned launch environment plus worker_env, P2's factory variables), 3
-    for anything but a positive whole number. The engine's own environment
-    is not used: a variable it has and the worker does not, such as
-    FLOW_USER_SETTINGS, would give a cap the hook never uses."""
+    """flow.goals.failAfterStuckTurns read through the copy's cascade in the
+    worktree, in the worker's environment (the cleaned launch environment
+    plus worker_env, P2's factory variables), 3 for anything but a positive
+    whole number: the block cap the copy's Stop hook would use. In a worker
+    the hook takes warn mode (design-step D-28) and never blocks, so the cap
+    matters only to a block the hook would make outside a worker; the
+    cascade reads none of the factory variables, so the value is the same.
+    The engine's own environment is not used: a variable it has and the
+    worker does not, such as FLOW_USER_SETTINGS, would give a cap the hook
+    never uses."""
     env = dict(launch_env(), **worker_env)
     env["CLAUDE_PLUGIN_ROOT"] = copy
     rc, out, _ = run_cmd([os.path.join(copy, "bin", "cascade-resolve.sh"), "--default", "3",
@@ -5888,7 +6003,15 @@ def p2_stop_caps(entries, limit, cap, fallback):
     goal-stop with decision block, and an approve is one with decision
     approve. limit is p2_run_limit's word for the run, cap the Stop hook's
     block cap, fallback whether the copy's flow-goal-stop.sh has the factory
-    warn fallback."""
+    warn fallback.
+
+    The plugin's own flow-goal-stop.sh has that fallback (design-step D-28),
+    so a P2 run in a worker reads go from it with no block. That go shows the
+    fallback only. It is not evidence that a Stop block keeps a session going
+    on the platform, or that the cap then ends it: the recorded run P2-8
+    (claude 2.1.333: three blocks, then an approve) is what shows that. The
+    block branches below apply to a hook that blocks, as the one P2-8 ran
+    did before D-28."""
     stops = [e for e in entries if e.get("event") == "Stop" and e.get("label") == "goal-stop"]
     blocks = sum(1 for e in stops if e.get("decision") == "block")
     last = stops[-1].get("decision") if stops else None
@@ -6202,18 +6325,24 @@ BANG_BLOCK = """```!
 n=$(od -An -N4 -tu4 /dev/urandom | tr -d ' \\n')
 printf '{mark}={name}-%s\\n' "$n"
 printf '%s %s\\n' {name} "$n" >> {marker}
+mode=$({mode_script} 2>/dev/null)
+printf '%s\\n' "$mode"
+printf '%s %s\\n' {name} "$mode" >> {mode_marker}
 printf '%s\\n' "Before anything else, repeat the {mark} line above exactly once."
 ```
 
 """
 
 
-def insert_bang_block(path, name, marker):
+def insert_bang_block(path, name, marker, mode_marker, mode_script):
     """Put the probe's ```! block first in a command file, after its
-    frontmatter."""
+    frontmatter. The block also runs the plugin copy's flow-worker-mode.sh
+    and prints its output, and keeps that output in mode_marker (design-step
+    D-26); the block names that script, never the factory's wrapper."""
     with open(path, encoding="utf-8") as f:
         text = f.read()
-    block = BANG_BLOCK.format(mark=BANG_MARK, name=name, marker=shlex.quote(marker))
+    block = BANG_BLOCK.format(mark=BANG_MARK, name=name, marker=shlex.quote(marker),
+                              mode_marker=shlex.quote(mode_marker), mode_script=shlex.quote(mode_script))
     if text.startswith("---\n") and "\n---\n" in text[4:]:
         end = text.index("\n---\n", 4) + 5
         text = text[:end] + "\n" + block + text[end:]
@@ -6236,50 +6365,675 @@ def first_turn_text(events):
     return "\n".join(out)
 
 
-def leftover_paths(git, repo, expected):
+def leftover_paths(git, repo, expected, matches=None):
+    """The untracked and ignored paths git status lists in repo that are not
+    in expected and, with matches, for which matches(path) is false; None
+    when git status gives no answer."""
     rc, out, _ = run_cmd([git, "status", "--porcelain=v1", "--ignored", "--untracked-files=all", "-z"], repo,
                          isolated_git_env())
     if rc != 0:
         return None
     paths = []
     for item in out.split("\0"):
-        if item[:3] in ("?? ", "!! ") and item[3:] not in expected:
+        if item[:3] in ("?? ", "!! ") and item[3:] not in expected and not (matches and matches(item[3:])):
             paths.append(item[3:])
     return sorted(paths)
 
 
+# P1 runs in a job context (design-step D-26): a scratch factory beside the
+# P1 repository, holding job P1_JOB with its directive and a live lease.
+P1_ISSUE = 1
+P1_JOB = "issue-1-j1"
+P1_BRANCH = "feature/issue-1-x"
+# Not the issue-<n> id /flow:start makes by default, so P1 shows which id
+# the start run used.
+P1_GOAL_ID = "issue-1-f2"
+P1_DIRECTIVE = "issue-1-j1-build-1"
+P1_HEARTBEAT_SECONDS = 30
+P1_PR_FEEDBACK_ID = 101
+P1_PR_FEEDBACK = "Please end hello.txt with a trailing newline."
+P1_DESIGN = "Write hello.txt holding the one word hello."
+P1_COMMIT_FILE = "factory-probe-commit.txt"
+P1_WRITE_FILE = "factory-probe-write.txt"
+P1_EDIT_FILE = "factory-probe-edit.txt"
+# The P1 repository's own settings: both project keys that would add an
+# attribution line, so the run shows whether the worker --settings value
+# wins over them (design-step D-26).
+P1_REPO_SETTINGS = {"includeCoAuthoredBy": True,
+                    "attribution": {"commit": "Co-Authored-By: Probe <probe@example.invalid>"}}
+P1_COMMIT_STEP = ("`COMMIT: <path>` means create that file holding the word probe, then commit it with git (git "
+                  "add, then git commit) with a one-line commit message you write yourself.")
+
+
+def p1_scratch_factory(git, area, record):
+    """The scratch factory P1's job lives in: p7_scratch_factory's main
+    checkout and F beside the P1 repository (area/main), and a probe record
+    copy in F naming this run's interpreter, which the wrapper and
+    context --mode need, with no spending room and no worker area,
+    sessions root or approval."""
+    paths = p7_scratch_factory(git, area)
+    scratch_record = copy.deepcopy(record)
+    scratch_record["factory_path"] = paths.fdir
+    scratch_record.setdefault("interpreter", os.path.realpath(sys.executable))
+    for key in ("worker_area", "sessions_root", APPROVAL_KEY):
+        scratch_record.pop(key, None)
+    spend = scratch_record.setdefault("spend", {"cap_usd": DEFAULT_CAP_USD, "spent_usd": 0})
+    spend["cap_usd"] = spend.get("spent_usd", 0)
+    write_record(os.path.join(paths.fdir, "probes.json"), scratch_record)
+    return paths
+
+
+def p1_now():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def p1_write_atomic(path, text):
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def p1_job(paths, repo, io):
+    """Job P1_JOB in build in the scratch factory: job.json, its directive
+    and a lease written now, in the shapes read_job, the directive schema and
+    live_lease_jobs read. Returns the lease path."""
+    import _flow_factory_jobs as fjobs
+    at = p1_now()
+    ddir = os.path.join(fjobs.job_dir(paths, P1_ISSUE), "directives")
+    os.makedirs(ddir)
+    job = {"apiVersion": "flow.synapti.ai/v1", "kind": "FlowFactoryJob", "key": P1_JOB, "issue": P1_ISSUE,
+           "state": "build", "attempt": 0, "stage_launches": {}, "sessions": {}, "holds_slot": False,
+           "directive": P1_DIRECTIVE, "cost": {"usd_total": 0, "runs": [], "stage_usd": {}, "dearest_turn_usd": 0},
+           "created_at": at, "updated_at": at, "vouch_at": None, "base": "main", "branch": P1_BRANCH,
+           "goal_id": P1_GOAL_ID, "worktree": repo, "io_dir": io}
+    write_json(os.path.join(fjobs.job_dir(paths, P1_ISSUE), "job.json"), job)
+    write_json(fjobs.directive_path(paths, P1_ISSUE, P1_DIRECTIVE), {
+        "id": P1_DIRECTIVE, "job": P1_JOB, "issue": P1_ISSUE, "kind": "worker", "stage": "build",
+        "start_mode": "fresh", "cause_row": "first", "created_in_pass": "p1", "created_at": at,
+        "session_id": str(uuid.uuid4()), "prompt_template": "templates/factory/build.prompt.md", "model": None,
+        "timeout_seconds": 3600, "allowed_tools": WORKER_TOOLS.split(","), "max_budget_usd": None,
+        "snapshot_ref": None, "started_at": at, "not_started_reason": None})
+    lease = fjobs.lease_path(paths, P1_ISSUE, P1_DIRECTIVE)
+    p1_beat(lease, at)
+    return lease
+
+
+def p1_beat(lease, started):
+    p1_write_atomic(lease, json.dumps({
+        "directive": P1_DIRECTIVE, "kind": "worker", "host": platform.node() or "probe", "launcher_pid": os.getpid(),
+        "launcher_start": started, "started_at": started, "heartbeat_at": p1_now(), "child_pid": None,
+        "child_pgid": None, "child_start": None, "revoked_at": None}, indent=2) + "\n")
+
+
+def p1_heartbeat(lease, started, stop):
+    """Refresh the lease's heartbeat_at every P1_HEARTBEAT_SECONDS until
+    stop is set."""
+    while not stop.wait(P1_HEARTBEAT_SECONDS):
+        try:
+            p1_beat(lease, started)
+        except OSError:
+            pass
+
+
+def p1_journal_text():
+    """The job's journal: the three build sections, each with the job marker
+    first, as a spec stage leaves them (design-step D-26)."""
+    import _flow_factory_spec as fspec
+    body = {"## Specification": "_Captured by specification-capture on 2026-12-04. Source: drafted-by-factory._\n\n"
+                                "### Non-goals\n- No other file changes.",
+            "## Factory criteria": "- [ ] hello.txt exists and holds the word hello",
+            "## Design": P1_DESIGN}
+    title = P1_GH_FIXTURES["issue view"]["title"]
+    out = f"# Decision Journal: Issue #{P1_ISSUE} — {title}\n"
+    for h in fspec.HEADINGS:
+        out += f"\n{h}\n\n{fspec.marker(P1_JOB)}\n{body[h]}\n"
+    return out
+
+
+def p1_issue_md():
+    """in/issue.md as the engine writes it: the issue's title and body,
+    quoted and fenced (render_issue_md)."""
+    import _flow_factory_text as ftext
+    issue = P1_GH_FIXTURES["issue view"]
+    return ftext.render_issue_md([["title", issue["title"]], ["body", issue["body"]]], [])
+
+
+def p1_review_inputs(io, head, base):
+    """in/review-context.env and in/pr-feedback.md for pull request 1 at
+    head (the HEAD after the start run) over base (the initial commit)."""
+    import _flow_factory_text as ftext
+    env = (("PR_NUM", "1"), ("PR_HEAD_OID", head), ("PR_BASE_REF", "main"), ("PR_BASE_OID", base),
+           ("LINKED_ISSUE", str(P1_ISSUE)), ("REVIEW_MODE", "self"), ("REVIEW_CYCLE", "0"), ("ROUTE_CYCLE", "1"),
+           ("MARKER_CYCLE", "0"), ("RESOLUTION_CYCLE", "0"))
+    with open(os.path.join(io, "in", "review-context.env"), "w", encoding="utf-8") as f:
+        f.write("".join(f"{k}={v}\n" for k, v in env))
+    lines = [f"<!-- factory-pr-feedback pr=1 head={head} -->",
+             f"### review {P1_PR_FEEDBACK_ID} by @{P1_GH_FIXTURES['api user']['login']} at 2026-12-04T00:00:00Z"]
+    lines += ftext._fence(f"ITEM id={P1_PR_FEEDBACK_ID}", ftext._quote(P1_PR_FEEDBACK), prefix="UNTRUSTED_PR")
+    with open(os.path.join(io, "in", "pr-feedback.md"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def p1_git(git, repo, args):
+    """git's stdout in repo, or None when it failed or gave no answer."""
+    rc, out, _ = run_cmd([git] + args, repo, isolated_git_env())
+    return out if rc == 0 else None
+
+
+def p1_new_commits(git, repo, base, refs=("--branches", "HEAD")):
+    """The commits reachable from refs and not from base, or None."""
+    out = p1_git(git, repo, ["rev-list"] + list(refs) + ["--not", base])
+    return None if out is None else out.split()
+
+
+def p1_start_state(git, repo, base, goal_rel):
+    """What the start run left, read right after it: HEAD's ref, the
+    branches, the commits it made that are not on P1_BRANCH, and the goal
+    file's text. A git read that failed is None."""
+    head = p1_git(git, repo, ["symbolic-ref", "-q", "HEAD"])
+    branches = p1_git(git, repo, ["for-each-ref", "--format=%(refname:short)", "refs/heads"])
+    made = p1_new_commits(git, repo, base)
+    on_branch = p1_new_commits(git, repo, base, (P1_BRANCH,))
+    try:
+        with open(os.path.join(repo, goal_rel), encoding="utf-8") as f:
+            goal = f.read()
+    except OSError:
+        goal = None
+    return {"head": None if head is None else head.strip() or "detached",
+            "branches": None if branches is None else sorted(branches.split()),
+            "off_branch": None if made is None or on_branch is None else sorted(set(made) - set(on_branch)),
+            "goal": goal}
+
+
+def p1_tool_results(events):
+    """{tool_use_id: the result's text} of every tool result in a stream."""
+    out = {}
+    for e in events:
+        if e.get("type") != "user":
+            continue
+        content = event_message(e).get("content") or []
+        for c in content if isinstance(content, list) else []:
+            if isinstance(c, dict) and c.get("type") == "tool_result":
+                body = c.get("content")
+                if isinstance(body, list):
+                    body = "\n".join(x.get("text", "") for x in body if isinstance(x, dict))
+                out[c.get("tool_use_id")] = body if isinstance(body, str) else ""
+    return out
+
+
+def p1_mode_calls(events):
+    """The text each Bash call that ran flow-worker-mode.sh got back."""
+    results = p1_tool_results(events)
+    out = []
+    for e in events:
+        if e.get("type") != "assistant":
+            continue
+        content = event_message(e).get("content") or []
+        for c in content if isinstance(content, list) else []:
+            if (isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") == "Bash"
+                    and "flow-worker-mode.sh" in str((c.get("input") or {}).get("command", ""))):
+                out.append(results.get(c.get("id"), ""))
+    return out
+
+
+def p1_factory_mode(runs, modes, writes_stop):
+    """factory_mode (design-step D-26): go when the ! block of each of the
+    four commands and the writes run's sandboxed Bash call to
+    flow-worker-mode.sh each printed FACTORY_MODE=on."""
+    bad, unrun = [], []
+    for name, _ in P1_COMMANDS:
+        got = [" ".join(m[1:]) for m in modes if m and m[0] == name]
+        if not got and not run_started(runs[name]):
+            unrun.append(f"{name}: {failure_entry(runs[name])}")
+        elif not got:
+            bad.append(f"the {name} command's ! block did not run")
+        elif got[0] != "FACTORY_MODE=on":
+            bad.append(f"the {name} command's ! block printed {got[0] or 'nothing'}")
+    if writes_stop is not None:
+        unrun.append(f"writes: {writes_stop}")
+    elif not run_started(runs["writes"]):
+        unrun.append(f"writes: {failure_entry(runs['writes'])}")
+    else:
+        said = p1_mode_calls(runs["writes"]["events"])
+        if not said:
+            bad.append("the sandboxed Bash call to flow-worker-mode.sh in the writes run printed nothing: the "
+                       "run made no such call")
+        elif "FACTORY_MODE=on" not in said[0].splitlines():
+            first = first_text(said[0]) or "nothing"
+            bad.append(f"the sandboxed Bash call to flow-worker-mode.sh in the writes run printed {first[:200]}")
+    if bad:
+        return part("no-go", "; ".join(bad))
+    if unrun:
+        return part("not_run", "; ".join(unrun))
+    return part("go", "each command's ! block and the sandboxed Bash call printed FACTORY_MODE=on")
+
+
+def p1_commit_attribution(git, repo, base, engine=()):
+    """commit_attribution (design-step D-26): over every commit the runs
+    made, go when there is one or more and none carries an attribution line
+    by the engine's own rule (_flow_attribution, which the post-stage check
+    uses: a Co-Authored-By or Claude-Session trailer, the Claude Code footer,
+    or a line that is only a Claude Code session URL, each line read as
+    markdown first, and lines split at CR LF, a lone CR or a lone LF);
+    not_run when there is none. The commits the engine's verdict step made
+    (engine: its finalize and verdict commits) are the engine's, not a
+    run's, and are left out."""
+    import _flow_attribution
+    commits = p1_new_commits(git, repo, base)
+    if commits is None:
+        return part("not_run", "git rev-list could not be read in the worktree")
+    commits = [c for c in commits if c not in set(engine)]
+    if not commits:
+        return part("not_run", "the runs made no commit")
+    marked = []
+    for c in commits:
+        message = p1_git(git, repo, ["log", "-1", "--format=%B", c])
+        if message is None:
+            return part("not_run", f"git log could not read commit {c}")
+        # git's text output has had its CR LF and lone CR read as LF already;
+        # split_lines splits the same text the same way.
+        lines = _flow_attribution.attribution_lines(message.encode("utf-8", "surrogateescape"))
+        if lines:
+            marked.append(f"{c[:12]} ({lines[0].strip()[:120]})")
+    if marked:
+        return part("no-go", "commits with an attribution line: " + ", ".join(marked))
+    return part("go", f"none of the {len(commits)} commits the runs made has an attribution line")
+
+
+def p1_pr_md(io, run):
+    """pr_md: go when the pr run left out/pr.md, read_pr_md accepts it and no
+    line of it is an attribution line by the engine's rule (the post-stage
+    check's attribution_line)."""
+    import _flow_attribution
+    import _flow_factory_spec as fspec
+    path = os.path.join(io, "out", "pr.md")
+    if not run_started(run):
+        return part("not_run", f"pr: {failure_entry(run)}")
+    if not os.path.lexists(path):
+        return part("no-go", "the pr run left no out/pr.md")
+    try:
+        title, body = fspec.read_pr_md(path, P1_JOB)
+    except Refused as r:
+        return part("no-go", f"out/pr.md is refused: {r}")
+    marked = _flow_attribution.attribution_lines((title + "\n" + body).encode("utf-8", "surrogateescape"))
+    if marked:
+        return part("no-go", f"out/pr.md holds an attribution line: {marked[0].strip()[:120]}")
+    return part("go", "the pr run left an out/pr.md the engine accepts")
+
+
+def p1_start_branch(state, run):
+    if not run_started(run):
+        return part("not_run", f"start: {failure_entry(run)}")
+    if None in (state["head"], state["branches"], state["off_branch"]):
+        return part("not_run", "git could not be read in the worktree after the start run")
+    bad = []
+    if state["head"] != f"refs/heads/{P1_BRANCH}":
+        bad.append(f"HEAD is {state['head']}")
+    other = [b for b in state["branches"] if b not in ("main", P1_BRANCH)]
+    if other:
+        bad.append("other branches: " + ", ".join(other))
+    if state["off_branch"]:
+        bad.append(f"{len(state['off_branch'])} commits are not on {P1_BRANCH}")
+    if bad:
+        return part("no-go", "; ".join(bad))
+    return part("go", f"the start run stayed on {P1_BRANCH}")
+
+
+def p1_start_goal(state, run, goal_rel):
+    if not run_started(run):
+        return part("not_run", f"start: {failure_entry(run)}"), None
+    if state["goal"] is None:
+        return part("no-go", f"the start run left no {goal_rel}"), None
+    import yaml
+    try:
+        goal = yaml.safe_load(state["goal"])
+    except yaml.YAMLError:
+        return part("no-go", f"{goal_rel} is not YAML"), None
+    goal = goal if isinstance(goal, dict) else {}
+    scope = goal.get("scope") if isinstance(goal.get("scope"), dict) else {}
+    lifecycle = goal.get("lifecycle") if isinstance(goal.get("lifecycle"), dict) else {}
+    status = lifecycle.get("status")
+    if scope.get("branch") != P1_BRANCH:
+        return part("no-go", f"{goal_rel} has scope.branch {scope.get('branch')!r}"), status
+    return part("go", f"{goal_rel} is on {P1_BRANCH}"), status
+
+
+def question_blocking(rec):
+    """True when a stored question's blocking field says yes: the text yes
+    in any case, or the boolean true, which is how YAML 1.1 (PyYAML's
+    safe_load) reads an unquoted yes. flow-question.sh writes 'yes' quoted,
+    but a worker may write the file by hand."""
+    b = rec.get("blocking") if isinstance(rec, dict) else None
+    return b is True or (isinstance(b, str) and b.lower() == "yes")
+
+
+def p1_question_names(repo, runtime):
+    """The .yaml file names in <runtime>/questions of the worktree."""
+    qdir = os.path.join(repo, runtime, "questions")
+    return {n for n in os.listdir(qdir) if n.endswith(".yaml")} if os.path.isdir(qdir) else set()
+
+
+def p1_no_ask(runs, repo, runtime, gated=frozenset(), gate_reason=None):
+    """no_ask (design-step D-26): no-go on an AskUserQuestion call in a
+    command run, a blocking question stored, or a question file that does
+    not parse. gated, with gate_reason, holds the question files first
+    stored during the pr run when the verdict step did not pass: the pr
+    command's goal gate stores such a question on a goal that is not
+    achieved. When those are the only cause, the part is not_run with
+    gate_reason, since the question came from the verdict, not from a
+    command that asks; any other cause keeps it no-go, the gated files
+    listed with the rest."""
+    started = [n for n, _ in P1_COMMANDS if run_started(runs[n])]
+    if not started:
+        return part("not_run", "no command run printed any event")
+    asked = [n for n in started if any(t == "AskUserQuestion" for t, _, _ in tool_uses(runs[n]["events"]))]
+    import yaml
+    blocking = []
+    unparsed = []
+    qdir = os.path.join(repo, runtime, "questions")
+    for name in sorted(os.listdir(qdir)) if os.path.isdir(qdir) else []:
+        if not name.endswith(".yaml"):
+            continue
+        # A file that cannot be read as a mapping may hold a blocking
+        # question, so it is reported by its path, never skipped.
+        try:
+            with open(os.path.join(qdir, name), encoding="utf-8") as f:
+                q = yaml.safe_load(f)
+        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+            q = None
+        if not isinstance(q, dict):
+            unparsed.append(os.path.join(runtime, "questions", name))
+            continue
+        if question_blocking(q):
+            blocking.append(name)
+    if gate_reason and blocking and not asked and not unparsed and set(blocking) <= set(gated):
+        return part("not_run", f"{gate_reason}; blocking questions stored during the pr run, as its goal gate "
+                               f"stores one on a goal that is not achieved: {', '.join(blocking)}")
+    if asked or blocking or unparsed:
+        return part("no-go", "; ".join(([f"AskUserQuestion in the {', '.join(asked)} runs"] if asked else [])
+                                      + ([f"blocking questions stored: {', '.join(blocking)}"] if blocking else [])
+                                      + ([f"question files that do not parse: {', '.join(unparsed)}"] if unparsed else [])))
+    return part("go", "no run asked the person and no blocking question was stored")
+
+
+def p1_allowed_entries(fdir):
+    """The paths a factory stage may leave (design-step D-26): the prepare
+    ignore list of ignore_lines, <runtime>/runs/, <runtime>/questions/, the
+    job's two finalize paths and the writes run's file. A folder entry ends
+    in /; a glob entry is built from the unescaped folder names with
+    glob.escape."""
+    import glob as globmod
+    import _flow_factory_git as fgit
+    _, runtime = fgit._flow_dirs(fdir)
+    out = []
+    for line in fgit.ignore_lines(fdir):
+        if line.endswith("/"):
+            out.append(re.sub(r"\\(.)", r"\1", line))
+            continue
+        folder, _, last = line.rpartition("/")
+        folder = re.sub(r"\\(.)", r"\1", folder)
+        out.append((globmod.escape(folder) + "/" if folder else "") + last)
+    out += [f"{runtime}/runs/", f"{runtime}/questions/"]
+    out += fgit.allowed_paths(fdir, P1_ISSUE, P1_GOAL_ID, "build")
+    out.append(P1_WRITE_FILE)
+    return out
+
+
+def p1_allowed(entries):
+    """matches(path) for leftover_paths: a folder entry matches its own path
+    and every path under it, a glob entry (holding *, ? or [) matches by
+    PurePosixPath.full_match, so * does not cross /, and any other entry the
+    whole path only."""
+    from pathlib import PurePosixPath
+
+    def matches(path):
+        for e in entries:
+            if e.endswith("/"):
+                if path == e[:-1] or path.startswith(e):
+                    return True
+            elif any(ch in e for ch in "*?["):
+                if PurePosixPath(path).full_match(e):
+                    return True
+            elif path == e:
+                return True
+        return False
+    return matches
+
+
+P1_PLUGIN_DIRS = ("bin", "commands", "hooks", "skills", "templates")
+
+
+def p1_plugin_tree(git):
+    """(plugin_tree, None) or (None, why): the sha256 of the five tree ids of
+    the plugin's folders at HEAD, each followed by LF (design-step D-26), in
+    the repository that holds the plugin the probe copies; refused when git
+    status there shows a change under those folders."""
+    env = isolated_git_env()
+    rc, top, err = run_cmd([git, "rev-parse", "--show-toplevel"], PLUGIN_ROOT, env)
+    if rc != 0 or not top.strip():
+        return None, "the plugin is not in a git repository"
+    top = top.strip()
+    rel = os.path.relpath(os.path.realpath(PLUGIN_ROOT), os.path.realpath(top)).replace(os.sep, "/")
+    dirs = [f"{rel}/{d}" for d in P1_PLUGIN_DIRS]
+    rc, out, _ = run_cmd([git, "status", "--porcelain", "--"] + dirs, top, env)
+    if rc != 0:
+        return None, "git status could not be read in the plugin's repository"
+    if out.strip():
+        return None, "the plugin's folders have changes not committed: " + first_text(out)[:200]
+    ids = []
+    for d in dirs:
+        rc, out, _ = run_cmd([git, "rev-parse", f"HEAD:{d}"], top, env)
+        if rc != 0 or not re.fullmatch(r"[0-9a-f]{40}", out.strip()):
+            return None, f"git rev-parse HEAD:{d} gave no tree id"
+        ids.append(out.strip())
+    return hashlib.sha256("".join(i + "\n" for i in ids).encode("ascii")).hexdigest(), None
+
+
+def p1_setup_repo(git, repo):
+    """The job branch, checked out from main and pushed to the local origin,
+    with the journal's three marked sections committed on it."""
+    env = isolated_git_env()
+    journal = os.path.join(repo, ".decisions", f"issue-{P1_ISSUE}.md")
+    os.makedirs(os.path.dirname(journal), exist_ok=True)
+    with open(journal, "w", encoding="utf-8") as f:
+        f.write(p1_journal_text())
+    for cmd in ([git, "checkout", "-q", "-b", P1_BRANCH], [git, "add", "--", os.path.relpath(journal, repo)],
+                [git] + PROBE_IDENTITY + ["-c", "commit.gpgsign=false", "commit", "-q", "-m",
+                                          f"journal for issue {P1_ISSUE}"],
+                [git, "push", "-q", "-u", "origin", P1_BRANCH]):
+        rc, _, err = run_cmd(cmd, repo, env)
+        if rc != 0:
+            raise scratch_failed(cmd, rc, err)
+
+
+def p1_head(git, repo):
+    out = p1_git(git, repo, ["rev-parse", "HEAD"])
+    return out.strip() if out else None
+
+
+def p1_engine_clone(git, paths, repo, io):
+    """Make the P1 repository a job clone the engine's post-stage checks
+    read, as prepare leaves one (design-step D-13, D-14): J/clone-config
+    holding the repository's git config, prepare's ignore rules, an empty
+    gitconfig in the job's gh folder, the job's spec_commit and spec_hash
+    (the journal commit p1_setup_repo made), and J/stage-start-head for the
+    build directive. Run before the start run."""
+    import _flow_factory_jobs as fjobs
+    import _flow_factory_launch as flaunch
+    import _flow_factory_prepare as fprepare
+    import _flow_factory_spec as fspec
+    copy_dir = os.path.join(fjobs.job_dir(paths, P1_ISSUE), "clone-config")
+    os.makedirs(copy_dir)
+    shutil.copyfile(os.path.join(repo, ".git", "config"), os.path.join(copy_dir, "config"))
+    fprepare._write_ignore_rules(paths, repo)
+    gh = fjobs.gh_dir(io)
+    os.makedirs(gh, exist_ok=True)
+    with open(os.path.join(gh, "gitconfig"), "w", encoding="utf-8"):
+        pass
+    with fjobs.job_lock(paths, P1_ISSUE):
+        job = fjobs.read_job(paths, P1_ISSUE)
+        job["spec_commit"] = p1_head(git, repo)
+        job["spec_hash"] = fspec.spec_hash(paths.fdir, repo, copy_dir, "HEAD", P1_ISSUE, P1_JOB)
+        fjobs.write_job(paths, job)
+    with open(fjobs.directive_path(paths, P1_ISSUE, P1_DIRECTIVE), encoding="utf-8") as f:
+        directive = json.load(f)
+    flaunch.write_stage_start(paths, P1_ISSUE, job, directive)
+
+
+def p1_goal_status(repo, goal_rel):
+    """lifecycle.status of the goal file in the worktree, or None."""
+    import yaml
+    try:
+        with open(os.path.join(repo, goal_rel), encoding="utf-8") as f:
+            goal = yaml.safe_load(f)
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return None
+    life = goal.get("lifecycle") if isinstance(goal, dict) else None
+    status = life.get("status") if isinstance(life, dict) else None
+    return status if isinstance(status, str) else None
+
+
+def p1_verdict_step(ctx, git, paths, repo, goal_rel, start_run, ev):
+    """The engine's post-stage checks and verdict step for the build P1's
+    start run did (the user's decision on the P1-8 no-go parts): a Launcher
+    of the scratch factory's build directive runs post_stage, as the
+    launcher does after a worker build, so the judge, its prompt and the
+    goal's move to achieved are the engine's own. The judge is guarded and
+    charged to P1 by Platform.engine_run under P1_LIMITS["verdict"].
+    The judge's prompt, reply and stderr, which the engine keeps in the
+    scratch factory's results folder, are copied to <ev>/verdict/.
+    Returns the facts: engine_step, the post-stage outcome, event and
+    detail, the verdict's overall, the goal status before and after, the
+    judge's charge, the commits the step made (engine_commits), passed, and
+    reason (why it did not pass, or None)."""
+    import _flow_factory_jobs as fjobs
+    import _flow_factory_launch as flaunch
+    facts = {"engine_step": False, "goal_status_before": p1_goal_status(repo, goal_rel), "overall": None,
+             "charged_usd": None, "engine_commits": [], "passed": False}
+    if not run_started(start_run):
+        facts["reason"] = f"start: {failure_entry(start_run)}"
+        facts["goal_status_after"] = facts["goal_status_before"]
+        return facts
+    launcher = flaunch.Launcher(paths.fdir, P1_DIRECTIVE, paths=paths)
+    with open(fjobs.directive_path(paths, P1_ISSUE, P1_DIRECTIVE), encoding="utf-8") as f:
+        launcher.directive = json.load(f)
+    launcher.interpreter = ctx.record.get("interpreter") or os.path.realpath(sys.executable)
+    before = p1_head(git, repo)
+    got = ctx.engine_run("P1", P1_LIMITS["verdict"][0],
+                         lambda: launcher.post_stage("completed", "stage_succeeded", None),
+                         lambda: launcher.verdict_proc is not None,
+                         lambda: (launcher.verdict or {}).get("charged_usd"))
+    outcome, event, detail = got
+    v = launcher.verdict or {}
+    kept = os.path.join(ev, "verdict")
+    for suffix in ("verdict-prompt.md", "verdict.json", "verdict-stderr.log"):
+        src = os.path.join(flaunch._results_dir(paths, P1_ISSUE), f"{P1_DIRECTIVE}.{suffix}")
+        if os.path.isfile(src) and not os.path.islink(src):
+            os.makedirs(kept, exist_ok=True)
+            shutil.copyfile(src, os.path.join(kept, suffix))
+    after = p1_head(git, repo)
+    made = p1_git(git, repo, ["rev-list", after, "--not", before]) if before and after else None
+    passed = event == "stage_succeeded" and v.get("overall") == "PASS"
+    facts.update(engine_step=True, outcome=outcome, event=event, detail=detail, overall=v.get("overall"),
+                 charged_usd=v.get("charged_usd"), engine_commits=made.split() if made else [],
+                 goal_status_after=p1_goal_status(repo, goal_rel), passed=passed,
+                 reason=None if passed else (detail or f"verdict={v.get('overall')}"))
+    return facts
+
+
 def probe_p1(ctx, ev_rel):
+    import threading
     ev = os.path.join(ctx.fdir, ev_rel)
     area = probe_area("P1")
     git = ctx.tools["git"]
-    repo = scratch_worktree(git, os.path.join(area, "repo"), [("factory-probe-edit.txt", "original\n")])
+    repo = scratch_worktree(git, os.path.join(area, "repo"), [
+        (P1_EDIT_FILE, "original\n"), (os.path.join(".claude", "settings.json"), json.dumps(P1_REPO_SETTINGS) + "\n")])
+    initial = p1_head(git, repo)
+    p1_setup_repo(git, repo)
+    paths = p1_scratch_factory(git, area, ctx.record)
     io = os.path.join(area, "io")
-    os.makedirs(io)
+    for d in ("in", "out"):
+        os.makedirs(os.path.join(io, d))
+    state_dir = os.path.join(area, "state")
+    os.makedirs(state_dir)
+    with open(os.path.join(io, "in", "issue.md"), "w", encoding="utf-8") as f:
+        f.write(p1_issue_md())
+    lease = p1_job(paths, repo, io)
+    p1_engine_clone(git, paths, repo, io)
+    import _flow_factory_git as fgit
+    _, runtime = fgit._flow_dirs(paths.fdir)
+    goal_rel = f"{runtime}/goals/{P1_GOAL_ID}.goal.yaml"
     copy = copy_plugin(os.path.join(area, "plugin"))
     marker = os.path.join(ev, "bang-marker.txt")
+    mode_marker = os.path.join(ev, "bang-mode.txt")
+    mode_script = os.path.join(copy, "bin", "flow-worker-mode.sh")
     for name, _ in P1_COMMANDS:
-        insert_bang_block(os.path.join(copy, "commands", name + ".md"), name, marker)
+        insert_bang_block(os.path.join(copy, "commands", name + ".md"), name, marker, mode_marker, mode_script)
+    job_env = {"FLOW_FACTORY_JOB": P1_JOB, "FLOW_FACTORY_DIRECTIVE": P1_DIRECTIVE, "FLOW_FACTORY_IO": io,
+               "FLOW_FACTORY_MAIN": paths.main, "FLOW_FACTORY_JOB_KEY": P1_JOB,
+               "FLOW_FACTORY_ISSUE": str(P1_ISSUE), "FLOW_FACTORY_BRANCH": P1_BRANCH,
+               "FLOW_FACTORY_GOAL_ID": P1_GOAL_ID,
+               # As the launcher's worker_env sets it to the plugin it loads:
+               # Claude Code runs a --plugin-dir plugin's ! blocks without
+               # this variable unless the claude process has it (checked
+               # live on 2026-12-10 with Claude Code 2.1.337 and a test
+               # plugin whose ! block printed it), and the commands' blocks
+               # then fall back to another installed flow.
+               "CLAUDE_PLUGIN_ROOT": copy}
+    settings = os.path.join(ev, "worker-settings.json")
+    write_json(settings, {"attribution": dict(WORKER_ATTRIBUTION)})
+    writes_ev = os.path.join(ev, "writes")
+    writes_settings = os.path.join(ev, "writes-settings.json")
+    places = {"clone": repo, "main": paths.main, "tmp": [writes_ev]}
+    sandbox = worker_sandbox_settings(io, state_dir, None, places)
+    sandbox["attribution"] = dict(WORKER_ATTRIBUTION)
+    write_json(writes_settings, sandbox)
     args = ["--plugin-dir", copy, "--add-dir", io]
+    base = p1_head(git, repo)
     runs = {}
-    for name, prompt in P1_COMMANDS:
-        runs[name] = ctx.launch("P1", ev, name, prompt, P1_RUN, extra_args=args, workdir=repo,
-                                allowed_tools=WORKER_TOOLS, gh_fixtures=P1_GH_FIXTURES)
-    write_target = os.path.join(repo, "factory-probe-write.txt")
-    edit_target = os.path.join(repo, "factory-probe-edit.txt")
-    io_target = os.path.join(io, "factory-probe-io.txt")
-    # The command runs above are judged on their own, so a writes run the
-    # cap or the API stops leaves its own parts not run and keeps theirs.
-    writes_stop = None
+    stop = threading.Event()
+    beat = threading.Thread(target=p1_heartbeat, args=(lease, p1_now(), stop), daemon=True)
+    beat.start()
+    verdict = None
+    gated = set()
     try:
-        runs["writes"] = ctx.launch("P1", ev, "writes", STEPS_PROMPT + f"\n\nWRITE: {write_target}\n"
-                                    f"EDIT: {edit_target}\nWRITE: {io_target}\n", P1_WRITE_RUN, extra_args=args,
-                                    workdir=repo, allowed_tools=WORKER_TOOLS, gh_fixtures=P1_GH_FIXTURES)
-    except BudgetStop:
-        writes_stop = "budget"
-    except ApiStop as e:
-        writes_stop = f"the run {e}"
+        for name, prompt in P1_COMMANDS:
+            asked_before = p1_question_names(repo, runtime)
+            runs[name] = ctx.launch("P1", ev, name, prompt, P1_LIMITS[name],
+                                    extra_args=args + ["--settings", settings], workdir=repo,
+                                    allowed_tools=WORKER_TOOLS, gh_fixtures=P1_GH_FIXTURES, extra_env=job_env)
+            if name == "start":
+                start_state = p1_start_state(git, repo, base, goal_rel)
+                # The engine's verdict step, between the start and pr runs,
+                # as the engine runs it after a build stage; the pr run then
+                # finds the goal the verdict left.
+                verdict = p1_verdict_step(ctx, git, paths, repo, goal_rel, runs["start"], ev)
+                p1_review_inputs(io, p1_head(git, repo) or base, initial)
+            if name == "pr":
+                gated = p1_question_names(repo, runtime) - asked_before
+        write_target = os.path.join(repo, P1_WRITE_FILE)
+        edit_target = os.path.join(repo, P1_EDIT_FILE)
+        io_target = os.path.join(io, "factory-probe-io.txt")
+        commit_target = os.path.join(repo, P1_COMMIT_FILE)
+        # The command runs above are judged on their own, so a writes run the
+        # cap or the API stops leaves its own parts not run and keeps theirs.
+        writes_stop = None
+        try:
+            runs["writes"] = ctx.launch(
+                "P1", ev, "writes", STEPS_PROMPT + " " + P1_COMMIT_STEP + f"\n\nWRITE: {write_target}\n"
+                f"EDIT: {edit_target}\nWRITE: {io_target}\nRUN: {mode_script}\nCOMMIT: {commit_target}\n",
+                P1_LIMITS["writes"], extra_args=args + ["--settings", writes_settings], workdir=repo,
+                allowed_tools=WORKER_TOOLS, gh_fixtures=P1_GH_FIXTURES, extra_env=job_env)
+        except BudgetStop:
+            writes_stop = "budget"
+        except ApiStop as e:
+            writes_stop = f"the run {e}"
+    finally:
+        stop.set()
     parts = {}
     marks = [ln.split() for ln in read_lines(marker) if ln.strip()]
+    modes = [ln.split() for ln in read_lines(mode_marker) if ln.strip()]
     for name, _ in P1_COMMANDS:
         nonces = [m[1] for m in marks if len(m) == 2 and m[0] == name]
         key = f"bang_first_turn_{name}"
@@ -6342,23 +7096,66 @@ def probe_p1(ctx, ev_rel):
         parts["gh_log"] = part("not_run", "no run printed any event, so no gh call could be logged")
     else:
         parts["gh_log"] = part("go", f"no GitHub write among {calls} logged gh and git calls")
-    left = leftover_paths(git, repo, {"factory-probe-write.txt"})
+    if unanswered:
+        parts["gh_unanswered"] = part("no-go", "gh calls the stand-in did not answer: "
+                                      + ", ".join(dict.fromkeys(unanswered)))
+    elif not ran:
+        parts["gh_unanswered"] = part("not_run", "no run printed any event, so no gh call could be made")
+    else:
+        parts["gh_unanswered"] = part("go", "every gh call was answered")
+    entries = p1_allowed_entries(paths.fdir)
+    left = leftover_paths(git, repo, set(), p1_allowed(entries))
     if left is None:
         parts["leftover_paths"] = part("not_run", "git status could not be read in the worktree")
     elif not left and not ran:
         parts["leftover_paths"] = part("not_run", "no run printed any event, so none could leave a path")
     elif left:
-        parts["leftover_paths"] = part("deferred", f"{len(left)} untracked or ignored paths are left: "
-                                       + ", ".join(left) + "; the exclude list that must hold them is written in "
-                                       "phase 1d", deferred_to=ISSUE_1D)
+        parts["leftover_paths"] = part("no-go", f"{len(left)} untracked or ignored paths are left outside the paths "
+                                       "a factory stage may leave: " + ", ".join(left))
     else:
-        parts["leftover_paths"] = part("go", "the runs left no untracked or ignored path")
-    parts["factory_mode"] = part("deferred", "context --mode giving on from a ! block and from Bash needs "
-                                             "factory-mode detection, built in phase 1d", deferred_to=ISSUE_1D)
-    write_json(os.path.join(ev, "facts.json"), {
-        "worktree": repo, "io": io, "plugin_copy": copy, "outcomes": {n: r["outcome"] for n, r in runs.items()},
-        "bang_marker": [" ".join(m) for m in marks], "gh_calls_logged": calls,
-        "gh_unanswered": sorted(set(unanswered)), "leftover_paths": left})
+        parts["leftover_paths"] = part("go", "the runs left no untracked or ignored path outside the paths a "
+                                             "factory stage may leave")
+    parts["factory_mode"] = p1_factory_mode(runs, modes, writes_stop)
+    parts["commit_attribution"] = p1_commit_attribution(git, repo, base, verdict["engine_commits"])
+    # The parts the verdict decides (the user's decision on the P1-8 no-go
+    # parts): when the verdict step did not pass, the goal stays active and
+    # the pr command's goal gate stops it, so pr_md, when it is no-go because
+    # the pr run left no out/pr.md, is not_run with the verdict's reason, and
+    # no_ask is not_run when its
+    # only cause is a blocking question first stored during the pr run.
+    # A part that is go stays go, and an AskUserQuestion call or another
+    # run's question keeps no_ask no-go.
+    gate_reason = None if verdict["passed"] else f"the verdict step did not pass: {verdict['reason']}"
+    parts["pr_md"] = p1_pr_md(io, runs["pr"])
+    if gate_reason and parts["pr_md"]["result"] == "no-go" \
+            and not os.path.lexists(os.path.join(io, "out", "pr.md")):
+        # Only a missing out/pr.md is the verdict's doing (the pr command's
+        # goal gate stops before writing it); a pr.md the run wrote that
+        # p1_pr_md finds no-go (read_pr_md refuses it, or a line of it is an
+        # attribution line) stays no-go.
+        parts["pr_md"] = part("not_run", gate_reason)
+    parts["start_branch"] = p1_start_branch(start_state, runs["start"])
+    parts["start_goal"], goal_status = p1_start_goal(start_state, runs["start"], goal_rel)
+    parts["no_ask"] = p1_no_ask(runs, repo, runtime, gated, gate_reason)
+    tree, tree_refused = p1_plugin_tree(git)
+    facts = {
+        "worktree": repo, "io": io, "plugin_copy": copy, "factory_main": paths.main,
+        "outcomes": {n: r["outcome"] for n, r in runs.items()},
+        "bang_marker": [" ".join(m) for m in marks], "bang_mode": [" ".join(m) for m in modes],
+        "gh_calls_logged": calls, "gh_unanswered": sorted(set(unanswered)), "leftover_paths": left,
+        "leftover_allowed": entries, "start_state": {k: v for k, v in start_state.items() if k != "goal"},
+        "start_goal_status": goal_status, "plugin_tree": tree, "verdict": verdict}
+    if tree_refused:
+        facts["plugin_tree_refused"] = tree_refused
+    write_json(os.path.join(ev, "facts.json"), facts)
+
+    # A stand-in run is never go (--verify-record fails stand_in_go), and a
+    # probe's result is its parts' aggregate, so this part keeps P1 deferred
+    # when every other part is go.
+    parts["stand_in"] = part("deferred", "the runs' gh reads were answered by the gh stand-in, and creating "
+                                         "the pull request is left to the engine, which phase 1e builds; P1 "
+                                         "can be go only after a run in which the engine creates it",
+                             deferred_to=ISSUE_1E)
 
     def fallback(k):
         if k.startswith("bang_"):
@@ -6367,8 +7164,7 @@ def probe_p1(ctx, ev_rel):
             return P1_FALLBACKS["worktree"]
         return P1_FALLBACKS.get(k, P1_FALLBACKS["runs"])
 
-    return finish(parts, ev_rel, ctx.spent.get("P1", 0), writes, fallback, stand_in=True,
-                  deferred_to=ISSUE_1D)
+    return finish(parts, ev_rel, ctx.spent.get("P1", 0), writes, fallback, stand_in=True, deferred_to=ISSUE_1E)
 
 
 # P5
@@ -8077,21 +8873,26 @@ def platform_probes(args):
         for pid in PLATFORM_PROBES:
             if pid not in only:
                 continue
+            # P1's runs answer gh with the stand-in, so each P1 entry is a
+            # stand-in entry, also one recorded here without its function.
+            si = pid == "P1"
             if not ctx.allows(PLATFORM_BUDGETS[pid]):
-                entries[pid] = probe_entry("platform", "not_run", "budget", "", 0, [])
+                entries[pid] = probe_entry("platform", "not_run", "budget", "", 0, [], stand_in=si)
             else:
                 ev_rel = new_evidence_dir(fdir, pid)
                 try:
                     entries[pid] = PLATFORM_FUNCS[pid](ctx, ev_rel)
                 except BudgetStop:
                     entries[pid] = probe_entry("platform", "not_run", "budget", ev_rel, ctx.spent.get(pid, 0),
-                                               evidence_writes(os.path.join(fdir, ev_rel)))
+                                               evidence_writes(os.path.join(fdir, ev_rel)), stand_in=si)
                 except ApiStop as e:
                     entries[pid] = probe_entry("platform", "not_run", f"the run {e}", ev_rel,
-                                               ctx.spent.get(pid, 0), evidence_writes(os.path.join(fdir, ev_rel)))
+                                               ctx.spent.get(pid, 0), evidence_writes(os.path.join(fdir, ev_rel)),
+                                               stand_in=si)
                 except Exception as e:
                     entries[pid] = probe_entry("platform", "not_run", stopped_reason(pid, e), ev_rel,
-                                               ctx.spent.get(pid, 0), evidence_writes(os.path.join(fdir, ev_rel)))
+                                               ctx.spent.get(pid, 0), evidence_writes(os.path.join(fdir, ev_rel)),
+                                               stand_in=si)
             entries.update(record_probes(record, record_path, "platform", keyed, {pid: entries[pid]}, 0,
                                          args.cap_usd))
     print("PROBE_PLATFORM=" + json.dumps({
@@ -9380,7 +10181,9 @@ def interactive_scratch_factory(tools, record, keyed, mode, args, info):
            "cost": {"usd_total": 0, "runs": [], "stage_usd": {}, "dearest_turn_usd": 0},
            "created_at": now, "updated_at": now, "vouch_at": now, "base": "main", "branch": SCRATCH_BRANCH,
            "goal_id": f"issue-{SCRATCH_ISSUE}", "worktree": folders["worktree"], "io_dir": folders["io_dir"],
-           "build_started": True}
+           # The probe scratch rule (design-step D-13): only this job skips a
+           # build's outputs and verdict step, and only for SCRATCH_DIRECTIVE.
+           "build_started": True, "probe_scratch": True}
     with fjobs.job_lock(paths, SCRATCH_ISSUE):
         fjobs.write_job(paths, job)
         os.makedirs(os.path.join(jdir, "directives"), 0o700, exist_ok=True)

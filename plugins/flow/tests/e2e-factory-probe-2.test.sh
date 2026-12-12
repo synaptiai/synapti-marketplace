@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # flow-test: own-part
-# The factory probe command, part 2 of 3: the GitHub write group, the probe
+# The factory probe command, part 2 of 4: the GitHub write group, the probe
 # record's checks, and the interactive group up to P14 and P9's executor
 # part.
 # The scenarios were moved here unchanged from e2e-factory-probe.test.sh,
@@ -21,7 +21,7 @@ source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh" || {
   printf '%s\n' "cannot load tests/lib/factory-e2e.sh" >&2
   return 1 2>/dev/null; exit 1
 }
-# The helpers the three probe files share (the scenario setups, the record
+# The helpers the probe files share (the scenario setups, the record
 # readers, the scratch-factory drivers) and the values they read.
 source "$REPO_ROOT/plugins/flow/tests/lib/factory-probe-e2e.sh" || {
   printf '%s\n' "cannot load tests/lib/factory-probe-e2e.sh" >&2

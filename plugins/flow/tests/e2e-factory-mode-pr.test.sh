@@ -1,0 +1,650 @@
+# shellcheck shell=bash
+# Factory mode in /flow:pr and /flow:commit (phase 1d, #357; design-step
+# D-05, D-10, D-24, D-27; design factory_mode_in_commands "pr.md" and
+# "commit.md"; plan W4-2).
+#
+# Every scenario runs the shipped text (e2e_run_fence by a line inside the
+# fence, e2e_run_block by marker), never a copy. The worker context is the
+# one e2e-factory-mode.test.sh calls valid (FM-CTX2's seeding): job 7 in
+# build with its clone, current directive issue-7-j1-build-1, a live lease,
+# cwd the clone and the eight FLOW_FACTORY_* variables as the launcher sets
+# them. in/issue.md is written by hand in the shape effect_issue_md renders
+# (bin/_flow_factory_text.py render_issue_md: each item quoted inside an
+# <<<UNTRUSTED_ISSUE_...>>> fence and followed by an empty line, then the
+# "Other comments" list). gh is the factory stub fe_new installs, which logs
+# every call to $E2E_BIN/fe-gh-calls.log.
+#
+# Ways it can be wrong, written down before the checks:
+#   MP-F1  a worker's Phase 1 (pr.md) or Phase 1 (commit.md) still reads the
+#          issue with `gh issue view`, which the P1 stand-in does not answer
+#          (D-24: the issue comes from in/issue.md)
+#   MP-F2  the title printed in factory mode is not the engine's quoted line,
+#          or a missing in/issue.md is replaced by a gh call or by an empty
+#          title instead of FACTORY_INPUT_MISSING and the stop line
+#   MP-F3  an invalid worker context prints anything before or after the
+#          stop line, or makes a gh call (D-05)
+#   MP-F4  out/pr.md does not have D-10's shape: the marker line not first,
+#          another job's key, no blank third line, a carriage return, a
+#          "Generated with" attribution line kept, so the engine's reader
+#          (fspec.read_pr_md) refuses it or the PR carries the line; or the
+#          writer and the engine's attribution rule disagree on a line
+#   MP-F5  writing out/pr.md pushes, creates a pull request or commits the
+#          journal churn (steps 9 and 10 run in factory mode)
+#   MP-F6  a bad title (a line break, over 256 characters) or a body that
+#          does not close the issue is written anyway, or an earlier
+#          out/pr.md is left for the engine to read after a refusal
+#   MP-F7  the decisions block lists questions of another issue, a question a
+#          person answered, a `blocking: no` question or an open one, so the
+#          PR body's "Decisions taken on a recommendation" is wrong (AC5)
+#   MP-F8  the prose of steps 9, 10 or 12 lets a worker push, create the pull
+#          request or view it (rows 8, 10 and 17 of the plan's section 3)
+#
+# MP_ONLY="<id> <id> ..." runs only those scenarios; an id that names no
+# scenario fails the file.
+
+{ [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
+    && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
+  printf '%s\n' "cannot load tests/lib/e2e.sh; run this file with plugins/flow/tests/run.sh" >&2
+  return 1 2>/dev/null; exit 1
+}
+# shellcheck source=lib/factory-e2e.sh
+source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh"
+
+# MP_ONLY="<id> <id> ..." runs only those scenarios; an id that names no
+# scenario fails the file.
+_mp_ran=" "
+mp_run() {
+  [ -z "${MP_ONLY:-}" ] || case " $MP_ONLY " in *" $1 "*) ;; *) return 1 ;; esac
+  _mp_ran="$_mp_ran$1 "
+}
+
+MP_PR_MD=commands/pr.md
+MP_COMMIT_MD=commands/commit.md
+MP_STOP="factory context invalid; stopping"
+MP_QID_RE='q-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}'
+# The title lines of in/issue.md (render_issue_md: _fence("TITLE", ["> " +
+# title])) and the whole file.
+MP_TITLE_LINES='<<<UNTRUSTED_ISSUE_TITLE>>>
+> Add the x switch
+<<<END_UNTRUSTED_ISSUE_TITLE>>>'
+MP_ISSUE_MD="$MP_TITLE_LINES
+
+<<<UNTRUSTED_ISSUE_BODY>>>
+> The x switch turns y off.
+>
+> - [ ] x off turns y off
+<<<END_UNTRUSTED_ISSUE_BODY>>>
+
+Other comments: none
+"
+
+# ---------------------------------------------------------------- helpers
+# The valid worker context of e2e-factory-mode.test.sh (fm_at, fm_lease,
+# fm_job, fm_seed there), written again here: a test file cannot source
+# another.
+mp_at() { "$(fe_python)" -I -c 'import sys, time; print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + int(sys.argv[1]))))' "$1"; }
+mp_phys() { (cd "$1" && pwd -P); }
+mp_io() { printf '%s/area/jobs/issue-%s/io' "$(mp_phys "$E2E_DIR")" "$1"; }
+# mp_seed — the main checkout with a probe record, and job 7 in build with
+# its clone (fe_job_clone, on feature/issue-7-x-2), current directive
+# issue-7-j1-build-1, a live lease written by hand in the shape
+# live_lease_jobs reads, and in/issue.md. Sets MP_WT (the clone), MP_IO
+# and MP_ENV (the eight worker variables).
+mp_seed() {
+  local at
+  e2e_repo main
+  fe_record
+  MP_F=$(fe_factory_dir)
+  fe_job 7 build "d['directive'] = 'issue-7-j1-build-1'"
+  fe_job_clone 7
+  fe_directive issue-7-j1-build-1
+  at=$(mp_at 0)
+  jq -n --arg at "$at" \
+    '{directive: "issue-7-j1-build-1", kind: "worker", host: "h", launcher_pid: 999999, launcher_start: "Thu Jan  1 00:00:00 1970",
+      started_at: $at, heartbeat_at: $at, child_pid: null, child_pgid: null, child_start: null, revoked_at: null}' \
+    > "$MP_F/jobs/issue-7/directives/issue-7-j1-build-1.lease.json"
+  printf 'lease: job 7, heartbeat now\n' | _e2e_art
+  MP_WT="$E2E_DIR/area/worktrees/issue-7"
+  # The clone's one commit is made at the time of the run: its id is masked
+  # so two runs of the same code write the same artifact.
+  MP_HEAD=$(mp_git "$MP_WT" rev-parse HEAD)
+  fe_mask_text "$MP_HEAD" "<clone head>"
+  fe_mask_text "$(mp_git "$MP_WT" rev-parse --short HEAD)" "<clone head short>"
+  MP_IO=$(mp_io 7)
+  printf '%s' "$MP_ISSUE_MD" > "$MP_IO/in/issue.md"
+  printf 'in/issue.md:\n%s\n' "$MP_ISSUE_MD" | _e2e_art
+  MP_ENV=(FLOW_FACTORY_JOB=issue-7-j1 FLOW_FACTORY_DIRECTIVE=issue-7-j1-build-1 FLOW_FACTORY_IO="$MP_IO"
+    FLOW_FACTORY_MAIN="$E2E_REPO" FLOW_FACTORY_JOB_KEY=issue-7-j1 FLOW_FACTORY_ISSUE=7
+    FLOW_FACTORY_BRANCH=feature/issue-7-x-2 FLOW_FACTORY_GOAL_ID=issue-7-f2)
+}
+# mp_in <cwd> <e2e_run_* call...> — the call with <cwd> as the working
+# directory (the scratch repository _e2e_exec runs in).
+mp_in() {
+  local keep="$E2E_REPO"
+  E2E_REPO="$1"; shift
+  "$@"
+  E2E_REPO="$keep"
+}
+mp_git() { local d="$1"; shift; _fe_in_scratch git -C "$d" "$@"; }
+# mp_gh_reset / mp_gh_log — the factory gh stub's call log, emptied before a
+# run and read after it (written to the artifact).
+mp_gh_reset() { : > "$E2E_BIN/fe-gh-calls.log"; }
+mp_gh_log() {
+  printf 'gh calls (%s):\n%s\n' "$1" "$(cat "$E2E_BIN/fe-gh-calls.log" 2>/dev/null)" | _e2e_art
+  cat "$E2E_BIN/fe-gh-calls.log" 2>/dev/null
+}
+mp_has() { printf '%s\n' "$1" | grep -qF -- "$2" && echo yes || echo no; }
+# mp_state <dir> — what a block could change in a repository: its HEAD, its
+# porcelain status.
+mp_state() {
+  printf 'head:%s\n' "$(mp_git "$1" rev-parse HEAD)"
+  printf 'status:%s\n' "$(mp_git "$1" status --porcelain --untracked-files=all | tr '\n' ' ')"
+}
+# mp_read_pr <path> — out/pr.md through the engine's own reader
+# (fspec.read_pr_md, D-10), printed as OK, the title, then the body, or the
+# reader's refusal.
+mp_read_pr() {
+  "$(fe_python)" -I - "$E2E_ACTIVE_PLUGIN/bin" "$1" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import _flow_factory_spec as fspec
+try:
+    title, body = fspec.read_pr_md(sys.argv[2], "issue-7-j1")
+except Exception as e:
+    print("REFUSED %s" % getattr(e, "args", [e])[0])
+    sys.exit(0)
+sys.stdout.write("OK\n%s\n%s" % (title, body))
+PY
+}
+# mp_out_block [NAME=value ...] — PR_FACTORY_OUT from the clone with the
+# eight worker variables and the given ones.
+mp_out_block() { mp_in "$MP_WT" e2e_run_block "${MP_ENV[@]}" "$@" "$MP_PR_MD" PR_FACTORY_OUT; }
+
+# ---------------------------------------------------------------- MP-P1
+if mp_run MP-P1; then
+_flow_test_begin "pr.md Phase 1 in a worker prints the quoted title from in/issue.md and makes no gh issue view call; an invalid context or a missing in/issue.md stops it before any other line (MP-P1, D-05, D-24)"
+fe_new mp-p1-pr-phase1
+# Source: design factory_mode_in_commands "pr.md" (the ! block prints the
+# quoted title from issue.md instead of the gh issue view line); design-step
+# D-24 (pr.md reads the issue from in/issue.md, no gh issue view of text);
+# D-05 (FACTORY_MODE=on printed first; anything else with a worker variable
+# set prints the value and the stop line and nothing else; a fence that
+# cannot get a value prints FACTORY_INPUT_MISSING=<file> and the stop line);
+# render_issue_md for the title lines.
+e2e_describe "job 7's clone in a valid worker context; Phase 1 of $MP_PR_MD from the clone (a) with the eight variables, (b) with none (control: the ordinary path reads the issue with gh), (c) with FLOW_FACTORY_GOAL_ID=issue-7-f9, (d) with in/issue.md removed"
+mp_seed
+mp_gh_reset
+mp_in "$MP_WT" e2e_run_fence "${MP_ENV[@]}" "$E2E_ACTIVE_PLUGIN/$MP_PR_MD" '### Branch Context'
+MP_LOG=$(mp_gh_log "a: factory mode")
+e2e_expect_equal 0 "$E2E_RC" "(a) exit status"
+e2e_expect_equal "FACTORY_MODE=on" "$(printf '%s\n' "$E2E_OUT" | head -n 1)" "(a) the first line of stdout"
+e2e_expect_line "BRANCH=feature/issue-7-x-2"
+e2e_expect_line "ISSUE_NUM=7"
+e2e_expect_line "ISSUE_TITLE_FILE=in/issue.md"
+e2e_expect_equal yes "$(mp_has "$E2E_OUT" "$MP_TITLE_LINES")" "(a) stdout holds in/issue.md's three title lines in order"
+e2e_expect_equal 0 "$(printf '%s\n' "$E2E_OUT" | grep -c '^ISSUE_TITLE=')" "(a) ISSUE_TITLE= lines (the gh issue view line)"
+e2e_expect_equal 0 "$(printf '%s\n' "$E2E_OUT" | grep -c 'UNTRUSTED_ISSUE_BODY')" "(a) lines of the issue body printed"
+e2e_expect_equal no "$(mp_has "$MP_LOG" 'issue view')" "(a) a gh issue view call in the log"
+e2e_expect_no_line "$MP_STOP"
+
+mp_gh_reset
+mp_in "$MP_WT" e2e_run_fence "$E2E_ACTIVE_PLUGIN/$MP_PR_MD" '### Branch Context'
+MP_LOG=$(mp_gh_log "b: no worker variable")
+e2e_expect_equal 0 "$E2E_RC" "(b) exit status"
+e2e_expect_equal 0 "$(printf '%s\n' "$E2E_OUT" | grep -c '^FACTORY_MODE=')" "(b) FACTORY_MODE= lines"
+e2e_expect_equal yes "$(mp_has "$MP_LOG" 'issue view 7 --json title,body,labels')" "(b) the ordinary path calls gh issue view 7 --json title,body,labels"
+e2e_expect_equal no "$(mp_has "$E2E_OUT" 'UNTRUSTED_ISSUE_TITLE')" "(b) in/issue.md's title printed"
+
+mp_gh_reset
+mp_in "$MP_WT" e2e_run_fence "${MP_ENV[@]}" FLOW_FACTORY_GOAL_ID=issue-7-f9 "$E2E_ACTIVE_PLUGIN/$MP_PR_MD" '### Branch Context'
+MP_LOG=$(mp_gh_log "c: invalid context")
+e2e_expect_equal 0 "$E2E_RC" "(c) exit status"
+e2e_expect_equal "FACTORY_MODE=invalid
+$MP_STOP" "$E2E_OUT" "(c) stdout"
+e2e_expect_equal "" "$MP_LOG" "(c) gh calls"
+
+rm -f "$MP_IO/in/issue.md"
+mp_gh_reset
+mp_in "$MP_WT" e2e_run_fence "${MP_ENV[@]}" "$E2E_ACTIVE_PLUGIN/$MP_PR_MD" '### Branch Context'
+MP_LOG=$(mp_gh_log "d: in/issue.md missing")
+e2e_expect_equal 0 "$E2E_RC" "(d) exit status"
+e2e_expect_equal "FACTORY_MODE=on
+FACTORY_INPUT_MISSING=in/issue.md
+$MP_STOP" "$E2E_OUT" "(d) stdout"
+e2e_expect_equal "" "$MP_LOG" "(d) gh calls"
+fi
+
+# ---------------------------------------------------------------- MP-C1
+if mp_run MP-C1; then
+_flow_test_begin "commit.md Phase 1 in a worker prints the quoted title from in/issue.md and makes no gh issue view call; an invalid context or a missing in/issue.md stops it (MP-C1, D-05, D-24)"
+fe_new mp-c1-commit-phase1
+# Source: design factory_mode_in_commands "commit.md" (the ! block prints the
+# quoted title from issue.md instead of the gh issue view line); design-step
+# D-24, D-05; render_issue_md for the title lines.
+e2e_describe "job 7's clone in a valid worker context; Phase 1 of $MP_COMMIT_MD from the clone (a) with the eight variables, (b) with none, (c) with FLOW_FACTORY_GOAL_ID=issue-7-f9, (d) with in/issue.md removed"
+mp_seed
+mp_gh_reset
+mp_in "$MP_WT" e2e_run_fence "${MP_ENV[@]}" "$E2E_ACTIVE_PLUGIN/$MP_COMMIT_MD" '### Recent Commits (for style)'
+MP_LOG=$(mp_gh_log "a: factory mode")
+e2e_expect_equal 0 "$E2E_RC" "(a) exit status"
+e2e_expect_equal "FACTORY_MODE=on" "$(printf '%s\n' "$E2E_OUT" | head -n 1)" "(a) the first line of stdout"
+e2e_expect_line "ISSUE_NUM=7"
+e2e_expect_line "ISSUE_TITLE_FILE=in/issue.md"
+e2e_expect_equal yes "$(mp_has "$E2E_OUT" "$MP_TITLE_LINES")" "(a) stdout holds in/issue.md's three title lines in order"
+e2e_expect_equal 0 "$(printf '%s\n' "$E2E_OUT" | grep -c '^ISSUE_TITLE=')" "(a) ISSUE_TITLE= lines (the gh issue view line)"
+e2e_expect_line "### Recent Commits (for style)"
+e2e_expect_equal no "$(mp_has "$MP_LOG" 'issue view')" "(a) a gh issue view call in the log"
+e2e_expect_no_line "$MP_STOP"
+
+mp_gh_reset
+mp_in "$MP_WT" e2e_run_fence "$E2E_ACTIVE_PLUGIN/$MP_COMMIT_MD" '### Recent Commits (for style)'
+MP_LOG=$(mp_gh_log "b: no worker variable")
+e2e_expect_equal 0 "$(printf '%s\n' "$E2E_OUT" | grep -c '^FACTORY_MODE=')" "(b) FACTORY_MODE= lines"
+e2e_expect_equal yes "$(mp_has "$MP_LOG" 'issue view 7 --json title,body')" "(b) the ordinary path calls gh issue view 7 --json title,body"
+
+mp_gh_reset
+mp_in "$MP_WT" e2e_run_fence "${MP_ENV[@]}" FLOW_FACTORY_GOAL_ID=issue-7-f9 "$E2E_ACTIVE_PLUGIN/$MP_COMMIT_MD" '### Recent Commits (for style)'
+MP_LOG=$(mp_gh_log "c: invalid context")
+e2e_expect_equal "FACTORY_MODE=invalid
+$MP_STOP" "$E2E_OUT" "(c) stdout"
+e2e_expect_equal "" "$MP_LOG" "(c) gh calls"
+
+rm -f "$MP_IO/in/issue.md"
+mp_gh_reset
+mp_in "$MP_WT" e2e_run_fence "${MP_ENV[@]}" "$E2E_ACTIVE_PLUGIN/$MP_COMMIT_MD" '### Recent Commits (for style)'
+MP_LOG=$(mp_gh_log "d: in/issue.md missing")
+e2e_expect_equal "FACTORY_MODE=on
+FACTORY_INPUT_MISSING=in/issue.md
+$MP_STOP" "$E2E_OUT" "(d) stdout"
+e2e_expect_equal "" "$MP_LOG" "(d) gh calls"
+fi
+
+# ---------------------------------------------------------------- MP-OUT1
+if mp_run MP-OUT1; then
+_flow_test_begin "PR_FACTORY_OUT writes out/pr.md in D-10's shape, which the engine's reader accepts, without the Generated with line, and pushes, creates and commits nothing; it refuses a bad title or a body that does not close the issue (MP-OUT1, D-10, D-27)"
+fe_new mp-out1-pr-md
+# Source: design-step D-10 (line 1 `<!-- factory-pr job=<job key> -->`, line
+# 2 `# <title>`, 1-256 characters with no control character, line 3 empty,
+# then the body with at least one non-blank line holding `Closes #<N>`; LF;
+# UTF-8); plan W4-2 (no `Generated with` line; no commit-journal-churn.sh, no
+# push, no gh pr create); fspec.read_pr_md is the engine's format check;
+# D-05 for the off and invalid lines.
+e2e_describe "job 7's clone in a valid worker context; a body file holding a CRLF line, Closes #7 and a Generated with attribution line; PR_FACTORY_OUT run from the clone"
+mp_seed
+MP_BODY="$E2E_DIR/body.md"
+printf '## Summary\r\n\nAdds the x switch.\n\nCloses #7\n\n\xf0\x9f\xa4\x96 Generated with [Claude Code](https://claude.com/claude-code)\n' > "$MP_BODY"
+printf 'body file:\n%s\n' "$(cat "$MP_BODY")" | _e2e_art
+MP_BEFORE=$(mp_state "$MP_WT")
+mp_gh_reset
+mp_out_block PR_TITLE="Add the x switch" PR_BODY_FILE="$MP_BODY"
+MP_LOG=$(mp_gh_log "factory mode")
+e2e_expect_equal 0 "$E2E_RC" "exit status"
+e2e_expect_equal "FACTORY_MODE=on
+PR_FACTORY_OUT=out/pr.md" "$E2E_OUT" "stdout"
+# The file, built by hand from D-10: the marker, the title line, an empty
+# line, the body with its CR removed, the attribution line and the blank
+# line before it dropped.
+MP_WANT='<!-- factory-pr job=issue-7-j1 -->
+# Add the x switch
+
+## Summary
+
+Adds the x switch.
+
+Closes #7'
+e2e_expect_equal "$MP_WANT" "$(cat "$MP_IO/out/pr.md" 2>/dev/null)" "out/pr.md"
+e2e_expect_equal 0 "$(LC_ALL=C tr -cd '\r' < "$MP_IO/out/pr.md" 2>/dev/null | wc -c | tr -d ' ')" "carriage returns in out/pr.md"
+e2e_expect_equal 0 "$(grep -c 'Generated with' "$MP_IO/out/pr.md" 2>/dev/null)" "Generated with lines in out/pr.md"
+MP_READ=$(mp_read_pr "$MP_IO/out/pr.md")
+printf 'read_pr_md:\n%s\n' "$MP_READ" | _e2e_art
+e2e_expect_equal "OK
+Add the x switch
+## Summary
+
+Adds the x switch.
+
+Closes #7" "$MP_READ" "fspec.read_pr_md's answer (title, then body)"
+e2e_expect_equal "" "$MP_LOG" "gh calls (no pr create, no other)"
+e2e_expect_equal "$MP_BEFORE" "$(mp_state "$MP_WT")" "the clone's HEAD and status (no churn commit, nothing written)"
+
+# Refusals: each leaves no out/pr.md, the earlier one included.
+# mp_refused <label> <title> <body file> <reason> — the block refuses with
+# that reason, exit 1, and an earlier out/pr.md is gone.
+mp_refused() {
+  printf 'earlier\n' > "$MP_IO/out/pr.md"
+  mp_out_block PR_TITLE="$2" PR_BODY_FILE="$3"
+  e2e_expect_equal 1 "$E2E_RC" "($1) exit status"
+  e2e_expect_equal "FACTORY_MODE=on
+PR_FACTORY_OUT_REFUSED=$4" "$E2E_OUT" "($1) stdout"
+  e2e_expect_equal no "$([ -e "$MP_IO/out/pr.md" ] && echo yes || echo no)" "($1) out/pr.md exists after the refusal"
+}
+printf '## Summary\n\nAdds the x switch.\n' > "$E2E_DIR/body2.md"
+printf '## Summary\n\nAdds the x switch.\n\nCloses #70\n' > "$E2E_DIR/body3.md"
+mp_refused title-newline "$(printf 'Add\nx')" "$MP_BODY" title
+mp_refused title-tab "$(printf 'Add\tx')" "$MP_BODY" title
+mp_refused title-long "$(printf 'x%.0s' $(seq 1 257))" "$MP_BODY" title
+mp_refused title-blank "   " "$MP_BODY" title
+mp_refused no-closes "Add the x switch" "$E2E_DIR/body2.md" body_no_closes
+mp_refused closes-other "Add the x switch" "$E2E_DIR/body3.md" body_no_closes
+mp_refused no-body-file "Add the x switch" "$E2E_DIR/none.md" body_file
+# A title of exactly 256 characters is accepted (the bound itself).
+MP_256=$(printf 'x%.0s' $(seq 1 256))
+mp_out_block PR_TITLE="$MP_256" PR_BODY_FILE="$MP_BODY"
+e2e_expect_equal 0 "$E2E_RC" "(title of 256 characters) exit status"
+e2e_expect_equal "OK" "$(mp_read_pr "$MP_IO/out/pr.md" | head -n 1)" "(title of 256 characters) read_pr_md accepts it"
+
+# Characters, not bytes: 256 two-byte characters are a valid title (D-10
+# counts characters, as read_pr_md's len() does), 257 are not.
+MP_E=$(printf '\303\251')
+MP_T256=""; for MP_I in $(seq 1 256); do MP_T256="$MP_T256$MP_E"; done
+mp_out_block PR_TITLE="$MP_T256" PR_BODY_FILE="$MP_BODY"
+e2e_expect_equal "0|OK" "$E2E_RC|$(mp_read_pr "$MP_IO/out/pr.md" | head -n 1)" "(256 two-byte characters) exit status and read_pr_md"
+mp_refused title-257-two-byte "$MP_T256$MP_E" "$MP_BODY" title
+# Text that is not UTF-8, a body file that is a link, a body with no
+# non-blank line.
+mp_refused title-not-utf8 "$(printf 'Add \377')" "$MP_BODY" title
+printf '## Summary\n\nCloses #7 \377\n' > "$E2E_DIR/body-bad.md"
+mp_refused body-not-utf8 "Add the x switch" "$E2E_DIR/body-bad.md" body_file
+ln -s "$MP_BODY" "$E2E_DIR/body-link.md"
+mp_refused body-link "Add the x switch" "$E2E_DIR/body-link.md" body_file
+printf '   \n\n\t\n' > "$E2E_DIR/body-blank.md"
+mp_refused body-blank "Add the x switch" "$E2E_DIR/body-blank.md" body_empty
+# The size bound: a file of exactly 65,536 bytes is written and read_pr_md
+# (TEXT_OUT_CAP, at most cap bytes) accepts it; one byte more is refused.
+MP_HDR=$(printf '%s\n# %s\n\n' '<!-- factory-pr job=issue-7-j1 -->' 'Add the x switch' | wc -c | tr -d ' ')
+mp_sized() { printf 'Closes #7\n%s\n' "$(printf 'a%.0s' $(seq 1 $(( $1 - MP_HDR - 11 ))))" > "$2"; }
+mp_sized 65536 "$E2E_DIR/body-max.md"
+mp_out_block PR_TITLE="Add the x switch" PR_BODY_FILE="$E2E_DIR/body-max.md"
+e2e_expect_equal "0|65536|OK" "$E2E_RC|$(wc -c < "$MP_IO/out/pr.md" | tr -d ' ')|$(mp_read_pr "$MP_IO/out/pr.md" | head -n 1)" "(65,536 bytes) exit status, file size and read_pr_md"
+mp_sized 65537 "$E2E_DIR/body-over.md"
+mp_refused too-large "Add the x switch" "$E2E_DIR/body-over.md" too_large
+# An out folder the worker cannot write: refused, nothing left behind.
+rm -f "$MP_IO/out/pr.md"
+chmod a-w "$MP_IO/out"
+mp_out_block PR_TITLE="Add the x switch" PR_BODY_FILE="$MP_BODY"
+chmod u+w "$MP_IO/out"
+e2e_expect_equal "1|FACTORY_MODE=on
+PR_FACTORY_OUT_REFUSED=out_unwritable" "$E2E_RC|$E2E_OUT" "(out/ not writable) exit status and stdout"
+e2e_expect_equal "" "$(ls -A "$MP_IO/out")" "(out/ not writable) files in out/"
+
+# Off and invalid: one line, or the stop line; no file.
+rm -f "$MP_IO/out/pr.md"
+mp_in "$MP_WT" e2e_run_block PR_TITLE="Add the x switch" PR_BODY_FILE="$MP_BODY" "$MP_PR_MD" PR_FACTORY_OUT
+e2e_expect_equal "0|PR_FACTORY_OUT: not_factory_mode" "$E2E_RC|$E2E_OUT" "(no worker variable) exit status and stdout"
+mp_out_block FLOW_FACTORY_GOAL_ID=issue-7-f9 PR_TITLE="Add the x switch" PR_BODY_FILE="$MP_BODY"
+# The stop line ends the command with exit 1, as the address blocks do: a
+# caller that reads only the exit status must not take it for a written
+# out/pr.md.
+e2e_expect_equal "1|FACTORY_MODE=invalid
+$MP_STOP" "$E2E_RC|$E2E_OUT" "(invalid context) exit status and stdout"
+e2e_expect_equal no "$([ -e "$MP_IO/out/pr.md" ] && echo yes || echo no)" "(off and invalid) out/pr.md written"
+fi
+
+# ---------------------------------------------------------------- MP-OUT2
+if mp_run MP-OUT2; then
+_flow_test_begin "PR_DECISIONS lists the soft questions of the issue answered by recommendation, and PR_FACTORY_OUT keeps the body's Decisions taken on a recommendation section unchanged (MP-OUT2, AC5, D-10)"
+fe_new mp-out2-decisions
+# Source: pr.md step 8 and templates/pr-body.md:48-50 (questions stored for
+# the issue with blocking: soft and answered_by: recommendation, from
+# `flow-question.sh list --status answered --issue N` then `get <id>`; a
+# `blocking: no` question is not listed); design-step D-10 (the body holds
+# the section step 8 builds); plan W4-2 MP-OUT2.
+e2e_describe "job 7's clone; six questions stored there: A and B soft for issue 7 answered by recommendation, C soft for issue 7 answered by a person, D blocking no for issue 7 answered by recommendation, E soft for issue 8 answered by recommendation, F soft for issue 7 still open; PR_DECISIONS with ISSUE_NUM=7, then PR_FACTORY_OUT with a body holding the section"
+mp_seed
+# mp_q <label> <issue> <blocking> [<answered by>] — store a question in the
+# clone (and answer it); sets MP_Q_<label> to its id.
+mp_q() {
+  local id
+  mp_in "$MP_WT" e2e_run_bin bin/flow-question.sh add --situation "situation $1" --tried "tried $1" \
+    --option "option one $1" --option "option two $1" --recommendation "option one $1" --blocking "$3" \
+    --risk "risk $1" --command "/flow:start" --class decision --issue "$2"
+  id=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^QUESTION_ID=//p')
+  fe_mask_back "$id" "<question $1>"
+  e2e_expect_equal yes "$(printf '%s' "$id" | grep -qE "^$MP_QID_RE\$" && echo yes || echo no)" "question $1 stored"
+  if [ -n "${4:-}" ]; then
+    mp_in "$MP_WT" e2e_run_bin bin/flow-question.sh answer "$id" --choice 1 --by "$4"
+    e2e_expect_equal 0 "$E2E_RC" "question $1 answered by $4"
+  fi
+  printf -v "MP_Q_$1" '%s' "$id"
+}
+mp_q A 7 soft recommendation
+mp_q B 7 soft recommendation
+mp_q C 7 soft person
+mp_q D 7 no recommendation
+mp_q E 8 soft recommendation
+mp_q F 7 soft
+mp_in "$MP_WT" e2e_run_block "${MP_ENV[@]}" ISSUE_NUM=7 "$MP_PR_MD" PR_DECISIONS
+e2e_expect_equal 0 "$E2E_RC" "the decisions block's exit status"
+e2e_expect_line "### Decisions taken on a recommendation"
+e2e_expect_line "PR_DECISION_COUNT=2"
+e2e_expect_equal "$(printf '%s\n' "$MP_Q_A" "$MP_Q_B" | LC_ALL=C sort)" "$(printf '%s\n' "$E2E_OUT" | sed -n 's/^PR_DECISION=//p' | LC_ALL=C sort)" "the ids listed (A and B only)"
+e2e_expect_equal 2 "$(printf '%s\n' "$E2E_OUT" | grep -cx 'PR_DECISION_ANSWERED_BY=recommendation')" "PR_DECISION_ANSWERED_BY=recommendation lines"
+e2e_expect_line 'PR_DECISION_SITUATION="situation A"'
+e2e_expect_line 'PR_DECISION_ANSWER="option one A"'
+e2e_expect_line 'PR_DECISION_SITUATION="situation B"'
+for MP_X in C D E F; do
+  e2e_expect_no_out "situation $MP_X"
+done
+
+# The body step 8 writes, with the section naming A and B.
+MP_SECTION="## Decisions taken on a recommendation
+
+- \`$MP_Q_A\` — situation A → option one A
+- \`$MP_Q_B\` — situation B → option one B"
+printf '## Summary\n\nAdds the x switch.\n\nCloses #7\n\n%s\n\n## Review Findings\n\nNone.\n' "$MP_SECTION" > "$E2E_DIR/body.md"
+mp_out_block PR_TITLE="Add the x switch" PR_BODY_FILE="$E2E_DIR/body.md"
+e2e_expect_equal 0 "$E2E_RC" "PR_FACTORY_OUT's exit status"
+e2e_expect_equal "$MP_SECTION" "$(awk '/^## Decisions taken on a recommendation$/ { on = 1 } on && /^## Review Findings$/ { exit } on' "$MP_IO/out/pr.md" | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}')" "the section in out/pr.md"
+e2e_expect_equal "OK" "$(mp_read_pr "$MP_IO/out/pr.md" | head -n 1)" "read_pr_md accepts out/pr.md"
+
+# No issue number: the block says so and lists nothing.
+mp_in "$MP_WT" e2e_run_block "$MP_PR_MD" PR_DECISIONS
+e2e_expect_equal "0|### Decisions taken on a recommendation
+STATE=unavailable
+REASON=ISSUE_NUM is not set" "$E2E_RC|$E2E_OUT" "(no ISSUE_NUM) exit status and stdout"
+fi
+
+# ---------------------------------------------------------------- MP-OUT3
+if mp_run MP-OUT3; then
+_flow_test_begin "PR_FACTORY_OUT drops exactly the lines the engine's attribution rule names, and keeps every other line (MP-OUT3, D-10)"
+fe_new mp-out3-attribution-lines
+# Source: the review's P3-2: the pr command's pr.md writer, the post-stage
+# check and P1 judge a line by one rule (bin/_flow_attribution.py's
+# attribution_line). The list below is fixed here: the first nine lines are
+# attribution lines by that rule as the reference states it, the last five
+# are ordinary lines; the expected pr.md is the ordinary lines only, built
+# by hand. The same list is then put to attribution_line, which must name
+# the same nine.
+e2e_describe "job 7's clone in a valid worker context; a body file holding Closes #7 and fourteen lines: a Co-Authored-By trailer, a Claude-Session trailer, a trailer as a list item, a quoted trailer, a bold trailer key, a key with a zero-width space before the colon, the emoji footer, a list item footer with runs of spaces, a line that is only a session URL; then a plain Generated with line, a mid-line co-authored-by: mention, a sentence holding a session URL, a list item, and a quote"
+mp_seed
+MP_BODY="$E2E_DIR/body.md"
+printf '%s\n' 'Closes #7' \
+  'Co-Authored-By: A Person <ap@example.invalid>' \
+  'Claude-Session: https://claude.ai/code/session_x' \
+  '- Co-Authored-By: A Person <ap@example.invalid>' \
+  '> claude-session: x' \
+  '**Co-Authored-By:** A Person <ap@example.invalid>' \
+  $'Co-Authored-By\xe2\x80\x8b: A Person <ap@example.invalid>' \
+  $'\xf0\x9f\xa4\x96 Generated with [Claude Code](https://claude.com/claude-code)' \
+  '*   Generated   with   [Claude Code](https://claude.com/claude-code)' \
+  'https://claude.ai/code/session_01AbCdEf' \
+  'Generated with a script.' \
+  'This drops the co-authored-by: lines the old script added.' \
+  'See https://claude.ai/code/session_01AbCdEf for the log.' \
+  '- a list item' \
+  '> a quote' > "$MP_BODY"
+printf 'body file:\n%s\n' "$(cat "$MP_BODY")" | _e2e_art
+mp_out_block PR_TITLE="Add the x switch" PR_BODY_FILE="$MP_BODY"
+e2e_expect_equal "0|FACTORY_MODE=on
+PR_FACTORY_OUT=out/pr.md" "$E2E_RC|$E2E_OUT" "exit status and stdout"
+e2e_expect_equal '<!-- factory-pr job=issue-7-j1 -->
+# Add the x switch
+
+Closes #7
+Generated with a script.
+This drops the co-authored-by: lines the old script added.
+See https://claude.ai/code/session_01AbCdEf for the log.
+- a list item
+> a quote' "$(cat "$MP_IO/out/pr.md" 2>/dev/null)" "out/pr.md"
+fe_py "import _flow_attribution as A
+lines = open('$MP_BODY', encoding='utf-8').read().split('\\n')[:-1]
+print(' '.join(str(i) for i, x in enumerate(lines) if A.attribution_line(x)))"
+e2e_expect_equal "1 2 3 4 5 6 7 8 9" "$E2E_OUT" "the lines attribution_line names (0 is Closes #7) ($E2E_ERR)"
+# A filter that fails stops the block: no pr.md, the earlier one removed.
+e2e_describe "the same, with a plugin copy whose bin/flow-attribution-lines.sh exits 2"
+e2e_plugin_copy bin/flow-attribution-lines.sh '#!/bin/sh
+exit 2'
+printf 'earlier\n' > "$MP_IO/out/pr.md"
+mp_out_block PR_TITLE="Add the x switch" PR_BODY_FILE="$MP_BODY"
+e2e_expect_equal "1|FACTORY_MODE=on
+PR_FACTORY_OUT_REFUSED=attribution_filter" "$E2E_RC|$E2E_OUT" "(failing filter) exit status and stdout"
+e2e_expect_equal "" "$(ls -A "$MP_IO/out")" "(failing filter) files in out/"
+fi
+
+# ---------------------------------------------------------------- MP-OUT4
+if mp_run MP-OUT4; then
+_flow_test_begin "PR_FACTORY_OUT reads the body as markdown and splits it at every line end, as the engine's check does (MP-OUT4)"
+fe_new mp-out4-markdown-and-cr
+# Source: the review's P3-2 and P3-4 and the lead's rules: one rule for the
+# check, P1 and this filter; a line is read as markdown (leading block
+# markers, then every *, _ and ` taken out) before the anchored rules, and a
+# CR LF, a lone CR or a lone LF each end a line. The expected pr.md is built
+# by hand: the eight marked lines and the line after the lone CR are
+# dropped, the ordinary lines kept, and the block then removes the CR.
+e2e_describe "job 7's clone in a valid worker context; a body file holding Closes #7, the eight markdown forms of SG-ATTR23, a line 'Notes<CR>Co-Authored-By: A Person <ap@example.invalid>', and three ordinary lines with underscores and asterisks"
+mp_seed
+MP_BODY="$E2E_DIR/body.md"
+printf '%s\n' 'Closes #7' \
+  '_Co-Authored-By: A Person <ap@example.invalid>_' \
+  '*Co-Authored-By: A Person <ap@example.invalid>*' \
+  $'\xf0\x9f\xa4\x96 **Generated with [Claude Code](https://claude.com/claude-code)**' \
+  '__Co-Authored-By__: A Person <ap@example.invalid>' \
+  '*Claude-Session*: https://claude.ai/code/session_x' \
+  '+ Co-Authored-By: A Person <ap@example.invalid>' \
+  '1. Co-Authored-By: A Person <ap@example.invalid>' \
+  '- [ ] Co-Authored-By: A Person <ap@example.invalid>' \
+  $'Notes\rCo-Authored-By: A Person <ap@example.invalid>' \
+  'Renames the snake_case field co_authored_by.' \
+  'Lists the files with the a* glob.' \
+  '- [ ] check the __init__ file' > "$MP_BODY"
+printf 'body file:\n%s\n' "$(cat "$MP_BODY")" | _e2e_art
+mp_out_block PR_TITLE="Add the x switch" PR_BODY_FILE="$MP_BODY"
+e2e_expect_equal "0|FACTORY_MODE=on
+PR_FACTORY_OUT=out/pr.md" "$E2E_RC|$E2E_OUT" "exit status and stdout"
+e2e_expect_equal '<!-- factory-pr job=issue-7-j1 -->
+# Add the x switch
+
+Closes #7
+Notes
+Renames the snake_case field co_authored_by.
+Lists the files with the a* glob.
+- [ ] check the __init__ file' "$(cat "$MP_IO/out/pr.md" 2>/dev/null)" "out/pr.md"
+fi
+
+# ---------------------------------------------------------------- MP-SCAN1
+if mp_run MP-SCAN1; then
+_flow_test_begin "pr.md's steps 9, 10, 11, 12 and 13, Phase 3 and Phase 4 steps 1-6 each carry their factory-mode sentence (MP-SCAN1)"
+e2e_new mp-scan1-prose
+# Source: design factory_mode_in_commands "pr.md" (Phase 3, Phase 4 steps 1-6
+# and step 11 skipped; 7a kept; steps 9-10 write out/pr.md and stop); plan
+# W4-2 (no commit-journal-churn.sh, no push, no gh pr create, no step 12,
+# end the command); plan section 3 rows 8, 10 and 17; plan Wave 4 common
+# text (one prose line per model-run step: "In factory mode
+# (`FACTORY_MODE=on` above): ...").
+e2e_describe "the text of each step of $MP_PR_MD, cut from its number to the next step's"
+# mp_step <from regex> <to regex> — the lines from the first match of <from>
+# up to the line before <to>.
+# The two regexes reach awk through the environment: -v would read their
+# backslashes as escapes.
+mp_step() { MP_A="$1" MP_B="$2" awk '$0 ~ ENVIRON["MP_A"] { on = 1 } on && $0 ~ ENVIRON["MP_B"] && !($0 ~ ENVIRON["MP_A"]) { exit } on' "$E2E_PLUGIN_DIR/$MP_PR_MD"; }
+# mp_sentence <text> — its factory-mode sentence (the line holding it).
+mp_sentence() { printf '%s\n' "$1" | grep -F 'In factory mode (`FACTORY_MODE=on`'; }
+mp_want() {
+  local where="$1" text="$2" s w
+  shift 2
+  s=$(mp_sentence "$text")
+  printf '%s factory-mode sentence:\n%s\n' "$where" "$s" | _e2e_art
+  e2e_expect_equal 1 "$(printf '%s' "$s" | grep -c .)" "$where carries one factory-mode sentence"
+  for w in "$@"; do
+    e2e_expect_equal yes "$(mp_has "$s" "$w")" "$where's factory-mode sentence names: $w"
+  done
+}
+mp_want "step 9" "$(mp_step '^9\. \*\*Push' '^10\. ')" PR_FACTORY_OUT out/pr.md commit-journal-churn.sh 'git push' 'end the command'
+mp_want "step 10" "$(mp_step '^10\. \*\*Create PR' '^11\. ')" 'gh pr create' out/pr.md 'not run'
+mp_want "step 11" "$(mp_step '^11\. \*\*Suggest' '^12\. ')" 'not run'
+mp_want "step 12" "$(mp_step '^12\. \*\*Verify' '^13\. ')" 'not run' 'gh pr view'
+mp_want "step 13" "$(mp_step '^13\. \*\*Manifest' '^## Final reply')" 'not run'
+mp_want "Phase 3" "$(mp_step '^## Phase 3' '^## Phase 4')" 'Phase 3'
+mp_want "Phase 4 steps 1-6" "$(mp_step '^## Phase 4' '^1\. \*\*Synthesize')" 'steps 1-6' '7a'
+mp_want "step 8" "$(mp_step '^8\. \*\*Generate PR body' '^9\. ')" PR_DECISIONS 'git fetch origin'
+# The push and create fences are at column 0, so e2e_fence (and a test)
+# reaches them; their text is the base commit's.
+e2e_expect_equal "git push -u origin HEAD" "$(e2e_fence "$E2E_PLUGIN_DIR/$MP_PR_MD" 'git push -u origin HEAD')" "the push fence at column 0"
+e2e_expect_equal 'gh pr create --title "$TITLE" --body "$BODY"' "$(e2e_fence "$E2E_PLUGIN_DIR/$MP_PR_MD" 'gh pr create')" "the create fence at column 0"
+fi
+
+# ---------------------------------------------------------------- MP-EXC1
+if mp_run MP-EXC1; then
+_flow_test_begin "pr.md Phase 1 in a worker reads the review exceptions at origin/<default> from git, with no gh api commits call; with no worker variable it still resolves the ref on GitHub (MP-EXC1, D-24)"
+fe_new mp-exc1-pr-exceptions
+# Source: design-step D-24 (a worker's gh reads are repo view, issue view
+# --json state, pr list --head, auth status and api user; a commits read is
+# not one of them, and the P1 stand-in does not answer it);
+# bin/flow-review-exceptions.sh's header (--base-oid with --base-ref reads
+# the file at that commit with git and keeps the default-branch check);
+# review.md's factory branch, which passes the same two flags. The expected
+# row is the one written below, on origin/main only.
+e2e_describe "job 7's clone in a valid worker context; origin/main moved to a commit that adds .flow/review-exceptions.md with one row, the feature branch without it; gh answers repo view (flow-e2e/scratch, default branch main); Phase 1 of $MP_PR_MD from the clone (a) with the eight variables, (b) with none"
+mp_seed
+MP_EXC_ROW='| no-trailing-newline-check | src/** | the generator owns newlines | PR #3 |'
+mp_git "$MP_WT" checkout -q -b mp-base origin/main
+mkdir -p "$MP_WT/.flow"
+printf '| Rule | Scope (path glob) | Why | Source |\n|---|---|---|---|\n%s\n' "$MP_EXC_ROW" > "$MP_WT/.flow/review-exceptions.md"
+mp_git "$MP_WT" add -f .flow/review-exceptions.md
+mp_git "$MP_WT" commit -q -m "exceptions on the base"
+MP_BASE_OID=$(mp_git "$MP_WT" rev-parse HEAD)
+mp_git "$MP_WT" update-ref refs/remotes/origin/main "$MP_BASE_OID"
+mp_git "$MP_WT" checkout -q feature/issue-7-x-2
+mp_git "$MP_WT" branch -q -D mp-base
+fe_mask_text "$MP_BASE_OID" "<origin/main>"
+printf 'origin/main: a commit adding .flow/review-exceptions.md with the row %s\n' "$MP_EXC_ROW" | _e2e_art
+printf '%s\n' "flow-e2e/scratch" > "$E2E_BIN/fe-gh/repo_view_--json_nameWithOwner_--jq_.nameWithOwner.json"
+printf '%s\n' "main" > "$E2E_BIN/fe-gh/repo_view_--json_defaultBranchRef_--jq_.defaultBranchRef.name.json"
+printf '%s\n' "main" > "$E2E_BIN/fe-gh/repo_view_flow-e2e_scratch_--json_defaultBranchRef_--jq_.defaultBranchRef.name.json"
+# mp_exc_section — the Review Exceptions section of stdout, without its heading.
+mp_exc_section() { printf '%s\n' "$E2E_OUT" | awk '/^### /{ on = ($0 == "### Review Exceptions"); next } on && NF'; }
+
+mp_gh_reset
+mp_in "$MP_WT" e2e_run_fence "${MP_ENV[@]}" "$E2E_ACTIVE_PLUGIN/$MP_PR_MD" '### Branch Context'
+MP_LOG=$(mp_gh_log "a: factory mode")
+e2e_expect_equal 0 "$E2E_RC" "(a) exit status"
+e2e_expect_line "FACTORY_MODE=on"
+MP_EXC=$(mp_exc_section)
+printf 'Review Exceptions section (a):\n%s\n' "$MP_EXC" | _e2e_art
+e2e_expect_equal "EXCEPTIONS_REF=$MP_BASE_OID|STATE=ok|EXCEPTION=no-trailing-newline-check|src/**|the generator owns newlines|PR #3" \
+  "$(printf '%s\n' "$MP_EXC" | grep -E '^(EXCEPTIONS_REF|STATE|EXCEPTION)=' | tr '\n' '|' | sed 's/|$//')" \
+  "(a) the Review Exceptions section: read at origin/main, the row written there"
+e2e_expect_equal "" "$(printf '%s\n' "$MP_LOG" | grep -E '^api .*/commits/')" "(a) gh api commits calls"
+e2e_expect_equal yes "$(mp_has "$MP_LOG" 'repo view flow-e2e/scratch --json defaultBranchRef')" "(a) the helper's default-branch check (gh repo view) is kept"
+
+mp_gh_reset
+mp_in "$MP_WT" e2e_run_fence "$E2E_ACTIVE_PLUGIN/$MP_PR_MD" '### Branch Context'
+MP_LOG=$(mp_gh_log "b: no worker variable")
+e2e_expect_equal 0 "$(printf '%s\n' "$E2E_OUT" | grep -c '^FACTORY_MODE=')" "(b) FACTORY_MODE= lines"
+e2e_expect_equal yes "$(mp_has "$MP_LOG" 'api repos/flow-e2e/scratch/commits/main')" "(b) the ordinary path resolves the default branch with gh api commits (control)"
+fi
+
+# An id that names no scenario is reported in a scenario of its own, so the
+# failure has an artifact to go to even when no scenario ran.
+_mp_unknown=""
+for _mp_id in ${MP_ONLY:-}; do
+  case "$_mp_ran" in *" $_mp_id "*) ;; *) _mp_unknown="$_mp_unknown $_mp_id" ;; esac
+done
+if [ -n "$_mp_unknown" ]; then
+  _flow_test_begin "MP_ONLY names only scenarios of this file"
+  e2e_new mp-only-unknown-id
+  e2e_describe "MP_ONLY='${MP_ONLY}' names ids that are not scenarios of this file:$_mp_unknown"
+  for _mp_id in $_mp_unknown; do
+    _e2e_result fail "MP_ONLY names $_mp_id, which is not a scenario of this file"
+  done
+fi

@@ -9,12 +9,14 @@ design's checker reads them, reimplemented here because an installed plugin
 does not ship the checker.
 
 Facts. Every fact of the table has a provider:
-  built    computed in phase 1a, 1b or 1c, through the callables the caller
-           passes in Context.built; the job.json facts (and the four 1b
-           facts computed from the job and the settings) fall back to the
-           job itself; the four 1c facts (interactive_presence,
-           held_question, executor_can_confirm, failure_needs_person) come
-           only from next's callables
+  built    computed in phase 1a, 1b, 1c or 1d, through the callables the
+           caller passes in Context.built; the job.json facts (and the four
+           1b facts and spec_rounds_exhausted, computed from the job and the
+           settings) fall back to the job itself; the four 1c facts
+           (interactive_presence, held_question, executor_can_confirm,
+           failure_needs_person) and four 1d facts (spec_approval_required,
+           spec_change_needs_approval, approval_matches_current,
+           build_criteria_changed) come only from next's callables
   derived  blocking_write_confirm and prepush_protected_failed, which choose()
            sets from their inputs (Context.confirm_writes and, under a seam,
            the pre-push input); no provider computes them
@@ -69,7 +71,7 @@ PPF = "prepush_protected_failed"
 DERIVED = (BWC, PPF)
 CREATION_FACT = "creation_allowed"
 COMPUTED = ("resume_state", "blocked_stage")
-PHASES = ("1b", "1c", "1d", "1e", "1f", "1g", "2")
+PHASES = ("1b", "1c", "1e", "1f", "1g", "2")
 TABLE_KEYS = ("rows", "facts", "events", "states", "event_order", "pass_first", "rules",
               "fact_dependencies", "creation", "conventions")
 
@@ -187,6 +189,19 @@ def _intake_rounds_exhausted(ctx, job):
     return r >= _max_intake_rounds(ctx)
 
 
+def _max_spec_rounds(ctx):
+    v = _setting(ctx, "flow.factory.spec.maxRounds", 3)
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 1 else 3
+
+
+def _spec_rounds_exhausted(ctx, job):
+    # T:facts.spec_rounds_exhausted (design-step D-09): spec_round has
+    # reached flow.factory.spec.maxRounds, written as the intake pair is.
+    r = job.get("spec_round")
+    r = r if isinstance(r, int) and not isinstance(r, bool) else 0
+    return r >= _max_spec_rounds(ctx)
+
+
 def _park_tier_confirm(ctx, job):
     return job.get("state") == "waiting_operator" and job.get("reason") == "tier_confirm"
 
@@ -214,6 +229,12 @@ _FROM_JOB_1B = {
     "pending_intent_stale": _pending_intent_stale,
 }
 
+# The 1d fact the table computes from the job and ctx.setting (design-step
+# D-09), as the 1b ones above.
+_FROM_JOB_1D = {
+    "spec_rounds_exhausted": _spec_rounds_exhausted,
+}
+
 # The facts computed in 1a by the caller: the staleness check, the kill and
 # liveness checks, the slot counts, the job clone checks, the stored event's
 # confirmation, and the sync.
@@ -235,10 +256,16 @@ _BUILT_BY_CALLER_1B = ("untrusted_edit", "needs_info_answer", "untrusted_needs_i
 # Without a callable they raise FactUnavailable.
 _BUILT_BY_CALLER_1C = ("interactive_presence", "held_question", "executor_can_confirm", "failure_needs_person")
 
-# The phase that builds each fact 1a, 1b and 1c do not compute.
+# The 1d facts, read only from next's callables (design-step D-17, D-18,
+# D-34): the spec check's risk file, the spec hash at the clone's HEAD
+# against job.spec_hash, the approval against both, and the criteria items at
+# HEAD against those the build's verdict judged. Without a callable they
+# raise FactUnavailable.
+_BUILT_BY_CALLER_1D = ("spec_approval_required", "spec_change_needs_approval", "approval_matches_current",
+                       "build_criteria_changed")
+
+# The phase that builds each fact 1a to 1d do not compute.
 _UNBUILT = {
-    "1d": ("spec_approval_required", "spec_change_needs_approval", "approval_matches_current",
-           "spec_rounds_exhausted"),
     "1e": ("protected_change", "gate_commands_missing", "gate_pass", "diff_risk_needs_approval", "gate_at_head",
            "prelaunch_protected_failed"),
     "1f": ("valid_review_at_head", "ledger_passes", "marker_agreement", "escalated", "unresolved_findings",
@@ -260,6 +287,8 @@ def _built_compute(fact):
                 return _FROM_JOB[fact](job)
             if fact in _FROM_JOB_1B:
                 return _FROM_JOB_1B[fact](ctx, job)
+            if fact in _FROM_JOB_1D:
+                return _FROM_JOB_1D[fact](ctx, job)
             raise FactUnavailable("no input for built fact %s" % fact)
         value = fn()
         if not isinstance(value, bool):
@@ -276,6 +305,8 @@ def _providers():
         out[fact] = Provider("built", "1b", _built_compute(fact))
     for fact in _BUILT_BY_CALLER_1C:
         out[fact] = Provider("built", "1c", _built_compute(fact))
+    for fact in tuple(_FROM_JOB_1D) + _BUILT_BY_CALLER_1D:
+        out[fact] = Provider("built", "1d", _built_compute(fact))
     out[BWC] = Provider("derived", "1b", None)
     out[PPF] = Provider("derived", "1e", None)
     for phase, facts in _UNBUILT.items():
@@ -351,6 +382,24 @@ SEAM_KEYS = ("unbuilt", "default_unbuilt", "derived_inputs", "built_inputs", "bo
 #   confirm_at_write  rows 66bp, 66p, 41p: nothing at this row; each write the
 #                     launched stage needs is asked through rows 40 and 40g's
 #                     confirm item when it is due
+# The 1d spec handlers (design-step D-07, D-12, D-17, D-18, D-19, D-29,
+# D-34), which next runs in a fixed order after the others:
+#   spec_record       rows 13, 14: spec_hash and spec_commit at the clone's
+#                     HEAD, spec_risk and spec_file; in-copies/spec-change.md
+#                     removed
+#   spec_rehash       rows 20b, 20c, 52s: the hash at HEAD recorded with
+#                     spec_commit
+#   spec_unapproved   row 20, and the step after any other row for a build,
+#                     review, rework or resolve stage_succeeded: a changed hash
+#                     sets spec_changed_unapproved, and is recorded only when
+#                     approval is not required
+#   goal_freeze       rows 20, 20b (from build), 20c: goal_freeze from the
+#                     build result's verdict; J/verdict/pending.json removed
+#   criteria_unjudged row 20: the verdict's criteria_commit, once
+#   spec_notice       rows 14, 20b, 20c, 52s: the spec-approval notice
+#   spec_approval     row 15: the approval with its channel
+#   spec_refuse       row 15s: the refusal and its reason
+#   spec_redraft      row 16: the change request to in-copies/spec-change.md
 JOB_HANDLERS = ("reason", "build_started", "counter", "round_limit", "attempt_add", "attempt_reset",
                 "paused_reason", "relaunch_fresh", "relaunch_resume", "records", "noop",
                 "intent_clear", "baseline", "revouch", "pending_keys")
@@ -359,7 +408,9 @@ CALLER_HANDLERS = ("kill", "terminal", "snapshot", "reset", "launch", "no_launch
                    "pr_close", "answer", "notice", "refuse_note", "issue_md", "intake_record", "hold_intent",
                    "write", "replay", "prepare_reuse", "prepared", "rebootstrap",
                    "question_hold", "question_park", "question_answer", "question_refuse", "question_wait",
-                   "blocked_questions", "question_ask", "confirm_item", "confirm_at_write")
+                   "blocked_questions", "question_ask", "confirm_item", "confirm_at_write",
+                   "spec_record", "spec_rehash", "spec_unapproved", "goal_freeze", "criteria_unjudged",
+                   "spec_notice", "spec_approval", "spec_refuse", "spec_redraft")
 
 _EFFECT_GROUPS = {
     ('handled', 'kill'): [
@@ -607,16 +658,35 @@ _EFFECT_GROUPS = {
     ('handled', 'question_ask'): [
         "emit 'ask <qid>' to the interactive executor",
     ],
-    ('deferred', '1d'): [
-        'recompute spec_hash at the new head; an approval must name the new spec_hash (row 15s refuses an old one)',
-        'post a new spec-approval notice with the factory marker and the new spec_hash; a /flow-factory approve-spec comment posted before it no longer counts, and one must name the new hash',
+    ('handled', 'spec_record'): [
         'record spec_commit and spec_hash',
-        'post the spec-approval notice',
+    ],
+    ('handled', 'spec_rehash'): [
+        'recompute spec_hash at the new head; an approval must name the new spec_hash (row 15s refuses an old one)',
         'record the new spec_hash',
+        'record spec_commit with the new spec_hash',
+    ],
+    ('handled', 'spec_unapproved'): [
         'when spec_hash changed with no approval required: record the new hash and set spec_changed_unapproved',
+    ],
+    ('handled', 'goal_freeze'): [
         'record goal_freeze',
+        'from build: record goal_freeze',
+    ],
+    ('handled', 'criteria_unjudged'): [
+        'from build: record criteria_unjudged',
+    ],
+    ('handled', 'spec_notice'): [
+        'post the spec-approval notice',
+        'post a new spec-approval notice with the factory marker and the new spec_hash; a /flow-factory approve-spec comment posted before it no longer counts, and one must name the new hash',
+    ],
+    ('handled', 'spec_approval'): [
         'record the approval with its channel',
-        'refuse: the approval names an old spec_hash or, when resume_state is gate, a head that is not the current H; approve-spec carries --head <sha> for a gate-origin approval in every form',
+    ],
+    ('handled', 'spec_refuse'): [
+        'refuse: the approval names an old spec_hash, or one whose notice was not posted (the spec at the head is not job.spec_hash), or, when resume_state is gate, a head that is not the current H; approve-spec carries --head <sha> for a gate-origin approval in every form',
+    ],
+    ('handled', 'spec_redraft'): [
         'pass the change request to the spec worker',
     ],
     ('deferred', '1e'): [

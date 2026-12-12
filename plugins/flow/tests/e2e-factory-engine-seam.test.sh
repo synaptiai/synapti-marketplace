@@ -85,10 +85,12 @@ se_fixture() {
 
 # The stand-in next module (on a plugin copy) for E4 to E6. It shows which
 # seam the engine module sees, which _flow_factory file and entry script run,
-# the real choose() for a spec job on stage_succeeded (it reads only
-# spec_approval_required, which phase 1d builds; phase 1b made
-# dependency_open and creation_allowed built, plan 3.3 "The fence test", and
-# phase 1c the four facts the pair it used before read, plan 1c B12), and
+# the real choose() for a resolve job on worker_parked (it reads only
+# question_already_answered, which phase 1g builds: the first pair whose facts
+# are all unbuilt once phase 1d built the spec facts, as witness.py's fence
+# command prints it; phase 1b made dependency_open and creation_allowed
+# built, plan 3.3 "The fence test", phase 1c the four facts of the pair used
+# before that, plan 1c B12, and phase 1d spec_approval_required), and
 # the real
 # choose_creation() with a creation_allowed callable that returns false; with
 # argument `refuse` it raises _flow_factory.Refused, which only the one
@@ -112,8 +114,8 @@ def cmd_next(a):
     print("flow_factory=" + os.path.realpath(sys.modules["_flow_factory"].__file__))
     print("entry=" + os.path.basename(sys.modules["__main__"].__file__))
     t = T.load_table()
-    job = {"key": "issue-7-j1", "issue": 7, "state": "spec", "attempt": 0, "holds_slot": True}
-    print("decision=" + show(T.choose(t, job, "stage_succeeded", T.Context(confirm_writes=lambda w: []))))
+    job = {"key": "issue-7-j1", "issue": 7, "state": "resolve", "attempt": 0, "holds_slot": True}
+    print("decision=" + show(T.choose(t, job, "worker_parked", T.Context(confirm_writes=lambda w: []))))
     print("creation=" + show(T.choose_creation(t, "issue-7-j1", T.Context(built={"creation_allowed": lambda: False}))))
     return 0'
 
@@ -244,8 +246,8 @@ e2e_expect_line "entry=engine_under_test.py"
 
 _flow_test_begin "factory seam: the fixture's values reach the real choose() through the real dispatch, and only under E (E4, E6)"
 fe_new se-choose
-# Source of the expected values: the shipped seam/ordinary.json for the seam line; the docs checker (check_transitions.Checker.top_rows over spec_approval_required false, both derived facts false) for the row; plan 2.11 (outside a seam a pair reading an unbuilt fact is Blocked); plan 3.3 "The fence test" (re-pointed to a 1d fact, since 1b builds dependency_open and creation_allowed and 1c the four facts of its pair before, plan 1c B12); plan 5.3 Fact inputs (creation_allowed is read from its callable with or without a seam, so a callable returning false gives NoMove).
-e2e_describe "with ordinary.json the stand-in next module sees exactly that seam, and choose for a spec job on stage_succeeded returns the row the docs checker picks; the direct form, without E, sees no seam and is Blocked on spec_approval_required, phase 1d; creation with a false creation_allowed callable is NoMove in both"
+# Source of the expected values: the shipped seam/ordinary.json for the seam line; the docs checker (check_transitions.Checker.top_rows over question_already_answered false, both derived facts false) for the row; plan 2.11 (outside a seam a pair reading an unbuilt fact is Blocked); plan 3.3 "The fence test" (re-pointed to a 1g fact, since 1b builds dependency_open and creation_allowed, 1c the four facts of its pair before, plan 1c B12, and 1d the spec facts, plan W3-2 step 6); plan 5.3 Fact inputs (creation_allowed is read from its callable with or without a seam, so a callable returning false gives NoMove).
+e2e_describe "with ordinary.json the stand-in next module sees exactly that seam, and choose for a resolve job on worker_parked returns the row the docs checker picks; the direct form, without E, sees no seam and is Blocked on question_already_answered, phase 1g; creation with a false creation_allowed callable is NoMove in both"
 e2e_repo main
 fe_py "import sys, json, copy
 sys.dont_write_bytecode = True
@@ -254,9 +256,9 @@ import check_transitions as ct
 data = json.load(open('$E2E_PLUGIN_DIR/references/factory-transitions.json'))
 c = ct.Checker(copy.deepcopy(data))
 assert c.schema(), c.errors
-c.nonterm = ['spec']
+c.nonterm = ['resolve']
 c.coverage()
-rows, facts, deps = c.pair_info[('spec', 'stage_succeeded')]
+rows, facts, deps = c.pair_info[('resolve', 'worker_parked')]
 a = dict((f, False) for f in facts)
 top = c.top_rows(rows, a)
 assert len(top) == 1, top
@@ -277,24 +279,24 @@ fe_direct next --executor headless
 e2e_expect_equal "0" "$E2E_RC" "exit status of the direct form"
 e2e_expect_line "seam=null"
 e2e_expect_line "entry=_flow_factory.py"
-e2e_expect_line "decision=Blocked fact=spec_approval_required phase=1d missing=False"
+e2e_expect_line "decision=Blocked fact=question_already_answered phase=1g missing=False"
 e2e_expect_line "creation=NoMove"
 e2e_expect_err_lacks "SEAM_MISSING"
 
 _flow_test_begin "factory seam: an unbuilt fact the fixture gives no value for prints SEAM_MISSING to stderr (E5)"
 fe_new se-missing
-# Source of the expected values: plan 2.11 seam item 1 (without default_unbuilt an unnamed unbuilt fact the pair reads makes the pair Blocked under E too, and E writes SEAM_MISSING=<fact> state=<s> event=<e> to stderr); plan 3.3 "The fence test" (a 1d fact, since 1b builds dependency_open and creation_allowed and 1c the facts of the pair it used before, plan 1c B12); plan 5.3 Fact inputs (creation is decided by its callable, so it never reads the seam).
-e2e_describe "an empty fixture: choose for spec on stage_succeeded is Blocked with missing true and stderr has the SEAM_MISSING line for spec_approval_required; creation reads no seam; a fixture naming spec_approval_required for this job only (and spec_rounds_exhausted for another job) gives no SEAM_MISSING line"
+# Source of the expected values: plan 2.11 seam item 1 (without default_unbuilt an unnamed unbuilt fact the pair reads makes the pair Blocked under E too, and E writes SEAM_MISSING=<fact> state=<s> event=<e> to stderr); plan 3.3 "The fence test" (a 1g fact, since 1b builds dependency_open and creation_allowed, 1c the facts of the pair it used before, plan 1c B12, and 1d the spec facts); plan 5.3 Fact inputs (creation is decided by its callable, so it never reads the seam).
+e2e_describe "an empty fixture: choose for resolve on worker_parked is Blocked with missing true and stderr has the SEAM_MISSING line for question_already_answered; creation reads no seam; a fixture naming question_already_answered for this job only (and gate_pass for another job) gives no SEAM_MISSING line"
 e2e_repo main
 se_next_copy
 fe_e "$(se_fixture empty '{}')" next --executor headless
 e2e_expect_equal "0" "$E2E_RC" "exit status"
 e2e_expect_line "seam={}"
-e2e_expect_line "decision=Blocked fact=spec_approval_required phase=1d missing=True"
+e2e_expect_line "decision=Blocked fact=question_already_answered phase=1g missing=True"
 e2e_expect_line "creation=NoMove"
-e2e_expect_equal "SEAM_MISSING=spec_approval_required state=spec event=stage_succeeded" "$E2E_ERR" "the whole of stderr"
-fe_e "$(se_fixture job-only '{"unbuilt":{"issue-7-j1":{"spec_approval_required":false},"issue-8-j1":{"spec_rounds_exhausted":true}}}')" next --executor headless
+e2e_expect_equal "SEAM_MISSING=question_already_answered state=resolve event=worker_parked" "$E2E_ERR" "the whole of stderr"
+fe_e "$(se_fixture job-only '{"unbuilt":{"issue-7-j1":{"question_already_answered":false},"issue-8-j1":{"gate_pass":true}}}')" next --executor headless
 e2e_expect_equal "0" "$E2E_RC" "exit status with a per-job fixture"
-e2e_expect_no_line "decision=Blocked fact=spec_approval_required phase=1d missing=True"
+e2e_expect_no_line "decision=Blocked fact=question_already_answered phase=1g missing=True"
 e2e_expect_line "creation=NoMove"
-e2e_expect_equal "" "$E2E_ERR" "stderr with spec_approval_required given for issue-7-j1"
+e2e_expect_equal "" "$E2E_ERR" "stderr with question_already_answered given for issue-7-j1"

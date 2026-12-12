@@ -297,6 +297,7 @@ fe_new() {
   mkdir -p "$E2E_BIN/fe-gh"
   cp "$FE_FIXTURES/worker/claude" "$E2E_BIN/claude"
   cp "$FE_FIXTURES/platform/claude_platform.py" "$E2E_BIN/claude_platform.py"
+  cp "$FE_FIXTURES/../goal/valid.yaml" "$E2E_BIN/goal-template.yaml"
   # The sandbox runner a worker launch's self-test finds by name on the PATH
   # (plan 1c B8 step 5), in its normal mode; fe_sandbox_runner changes it.
   local f
@@ -1091,6 +1092,10 @@ PY
 # worker-* knobs, which may be scoped to a job (<knob>@<job key>) or to a job
 # and stage (<knob>@<job key>@<stage>), and claude-version. Only the name may
 # not hold a /; the content may (a script, a path, a question naming a path).
+# A run that ends with a worker-result success writes its stage's default
+# outputs (worker/claude's header lists them) unless worker-outputs=none is
+# given; the stand-in finds goal-template.yaml, copied here from
+# tests/fixtures/goal/valid.yaml, beside itself.
 # A knob file left from an earlier call stays. Without --hooks it also writes
 # claude-hooks-only holding __fe_no_hook__, which no hook command contains,
 # so the plugin's hooks never run inside the stand-in.
@@ -1098,6 +1103,9 @@ fe_worker_says() {
   local hooks="" k
   cp "$FE_FIXTURES/worker/claude" "$E2E_BIN/claude"
   cp "$FE_FIXTURES/platform/claude_platform.py" "$E2E_BIN/claude_platform.py"
+  # The goal file the stand-in's default build outputs write is made from
+  # it (a plugin copy made by e2e_copy_plugin holds no tests/).
+  cp "$FE_FIXTURES/../goal/valid.yaml" "$E2E_BIN/goal-template.yaml"
   chmod +x "$E2E_BIN/claude"
   for k in "$@"; do
     [ "$k" = --hooks ] && { hooks=1; continue; }
@@ -1161,6 +1169,135 @@ fe_judge_raw() {
   printf '%s\n' "$@" > "$E2E_BIN/judge-result"
   printf 'judge replies (fe_judge_raw):\n' | _e2e_art
   printf '%s\n' "$@" | _e2e_art
+}
+
+# _fe_verdict_reset — remove the verdict stand-in's per-call files
+# (verdict-launches.log, verdict-exit, verdict-argv/env/stdin-<k>.txt), so k
+# counts from the next write.
+_fe_verdict_reset() {
+  rm -f "$E2E_BIN/verdict-launches.log" "$E2E_BIN/verdict-exit" "$E2E_BIN"/verdict-argv-*.txt \
+    "$E2E_BIN"/verdict-env-*.txt "$E2E_BIN"/verdict-stdin-*.txt
+}
+
+# fe_verdict_says [--cost <usd>] [--rows <k>] [--criterion <text>] [--exit <n>]
+#   <PASS|FAIL|NEEDS-HUMAN-REVIEW>... — the verdict judge's replies, one per
+# launch: write verdict-result beside the worker claude stand-in, line k for
+# verdict call k. Each line is the claude CLI's --output-format json envelope
+# {"type":"result","subtype":"success","is_error":false,"result":<text>},
+# with total_cost_usd only when --cost gives it, around a reply of
+# references/verdict-output-format.md's shape: a `### Per-Criterion Verdict`
+# table of k rows (default 1; --criterion puts its text, unescaped, in row
+# 1's Criterion cell), every row PASS for PASS, the first row FAIL or
+# NEEDS-HUMAN-REVIEW otherwise, then `### Overall: <X>`. Removes the
+# stand-in's per-call verdict files first; --exit then writes n to
+# verdict-exit.
+fe_verdict_says() {
+  local cost="" rows=1 crit="" code="" v out="" line text i cell verdict
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --cost) cost="$2"; shift 2 ;;
+      --rows) rows="$2"; shift 2 ;;
+      --criterion) crit="$2"; shift 2 ;;
+      --exit) code="$2"; shift 2 ;;
+      *) break ;;
+    esac
+  done
+  for v in "$@"; do
+    case "$v" in PASS|FAIL|NEEDS-HUMAN-REVIEW) ;; *)
+      _e2e_result fail "fe_verdict_says: not a verdict: $v"; return 1 ;;
+    esac
+    text=$'## Verification Verdict\n\n### Per-Criterion Verdict\n\n| # | Criterion | Verdict | Evidence Used | Rationale |\n|---|-----------|---------|---------------|-----------|\n'
+    i=1
+    while [ "$i" -le "$rows" ]; do
+      cell="criterion $i"
+      [ "$i" -eq 1 ] && [ -n "$crit" ] && cell="$crit"
+      verdict=PASS
+      [ "$i" -eq 1 ] && [ "$v" != PASS ] && verdict="$v"
+      text="$text| $i | $cell | $verdict | the bundle | checked |"$'\n'
+      i=$((i + 1))
+    done
+    text="$text"$'\n'"### Overall: $v"$'\n'
+    if [ -n "$cost" ]; then
+      line=$(jq -cn --arg t "$text" --argjson c "$cost" \
+        '{type: "result", subtype: "success", is_error: false, result: $t, total_cost_usd: $c}') || return 1
+    else
+      line=$(jq -cn --arg t "$text" '{type: "result", subtype: "success", is_error: false, result: $t}') || return 1
+    fi
+    out="$out$line"$'\n'
+  done
+  _fe_verdict_reset
+  printf '%s' "$out" > "$E2E_BIN/verdict-result"
+  [ -z "$code" ] || printf '%s\n' "$code" > "$E2E_BIN/verdict-exit"
+  printf 'verdict replies (fe_verdict_says%s%s%s%s):\n%s' "${cost:+, cost $cost}" ", rows $rows" \
+    "${crit:+, criterion $crit}" "${code:+, exit $code}" "$out" | _e2e_art
+}
+
+# fe_verdict_raw [--exit <n>] <line>... — write the lines to verdict-result
+# unchanged, one per verdict call (an is_error reply, a reply with two
+# `### Overall:` lines), after the same removal as fe_verdict_says.
+fe_verdict_raw() {
+  local code=""
+  if [ "${1:-}" = --exit ]; then code="$2"; shift 2; fi
+  _fe_verdict_reset
+  printf '%s\n' "$@" > "$E2E_BIN/verdict-result"
+  [ -z "$code" ] || printf '%s\n' "$code" > "$E2E_BIN/verdict-exit"
+  printf 'verdict replies (fe_verdict_raw%s): %s line(s)\n' "${code:+, exit $code}" "$#" | _e2e_art
+}
+
+# fe_write_goal <file> <goal id> <branch> <status> — a whole FlowGoal:
+# tests/fixtures/goal/valid.yaml with metadata.id, scope.branch and
+# lifecycle.status set and every other key kept (flow-goal-record.sh checks a
+# merged goal against goal.schema.json when jsonschema is installed).
+fe_write_goal() {
+  mkdir -p "$(dirname -- "$1")"
+  sed -e "s|^  id: .*|  id: $2|" -e "s|^  branch: .*|  branch: $3|" -e "s|^  status: .*|  status: $4|" \
+    "$FE_FIXTURES/../goal/valid.yaml" > "$1"
+}
+
+# fe_seed_spec [--criteria <text>...] <clone> <job key> — commit the job's
+# three marked sections into the clone's journal (<journal dir>/issue-N.md,
+# the main checkout's journal-dir.sh answer): `## Specification` and
+# `## Design` with one body line each, `## Factory criteria` with one `- [ ]`
+# line per text (default: alpha works); then set job.spec_hash to their D-07
+# hash, computed by the engine's fspec.spec_hash (a seeded value, never an
+# expected one), and job.spec_commit to that commit. Sets FE_SPEC_COMMIT and
+# FE_SPEC_HASH; the commit id is masked in the artifact as <seeded spec
+# commit>.
+fe_seed_spec() {
+  local crits=() clone key n jdir rel j body c
+  if [ "${1:-}" = --criteria ]; then
+    shift
+    while [ "$#" -gt 2 ]; do crits+=("$1"); shift; done
+  fi
+  [ "${#crits[@]}" -gt 0 ] || crits=("alpha works")
+  clone="$1"; key="$2"; n="${key#issue-}"; n="${n%%-*}"
+  _fe_need_repo || return 97
+  jdir=$(_fe_in_scratch "$E2E_ACTIVE_PLUGIN/bin/journal-dir.sh" 2>/dev/null) || jdir=.decisions
+  rel="${jdir:-.decisions}/issue-$n.md"
+  body=""
+  for c in "${crits[@]}"; do body="$body- [ ] $c"$'\n'; done
+  mkdir -p "$clone/$(dirname -- "$rel")"
+  printf '# Issue %s\n\n## Specification\n\n<!-- flow-factory job=%s -->\nThe seeded specification.\n\n## Factory criteria\n\n<!-- flow-factory job=%s -->\n%s\n## Design\n\n<!-- flow-factory job=%s -->\nThe seeded design.\n' \
+    "$n" "$key" "$key" "$body" "$key" > "$clone/$rel"
+  if ! _fe_in_scratch sh -c 'cd "$1" && git add -- "$2" && git -c commit.gpgsign=false commit -q -m "seed spec" -- "$2"' \
+      _ "$clone" "$rel"; then
+    _e2e_result fail "fe_seed_spec committed $rel in $clone"
+    return 1
+  fi
+  FE_SPEC_COMMIT=$(_fe_in_scratch git -C "$clone" rev-parse HEAD)
+  # The commit id holds the commit's time: written as a fixed token.
+  fe_mask_text "$FE_SPEC_COMMIT" "<seeded spec commit>"
+  j="$(fe_factory_dir)/jobs/issue-$n"
+  fe_py "import _flow_factory_spec as S
+print(S.spec_hash('$(fe_factory_dir)', '$clone', '$j/clone-config', 'HEAD', $n, '$key'))"
+  FE_SPEC_HASH="$E2E_OUT"
+  case "$FE_SPEC_HASH" in
+    [0-9a-f]*) ;;
+    *) _e2e_result fail "fe_seed_spec: spec_hash gave '$FE_SPEC_HASH' ($E2E_ERR)"; return 1 ;;
+  esac
+  jq --arg h "$FE_SPEC_HASH" --arg c "$FE_SPEC_COMMIT" '.spec_hash = $h | .spec_commit = $c' "$j/job.json" \
+    > "$j/job.json.t" && mv "$j/job.json.t" "$j/job.json"
+  printf 'seeded spec: %s at the seeded commit, %s criteria\n' "$rel" "${#crits[@]}" | _e2e_art
 }
 
 # fe_gh <key> <json | "hang <s>" | "fail <rc> <stderr>"> — the factory gh
@@ -1541,9 +1678,17 @@ fe_fake_launcher() {
 # First fe_mask_intents: each comment intent's sha256 is checked against the
 # one computed here and masked, so the events lines repeat between runs.
 fe_art_state() {
-  local j f
+  local j f k v
   j="$(fe_factory_dir)/jobs/issue-$1"
   fe_mask_intents "$1"
+  # A build result's verdict object names commits and a goal sha256 whose
+  # values hold the run's times (phase 1d): each written as a fixed token.
+  for f in "$j"/results/*.json; do
+    [ -f "$f" ] || continue
+    while IFS='	' read -r k v; do
+      [ -n "$v" ] && fe_mask_text "$v" "<verdict $k of ${f##*/}>"
+    done < <(jq -r '(.verdict // {}) | to_entries[] | select(.key == "commit" or .key == "judged_head" or .key == "goal_sha256") | select(.value | type == "string") | "\(.key)\t\(.value)"' "$f" 2>/dev/null)
+  done
   {
     printf -- '--- state of job issue-%s\n' "$1"
     for f in "$j/job.json" "$j"/pending/* "$j"/directives/* "$j"/results/*; do
@@ -1581,12 +1726,22 @@ fe_digest() {
   } | _e2e_art
 }
 
-# fe_result_set <n> — job issue-<n>'s result set (design interactive_executor
-# L32-L33, plan 1c B19), printed as one line of JSON with sorted keys:
+# fe_result_set <n> <base> — job issue-<n>'s result set (design
+# interactive_executor L32-L33, plan 1c B19), printed as one line of JSON
+# with sorted keys:
 #   state     job.json's state
 #   branch    job.json's branch
-#   head      the commit the job branch names in the job's clone (job.json's
-#             head_sha is written only by the push, a later phase)
+#   chain     the commits from <base> (left out) to the commit the job branch
+#             names in the job's clone, oldest first, as {subject, author}
+#             (the author's name). Not the head's id: the engine's own
+#             commits (the finalize commit, D-15; the verdict commit, D-28,
+#             whose goal file holds the verdict's time) carry times, so two
+#             runs that did the same thing have different ids. Empty when the
+#             branch is <base> or an ancestor of it.
+#   worker_trees  the tree ids of the chain's commits that are not the
+#             engine's (subject other than "chore(flow): record journal and
+#             goal for #<n>" and "chore(flow): record goal verdict for
+#             #<n>"), oldest first: what each worker commit holds
 #   labels    the issue's labels in the gh world, sorted
 #   answered  every record of the clone's question store (.flow/questions),
 #             as {id, status, answer}, sorted by id (the store's times left out)
@@ -1601,11 +1756,17 @@ fe_digest() {
 # not in it (L33). A value that cannot be read prints as the string
 # "unreadable: <why>", so it cannot compare equal to a real one by accident.
 fe_result_set() {
-  local j wt head labels answered
+  local j wt log chain labels answered
   j="$(fe_factory_dir)/jobs/issue-$1/job.json"
   wt=$(jq -r '.worktree // empty' "$j" 2>/dev/null)
-  if [ -n "$wt" ] && head=$(git -C "$wt" rev-parse -q --verify "refs/heads/$(jq -r '.branch // ""' "$j")" 2>&1); then :
-  else head="unreadable: no job branch in ${wt:-no clone}"; fi
+  if [ -n "$wt" ] && [ -n "${2:-}" ] \
+      && log=$(git -C "$wt" log --reverse --format='%T%x09%an%x09%s' "$2..refs/heads/$(jq -r '.branch // ""' "$j")" 2>&1) \
+      && chain=$(printf '%s' "$log" | jq -cRs --arg n "$1" '[split("\n")[] | select(length > 0) | split("\t")
+          | {tree: .[0], author: .[1], subject: (.[2:] | join("\t"))}]
+        | {chain: [.[] | {subject, author}],
+           worker_trees: [.[] | select(.subject != "chore(flow): record journal and goal for #\($n)"
+             and .subject != "chore(flow): record goal verdict for #\($n)") | .tree]}' 2>&1); then :
+  else chain=$(jq -cn --arg e "unreadable: no job branch or base in ${wt:-no clone} (${log:-no base})" '{chain: $e, worker_trees: $e}'); fi
   labels=$(jq -c --arg n "$1" '(.issues[$n].labels // []) | sort' "$FE_WORLD" 2>/dev/null) || labels='"unreadable: world"'
   answered=$("$(fe_python)" -I -c 'import glob, json, os, sys, yaml
 out = []
@@ -1613,8 +1774,8 @@ for p in sorted(glob.glob(os.path.join(sys.argv[1], ".flow", "questions", "*.yam
     d = yaml.safe_load(open(p, encoding="utf-8")) or {}
     out.append({"id": d.get("id"), "status": d.get("status"), "answer": d.get("answer")})
 print(json.dumps(sorted(out, key=lambda r: str(r["id"]))))' "${wt:-/nonexistent}" 2>&1) || answered=$(jq -cn --arg e "$answered" '"unreadable: " + $e')
-  jq -cS --arg head "$head" --argjson labels "$labels" --argjson answered "$answered" \
-    '{state, branch, head: $head, labels: $labels, answered: $answered,
-      pr: (.pr // null)}' "$j" 2>/dev/null \
+  jq -cS --argjson chain "$chain" --argjson labels "$labels" --argjson answered "$answered" \
+    '{state, branch, chain: $chain.chain, worker_trees: $chain.worker_trees, labels: $labels,
+      answered: $answered, pr: (.pr // null)}' "$j" 2>/dev/null \
     || printf '"unreadable: %s"\n' "$j"
 }

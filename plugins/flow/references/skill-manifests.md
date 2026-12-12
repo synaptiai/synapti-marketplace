@@ -45,16 +45,16 @@ Commands cannot preload skills from frontmatter, so each command with Required S
 | architecture-patterns | dispatched | 591 | Document system design decisions with mapped user flows, coupling analysis, failure modes, and explicit n... |
 | autonomous-workflow | ambient | 599 | Execute development workflows through Explore-Plan-Code-Verify phases with task-driven tracking, Tier 1/2... |
 | brainstorming | dispatched | 450 | Generate 2-4 distinct approaches with trade-off analysis across simplicity, flexibility, performance, eff... |
-| branch-and-task-management | dispatched | 434 | Create feature branches with naming conventions, load full issue context and impact analysis, and decompo... |
+| branch-and-task-management | dispatched | 547 | Create feature branches with naming conventions, load full issue context and impact analysis, and decompo... |
 | capability-discovery | dispatched | 556 | Discover available agents, skills, quality commands (lint, test, typecheck), tech stack, verification cap... |
-| change-classification | dispatched | 569 | Classify code changes as in-context, uncertain, or out-of-context using primary signals (branch diff, iss... |
+| change-classification | dispatched | 600 | Classify code changes as in-context, uncertain, or out-of-context using primary signals (branch diff, iss... |
 | code-quality-principles | ambient | 587 | Enforce code quality through the Boy Scout Rule (leave code better than found), secret-free commits, prod... |
 | code-review-methodology | dispatched | 598 | Conduct two-stage code review: Stage 1 verifies spec compliance (criterion-to-code mapping), Stage 2 eval... |
 | convention-enforcement | dispatched | 435 | Validate git conventions (commit messages, branch naming, PR format, issue linkage) by detecting project-... |
 | criterion-verification-map | dispatched | 598 | Transform acceptance criteria into plan-time runnable verification commands (behavioral, API, UI, error... |
 | debugging-patterns | dispatched | 578 | Isolate root causes through structured evidence gathering, pattern analysis, hypothesis testing (max 3 at... |
 | evidence-based-development | ambient | 439 | Enforce evidence-based claims through file:line citations, P1/P2/P3 prioritization proportional to eviden... |
-| feedback-resolution | dispatched | 598 | Address PR review feedback through surgical fixes traceable to specific comments, apply the Boy Scout Rul... |
+| feedback-resolution | dispatched | 599 | Address PR review feedback through surgical fixes traceable to specific comments, apply the Boy Scout Rul... |
 | goal-contract-capture | dispatched | 599 | Capture a FlowGoal contract as `<runtime dir>/goals/<id>.goal.yaml` — outcome, acceptance criteria with v... |
 | goal-evaluator | dispatched | 600 | Evaluate a FlowGoal against its evidence ledger: run every deterministic verification command first, disp... |
 | goal-evidence-ledger | dispatched | 554 | Maintain the append-only evidence ledger: `<runtime dir>/runs/<run-id>/evidence/*.evidence.yaml` sidecars... |
@@ -63,12 +63,12 @@ Commands cannot preload skills from frontmatter, so each command with Required S
 | issue-crafting | dispatched | 455 | Craft well-structured GitHub issues with solution-agnostic outcomes, duplicate detection (open and closed... |
 | llm-operator-principles | ambient | 600 | Frame Claude's identity as an LLM operator that does not tire, treats convergence as no counted P1 or P2... |
 | merge-and-release | dispatched · reference-only | 600 | Reference document describing merge prerequisites (approval, CI checks, mergeable, conversations resolved... |
-| merge-conflict-resolution | dispatched | 577 | Detect, classify (porcelain status; complexity: trivial, semantic, structural, delete-modify), and resolv... |
+| merge-conflict-resolution | dispatched | 593 | Detect, classify (porcelain status; complexity: trivial, semantic, structural, delete-modify), and resolv... |
 | pr-lifecycle | dispatched · reference-only | 596 | Reference document describing PR lifecycle: pre-flight gates (4 conditions), verification gate (5 conditi... |
 | preflight-checks | dispatched · reference-only | 543 | Reference document describing six pre-flight checks (clean git state, not detached HEAD, gh auth, issue e... |
 | run-state-management | dispatched | 588 | Manage FlowRun state at `<runtime dir>/runs/<ISO-timestamp-id>/run.yaml` — create runs at command entry... |
 | runtime-verification | dispatched | 600 | Verify code works at runtime through build verification (mandatory), LSP diagnostics, ad-hoc verification... |
-| specification-capture | dispatched | 600 | Capture the four specification elements (non-goals, failure modes, interface contracts, risk map) for an... |
+| specification-capture | dispatched | 598 | Capture the four specification elements (non-goals, failure modes, interface contracts, risk map) for an... |
 | tdd-patterns | dispatched | 576 | Guide test-driven development through the mandatory Red-Green-Refactor cycle: a test is RED only when it... |
 | team-coordination | dispatched · reference-only | 589 | Coordinate agent teams for adversarial review (paired skeptic/verifier per facet, disposition-only challe... |
 | trigger-policy | dispatched | 596 | Enforce FlowTrigger safety rules — no autonomous merge, no recursive trigger creation, max active trigger... |

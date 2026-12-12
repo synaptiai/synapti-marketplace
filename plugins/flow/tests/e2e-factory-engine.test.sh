@@ -57,13 +57,14 @@
 # a launch_due raised later in the same pass for another pair is blocked
 # instead of starting a process.
 #
-# Run time. One scenario per row id (172 with row 1), not one per (row,
+# Run time. One scenario per row id (173 with row 1), not one per (row,
 # state) win (594). Two full runs of this file, on a Mac on 2026-11-17, took
 # 765 s and 944 s for the 172 row ids and the other groups, 4 to 5 s per
 # scenario; 594 scenarios would take 40 minutes or more, past the 900 s the
 # plan allows for adding them. The file prints its run time on stdout at the end.
 #
-# EN_ONLY=<EN1 ... EN9, ENC> runs only that group. EN_IDS="<id> <id> ..."
+# EN_ONLY=<EN1 ... EN9, ENC>, or several separated by spaces, runs only those
+# groups. EN_IDS="<id> <id> ..."
 # limits EN1 to those row ids (EN1's count check then fails, as it should).
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
@@ -75,7 +76,11 @@
 source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh"
 
 EN_T0=$SECONDS
-en_run() { [ -z "${EN_ONLY:-}" ] || [ "$EN_ONLY" = "$1" ]; }
+_en_ran=" "
+en_run() {
+  [ -z "${EN_ONLY:-}" ] || case " $EN_ONLY " in *" $1 "*) ;; *) return 1 ;; esac
+  _en_ran="$_en_ran$1 "
+}
 EN_WITNESS="$FE_FIXTURES/witness.py"
 EN_TABLE="$REPO_ROOT/plugins/flow/references/factory-transitions.json"
 
@@ -226,6 +231,26 @@ en_seed() {
       _fe_in_scratch git -C "$wt" config filter.fe.clean true
     fi
   fi
+  # Plan W3-2 (witness.py seed_1d): the spec check's risk file, and for
+  # build_criteria_changed true a journal commit with a marked criteria item
+  # on the clone's HEAD, judged by a verdict whose criteria_commit is the
+  # commit before it.
+  EN_VERDICT=null
+  if [ "$(jq -r '.seed.spec_risk_file // empty' <<<"$w")" != "" ]; then
+    mkdir -p "$j/spec"
+    jq -n --arg c "$(jq -r .seed.spec_risk_file <<<"$w")" '{check: $c, intake: "low"}' > "$j/spec/risk.json"
+  fi
+  if [ "$(jq -r '.seed.criteria_commit // false' <<<"$w")" = true ]; then
+    wt=$(en_job "$n" .worktree)
+    EN_BASE=$(_fe_in_scratch git -C "$wt" rev-parse HEAD)
+    mkdir -p "$wt/.decisions"
+    printf '# Issue %s\n\n## Factory criteria\n\n<!-- flow-factory job=issue-%s-j1 -->\n- [ ] the criterion holds\n' "$n" "$n" > "$wt/.decisions/issue-$n.md"
+    _fe_in_scratch sh -c 'cd "$1" && git add -A && git -c commit.gpgsign=false commit -q -m criteria' _ "$wt" \
+      || _e2e_result fail "en_seed: the criteria commit in job $n's clone"
+    EN_VERDICT=$(jq -cn --arg b "$EN_BASE" --arg h "$(_fe_in_scratch git -C "$wt" rev-parse HEAD)" '{overall: "PASS",
+      detail: "", charged_usd: null, criteria_changed: true, criteria_commit: $b, judged_head: $b, commit: $h,
+      goal_sha256: ("0" * 64)}')
+  fi
   if [ "$(jq -r '.seed.pr_fixture // empty' <<<"$w")" != "" ]; then
     fe_gh "$(jq -r .seed.pr_fixture.key <<<"$w")" "$(jq -c .seed.pr_fixture.json <<<"$w")"
   fi
@@ -240,7 +265,8 @@ en_seed() {
       api_error_status: null, is_error: null, permission_denials: null, terminal_reason: ($r.terminal_reason // null),
       charged_usd: null, charge_basis: null, total_cost_usd: null, since_last_usd: null}
       + (if $r.judge then {judge: $r.judge} else {} end)
-      + (if $r.parked_qid then {parked_qid: $r.parked_qid} else {} end)' > "$j/results/$did.json"
+      + (if $r.parked_qid then {parked_qid: $r.parked_qid} else {} end)
+      + (if $v != null then {verdict: $v} else {} end)' --argjson v "$EN_VERDICT" > "$j/results/$did.json"
   fi
   if [ "$(jq -r .seed.lease <<<"$w")" = true ]; then
     pid=$(en_dead_pid)
@@ -250,6 +276,10 @@ en_seed() {
       child_start: "Mon Nov 16 00:00:00 2026", revoked_at: null}' > "$j/directives/$did.lease.json"
   fi
   pend=$(jq -c '.seed.pending // empty' <<<"$w")
+  if [ -n "$pend" ] && [ "$(jq -r '.seed.approve_head // false' <<<"$w")" = true ]; then
+    # A gate-origin approval names the clone's HEAD (design-step D-18).
+    pend=$(jq -c --arg h "$(_fe_in_scratch git -C "$(en_job "$n" .worktree)" rev-parse HEAD)" '.args.head = $h' <<<"$pend")
+  fi
   if [ -n "$pend" ]; then
     mkdir -p "$j/pending"
     now_seq=$(printf '%020d' 1)
@@ -301,9 +331,10 @@ en_next() {
   fi
 }
 
-# en_worker_plugin <stage> — a plugin copy with the stage's first-launch
-# prompt (1a ships only resume.prompt.md), and the worker stand-in giving a
-# success, for the one witness whose row starts a real worker launch.
+# en_worker_plugin <stage> — a plugin copy whose first-launch prompt for the
+# stage is a stand-in RUN line in place of the shipped slash command (1d ships
+# every stage's template), and the worker stand-in giving a success, for the
+# one witness whose row starts a real worker launch.
 en_worker_plugin() {
   e2e_plugin_copy "templates/factory/$1.prompt.md" 'RUN: true'
   fe_worker_says 'worker-result={"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0.05}'
@@ -749,6 +780,21 @@ e2e_run_bin bin/flow-factory.sh status
 e2e_expect_equal 0 "$E2E_RC" "status exit status ($E2E_ERR)"
 e2e_expect_line "$EN_LINE"
 fe_art_state 7
+fi
+
+# An id that names no scenario is reported in a scenario of its own, so the
+# failure has an artifact to go to even when no scenario ran.
+_en_unknown=""
+for _en_id in ${EN_ONLY:-}; do
+  case "$_en_ran" in *" $_en_id "*) ;; *) _en_unknown="$_en_unknown $_en_id" ;; esac
+done
+if [ -n "$_en_unknown" ]; then
+  _flow_test_begin "EN_ONLY names only scenarios of this file"
+  e2e_new en-only-unknown-id
+  e2e_describe "EN_ONLY='${EN_ONLY}' names ids that are not scenarios of this file:$_en_unknown"
+  for _en_id in $_en_unknown; do
+    _e2e_result fail "EN_ONLY names $_en_id, which is not a scenario of this file"
+  done
 fi
 
 printf 'e2e-factory-engine: %s s\n' "$((SECONDS - EN_T0))"

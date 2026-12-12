@@ -293,6 +293,66 @@
       "description": "Label names the engine added to the issue and has not removed.",
       "type": ["array", "null"],
       "items": { "type": "string" }
+    },
+    "spec_hash": {
+      "description": "The spec hash whose spec-approval notice was posted, or that the job went on with: sha256 of the marked spec sections of the journal at spec_commit (design-step D-07).",
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "spec_commit": {
+      "description": "The commit spec_hash was computed at; recorded with every spec_hash.",
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+    },
+    "spec_risk": {
+      "description": "The spec's risk: the intake judge's risk, the risk check's result after the spec stage, and the effective risk that decides spec approval (design-step D-17).",
+      "type": ["object", "null"],
+      "required": ["intake", "check", "effective"],
+      "additionalProperties": false,
+      "properties": {
+        "intake": { "type": ["string", "null"] },
+        "check": { "type": "string", "enum": ["high", "normal", "unknown"] },
+        "effective": { "type": "string", "enum": ["high", "normal"] }
+      }
+    },
+    "spec_approval": {
+      "description": "The person's approval of the spec: the hash prefix it named (12 to 64 hex), its channel and time, and for a gate-origin approval the head it named (design-step D-18).",
+      "type": ["object", "null"],
+      "required": ["spec_hash", "channel", "at"],
+      "additionalProperties": false,
+      "properties": {
+        "spec_hash": { "type": "string", "pattern": "^[0-9a-f]{12,64}$" },
+        "channel": { "type": "string" },
+        "at": { "type": "string" },
+        "head": { "type": ["string", "null"] }
+      }
+    },
+    "spec_changed_unapproved": {
+      "description": "A stage changed the spec on a job that needed no approval, or while the change could not be approved; listed for the person later.",
+      "type": ["boolean", "null"]
+    },
+    "goal_freeze": {
+      "description": "The goal a build's verdict moved to achieved: the engine's verdict commit and the sha256 of the goal file it wrote (design-step D-12, D-28).",
+      "type": ["object", "null"],
+      "required": ["sha256", "commit"],
+      "additionalProperties": false,
+      "properties": {
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "commit": { "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" }
+      }
+    },
+    "spec_file": {
+      "description": "The journal path, relative to the clone's top, that holds the job's spec.",
+      "type": ["string", "null"]
+    },
+    "probe_scratch": {
+      "description": "Set to true only by the platform probe's scratch job; a worker cannot write it (design-step D-13).",
+      "type": ["boolean", "null"]
+    },
+    "criteria_unjudged": {
+      "description": "On a job that needs no spec approval, the last commit whose criteria the spec stage wrote, recorded when a build changed the criteria; no later build changes or clears it (design-step D-34).",
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
     }
   },
   "$defs": {
@@ -416,7 +476,7 @@
         },
         "session_id": { "type": ["string", "null"] },
         "charged_usd": { "type": "number", "minimum": 0 },
-        "basis": { "enum": ["since_last", "session_increase", "first_total", "limit_plus_turn"] },
+        "basis": { "enum": ["since_last", "session_increase", "first_total", "limit_plus_turn", "verdict_judge"] },
         "total_cost_usd": { "type": ["number", "null"], "minimum": 0 },
         "since_last_usd": { "type": ["number", "null"], "minimum": 0 }
       }

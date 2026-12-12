@@ -522,8 +522,10 @@ cm_c 61 wrt write 2026-11-18T11:00:00Z '/flow-factory approve-spec 0123456789ab'
 cm_c 62 wrt write 2026-11-18T11:01:00Z '/flow-factory approve-spec 0123456789abcdef fedcba9876543210'
 cm_c 63 wrt write 2026-11-18T11:02:00Z '/flow-factory approve-spec 0123abc'
 cm_c 64 wrt write 2026-11-18T11:03:00Z '/flow-factory approve-spec 0123456789AB'
-cm_c 65 wrt write 2026-11-18T11:04:00Z '/flow-factory answer SPEC-1 2 tighten the scope'
-cm_c 66 wrt write 2026-11-18T11:05:00Z '/flow-factory answer SPEC-1 0'
+cm_c 65 wrt write 2026-11-18T11:04:00Z '/flow-factory answer SPEC-7-1 2 tighten the scope'
+cm_c 66 wrt write 2026-11-18T11:05:00Z '/flow-factory answer SPEC-7-1 0'
+cm_c 79 wrt write 2026-11-18T11:18:00Z '/flow-factory answer SPEC-8-1 1 tighten the scope'
+cm_c 80 wrt write 2026-11-18T11:19:00Z '/flow-factory answer SPEC-7-2 1 tighten the scope'
 cm_c 67 wrt write 2026-11-18T11:06:00Z '/flow-factory reject'
 cm_c 68 wrt write 2026-11-18T11:07:00Z '/flow-factory reject now please'
 cm_c 69 wrt write 2026-11-18T11:08:00Z '/flow-factory cancel-now'
@@ -536,11 +538,11 @@ cm_c 75 wrt write 2026-11-18T11:14:00Z '/flow-factory answer NI-9 something'
 cm_c 76 wrt write 2026-11-18T11:15:00Z "$(printf '/flow-factory cancel\r\nsecond line')"
 cm_c 77 wrt write 2026-11-18T11:16:00Z '/flow-factory answer NI-2 a; rm -rf ~'
 cm_c 78 wrt write 2026-11-18T11:17:00Z '/flow-factory rework-later fix it'
-e2e_describe "design runner L14 and person_channels L58 give the forms: approve-spec <spec-hash> [<head>], each at least 12 hex digits (lower case, as the terminal's --spec-hash, person module HEX); answer <qid> <n> [<text>], n a whole number of 1 or more; rework <text>; reject, cancel and retry with nothing after them (Inferred: extra words get a note rather than a guess). Q17: answer NI-<k> <text>, the text the rest of line 1 after the id, not empty; an NI answer applies in needs_info (rows 8a and 9a) and in needs_human (rows 44v, 44u, 44w, 44x and 44q of transitions.json take person_answer there, the one source of states and events; plan 2.3 says needs_info only, and the terminal answer already takes needs_human, so both channels give one result), and (Inferred) only for a question of this job, any round (NI-1 of round 1 counts, NI-9 does not, in either state); design person_channels L11: a SPEC-<k> answer is the needs_spec_approval form, so (Inferred) it applies there only. R57: the text is stored as written, apart from the blanks at its two ends, and no shell runs (no file pwned). A CRLF line 1 is read without its CR (plan 5.3 command_of). A word glued to the name (cancel-now, rework-later) is a form note, not text. Each state is one where the event occurs (T:events): needs_spec_approval for approve-spec, answer SPEC-1 and reject; ready for rework; needs_info for the NI answers and cancel"
+e2e_describe "design runner L14 and person_channels L58 give the forms: approve-spec <spec-hash> [<head>], each at least 12 hex digits (lower case, as the terminal's --spec-hash, person module HEX); answer <qid> <n> [<text>], n a whole number of 1 or more; rework <text>; reject, cancel and retry with nothing after them (Inferred: extra words get a note rather than a guess). Q17: answer NI-<k> <text>, the text the rest of line 1 after the id, not empty; an NI answer applies in needs_info (rows 8a and 9a) and in needs_human (rows 44v, 44u, 44w, 44x and 44q of transitions.json take person_answer there, the one source of states and events; plan 2.3 says needs_info only, and the terminal answer already takes needs_human, so both channels give one result), and (Inferred) only for a question of this job, any round (NI-1 of round 1 counts, NI-9 does not, in either state); design person_channels L11: a SPEC-<issue>-<k> answer is the needs_spec_approval form, so (Inferred) it applies there only, and only with this job's issue number (SPEC-8-1 on issue 7 gets a note; the id is the spec module's question_id), and only for the round the job waits for, spec_round + 1 (the job has no spec_round, so SPEC-7-1 counts and SPEC-7-2 gets a note; the lead's fix list of 2026-12-08, item 1). R57: the text is stored as written, apart from the blanks at its two ends, and no shell runs (no file pwned). A CRLF line 1 is read without its CR (plan 5.3 command_of). A word glued to the name (cancel-now, rework-later) is a form note, not text. Each state is one where the event occurs (T:events): needs_spec_approval for approve-spec, answer SPEC-7-1 and reject; ready for rework; needs_info for the NI answers and cancel"
 read -r -d '' CM_CODE <<'PY' || true
 job = J()
 print('-- needs_spec_approval')
-scan(state(job, 'needs_spec_approval'), only=(61, 62, 63, 64, 65, 66, 67, 68))
+scan(state(job, 'needs_spec_approval'), only=(61, 62, 63, 64, 65, 66, 67, 68, 79, 80))
 print('-- ready')
 scan(state(job, 'ready'), only=(70, 71, 72, 78))
 print('-- needs_info')
@@ -559,7 +561,9 @@ e2e_expect_line 'cmd 61 approve-spec raise=True trusted=True triage_only=False e
 e2e_expect_line 'cmd 62 approve-spec raise=True trusted=True triage_only=False event=person_approve_spec args={"head": "fedcba9876543210", "spec_hash": "0123456789abcdef"} note=no'
 e2e_expect_line 'cmd 63 approve-spec raise=False trusted=True triage_only=False event=person_approve_spec args={} note=yes'
 e2e_expect_line 'cmd 64 approve-spec raise=False trusted=True triage_only=False event=person_approve_spec args={} note=yes'
-e2e_expect_line 'cmd 65 answer raise=True trusted=True triage_only=False event=person_answer args={"choice": 2, "qid": "SPEC-1", "text": "tighten the scope"} note=no'
+e2e_expect_line 'cmd 65 answer raise=True trusted=True triage_only=False event=person_answer args={"choice": 2, "qid": "SPEC-7-1", "text": "tighten the scope"} note=no'
+e2e_expect_line 'cmd 79 answer raise=False trusted=True triage_only=False event=person_answer args={} note=yes'
+e2e_expect_line 'cmd 80 answer raise=False trusted=True triage_only=False event=person_answer args={} note=yes'
 e2e_expect_line 'cmd 66 answer raise=False trusted=True triage_only=False event=person_answer args={} note=yes'
 e2e_expect_line 'cmd 67 reject raise=True trusted=True triage_only=False event=person_reject args={} note=no'
 e2e_expect_line 'cmd 68 reject raise=False trusted=True triage_only=False event=person_reject args={} note=yes'

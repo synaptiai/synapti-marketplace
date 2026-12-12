@@ -5,8 +5,8 @@
 # tier-gate.sh sources this file in a factory (a FLOW_FACTORY_JOB,
 # _DIRECTIVE, _IO or _MAIN variable in its environment, or the directory
 # <main checkout>/<runtime dir>/factory for the command's repository), and in
-# any repository for a session payload (neither FLOW_FACTORY_JOB nor
-# _DIRECTIVE set) that names flow-factory, _flow_factory or sessions/modes,
+# any repository for a session payload (none of FLOW_FACTORY_JOB,
+# _DIRECTIVE or _IO set) that names flow-factory, _flow_factory or sessions/modes,
 # for the session rules below and rule 4 (plan B11, decisions
 # q-20261124T182001Z-5db5c0 and q-20261125T134642Z-39294d);
 # in both cases only for a payload that names flow-factory, _flow_factory or /factory, in
@@ -70,8 +70,8 @@
 #
 # The rules, in the order they are checked (every deny comes before any ask):
 #
-#   1. A worker session (FLOW_FACTORY_JOB or FLOW_FACTORY_DIRECTIVE set in
-#      this hook's own environment): a command whose text names flow-factory.sh
+#   1. A worker session (any of FLOW_FACTORY_JOB, FLOW_FACTORY_DIRECTIVE or
+#      FLOW_FACTORY_IO set in this hook's own environment, design-step D-30): a command whose text names flow-factory.sh
 #      or _flow_factory.py is allowed only when the whole text, blanks at
 #      either end aside, is `[<plain path>/]flow-factory.sh context --mode` or
 #      `[<plain path>/]flow-factory.sh await <qid> [--max-seconds <digits>]`.
@@ -99,6 +99,13 @@
 #      xargs or parallel add, a script file, and a shell reading its script
 #      from its input. Claude Code's own fetches do not go through this hook
 #      and are not guarded.
+#  1b. A worker session: a command naming a sessions folder (as the
+#      session rules below read it), in a payload with factory text, is
+#      denied. The factory text may be anywhere in the payload, the cwd
+#      included, so for a worker whose clone is in the default worker area
+#      (<state root>/flow-factory/...) every command is read. The session
+#      rules skip a worker, and design-step D-30 lets no site become more
+#      permissive for a worker.
 #   2. Any session: a command naming the absolute factory directory, as
 #      written or with quotes and backslashes removed, is denied.
 #      The directory is <FLOW_FACTORY_MAIN>/<runtime dir>/factory when that
@@ -1296,11 +1303,43 @@ _tf_ask_reason() {
 
 The write that confirm $detail releases, as the engine recorded it:
 $out" ;;
+      approve-spec)
+        _tf_spec_file "$detail"
+        TF_REASON="$TF_REASON
+$TF_SPEC_DETAIL" ;;
       *) [ -n "$detail" ] && TF_REASON="$TF_REASON
 $detail" ;;
     esac
   done
   return 0
+}
+
+# _tf_spec_file <approve-spec detail> — TF_SPEC_DETAIL: the detail with
+# "spec file: none recorded" replaced by "spec file: <spec_file>@<first 12
+# hex of spec_commit>" when the read-only `status --json --issue <n>
+# --jobs-only` (the job lists alone, none of the status lines) of this
+# plugin's own bin/flow-factory.sh (run as the confirm lookup runs, from the
+# command's cwd, stdin from /dev/null, stderr discarded) gives the job both
+# (design-step D-19). The job is the approve-spec argument, a job key
+# issue-<n>-j<k> or an issue number. Any failure keeps the detail as it is.
+_tf_spec_file() {
+  local detail="$1" job n out file commit
+  TF_SPEC_DETAIL="$detail"
+  job="${detail#approve-spec }"; job="${job%%:*}"
+  case "$job" in
+    issue-*-j*) n="${job#issue-}"; n="${n%%-j*}" ;;
+    *) n="$job" ;;
+  esac
+  case "$n" in ''|*[!0-9]*) return 0 ;; esac
+  command -v jq >/dev/null 2>&1 || return 0
+  out=$(cd "$cwd" 2>/dev/null && "$PLUGIN_ROOT/bin/flow-factory.sh" status --json --issue "$n" --jobs-only < /dev/null 2>/dev/null) || return 0
+  file=$(printf '%s' "$out" | jq -r --arg k "$job" --argjson n "$n" \
+    '[.jobs[]? | select(.issue == $n and (($k | test("^[0-9]+$")) or .key == $k))][0] | .spec_file // empty | strings' 2>/dev/null) || return 0
+  commit=$(printf '%s' "$out" | jq -r --arg k "$job" --argjson n "$n" \
+    '[.jobs[]? | select(.issue == $n and (($k | test("^[0-9]+$")) or .key == $k))][0] | .spec_commit // empty | strings' 2>/dev/null) || return 0
+  case "$commit" in [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*) ;; *) return 0 ;; esac
+  case "$file" in ''|*$'\n'*) return 0 ;; esac
+  TF_SPEC_DETAIL="${detail%spec file: none recorded}spec file: $file@${commit:0:12}"
 }
 
 # _tf_scan_value <text> — without jq, read the command text TF_VAL by
@@ -1500,7 +1539,12 @@ _tf_sha12() {
 # command after an asked call) are the folder's only writers.
 _tf_mode_write() {
   local d sid k at f t lvl
-  [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}" ] || return 0
+  # A further check, which no input reaches alone: every caller
+  # (_tg_session_rules, _tg_person_rules and rule 4 of _tg_factory_rules)
+  # has already returned for a worker. Kept so that no caller writes a
+  # worker's record; TF16's FLOW_FACTORY_IO half fails only when this test,
+  # _tg_session_rules' and tier-gate.sh's all miss a variable.
+  [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ] || return 0
   [ "$TF_JQ" = 1 ] && [ "${TF_MODE_CALL:-0}" = 1 ] || return 0
   _tf_state_root || return 0
   _tf_claude_ancestor || return 0
@@ -1577,13 +1621,27 @@ _tf_names_sessions() {
   return 1
 }
 
+# _tf_sessions_deny <text> — deny the command when its text, as written or
+# with quotes and backslashes removed, names a sessions folder
+# (_tf_names_sessions). The session rules and a worker's rule 1b both call it.
+_tf_sessions_deny() {
+  _tf_strip "$1"
+  if _tf_names_sessions "$1" || { [ "$TF_STRIPPED" != "$1" ] && _tf_names_sessions "$TF_STRIPPED"; }; then
+    _tg_deny "Flow factory: this command names a session folder of the flow factory ($TF_SESS_HIT: a path holding flow-factory/sessions or sessions/modes), where only flow's hook and the factory's engine write each session's permission mode. It was not run."
+  fi
+  return 0
+}
+
 # _tg_session_rules — the rules for a session payload with factory text, run
 # by tier-gate.sh in every repository, before its in-a-factory check (plan
 # B11 step 2): the command is read and scanned once (TF_SCANNED), the mode
 # record is written before any decision, and a command naming a sessions
 # folder is denied. A worker's payload is left to the factory rules.
 _tg_session_rules() {
-  [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}" ] || return 0
+  # A second check, which no input reaches alone: tier-gate.sh calls this
+  # function only when its own test finds none of the three variables set.
+  # Each of the two covers the other (design-step D-30).
+  [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ] || return 0
   local text
   _tf_read
   TF_SCANNED=0; TF_MODE_CALL=0; TF_ASKED=""
@@ -1600,10 +1658,7 @@ _tg_session_rules() {
     _tf_raw_value && text="$TF_VAL"
   fi
   _tf_mode_write
-  _tf_strip "$text"
-  if _tf_names_sessions "$text" || { [ "$TF_STRIPPED" != "$text" ] && _tf_names_sessions "$TF_STRIPPED"; }; then
-    _tg_deny "Flow factory: this command names a session folder of the flow factory ($TF_SESS_HIT: a path holding flow-factory/sessions or sessions/modes), where only flow's hook and the factory's engine write each session's permission mode. It was not run."
-  fi
+  _tf_sessions_deny "$text"
   return 0
 }
 
@@ -1661,7 +1716,10 @@ _tf_person_rule() {
 # pattern is left to the engine's own refusal in a session (design
 # person_channels L38). In a factory every pattern call is still read.
 _tg_person_rules() {
-  [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}" ] || return 0
+  # A second check, which no input reaches alone: tier-gate.sh calls this
+  # function only outside a factory, and any worker variable makes its
+  # _tg_in_factory true (design-step D-30).
+  [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ] || return 0
   local text gtext parsed=0
   [ "${TF_JQ:-}" != "" ] || _tf_read
   if [ "$TF_JQ" = 1 ]; then text="$TF_CMD"; else text="$TF_RAW"; fi
@@ -1689,7 +1747,7 @@ _tg_factory_rules() {
   # the payload's own text to the command's last word.
   local gtext="$text"
   if [ "$TF_JQ" = 0 ] && _tf_raw_value; then gtext="$TF_VAL"; fi
-  [ -n "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}" ] && worker=1
+  [ -n "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ] && worker=1
 
   # 1. A worker session.
   if [ -n "$worker" ]; then
@@ -1719,6 +1777,20 @@ _tg_factory_rules() {
       _tf_raw_value || _tg_deny "$gdeny"
       _tf_worker_git "$TF_VAL" || _tg_deny "$gdeny"
     fi
+    # 1b. A sessions folder, as the session rules read it (which skip a
+    # worker): a worker never writes a mode record, and design-step D-30 lets
+    # no site become more permissive for a worker. tier-gate.sh looks for
+    # factory text (TG_FTEXT; unset counts as found) in the whole payload,
+    # the cwd included, and a job's clone is in the worker area, by default
+    # <state root>/flow-factory/<area>/worktrees/issue-N. So for a real
+    # worker in that layout every payload has factory text and this rule
+    # reads every command: a repository's own src/sessions/modes path is
+    # denied too, which errs toward denying. The condition is a second check
+    # for a payload with no factory text anywhere, which a worker sends only
+    # when the worktreeRoot setting names a folder whose path holds none
+    # (its git commands reach these rules without factory text): there, as
+    # for a session, the command is not read.
+    [ "${TG_FTEXT:-1}" = 1 ] && _tf_sessions_deny "$gtext"
   fi
 
   # 2. The factory directory, as written and with quotes and backslashes

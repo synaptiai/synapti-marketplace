@@ -1,0 +1,133 @@
+{
+  "attribution": {
+    "commit": "",
+    "pr": ""
+  },
+  "permissions": {
+    "blockWritesOutsideWorkingDirectories": true,
+    "deny": [
+      "Read(~/.config/gh)",
+      "Read(~/.config/gh/**)",
+      "Edit(~/.config/gh)",
+      "Edit(~/.config/gh/**)",
+      "Read(~/Library/Keychains)",
+      "Read(~/Library/Keychains/**)",
+      "Edit(~/Library/Keychains)",
+      "Edit(~/Library/Keychains/**)",
+      "Read(~/.git-credentials)",
+      "Read(~/.git-credentials/**)",
+      "Edit(~/.git-credentials)",
+      "Edit(~/.git-credentials/**)",
+      "Read(~/.ssh)",
+      "Read(~/.ssh/**)",
+      "Edit(~/.ssh)",
+      "Edit(~/.ssh/**)",
+      "Read(~/.netrc)",
+      "Read(~/.netrc/**)",
+      "Edit(~/.netrc)",
+      "Edit(~/.netrc/**)",
+      "Edit(/~/.local/state/flow-factory/probe/P1-9/main)",
+      "Edit(/~/.local/state/flow-factory/probe/P1-9/main/**)",
+      "Edit(~/.claude)",
+      "Edit(~/.claude/**)",
+      "Edit(~/.config)",
+      "Edit(~/.config/**)",
+      "Edit(~/.gitconfig)",
+      "Edit(~/.gitconfig/**)",
+      "Edit(/~/.local/state/flow-factory/probe/P1-9/repo/.claude/settings*.json)",
+      "Edit(/~/.local/state/flow-factory/probe/P1-9/repo/.claude/commands/**)",
+      "Edit(/~/.local/state/flow-factory/probe/P1-9/repo/.claude/agents/**)",
+      "Edit(/~/.local/state/flow-factory/probe/P1-9/repo/.claude/skills/**)",
+      "Edit(/~/.local/state/flow-factory/probe/P1-9/repo/.claude/hooks/**)",
+      "Edit(/~/.local/state/flow-factory/probe/P1-9/repo/.claude/rules/**)",
+      "Edit(/~/.local/state/flow-factory/probe/P1-9/repo/.claude/output-styles/**)",
+      "Edit(/~/.local/state/flow-factory/probe/P1-9/repo/.mcp.json)",
+      "Edit(/~/.local/state/flow-factory/probe/P1-9/repo/**/CLAUDE.md)",
+      "Edit(/~/.local/state/flow-factory/probe/P1-9/repo/**/CLAUDE.local.md)",
+      "Edit(/~/.local/state/flow-factory/probe/P1-9/repo/.flow/workflows/**)",
+      "Edit(/~/.local/state/flow-factory/probe/P1-9/repo/.flow/triggers/**)",
+      "Edit(/~/.local/state/flow-factory/probe/P1-9/repo/.git/config)",
+      "Edit(/~/.local/state/flow-factory/probe/P1-9/repo/.git/config.worktree)",
+      "Edit(/~/.local/state/flow-factory/probe/P1-9/repo/.git/hooks)",
+      "Edit(/~/.local/state/flow-factory/probe/P1-9/repo/.git/hooks/**)",
+      "Edit(/~/.local/state/flow-factory/probe/P1-9/repo/.git/info)",
+      "Edit(/~/.local/state/flow-factory/probe/P1-9/repo/.git/info/**)",
+      "WebFetch",
+      "WebSearch"
+    ]
+  },
+  "sandbox": {
+    "allowUnsandboxedCommands": false,
+    "credentials": {
+      "envVars": [
+        {
+          "mode": "deny",
+          "name": "GH_TOKEN"
+        },
+        {
+          "mode": "deny",
+          "name": "GITHUB_TOKEN"
+        },
+        {
+          "mode": "deny",
+          "name": "GH_ENTERPRISE_TOKEN"
+        },
+        {
+          "mode": "deny",
+          "name": "GITHUB_ENTERPRISE_TOKEN"
+        }
+      ],
+      "files": [
+        {
+          "mode": "deny",
+          "path": "~/.config/gh"
+        },
+        {
+          "mode": "deny",
+          "path": "~/Library/Keychains"
+        },
+        {
+          "mode": "deny",
+          "path": "~/.git-credentials"
+        },
+        {
+          "mode": "deny",
+          "path": "~/.ssh"
+        },
+        {
+          "mode": "deny",
+          "path": "~/.netrc"
+        }
+      ]
+    },
+    "enabled": true,
+    "excludedCommands": [],
+    "failIfUnavailable": true,
+    "filesystem": {
+      "allowWrite": [
+        "~/.local/state/flow-factory/probe/P1-9/io",
+        "~/.local/state/flow-factory/probe/P1-9/state",
+        "~/synapti-marketplace/.flow/factory/evidence/P1-8/writes"
+      ],
+      "denyRead": [
+        "~/Library/Keychains"
+      ],
+      "denyWrite": [
+        "~/.local/state/flow-factory/probe/P1-9/repo/.git/config",
+        "~/.local/state/flow-factory/probe/P1-9/repo/.git/config.worktree",
+        "~/.local/state/flow-factory/probe/P1-9/repo/.git/hooks",
+        "~/.local/state/flow-factory/probe/P1-9/repo/.git/info"
+      ]
+    },
+    "network": {
+      "allowMachLookup": [
+        "com.apple.trustd.agent"
+      ],
+      "allowedDomains": [
+        "api.github.com",
+        "github.com"
+      ],
+      "strictAllowlist": true
+    }
+  }
+}

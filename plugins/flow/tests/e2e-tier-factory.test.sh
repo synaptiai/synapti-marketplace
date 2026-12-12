@@ -119,6 +119,34 @@
 #        holds a link at the flag's name; or, with FLOW_FACTORY_JOB unset or
 #        empty, the flag is not written in <home>/.claude as today, or is
 #        also written in the state folder
+#   TF-IO1 (phase 1d D-30) with only FLOW_FACTORY_IO set, a command naming
+#        the engine (bin/flow-factory.sh status) gets the person rules and is
+#        allowed, instead of rule 1's worker deny; or a git call naming
+#        another upload program is not read (rule 1a)
+#   TF-IO2 (D-30, D6) with only FLOW_FACTORY_IO set, a person subcommand is
+#        asked about (rule 4) instead of denied
+#   TF-IO3 (D-30, plan 1c B8 step 8) with only FLOW_FACTORY_IO set, the goal
+#        Stop hook or the evaluator runs a goal's verification command
+#   TF-STOP1 (D-28, D-30) in a worker, the goal Stop hook takes the mode
+#        stopHookEnforcement resolves to: evaluator-loop calls
+#        flow-goal-evaluator.sh, or block blocks on a criterion with no
+#        command; or a worker marked by one variable only is missed
+#   TF-IO4 (D-30) with only FLOW_FACTORY_IO set, the TaskCompleted gate
+#        refuses a dirty completion, or the SessionEnd learn flag goes to
+#        <home>/.claude
+#   TF-IO5 (D-30, plan B11 step 2a) the state guard lets a worker (any of
+#        FLOW_FACTORY_JOB, _DIRECTIVE or _IO set, alone or together) Write,
+#        Edit or NotebookEdit a path under a sessions folder, with or without
+#        jq; or it denies a worker's write of another file under flow-factory
+#   TF-IO6 (D-30, plan B11 step 2) tier-gate lets a worker (any of the three
+#        variables, alone or together) run a command naming a sessions
+#        folder, with or without jq; or it denies a worker's command naming
+#        another file under a flow-factory folder; or, run from a job clone
+#        under the default worker area (whose path is factory text), it
+#        lets a git command naming a repository's own sessions/modes folder
+#        through; or it denies that command in a payload with no factory
+#        text anywhere, cwd included; or the session rules' text replaces
+#        rule 1's for a worker
 #
 # Every expected value is written out by hand from the plan or design line
 # named in each scenario; none is taken from the code under test.
@@ -135,7 +163,12 @@ source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh" || {
 
 TF_HOOK=hooks/scripts/tier-gate.sh
 TF_GUARD=hooks/scripts/factory-state-guard.sh
-tf_want() { [ -z "${TF_ONLY:-}" ] || [ "$TF_ONLY" = "$1" ]; }
+# TF_ONLY=<id> or "<id> <id> ..." runs only those scenarios.
+_tf_ran=" "
+tf_want() {
+  [ -z "${TF_ONLY:-}" ] || case " $TF_ONLY " in *" $1 "*) ;; *) return 1 ;; esac
+  _tf_ran="$_tf_ran$1 "
+}
 
 # The person subcommands of design person_channels item 1 (the Person group),
 # each with arguments as a person types them; answer with --text (design
@@ -1212,7 +1245,10 @@ e2e_expect_equal "0 yes" "$E2E_RC $([ "$E2E_ERR" = "WARNING (stop allowed): $TF_
 printf '{"testing": {"taskCompletionGate": "off"}}\n' > "$E2E_REPO/.claude/settings.flow.json"
 tf_task "FLOW_FACTORY_DIRECTIVE=$TF_DIRECTIVE"
 e2e_expect_equal "0 ''" "$E2E_RC '$E2E_ERR'" "project off, FLOW_FACTORY_DIRECTIVE set: exit status and stderr"
-e2e_expect_equal yes "$(grep -q FLOW_FACTORY_DIRECTIVE "$E2E_ACTIVE_PLUGIN/hooks/scripts/verify-task-completion.sh" && echo yes || echo no)" "the hook script's own text names FLOW_FACTORY_DIRECTIVE (the mark the platform probe reads, journal B15)"
+# The platform probe reads the fallback from this line itself, not from the
+# variable's name, which the script's comments also hold (journal B15,
+# design-step D-30 for the three variables).
+e2e_expect_equal 1 "$(grep -Fxc '[ "$MODE" = "block" ] && [ -n "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ] && MODE="warn"' "$E2E_ACTIVE_PLUGIN/hooks/scripts/verify-task-completion.sh")" "how many times the hook script has its factory warn fallback line, the line the platform probe reads"
 fi
 
 # ---------------------------------------------------------------- TF15
@@ -1323,6 +1359,12 @@ e2e_expect_equal "$TF_APID|$TF_ASTART|sess-s1|default|no command" "$(tf_rec "$TF
 rm -f "$TF_REC"
 tf_session_hook FLOW_FACTORY_JOB=issue-7-j1 s1 default 'flow-factory.sh next --executor interactive'
 e2e_expect_equal 0 "$(find "$TF_MODES" -type f | wc -l | tr -d ' ')" "files after a worker's next"
+# A worker marked by FLOW_FACTORY_IO alone writes none either (design-step
+# D-30). In tier-gate this is decided three times over (tier-gate.sh's
+# session test, _tg_session_rules and _tf_mode_write each test the three
+# variables), so this half fails only when all three test fewer.
+tf_session_hook "FLOW_FACTORY_IO=$E2E_DIR/io" s1 default 'flow-factory.sh next --executor interactive'
+e2e_expect_equal 0 "$(find "$TF_MODES" -type f | wc -l | tr -d ' ')" "files after a worker's next, FLOW_FACTORY_IO alone"
 tf_session_hook s1 default 'ls -la'
 e2e_expect_equal 0 "$(find "$TF_MODES" -type f | wc -l | tr -d ' ')" "files after a command with no factory text"
 tf_session_hook s1 default 'grep -n flow-factory.sh notes.txt'
@@ -1729,4 +1771,328 @@ for TF_CASE in unset empty; do
   e2e_expect_equal "$TF_DAY" "$(cat "$E2E_HOME/.claude/$TF_FLAG" 2>&1)" "FLOW_FACTORY_JOB $TF_CASE: the flag in the scratch HOME's .claude"
   e2e_expect_equal "." "$(tf_list "$TF_ST" | tr '\n' ' ' | sed 's/ $//')" "FLOW_FACTORY_JOB $TF_CASE: the paths under the state folder"
 done
+fi
+
+# ---------------------------------------------------------------- TF-IO1
+# The worker rule of D-30 (design-step, phase 1d): a process is a worker when
+# any of FLOW_FACTORY_JOB, FLOW_FACTORY_DIRECTIVE or FLOW_FACTORY_IO is set and
+# not empty, so FLOW_FACTORY_IO alone is a worker for every hook site.
+TF_WDENY='a worker session may run only `flow-factory.sh context --mode` and `flow-factory.sh await <qid> [--max-seconds <n>]`'
+if tf_want TF-IO1; then
+_flow_test_begin "tier-factory: with only FLOW_FACTORY_IO set, a command naming the engine gets rule 1's worker deny, and a git call naming another upload program is denied (TF-IO1, D-30)"
+tf_factory tf-io1-worker
+# Source: design-step D-30 and D-01 (FLOW_FACTORY_IO alone marks a worker);
+# tier-factory.sh rule 1 (in a worker only context --mode and await may name
+# flow-factory.sh; anything else is denied with the worker text) and rule 1a
+# (a worker's git call naming a program for the remote side other than
+# git-upload-pack is denied). Off mode (no variable) is unchanged: status is
+# an untiered subcommand there and allowed.
+e2e_describe "FLOW_FACTORY_IO alone: bin/flow-factory.sh status; the allowed form context --mode; git fetch --upload-pack=/tmp/x; then the same status and git calls with no worker variable"
+tf_run "FLOW_FACTORY_IO=$E2E_DIR/io" default 'bin/flow-factory.sh status'
+tf_expect deny "FLOW_FACTORY_IO alone: bin/flow-factory.sh status"
+e2e_expect_equal yes "$([[ "$(tf_reason)" == *"$TF_WDENY"* ]] && echo yes || echo no)" "the deny is rule 1's worker text"
+tf_run "FLOW_FACTORY_IO=$E2E_DIR/io" default 'flow-factory.sh context --mode'
+tf_expect none "FLOW_FACTORY_IO alone: context --mode is allowed, as in any worker"
+tf_run "FLOW_FACTORY_IO=$E2E_DIR/io" default 'git fetch --upload-pack=/tmp/x origin'
+tf_expect deny "FLOW_FACTORY_IO alone: a git fetch naming another upload program (rule 1a)"
+e2e_expect_equal yes "$([[ "$(tf_reason)" == *git-upload-pack* ]] && echo yes || echo no)" "the deny reason names git-upload-pack"
+tf_run default 'bin/flow-factory.sh status'
+tf_expect none "no worker variable: bin/flow-factory.sh status (untiered, as before)"
+tf_run default 'git fetch --upload-pack=/tmp/x origin'
+tf_expect none "no worker variable: the git fetch is not read by the factory rules"
+fi
+
+# ---------------------------------------------------------------- TF-IO2
+if tf_want TF-IO2; then
+_flow_test_begin "tier-factory: with only FLOW_FACTORY_IO set, a person subcommand is denied, never asked about (TF-IO2, D-30)"
+tf_factory tf-io2-worker
+# Source: design-step D-30 (with only FLOW_FACTORY_IO set the person rules,
+# whose rule 4 asks, must not apply) and D6 (nothing in a worker falls back
+# to asking); tier-factory.sh rule 1 (deny with the worker text) and rule 4
+# (outside a worker only: the ask in default mode).
+e2e_describe "flow-factory.sh approve-spec 7 --spec-hash abc123 in default mode: FLOW_FACTORY_IO alone, then no worker variable"
+tf_run "FLOW_FACTORY_IO=$E2E_DIR/io" default "flow-factory.sh $(tf_args approve-spec)"
+tf_expect deny "FLOW_FACTORY_IO alone: approve-spec"
+e2e_expect_equal yes "$([[ "$(tf_reason)" == *"$TF_WDENY"* ]] && echo yes || echo no)" "the deny is rule 1's worker text"
+tf_run default "flow-factory.sh $(tf_args approve-spec)"
+tf_expect ask "no worker variable: approve-spec is asked about in default mode (rule 4, as before)"
+fi
+
+# tf_stop_repo <settings json> — a scratch repository on feature/issue-7-x
+# (the branch the goal names) whose .claude/settings.flow.json is the text.
+tf_stop_repo() {
+  e2e_repo feature/issue-7-x
+  mkdir -p "$E2E_REPO/.claude"
+  printf '%s\n' "$1" > "$E2E_REPO/.claude/settings.flow.json"
+}
+# tf_stop [NAME=value ...] — the goal Stop hook with stop_hook_active true.
+tf_stop() {
+  e2e_run_hook "$@" hooks/scripts/flow-goal-stop.sh '{"session_id":"tf-stop","stop_hook_active":true}'
+}
+# tf_goal_status — the lifecycle.status of goal issue-7.
+tf_goal_status() {
+  python3 -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["lifecycle"]["status"])' "$E2E_REPO/.flow/goals/issue-7.goal.yaml" 2>&1
+}
+tf_decision_of() { printf '%s' "$E2E_OUT" | jq -r '.decision // "unparsed"' 2>/dev/null || printf unparsed; }
+
+# ---------------------------------------------------------------- TF-IO3
+if tf_want TF-IO3; then
+_flow_test_begin "goal hooks: with only FLOW_FACTORY_IO set no goal verification command runs (TF-IO3, D-30)"
+e2e_new tf-io3-no-exec
+# Source: design-step D-30 (flow-goal-stop.sh and flow-goal-evaluator.sh set
+# FLOW_CHECKS_NO_EXEC in a worker, now any of the three variables); plan 1c
+# B8 step 8 (in a worker the checks run no goal command, whatever the trust
+# ledger or flow.goals.executeVerificationCommands says). The control half
+# shows the command runs when no worker variable is set, so a hook that
+# found no goal cannot pass the scenario.
+TF_MARK="$E2E_DIR/marker"
+e2e_describe "goal issue-7 on this branch with one criterion whose command writes a marker file, flow.goals.executeVerificationCommands true: the Stop hook with no worker variable (control), then with FLOW_FACTORY_IO alone; flow-goal-evaluator.sh run directly the same two ways"
+tf_stop_repo '{"flow":{"goals":{"executeVerificationCommands":true}}}'
+e2e_goal issue-7 feature/issue-7-x active "touch '$TF_MARK'"
+tf_stop
+e2e_expect_equal "0 approve yes" "$E2E_RC $(tf_decision_of) $([ -e "$TF_MARK" ] && echo yes || echo no)" "no worker variable: exit status, decision, and whether the marker was written (the command ran)"
+rm -f "$TF_MARK"
+tf_stop "FLOW_FACTORY_IO=$E2E_DIR/io"
+e2e_expect_equal "0 approve no" "$E2E_RC $(tf_decision_of) $([ -e "$TF_MARK" ] && echo yes || echo no)" "FLOW_FACTORY_IO alone: exit status, decision, and whether the marker was written"
+e2e_expect_out "not executed"
+rm -f "$TF_MARK"
+e2e_run_hook hooks/scripts/flow-goal-evaluator.sh '{"session_id":"tf-eval","stop_hook_active":false}'
+e2e_expect_equal yes "$([ -e "$TF_MARK" ] && echo yes || echo no)" "the evaluator with no worker variable: the marker was written (the command ran)"
+rm -f "$TF_MARK"
+e2e_run_hook "FLOW_FACTORY_IO=$E2E_DIR/io" hooks/scripts/flow-goal-evaluator.sh '{"session_id":"tf-eval","stop_hook_active":false}'
+e2e_expect_equal no "$([ -e "$TF_MARK" ] && echo yes || echo no)" "the evaluator with FLOW_FACTORY_IO alone: the marker was written"
+rm -f "$TF_MARK"
+fi
+
+# ---------------------------------------------------------------- TF-STOP1
+if tf_want TF-STOP1; then
+_flow_test_begin "goal Stop hook: in a worker the stop is allowed whatever stopHookEnforcement says, the evaluator is never called and the goal is not written (TF-STOP1, D-28)"
+e2e_new tf-stop1-worker-warn
+# Source: design-step D-28 (the build's goal reaches achieved only through
+# the engine's verdict step, so in a worker the Stop hook takes the warn
+# path: the stop is allowed and nothing writes the goal) and D-30 (a worker
+# is any of the three variables set). flow-goal-evaluator.sh is replaced in
+# a plugin copy by a stand-in that appends a line to a log and blocks, so a
+# call to it shows in the log and in the decision. The control halves (no
+# worker variable) show the stand-in is reached under evaluator-loop and
+# that block mode blocks on a criterion with no command, as before.
+e2e_describe "goal issue-7 active on this branch with one criterion whose command is true; stopHookEnforcement evaluator-loop: no worker variable once, then three stops in a row with each of FLOW_FACTORY_JOB, FLOW_FACTORY_DIRECTIVE and FLOW_FACTORY_IO alone; then stopHookEnforcement block with one criterion that has no command: no worker variable once, then three stops with FLOW_FACTORY_IO alone; stop_hook_active true throughout"
+e2e_plugin_copy hooks/scripts/flow-goal-evaluator.sh '#!/bin/sh
+printf "called\n" >> "$E2E_DIR/evaluator.log"
+printf "%s\n" "{\"decision\":\"block\",\"reason\":\"evaluator stand-in\"}"'
+TF_LOG="$E2E_DIR/evaluator.log"
+# tf_log_lines — the lines in the stand-in's log (0 when it was never written).
+tf_log_lines() { if [ -f "$TF_LOG" ]; then grep -c . "$TF_LOG"; else printf 0; fi; }
+tf_stop_repo '{"flow":{"goals":{"stopHookEnforcement":"evaluator-loop"}}}'
+e2e_goal issue-7 feature/issue-7-x active true
+TF_GSHA=$(_e2e_sha256 "$E2E_REPO/.flow/goals/issue-7.goal.yaml")
+tf_stop
+e2e_expect_equal "0 block 1" "$E2E_RC $(tf_decision_of) $(tf_log_lines)" "evaluator-loop, no worker variable: exit status, decision, and lines in the stand-in's log"
+: > "$TF_LOG"
+for TF_V in FLOW_FACTORY_JOB=issue-7-j1 FLOW_FACTORY_DIRECTIVE=issue-7-j1-build-1 "FLOW_FACTORY_IO=$E2E_DIR/io"; do
+  for TF_I in 1 2 3; do
+    tf_stop "$TF_V"
+    e2e_expect_equal "0 approve" "$E2E_RC $(tf_decision_of)" "evaluator-loop, ${TF_V%%=*} alone, stop $TF_I: exit status and decision"
+  done
+  e2e_expect_equal "0" "$(tf_log_lines)" "evaluator-loop, ${TF_V%%=*} alone: lines in the stand-in's log after three stops"
+  e2e_expect_equal "active $TF_GSHA" "$(tf_goal_status) $(_e2e_sha256 "$E2E_REPO/.flow/goals/issue-7.goal.yaml")" "evaluator-loop, ${TF_V%%=*} alone: the goal's lifecycle.status and the goal file's sha256 after three stops"
+done
+
+printf '%s\n' '{"flow":{"goals":{"stopHookEnforcement":"block"}}}' > "$E2E_REPO/.claude/settings.flow.json"
+python3 - "$E2E_REPO/.flow/goals/issue-7.goal.yaml" <<'PY' || _flow_assert_fail "$E2E_NAME: could not remove the criterion's command"
+import sys, yaml
+p = sys.argv[1]
+g = yaml.safe_load(open(p, encoding="utf-8"))
+del g["objective"]["acceptance_criteria"][0]["verification_command"]
+yaml.safe_dump(g, open(p, "w", encoding="utf-8"), sort_keys=False)
+PY
+TF_GSHA=$(_e2e_sha256 "$E2E_REPO/.flow/goals/issue-7.goal.yaml")
+tf_stop
+e2e_expect_equal "0 block" "$E2E_RC $(tf_decision_of)" "block, a criterion with no command, no worker variable: exit status and decision (as before)"
+for TF_I in 1 2 3; do
+  tf_stop "FLOW_FACTORY_IO=$E2E_DIR/io"
+  e2e_expect_equal "0 approve" "$E2E_RC $(tf_decision_of)" "block, a criterion with no command, FLOW_FACTORY_IO alone, stop $TF_I: exit status and decision"
+done
+e2e_expect_equal "0" "$(tf_log_lines)" "block: lines in the stand-in's log"
+e2e_expect_equal "active $TF_GSHA" "$(tf_goal_status) $(_e2e_sha256 "$E2E_REPO/.flow/goals/issue-7.goal.yaml")" "block, FLOW_FACTORY_IO alone: the goal's lifecycle.status and the goal file's sha256 after three stops"
+fi
+
+# ---------------------------------------------------------------- TF-IO4
+if tf_want TF-IO4; then
+_flow_test_begin "TaskCompleted gate and SessionEnd learn flag: FLOW_FACTORY_IO alone makes a worker (TF-IO4, D-30)"
+e2e_new tf-io4-task-learn
+e2e_repo main
+# Source: design-step D-30 (verify-task-completion.sh and
+# session-end-learn.sh test any of the three variables); plan B16 (in a
+# worker block counts as warn, the text prefixed "WARNING (stop allowed)");
+# plan 1c B22 (in a worker the learn-pending flag goes to FLOW_STATE_DIR,
+# never <home>/.claude). The no-variable halves are TF14's and TF22's.
+e2e_describe "a dirty completion (a file logged by log-file-changes.sh, no quality run) with FLOW_FACTORY_IO alone; then a journal changed today and SessionEnd with FLOW_FACTORY_IO alone and FLOW_STATE_DIR the job's state folder"
+TF_ST="$E2E_DIR/area/jobs/issue-7/state"; TF_TMP="$E2E_DIR/tmp"
+mkdir -p "$TF_ST" "$TF_TMP" "$E2E_REPO/src" "$E2E_REPO/.decisions"
+printf 'x = 1\n' > "$E2E_REPO/src/app.txt"
+e2e_run_hook "FLOW_STATE_DIR=$TF_ST" "TMPDIR=$TF_TMP" hooks/scripts/log-file-changes.sh \
+  "$(jq -nc --arg cwd "$E2E_REPO" --arg p "$E2E_REPO/src/app.txt" '{session_id:"s-io4",cwd:$cwd,hook_event_name:"PostToolUse",tool_name:"Write",tool_input:{file_path:$p}}')"
+TF_TASK=$(jq -nc --arg cwd "$E2E_REPO" '{session_id:"s-io4",cwd:$cwd,hook_event_name:"TaskCompleted",task_id:"1",task_subject:"ship it"}')
+e2e_run_hook "FLOW_STATE_DIR=$TF_ST" "TMPDIR=$TF_TMP" hooks/scripts/verify-task-completion.sh "$TF_TASK"
+e2e_expect_equal 2 "$E2E_RC" "no worker variable: exit status (refused, as before)"
+TF_REFUSAL=$E2E_ERR
+e2e_run_hook "FLOW_STATE_DIR=$TF_ST" "TMPDIR=$TF_TMP" "FLOW_FACTORY_IO=$E2E_DIR/io" hooks/scripts/verify-task-completion.sh "$TF_TASK"
+e2e_expect_equal "0 yes" "$E2E_RC $([ "$E2E_ERR" = "WARNING (stop allowed): $TF_REFUSAL" ] && echo yes || echo no)" "FLOW_FACTORY_IO alone: exit status, and stderr is the refusal text prefixed as warn mode prefixes it"
+printf '# issue 42\n' > "$E2E_REPO/.decisions/issue-42.md"
+e2e_run_hook "FLOW_FACTORY_IO=$E2E_DIR/io" "FLOW_STATE_DIR=$TF_ST" hooks/scripts/session-end-learn.sh '{"session_id":"s1"}'
+e2e_expect_equal "0 $(date +%Y-%m-%d) no" "$E2E_RC $(cat "$TF_ST/flow-learn-pending" 2>&1) $([ -e "$E2E_HOME/.claude/flow-learn-pending" ] && echo yes || echo no)" "FLOW_FACTORY_IO alone: exit status, the flag in the job's state folder, and a flag in <home>/.claude"
+fi
+
+# ---------------------------------------------------------------- TF-IO5
+if tf_want TF-IO5; then
+_flow_test_begin "factory-state-guard: a worker's Write, Edit or NotebookEdit under a sessions folder is denied whichever worker variable is set, with and without jq (TF-IO5, D-30)"
+tf_factory tf-io5-guard-worker
+# Source: design-step D-30 (every site that decides "worker" moves toward the
+# worker rule, so no site becomes more permissive; at b412dafd the guard
+# denied this write with only FLOW_FACTORY_IO set); the lead's decision on
+# the wave 2 checks (keep the sessions deny for every worker, whichever of
+# the three variables is set); plan B11 step 2a (the deny and its text);
+# TF19 (the same paths for a session).
+TF_R="$E2E_HOME/.local/state"
+TF_S="$TF_R/flow-factory/sessions"
+mkdir -p "$TF_S/modes" "$TF_R/flow-factory/other"
+e2e_describe "payload cwd the factory checkout; FLOW_FACTORY_IO alone, FLOW_FACTORY_JOB alone, FLOW_FACTORY_DIRECTIVE alone, and the three together: Write, Edit and NotebookEdit under the hook's sessions folder, a Write without jq, and a Write of another file under flow-factory"
+for TF_V in "FLOW_FACTORY_IO=$E2E_DIR/io" FLOW_FACTORY_JOB=issue-7-j1 FLOW_FACTORY_DIRECTIVE=issue-7-j1-build-1 ALL; do
+  if [ "$TF_V" = ALL ]; then
+    TF_ENV=(FLOW_FACTORY_JOB=issue-7-j1 FLOW_FACTORY_DIRECTIVE=issue-7-j1-build-1 "FLOW_FACTORY_IO=$E2E_DIR/io"); TF_W="JOB, DIRECTIVE and IO"
+  else
+    TF_ENV=("$TF_V"); TF_W="${TF_V%%=*} alone"
+  fi
+  tf_guard "${TF_ENV[@]}" Write file_path "$TF_S/modes/x.json"
+  tf_expect deny "$TF_W: Write under the sessions folder"
+  e2e_expect_equal yes "$([[ "$(tf_reason)" == *"a session folder of the flow factory"* ]] && echo yes || echo no)" "$TF_W: the deny is the sessions-folder text"
+  tf_guard "${TF_ENV[@]}" Edit file_path "$TF_S/modes/x.json"
+  tf_expect deny "$TF_W: Edit under the sessions folder"
+  tf_guard "${TF_ENV[@]}" NotebookEdit notebook_path "$TF_S/modes/x.ipynb"
+  tf_expect deny "$TF_W: NotebookEdit under the sessions folder"
+  tf_guard "PATH=$(e2e_path_without jq)" "${TF_ENV[@]}" Write file_path "$TF_S/modes/x.json"
+  tf_expect deny "$TF_W: without jq, Write under the sessions folder"
+  tf_guard "${TF_ENV[@]}" Write file_path "$TF_R/flow-factory/other.txt"
+  tf_expect none "$TF_W: Write of another file under flow-factory"
+done
+fi
+
+# ---------------------------------------------------------------- TF-IO6
+if tf_want TF-IO6; then
+_flow_test_begin "tier-factory: a worker's command naming a sessions folder is denied whichever worker variable is set, with and without jq (TF-IO6, D-30)"
+tf_factory tf-io6-sessions-worker
+# Source: design-step D-30 (no site becomes more permissive; at b412dafd,
+# with only FLOW_FACTORY_IO set, the session rules denied this command); the
+# lead's decision on the wave 2 checks (the sessions deny holds for every
+# worker, whichever of the three variables is set); plan B11 step 2 (the
+# deny and its text); TF18 (the same command for a session).
+# A real worker's payload: its cwd is the job's clone, which the engine puts
+# in the worker area, by default <state root>/flow-factory/<area>/
+# worktrees/issue-N (bin/_flow_factory_jobs.py job_folders and _worker_root;
+# references/flow-runtime-state.md). tier-gate reads factory text in the
+# whole payload, the cwd included, so rule 1b reads every command of such a
+# worker: a repository path under sessions/modes is denied as well (it errs
+# toward denying).
+TF_R="$E2E_HOME/.local/state"
+TF_S="$TF_R/flow-factory/sessions"
+TF_WC="$TF_R/flow-factory/local_repo-0123456789ab/worktrees/issue-7"
+mkdir -p "$TF_S/modes" "$TF_WC"
+e2e_describe "payload cwd a job clone under the default worker area; FLOW_FACTORY_IO alone, FLOW_FACTORY_JOB alone, FLOW_FACTORY_DIRECTIVE alone, and the three together: a write under the hook's sessions folder, a read of it, the same write without jq, a write of another file under flow-factory, and git add of a repository's own sessions/modes path"
+for TF_V in "FLOW_FACTORY_IO=$E2E_DIR/io" FLOW_FACTORY_JOB=issue-7-j1 FLOW_FACTORY_DIRECTIVE=issue-7-j1-build-1 ALL; do
+  if [ "$TF_V" = ALL ]; then
+    TF_ENV=(FLOW_FACTORY_JOB=issue-7-j1 FLOW_FACTORY_DIRECTIVE=issue-7-j1-build-1 "FLOW_FACTORY_IO=$E2E_DIR/io"); TF_W="JOB, DIRECTIVE and IO"
+  else
+    TF_ENV=("$TF_V"); TF_W="${TF_V%%=*} alone"
+  fi
+  tf_run "${TF_ENV[@]}" default "printf '{}' > $TF_S/modes/x.json" "$TF_WC"
+  tf_expect deny "$TF_W: a write under the sessions folder"
+  e2e_expect_equal yes "$([[ "$(tf_reason)" == *"names a session folder of the flow factory"* ]] && echo yes || echo no)" "$TF_W: the deny is the sessions-folder text"
+  tf_run "${TF_ENV[@]}" default "cat $TF_S/modes/x.json" "$TF_WC"
+  tf_expect deny "$TF_W: a read under the sessions folder"
+  tf_run "PATH=$(e2e_path_without jq)" "${TF_ENV[@]}" default "printf '{}' > $TF_S/modes/x.json" "$TF_WC"
+  tf_expect deny "$TF_W: without jq, a write under the sessions folder"
+  tf_run "${TF_ENV[@]}" default "printf x > $TF_R/flow-factory/notes.txt" "$TF_WC"
+  case "$(tf_decision)" in deny) _e2e_result fail "$TF_W: a write of another file under flow-factory is not denied ($(tf_reason))" ;;
+    *) _e2e_result pass "$TF_W: a write of another file under flow-factory is not denied" ;; esac
+  tf_run "${TF_ENV[@]}" default "git add src/sessions/modes/x.py" "$TF_WC"
+  tf_expect deny "$TF_W: in a job clone, git add src/sessions/modes/x.py"
+  e2e_expect_equal yes "$([[ "$(tf_reason)" == *"names a session folder of the flow factory"* ]] && echo yes || echo no)" "$TF_W: in a job clone, the git add deny is the sessions-folder text"
+  # Not a worker in the default layout: a payload with no factory text
+  # anywhere, the cwd included (the scratch repository's path holds none).
+  # A worker gets such a payload only when flow.factory.worktreeRoot names
+  # a folder whose path holds no factory text. There, as for a session
+  # (whose rules need factory text), the command is not read.
+  tf_run "${TF_ENV[@]}" default "git add src/sessions/modes/x.py"
+  case "$(tf_decision)" in deny) _e2e_result fail "$TF_W: no factory text anywhere (not the default worker layout): git add src/sessions/modes/x.py is not denied ($(tf_reason))" ;;
+    *) _e2e_result pass "$TF_W: no factory text anywhere (not the default worker layout): git add src/sessions/modes/x.py is not denied" ;; esac
+done
+# Rule 1 comes before rule 1b, and the session rules do not run for a
+# worker (tier-factory.sh's rule order; _tg_session_rules leaves a worker's
+# payload to the factory rules): a command that names the engine and a
+# sessions folder gets the worker text.
+e2e_describe "FLOW_FACTORY_IO alone: bin/flow-factory.sh status written into the sessions folder"
+tf_run "FLOW_FACTORY_IO=$E2E_DIR/io" default "bin/flow-factory.sh status > $TF_S/modes/x.json"
+tf_expect deny "FLOW_FACTORY_IO alone: the engine's status written into the sessions folder"
+e2e_expect_equal yes "$([[ "$(tf_reason)" == *"$TF_WDENY"* ]] && echo yes || echo no)" "the deny is rule 1's worker text"
+e2e_expect_equal 0 "$(find "$TF_S" -type f | wc -l | tr -d ' ')" "files written under the sessions folder"
+fi
+
+# ---------------------------------------------------------------- TF-SPEC1
+if tf_want TF-SPEC1; then
+_flow_test_begin "tier-factory: the approve-spec ask names the job's spec file at its spec commit (TF-SPEC1)"
+# Source: design-step D-19 (the ask text prints the spec file and the first
+# 12 hex of spec_commit from the read-only status --json --issue <n>, and keeps
+# "spec file: none recorded" when the job has neither or the call fails);
+# plan W3-2 step 5.
+TF_SC=0123456789abcdef0123456789abcdef01234567
+for TF_HALF in recorded none failed; do
+tf_factory "tf-spec1-$TF_HALF"
+e2e_describe "job issue-7-j1 in needs_spec_approval $([ "$TF_HALF" = none ] && echo 'with no spec_file or spec_commit' || echo "with spec_file .decisions/issue-7.md and spec_commit $TF_SC")$([ "$TF_HALF" = failed ] && echo '; the plugin copy'"'"'s flow-factory.sh exits 1')"
+fe_record
+fe_enable
+if [ "$TF_HALF" = none ]; then
+  fe_job 7 needs_spec_approval
+else
+  fe_job 7 needs_spec_approval "d['spec_file'] = '.decisions/issue-7.md'; d['spec_commit'] = '$TF_SC'"
+fi
+[ "$TF_HALF" = failed ] && e2e_plugin_copy bin/flow-factory.sh '#!/bin/sh
+exit 1'
+tf_run default 'flow-factory.sh approve-spec issue-7-j1 --spec-hash abc123abc123'
+tf_expect ask "approve-spec in default mode"
+if [ "$TF_HALF" = recorded ]; then
+  e2e_expect_out "spec file: .decisions/issue-7.md@0123456789ab"
+  # The lookup reads job fields only, so it asks status for the job lists
+  # alone (--jobs-only; bin/flow-live-job.sh's read): the full status also
+  # computes the staleness lines, which run claude --version and gh
+  # --version. The half again with a plugin copy whose flow-factory.sh logs
+  # its arguments and runs the real script.
+  e2e_describe "the same lookup through a flow-factory.sh that logs its arguments"
+  e2e_plugin_copy bin/flow-factory-real.sh "$(cat "$E2E_PLUGIN_DIR/bin/flow-factory.sh")"
+  e2e_plugin_copy bin/flow-factory.sh "#!/bin/sh
+printf '%s\\n' \"\$*\" >> '$E2E_DIR/ff-args.log'
+exec \"\$(dirname \"\$0\")/flow-factory-real.sh\" \"\$@\""
+  tf_run default 'flow-factory.sh approve-spec issue-7-j1 --spec-hash abc123abc123'
+  tf_expect ask "approve-spec in default mode, through the logging copy"
+  e2e_expect_out "spec file: .decisions/issue-7.md@0123456789ab"
+  e2e_expect_equal "status --json --issue 7 --jobs-only" "$(cat "$E2E_DIR/ff-args.log" 2>/dev/null)" "the arguments the approve-spec lookup gave flow-factory.sh"
+else
+  e2e_expect_out "spec file: none recorded"
+fi
+done
+fi
+
+# An id that names no scenario is reported in a scenario of its own, so the
+# failure has an artifact to go to even when no scenario ran.
+_tf_unknown=""
+for _tf_id in ${TF_ONLY:-}; do
+  case "$_tf_ran" in *" $_tf_id "*) ;; *) _tf_unknown="$_tf_unknown $_tf_id" ;; esac
+done
+if [ -n "$_tf_unknown" ]; then
+  _flow_test_begin "TF_ONLY names only scenarios of this file"
+  e2e_new tf-only-unknown-id
+  e2e_describe "TF_ONLY='${TF_ONLY}' names ids that are not scenarios of this file:$_tf_unknown"
+  for _tf_id in $_tf_unknown; do
+    _e2e_result fail "TF_ONLY names $_tf_id, which is not a scenario of this file"
+  done
 fi

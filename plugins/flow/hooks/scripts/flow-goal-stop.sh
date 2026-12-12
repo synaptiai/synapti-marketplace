@@ -26,6 +26,13 @@
 #   evaluator-loop   — delegate to flow-goal-evaluator.sh which spawns a
 #                      Haiku subprocess to judge progress. Opt-in; ~$0.001/turn.
 #
+# In a flow factory worker (any of FLOW_FACTORY_JOB, FLOW_FACTORY_DIRECTIVE or
+# FLOW_FACTORY_IO set and not empty) the mode is warn whatever the setting
+# says. The engine's verdict step, run outside the worker after the stage,
+# decides the worker's goal, so the stop is always allowed, the evaluator is
+# never called, and nothing here writes the goal. The checks run no goal
+# command there either (FLOW_CHECKS_NO_EXEC in _run_report).
+#
 # The Stop hook is NOT a full reasoning engine. It checks file-backed state
 # and emits structured JSON. The active reasoning happens in /flow:goal
 # evaluate (manual) or in flow-goal-evaluator.sh (opt-in evaluator-loop).
@@ -115,6 +122,13 @@ if [ -n "$CASCADE_WARN" ]; then
   # settings file that stopped being read does not look like a setting nobody set.
   printf 'flow-goal-stop.sh: settings could not be fully read, enforcement mode resolved to %s — %s\n' \
     "$MODE" "$(printf '%s' "$CASCADE_WARN" | tr '\n' ' ')" >&2
+fi
+# A factory worker (any of FLOW_FACTORY_JOB, FLOW_FACTORY_DIRECTIVE or
+# FLOW_FACTORY_IO set and not empty) takes warn mode whatever the cascade
+# says: the engine's verdict step decides the goal after the stage, so the
+# stop is allowed and neither this hook nor flow-goal-evaluator.sh writes it.
+if [ -n "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ]; then
+  MODE="warn"
 fi
 
 # Read Stop event payload. We tolerate missing fields — the hook fires in
@@ -262,10 +276,11 @@ _run_report() {
   # callers reported "goal evidence complete" about a goal nobody could read.
   # Keep the exit, and let the callers say what actually happened.
   REPORT_ERROR=""
-  # A factory worker (FLOW_FACTORY_JOB set) can write the goal and the trust
+  # A factory worker (any of FLOW_FACTORY_JOB, FLOW_FACTORY_DIRECTIVE or
+  # FLOW_FACTORY_IO set) can write the goal and the trust
   # ledger, and this hook runs outside its sandbox: the checks report each
   # command not_executed there (plan 1c B8 step 8).
-  if [ -n "${FLOW_FACTORY_JOB:-}" ]; then
+  if [ -n "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ]; then
     REPORT=$(FLOW_CHECKS_NO_EXEC=1 "${PLUGIN_ROOT}/hooks/scripts/flow-run-deterministic-checks.sh" "${ACTIVE_GOAL}" 2>/dev/null); REPORT_EXIT=$?
   else
     REPORT=$(FLOW_CHECKS_NO_EXEC= "${PLUGIN_ROOT}/hooks/scripts/flow-run-deterministic-checks.sh" "${ACTIVE_GOAL}" 2>/dev/null); REPORT_EXIT=$?

@@ -1,0 +1,594 @@
+apiVersion: flow.synapti.ai/v1
+kind: FlowGoal
+metadata:
+  id: issue-357
+  created_at: '2026-12-05T09:59:26Z'
+  created_by: /flow:start
+  owner: '@me'
+scope:
+  repo: synaptiai/synapti-marketplace
+  branch: feature/issue-357-factory-mode-in-commands
+  issue: 357
+  journal: .decisions/issue-357.md
+  run_id: 2026-12-04T195816Z-issue-357
+objective:
+  outcome: 'Issue #357 is implemented and verified.'
+  source:
+    type: github_issue
+    number: 357
+    title: 'flow factory: flow''s commands run unattended in a worker, and high-risk
+      specs wait for approval'
+  acceptance_criteria:
+  - id: AC1
+    text: With the factory off, every changed command behaves as before (same output,
+      byte for byte) and its existing tests pass.
+    verification_command: FM_ONLY="FM-OFF1 FM-VARS1 FM-CTX8 FM-HALT3 FM-HALT5 FM-TG1"
+      plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-mode.test.sh && MS_ONLY="MS-GUARD3
+      MS-GUARD4 MS-GUARD5" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-mode-start.test.sh
+      && for f in e2e-ask-policy e2e-question-store e2e-commands e2e-pr-preflight
+      e2e-goal-stop-branch e2e-risk-check e2e-command-blocks command-frontmatter e2e-flow-dir-symlinks
+      e2e-description-check e2e-start-goal-evaluate review-exceptions flow-pr-linked-issue
+      review-checkout e2e-review-cycles address-v3-integration e2e-address-category
+      e2e-address-still-applies flow-pr-goal-gate; do plugins/flow/tests/run.sh plugins/flow/tests/$f.test.sh
+      || exit 1; done
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC2
+    text: With a valid factory job the ask policy is autonomous; with an invalid one
+      it is halt, every reader of the policy stops, and the ask hook denies every
+      question.
+    verification_command: FM_ONLY="FM-CTX1 FM-CTX2 FM-CTX3 FM-CTX4 FM-CTX5 FM-CTX6
+      FM-CTX7 FM-CTX9 FM-CTX10 FM-CTX11 FM-CTX12 FM-CTX13 FM-HALT1 FM-HALT2 FM-HALT2b
+      FM-HALT4 FM-MODE1 FM-TG1" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-mode.test.sh
+      && plugins/flow/tests/run.sh plugins/flow/tests/e2e-ask-policy.test.sh && plugins/flow/tests/run.sh
+      plugins/flow/tests/e2e-question-store.test.sh && TF_ONLY=TF-IO1 plugins/flow/tests/run.sh
+      plugins/flow/tests/e2e-tier-factory.test.sh && TF_ONLY=TF-IO2 plugins/flow/tests/run.sh
+      plugins/flow/tests/e2e-tier-factory.test.sh && TF_ONLY=TF-IO3 plugins/flow/tests/run.sh
+      plugins/flow/tests/e2e-tier-factory.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC3
+    text: /flow:start run in a factory worker completes on an ordinary issue without
+      asking, on the branch and goal id the engine gave it.
+    verification_command: MS_ONLY="MS-GOAL1 MS-GOAL2 MS-GOAL3 MS-GOAL4 MS-PRE3 MS-LINK1
+      MS-EXPLORE1 MS-PRE1 MS-PRE2 MS-CRIT1 MS-VERDICT1 MS-NOEVAL1 MS-NOASK1 MS-BTM1"
+      plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-mode-start.test.sh
+      && t=$(for d in bin commands hooks skills templates; do git rev-parse HEAD:plugins/flow/$d;
+      done | shasum -a 256 | cut -c1-64) && e=$(jq -r .probes.P1.evidence docs/flow-factory/probes.json)
+      && jq -e --arg t "$t" '.plugin_tree == $t' "$e/facts.json" && jq -e '.probes.P1
+      | .ran_at > "2026-12-04" and .parts.runs.result == "go" and .parts.factory_mode.result
+      == "go" and .parts.start_branch.result == "go" and .parts.start_goal.result
+      == "go" and .parts.no_ask.result == "go"' docs/flow-factory/probes.json && VJ_ONLY="SG-JUDGE1"
+      plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-verdict.test.sh &&
+      TF_ONLY=TF-STOP1 plugins/flow/tests/run.sh plugins/flow/tests/e2e-tier-factory.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC4
+    text: An old specification, criteria list or design in the journal is never reused
+      by a factory job; the spec stage rewrites each one with the job marker.
+    verification_command: MS_ONLY="MS-SKILL1 MS-SKILL2 MS-SKILL3 MS-SKILL3b MS-SKILL5
+      MS-SKILL6 MS-DESIGN2" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-mode-start.test.sh
+      && SP_ONLY="SP-HASH1 SP-13" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-spec.test.sh
+      && SO_ONLY="SG-SPEC1 SG-SPEC2 SG-SPEC3 SG-DESIGN1 SG-DESIGN2 SG-BUILD4" plugins/flow/tests/run.sh
+      plugins/flow/tests/e2e-factory-stage-outputs.test.sh && VJ_ONLY="SG-REBUILD1"
+      plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-verdict.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC5
+    text: Spec elements the factory drafts are stored as decisions answered by recommendation
+      with the issue number, and they are listed in the PR text (out/pr.md).
+    verification_command: MS_ONLY="MS-SKILL4" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-mode-start.test.sh
+      && MP_ONLY="MP-OUT1 MP-OUT2" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-mode-pr.test.sh
+      && plugins/flow/tests/run.sh plugins/flow/tests/e2e-question-store.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC6
+    text: A high-risk job parks for spec approval; a trusted approval naming the current
+      spec hash, or the terminal command, releases it; an approval naming an old hash
+      is refused.
+    verification_command: SP_ONLY="SP-13 SP-14 SP-RISK1 SP-RISK2 SP-15 SP-15C SP-15U
+      SP-15S SP-15H SP-15P SP-16 SP-17 SP-19 SP-52S SP-NOTICE SP-NOTICE2 SP-NOTICE3
+      SP-NOTICE4 SP-NOTICE5 SP-15X SP-EXEC1" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-spec.test.sh
+      && TF_ONLY=TF-SPEC1 plugins/flow/tests/run.sh plugins/flow/tests/e2e-tier-factory.test.sh
+      && SO_ONLY="SG-RISK1" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-stage-outputs.test.sh
+      && plugins/flow/tests/run.sh plugins/flow/tests/e2e-risk-check.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC7
+    text: A spec that changes after approval needs approval again, and when a build
+      changed the factory criteria the approval leads to a new build judged on the
+      approved criteria; on a job that did not need approval the change is recorded
+      as spec_changed_unapproved, and changed criteria as criteria_unjudged, for the
+      ready summary.
+    verification_command: SP_ONLY="SP-20 SP-20F SP-20B SP-20C SP-20R SP-29 SP-40 SP-HASH1
+      SP-HASH2 SP-HASH3 SP-HASH4" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-spec.test.sh
+      && SO_ONLY="SG-PRSPEC1 SG-HASH0b" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-stage-outputs.test.sh
+      && VJ_ONLY="SG-TOOLONG2 SG-REBUILD2" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-verdict.test.sh
+      && SG_ONLY="SG-REPL2" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-stages.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC8
+    text: A worker stage that leaves files changed outside the allowed list (the issue's
+      journal and the job's goal file) fails the stage.
+    verification_command: SG_ONLY="SG-FIN1 SG-DIRTY1 SG-DIRTY2 SG-DIRTY2b SG-DIRTY3
+      SG-DIRTY4 SG-DIRTY5 SG-DIRTY6 SG-DIRTY7 SG-DIRTY8 SG-DIRTY10 SG-SPEC4 SG-CONF1
+      SG-CONF2 SG-CONF3 SG-COMMIT1 SG-COMMIT2 SG-COMMIT3 SG-ONLY1 SG-ID1 SG-EXC1 SG-BRANCH1
+      SG-BRANCH2 SG-REPL1 SG-ORDER1 SG-JDIR2" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-stages.test.sh
+      && SO_ONLY="SG-BUILD5 SG-STALE1 SG-STALE2 SG-STALE2b SG-STALE3 SG-STALE4 SG-HALT1
+      SG-REV1 SG-SCRATCH2 SG-SIZE1 SG-TOOLONG1 SG-JDIR3 SG-PR1" plugins/flow/tests/run.sh
+      plugins/flow/tests/e2e-factory-stage-outputs.test.sh && VJ_ONLY="SG-BUILD3 SG-JUDGE1
+      SG-JUDGE2 SG-JUDGE3 SG-JUDGE4 SG-JUDGE5 SG-JUDGE6 SG-JUDGE7 SG-JUDGE8 SG-JUDGE9"
+      plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-verdict.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC9
+    text: Without the read-only token, P1 run with the probe's gh stand-in reports
+      no GitHub write and no unanswered gh call.
+    verification_command: FM_ONLY="FM-GH1 FM-GH2" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-mode.test.sh
+      && t=$(for d in bin commands hooks skills templates; do git rev-parse HEAD:plugins/flow/$d;
+      done | shasum -a 256 | cut -c1-64) && e=$(jq -r .probes.P1.evidence docs/flow-factory/probes.json)
+      && jq -e --arg t "$t" '.plugin_tree == $t' "$e/facts.json" && jq -e '.probes.P1
+      | .ran_at > "2026-12-04" and .parts.runs.result == "go" and .parts.factory_mode.result
+      == "go" and .parts.gh_log.result == "go" and .parts.gh_unanswered.result ==
+      "go" and .parts.pr_md.result == "go"' docs/flow-factory/probes.json
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC10
+    text: Every change ships with E2E tests through the flow E2E harness with repeatable
+      artifacts, and the full suite passes (CI on the PR).
+    verification_command: pr="$(gh pr view --json number -q .number)" && test -n "$pr"
+      && gh pr checks "$pr"
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC11
+    text: The phase merges to main without a release and leaves the flow version unchanged.
+    verification_command: git rev-parse --verify -q origin/main >/dev/null && test
+      -z "$(git diff origin/main -- plugins/flow/.claude-plugin/plugin.json .claude-plugin/marketplace.json)"
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC12
+    text: 'P1 factory_mode: flow-factory.sh context --mode reports on from a ! block
+      and from a sandboxed Bash call in a worker.'
+    verification_command: FM_ONLY="FM-CTX2 FM-CTX9 FM-MODE1" plugins/flow/tests/run.sh
+      plugins/flow/tests/e2e-factory-mode.test.sh && t=$(for d in bin commands hooks
+      skills templates; do git rev-parse HEAD:plugins/flow/$d; done | shasum -a 256
+      | cut -c1-64) && e=$(jq -r .probes.P1.evidence docs/flow-factory/probes.json)
+      && jq -e --arg t "$t" '.plugin_tree == $t' "$e/facts.json" && jq -e '.probes.P1
+      | .ran_at > "2026-12-04" and .parts.factory_mode.result == "go"' docs/flow-factory/probes.json
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC13
+    text: 'Worker commits follow the repository''s rules: the worker settings turn
+      Claude Code''s commit attribution off, and P1''s commits (the start run''s and
+      the writes run''s) carry no Co-Authored-By or Generated with line.'
+    verification_command: LA_ONLY="LA-ATTR1" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch.test.sh
+      && t=$(for d in bin commands hooks skills templates; do git rev-parse HEAD:plugins/flow/$d;
+      done | shasum -a 256 | cut -c1-64) && e=$(jq -r .probes.P1.evidence docs/flow-factory/probes.json)
+      && jq -e --arg t "$t" '.plugin_tree == $t' "$e/facts.json" && jq -e '.probes.P1
+      | .ran_at > "2026-12-04" and .parts.commit_attribution.result == "go"' docs/flow-factory/probes.json
+    must_pass: true
+    status: pending
+    evidence_ref: null
+specification:
+  non_goals:
+  - 'No `bin/factory-gh` stand-in on the worker PATH and no `in/gh-facts.env`: factory
+    mode reads its in/ files and makes only the allowed gh reads (user decision q-20261204T201628Z-c7a505).'
+  - The engine does not push, create or edit a PR, post a review, a resolution marker
+    or replies (1e, 1f). 1d writes `out/pr.md`, `out/review-body.md`, `out/replies.jsonl`
+    and `out/resolution.md`, and the launcher checks the format of each after the
+    stage.
+  - The engine does not write `in/pr-feedback.md`, `in/review-context.env` or `in/conflict-answers.md`
+    (1f, 1g). 1d defines their format and the commands read them; tests and the P1
+    probe write them by hand.
+  - No ready summary (1g). `spec_changed_unapproved` is recorded in job.json for it.
+  - No row 52s fetch, snapshot or branch move (1g) and no gate-record invalidation
+    (1e); 1d builds only the spec part of row 52s.
+  - No change to `worker_sandbox_settings` or its fingerprint, so no P16 re-run; worker
+    attribution is added in `launch_settings`.
+  - No factory copy of any command, no new hook, no new sourced shell library (from-design,
+    option 1).
+  - No change to the ordinary (off-mode) behaviour of any command, skill, hook or
+    script, except that start, review and address print one line and stop when `flow.factory.enabled`
+    is exactly `true` and the issue has a live factory job (nothing new is printed
+    when it has none).
+  - No change to the table's precedence of review rows 29/29r over row 20b; phase
+    1f decides whether a person's exit from needs_human passes spec approval.
+  - 'No new build for a job that needs no approval when its build changed `## Factory
+    criteria`: the change is recorded (`spec_changed_unapproved`, `criteria_unjudged`)
+    and the job goes on to open_pr (design-step.md D-34). Review, rework and resolve
+    changes of the criteria reach row 20b as before.'
+  - No `testing.taskCompletionGate` pin (P2 did not show the gate blocking workers).
+  - No release, tag or version change; the flow version and the marketplace version
+    stay as at origin/main.
+  - No change to any probe other than P1.
+  - 'The engine does not run a goal''s verification commands after a build: its verdict
+    judge reads the output the worker captured, and no later phase runs them (1e''s
+    gate records them as advisory; the only check the branch cannot change is the
+    base-ref `gate.commands`). A PASS means the judge accepted the worker''s evidence;
+    a worker that misreports output or writes instructions to the judge into its bundle
+    can get one, a permanent design residual. In factory mode `verdict.enabled` and
+    `verdict.requireAllPass` are not read.'
+  failure_modes:
+  - '**Timeouts** — `context --mode` and `flow-ask-policy.sh` run the wrapper with
+    no network call; a wrapper or Python start that does not finish within the fence
+    or hook''s own time limit gives no `FACTORY_MODE=on` line, which every reader
+    treats as `halt` in a worker; the ask hook denies in shell and calls nothing,
+    so it has no time limit to meet. The engine''s post-stage checks run git under
+    the existing bounded `_must` runner (_flow_factory_git.py); a git step that times
+    out fails the stage (`stage_failed`, detail names the step), and rows 39/39d/43a
+    apply. The P1 probe has one limit tuple (USD, turns, seconds) per run (design-step.md
+    D-26: start 1,800 s, pr, review and address 900 s, writes 300 s and 12 turns);
+    a run that hits one is `not_run` for its parts and makes `runs` no-go.'
+  - '**Timeouts** — (cont.) The engine''s verdict judge after a build stage runs under
+    flow-judge.sh''s own limit (`verdict.timeoutSeconds` from the main checkout and
+    user settings, 5 to 600 s, default 300) and the launcher''s limit of 600 + 60
+    s; either one fails the stage with `goal_not_achieved verdict=unavailable reason=exit=124`
+    or `reason=launcher_timeout`, the goal stays `active`, and rows 39/43a apply.
+    The goal-record call that moves the goal on a PASS has a 60 s limit and fails
+    `verdict_record_failed timeout`. The judge has no USD cap per call; its `total_cost_usd`
+    is charged to the job''s build-stage cost and recorded in the result''s `verdict`
+    object, not in the worker session''s `charged_usd`. In a worker the Stop hook
+    takes the warn path whatever `stopHookEnforcement` says and never runs the evaluator,
+    so a worker that stops with its goal `active` is neither blocked nor has its goal
+    marked `failed`.'
+  - '**Partial failures** — A finalize commit that fails leaves the tree dirty: the
+    stage fails with `finalize_failed <git error>`, and row 39d snapshots, resets
+    and relaunches. Any exception in the post-stage checks fails the stage (`stage_checks_failed
+    <type>`), never passes it. The risk check fails at two different moments with
+    two results. At the spec check, the launcher runs it and writes `J/spec/risk.json`;
+    a script that exits non-zero or prints no `RISK=` line fails the stage (`risk_check_failed
+    exit=<n>` or `risk_check_failed no_risk_line`) and writes no risk.json, while
+    `RISK=unknown` (including a `--settings-ref` that does not resolve) is a result
+    and counts toward approval.'
+  - '**Partial failures** — (cont.) At the row 13/14 decision, a spec_hash that cannot
+    be computed or a missing or unreadable `J/spec/risk.json` raises FactUnavailable
+    and the decision is Blocked with the fact named (the table''s existing rule),
+    so the job does not move on a half-recorded spec. A spec-approval notice is recorded
+    in the outbox before job.json is written (the `parked_notices` order, _flow_factory_next.py:1807-1812);
+    a failed outbox write fails the whole decision. In a P1 run where one command
+    run fails, its parts are not_run and the other runs'' parts stand.'
+  - '**Partial failures** — (cont.) The verdict step runs after the finalize commit:
+    when HEAD left the job branch or moved, or any path changed while the judge ran
+    (the goal file and the journal included), the stage fails `verdict_head_moved`
+    and the engine restores the goal file and the journal from HEAD; on a PASS the
+    engine moves the goal in a copy under J, outside the clone, and builds the verdict
+    commit from git objects, so when the goal record fails or times out, its output
+    differs from the judged goal apart from the lifecycle (`goal_changed`), the commit
+    cannot be made (signing included), or the objects read back from the clone''s
+    object store are not the ones the engine wrote (`object_mismatch`), the stage
+    fails `verdict_record_failed <why>` with nothing in the clone moved, and row 39
+    resumes the stage; the branch moves only by a compare-and-swap from the judged
+    head.'
+  - '**Partial failures** — (cont.) When bringing the working tree to the verdict
+    commit fails, the branch is moved back; if that move fails too, `J/verdict/pending.json`
+    stays and the next build launch moves it back. In none of these is the goal achieved.
+    When the launcher stops after the verdict commit and before the result, the next
+    build launch drops that commit (it holds only the goal move, recorded in `J/verdict/pending.json`),
+    and the build is judged again; a verdict commit whose result was applied (it is
+    `job.goal_freeze.commit`) is never dropped; the judge''s cost of such a lost run
+    is charged from its reply file.'
+  - '**Invalid input** — A worker variable set by a repository env block without a
+    live lease of that directive, or from a cwd outside the job''s clone, gives `FACTORY_MODE=invalid`:
+    ask policy `halt`, every changed fence prints `factory context invalid; stopping`
+    and stops, the hook denies. With a worker variable set, a mode script that cannot
+    start or prints anything but a `FACTORY_MODE=` line is read as invalid. A spec
+    or open_pr stage that committed a path outside the allowed list fails (`stage_committed
+    <paths>`); a staged rename counts both paths. An open_pr stage that changed the
+    spec fails (`spec_changed_in_open_pr`).'
+  - '**Invalid input** — (cont.) A stage that leaves the clone off the job branch
+    fails (`branch_moved`); one that marks an index entry skip-worktree or assume-unchanged
+    fails (`index_flags`); one that writes or changes an ignored config-loading file
+    fails (`config_path_written`), except a file prepare''s bootstrap made and listed
+    with its sha256 (`J/bootstrap-config-loading.json`) and left unchanged; a journal
+    blob over 1 MiB or a goal blob over 256 KiB fails (`blob_too_large`); a spec whose
+    approval notice, with a 200-character marker line, would pass the outbox''s 60,000-character
+    limit fails (`spec_too_long`). A stage that leaves a tracked change hidden from
+    `git status` by a forged index entry or untracked cache still fails (`tree_dirty`),
+    because the engine compares the tree with HEAD through an index it builds itself.
+    A spec stage that leaves the goal file fails (`tree_dirty <goal path>`); only
+    the journal is allowed there.'
+  - '**Invalid input** — (cont.) A first build stage that changed nothing outside
+    the finalize paths since it began fails (`build_no_commits`), whatever the spec
+    stage committed before it; a later build of the same job (after a redraft) is
+    not held to that count, and fails `goal_not_active achieved` when its goal file
+    at HEAD is still the one the earlier build froze. A launch whose clone holds a
+    config-loading change is refused by 1c''s pre-launch check (`worker_config_loading`),
+    which 1d makes read through an engine-built index, so a forged index entry does
+    not hide a tracked `CLAUDE.md` change from it; the reset before a fresh relaunch
+    rebuilds the clone''s index from HEAD first, so it restores such a file. A launch
+    whose io folder''s `out` is a link or not a folder is refused, and nothing outside
+    the io folder is removed. A spec whose notice is not left unchanged by a second
+    cleaning fails (`notice_unstable`).'
+  - '**Invalid input** — (cont.) An open_pr stage on a job with no recorded spec_hash
+    fails (`spec_hash_unrecorded`). A replies line whose body file is missing, a link,
+    empty or over 65,536 bytes fails the rework stage (`replies_invalid line=<n>`).
+    A `review-context.env` value without its shape (D-24) stops the fence with `FACTORY_INPUT_MISSING=review-context.env`.
+    A review or rework stage whose command stopped early writes no `out/review-body.md`
+    or `out/resolution.md` and fails (`review_body_missing`, `resolution_missing`).
+    A spec or open_pr stage that committed code in a failed attempt still fails on
+    the relaunch, because the committed-paths baseline is kept across relaunches.'
+  - '**Invalid input** — (cont.) An `approve-spec` with fewer than 12 hex digits is
+    refused by the existing parser (person.py:106); one that names an old hash, or
+    a hash at HEAD that is not the hash whose notice was posted (`job.spec_hash`),
+    is refused by row 15s (`spec_hash_old`), and for a gate-origin approval a head
+    that is not H (`head_not_current`). An out/files.txt line that is absolute, holds
+    `..` or NUL, or a file over its caps fails the spec stage (`files_txt_invalid
+    line=<n>`). An out/pr.md that does not match the format fails open_pr (`pr_md_invalid
+    <why>`). A settings value of the wrong type for `spec.maxRounds`, `specApproval`
+    or `resolve.nonTrivial` reads as its default. `flow-question.sh add` without `--issue`
+    in a worker exits 2. A build whose goal at HEAD is not `active` after the finalize
+    commit (a worker-written `achieved` included) fails `goal_not_active <status>`
+    and the judge is not called.'
+  - '**Invalid input** — (cont.) A missing, linked, non-UTF-8, oversized or empty
+    evidence file fails the build (`verdict_bundle_missing`, `verdict_bundle_invalid
+    <why>`, `verdict_holdout_missing`, `verdict_holdout_invalid <why>`); a judge that
+    exits non-zero is `goal_not_achieved verdict=unavailable reason=exit=<n>` whatever
+    it printed; a judge reply with `is_error` true, no `### Overall:` line (a reply
+    that is not a JSON object or has no string `.result` included) or over 4 MiB is
+    `goal_not_achieved verdict=unavailable`, and so is a reply with more than one
+    `### Overall:` line, or whose `### Overall: PASS` is not backed by exactly one
+    PASS row per criterion in its Per-Criterion Verdict table, a row''s verdict being
+    its one cell that is exactly `PASS`, `FAIL` or `NEEDS-HUMAN-REVIEW` (a row with
+    none or several is `reason=reply_shape`; a `|` inside a criterion does not move
+    it).'
+  - '**Invalid input** — (cont.) A build on a job with no recorded `spec_hash` or
+    `spec_commit` fails `spec_hash_unrecorded`; recorded criteria whose hash is not
+    `job.spec_hash` fail `verdict_spec_mismatch`, and an empty list `verdict_no_criteria`;
+    the judge is not called. A build, review, rework or resolve stage on a job that
+    needs spec approval and changed the spec fails `spec_too_long` or `notice_unstable`
+    when the notice row 20b would post could not be posted whole.'
+  - '**Missing context** — No probe record, no interpreter, no jq, or a moved factory:
+    `context --mode` prints `FACTORY_MODE=invalid` (exit 0) with the reason on stderr;
+    in a worker this is `halt`. No worker variable set: `FACTORY_MODE=off` from the
+    shell with no Python. A missing in/ file the factory path needs (issue.md, review-context.env,
+    pr-feedback.md): the fence prints `FACTORY_INPUT_MISSING=<file>` and `factory
+    context invalid; stopping`. A journal section without this job''s marker at build
+    or later fails the stage (`spec_marker_missing section=<heading>`). `flow.factory.enabled`
+    unset or unreadable: the off-mode live-job guard does not run and prints nothing;
+    enabled with no live job for the issue: nothing is printed. The status call refused
+    or failing while enabled: `factory: unavailable (<reason>)` and the command goes
+    on. A journal dir outside the main checkout: the spec stage fails `journal_dir_outside_checkout`.'
+  - '**Missing context** — (cont.) A `journal.dir` set only in the main checkout''s
+    local settings file: the spec stage fails with `spec_marker_missing section=##
+    Specification journal=<path>` naming the path the engine read. A wrapper call
+    whose working directory is inside a job clone (marked by `flow.factoryClone` in
+    the clone''s `.git/config`) does not read a probe record there: `FACTORY_REFUSED=job_clone`,
+    or for `await` and `context --mode` the factory of `FLOW_FACTORY_MAIN`. No identity
+    in the person''s git config: `finalize_failed` naming git''s error.'
+  interface_contracts:
+  - '`flow-factory.sh context --mode` prints exactly one line `FACTORY_MODE=on|off|invalid`
+    and exits 0 for every outcome; on `invalid` the first failed check is named on
+    stderr as `flow-factory.sh context: check failed: <check>`, with checks `variables`,
+    `job_key`, `factory_dir`, `job`, `io`, `lease`, `worktree`, `toplevel`, `FLOW_FACTORY_JOB_KEY`,
+    `FLOW_FACTORY_ISSUE`, `FLOW_FACTORY_BRANCH`, `FLOW_FACTORY_GOAL_ID`, or a wrapper
+    refusal reason. `off` exactly when none of `FLOW_FACTORY_JOB`, `FLOW_FACTORY_DIRECTIVE`,
+    `FLOW_FACTORY_IO` is set (`_flow_factory_caller.WORKER_VARS`).'
+  - '`bin/flow-ask-policy.sh` prints one of `attended`, `autonomous`, `halt`; `halt`
+    only in a worker; exit 2 only outside a worker, with its existing meaning.'
+  - '`ASK_POLICY_BLOCK` output: `### Ask Policy`, `ASK_POLICY=<attended|autonomous|halt>`,
+    and on halt one more line `factory context invalid; stopping`. `RESUME_QUESTIONS_BLOCK`
+    on halt prints `ASK_POLICY=halt` and that line and no `STATE=`/`QUESTION=` line.'
+  - '`hooks/scripts/ask-policy.sh` in a worker: always `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":<reason>}}`,
+    exit 0, with the one fixed reason text of design-step.md D-05, and no call to
+    any program.'
+  - 'Changed fences branch three ways on the `flow-worker-mode.sh` output: `FACTORY_MODE=off`
+    runs the ordinary path and prints nothing new; `FACTORY_MODE=on` prints that line
+    first after any header; anything else prints `factory context invalid; stopping`
+    and stops, except that with no worker variable set an empty or unreadable answer
+    runs the ordinary path.'
+  - 'New executed scripts: `bin/flow-worker-mode.sh` (no arguments; execs `flow-factory.sh
+    context --mode`) and `bin/flow-live-job.sh <issue>` (prints nothing, the live-job
+    stop line, or `factory: unavailable (<reason>)`). No new or changed fence text
+    holds `flow-factory`, `_flow_factory` or `/factory`.'
+  - '`flow-review-exceptions.sh --base-oid <oid> --base-ref <name>` and `flow-pr-linked-issue.sh
+    --linked-issue <n>`: passed only by the factory branch of a fence; the scripts
+    read no environment override.'
+  - 'Job marker line: `<!-- flow-factory job=<job key> -->` as the first non-blank
+    line under `## Specification`, `## Factory criteria` and `## Design`. The spec
+    stage writes all three, every run, and runs the design step every time, so `##
+    Design` always has a body.'
+  - 'spec_hash: 64 lower-case hex, sha256 of the text design-step.md D-07 defines;
+    approvals name a prefix of at least 12.'
+  - 'New job.json fields (schemas/v1/factory-job.schema.json, each nullable): `spec_hash`
+    (64 hex), `spec_commit` (40 or 64 hex), `spec_risk` {intake, check, effective},
+    `spec_approval` {spec_hash, channel, at, head}, `spec_changed_unapproved` (boolean),
+    `goal_freeze` {sha256, commit}, `spec_file` (string), `probe_scratch` (boolean,
+    set only by the probe''s scratch job), `criteria_unjudged` (40 or 64 hex: the
+    last commit whose criteria the spec stage wrote, set by row 20 when a build changed
+    the criteria on a job that needs no approval and the field is still null; no later
+    build changes or clears it; design-step.md D-34).'
+  - 'New settings keys under `flow.factory`: `spec.maxRounds` (integer >= 1, default
+    3), `specApproval` (`high`|`all`, default `high`), `resolve.nonTrivial` (`park`|`soft`,
+    default `park`). Spec stage `allowedTools` default `["Bash","Read","Write","Glob","Grep","Skill"]`.'
+  - 'out/pr.md and out/files.txt formats: design-step.md D-10 and D-11; `in/review-context.env`
+    and `in/pr-feedback.md` formats: references/flow-factory.md (new).'
+  - 'Post-stage failure details (launcher result `detail`): `branch_moved <head>`,
+    `index_flags <paths>`, `finalize_failed <error>`, `tree_dirty <paths>` (with `
+    expected_journal=<path>` when a dirty `issue-<N>.md` is not the engine''s journal
+    path), `config_path_written <paths>`, `risk_check_failed exit=<n>` or `risk_check_failed
+    no_risk_line`, `stage_committed <paths>`, `stage_checks_failed <type>`, `blob_too_large
+    <path>`, `spec_marker_missing section=<h>` (with ` journal=<path>` when the journal
+    blob is absent at HEAD), `design_empty`, `spec_too_long`, `notice_unstable`, `spec_hash_unrecorded`,
+    `journal_dir_outside_checkout`, `files_txt_invalid line=<n>`, `files_txt_missing`,
+    `pr_md_invalid <why>`, `pr_md_missing`, `spec_changed_in_open_pr`, `build_no_commits`,
+    `goal_not_active <status>`, `goal_not_achieved verdict=<FAIL|NEEDS-HUMAN-REVIEW>`,
+    `goal_not_achieved verdict=unavailable'
+  - '(cont.) reason=<exit=<n>|launcher_timeout|is_error|no_overall|reply_too_large|reply_shape|input_refused>`,
+    `verdict_spec_mismatch`, `verdict_no_criteria`, `verdict_bundle_missing`, `verdict_bundle_invalid
+    <why>`, `verdict_holdout_missing`, `verdict_holdout_invalid <why>` (`<why>`: `link`,
+    `not_regular`, `too_large`, `unreadable (<error>)`, `not_utf8`, and `no_criterion`
+    or `empty`), `verdict_head_moved`, `verdict_record_failed <why>` (`timeout`, `goal_changed`
+    when the recorded goal is not the judged one plus its lifecycle, or the first
+    error line of the script or of git), `goal_branch_mismatch`, `review_body_missing`,
+    `review_body_invalid`, `resolution_missing`, `resolution_invalid`, `replies_invalid
+    line=<n>`.'
+  - 'Engine git: every call runs with `GIT_NO_REPLACE_OBJECTS=1`.'
+  - '`in/review-context.env` is read by fences with a `while IFS=''='' read -r` loop
+    over the D-24 names, never sourced.'
+  - 'Clone marker: `flow.factoryClone=issue-<N>` in a clone''s `.git/config`, written
+    by prepare; the wrapper''s and the Python cwd lookups treat such a repository
+    as having no factory (`FACTORY_REFUSED=job_clone` where a factory is required;
+    await and `context --mode` then use `FLOW_FACTORY_MAIN`''s).'
+  - 'out/replies.jsonl: one JSON object per line `{"comment_id": <positive integer>,
+    "body_file": "replies/<name>"}`, the body file a regular file under out/replies/,
+    UTF-8, at most 65,536 bytes, one or more non-blank lines; out/replies/ is removed
+    with the rework files at every launch; out/review-body.md and out/resolution.md:
+    UTF-8, at most 65,536 bytes, one or more non-blank lines.'
+  - 'Finalize commit: `commit --only` of the allowed paths, with the identity and
+    signing of the worker''s own commits (`<jobs.gh_dir(io_dir)>/gitconfig`, written
+    by `write_gh_config` on every launch), no trailer.'
+  - '`flow-factory.sh status --json --issue N` lists only that issue''s job, with
+    its `spec_file` and `spec_commit`; refusal lines and exits as `status` today.'
+  - '`flow-risk-check.sh --settings-ref <ref>` reads the project settings at `<ref>`
+    for every setting it reads; output lines unchanged; a ref that does not resolve
+    gives `STATE=unavailable` and `RISK=unknown`.'
+  - Launch refusal `FACTORY_REFUSED=prompt_unfilled stage=<s> placeholder=<name>`,
+    exit 5, `not_started_reason` `prompt_unfilled`. A config-loading file in the clone
+    at launch keeps 1c's refusal `FACTORY_REFUSED=worker_config_loading ... path=<p>`.
+    An io folder whose `out` is a link or not a folder is refused `FACTORY_REFUSED=out_dir_refused
+    directive=<did> path=<io>/out reason=<why>`, exit 5, `launch_not_started` reason
+    `out_dir_refused`.
+  - 'Allowed paths a stage may leave: spec, `<journal dir>/issue-N.md` only; every
+    other stage, that path and `<runtime dir>/goals/<goal id>.goal.yaml`.'
+  - '`resume.prompt.md` gains two lines, each dropped when empty: one filled when
+    the launcher removed out/ files before a resume (the files were removed and must
+    be written again), and one filled when `in/verdict-feedback.md` exists (the verdict
+    judge did not pass the last attempt; its reply is in that file).'
+  - 'Build evidence files (design-step.md D-28): `out/verdict-bundle.md` (references/evidence-bundle-format.md
+    shape, UTF-8, at most 262,144 bytes, one or more `## Criterion ` lines) and `out/verdict-holdout.md`
+    (UTF-8, at most 65,536 bytes, one or more non-blank lines, `none` when holdout
+    found nothing), removed at every build launch.'
+  - '(cont.) The engine judges them with the criteria it reads from the marked `##
+    Factory criteria` of the journal at `job.spec_commit` (every `- [ ]`, `- [x]`
+    and `- [X]` item), runs `flow-judge.sh --judge verdict` from the main checkout,
+    counts a PASS only from a reply of the shape references/verdict-output-format.md
+    fixes, and on PASS alone moves the goal `active` → `achieved` with its own commit
+    `chore(flow): record goal verdict for #N`, made from git objects with the worker''s
+    identity and signing and moved onto the job branch only from the judged head;
+    goal_freeze names that commit and the sha256 of the goal file the engine wrote
+    (the result''s `verdict.commit` and `verdict.goal_sha256`), which the engine checked
+    against the commit''s blob before the branch moved, never read again from the
+    clone''s object store.'
+  - '(cont.) The build result gains `verdict` `{overall: PASS|FAIL|NEEDS-HUMAN-REVIEW|unavailable,
+    detail, charged_usd, criteria_changed, criteria_commit, judged_head, commit, goal_sha256}`,
+    added to `$defs/result` in schemas/v1/factory-directive.schema.json; the judge''s
+    cost is charged as its own run (a `cost.runs` entry and a `charge` event with
+    basis `verdict_judge`, a new value of `$defs/charge`''s `basis` enum in schemas/v1/factory-job.schema.json)
+    to `cost.usd_total` and `cost.stage_usd.build`, so `flow-factory.sh rebuild` keeps
+    it; one verdict call can take a build attempt above the stage budget. After a
+    FAIL or NEEDS-HUMAN-REVIEW the next launch''s `in/verdict-feedback.md` holds the
+    judge''s reply, quoted and capped at 65,536 bytes; a PASS, or a new build of the
+    job, removes it.'
+  - (cont.) Every handler that records a spec_hash records `spec_commit` with it;
+    rows 20b and 20c record both and post the spec-approval notice; row 20c's notice
+    says that the build was judged against the criteria at `verdict.criteria_commit`
+    and that after approval the job builds again and that build is judged against
+    the approved criteria. In a worker (any of the three variables set) `flow-goal-stop.sh`
+    allows every stop on the warn path and does not call `flow-goal-evaluator.sh`.
+  - 'Transition table, both copies (design-step.md D-34): new row 20c (from build,
+    `stage_succeeded`, guard `spec_change_needs_approval` true and `build_criteria_changed`
+    true, to `needs_spec_approval`, precedence 52, `resume_state` build; effects:
+    goal_freeze from the build, the new spec_hash with its spec_commit, the spec-approval
+    notice, fresh attempts); new fact `build_criteria_changed` (the marked criteria
+    items, without their boxes, at the clone''s HEAD when the pass runs differ from
+    those at the result''s `verdict.criteria_commit`; false when the result has no
+    `verdict`); row 15''s `resume_from` gains 20c; row 20 gains the effect "from build:
+    record criteria_unjudged". Row 20b from a build applies only when the criteria
+    items are unchanged. The build after a row-20c approval runs within what is left
+    of the build-stage budget and pauses `stage_budget_exhausted` when nothing is
+    left.'
+  - 'Worker `--settings` file holds `"attribution": {"commit": "", "pr": ""}`.'
+  - 'P1 record parts `factory_mode`, `gh_unanswered`, `commit_attribution` (over every
+    commit P1''s runs made), `pr_md`, `start_branch`, `start_goal` (the goal file
+    in the working tree after the start run, tracked or not), `no_ask`, each `go|no-go|not_run|deferred`
+    with a reason, and `leftover_paths` judged go or no-go against the paths a factory
+    stage may leave; evidence `facts.json` field `plugin_tree`: lower-case hex sha256
+    of the five 40-hex tree ids `git rev-parse HEAD:plugins/flow/{bin,commands,hooks,skills,templates}`
+    in that order, each followed by LF, in the repository that holds the copied plugin.'
+  risk_map:
+  - area: which variables mark a worker
+    plausible_wrong_version: the fast path and ask policy test only `FLOW_FACTORY_JOB`
+      and `FLOW_FACTORY_DIRECTIVE`, as the wrapper does today
+    discriminating_check: 'only `FLOW_FACTORY_IO=/x` set, repository settings `autonomous:
+      false` → right: `flow-ask-policy.sh` prints `halt`, `context --mode` prints
+      `FACTORY_MODE=invalid`; wrong: `attended` and `FACTORY_MODE=off`'
+  - area: context --mode job binding
+    plausible_wrong_version: the job is taken from the variables (or "the one writable
+      live job") without the toplevel and lease checks
+    discriminating_check: 'a live job issue-7 with lease for directive D, all eight
+      variables set to its values, cwd the main checkout → right: `FACTORY_MODE=invalid`,
+      stderr `check failed: toplevel`; wrong: `FACTORY_MODE=on`. Twin: cwd the clone,
+      lease `revoked_at` set → right: invalid (`lease`); wrong: on'
+  - area: spec_hash input text
+    plausible_wrong_version: hashes the whole journal file, the working tree, keeps
+      the capture date, or drops every line that starts like a capture line
+    discriminating_check: 'commit A with the three marked sections; commit B = A plus
+      one front-matter artifact appended and the Specification rewritten with the
+      same body and a new capture date → right: hash(A) == hash(B), row 20 (no 20b);
+      wrong: hashes differ. Twin: commit C = A plus a line `_Captured by x on 2026-12-05.
+      The service stores passwords in plain text.` in `## Specification` → right:
+      hash(C) != hash(A); wrong (drop every such line): equal. Twin: the working tree
+      edited after commit A, not committed → right: the recorded hash equals hash(A)'
+  - area: approval hash comparison
+    plausible_wrong_version: compares with the hash recorded when the job first parked,
+      or accepts any prefix length
+    discriminating_check: 'job parks with hash H1, a redraft (row 16) gives H2 and
+      a new park; `approve-spec --spec-hash <first 12 of H1>` → right: refused (row
+      15s, `spec_hash_old`), job stays; wrong: released into build. Twin: 11 hex digits
+      of H2 → right: refused by the parser; wrong: released'
+  - area: allowed-paths check after a stage
+    plausible_wrong_version: 'counts only tracked changes, or matches the allowed
+      journal path by a prefix: the stem (`issue-1` also matching `issue-12.md`) or
+      the whole allowed path (`issue-1.md` also matching `issue-1.md.orig`)'
+    discriminating_check: 'job for issue 1 whose stage leaves `.decisions/issue-12.md`
+      modified, or an untracked `notes.txt` → right: `stage_failed` with `tree_dirty
+      .decisions/issue-12.md` (or `notes.txt`), then row 39d; wrong: finalize commits
+      it and the stage succeeds. Twin: `.decisions/issue-1.md.orig` left → right:
+      `tree_dirty .decisions/issue-1.md.orig`'
+  - area: who moves a build's goal to achieved
+    plausible_wrong_version: the worker's own `achieved` goal is accepted, as start.md's
+      `GOAL_EVALUATE_BLOCK` would leave it
+    discriminating_check: 'a build whose worker commits valid evidence files and leaves
+      the goal `achieved`, judge stand-in set to PASS → right: `stage_failed` with
+      `goal_not_active achieved` and no judge call; wrong: `stage_succeeded`'
+constraints:
+  tdd_required: true
+  require_all_pass: true
+  no_calendar_estimates: true
+  no_tier3_without_confirmation: true
+evaluator:
+  type: deterministic
+  command: /flow:goal evaluate
+  judge_agent: goal-evaluator-judge
+  evidence_bundle_format: plugins/flow/references/evidence-bundle-format.md
+  denied_context:
+  - implementation_rationale
+  - self_review_findings
+continuation:
+  mode: flow_managed
+  on_incomplete: continue_next_activity
+  on_blocked: six_field_escalation
+  on_complete: mark_achieved
+  max_iterations: 20
+lifecycle:
+  status: waiting_for_user
+  current_phase: code
+  current_activity: build waves (paused so the Stop hook runs no criteria commands;
+    resume before final evaluation)
+  turns_evaluated: 1
+  last_evaluation:
+    result: incomplete
+    reason: paused by user choice during the build waves (q-20261205T125014Z-29d723)
+    at: '2026-12-05T14:17:33Z'

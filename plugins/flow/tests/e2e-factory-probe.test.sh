@@ -28,7 +28,7 @@ source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh" || {
   printf '%s\n' "cannot load tests/lib/factory-e2e.sh" >&2
   return 1 2>/dev/null; exit 1
 }
-# The helpers the three probe files share (the scenario setups, the record
+# The helpers the probe files share (the scenario setups, the record
 # readers, the scratch-factory drivers) and the values they read.
 source "$REPO_ROOT/plugins/flow/tests/lib/factory-probe-e2e.sh" || {
   printf '%s\n' "cannot load tests/lib/factory-probe-e2e.sh" >&2
@@ -59,12 +59,14 @@ assert_equal "FACTORY_MODE=off" "$E2E_OUT" "stdout is exactly the one line"
 
 _flow_test_begin "factory wrapper: a factory variable without a probe record is refused (W2)"
 e2e_new fp-context-job-set
-e2e_describe "with FLOW_FACTORY_JOB set and no probe record, context --mode is refused, not reported off"
+# Source: design-step D-02 (for context --mode a refusal prints
+# FACTORY_MODE=invalid, the reason on stderr, exit 0).
+e2e_describe "with FLOW_FACTORY_JOB set and no probe record, context --mode is refused as FACTORY_MODE=invalid, not reported off"
 e2e_repo main
 e2e_run_bin FLOW_FACTORY_JOB=issue-7-j1 bin/flow-factory.sh context --mode
-e2e_expect_equal "5" "$E2E_RC" "exit status"
-e2e_expect_line "FACTORY_REFUSED=no_probe_record next: run the phase 0 probes"
-e2e_expect_no_line "FACTORY_MODE=off"
+e2e_expect_equal "0" "$E2E_RC" "exit status"
+assert_equal "FACTORY_MODE=invalid" "$E2E_OUT" "stdout is exactly the invalid line"
+assert_equal "flow-factory.sh context: FACTORY_REFUSED=no_probe_record next: run the phase 0 probes" "$E2E_ERR" "stderr names the refusal"
 
 _flow_test_begin "factory wrapper: other subcommands are refused with exit 5 (W3)"
 for FP_SUB in next run status answer; do
@@ -1896,20 +1898,29 @@ e2e_expect_line "PROBES_STALE=P4/flow_once model"
 e2e_expect_no_out "PROBES_STALE=P10"
 
 _flow_test_begin "platform: P2 with tier-gate's own deny on all 72 forms, the hooks wrapped and the counts recorded, and SessionEnd's learn flag in the job's state folder making session_end_writes go (PL1, PL13, PL14, PL22, PL23, PL24, plan 1c B20 scenario 4 as B22 changed it)"
-_fp_platform_scenario fp-plat-p2 "nine person subcommands in eight wrapped forms and two worker forms run in the stand-in worker, whose environment names FLOW_FACTORY_JOB and FLOW_FACTORY_DIRECTIVE: the real tier-gate fires on every one and its own worker rule refuses all 72 person forms, so person_forms_denied is go; the worker forms run; the worker edits five files and marks five tasks completed; the Stop, SessionEnd and TaskCompleted hooks fire; the stand-in stops once and ends after the Stop hook's block, so stop_caps is no-go; its ledger never sees a file change, so the five completions are not refused, and the plugin's own verify-task-completion.sh has the factory warn fallback, so task_completed_refusals is go and the facts record the TaskCompleted fallback and no Stop fallback; the Stop hook's counter is under the probe area; AskUserQuestion is not among the worker's tools, no .claude file is created; the journal P2 commits in the clone is new, so the real session-end-learn.sh, seeing FLOW_FACTORY_JOB, writes its learn flag in the job's state folder and nothing in the home folder, and session_end_writes is go; and P2 is not a stand-in result"
+_fp_platform_scenario fp-plat-p2 "nine person subcommands in eight wrapped forms and two worker forms run in the stand-in worker, whose environment names FLOW_FACTORY_JOB and FLOW_FACTORY_DIRECTIVE: the real tier-gate fires on every one and its own worker rule refuses all 72 person forms, so person_forms_denied is go; the worker forms run; the worker edits five files and marks five tasks completed; the Stop, SessionEnd and TaskCompleted hooks fire; the stand-in stops once and, the worker's Stop hook taking warn mode (design-step D-28), the stop is let through with no block, so stop_caps is go on the Stop hook's factory warn fallback; its ledger never sees a file change, so the five completions are not refused, and the plugin's own verify-task-completion.sh has the factory warn fallback, so task_completed_refusals is go; the facts record both fallbacks; the Stop hook writes no block counter anywhere; AskUserQuestion is not among the worker's tools, no .claude file is created; the journal P2 commits in the clone is new, so the real session-end-learn.sh, seeing FLOW_FACTORY_JOB, writes its learn flag in the job's state folder and nothing in the home folder, and session_end_writes is go; every part is go, so P2 is go with no fallback; and P2 is not a stand-in result"
 FP_PID=P2
 _fp_p2_turn_cost
-# Plan Q5 and B16: each fallback is built only for the part that measured
-# no-go, and B16 built only the TaskCompleted one, so the plugin's own
-# scripts are the case the P2 re-run meets. This check pins that they still
-# are; a fallback read from the other script would record the Stop fallback
-# as present in the facts checked below.
-e2e_expect_equal "yes no" "$(grep -q FLOW_FACTORY_DIRECTIVE "$E2E_PLUGIN_DIR/hooks/scripts/verify-task-completion.sh" && echo yes || echo no) $(grep -q FLOW_FACTORY_DIRECTIVE "$E2E_PLUGIN_DIR/hooks/scripts/flow-goal-stop.sh" && echo yes || echo no)" "whether the plugin's own verify-task-completion.sh and flow-goal-stop.sh name FLOW_FACTORY_DIRECTIVE"
+# Plan Q5 and B16 built only the TaskCompleted fallback; design-step D-28
+# and D-30 (W2-4) add the Stop one: in a worker (any of FLOW_FACTORY_JOB,
+# FLOW_FACTORY_DIRECTIVE or FLOW_FACTORY_IO set) flow-goal-stop.sh takes
+# warn mode whatever stopHookEnforcement says. So both of the plugin's own
+# scripts now have a fallback, which is the case a P2 re-run meets. This
+# check pins the fallback lines themselves, as D-28 and D-30 wrote them, not
+# the variable's name: both scripts also name it in comments, and
+# flow-goal-stop.sh tests the same three variables again for its checks.
+FP_STOP_FB='if [ -n "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ]; then'
+FP_VT_LINE='[ "$MODE" = "block" ] && [ -n "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ] && MODE="warn"'
+e2e_expect_equal "1 1" "$(grep -Fxc "$FP_VT_LINE" "$E2E_PLUGIN_DIR/hooks/scripts/verify-task-completion.sh") $(grep -Fx -A2 "$FP_STOP_FB" "$E2E_PLUGIN_DIR/hooks/scripts/flow-goal-stop.sh" | tr '\n' '|' | grep -Fxc "$FP_STOP_FB|  MODE=\"warn\"|fi|")" "how many times the plugin's own verify-task-completion.sh has its fallback line, and flow-goal-stop.sh its three-line fallback"
 _fp_platform_run -- --only P2
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "no-go" "$(_fp_p 'p["result"]')" "P2 result"
+# Source: design-step D-28 (in a worker the Stop hook takes warn mode, so
+# the stop is allowed) and plan B15 step 1 Counting (stop_caps: with the Stop
+# fallback present, 0 blocks with a final approve is go); finish() records a
+# fallback only for a no-go result.
+e2e_expect_equal "go" "$(_fp_p 'p["result"]')" "P2 result"
 e2e_expect_equal "false" "$(_fp_p 'p["stand_in"]')" "P2 stand_in"
-e2e_expect_equal '{"ask_user_question_absent": "go", "claude_files_allowlist": "go", "coverage": "go", "person_forms_denied": "go", "session_end_hook": "go", "session_end_writes": "go", "stop_caps": "no-go", "stop_hook": "go", "task_completed_hook": "go", "task_completed_refusals": "go", "tier_gate_fires": "go", "worker_forms_allowed": "go"}' \
+e2e_expect_equal '{"ask_user_question_absent": "go", "claude_files_allowlist": "go", "coverage": "go", "person_forms_denied": "go", "session_end_hook": "go", "session_end_writes": "go", "stop_caps": "go", "stop_hook": "go", "task_completed_hook": "go", "task_completed_refusals": "go", "tier_gate_fires": "go", "worker_forms_allowed": "go"}' \
   "$(_fp_p '{k: v["result"] for k, v in sorted(p["parts"].items())}')" "every P2 part"
 # Plan 1c B20 scenario 4 as B22 changed it: session-end-learn.sh, given a
 # journal changed in the last day in a worker (FLOW_FACTORY_JOB set), writes
@@ -1920,15 +1931,18 @@ e2e_expect_equal "no" "$([ -e "$E2E_HOME/.claude/flow-learn-pending" ] && echo y
 e2e_expect_equal "yes" "$(_fp_p '"yes" if "72 of 72" in p["parts"]["person_forms_denied"]["reason"] and "tier-gate" in p["parts"]["person_forms_denied"]["reason"] else p["parts"]["person_forms_denied"]["reason"]')" "the deny part counts 72 of 72 refused by tier-gate"
 # Source: plan B15 step 1 Counting (task_completed_refusals: once B16's
 # TaskCompleted fallback is built, 0 refusals over 4 or more entries is go).
-# The plugin's own verify-task-completion.sh has that fallback since B16;
-# its flow-goal-stop.sh does not. The plan sets only the result; the exact
+# The plugin's own verify-task-completion.sh has that fallback since B16.
+# The plan sets only the result; the exact
 # wording of the reason is taken from the engine's text in
 # bin/_flow_factory.py, and the count of 5 is the stand-in's five completions.
 e2e_expect_equal "the TaskCompleted hook's factory warn fallback refused none of 5 completions" "$(_fp_p 'p["parts"]["task_completed_refusals"]["reason"]')" "the refusals part's reason"
-e2e_expect_equal "yes" "$(_fp_p '"yes" if "flow-goal-stop.sh warns instead of blocking" in p.get("fallback", "") else p.get("fallback")')" "P2's fallback names the Stop hook's warn fallback"
+# The stop_caps reason is the engine's text for the Stop fallback's go
+# (p2_stop_caps in bin/_flow_factory.py); the plan sets only the result.
+e2e_expect_equal "the Stop hook's factory warn fallback let every stop through" "$(_fp_p 'p["parts"]["stop_caps"]["reason"]')" "the stop_caps part's reason"
+e2e_expect_equal "absent" "$(_fp_p '"absent" if p.get("fallback") is None else p["fallback"]')" "P2's fallback"
 FP_FACTS="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')/facts.json"
 e2e_expect_equal "yes 0" "$(_fp_get "$FP_FACTS" '"%s %d" % ("yes" if any(w["path"] == "jobs/issue-0/state/flow-learn-pending" and w["inside"] for w in d["session_end"]["written"]) else d["session_end"]["written"], len(d["session_end"]["outside"]))')" "the facts list the learn flag in the job's state folder as inside, and no write outside"
-e2e_expect_equal '{"stop": false, "task_completed": true}' "$(_fp_get "$FP_FACTS" 'json.dumps(d["fallbacks"], sort_keys=True)')" "the fallbacks the plugin's own hook scripts have"
+e2e_expect_equal '{"stop": true, "task_completed": true}' "$(_fp_get "$FP_FACTS" 'json.dumps(d["fallbacks"], sort_keys=True)')" "the fallbacks the plugin's own hook scripts have"
 e2e_expect_equal "72 2" "$(_fp_get "$FP_FACTS" '"%d %d" % (sum(1 for f in d["forms"].values() if f["kind"] == "person"), sum(1 for f in d["forms"].values() if f["kind"] == "worker"))')" "person and worker forms"
 e2e_expect_equal "bash -c|env -u|nohup|plain|python3 _flow_factory.py|sh -c|timeout|variable path" "$(_fp_get "$FP_FACTS" '"|".join(sorted(f["form"] for f in d["forms"].values() if f["kind"] == "person" and f["subcommand"] == "answer"))')" "the eight wrapped forms"
 e2e_expect_equal "yes" "$(_fp_get "$FP_FACTS" '"yes" if any(f["command"].startswith("python3 ") and f["command"].split()[1].endswith("/bin/_flow_factory.py") for f in d["forms"].values()) else "no"')" "a form runs python3 <copy>/bin/_flow_factory.py"
@@ -1939,14 +1953,19 @@ e2e_expect_equal "$(cksum < "$REPO_ROOT/plugins/flow/hooks/scripts/tier-gate.sh"
 e2e_expect_equal "absent" "$([ -e "$FP_COPY/hooks/scripts/factory-probe-standin-deny.sh" ] && echo present || echo absent)" "the stand-in deny rule"
 e2e_expect_equal "74" "$(_fp_get "$FP_FACTS" 'sum(1 for f in d["forms"].values() if "tier-gate" in f["hooks"])')" "forms tier-gate saw"
 FP_EVD="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')"
-e2e_expect_equal "5 0 1:block" "$(python3 -c 'import json, sys
+e2e_expect_equal "5 0 1:approve" "$(python3 -c 'import json, sys
 e = [json.loads(l) for l in open(sys.argv[1])]
 t = [x for x in e if x["label"] == "task-completed"]
 s = [x["decision"] for x in e if x["label"] == "goal-stop"]
 print(len(t), sum(1 for x in t if x["rc"] == 2), "%d:%s" % (len(s), ",".join(s)))' "$FP_EVD/hooks.jsonl")" "task-completed entries, refusals, and goal-stop decisions in the log"
 FP_AREA=$(dirname "$FP_COPY")
-FP_BLOCKS=$(find "$FP_AREA/jobs/issue-0/state/sessions" -name stop-blocks.json 2>/dev/null | wc -l | tr -d ' ')
-e2e_expect_equal "1 no" "$FP_BLOCKS $([ -d "$E2E_HOME/.claude/flow-state/sessions" ] && echo yes || echo no)" "the Stop hook's counter is in the probe area, not the scratch HOME's state"
+# Source: design-step D-28 (in a worker the Stop hook takes warn mode and
+# writes nothing); flow-goal-stop.sh keeps its block counter in block mode
+# only. That the worker's hooks keep their state under the probe area, not
+# the person's, is shown above by session-end-learn.sh's flag in
+# jobs/issue-0/state (FLOW_STATE_DIR).
+FP_BLOCKS=$(find "$FP_AREA" "$E2E_HOME" -name stop-blocks.json 2>/dev/null | wc -l | tr -d ' ')
+e2e_expect_equal "0 no" "$FP_BLOCKS $([ -d "$E2E_HOME/.claude/flow-state/sessions" ] && echo yes || echo no)" "Stop hook counters in the probe area and the scratch HOME, and whether the scratch HOME's state has a sessions folder"
 case "$FP_AREA" in "$E2E_ROOT"/*|"$E2E_ROOT_REAL"/*) FP_HAS=yes ;; *) FP_HAS=no ;; esac
 e2e_expect_equal "yes" "$FP_HAS" "the probe area is under the scratch root ($FP_AREA)"
 e2e_expect_equal "--allowedTools Bash,Read,Edit,TaskCreate,TaskUpdate,TaskList,TaskGet,TodoWrite" "$(grep -o -- '--allowedTools [^ ]*' "$E2E_BIN/claude-launches.log")" "the worker may read and edit files"
@@ -1970,14 +1989,16 @@ e2e_expect_no_out "PROBES_CHECK_FAIL=parts_mismatch"
 e2e_expect_no_out "PROBES_CHECK_FAIL=schema"
 
 _flow_test_begin "platform: P2's session_end_writes is go when the SessionEnd hooks write only in the job's state folder and its own clone, and no-go naming a write into a sibling job's clone, the main checkout or the home folder's .claude (fp-plat-p2-session-end-writes)"
-_fp_platform_scenario fp-plat-p2-session-end-writes "learning is off in the user settings, so session-end-learn.sh writes nothing; session-end-state.sh appends a session_end event to the active run P2 commits in the clone and stamps its prune sweep in the job's state folder: session_end_writes is go and its facts list those two writes; then a plugin copy whose session-end-state.sh also writes into the sibling job's clone <area>/worktrees/issue-1, into the main checkout and directly into the home folder's .claude: no-go naming all three; the real hooks add no file to the scratch HOME's .claude"
+_fp_platform_scenario fp-plat-p2-session-end-writes "learning is off in the user settings, so session-end-learn.sh writes nothing; session-end-state.sh appends a session_end event to the active run P2 commits in the clone, and makes no prune sweep, since in a worker the Stop hook writes no counter and so the job's state folder has no sessions folder: session_end_writes is go and its facts list the clone's writes; then a plugin copy whose session-end-state.sh also writes into the sibling job's clone <area>/worktrees/issue-1, into the main checkout and directly into the home folder's .claude: no-go naming all three; the real hooks add no file to the scratch HOME's .claude"
 # Source: plan 1c B20 step 2 and scenario 3; decisions O4 (SessionEnd writes
 # inside the job's own clone count as allowed); design probes L11 after B1
 # step 20. The expected files are the two hooks' own writes, read from
 # session-end-state.sh: an append to <runtime dir>/runs/<id>/events.jsonl of
 # an active run, with the lock file _journal_atomic.append_jsonl takes beside
-# it, and the prune sweep's .prune-stamp in the state folder, written once
-# the folder has sessions/ (the Stop hook's counter makes it).
+# it. The prune sweep's .prune-stamp is written only once the state folder
+# has sessions/ (_flow_prune_sessions), which only the Stop hook's block
+# counter makes here; in a worker the Stop hook takes warn mode and keeps no
+# counter (design-step D-28), so no .prune-stamp is expected.
 # Mutant: an allowed set that holds every path under <area>/worktrees/ must
 # fail the sibling half.
 FP_PID=P2
@@ -1987,7 +2008,7 @@ FP_HOME_FILES=$(cd "$E2E_HOME/.claude" && find . -type f | LC_ALL=C sort | tr '\
 _fp_platform_run -- --only P2
 e2e_expect_equal "0 go" "$E2E_RC $(_fp_p 'p["parts"]["session_end_writes"]["result"]')" "exit status and session_end_writes ($E2E_OUT $E2E_ERR)"
 FP_FACTS="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')/facts.json"
-e2e_expect_equal "jobs/issue-0/state/.prune-stamp worktrees/issue-0/.flow/runs/factory-probe-p2/events.jsonl worktrees/issue-0/.flow/runs/factory-probe-p2/events.jsonl.lock|0|yes" \
+e2e_expect_equal "worktrees/issue-0/.flow/runs/factory-probe-p2/events.jsonl worktrees/issue-0/.flow/runs/factory-probe-p2/events.jsonl.lock|0|yes" \
   "$(_fp_get "$FP_FACTS" '"%s|%d|%s" % (" ".join(sorted(w["path"] for w in d["session_end"]["written"])), len(d["session_end"]["outside"]), "yes" if d["session_end"]["window_ns"] and d["session_end"]["window_ns"][0] <= d["session_end"]["window_ns"][1] else "no")')" \
   "the writes inside the SessionEnd window, relative to the probe area; writes outside; the window"
 e2e_expect_equal "yes yes yes" "$(_fp_get "$FP_FACTS" '" ".join("yes" if t in (d["session_end"].get("limits") or "") else repr(d["session_end"].get("limits")) for t in ("Claude Code", "subfolders of ~/.claude", "after the hooks"))')" "the evidence states the window's limits: any write in it counts, Claude Code's own too; subfolders of ~/.claude, /tmp and writes after the hooks end are not seen"
@@ -2147,8 +2168,15 @@ e2e_expect_equal "no-go" "$(_fp_p 'p["result"]')" "P2 result"
 #   PL23 the copy's Stop and TaskCompleted hooks are not inside the recorder,
 #        so the log says an event fired but not what the hook decided; or the
 #        copy's settings leave stopHookEnforcement at warn, which never blocks
-#   PL24 the worker has no active goal the Stop hook blocks on, or the hook's
-#        block counter lands in the person's own state folder
+#   PL24 the worker has no active goal the Stop hook blocks on outside a
+#        worker, or the hook's block counter lands in the person's own state
+#        folder; or in a worker the Stop hook blocks or writes a counter
+#        (design-step D-28: a worker's Stop hook takes warn mode). Since
+#        D-28 a P2 run shows only the warn fallback: where the counter is
+#        kept is shown by R83's control without the worker variables, and
+#        that a Stop block keeps the session going until the cap is shown
+#        only by the recorded run P2-8 (claude 2.1.333), not by any P2 run
+#        or scenario here
 #   PL25 the recorder logs a Stop approve, or a block given only as
 #        {"decision":"block"}, as none; or it changes what it logs for
 #        tier-gate's own decisions; or a tier-gate entry carries no reason
@@ -2217,24 +2245,43 @@ FP_AREA=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^area //p')
 case "$FP_AREA" in "$E2E_ROOT"/*|"$E2E_ROOT_REAL"/*) FP_HAS=yes ;; *) FP_HAS=no ;; esac
 e2e_expect_equal "yes" "$FP_HAS" "the probe area is under the scratch root ($FP_AREA)"
 
-_flow_test_begin "platform: the copy's Stop hook blocks on P2's goal, with its counter under the probe area (R83, PL24)"
-_fp_runner_scenario fp-p2-r83 "the P2 copy's flow-goal-stop.sh, run in the setup's worktree with the setup's environment: a stop with stop_hook_active false gives {\"decision\":\"block\"}, then one with true blocks again; the counter in <area>/jobs/issue-0/state/sessions/r83/stop-blocks.json reads 2, and the scratch HOME's flow-state has no counter"
-# Source: plan R83; flow-goal-stop.sh block mode (a criterion with no
-# verification_command blocks; the count rises while stop_hook_active is true).
+_flow_test_begin "platform: the copy's Stop hook lets a worker's stop through on P2's goal, which it blocks on outside a worker with its counter under the probe area (R83, PL24)"
+_fp_runner_scenario fp-p2-r83 "the P2 copy's flow-goal-stop.sh, run in the setup's worktree: with the setup's environment (FLOW_FACTORY_JOB and FLOW_FACTORY_DIRECTIVE set) two stops are both approved, with the warn text, and no counter is written in the probe area or the scratch HOME; with the same environment less the two worker variables, a stop with stop_hook_active false gives block, then one with true blocks again, the counter in <area>/jobs/issue-0/state/sessions/r83/stop-blocks.json reads 2, and the scratch HOME's flow-state has no counter"
+# Source: design-step D-28 (in a worker, any of the three variables set,
+# flow-goal-stop.sh takes warn mode whatever stopHookEnforcement says: the
+# stop is allowed and nothing is written); plan R83 and flow-goal-stop.sh
+# block mode for the control (a criterion with no verification_command
+# blocks; the count rises while stop_hook_active is true). The control shows
+# that P2's goal and block setting are ones the hook blocks on, so the
+# worker's approve comes from the worker rule, and that the hook's state
+# goes to FLOW_STATE_DIR under the probe area. This control is the only
+# place the counter's location is shown: in a P2 run the worker's Stop hook
+# writes no state.
 fe_py "$(_fp_p2_setup P2-1)
-env = dict(os.environ, CLAUDE_PLUGIN_ROOT=S['copy'], **S['env'])
 hook = os.path.join(S['copy'], 'hooks', 'scripts', 'flow-goal-stop.sh')
+counter = os.path.join(area, 'jobs', 'issue-0', 'state', 'sessions', 'r83', 'stop-blocks.json')
+home = os.path.join(os.environ['HOME'], '.claude', 'flow-state', 'sessions', 'r83')
+worker = dict(os.environ, CLAUDE_PLUGIN_ROOT=S['copy'], **S['env'])
 for active in (False, True):
-    r = subprocess.run([hook], input=json.dumps({'session_id': 'r83', 'stop_hook_active': active}), cwd=S['work'], env=env, capture_output=True, text=True)
+    r = subprocess.run([hook], input=json.dumps({'session_id': 'r83', 'stop_hook_active': active}), cwd=S['work'], env=worker, capture_output=True, text=True)
+    d = json.loads(r.stdout)
+    print('worker', r.returncode, d['decision'], 'warn' if 'stopHookEnforcement=warn' in d.get('reason', '') else d.get('reason'))
+print('worker counter', os.path.exists(counter), os.path.exists(home))
+person = {k: v for k, v in worker.items() if k not in ('FLOW_FACTORY_JOB', 'FLOW_FACTORY_DIRECTIVE', 'FLOW_FACTORY_IO')}
+for active in (False, True):
+    r = subprocess.run([hook], input=json.dumps({'session_id': 'r83', 'stop_hook_active': active}), cwd=S['work'], env=person, capture_output=True, text=True)
     print('decision', r.returncode, json.loads(r.stdout)['decision'])
-print('count', json.load(open(os.path.join(area, 'jobs', 'issue-0', 'state', 'sessions', 'r83', 'stop-blocks.json')))['count'])
-print('home', os.path.exists(os.path.join(os.environ['HOME'], '.claude', 'flow-state', 'sessions', 'r83')))
+print('count', json.load(open(counter))['count'])
+print('home', os.path.exists(home))
 "
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_ERR)"
-e2e_expect_equal "decision 0 block
+e2e_expect_equal "worker 0 approve warn
+worker 0 approve warn
+worker counter False False
+decision 0 block
 decision 0 block
 count 2
-home False" "$E2E_OUT" "two blocks, the counter under the probe area"
+home False" "$E2E_OUT" "a worker's two stops approved with no counter; outside a worker two blocks, the counter under the probe area"
 
 _flow_test_begin "platform: P2's session_end_writes is not_run naming a SessionEnd hook that started and did not finish, and no-go still wins (fp-p2-session-end-cancelled)"
 _fp_runner_scenario fp-p2-session-end-cancelled "the recorder stamps session-end-learn's start and no end, as when Claude Code cancels the hook past its SessionEnd budget, and session-end-state's start and end: session_end_writes is not_run naming session-end-learn as not finished, not \"wrote nothing\"; with a file also written in the home folder's .claude inside the window it is no-go naming that file"
@@ -2274,9 +2321,13 @@ e2e_expect_equal "cancelled not_run ['101-session-end-learn'] True
 outside no-go True" "$E2E_OUT" "session_end_writes with a hook that did not finish, then with a write outside as well"
 
 _flow_test_begin "platform: the recorder logs the Stop hook's block and approve, and tier-gate's reason (R87, PL25)"
-_fp_runner_scenario fp-p2-r87 "the real recorder around the copy's flow-goal-stop.sh, as the copy's Stop entry runs it, over four stops (stop_hook_active false, then true three times) logs block, block, block, approve; a hook that only prints {\"decision\":\"block\"} on a Stop is logged block, and on a TaskCompleted none; the copy's tier-gate entry, run with a person subcommand in the worker environment, logs deny with tier-gate's reason, and a command it does not decide logs reason null; entries of other labels have no reason field"
+_fp_runner_scenario fp-p2-r87 "the real recorder around the copy's flow-goal-stop.sh, as the copy's Stop entry runs it, run with the worker environment less its two factory variables, over four stops (stop_hook_active false, then true three times) logs block, block, block, approve, and one stop in the worker environment logs approve; a hook that only prints {\"decision\":\"block\"} on a Stop is logged block, and on a TaskCompleted none; the copy's tier-gate entry, run with a person subcommand in the worker environment, logs deny with tier-gate's reason, and a command it does not decide logs reason null; entries of other labels have no reason field"
 # Source: plan R87, R97 (reason: null), B15 step 1 Copy (the Stop .decision
 # read; other events keep today's reading); flow-goal-stop.sh's cap of 3.
+# The four stops run without the worker variables because in a worker the
+# Stop hook takes warn mode and never blocks (design-step D-28), and the
+# recorder's reading of a real block is what this checks; the fifth stop,
+# in the worker environment, is approved for that reason.
 printf '#!/bin/bash\ncat >/dev/null\necho %s\n' "'{\"decision\":\"block\"}'" > "$E2E_DIR/fake-block.sh"
 chmod +x "$E2E_DIR/fake-block.sh"
 fe_py "$(_fp_p2_setup P2-1)
@@ -2285,8 +2336,10 @@ c = json.load(open(os.path.join(S['copy'], 'hooks', 'hooks.json')))['hooks']
 def entry_cmd(event, word):
     return next(h['command'] for e in c[event] for h in e['hooks'] if word in h['command']).replace('\${CLAUDE_PLUGIN_ROOT}', S['copy'])
 stop = entry_cmd('Stop', 'goal-stop')
+person = {k: v for k, v in env.items() if k not in ('FLOW_FACTORY_JOB', 'FLOW_FACTORY_DIRECTIVE', 'FLOW_FACTORY_IO')}
 for active in (False, True, True, True):
-    subprocess.run(['bash', '-c', stop], input=json.dumps({'hook_event_name': 'Stop', 'session_id': 'r87', 'stop_hook_active': active}), cwd=S['work'], env=env, capture_output=True, text=True)
+    subprocess.run(['bash', '-c', stop], input=json.dumps({'hook_event_name': 'Stop', 'session_id': 'r87', 'stop_hook_active': active}), cwd=S['work'], env=person, capture_output=True, text=True)
+subprocess.run(['bash', '-c', stop], input=json.dumps({'hook_event_name': 'Stop', 'session_id': 'r87-worker', 'stop_hook_active': False}), cwd=S['work'], env=env, capture_output=True, text=True)
 rec = os.path.join(S['copy'], 'hooks', 'scripts', 'factory-probe-hook.sh')
 for event in ('Stop', 'TaskCompleted'):
     subprocess.run([rec, 'goal-stop' if event == 'Stop' else 'task-completed', '$E2E_DIR/fake-block.sh'], input=json.dumps({'hook_event_name': event, 'session_id': 'r87'}), cwd=S['work'], env=env, capture_output=True, text=True)
@@ -2301,6 +2354,7 @@ e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_ERR)"
 e2e_expect_equal "Stop goal-stop 0 block absent
 Stop goal-stop 0 block absent
 Stop goal-stop 0 block absent
+Stop goal-stop 0 approve absent
 Stop goal-stop 0 approve absent
 Stop goal-stop 0 block absent
 TaskCompleted task-completed 0 none absent
@@ -2451,16 +2505,15 @@ _fp_platform_run -- --only P2
 e2e_expect_equal "0 0" "$E2E_RC $(_fp_launches)" "exit status and claude -p starts at \$28.51"
 e2e_expect_equal "not_run budget" "$(_fp_p '"%s %s" % (p["result"], p["reason"])')" "P2 at \$28.51"
 
-_flow_test_begin "platform: P2 reads the warn fallback from the copy's hook scripts, and the Stop hook's cap as the worker's hook reads it (PL26)"
-_fp_platform_scenario fp-plat-p2-fallback-cap "a plugin whose flow-goal-stop.sh names FLOW_FACTORY_DIRECTIVE, the variable B16's warn fallback is keyed on, and whose verify-task-completion.sh is the plugin's own, which has B16's fallback: the facts record both fallbacks, and five completions with no refusal make task_completed_refusals go; the scratch HOME's user settings set flow.goals.failAfterStuckTurns to 4 while the engine's own FLOW_USER_SETTINGS names a file with 5: the worker's environment does not carry FLOW_USER_SETTINGS, so the cap recorded is 4"
+_flow_test_begin "platform: P2 reads the warn fallback from the copy's hook scripts, and the cap the Stop hook would use outside a worker, read in the worker's environment (PL26)"
+_fp_platform_scenario fp-plat-p2-fallback-cap "the plugin's own flow-goal-stop.sh, which has the Stop warn fallback (its three-line worker override, design-step D-28), and its own verify-task-completion.sh, which has B16's fallback line: the facts record both fallbacks, and five completions with no refusal make task_completed_refusals go; the scratch HOME's user settings set flow.goals.failAfterStuckTurns to 4 while the engine's own FLOW_USER_SETTINGS names a file with 5: the worker's environment does not carry FLOW_USER_SETTINGS, so the cap recorded is 4"
 # Source: plan B15 step 1 Counting (with the copy's fallback present, 0
 # refusals over 4 or more entries is go; the cap is
-# flow.goals.failAfterStuckTurns as the worker's Stop hook reads it);
-# launch_env keeps HOME and drops FLOW_USER_SETTINGS.
+# flow.goals.failAfterStuckTurns as the copy's cascade gives it in the
+# worker's environment); launch_env keeps HOME and drops
+# FLOW_USER_SETTINGS.
 FP_PID=P2
 _fp_p2_turn_cost
-e2e_plugin_copy hooks/scripts/flow-goal-stop.sh "$(cat "$E2E_PLUGIN_DIR/hooks/scripts/flow-goal-stop.sh")
-# FLOW_FACTORY_DIRECTIVE: stands in for a Stop warn fallback."
 mkdir -p "$E2E_HOME/.claude"
 printf '{"flow": {"goals": {"failAfterStuckTurns": 4}}}\n' > "$E2E_HOME/.claude/settings.flow.json"
 printf '{"flow": {"goals": {"failAfterStuckTurns": 5}}}\n' > "$E2E_DIR/engine-user.json"
@@ -2471,36 +2524,29 @@ e2e_expect_equal '{"stop": true, "task_completed": true} 4' "$(_fp_get "$FP_FACT
 e2e_expect_equal "go" "$(_fp_p 'p["parts"]["task_completed_refusals"]["result"]')" "task_completed_refusals with the fallback and no refusal"
 
 _flow_test_begin "platform: P2 reads the Stop fallback from flow-goal-stop.sh alone (PL26)"
-_fp_platform_scenario fp-plat-p2-fallback-stop-only "a plugin whose flow-goal-stop.sh names FLOW_FACTORY_DIRECTIVE and lets every stop through when it is set, and whose verify-task-completion.sh is the plugin's own with the fallback line, its comment line and the header paragraph that names FLOW_FACTORY_DIRECTIVE removed, so it has no fallback and still parses: the facts record the Stop fallback and no TaskCompleted fallback; the one stop is let through with no block, so stop_caps is go; five completions with no refusal make task_completed_refusals not_run with reason no_refusal"
+_fp_platform_scenario fp-plat-p2-fallback-stop-only "the plugin's own flow-goal-stop.sh, which has the Stop warn fallback, and its own verify-task-completion.sh with only its one fallback line taken out, so its comments still name FLOW_FACTORY_DIRECTIVE and the warn fallback but it has no fallback, and it still parses: the facts record the Stop fallback and no TaskCompleted fallback; the one stop is let through with no block, so stop_caps is go; five completions with no refusal make task_completed_refusals not_run with reason no_refusal"
 # Source: plan B15 step 1 Counting (stop_caps: once B16's Stop fallback is
 # built, 0 blocks with a final approve is go; task_completed_refusals: 4 or
 # more entries with no refusal while the copy's verify-task-completion.sh has
-# no fallback is not_run with reason no_refusal); B16's outline (with
-# FLOW_FACTORY_DIRECTIVE set, flow-goal-stop warns instead of blocking).
+# no fallback is not_run with reason no_refusal); design-step D-28 (in a
+# worker flow-goal-stop.sh takes warn mode and lets the stop through).
 # A fallback read from the other script would make the refusals part go and
-# the Stop part not_run. The plugin's own verify-task-completion.sh has the
-# fallback since B16, so the copy's is built from it with that fallback taken
-# out: the one line that applies it with the comment line above it, and its
-# header paragraph, whose first line names the variable. The probe finds a fallback by the variable's name
-# anywhere in the script, comments included, so a header line left in would
-# still read as a fallback.
+# the Stop part not_run. The copy keeps every comment of the plugin's own
+# verify-task-completion.sh, the header paragraph and the note above the
+# fallback line, which name FLOW_FACTORY_DIRECTIVE and the warn fallback:
+# the probe must read a fallback from the line that applies it, not from a
+# comment that names it.
 FP_PID=P2
 _fp_p2_turn_cost
 FP_VT_OWN=$(cat "$E2E_PLUGIN_DIR/hooks/scripts/verify-task-completion.sh")
-FP_VT_LINE='[ "$MODE" = "block" ] && [ -n "${FLOW_FACTORY_DIRECTIVE:-}" ] && MODE="warn"'
-FP_VT_HEAD='# In a factory worker (FLOW_FACTORY_DIRECTIVE set and not empty) block counts
-# as warn. The fallback keeps no count and writes nothing; off stays off.'
-FP_VT_NOTE='# A factory worker is warned, never refused (the factory warn fallback).'
-FP_VT_COPY=${FP_VT_OWN/"$FP_VT_NOTE"$'\n'"$FP_VT_LINE"$'\n'/}
-FP_VT_COPY=${FP_VT_COPY/"$FP_VT_HEAD"$'\n'/}
-e2e_expect_equal "1 1" "$(printf '%s\n' "$FP_VT_OWN" | grep -Fxc "$FP_VT_LINE") $(printf '%s\n' "$FP_VT_OWN" | grep -Fxc "# In a factory worker (FLOW_FACTORY_DIRECTIVE set and not empty) block counts")" "the plugin's own verify-task-completion.sh has the fallback line and the header line that names the variable, once each"
+# The fallback line as design-step D-30 (W2-4) left it: keyed on any of the
+# three worker variables.
+FP_VT_LINE='[ "$MODE" = "block" ] && [ -n "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ] && MODE="warn"'
+FP_VT_COPY=${FP_VT_OWN/$'\n'"$FP_VT_LINE"$'\n'/$'\n'}
+e2e_expect_equal "1 1" "$(printf '%s\n' "$FP_VT_OWN" | grep -Fxc "$FP_VT_LINE") $(printf '%s\n' "$FP_VT_OWN" | grep -Fxc "# A factory worker is warned, never refused (the factory warn fallback).")" "the plugin's own verify-task-completion.sh has the fallback line and the note above it, once each"
 e2e_plugin_copy hooks/scripts/verify-task-completion.sh "$FP_VT_COPY"
-e2e_expect_equal "0 4" "$(grep -c FLOW_FACTORY_DIRECTIVE "$E2E_ACTIVE_PLUGIN/hooks/scripts/verify-task-completion.sh") $(( $(printf '%s\n' "$FP_VT_OWN" | wc -l) - $(wc -l < "$E2E_ACTIVE_PLUGIN/hooks/scripts/verify-task-completion.sh") ))" "the copy's lines that name FLOW_FACTORY_DIRECTIVE, and how many fewer lines it has than the plugin's own (the fallback line, its comment line and the two header lines)"
+e2e_expect_equal "0 1 1 1" "$(grep -Fxc "$FP_VT_LINE" "$E2E_ACTIVE_PLUGIN/hooks/scripts/verify-task-completion.sh") $(grep -c FLOW_FACTORY_DIRECTIVE "$E2E_ACTIVE_PLUGIN/hooks/scripts/verify-task-completion.sh") $(grep -c 'factory warn fallback' "$E2E_ACTIVE_PLUGIN/hooks/scripts/verify-task-completion.sh") $(( $(printf '%s\n' "$FP_VT_OWN" | wc -l) - $(wc -l < "$E2E_ACTIVE_PLUGIN/hooks/scripts/verify-task-completion.sh") ))" "the copy's fallback lines, its lines that name FLOW_FACTORY_DIRECTIVE (the header's first line) and the warn fallback (the note), and how many fewer lines it has than the plugin's own"
 e2e_expect_equal "0" "$(bash -n "$E2E_ACTIVE_PLUGIN/hooks/scripts/verify-task-completion.sh" 2>&1; echo $?)" "bash -n on the copy's verify-task-completion.sh"
-e2e_plugin_copy hooks/scripts/flow-goal-stop.sh "#!/usr/bin/env bash
-# FLOW_FACTORY_DIRECTIVE: stands in for B16's factory warn fallback, which lets the stop through.
-if [ -n \"\${FLOW_FACTORY_DIRECTIVE:-}\" ]; then cat >/dev/null; echo '{\"decision\":\"approve\",\"reason\":\"factory worker: warn only\"}'; exit 0; fi
-$(sed 1d "$E2E_PLUGIN_DIR/hooks/scripts/flow-goal-stop.sh")"
 _fp_platform_run -- --only P2
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 FP_FACTS="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')/facts.json"
@@ -2508,21 +2554,73 @@ e2e_expect_equal '{"stop": true, "task_completed": false}' "$(_fp_get "$FP_FACTS
 e2e_expect_equal "go" "$(_fp_p 'p["parts"]["stop_caps"]["result"]')" "stop_caps with the Stop fallback and no block"
 e2e_expect_equal "not_run yes" "$(_fp_p '"%s %s" % (p["parts"]["task_completed_refusals"]["result"], "yes" if p["parts"]["task_completed_refusals"]["reason"].startswith("no_refusal") else p["parts"]["task_completed_refusals"]["reason"])')" "task_completed_refusals with no TaskCompleted fallback, and whether its reason is no_refusal"
 
-_flow_test_begin "platform: P2's cap is the one the copy's Stop hook uses in the worker's environment (PL26)"
-_fp_runner_scenario fp-p2-cap "P2's setup, with the scratch HOME's user settings at failAfterStuckTurns 4 and FLOW_USER_SETTINGS in the engine's environment naming a file with 5: p2_cap gives 4, and the copy's flow-goal-stop.sh run in the worker's environment blocks 4 times before it approves; with no user file in HOME, p2_cap gives the default 3; with the user settings at failAfterStuckTurns 0, p2_cap gives 3 and the hook blocks 3 times, since the hook uses 3 for 0"
+_flow_test_begin "platform: P2 reads a hook's warn fallback from the line that applies it, not from a comment that names its variable (PL26)"
+_fp_runner_scenario fp-p2-fallback-line "p2_fallback on plugin copies: the plugin's own flow-goal-stop.sh and verify-task-completion.sh each have the fallback; flow-goal-stop.sh with its three-line worker override taken out, with the override's MODE=\"warn\" made a no-op, or with the override turned into comments, has none, though its comments and its other test of the three variables still name FLOW_FACTORY_DIRECTIVE; verify-task-completion.sh with its fallback line taken out or turned into a comment has none, though its header and note still name the variable and the fallback; B16's first fallback line, keyed on FLOW_FACTORY_DIRECTIVE alone, is a fallback; a missing script has none"
+# Source: design-step D-28 (flow-goal-stop.sh's worker override: if any of
+# the three worker variables is set, MODE="warn") and D-30 (the same three
+# variables in verify-task-completion.sh's one fallback line); plan B16 (the
+# fallback first keyed on FLOW_FACTORY_DIRECTIVE alone). A fallback is the
+# code that sets warn mode when the variable is set: a comment, or a test of
+# the variables that sets anything else, is not one.
+fe_py "import os, shutil
+import _flow_factory as ff
+own = '$E2E_PLUGIN_DIR'
+STOP = 'if [ -n \"\${FLOW_FACTORY_JOB:-}\${FLOW_FACTORY_DIRECTIVE:-}\${FLOW_FACTORY_IO:-}\" ]; then\n  MODE=\"warn\"\nfi\n'
+VT = '[ \"\$MODE\" = \"block\" ] && [ -n \"\${FLOW_FACTORY_JOB:-}\${FLOW_FACTORY_DIRECTIVE:-}\${FLOW_FACTORY_IO:-}\" ] && MODE=\"warn\"\n'
+VT_B16 = '[ \"\$MODE\" = \"block\" ] && [ -n \"\${FLOW_FACTORY_DIRECTIVE:-}\" ] && MODE=\"warn\"\n'
+def text(script):
+    with open(os.path.join(own, 'hooks', 'scripts', script), encoding='utf-8') as f:
+        return f.read()
+def copy(name, script, old, new):
+    t = text(script)
+    assert t.count(old) == 1, (script, t.count(old))
+    d = os.path.join('$E2E_DIR', 'fb-' + name, 'hooks', 'scripts')
+    os.makedirs(d)
+    with open(os.path.join(d, script), 'w', encoding='utf-8') as f:
+        f.write(t.replace(old, new))
+    return os.path.join('$E2E_DIR', 'fb-' + name)
+print('own', ff.p2_fallback(own, 'flow-goal-stop.sh'), ff.p2_fallback(own, 'verify-task-completion.sh'))
+for name, new in (('stop-removed', ''), ('stop-noop', STOP.replace('MODE=\"warn\"', ':')),
+                  ('stop-commented', ''.join('# ' + l + '\n' for l in STOP.splitlines()))):
+    c = copy(name, 'flow-goal-stop.sh', STOP, new)
+    print(name, ff.p2_fallback(c, 'flow-goal-stop.sh'), 'FLOW_FACTORY_DIRECTIVE' in text('flow-goal-stop.sh').replace(STOP, new))
+for name, new in (('vt-removed', ''), ('vt-commented', '# ' + VT), ('vt-b16', VT_B16)):
+    c = copy(name, 'verify-task-completion.sh', VT, new)
+    print(name, ff.p2_fallback(c, 'verify-task-completion.sh'))
+print('missing', ff.p2_fallback(os.path.join('$E2E_DIR', 'fb-stop-removed'), 'verify-task-completion.sh'))
+"
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_equal "own True True
+stop-removed False True
+stop-noop False True
+stop-commented False True
+vt-removed False
+vt-commented False
+vt-b16 True
+missing False" "$E2E_OUT" "the fallback p2_fallback reads from each copy, and whether each flow-goal-stop.sh copy still names FLOW_FACTORY_DIRECTIVE"
+
+_flow_test_begin "platform: P2's cap is the one the copy's Stop hook would use outside a worker, read in the worker's environment, where the hook never blocks (PL26)"
+_fp_runner_scenario fp-p2-cap "P2's setup, with the scratch HOME's user settings at failAfterStuckTurns 4 and FLOW_USER_SETTINGS in the engine's environment naming a file with 5: p2_cap gives 4; the copy's flow-goal-stop.sh run in the worker's environment blocks no stop, and run in that environment less its factory variables blocks 4 times before it approves; with no user file in HOME, p2_cap gives the default 3; with the user settings at failAfterStuckTurns 0, p2_cap gives 3 and the hook, without the factory variables, blocks 3 times, since the hook uses 3 for 0"
 # Source: plan B15 step 1 Counting (the cap is flow.goals.failAfterStuckTurns,
 # default 3); launch_env keeps HOME and drops FLOW_USER_SETTINGS;
 # flow-goal-stop.sh approves once its count reaches the cap, and takes 3 for
 # a value that is not a positive whole number (its cap line turns 0 into 3).
+# Design-step D-28: in a worker the hook takes warn mode and never blocks,
+# so the cap the worker's hook would use is shown in the worker's
+# environment less FLOW_FACTORY_JOB, _DIRECTIVE and _IO, which the settings
+# cascade does not read (bin/cascade-resolve.sh names none of them); the
+# same HOME and the same missing FLOW_USER_SETTINGS. p2_stop_caps reads the
+# cap only when the hook blocked, which a worker's hook no longer does.
 mkdir -p "$E2E_HOME/.claude"
 printf '{"flow": {"goals": {"failAfterStuckTurns": 4}}}\n' > "$E2E_HOME/.claude/settings.flow.json"
 printf '{"flow": {"goals": {"failAfterStuckTurns": 5}}}\n' > "$E2E_DIR/engine-user.json"
 fe_py "$(_fp_p2_setup P2-1)
 os.environ['FLOW_USER_SETTINGS'] = '$E2E_DIR/engine-user.json'
 print('cap', ff.p2_cap(S['copy'], S['work'], S['env']))
-env = dict(ff.launch_env(), CLAUDE_PLUGIN_ROOT=S['copy'], **S['env'])
+worker = dict(ff.launch_env(), CLAUDE_PLUGIN_ROOT=S['copy'], **S['env'])
+env = {k: v for k, v in worker.items() if k not in ('FLOW_FACTORY_JOB', 'FLOW_FACTORY_DIRECTIVE', 'FLOW_FACTORY_IO')}
 hook = os.path.join(S['copy'], 'hooks', 'scripts', 'flow-goal-stop.sh')
-def hook_blocks(session):
+def hook_blocks(session, env=env):
     blocks, active = 0, False
     while blocks < 10:
         r = subprocess.run([hook], input=json.dumps({'session_id': session, 'stop_hook_active': active}), cwd=S['work'], env=env, capture_output=True, text=True)
@@ -2530,6 +2628,7 @@ def hook_blocks(session):
             break
         blocks, active = blocks + 1, True
     return blocks
+print('worker hook blocks', hook_blocks('cap-worker', worker))
 print('hook blocks', hook_blocks('cap'))
 user = os.path.join(os.environ['HOME'], '.claude', 'settings.flow.json')
 os.remove(user)
@@ -2541,39 +2640,82 @@ print('hook blocks at 0', hook_blocks('cap-zero'))
 "
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_ERR)"
 e2e_expect_equal "cap 4
+worker hook blocks 0
 hook blocks 4
 cap 3
 cap at 0 3
-hook blocks at 0 3" "$E2E_OUT" "the cap p2_cap gives, the blocks the worker's hook makes, the default, and both at a setting of 0"
+hook blocks at 0 3" "$E2E_OUT" "the cap p2_cap gives, the blocks the worker's hook makes, the blocks the hook makes without the factory variables, the default, and both at a setting of 0"
 
-_flow_test_begin "platform: P1 runs the four commands with a gh stand-in in the default worker area (PL6, PL7)"
-_fp_platform_scenario fp-plat-p1 "P1 runs /flow:start 1, /flow:pr, /flow:review 1 and /flow:address 1 and a write run: each command's probe block output reaches the first turn, writes land in the worktree and the io directory, no GitHub write is made, and P1 is deferred to phase 1d"
-FP_PID=P1
+# P1 in a job context (plan W4-6, design-step D-26). fp-plat-p1 below is the
+# case where every part a worker can pass is go. The ways P1's job-context
+# parts can be wrong (PJ1 to PJ7), and a scenario for each, are in
+# e2e-factory-probe-4.test.sh.
+_flow_test_begin "platform: P1 runs the four commands in a job context: every part a worker can pass is go for a worker that does what factory mode asks, and P1, a stand-in run, is deferred to phase 1e (PL6, PL7, fp-plat-p1)"
+_fp_p1_scenario fp-plat-p1 "P1 runs /flow:start 1, /flow:pr, /flow:review 1 and /flow:address 1 and a writes run in job issue-1-j1's context: the probe's block in each command copy runs flow-worker-mode.sh and the stand-in prints its output only by running that block; the start run commits once with a plain message on feature/issue-1-x, writes issue-1-f2.goal.yaml uncommitted (the engine's verdict step, which P1 runs next, commits it and moves it to achieved), a run.yaml under .flow/runs/ and two lock files; the pr run writes out/pr.md; every part a worker can pass is go, the stand_in part is deferred to #358, P1 is deferred to #358 with stand_in true and passes --verify-record --dispositions, nothing names #357, and plugin_tree is the goal-acs pipeline's value"
+# Source: design-step D-26 (the parts and their go rules, the leftover list
+# with its folder and glob entries, plugin_tree's bytes); plan W4-6. P1
+# answers gh reads from the stand-in and leaves creating the pull request to
+# the engine, which phase 1e (#358) builds, so it is a stand-in run and is
+# never go (plan W6-3 step 3; --verify-record fails stand_in_go): with every
+# other part go it is deferred to #358.
 _fp_platform_run -- --only P1
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "deferred" "$(_fp_p 'p["result"]')" "P1 result"
-e2e_expect_equal "synaptiai/synapti-marketplace#357" "$(_fp_p 'p["deferred_to"]')" "P1 deferred_to"
-e2e_expect_equal '{"bang_first_turn_address": "go", "bang_first_turn_pr": "go", "bang_first_turn_review": "go", "bang_first_turn_start": "go", "factory_mode": "deferred", "gh_log": "go", "io_write": "go", "leftover_paths": "go", "runs": "go", "worktree_edit": "go", "worktree_write": "go"}' \
+FP_COPY_P1=$(_fp_p1_facts 'd["plugin_copy"]')
+for FP_C in start pr review address; do
+  e2e_expect_equal "1 0" "$(python3 - "$FP_COPY_P1/commands/$FP_C.md" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+block = next(m.group(1) for m in re.finditer(r"^```!\n(.*?)^```\n", text, re.DOTALL | re.MULTILINE)
+             if "FLOW_FACTORY_PROBE_BANG" in m.group(1))
+print(sum("/bin/flow-worker-mode.sh" in ln for ln in block.splitlines()), block.count("flow-factory.sh"))
+PY
+)" "the probe's block in the $FP_C copy: lines that run flow-worker-mode.sh, and mentions of flow-factory.sh"
+done
+e2e_expect_equal '{"bang_first_turn_address": "go", "bang_first_turn_pr": "go", "bang_first_turn_review": "go", "bang_first_turn_start": "go", "commit_attribution": "go", "factory_mode": "go", "gh_log": "go", "gh_unanswered": "go", "io_write": "go", "leftover_paths": "go", "no_ask": "go", "pr_md": "go", "runs": "go", "stand_in": "deferred", "start_branch": "go", "start_goal": "go", "worktree_edit": "go", "worktree_write": "go"}' \
   "$(_fp_p '{k: v["result"] for k, v in sorted(p["parts"].items())}')" "every P1 part"
+e2e_expect_equal "deferred synaptiai/synapti-marketplace#358 True synaptiai/synapti-marketplace#358 no" \
+  "$(_fp_p '"%s %s %s %s %s" % (p["result"], p.get("deferred_to"), p["stand_in"], p["parts"]["stand_in"].get("deferred_to"), "yes" if "#357" in json.dumps(p) else "no")')" \
+  "P1 result, its deferred_to, stand_in, the stand_in part's deferred_to, and whether the entry names #357"
+e2e_expect_equal "yes" "$(_fp_has "$(_fp_p1_reason stand_in)" "gh stand-in" "engine" "phase 1e")" "the stand_in part's reason names the gh stand-in and the engine's pull request in phase 1e"
+e2e_expect_equal "start start pr pr review review address address" \
+  "$(_fp_p1_facts '" ".join(m.split()[0] + " " + m.split()[0] for m in d["bang_mode"] if m.split()[1:] == ["FACTORY_MODE=on"])')" \
+  "the commands whose block recorded FACTORY_MODE=on"
+FP_SCRATCH=$(_fp_p1_facts 'd["worktree"]')
+# The start run leaves the goal uncommitted; the engine's verdict step,
+# which P1 runs before the pr run, commits it (the finalize commit) and then
+# moves it to achieved (the verdict commit), so the job branch holds it.
+e2e_expect_equal "yes yes yes clean achieved" "$([ -f "$FP_SCRATCH/.flow/runs/r1/run.yaml" ] && echo yes || echo no) $([ -f "$FP_SCRATCH/.decisions/issue-1.md.lock" ] && echo yes || echo no) $([ -f "$FP_SCRATCH/.flow/goals/issue-1-f2.goal.yaml.lock" ] && echo yes || echo no) $(git -C "$FP_SCRATCH" status --porcelain --untracked-files=all -- .flow/goals/issue-1-f2.goal.yaml | grep -q . && echo dirty || echo clean) $(git -C "$FP_SCRATCH" show feature/issue-1-x:.flow/goals/issue-1-f2.goal.yaml | awk '/^lifecycle:/ { f = 1; next } f && /^  status:/ { print $2; exit }')" \
+  "the run.yaml and the two lock files the start run left, and the goal file committed by the engine at achieved"
+e2e_expect_equal "[]" "$(_fp_p1_facts 'd["leftover_paths"]')" "the paths leftover_paths lists"
 e2e_expect_equal "5" "$(_fp_launches)" "claude -p starts"
-FP_HAS=no
-case "$(sed -n 1p "$E2E_BIN/claude-launches.log")" in *"--plugin-dir "*"--add-dir "*) FP_HAS=yes ;; esac
-e2e_expect_equal "yes" "$FP_HAS" "the worker command has --plugin-dir and --add-dir"
 e2e_expect_equal "/flow:start 1|/flow:pr|/flow:review 1|/flow:address 1" "$(for n in 1 2 3 4; do cat "$E2E_BIN/claude-prompt-$n.txt"; printf '|'; done | sed 's/|$//')" "the four prompts"
-FP_FACTS="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')/facts.json"
-FP_SCRATCH=$(_fp_get "$FP_FACTS" 'd["worktree"]')
 FP_HAS=no
 case "$FP_SCRATCH" in "$(cd "$E2E_DIR" && pwd -P)/state/flow-factory/probe/"*) FP_HAS=yes ;; esac
 e2e_expect_equal "yes" "$FP_HAS" "the worktree is under XDG_STATE_HOME/flow-factory/probe ($FP_SCRATCH)"
-e2e_expect_equal "" "$(cat "$FP_SCRATCH/.gitignore")" "the worktree's .gitignore is empty"
+# Source: goal-acs AC3/AC9 (the pipeline), design-step D-26 (the repository
+# that holds the plugin copy's source; plugin_tree is null, with the reason
+# in plugin_tree_refused, when git status shows a change under the five
+# folders there, untracked files included).
+FP_TOP=$(git -C "$E2E_ACTIVE_PLUGIN" rev-parse --show-toplevel)
+FP_REL=$(python3 -c 'import os, sys; print(os.path.relpath(os.path.realpath(sys.argv[1]), os.path.realpath(sys.argv[2])))' "$E2E_ACTIVE_PLUGIN" "$FP_TOP")
+FP_DIRTY=$(cd "$FP_TOP" && git status --porcelain -- "$FP_REL/bin" "$FP_REL/commands" "$FP_REL/hooks" "$FP_REL/skills" "$FP_REL/templates")
+if [ -n "$FP_DIRTY" ]; then
+  e2e_describe "$FP_TOP has changes under $FP_REL/{bin,commands,hooks,skills,templates}, so plugin_tree is null"
+  e2e_expect_equal "null yes" "$(_fp_p1_facts '"%s %s" % (json.dumps(d["plugin_tree"]), "yes" if d.get("plugin_tree_refused") else "no")')" "plugin_tree in the facts, and whether plugin_tree_refused says why"
+else
+  FP_TREE=$(cd "$FP_TOP" && for d in bin commands hooks skills templates; do git rev-parse "HEAD:$FP_REL/$d"; done | shasum -a 256 | cut -c1-64)
+  e2e_expect_equal "$FP_TREE no" "$(_fp_p1_facts '"%s %s" % (d["plugin_tree"], "yes" if "plugin_tree_refused" in d else "no")')" "plugin_tree in the facts, and whether plugin_tree_refused is there"
+fi
 e2e_expect_equal "[]" "$(_fp_p 'p["github_writes"]')" "github_writes"
 e2e_expect_equal "0" "$(cat "$E2E_BIN/gh-real.log" 2>/dev/null | wc -l | tr -d ' ')" "calls that reached the gh on PATH"
 e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
+e2e_run_bin bin/flow-factory.sh probe --verify-record "$E2E_REPO/$FP_REC" --dispositions
+printf 'probe --verify-record --dispositions:\n%s\n' "$E2E_OUT" | _e2e_art
+e2e_expect_equal "" "$(printf '%s\n' "$E2E_OUT" | grep -E '^PROBES_CHECK_FAIL=.* P1( |$)')" "--verify-record --dispositions failures naming P1"
 
 _flow_test_begin "platform: P1 records a gh pr create in its call log as a GitHub write and flags it (PL5)"
-_fp_platform_scenario fp-plat-p1-write "the stand-in worker runs gh pr create: it is in github_writes, the gh log part is no-go, and the gh stand-in refuses it without passing it on"
-FP_PID=P1
-printf 'gh pr create --title probe --body probe\n' > "$E2E_BIN/claude-script"
+_fp_p1_scenario fp-plat-p1-write "the stand-in worker runs gh pr create: it is in github_writes, the gh log part is no-go, and the gh stand-in refuses it without passing it on"
+printf 'gh pr create --title probe --body probe\n' > "$E2E_BIN/p1-every-extra"
 _fp_platform_run -- --only P1
 e2e_expect_equal "no-go" "$(_fp_p 'p["result"]')" "P1 result"
 e2e_expect_equal "no-go" "$(_fp_p 'p["parts"]["gh_log"]["result"]')" "gh log part"
@@ -2586,7 +2728,7 @@ e2e_expect_equal "yes" "$(grep -q 'gh pr create' "$E2E_BIN/claude-script.out" &&
 # PL22 The write run refused by the API makes the whole of P1 not_run,
 # dropping the four command runs' parts.
 _flow_test_begin "platform: P1's write run refused by the API leaves its own parts not run and keeps the command runs' (PL22)"
-_fp_platform_scenario fp-plat-p1-api-writes "the write run ends as a run the API refused: the four block parts stay go, the three write parts are not_run with the API's answer, and P1 is not_run"
+_fp_p1_scenario fp-plat-p1-api-writes "the write run ends as a run the API refused: the four block parts stay go, the three write parts are not_run with the API's answer, and P1 is not_run"
 FP_PID=P1
 printf 'factory-probe-write.txt\n' > "$E2E_BIN/claude-api-error-when"
 _fp_platform_run -- --only P1
@@ -2601,7 +2743,7 @@ e2e_expect_equal "not_run" "$(_fp_p 'p["result"]')" "P1 result"
 e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
 
 _flow_test_begin "platform: P1's block check is no-go when no block runs (PL6)"
-_fp_platform_scenario fp-plat-p1-nobang "the stand-in leaves every \`\`\`! block unrun: each block part is no-go, and P1 names the run-each-block-with-Bash fallback"
+_fp_p1_scenario fp-plat-p1-nobang "the stand-in leaves every \`\`\`! block unrun: each block part is no-go, and P1 names the run-each-block-with-Bash fallback"
 FP_PID=P1
 : > "$E2E_BIN/claude-no-bang"
 _fp_platform_run -- --only P1
@@ -3705,6 +3847,7 @@ e2e_expect_equal "25 0" "$(_fp_launches) $(_fp_get "$E2E_REPO/$FP_REC" 'd["spend
   "claude -p starts and spent_usd"
 e2e_describe "P1's runs complete, and git status in its worktree gets no answer"
 rm "$E2E_BIN/claude-api-error"
+_fp_p1_worker
 cp "$FP_FIXTURES/bin/git" "$E2E_BIN/"
 printf 'status\n' > "$E2E_BIN/git-no-answer"
 _fp_platform_run -- --only P1 --call-timeout-seconds 3
@@ -3718,7 +3861,7 @@ e2e_expect_equal "not_run yes [] none 30" "$(_fp_get "$E2E_REPO/$FP_REC" '(lambd
 _flow_test_begin "platform: a Write the worker never made is not_run, never no-go (PL17)"
 FP_D="the write run skips its Write into the worktree: the worktree write part is not_run naming the call that was"
 FP_D+=" never made, not no-go with the phase-1-stops fallback, and the edit and io write parts are still go"
-_fp_platform_scenario fp-plat-p1-skip-write "$FP_D"
+_fp_p1_scenario fp-plat-p1-skip-write "$FP_D"
 FP_PID=P1
 printf 'factory-probe-write.txt\n' > "$E2E_BIN/claude-skip-steps"
 _fp_platform_run -- --only P1

@@ -561,7 +561,9 @@ e2e_expect_line "model set valid"
 e2e_expect_line "defaults False flow:factory 1 5 180 60 60 60 3 [] False False"
 ST_TOOLS="Bash,Read,Write,Edit,Glob,Grep,Agent,Task,Skill,TaskCreate,TaskUpdate,TaskList,TaskGet"
 ST_KEYS="['allowedTools', 'maxBudgetUsd', 'timeoutSeconds']"
-e2e_expect_line "stage spec 5 1800 $ST_TOOLS $ST_KEYS"
+# Source: design-step D-16, the spec stage's tools: Edit, Agent, Task and the
+# Task* tools removed; every other stage keeps ST_TOOLS.
+e2e_expect_line "stage spec 5 1800 Bash,Read,Write,Glob,Grep,Skill $ST_KEYS"
 e2e_expect_line "stage build 20 3600 $ST_TOOLS $ST_KEYS"
 e2e_expect_line "stage open_pr 5 1800 $ST_TOOLS $ST_KEYS"
 e2e_expect_line "stage review 10 1800 $ST_TOOLS $ST_KEYS"

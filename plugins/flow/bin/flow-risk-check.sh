@@ -8,13 +8,24 @@
 # /flow:start Phase 1 before it is planned (references/design-step.md); every
 # other change goes on as before.
 #
-# Callers: commands/start.md Phase 1 (RISK_CHECK_BLOCK). The session writes
+# Callers: commands/start.md Phase 1 (RISK_CHECK_BLOCK), and the factory
+# launcher's spec check with --settings-ref (design-step D-17). The session writes
 # the files it expects the change to modify, one repository-relative path per
 # line, to a file and passes it with --files-from; the paths are read as data,
 # never run.
 #
 # Usage:
-#   flow-risk-check.sh --files-from <file>
+#   flow-risk-check.sh --files-from <file> [--settings-ref <ref>]
+#
+# --settings-ref <ref> reads the project settings (.claude/settings.flow.json)
+# as they are in commit <ref> for every setting below, not from the working
+# tree (bin/cascade-resolve.sh --repo-settings-ref); the local, user and
+# plugin settings are read as without it. The factory's spec check passes
+# refs/remotes/origin/<base>, so the settings the job's worker can write do
+# not decide its risk. A ref that does not resolve, or a settings read at it
+# that cascade-resolve.sh does not answer (any non-zero exit: 3 for a ref
+# that stopped resolving, 2 for a file at the ref it cannot read), gives
+# STATE=unavailable and RISK=unknown, never empty settings (design-step D-17).
 #
 # Settings (read through bin/cascade-resolve.sh, the standard cascade):
 #   design.riskAreas          shell patterns matched against each path, where
@@ -54,13 +65,16 @@ PROG="flow-risk-check.sh"
 WINDOW=200
 HERE=$(cd -P -- "$(dirname -- "$0")" && pwd -P)
 
-usage() { echo "usage: $PROG --files-from <file>" >&2; }
+usage() { echo "usage: $PROG --files-from <file> [--settings-ref <ref>]" >&2; }
 
 FILES_FROM=""
 FILES_SET=0
+SETTINGS_REF=""
+REF_SET=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --files-from) FILES_FROM="${2:-}"; FILES_SET=1; shift 2 || { usage; exit 2; } ;;
+    --settings-ref) SETTINGS_REF="${2:-}"; REF_SET=1; shift 2 || { usage; exit 2; } ;;
     -h|--help) usage; exit 0 ;;
     *) echo "$PROG: unknown argument" >&2; usage; exit 2 ;;
   esac
@@ -76,6 +90,14 @@ unavailable() {
   || unavailable "cannot read the files list '$FILES_FROM'"
 command -v jq >/dev/null 2>&1 || unavailable "jq is not installed"
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || unavailable "not inside a git work tree"
+# The settings ref must name a commit before any setting is read: a ref that
+# does not resolve would read as no project settings at all.
+REF_ARGS=()
+if [ "$REF_SET" = 1 ]; then
+  [ -n "$SETTINGS_REF" ] && git rev-parse --verify -q "$SETTINGS_REF^{commit}" >/dev/null 2>&1 \
+    || unavailable "the settings ref does not resolve to a commit"
+  REF_ARGS=(--repo-settings-ref "$SETTINGS_REF")
+fi
 
 # The paths as git names them: relative to the repository's top. A list an
 # agent writes may hold absolute paths, markdown bullets, backticks, a
@@ -115,7 +137,17 @@ done
 
 # Settings. A value of the wrong type is not a reason to skip the check.
 RESOLVE="$HERE/cascade-resolve.sh"
-AREAS_JSON=$("$RESOLVE" --compact --default '[]' '.design.riskAreas' 2>/dev/null)
+# _settings_failed <exit status> — true when a settings read did not give the
+# settings: exit 3 is cascade-resolve.sh's ref_unresolved, and with
+# --settings-ref every other non-zero exit (2: the file at the ref is not a
+# regular file, the commit is one read-tree refuses, the file is unreadable)
+# also means the settings at the ref could not be read, which is not the same
+# as no settings. Without the ref a read that fails keeps the default below.
+_settings_failed() {
+  [ "$1" -eq 3 ] || { [ "$REF_SET" = 1 ] && [ "$1" -ne 0 ]; }
+}
+AREAS_JSON=$("$RESOLVE" ${REF_ARGS[@]+"${REF_ARGS[@]}"} --compact --default '[]' '.design.riskAreas' 2>/dev/null)
+_settings_failed $? && unavailable "the settings at the settings ref could not be read"
 if ! printf '%s' "$AREAS_JSON" | jq -e 'type == "array" and all(.[]; type == "string")' >/dev/null 2>&1; then
   echo "WARN: design.riskAreas is not a list of strings; no declared risk areas are used" >&2
   AREAS_JSON='[]'
@@ -135,7 +167,8 @@ _pattern() {
   p="${p//\*\*/*}"
   printf '%s' "$p"
 }
-THRESHOLD=$("$RESOLVE" --default 3 '.design.hotspotFixCommits' 2>/dev/null)
+THRESHOLD=$("$RESOLVE" ${REF_ARGS[@]+"${REF_ARGS[@]}"} --default 3 '.design.hotspotFixCommits' 2>/dev/null)
+_settings_failed $? && unavailable "the settings at the settings ref could not be read"
 case "$THRESHOLD" in
   ''|*[!0-9]*)
     echo "WARN: design.hotspotFixCommits is not a whole number; 3 is used" >&2

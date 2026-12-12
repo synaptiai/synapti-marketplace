@@ -50,4 +50,4 @@ A file is "first touch" when `git log $DEFAULT_BRANCH..HEAD -- file` is empty AN
 
 ## Atomic Commit Grouping
 
-Group in-context files by logical unit (model + migration + test), then by type (feat separate from refactor), then by top-level directory. Each group gets one conventional commit with an accurate message.
+Group in-context files by logical unit (model + migration + test), then by type (feat separate from refactor), then by top-level directory. Each group gets one conventional commit with an accurate message. In factory mode no message carries a `Co-Authored-By:` or `Claude-Session:` line, a `Generated with` footer or a bare session URL: `.claude` attribution settings are Claude Code configuration, not a repository convention.
