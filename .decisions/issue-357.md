@@ -630,6 +630,23 @@ artifacts:
   escalation_field: options
   outcome: Allow one P1 run after CI passes on f930411d
   question_id: q-20261212T012530Z-1f6595
+- type: escalation-asked
+  captured_at: '2026-12-13T01:23:07Z'
+  question_id: q-20261213T012306Z-92ee1f
+  blocking: 'yes'
+  class: decision
+  command: flow:start
+  situation: 'P1-9 (3.79 USD; 44.52 of 48 spent): every part fixed in this PR is go.
+    gh_log is no-go: Claude Code itself ran git fetch --upload-pack=git-upload-pack
+    three times in the pr run; the engine read rule ('
+- type: escalation-resolved
+  captured_at: '2026-12-13T08:39:38Z'
+  escalation_field: options
+  outcome:
+  - Align the engine rule with the hook (plain git-upload-pack is a read)
+  - test-first in this PR
+  - no P1 re-run now; the next P1 run comes with phase 1e
+  question_id: q-20261213T012306Z-92ee1f
 ---
 
 ## Design
