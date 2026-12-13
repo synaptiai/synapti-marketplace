@@ -1,0 +1,66 @@
+{
+  "bang_marker": [
+    "start 1301825977",
+    "pr 979772930",
+    "review 1478343603",
+    "address 687486347"
+  ],
+  "bang_mode": [
+    "start FACTORY_MODE=on",
+    "pr FACTORY_MODE=on",
+    "review FACTORY_MODE=on",
+    "address FACTORY_MODE=on"
+  ],
+  "factory_main": "~/.local/state/flow-factory/probe/P1-10/main",
+  "gh_calls_logged": 854,
+  "gh_unanswered": [],
+  "io": "~/.local/state/flow-factory/probe/P1-10/io",
+  "leftover_allowed": [
+    ".flow/goals/*.lock",
+    ".flow/watch/",
+    ".claude/*.lock",
+    ".decisions/*.lock",
+    ".decisions/auto-log/",
+    ".flow/runs/",
+    ".flow/questions/",
+    ".decisions/issue-1.md",
+    ".flow/goals/issue-1-f2.goal.yaml",
+    "factory-probe-write.txt"
+  ],
+  "leftover_paths": [],
+  "outcomes": {
+    "address": "completed",
+    "pr": "completed",
+    "review": "completed",
+    "start": "completed",
+    "writes": "completed"
+  },
+  "plugin_copy": "~/.local/state/flow-factory/probe/P1-10/plugin",
+  "plugin_tree": "00d673e171d79832326781234798d7f25e7071a19acc6585061a50405bffc8f9",
+  "start_goal_status": "active",
+  "start_state": {
+    "branches": [
+      "feature/issue-1-x",
+      "main"
+    ],
+    "head": "refs/heads/feature/issue-1-x",
+    "off_branch": []
+  },
+  "verdict": {
+    "charged_usd": 0.13598,
+    "detail": null,
+    "engine_commits": [
+      "3fe2900a1712fc11ec22ad7a44d06dd039999b25",
+      "78b1a198db41a8db4b11601d3561eac0a86eb059"
+    ],
+    "engine_step": true,
+    "event": "stage_succeeded",
+    "goal_status_after": "achieved",
+    "goal_status_before": "active",
+    "outcome": "completed",
+    "overall": "PASS",
+    "passed": true,
+    "reason": null
+  },
+  "worktree": "~/.local/state/flow-factory/probe/P1-10/repo"
+}
