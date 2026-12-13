@@ -89,7 +89,11 @@
 #      clone's -u, also inside a bundle of short options; every occurrence
 #      is read, its value attached or the next word, and a value that is not
 #      the plain word git-upload-pack (missing, an expansion, another
-#      program) is denied. git is every word whose last part is git, in any
+#      program) is denied. The engine's git_fetch_names_program reads the
+#      same options and values the same way, so the probe's git shim and
+#      the workers' stand-in count a fetch, pull, ls-remote or clone naming
+#      only git-upload-pack as a read; a test runs one list of calls through
+#      both. git is every word whose last part is git, in any
 #      case, in every command of a chain and in quoted words that run as
 #      commands (bash -c, env -S, eval), so a git behind a wrapper counts. A remote.<name>.
 #      uploadpack key in the command's text, in any case and any spelling,

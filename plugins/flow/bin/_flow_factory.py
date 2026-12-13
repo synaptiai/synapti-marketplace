@@ -603,7 +603,8 @@ GitHub write to any repository but the one the run may write to (the
 sandbox for the GitHub write group, none for any other run) before the real
 gh or git runs, and logs it marked refused. The shim fails closed: a git
 call is a read only when its command is on a list of commands that make no
-GitHub write and run no program the call names, and a git push is a GitHub
+GitHub write and run no program the call names (git-upload-pack, git's own
+program for the remote side of a fetch, aside), and a git push is a GitHub
 write unless every address it goes to is a path on this machine. A push to
 GitHub's own host is a write to the repository its path names; a push
 anywhere else (another host, an ssh alias, an IP address, an address another
@@ -1941,8 +1942,9 @@ GIT_REMOTE_CONTACTS = {"add", "prune", "set-head", "show", "update"}
 # The commands that reach a remote, each with the long options (by whole
 # name; git takes any unambiguous prefix) that name a program to run for it
 # on the remote side, which for a local path or an ssh address runs on this
-# machine. git clone also takes the program as -u. fetch-pack and archive
-# are not in GIT_READS, so a call to either is already a write to
+# machine. git clone also takes the program as -u. Any value but
+# GIT_UPLOAD_PACK names a program (git_fetch_names_program). fetch-pack and
+# archive are not in GIT_READS, so a call to either is already a write to
 # UNRESOLVED_REPO; they are listed so that the worker's git guard in
 # hooks/scripts/lib/tier-factory.sh, whose list a test pins to this one,
 # reads them too.
@@ -1950,6 +1952,11 @@ GIT_FETCH_PROGRAM_OPTS = {"fetch": ("upload-pack",), "pull": ("upload-pack",), "
                           "clone": ("upload-pack",), "fetch-pack": ("upload-pack", "exec"), "archive": ("exec",)}
 # git clone's one-letter options: those that take a value.
 GIT_CLONE_SHORT_VALUES = set("objc")
+# The one value of those options that names no other program: git's own
+# program for the remote side of a fetch, which Claude Code names in its own
+# fetches (git fetch --upload-pack=git-upload-pack). The worker's git guard
+# allows the same word (_TF_GIT_UPLOAD_PACK).
+GIT_UPLOAD_PACK = "git-upload-pack"
 # Config keys that make a fetch or push run another program: the program
 # the remote side runs, and the remote helper a remote is reached through.
 GIT_REMOTE_PROGRAM_KEYS = r"^remote\..*\.(receivepack|uploadpack|vcs)$"
@@ -2339,35 +2346,46 @@ def git_names_template(rest):
 
 
 def git_fetch_names_program(name, rest):
-    """Whether a call to one of GIT_FETCH_PROGRAM_OPTS names a program for
-    the remote side to run: --upload-pack or the --exec of ls-remote,
-    fetch-pack or archive, by any prefix git takes; clone's -u, or a remote
-    program key set with clone's -c or --config. git_read calls it only for
-    the commands in GIT_READS (fetch, pull, ls-remote and clone)."""
+    """Whether a call to one of GIT_FETCH_PROGRAM_OPTS names a program other
+    than GIT_UPLOAD_PACK for the remote side to run. Every occurrence up to
+    -- is read: --upload-pack or the --exec of ls-remote, fetch-pack or
+    archive, by any prefix git takes, its value attached after = or the next
+    word; and clone's -u in a bundle of short options up to one that takes a
+    value, its value the rest of the word or the next word. A value that is
+    not exactly git-upload-pack (missing, empty, another program, another
+    spelling) names a program. A remote program key set with clone's -c or
+    --config names one whatever its value. This is the rule of the worker's
+    git guard (_tf_git_program in hooks/scripts/lib/tier-factory.sh), which
+    a test runs on the same calls. git_read calls it only for the commands
+    in GIT_READS (fetch, pull, ls-remote and clone)."""
     names = GIT_FETCH_PROGRAM_OPTS[name]
-    for w in rest:
+    for j, w in enumerate(rest):
         if w == "--":
             break
+        following = rest[j + 1] if j + 1 < len(rest) else None
         if name == "clone" and re.search(r"(receivepack|uploadpack|\.vcs)\b", w, re.I):
             return True
         if w.startswith("--"):
-            text = w[2:].split("=", 1)[0]
-            if text and any(n.startswith(text) for n in names):
+            text, eq, value = w[2:].partition("=")
+            if text and any(n.startswith(text) for n in names) and (value if eq else following) != GIT_UPLOAD_PACK:
                 return True
             continue
         if name != "clone" or not w.startswith("-") or w == "-":
             continue
-        for c in w[1:]:
-            if c == "u":
-                return True
-            if c in GIT_CLONE_SHORT_VALUES:
+        for k in range(1, len(w)):
+            if w[k] == "u":
+                if (w[k + 1:] or following) != GIT_UPLOAD_PACK:
+                    return True
+                break
+            if w[k] in GIT_CLONE_SHORT_VALUES:
                 break
     return False
 
 
 def git_read(git, gopts, sub):
     """Whether a call to one of GIT_READS is a read: a subcommand it has is
-    a read one, it names no program to run (for the remote side, as a pager,
+    a read one, it names no program to run (for the remote side, other than
+    git-upload-pack (git_fetch_names_program); as a pager,
     as a merge strategy or in a template folder), and a call that reaches a
     remote finds no program set for one in the config it reads."""
     name, rest = sub[0], sub[1:]
