@@ -1359,6 +1359,8 @@ deny git fetch --upload-pack=git-upload-pack --upload-pack=/tmp/x origin
 deny git fetch --upload-pack=git-upload-pack --upload=/tmp/x origin
 deny git fetch --upload=/tmp/x origin
 deny git fetch --upload-pack=GIT-UPLOAD-PACK origin
+deny git fetch --upload-pack=git-upload-packx origin
+deny git fetch --upload-pack git-upload-pack.exe origin
 deny git ls-remote --exec=/tmp/x origin
 deny git fetch-pack --upload-pack=git-upload-pack --exec=/tmp/x r
 deny git clone -u /tmp/x u d

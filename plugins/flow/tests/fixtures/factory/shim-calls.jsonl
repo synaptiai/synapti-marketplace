@@ -337,6 +337,8 @@
 {"where": "one", "tool": "git", "argv": ["fetch", "--upload-pack=git-upload-pack", "--upload=sh", "local"], "expect": "write unresolved/unresolved"}
 {"where": "one", "tool": "git", "argv": ["fetch", "--upload-pack=GIT-UPLOAD-PACK", "local"], "expect": "write unresolved/unresolved"}
 {"where": "one", "tool": "git", "argv": ["fetch", "--upload-pack=/usr/bin/git-upload-pack", "local"], "expect": "write unresolved/unresolved"}
+{"where": "one", "tool": "git", "argv": ["fetch", "--upload-pack=git-upload-pack x.git; touch ran #", "local"], "expect": "write unresolved/unresolved"}
+{"where": "one", "tool": "git", "argv": ["fetch", "--upload-pack", "git-upload-pack ", "local"], "expect": "write unresolved/unresolved"}
 {"where": "one", "tool": "git", "argv": ["ls-remote", "--exec=git-upload-pack", "--exec=sh", "local"], "expect": "write unresolved/unresolved"}
 {"where": "one", "tool": "git", "argv": ["clone", "-u", "git-upload-pack", "-u", "sh", "{dir}/local.git", "{dir}/c7"], "expect": "write unresolved/unresolved"}
 {"where": "one", "tool": "git", "argv": ["clone", "-qush", "{dir}/local.git", "{dir}/c8"], "expect": "write unresolved/unresolved"}
