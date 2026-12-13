@@ -612,6 +612,24 @@ artifacts:
   - Probe runs the engine's real verdict step
   - with the paid judge
   question_id: q-20261211T001314Z-56d104
+- type: escalation-asked
+  captured_at: '2026-12-12T01:25:30Z'
+  question_id: q-20261212T012530Z-1f6595
+  blocking: 'yes'
+  class: permission
+  command: flow:start
+  situation:
+  - P1 must run again on f930411d to show the attribution check and the verdict step
+    live. Cap 48 USD
+  - 40.73 spent
+  - 7.27 left. P1's limit is now 6.90 (0.75 of it for the judge
+  - which has no hard limit
+  - so
+- type: escalation-resolved
+  captured_at: '2026-12-13T01:15:54Z'
+  escalation_field: options
+  outcome: Allow one P1 run after CI passes on f930411d
+  question_id: q-20261212T012530Z-1f6595
 ---
 
 ## Design
