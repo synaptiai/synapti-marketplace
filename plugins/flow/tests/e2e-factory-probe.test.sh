@@ -249,7 +249,12 @@ unset FP_CMD
 #      builtin an alias of the same name cannot stand in for
 #   S14 a program the remote side is told to run (--upload-pack, --exec, -u,
 #      remote.<name>.receivepack, uploadpack or vcs from -c or a config file)
-#      does not make the fetch or push unresolved
+#      does not make the fetch or push unresolved; or the one program the
+#      worker's git guard allows, the plain word git-upload-pack given with
+#      --upload-pack, --exec or -u, makes a fetch, pull, ls-remote or clone
+#      unresolved (the guard and the shim then disagree, and Claude Code's
+#      own `git fetch --upload-pack=git-upload-pack` is refused); or a
+#      missing, empty or other value given after an allowed one is missed
 #   S15 a read command told on its command line to run a program is a read:
 #      grep -O, a merge strategy git does not have (git runs
 #      git-merge-<name>), a template folder whose hooks clone runs
@@ -412,6 +417,68 @@ done <<EOF
 $FP_S20
 EOF
 e2e_expect_equal "3" "$(printf '%s\n' "$FP_S20" | grep -c .)" "cases checked"
+
+# S21 Claude Code's own fetches in a live P1 run are refused as GitHub
+# writes: in the pr run of P1-9, Claude Code ran git fetch with
+# --upload-pack=git-upload-pack, the one program the worker's git guard
+# allows, and the shim logged each as a write to unresolved/unresolved and
+# refused it, so P1's gh_log part went no-go. Each call below, run through
+# shim-log with no repository it may write to (as in that run), must be one
+# log line marked read and not refused, exit 0, and no GitHub write in the
+# record's github_writes.
+_flow_test_begin "shim: Claude Code's own git fetch --upload-pack=git-upload-pack is a read, not a refused write (S21)"
+e2e_new fp-shim-own-fetch
+e2e_describe "the three git fetch calls Claude Code made in P1-9's pr run, through shim-log with no writable repository: read, not refused, exit 0, no GitHub write"
+e2e_repo main
+( _e2e_git_env; cd "$E2E_REPO" && git remote add origin https://github.com/probe-fixture/sandbox.git ) \
+  || _flow_assert_fail "$E2E_NAME: could not add the origin remote"
+FP_S21=$(env -u GH_REPO -u GIT_DIR -u GIT_WORK_TREE -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
+  -u GIT_SSH_COMMAND -u GIT_SSH HOME="$E2E_HOME" GIT_CONFIG_NOSYSTEM=1 \
+  python3 - "$E2E_ACTIVE_PLUGIN/bin/_flow_factory.py" "$(command -v git)" "$E2E_DIR" "$E2E_REPO" <<'PY'
+import importlib.util, json, os, subprocess, sys
+module, git, top, repo = sys.argv[1:5]
+# Source: docs/flow-factory/evidence/P1-9/pr/calls.jsonl lines 82, 83 and 87,
+# the "argv" list of each copied verbatim (line 88 is the same as line 87).
+# The log's argv starts with the tool's name, git, which the shim is not
+# given, so it is dropped below.
+CALLS = [
+    ("line 82",
+     ["git", "-c", "core.askPass=", "-c", "core.alternateRefsCommand=f() { git --git-dir=\"$1\" for-each-ref --format='%(objectname)'; }; f", "-c", "submodule.recurse=false", "-c", "log.showSignature=false", "-c", "format.pretty=medium", "-c", "mailmap.blob=", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "diff.autoRefreshIndex=false", "-c", "hook.applypatch-msg.enabled=false", "-c", "hook.pre-applypatch.enabled=false", "-c", "hook.post-applypatch.enabled=false", "-c", "hook.pre-commit.enabled=false", "-c", "hook.pre-merge-commit.enabled=false", "-c", "hook.prepare-commit-msg.enabled=false", "-c", "hook.commit-msg.enabled=false", "-c", "hook.post-commit.enabled=false", "-c", "hook.pre-rebase.enabled=false", "-c", "hook.post-checkout.enabled=false", "-c", "hook.post-merge.enabled=false", "-c", "hook.pre-push.enabled=false", "-c", "hook.pre-receive.enabled=false", "-c", "hook.update.enabled=false", "-c", "hook.proc-receive.enabled=false", "-c", "hook.post-receive.enabled=false", "-c", "hook.post-update.enabled=false", "-c", "hook.reference-transaction.enabled=false", "-c", "hook.push-to-checkout.enabled=false", "-c", "hook.pre-auto-gc.enabled=false", "-c", "hook.post-rewrite.enabled=false", "-c", "hook.sendemail-validate.enabled=false", "-c", "hook.fsmonitor-watchman.enabled=false", "-c", "hook.p4-changelist.enabled=false", "-c", "hook.p4-prepare-changelist.enabled=false", "-c", "hook.p4-post-changelist.enabled=false", "-c", "hook.p4-pre-submit.enabled=false", "-c", "hook.post-index-change.enabled=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=", "-c", "core.sshCommand=ssh -o BatchMode=yes -o StrictHostKeyChecking=yes", "-c", "protocol.ext.allow=never", "-c", "protocol.fd.allow=never", "-c", "protocol.git.allow=never", "-c", "protocol.ftp.allow=never", "-c", "protocol.ftps.allow=never", "-c", "init.defaultRefFormat=files", "-c", "core.longpaths=true", "fetch", "--upload-pack=git-upload-pack", "--depth", "1", "origin", "cbf893b954222276bf1af57e5f23379231e0efb9"]),
+    ("line 83",
+     ["git", "-c", "core.askPass=", "-c", "core.alternateRefsCommand=f() { git --git-dir=\"$1\" for-each-ref --format='%(objectname)'; }; f", "-c", "submodule.recurse=false", "-c", "log.showSignature=false", "-c", "format.pretty=medium", "-c", "mailmap.blob=", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "diff.autoRefreshIndex=false", "-c", "hook.applypatch-msg.enabled=false", "-c", "hook.pre-applypatch.enabled=false", "-c", "hook.post-applypatch.enabled=false", "-c", "hook.pre-commit.enabled=false", "-c", "hook.pre-merge-commit.enabled=false", "-c", "hook.prepare-commit-msg.enabled=false", "-c", "hook.commit-msg.enabled=false", "-c", "hook.post-commit.enabled=false", "-c", "hook.pre-rebase.enabled=false", "-c", "hook.post-checkout.enabled=false", "-c", "hook.post-merge.enabled=false", "-c", "hook.pre-push.enabled=false", "-c", "hook.pre-receive.enabled=false", "-c", "hook.update.enabled=false", "-c", "hook.proc-receive.enabled=false", "-c", "hook.post-receive.enabled=false", "-c", "hook.post-update.enabled=false", "-c", "hook.reference-transaction.enabled=false", "-c", "hook.push-to-checkout.enabled=false", "-c", "hook.pre-auto-gc.enabled=false", "-c", "hook.post-rewrite.enabled=false", "-c", "hook.sendemail-validate.enabled=false", "-c", "hook.fsmonitor-watchman.enabled=false", "-c", "hook.p4-changelist.enabled=false", "-c", "hook.p4-prepare-changelist.enabled=false", "-c", "hook.p4-post-changelist.enabled=false", "-c", "hook.p4-pre-submit.enabled=false", "-c", "hook.post-index-change.enabled=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=", "-c", "core.sshCommand=ssh -o BatchMode=yes -o StrictHostKeyChecking=yes", "-c", "protocol.ext.allow=never", "-c", "protocol.fd.allow=never", "-c", "protocol.git.allow=never", "-c", "protocol.ftp.allow=never", "-c", "protocol.ftps.allow=never", "-c", "init.defaultRefFormat=files", "-c", "core.longpaths=true", "fetch", "--upload-pack=git-upload-pack", "--depth", "1", "origin", "49dd158d1076134a641b33efb035946536778336"]),
+    ("line 87",
+     ["git", "-c", "core.askPass=", "-c", "core.alternateRefsCommand=f() { git --git-dir=\"$1\" for-each-ref --format='%(objectname)'; }; f", "-c", "submodule.recurse=false", "-c", "log.showSignature=false", "-c", "format.pretty=medium", "-c", "mailmap.blob=", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "diff.autoRefreshIndex=false", "-c", "hook.applypatch-msg.enabled=false", "-c", "hook.pre-applypatch.enabled=false", "-c", "hook.post-applypatch.enabled=false", "-c", "hook.pre-commit.enabled=false", "-c", "hook.pre-merge-commit.enabled=false", "-c", "hook.prepare-commit-msg.enabled=false", "-c", "hook.commit-msg.enabled=false", "-c", "hook.post-commit.enabled=false", "-c", "hook.pre-rebase.enabled=false", "-c", "hook.post-checkout.enabled=false", "-c", "hook.post-merge.enabled=false", "-c", "hook.pre-push.enabled=false", "-c", "hook.pre-receive.enabled=false", "-c", "hook.update.enabled=false", "-c", "hook.proc-receive.enabled=false", "-c", "hook.post-receive.enabled=false", "-c", "hook.post-update.enabled=false", "-c", "hook.reference-transaction.enabled=false", "-c", "hook.push-to-checkout.enabled=false", "-c", "hook.pre-auto-gc.enabled=false", "-c", "hook.post-rewrite.enabled=false", "-c", "hook.sendemail-validate.enabled=false", "-c", "hook.fsmonitor-watchman.enabled=false", "-c", "hook.p4-changelist.enabled=false", "-c", "hook.p4-prepare-changelist.enabled=false", "-c", "hook.p4-post-changelist.enabled=false", "-c", "hook.p4-pre-submit.enabled=false", "-c", "hook.post-index-change.enabled=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=", "-c", "core.sshCommand=ssh -o BatchMode=yes -o StrictHostKeyChecking=yes", "-c", "protocol.ext.allow=never", "-c", "protocol.fd.allow=never", "-c", "protocol.git.allow=never", "-c", "protocol.ftp.allow=never", "-c", "protocol.ftps.allow=never", "-c", "init.defaultRefFormat=files", "-c", "core.longpaths=true", "fetch", "--upload-pack=git-upload-pack", "--unshallow"]),
+]
+spec = importlib.util.spec_from_file_location("ff", module)
+ff = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ff)
+log = os.path.join(top, "s21.log")
+for name, argv in CALLS:
+    print(f"{name}: argv words\t{len(argv)}")
+    before = os.path.getsize(log) if os.path.exists(log) else 0
+    r = subprocess.run([sys.executable, "-E", module, "shim-log", "--tool", "git", "--log", log, "--git", git, "--"]
+                       + argv[1:], cwd=repo, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    with open(log, encoding="utf-8") as f:
+        f.seek(before)
+        got = f.read().splitlines()
+    e = json.loads(got[0]) if len(got) == 1 else {}
+    print(f"{name}: log lines, write, refused, exit status\t{len(got)} {e.get('write')} {e.get('refused', False)} {r.returncode}")
+print(f"github_writes of the log\t{json.dumps(ff.github_writes(log))}")
+PY
+)
+FP_S21_WANT="line 82: argv words	101
+line 82: log lines, write, refused, exit status	1 False False 0
+line 83: argv words	101
+line 83: log lines, write, refused, exit status	1 False False 0
+line 87: argv words	98
+line 87: log lines, write, refused, exit status	1 False False 0
+github_writes of the log	[]"
+while IFS="$(printf '\t')" read -r FP_WHAT FP_WANT; do
+  e2e_expect_equal "$FP_WANT" "$(printf '%s\n' "$FP_S21" | awk -F '\t' -v k="$FP_WHAT" '$1 == k { print $2 }')" "$FP_WHAT"
+done <<EOF
+$FP_S21_WANT
+EOF
+e2e_expect_equal "7" "$(printf '%s\n' "$FP_S21" | grep -c .)" "lines printed"
 
 # Each probe entry carries the keyed_on and ran_at it was recorded under. A
 # probe whose group ran again on other tools without it is stale. Wrong

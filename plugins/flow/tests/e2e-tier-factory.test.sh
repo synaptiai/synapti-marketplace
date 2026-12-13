@@ -1321,6 +1321,67 @@ fe_py "import _flow_factory as F
 for e in sorted(k + ':' + ','.join(v) for k, v in F.GIT_FETCH_PROGRAM_OPTS.items()): print(e)"
 e2e_expect_equal "$E2E_OUT" "$TF15_SHELL" "the hook's list of programs and options equals the engine's GIT_FETCH_PROGRAM_OPTS"
 e2e_expect_equal no "$([ -z "$TF15_SHELL" ] && echo yes || echo no)" "the hook's list is empty"
+# The rule test: the same git calls through the hook in a worker and through
+# the engine's git_fetch_names_program, which the probe's git shim and the
+# workers' gh and git stand-in use. Each line is <expected> <call>, the
+# expected value from decisions "--upload-pack" (the plain word
+# git-upload-pack is the one program allowed, for every option of the list
+# and every occurrence; a missing, empty or other value names a program):
+# allow / no on the engine side for a call naming no other program, deny /
+# yes for one that does. Plain words only (the hook also denies an
+# expansion, which the engine never sees), and no remote.<name>.uploadpack
+# key (the hook denies the text whatever its value, the engine reads it from
+# the config). archive and fetch-pack follow the same rule here, though the
+# engine counts any call to either as a write, since neither is a read.
+cat > "$E2E_DIR/tf15-rule.txt" <<'EOF'
+allow git fetch --upload-pack=git-upload-pack --depth 1 origin cbf893b9
+allow git fetch --upload-pack=git-upload-pack --unshallow
+allow git fetch --upload-pack git-upload-pack origin
+allow git fetch --upl=git-upload-pack origin
+allow git fetch --upload-pack=git-upload-pack --upload-pack=git-upload-pack origin
+allow git pull --upload-pack=git-upload-pack origin
+allow git ls-remote --exec=git-upload-pack origin
+allow git ls-remote --upload-pack git-upload-pack origin
+allow git fetch-pack --exec git-upload-pack r
+allow git clone -u git-upload-pack u d
+allow git clone -qugit-upload-pack u d
+allow git clone -qu git-upload-pack u d
+allow git clone --upload-pack=git-upload-pack u d
+allow git archive --remote=r --exec=git-upload-pack HEAD
+allow git fetch origin -- --upload-pack=/tmp/x
+allow git fetch origin
+allow git clone -bupstream u d
+deny git fetch --upload-pack=/tmp/x origin
+deny git fetch --upload-pack= origin
+deny git fetch origin --upload-pack
+deny git fetch --upload-pack -- origin
+deny git fetch --upload-pack=git-upload-pack --upload-pack=/tmp/x origin
+deny git fetch --upload-pack=git-upload-pack --upload=/tmp/x origin
+deny git fetch --upload=/tmp/x origin
+deny git fetch --upload-pack=GIT-UPLOAD-PACK origin
+deny git ls-remote --exec=/tmp/x origin
+deny git fetch-pack --upload-pack=git-upload-pack --exec=/tmp/x r
+deny git clone -u /tmp/x u d
+deny git clone -qu/tmp/x u d
+deny git clone -u git-upload-pack -u /tmp/x u d
+deny git clone -qu
+deny git archive --remote=r --exec=git-upload-archive HEAD
+EOF
+fe_py "import _flow_factory as F
+for line in open('$E2E_DIR/tf15-rule.txt'):
+    w = line.split()[1:]
+    print('yes' if w[1] in F.GIT_FETCH_PROGRAM_OPTS and F.git_fetch_names_program(w[1], w[2:]) else 'no')"
+TF15_ENGINE=$E2E_OUT
+TF15_N=0
+while read -r TF15_WANT TF15_CALL <&3; do
+  TF15_N=$((TF15_N + 1))
+  tf_run FLOW_FACTORY_JOB=issue-7-j1 default "$TF15_CALL"
+  TF15_HOOK=$(tf_decision)
+  TF15_ENG=$(printf '%s\n' "$TF15_ENGINE" | sed -n "${TF15_N}p")
+  e2e_expect_equal "$TF15_WANT $([ "$TF15_WANT" = allow ] && echo no || echo yes)" "$([ "$TF15_HOOK" = none ] && echo allow || echo "$TF15_HOOK") $TF15_ENG" \
+    "the hook's decision and whether the engine reads a program other than git-upload-pack: $TF15_CALL"
+done 3< "$E2E_DIR/tf15-rule.txt"
+e2e_expect_equal "$TF15_N" "$(printf '%s\n' "$TF15_ENGINE" | grep -c .)" "calls the engine read"
 e2e_expect_clean_edges
 fi
 
