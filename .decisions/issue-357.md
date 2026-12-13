@@ -647,6 +647,26 @@ artifacts:
   - test-first in this PR
   - no P1 re-run now; the next P1 run comes with phase 1e
   question_id: q-20261213T012306Z-92ee1f
+- type: escalation-asked
+  captured_at: '2026-12-13T17:53:53Z'
+  question_id: q-20261213T175352Z-8e5e73
+  blocking: 'yes'
+  class: decision
+  command: flow:start
+  situation:
+  - Goal AC9
+  - AC12 and AC13 require the P1 record's plugin tree to equal HEAD's
+  - and AC9 also gh_log go. P1-9 matches f930411d; HEAD differs only by the git read
+    rule fix you chose to make without a re-ru
+- type: escalation-resolved
+  captured_at: '2026-12-13T22:40:12Z'
+  escalation_field: options
+  outcome:
+  - 'Amend the three criteria: the P1 record''s tree must equal f930411d''s'
+  - the plugin diff since f930411d must be only those two files
+  - and AC9's gh_log is shown by the tests with P1-9's three fetches (S21
+  - TF15) instead of the live part
+  question_id: q-20261213T175352Z-8e5e73
 ---
 
 ## Design
