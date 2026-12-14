@@ -2797,8 +2797,8 @@ e2e_describe "the six shipped stage templates: each exists, starts with its comm
 LA_TPL_OUT=$(python3 - "$E2E_PLUGIN_DIR" <<'LATPL'
 import os, re, sys
 plugin = sys.argv[1]
-feed = (" When in/stage-feedback.md exists, read it first: the factory checks failed on the commits of this "
-        "stage, and the file says how to fix them.")
+feed = (" When in/stage-feedback.md exists, read it first: this stage's commits fail the factory's checks, "
+        "and the file says how to fix them.")
 first = {
     "spec": "Draft the specification for issue {issue} (job {job_key})." + feed + " Follow these steps in order.",
     "build": "/flow:start {issue}" + feed,

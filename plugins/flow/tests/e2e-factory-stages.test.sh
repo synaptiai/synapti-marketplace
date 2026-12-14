@@ -1056,7 +1056,7 @@ SG_FEED="in-copies/stage-feedback.md"
 # The sentence each of commands/resolve.md, address.md, review.md, start.md
 # and pr.md holds once: a fresh relaunch of resolve, review or rework runs
 # the bare command, so the command tells the worker about the file.
-SG_FEED_SENTENCE='when `$FLOW_FACTORY_IO/in/stage-feedback.md` exists, read it first: the factory'"'"'s checks failed on commits of this stage, and the file names those commits and says how to rewrite them. Rewrite them before anything else.'
+SG_FEED_SENTENCE='when `$FLOW_FACTORY_IO/in/stage-feedback.md` exists, read it first: this stage'"'"'s commits fail the factory'"'"'s checks, and the file names those commits and says how to rewrite them. Rewrite them before anything else.'
 
 if sg_run_id SG-FEED1; then
 sg_new sg-feed1-resume-not-fixed

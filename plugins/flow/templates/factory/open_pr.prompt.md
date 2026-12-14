@@ -1,1 +1,1 @@
-/flow:pr When in/stage-feedback.md exists, read it first: the factory checks failed on the commits of this stage, and the file says how to fix them.
+/flow:pr When in/stage-feedback.md exists, read it first: this stage's commits fail the factory's checks, and the file says how to fix them.
