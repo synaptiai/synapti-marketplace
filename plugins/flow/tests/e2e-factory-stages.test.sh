@@ -39,7 +39,8 @@
 #          fence, stays after the stage passes, after another kind of
 #          failure or at a stage entry; the resume prompt does not name it
 #          or names it when it is absent; a retry that fixed nothing passes
-#          (SG-FEED1 to SG-FEED5); the check and the other readers split a
+#          (SG-FEED1 to SG-FEED5); a long line or many commits make the
+#          file pass its cap or lose its instructions (SG-FEED6); the check and the other readers split a
 #          message into lines differently, so a line after a lone CR is
 #          missed (SG-ATTR21); a trailer or footer written with other
 #          markdown (italic, __bold__, a "+ ", "1. " or task-box list item)
@@ -620,18 +621,20 @@ if sg_run_id SG-COMMIT3; then
 sg_new sg-commit3-baseline-kept
 # Source: design-step D-14 (the baseline is written only at a cause_row first
 # or 52e launch, or when missing); T:39d.
-e2e_describe "spec attempt 1 commits src/x.txt and leaves notes.txt; the row 39d relaunch writes valid outputs and passes"
+e2e_describe "spec attempt 1 commits src/x.txt and leaves notes.txt; the row 39d relaunch puts its own commit back to the start commit (reset --soft, src/x.txt restored), writes valid outputs and passes"
 sg_seed spec
 SG_H0=$(sg_head)
 fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attempt)
-if [ \$A = 1 ]; then printf 'spec edit\n' > src/x.txt && git commit -q -m x -- src/x.txt && printf 'n\n' > notes.txt; fi"
+if [ \$A = 1 ]; then printf 'spec edit\n' > src/x.txt && git commit -q -m x -- src/x.txt && printf 'n\n' > notes.txt
+else git reset -q --soft $SG_H0 && git restore --source=$SG_H0 --staged --worktree -- src/x.txt || exit 3; fi"
 sg_run
 sg_expect stage_failed "stage_committed src/x.txt"
 sg_next
 sg_wait "$SG_KEY-spec-2"
 e2e_expect_equal 39d "$(sg_rows | cut -d' ' -f1)" "the first row next applies (tree_dirty: notes.txt)"
-# The relaunch's engine repair puts src/x.txt back (SG-ATTR15), so the
-# kept start head no longer finds the failed attempt's change.
+# The relaunch's worker rewrites its own commit (in/stage-feedback.md, as
+# in SG-FEED3), so the kept start head no longer finds the failed
+# attempt's change.
 sg_expect stage_succeeded "" "$SG_KEY-spec-2"
 e2e_expect_equal "x" "$(sg_git show HEAD:src/x.txt)" "src/x.txt at HEAD"
 e2e_expect_equal "spec $SG_H0" "$(jq -r '"\(.stage) \(.head)"' "$SG_J/stage-start-head")" "J/stage-start-head"
@@ -1195,6 +1198,39 @@ sg_job "d['directive'] = '$SG_KEY-resolve-3'"
 sg_run "$SG_KEY-resolve-3"
 sg_expect stage_succeeded "" "$SG_KEY-resolve-3"
 e2e_expect_equal "yes absent no" "$(sg_names "$E2E_DIR/feed-2" "$SG_OLD") $(cat "$E2E_DIR/feed-3" 2>&1) $(sg_has_file "$SG_J/$SG_FEED")" "attempt 2's file names the flagged commit; the stage entry found no file; J/$SG_FEED at the end"
+fi
+
+if sg_run_id SG-FEED6; then
+sg_new sg-feed6-caps
+# Source: the bounds the file keeps (FEEDBACK_ITEM_CAP 1000 characters for
+# one worker line, FEEDBACK_CAP 65,536 bytes for the file, as for
+# verdict-feedback.md). Seventy commits, each with a trailer line of 1,226
+# characters, need more than 70,000 bytes, so some are left out and
+# counted; the start commit and the instructions stay, and every fence that
+# opens closes.
+e2e_describe "resolve attempt 1 makes seventy commits, each with a Co-Authored-By: Claude trailer followed by 1,200 x characters, and fails commit_attribution; attempt 2 (row 39d) copies in/stage-feedback.md"
+sg_seed resolve
+SG_STATE=none
+SG_H0=$(sg_head)
+SG_LONG="Co-Authored-By: Claude $(printf 'x%.0s' $(seq 1 1200)) <noreply@anthropic.com>"
+fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attempt)
+if [ \$A = 1 ]; then
+for i in \$(seq 1 70); do printf '%s\\n' \"\$i\" > f\$i.txt && git add f\$i.txt && git -c commit.gpgsign=false commit -q -m \"fix: \$i\" -m $(printf %q "$SG_LONG") || exit 3; done
+else
+$(sg_feed_copy "$E2E_DIR/feed-2")
+fi"
+sg_run
+SG_FIRST=$(sg_git rev-list --reverse HEAD --not "$SG_H0" | head -n 1)
+fe_directive "$SG_KEY-resolve-2" "d['cause_row'] = '39d'"
+sg_job "d['directive'] = '$SG_KEY-resolve-2'"
+sg_run "$SG_KEY-resolve-2"
+SG_SIZE=$(wc -c < "$E2E_DIR/feed-2" | tr -d ' ')
+e2e_expect_equal yes "$([ "$SG_SIZE" -le 65536 ] && [ "$SG_SIZE" -gt 60000 ] && echo yes || echo "no ($SG_SIZE bytes)")" "in/stage-feedback.md is over 60,000 and at most 65,536 bytes"
+e2e_expect_equal "> ${SG_LONG:0:1000} (cut here)" "$(sg_fence "$E2E_DIR/feed-2" "ATTRIBUTION commit=$SG_FIRST" | sed -n 2p)" "the first commit's line, cut at 1,000 characters"
+e2e_expect_equal yes "$(grep -qE '^\([0-9]+ more commits with an attribution line are not listed here\.\)$' "$E2E_DIR/feed-2" && echo yes || echo no)" "a line counts the commits left out"
+e2e_expect_equal "yes yes" "$(sg_names "$E2E_DIR/feed-2" "This stage started at commit $SG_H0.") $(sg_names "$E2E_DIR/feed-2" '## What to do')" "the start commit line and the instructions are kept"
+e2e_expect_equal "$(grep -c '^<<<UNTRUSTED_WORKER_ATTRIBUTION' "$E2E_DIR/feed-2")" "$(grep -c '^<<<END_UNTRUSTED_WORKER_ATTRIBUTION' "$E2E_DIR/feed-2")" "fences that close, as many as open"
+unset SG_STATE
 fi
 
 if sg_run_id SG-ATTR21; then

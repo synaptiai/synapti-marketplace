@@ -170,6 +170,9 @@ GOAL_CAP = 256 * 1024
 BUNDLE_CAP = 262144
 HOLDOUT_CAP = 65536
 FEEDBACK_CAP = 65536
+# One worker line or path in in/stage-feedback.md is cut at this many
+# characters.
+FEEDBACK_ITEM_CAP = 1000
 RISK_CHECK_SECONDS = 300
 VERDICT_OVERALL = re.compile(r"^### Overall: (PASS|FAIL|NEEDS-HUMAN-REVIEW)\s*$")
 VERDICT_WORDS = ("PASS", "FAIL", "NEEDS-HUMAN-REVIEW")
@@ -879,12 +882,21 @@ def previous_failure(paths, n, did):
     return detail if isinstance(detail, str) else None
 
 
+def _feedback_item(text):
+    """One worker line or path for in/stage-feedback.md, cut to
+    FEEDBACK_ITEM_CAP characters."""
+    return text if len(text) <= FEEDBACK_ITEM_CAP else text[:FEEDBACK_ITEM_CAP] + " (cut here)"
+
+
 def stage_feedback_text(paths, n, job, stage, start, exclude):
     """The text of in/stage-feedback.md, or None when the stage's commits
     since start (less the exclude commits) carry no attribution line and,
     for spec and open_pr, add no path the stage may not commit. Everything
     but the commit ids, the allowed paths and the fixed sentences is the
-    worker's, and goes inside an UNTRUSTED_WORKER fence, quoted."""
+    worker's, and goes inside an UNTRUSTED_WORKER fence, quoted, each line
+    or path cut at FEEDBACK_ITEM_CAP characters. When the whole would pass
+    FEEDBACK_CAP bytes, the commits and paths that do not fit are left out
+    and counted; the start commit and the instructions always stay."""
     F = paths.fdir
     clone = job["worktree"]
     copy_dir = os.path.join(_job_dir(paths, n), "clone-config")
@@ -895,24 +907,9 @@ def stage_feedback_text(paths, n, job, stage, start, exclude):
         bad = [p for p in fgit.committed_paths(F, clone, copy_dir, start) if not fgit.is_allowed(p, allowed)]
     if not flagged and not bad:
         return None
-    out = ["# The factory's checks failed on this stage's commits", "",
-           f"This stage started at commit {start}. When the stage ends, the factory checks the commits made "
-           "since then. The last attempt failed that check, and the commits are still on the branch.", ""]
-    if flagged:
-        out += ["## Commits whose message holds an attribution line", "",
-                "An attribution line is a Co-Authored-By trailer that names Claude or an anthropic.com address, "
-                "a Claude-Session trailer, the Claude Code footer (Generated with Claude Code) as a whole line, "
-                "or a line that is only a Claude Code session URL.", ""]
-        for commit, lines in flagged:
-            out += [f"- {commit}", ""]
-            out += ftext._fence(f"ATTRIBUTION commit={commit}", ftext._quote("\n".join(lines)),
-                                prefix="UNTRUSTED_WORKER")
-    if bad:
-        out += ["## Committed paths this stage may not commit", ""]
-        out += ftext._fence("COMMITTED_PATHS", ftext._quote("\n".join(bad)), prefix="UNTRUSTED_WORKER")
-        out += ["The paths this stage may commit:", ""]
-        out += [f"- {p}" for p in allowed] or ["- none"]
-        out += [""]
+    head = ["# The factory's checks failed on this stage's commits", "",
+            f"This stage started at commit {start}. When the stage ends, the factory checks the commits made "
+            "since then. The last attempt failed that check, and the commits are still on the branch.", ""]
     what = " and ".join(x for x in ("no commit message holds such a line" if flagged else "",
                                      "no commit adds or changes the paths listed above" if bad else "") if x)
     how = (f"run git reset --soft {start}; take each listed path out of the index and put it back as it was at "
@@ -920,15 +917,51 @@ def stage_feedback_text(paths, n, job, stage, start, exclude):
            "and delete the file when that commit does not have it); then commit again"
            + (" with a message that holds no such line" if flagged else "")) if bad else \
         f"run git reset --soft {start}, then commit again with a message that holds no such line"
-    out += ["## What to do", "",
+    tail = ["## What to do", "",
             f"Rewrite the commits made since {start} so that {what}. For example: {how}. Keep your other "
             "changes. The factory checks the commits again when the stage ends."]
-    text = "\n".join(out) + "\n"
-    data = text.encode("utf-8")
-    if len(data) > FEEDBACK_CAP:
-        text = data[:FEEDBACK_CAP - 200].decode("utf-8", "ignore").rsplit("\n", 1)[0] + \
-            "\n(the list was longer; it was cut here)\n"
-    return text
+    allowed_block = []
+    if bad:
+        allowed_block = ["The paths this stage may commit:", ""] + ([f"- {p}" for p in allowed] or ["- none"]) + [""]
+    # Room for the worker's part: the cap less the fixed text and a margin
+    # for the lines that count what was left out.
+    room = FEEDBACK_CAP - len("\n".join(head + allowed_block + tail).encode("utf-8")) - 1024
+    body = []
+
+    def fits(lines):
+        nonlocal room
+        size = len("\n".join(lines).encode("utf-8")) + 1
+        if size > room:
+            return False
+        room -= size
+        return True
+    if flagged:
+        intro = ["## Commits whose message holds an attribution line", "",
+                 "An attribution line is a Co-Authored-By trailer that names Claude or an anthropic.com "
+                 "address, a Claude-Session trailer, the Claude Code footer (Generated with Claude Code) as a "
+                 "whole line, or a line that is only a Claude Code session URL.", ""]
+        fits(intro)
+        body += intro
+        for k, (commit, lines) in enumerate(flagged):
+            block = [f"- {commit}", ""] + ftext._fence(
+                f"ATTRIBUTION commit={commit}", ftext._quote("\n".join(_feedback_item(x) for x in lines)),
+                prefix="UNTRUSTED_WORKER")
+            if not fits(block):
+                body += [f"({len(flagged) - k} more commits with an attribution line are not listed here.)", ""]
+                break
+            body += block
+    if bad:
+        body += ["## Committed paths this stage may not commit", ""]
+        shown = []
+        for p in bad:
+            if not fits([_feedback_item(p)]):
+                break
+            shown.append(_feedback_item(p))
+        body += ftext._fence("COMMITTED_PATHS", ftext._quote("\n".join(shown)), prefix="UNTRUSTED_WORKER")
+        if len(shown) < len(bad):
+            body += [f"({len(bad) - len(shown)} more paths are not listed here.)", ""]
+        body += allowed_block
+    return "\n".join(head + body + tail) + "\n"
 
 
 def write_stage_feedback(paths, n, job, did, directive):
