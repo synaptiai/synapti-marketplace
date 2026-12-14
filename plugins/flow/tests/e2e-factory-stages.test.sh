@@ -40,7 +40,8 @@
 #          failure or at a stage entry; the resume prompt does not name it
 #          or names it when it is absent; a retry that fixed nothing passes
 #          (SG-FEED1 to SG-FEED5); a long line or many commits make the
-#          file pass its cap or lose its instructions (SG-FEED6); the check and the other readers split a
+#          file pass its cap or lose its instructions, or many paths are
+#          counted without their quote (SG-FEED6, SG-FEED7); the check and the other readers split a
 #          message into lines differently, so a line after a lone CR is
 #          missed (SG-ATTR21); a trailer or footer written with other
 #          markdown (italic, __bold__, a "+ ", "1. " or task-box list item)
@@ -1230,6 +1231,34 @@ e2e_expect_equal "> ${SG_LONG:0:1000} (cut here)" "$(sg_fence "$E2E_DIR/feed-2" 
 e2e_expect_equal yes "$(grep -qE '^\([0-9]+ more commits with an attribution line are not listed here\.\)$' "$E2E_DIR/feed-2" && echo yes || echo no)" "a line counts the commits left out"
 e2e_expect_equal "yes yes" "$(sg_names "$E2E_DIR/feed-2" "This stage started at commit $SG_H0.") $(sg_names "$E2E_DIR/feed-2" '## What to do')" "the start commit line and the instructions are kept"
 e2e_expect_equal "$(grep -c '^<<<UNTRUSTED_WORKER_ATTRIBUTION' "$E2E_DIR/feed-2")" "$(grep -c '^<<<END_UNTRUSTED_WORKER_ATTRIBUTION' "$E2E_DIR/feed-2")" "fences that close, as many as open"
+unset SG_STATE
+fi
+
+if sg_run_id SG-FEED7; then
+sg_new sg-feed7-many-paths
+# Source: the file's cap (65,536 bytes) counts each path as the file holds
+# it, quoted ("> " before it). Five thousand paths of 18 characters need
+# about 95,000 bytes, so some are left out and counted; counted without the
+# quote, the file would pass the cap by about 6,000 bytes.
+e2e_describe "open_pr attempt 1 commits five thousand new files d/p-<n>.txt and fails stage_committed; attempt 2 (row 39d) copies in/stage-feedback.md"
+sg_seed open_pr
+SG_STATE=none
+fe_seed_spec "$SG_WT" "$SG_KEY"
+fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attempt)
+if [ \$A = 1 ]; then
+mkdir -p d && for i in \$(seq 1 5000); do : > d/p-\$(printf %010d \$i).txt; done && git add d && git -c commit.gpgsign=false commit -q -m 'pr: files' || exit 3
+else
+$(sg_feed_copy "$E2E_DIR/feed-2")
+fi"
+sg_run
+fe_directive "$SG_KEY-open_pr-2" "d['cause_row'] = '39d'"
+sg_job "d['directive'] = '$SG_KEY-open_pr-2'"
+sg_run "$SG_KEY-open_pr-2"
+SG_SIZE=$(wc -c < "$E2E_DIR/feed-2" | tr -d ' ')
+e2e_expect_equal yes "$([ "$SG_SIZE" -le 65536 ] && [ "$SG_SIZE" -gt 60000 ] && echo yes || echo "no ($SG_SIZE bytes)")" "in/stage-feedback.md is over 60,000 and at most 65,536 bytes"
+e2e_expect_equal "> d/p-0000000001.txt" "$(sg_fence "$E2E_DIR/feed-2" COMMITTED_PATHS | sed -n 2p)" "the first path, quoted"
+e2e_expect_equal yes "$(grep -qE '^\([0-9]+ more paths are not listed here\.\)$' "$E2E_DIR/feed-2" && echo yes || echo no)" "a line counts the paths left out"
+e2e_expect_equal "1 1 yes" "$(grep -c '^<<<UNTRUSTED_WORKER_COMMITTED_PATHS>>>$' "$E2E_DIR/feed-2") $(grep -c '^<<<END_UNTRUSTED_WORKER_COMMITTED_PATHS>>>$' "$E2E_DIR/feed-2") $(sg_names "$E2E_DIR/feed-2" '## What to do')" "the paths fence opens and closes once, and the instructions are kept"
 unset SG_STATE
 fi
 

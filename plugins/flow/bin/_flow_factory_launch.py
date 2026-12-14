@@ -919,7 +919,9 @@ def stage_feedback_text(paths, n, job, stage, start, exclude):
         f"run git reset --soft {start}, then commit again with a message that holds no such line"
     tail = ["## What to do", "",
             f"Rewrite the commits made since {start} so that {what}. For example: {how}. Keep your other "
-            "changes. The factory checks the commits again when the stage ends."]
+            "changes. When the commits since then include a merge, or commits that are already on origin, do not "
+            "fold those into a new commit: rewrite only the commits this file names and keep the others. The "
+            "factory checks the commits again when the stage ends."]
     allowed_block = []
     if bad:
         allowed_block = ["The paths this stage may commit:", ""] + ([f"- {p}" for p in allowed] or ["- none"]) + [""]
@@ -954,7 +956,8 @@ def stage_feedback_text(paths, n, job, stage, start, exclude):
         body += ["## Committed paths this stage may not commit", ""]
         shown = []
         for p in bad:
-            if not fits([_feedback_item(p)]):
+            # Counted as the file holds it: quoted, as _quote writes it.
+            if not fits(ftext._quote(_feedback_item(p))):
                 break
             shown.append(_feedback_item(p))
         body += ftext._fence("COMMITTED_PATHS", ftext._quote("\n".join(shown)), prefix="UNTRUSTED_WORKER")
