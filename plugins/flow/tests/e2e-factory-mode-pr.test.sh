@@ -588,7 +588,7 @@ _flow_test_begin "PR_FACTORY_OUT reads the body as markdown and splits it at eve
 fe_new mp-out4-markdown-and-cr
 # Source: the review's P3-2 and P3-4 and the lead's rules: one rule for the
 # check, P1 and this writer; a line is read as markdown (leading block
-# markers, then every *, _ and ` taken out) before the anchored rules, and a
+# markers, then every * and _ taken out) before the anchored rules, and a
 # CR LF, a lone CR or a lone LF each end a line. The expected output is
 # built by hand: (a) the eight markdown forms and the Claude trailer after a
 # lone CR are printed and the body refused; (b) ordinary lines with

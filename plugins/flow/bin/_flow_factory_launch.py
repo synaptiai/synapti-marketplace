@@ -879,7 +879,7 @@ def stage_feedback_text(paths, n, job, stage, start, exclude):
                if not fgit.is_allowed(p, allowed)]
     if not flagged and not bad:
         return None
-    head = ["# The factory's checks failed on this stage's commits", "",
+    head = ["# This stage's commits fail the factory's checks", "",
             f"This stage started at commit {start}. When the stage ends, the factory checks the commits made "
             "since then. The commits below fail that check, and they are still on the branch.", ""]
     what = " and ".join(x for x in ("no commit message holds such a line" if flagged else "",
@@ -1424,9 +1424,9 @@ def _claim_worker(paths, n, job_key, did, stage, directive, job, record, fetch=N
     # removed before rewrite_in copies J/in-copies to in/ (design-step D-28).
     if stage == "build" and directive.get("cause_row") == "first":
         _unlink_quiet(feedback_path(paths, n))
-    # The worker's commits that failed a check last time are named in
-    # in/stage-feedback.md, written (or removed) before rewrite_in copies
-    # J/in-copies to in/.
+    # The worker's commits that would fail a check (an attribution line, a
+    # path the stage may not commit) are named in in/stage-feedback.md,
+    # written (or removed) before rewrite_in copies J/in-copies to in/.
     try:
         write_stage_feedback(paths, n, job, did, directive)
     except fgit.CloneConfigChanged as e:
@@ -1791,7 +1791,7 @@ class Launcher:
         feedback_line = ""
         if directive.get("start_mode") == "resume" and \
                 os.path.isfile(os.path.join(job["io_dir"], "in", "stage-feedback.md")):
-            feedback_line = ("The factory's checks failed on this stage's commits; in/stage-feedback.md names "
+            feedback_line = ("This stage's commits fail the factory's checks; in/stage-feedback.md names "
                              "them and says how to fix them. Fix the commits before you stop.")
         _atomic_write(prompt_path, render_prompt(plugin, directive, job, question_line, outputs_line, verdict_line,
                                                  feedback_line))

@@ -1375,7 +1375,7 @@ sg_new sg-attr23-markdown-forms
 # Source: the review's P3-4 (eight lines the matcher missed) and the lead's
 # rule: a line is read as markdown before the anchored rules apply. Leading
 # block markers go (a quote ">", a bullet "-", "+" or "*", an ordered "N."
-# or "N)", a task box "[ ]" or "[x]"), then every *, _ and ` character, the
+# or "N)", a task box "[ ]" or "[x]"), then every * and _ character, the
 # zero-width characters and the byte order mark, and runs of whitespace
 # become one space. The review of d903226c adds four forms the rule folds:
 # a footer ending in "." or "!", simple inline HTML tags and the :robot:
