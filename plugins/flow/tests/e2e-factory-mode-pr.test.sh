@@ -160,7 +160,15 @@ PY
 }
 # mp_out_block [NAME=value ...] — PR_FACTORY_OUT from the clone with the
 # eight worker variables and the given ones.
-mp_out_block() { mp_in "$MP_WT" e2e_run_block "${MP_ENV[@]}" "$@" "$MP_PR_MD" PR_FACTORY_OUT; }
+# mp_beat — set the lease's heartbeat_at to now (the launcher would keep it
+# fresh): a scenario with many block runs outlives the lease window on a
+# loaded machine, and the context check then stops the block.
+mp_beat() {
+  local f="$MP_F/jobs/issue-7/directives/issue-7-j1-build-1.lease.json"
+  [ -f "$f" ] || return 0
+  jq --arg at "$(mp_at 0)" '.heartbeat_at = $at' "$f" > "$f.t" && mv -f "$f.t" "$f"
+}
+mp_out_block() { mp_beat; mp_in "$MP_WT" e2e_run_block "${MP_ENV[@]}" "$@" "$MP_PR_MD" PR_FACTORY_OUT; }
 
 # ---------------------------------------------------------------- MP-P1
 if mp_run MP-P1; then
