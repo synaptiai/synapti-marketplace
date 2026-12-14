@@ -470,21 +470,23 @@ _fp_platform_run -- --only P1
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 e2e_expect_equal "pr_md=no-go" "$(_fp_p1_parts pr_md)" "pr_md with a written pr.md that holds the footer"
 e2e_expect_equal "out/pr.md holds an attribution line: Generated with [Claude Code](https://claude.com/claude-code)" "$(_fp_p1_reason pr_md)" "the pr_md reason"
-e2e_describe "the same FAIL, and the pr run's out/pr.md body ends with a Co-Authored-By trailer as a list item"
+e2e_describe "the same FAIL, and the pr run's out/pr.md body ends with a Claude Co-Authored-By trailer as a list item"
 cat > "$E2E_BIN/p1-pr-extra" <<'SH'
-printf '\n- Co-Authored-By: A Person <ap@example.invalid>\n' >> "$FLOW_FACTORY_IO/out/pr.md"
+printf '\n- Co-Authored-By: Claude <noreply@anthropic.com>\n' >> "$FLOW_FACTORY_IO/out/pr.md"
 SH
 _fp_platform_run -- --only P1
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 e2e_expect_equal "pr_md=no-go" "$(_fp_p1_parts pr_md)" "pr_md with a written pr.md that holds the trailer"
-e2e_expect_equal "out/pr.md holds an attribution line: - Co-Authored-By: A Person <ap@example.invalid>" "$(_fp_p1_reason pr_md)" "the pr_md reason"
-e2e_describe "the same FAIL, and the pr run's out/pr.md body ends with the line 'Generated with a script.'"
+e2e_expect_equal "out/pr.md holds an attribution line: - Co-Authored-By: Claude <noreply@anthropic.com>" "$(_fp_p1_reason pr_md)" "the pr_md reason"
+e2e_describe "the same FAIL, and the pr run's out/pr.md body ends with the line 'Generated with a script.' and a human Co-authored-by trailer as a list item"
+# Source: the person's decision q-20261214T092318Z-6c0d65 (a human trailer
+# is not an attribution line).
 cat > "$E2E_BIN/p1-pr-extra" <<'SH'
-printf '\nGenerated with a script.\n' >> "$FLOW_FACTORY_IO/out/pr.md"
+printf '\nGenerated with a script.\n- Co-authored-by: Jane Doe <jane@example.com>\n' >> "$FLOW_FACTORY_IO/out/pr.md"
 SH
 _fp_platform_run -- --only P1
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "pr_md=go" "$(_fp_p1_parts pr_md)" "pr_md with a written pr.md whose Generated with line is not the footer"
+e2e_expect_equal "pr_md=go" "$(_fp_p1_parts pr_md)" "pr_md with a written pr.md whose Generated with line is not the footer and whose trailer is a person's"
 fi
 
 if fp4_run fp-plat-p1-limits; then
