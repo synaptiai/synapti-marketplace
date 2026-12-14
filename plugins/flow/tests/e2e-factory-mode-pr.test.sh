@@ -24,9 +24,11 @@
 #   MP-F3  an invalid worker context prints anything before or after the
 #          stop line, or makes a gh call (D-05)
 #   MP-F4  out/pr.md does not have D-10's shape: the marker line not first,
-#          another job's key, no blank third line, a carriage return, a
-#          "Generated with" attribution line kept, so the engine's reader
-#          (fspec.read_pr_md) refuses it or the PR carries the line; or the
+#          another job's key, no blank third line, a carriage return, so
+#          the engine's reader (fspec.read_pr_md) refuses it; a body with an
+#          attribution line is written (with the line, or with the line
+#          silently taken out) instead of refused; a human Co-authored-by
+#          trailer or a sentence that names Claude Code is refused; or the
 #          writer and the engine's attribution rule disagree on a line
 #   MP-F5  writing out/pr.md pushes, creates a pull request or commits the
 #          journal churn (steps 9 and 10 run in factory mode)
@@ -261,18 +263,18 @@ fi
 
 # ---------------------------------------------------------------- MP-OUT1
 if mp_run MP-OUT1; then
-_flow_test_begin "PR_FACTORY_OUT writes out/pr.md in D-10's shape, which the engine's reader accepts, without the Generated with line, and pushes, creates and commits nothing; it refuses a bad title or a body that does not close the issue (MP-OUT1, D-10, D-27)"
+_flow_test_begin "PR_FACTORY_OUT writes out/pr.md in D-10's shape, which the engine's reader accepts, and pushes, creates and commits nothing; it refuses a bad title or a body that does not close the issue (MP-OUT1, D-10, D-27)"
 fe_new mp-out1-pr-md
 # Source: design-step D-10 (line 1 `<!-- factory-pr job=<job key> -->`, line
 # 2 `# <title>`, 1-256 characters with no control character, line 3 empty,
 # then the body with at least one non-blank line holding `Closes #<N>`; LF;
-# UTF-8); plan W4-2 (no `Generated with` line; no commit-journal-churn.sh, no
-# push, no gh pr create); fspec.read_pr_md is the engine's format check;
+# UTF-8); plan W4-2 (no commit-journal-churn.sh, no push, no gh pr create);
+# fspec.read_pr_md is the engine's format check;
 # D-05 for the off and invalid lines.
-e2e_describe "job 7's clone in a valid worker context; a body file holding a CRLF line, Closes #7 and a Generated with attribution line; PR_FACTORY_OUT run from the clone"
+e2e_describe "job 7's clone in a valid worker context; a body file holding a CRLF line, Closes #7 and two blank lines at its end; PR_FACTORY_OUT run from the clone"
 mp_seed
 MP_BODY="$E2E_DIR/body.md"
-printf '## Summary\r\n\nAdds the x switch.\n\nCloses #7\n\n\xf0\x9f\xa4\x96 Generated with [Claude Code](https://claude.com/claude-code)\n' > "$MP_BODY"
+printf '## Summary\r\n\nAdds the x switch.\n\nCloses #7\n\n\n' > "$MP_BODY"
 printf 'body file:\n%s\n' "$(cat "$MP_BODY")" | _e2e_art
 MP_BEFORE=$(mp_state "$MP_WT")
 mp_gh_reset
@@ -282,8 +284,7 @@ e2e_expect_equal 0 "$E2E_RC" "exit status"
 e2e_expect_equal "FACTORY_MODE=on
 PR_FACTORY_OUT=out/pr.md" "$E2E_OUT" "stdout"
 # The file, built by hand from D-10: the marker, the title line, an empty
-# line, the body with its CR removed, the attribution line and the blank
-# line before it dropped.
+# line, the body with its CR removed and its trailing blank lines dropped.
 MP_WANT='<!-- factory-pr job=issue-7-j1 -->
 # Add the x switch
 
@@ -294,7 +295,6 @@ Adds the x switch.
 Closes #7'
 e2e_expect_equal "$MP_WANT" "$(cat "$MP_IO/out/pr.md" 2>/dev/null)" "out/pr.md"
 e2e_expect_equal 0 "$(LC_ALL=C tr -cd '\r' < "$MP_IO/out/pr.md" 2>/dev/null | wc -c | tr -d ' ')" "carriage returns in out/pr.md"
-e2e_expect_equal 0 "$(grep -c 'Generated with' "$MP_IO/out/pr.md" 2>/dev/null)" "Generated with lines in out/pr.md"
 MP_READ=$(mp_read_pr "$MP_IO/out/pr.md")
 printf 'read_pr_md:\n%s\n' "$MP_READ" | _e2e_art
 e2e_expect_equal "OK
@@ -446,59 +446,95 @@ fi
 
 # ---------------------------------------------------------------- MP-OUT3
 if mp_run MP-OUT3; then
-_flow_test_begin "PR_FACTORY_OUT drops exactly the lines the engine's attribution rule names, and keeps every other line (MP-OUT3, D-10)"
+_flow_test_begin "PR_FACTORY_OUT refuses a body that holds a line the engine's attribution rule names, printing each such line, and writes a body of ordinary lines as it is (MP-OUT3, D-10)"
 fe_new mp-out3-attribution-lines
-# Source: the review's P3-2: the pr command's pr.md writer, the post-stage
-# check and P1 judge a line by one rule (bin/_flow_attribution.py's
-# attribution_line). The list below is fixed here: the first nine lines are
-# attribution lines by that rule as the reference states it, the last five
-# are ordinary lines; the expected pr.md is the ordinary lines only, built
-# by hand. The same list is then put to attribution_line, which must name
-# the same nine.
-e2e_describe "job 7's clone in a valid worker context; a body file holding Closes #7 and fourteen lines: a Co-Authored-By trailer, a Claude-Session trailer, a trailer as a list item, a quoted trailer, a bold trailer key, a key with a zero-width space before the colon, the emoji footer, a list item footer with runs of spaces, a line that is only a session URL; then a plain Generated with line, a mid-line co-authored-by: mention, a sentence holding a session URL, a list item, and a quote"
+# Source: the person's decision on the attribution rule (q-20261214T092318Z-6c0d65):
+# an attribution line is a Co-Authored-By trailer whose value names Claude
+# (the word, any case) or holds an e-mail address at anthropic.com or a
+# subdomain of it; a Claude-Session trailer with any value; the Claude Code
+# footer as the whole line; or a line that is only a session URL, each line
+# read as markdown first. /flow:pr refuses such a body instead of taking the
+# line out. The lists below are fixed here by hand from that rule: MP_ATTR
+# holds fifteen attribution lines (one ends with CR LF), MP_PLAIN twelve
+# ordinary ones, three of them the decision's own examples of lines that do
+# not count. The same lists are then put to attribution_line, which must
+# name the fifteen and none of the twelve.
+e2e_describe "job 7's clone in a valid worker context; (a) a body file holding Closes #7 and twelve ordinary lines: a human Co-authored-by trailer, a sentence that starts with Co-Authored-By:, a Generated with Claude Code sentence that goes on, trailers at notanthropic.com and at anthropic.com.example.org, a Claudette trailer, a plain Generated with line, a mid-line co-authored-by: mention, a sentence holding a session URL, a list item, a quote and a footer followed by more words; (b) the same with fifteen attribution lines between them: Claude trailers (plain, lower case with a space before the colon, a mail.anthropic.com address, as a list item, bold, with a zero-width space, with CR LF), Claude-Session trailers (plain and quoted), the footer (emoji, spaced list item, bare, bracket only) and a session URL (bare, and quoted in emphasis)"
 mp_seed
-MP_BODY="$E2E_DIR/body.md"
-printf '%s\n' 'Closes #7' \
-  'Co-Authored-By: A Person <ap@example.invalid>' \
-  'Claude-Session: https://claude.ai/code/session_x' \
-  '- Co-Authored-By: A Person <ap@example.invalid>' \
-  '> claude-session: x' \
-  '**Co-Authored-By:** A Person <ap@example.invalid>' \
-  $'Co-Authored-By\xe2\x80\x8b: A Person <ap@example.invalid>' \
-  $'\xf0\x9f\xa4\x96 Generated with [Claude Code](https://claude.com/claude-code)' \
-  '*   Generated   with   [Claude Code](https://claude.com/claude-code)' \
-  'https://claude.ai/code/session_01AbCdEf' \
-  'Generated with a script.' \
-  'This drops the co-authored-by: lines the old script added.' \
-  'See https://claude.ai/code/session_01AbCdEf for the log.' \
-  '- a list item' \
-  '> a quote' > "$MP_BODY"
-printf 'body file:\n%s\n' "$(cat "$MP_BODY")" | _e2e_art
-mp_out_block PR_TITLE="Add the x switch" PR_BODY_FILE="$MP_BODY"
+MP_PLAIN=('Co-authored-by: Jane Doe <jane@example.com>'
+  'Co-Authored-By: trailers are rejected by the check'
+  'Generated with Claude Code, then edited by hand.'
+  'Co-Authored-By: Pat <pat@notanthropic.com>'
+  'Co-Authored-By: Pat <pat@anthropic.com.example.org>'
+  'Co-Authored-By: Claudette Roe <c@example.com>'
+  'Generated with a script.'
+  'This drops the co-authored-by: lines the old script added.'
+  'See https://claude.ai/code/session_01AbCdEf for the log.'
+  '- a list item'
+  '> a quote'
+  'Generated with [Claude Code](https://claude.com/claude-code) and a linter')
+MP_ATTR=('Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'
+  'co-authored-by : claude <c@example.invalid>'
+  'Co-Authored-By: A Bot <bot@mail.anthropic.com>'
+  'Claude-Session: https://claude.ai/code/session_x'
+  '- Co-Authored-By: Claude <noreply@anthropic.com>'
+  '> claude-session: anything'
+  '**Co-Authored-By:** Claude <noreply@anthropic.com>'
+  $'Co-Authored-By\xe2\x80\x8b: Claude <noreply@anthropic.com>'
+  $'\xf0\x9f\xa4\x96 Generated with [Claude Code](https://claude.com/claude-code)'
+  '*   Generated   with   [Claude Code](https://claude.com/claude-code)'
+  'Generated with Claude Code'
+  'Generated with [Claude Code]'
+  'https://claude.ai/code/session_01AbCdEf'
+  '> _https://claude.ai/code/session_01AbCdEf_'
+  $'Co-Authored-By: Claude <noreply@anthropic.com>\r')
+# (a) ordinary lines only: written as they are.
+printf '%s\n' 'Closes #7' "${MP_PLAIN[@]}" > "$E2E_DIR/plain.md"
+printf 'body file (a):\n%s\n' "$(cat "$E2E_DIR/plain.md")" | _e2e_art
+mp_out_block PR_TITLE="Add the x switch" PR_BODY_FILE="$E2E_DIR/plain.md"
 e2e_expect_equal "0|FACTORY_MODE=on
-PR_FACTORY_OUT=out/pr.md" "$E2E_RC|$E2E_OUT" "exit status and stdout"
-e2e_expect_equal '<!-- factory-pr job=issue-7-j1 -->
-# Add the x switch
-
-Closes #7
-Generated with a script.
-This drops the co-authored-by: lines the old script added.
-See https://claude.ai/code/session_01AbCdEf for the log.
-- a list item
-> a quote' "$(cat "$MP_IO/out/pr.md" 2>/dev/null)" "out/pr.md"
+PR_FACTORY_OUT=out/pr.md" "$E2E_RC|$E2E_OUT" "(a) exit status and stdout"
+e2e_expect_equal "$(printf '%s\n' '<!-- factory-pr job=issue-7-j1 -->' '# Add the x switch' '' 'Closes #7' "${MP_PLAIN[@]}")" \
+  "$(cat "$MP_IO/out/pr.md" 2>/dev/null)" "(a) out/pr.md"
+# (b) the attribution lines between the ordinary ones: refused, each one
+# printed (the CR of the CR LF line read as a line end), no out/pr.md.
+MP_MIXED=('Closes #7')
+for MP_I in "${!MP_ATTR[@]}"; do
+  MP_MIXED+=("${MP_ATTR[$MP_I]}")
+  [ "$MP_I" -ge "${#MP_PLAIN[@]}" ] || MP_MIXED+=("${MP_PLAIN[$MP_I]}")
+done
+printf '%s\n' "${MP_MIXED[@]}" > "$E2E_DIR/mixed.md"
+printf 'body file (b):\n%s\n' "$(cat "$E2E_DIR/mixed.md")" | _e2e_art
+printf 'earlier\n' > "$MP_IO/out/pr.md"
+mp_out_block PR_TITLE="Add the x switch" PR_BODY_FILE="$E2E_DIR/mixed.md"
+MP_WANT="FACTORY_MODE=on"
+for MP_X in "${MP_ATTR[@]}"; do MP_WANT="$MP_WANT
+PR_FACTORY_OUT_ATTRIBUTION_LINE=${MP_X%$'\r'}"; done
+MP_WANT="$MP_WANT
+PR_FACTORY_OUT_REFUSED=attribution_line"
+e2e_expect_equal "1|$MP_WANT" "$E2E_RC|$E2E_OUT" "(b) exit status and stdout"
+e2e_expect_equal "" "$(ls -A "$MP_IO/out")" "(b) files in out/ (the earlier out/pr.md removed)"
+# Each attribution line alone in a body is refused too.
+for MP_X in "${MP_ATTR[@]}"; do
+  printf '%s\n' 'Closes #7' "$MP_X" > "$E2E_DIR/one.md"
+  mp_out_block PR_TITLE="Add the x switch" PR_BODY_FILE="$E2E_DIR/one.md"
+  e2e_expect_equal "1|PR_FACTORY_OUT_REFUSED=attribution_line" "$E2E_RC|$(printf '%s\n' "$E2E_OUT" | tail -n 1)" "(c) the body with only: ${MP_X%$'\r'}"
+done
+# The engine's rule on the same lines.
+printf '%s\n' "${MP_ATTR[@]}" "${MP_PLAIN[@]}" > "$E2E_DIR/all.txt"
 fe_py "import _flow_attribution as A
-lines = open('$MP_BODY', encoding='utf-8').read().split('\\n')[:-1]
+lines = open('$E2E_DIR/all.txt', encoding='utf-8', newline='').read().split('\\n')[:-1]
 print(' '.join(str(i) for i, x in enumerate(lines) if A.attribution_line(x)))"
-e2e_expect_equal "1 2 3 4 5 6 7 8 9" "$E2E_OUT" "the lines attribution_line names (0 is Closes #7) ($E2E_ERR)"
-# A filter that fails stops the block: no pr.md, the earlier one removed.
+e2e_expect_equal "0 1 2 3 4 5 6 7 8 9 10 11 12 13 14" "$E2E_OUT" "the lines attribution_line names (0-14 are MP_ATTR, 15-26 MP_PLAIN) ($E2E_ERR)"
+# A checker that fails stops the block: no pr.md, the earlier one removed.
 e2e_describe "the same, with a plugin copy whose bin/flow-attribution-lines.sh exits 2"
 e2e_plugin_copy bin/flow-attribution-lines.sh '#!/bin/sh
 exit 2'
 printf 'earlier\n' > "$MP_IO/out/pr.md"
-mp_out_block PR_TITLE="Add the x switch" PR_BODY_FILE="$MP_BODY"
+mp_out_block PR_TITLE="Add the x switch" PR_BODY_FILE="$E2E_DIR/plain.md"
 e2e_expect_equal "1|FACTORY_MODE=on
-PR_FACTORY_OUT_REFUSED=attribution_filter" "$E2E_RC|$E2E_OUT" "(failing filter) exit status and stdout"
-e2e_expect_equal "" "$(ls -A "$MP_IO/out")" "(failing filter) files in out/"
+PR_FACTORY_OUT_REFUSED=attribution_filter" "$E2E_RC|$E2E_OUT" "(failing checker) exit status and stdout"
+e2e_expect_equal "" "$(ls -A "$MP_IO/out")" "(failing checker) files in out/"
 fi
 
 # ---------------------------------------------------------------- MP-OUT4
@@ -506,39 +542,49 @@ if mp_run MP-OUT4; then
 _flow_test_begin "PR_FACTORY_OUT reads the body as markdown and splits it at every line end, as the engine's check does (MP-OUT4)"
 fe_new mp-out4-markdown-and-cr
 # Source: the review's P3-2 and P3-4 and the lead's rules: one rule for the
-# check, P1 and this filter; a line is read as markdown (leading block
+# check, P1 and this writer; a line is read as markdown (leading block
 # markers, then every *, _ and ` taken out) before the anchored rules, and a
-# CR LF, a lone CR or a lone LF each end a line. The expected pr.md is built
-# by hand: the eight marked lines and the line after the lone CR are
-# dropped, the ordinary lines kept, and the block then removes the CR.
-e2e_describe "job 7's clone in a valid worker context; a body file holding Closes #7, the eight markdown forms of SG-ATTR23, a line 'Notes<CR>Co-Authored-By: A Person <ap@example.invalid>', and three ordinary lines with underscores and asterisks"
+# CR LF, a lone CR or a lone LF each end a line. The expected output is
+# built by hand: (a) the eight markdown forms and the Claude trailer after a
+# lone CR are printed and the body refused; (b) ordinary lines with
+# underscores and asterisks and a lone CR are written, the CR read as a
+# line end.
+e2e_describe "job 7's clone in a valid worker context; (a) a body file holding Closes #7, the eight markdown forms of SG-ATTR23, a line 'Notes<CR>Co-Authored-By: Claude <noreply@anthropic.com>', and three ordinary lines with underscores and asterisks; (b) Closes #7, a line 'Notes<CR>More notes' and the three ordinary lines"
 mp_seed
-MP_BODY="$E2E_DIR/body.md"
-printf '%s\n' 'Closes #7' \
-  '_Co-Authored-By: A Person <ap@example.invalid>_' \
-  '*Co-Authored-By: A Person <ap@example.invalid>*' \
-  $'\xf0\x9f\xa4\x96 **Generated with [Claude Code](https://claude.com/claude-code)**' \
-  '__Co-Authored-By__: A Person <ap@example.invalid>' \
-  '*Claude-Session*: https://claude.ai/code/session_x' \
-  '+ Co-Authored-By: A Person <ap@example.invalid>' \
-  '1. Co-Authored-By: A Person <ap@example.invalid>' \
-  '- [ ] Co-Authored-By: A Person <ap@example.invalid>' \
-  $'Notes\rCo-Authored-By: A Person <ap@example.invalid>' \
-  'Renames the snake_case field co_authored_by.' \
-  'Lists the files with the a* glob.' \
-  '- [ ] check the __init__ file' > "$MP_BODY"
-printf 'body file:\n%s\n' "$(cat "$MP_BODY")" | _e2e_art
-mp_out_block PR_TITLE="Add the x switch" PR_BODY_FILE="$MP_BODY"
+MP_FORMS=('_Co-Authored-By: Claude <noreply@anthropic.com>_'
+  '*Co-Authored-By: Claude <noreply@anthropic.com>*'
+  $'\xf0\x9f\xa4\x96 **Generated with [Claude Code](https://claude.com/claude-code)**'
+  '__Co-Authored-By__: Claude <noreply@anthropic.com>'
+  '*Claude-Session*: https://claude.ai/code/session_x'
+  '+ Co-Authored-By: Claude <noreply@anthropic.com>'
+  '1. Co-Authored-By: Claude <noreply@anthropic.com>'
+  '- [ ] Co-Authored-By: Claude <noreply@anthropic.com>')
+MP_ORD=('Renames the snake_case field co_authored_by.'
+  'Lists the files with the a* glob.'
+  '- [ ] check the __init__ file')
+printf '%s\n' 'Closes #7' "${MP_FORMS[@]}" $'Notes\rCo-Authored-By: Claude <noreply@anthropic.com>' "${MP_ORD[@]}" > "$E2E_DIR/body.md"
+printf 'body file (a):\n%s\n' "$(cat "$E2E_DIR/body.md")" | _e2e_art
+mp_out_block PR_TITLE="Add the x switch" PR_BODY_FILE="$E2E_DIR/body.md"
+MP_WANT="FACTORY_MODE=on"
+for MP_X in "${MP_FORMS[@]}" 'Co-Authored-By: Claude <noreply@anthropic.com>'; do MP_WANT="$MP_WANT
+PR_FACTORY_OUT_ATTRIBUTION_LINE=$MP_X"; done
+e2e_expect_equal "1|$MP_WANT
+PR_FACTORY_OUT_REFUSED=attribution_line" "$E2E_RC|$E2E_OUT" "(a) exit status and stdout"
+e2e_expect_equal no "$([ -e "$MP_IO/out/pr.md" ] && echo yes || echo no)" "(a) out/pr.md written"
+printf '%s\n' 'Closes #7' $'Notes\rMore notes' "${MP_ORD[@]}" > "$E2E_DIR/body-b.md"
+printf 'body file (b):\n%s\n' "$(cat "$E2E_DIR/body-b.md")" | _e2e_art
+mp_out_block PR_TITLE="Add the x switch" PR_BODY_FILE="$E2E_DIR/body-b.md"
 e2e_expect_equal "0|FACTORY_MODE=on
-PR_FACTORY_OUT=out/pr.md" "$E2E_RC|$E2E_OUT" "exit status and stdout"
+PR_FACTORY_OUT=out/pr.md" "$E2E_RC|$E2E_OUT" "(b) exit status and stdout"
 e2e_expect_equal '<!-- factory-pr job=issue-7-j1 -->
 # Add the x switch
 
 Closes #7
 Notes
+More notes
 Renames the snake_case field co_authored_by.
 Lists the files with the a* glob.
-- [ ] check the __init__ file' "$(cat "$MP_IO/out/pr.md" 2>/dev/null)" "out/pr.md"
+- [ ] check the __init__ file' "$(cat "$MP_IO/out/pr.md" 2>/dev/null)" "(b) out/pr.md"
 fi
 
 # ---------------------------------------------------------------- MP-SCAN1

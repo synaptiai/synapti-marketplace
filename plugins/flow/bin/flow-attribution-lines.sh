@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# [flow] Copy standard input to standard output without its attribution
-# lines, by the one rule the factory engine uses (bin/_flow_attribution.py:
-# a Co-Authored-By or Claude-Session trailer, the Claude Code footer, or a
-# line that is only a Claude Code session URL, each line read as markdown
-# first; CR LF, a lone CR and a lone LF each end a line). Each line goes
-# with its line end; every other byte is copied as it is.
+# [flow] Print the attribution lines of standard input, one per line, by
+# the one rule the factory engine uses (bin/_flow_attribution.py: a
+# Co-Authored-By trailer that names Claude or an anthropic.com address, a
+# Claude-Session trailer, the Claude Code footer as the whole line, or a line
+# that is only a Claude Code session URL, each line read as markdown first;
+# CR LF, a lone CR and a lone LF each end a line). A human Co-authored-by
+# trailer is not one.
 #
-# Usage: flow-attribution-lines.sh --drop < text > text-without-the-lines
+# Usage: flow-attribution-lines.sh --check < text
 #
-# Exit: 0 copied · 2 usage error · 127 no Python interpreter on PATH
+# Exit: 0 no attribution line · 1 one or more, printed · 2 usage error ·
+#       127 no Python interpreter on PATH
 
 set -uo pipefail
 unset CDPATH

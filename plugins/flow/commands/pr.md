@@ -684,7 +684,7 @@ FLOW_ROOT="$(__t=$(git rev-parse --show-toplevel 2>/dev/null);__x=0;[ -z "$__t" 
    - Every fix covers its class: the other inputs of the same shape and the other callers of the same code are fixed in the same commit, or the shared code they all use is (`commands/review.md` Phase 4 step 5).
 7. **If P1 or P2 findings that are not escalated**: Fix them, then re-review only what those fixes changed, for regressions they introduced. A re-review raises P1 and P2 findings only; the review has converged when no P1 or P2 is left. An escalated finding keeps its priority but stays listed in the PR body and does not send the flow back here.
 
-   In factory mode (`FACTORY_MODE=on` in Phase 1) a fix commit's message, like any other, carries no `Co-Authored-By:` or `Claude-Session:` line, no Claude Code `Generated with` line, and no line that is only a Claude session URL (`https://claude.ai/code/session_...`). Attribution keys in a repository's `.claude` settings files (`attribution`, `includeCoAuthoredBy`) are Claude Code configuration, not a commit convention of the repository: do not copy them into a message. The engine fails a stage whose commits carry such a line.
+   In factory mode (`FACTORY_MODE=on` in Phase 1) a fix commit's message, like any other, carries no `Co-Authored-By:` trailer that names Claude or an `anthropic.com` address, no `Claude-Session:` line, no line that is only the Claude Code `Generated with` footer, and no line that is only a Claude session URL (`https://claude.ai/code/session_...`); a human co-author's trailer is fine. Attribution keys in a repository's `.claude` settings files (`attribution`, `includeCoAuthoredBy`) are Claude Code configuration, not a commit convention of the repository: do not copy them into a message. The engine fails a stage whose commits carry such a line.
 
 7a. [ask: permission] **FlowGoal gate** (on by default; off when `flow.goals.enabled` is false or `flow.goals.goalCreation` is `off`) — when the Phase 1 `### FlowGoal State` section reported `GATE=block`, the active FlowGoal is not yet `achieved`. `/flow:start` evaluates its goal at the end of VERIFY and moves it to `achieved` when every criterion passed, so a block here means the goal was evaluated and is not met (its `lifecycle.last_evaluation.reason` names what), or the work did not go through `/flow:start`'s VERIFY. Do NOT push or create the PR with an incomplete goal — use the AskUserQuestion tool with these options:
 
@@ -994,22 +994,26 @@ printf '%s\n' "PR_DECISION_COUNT=$PD_N"
 # PR_DECISIONS_END
 ```
 
-`PR_FACTORY_OUT` is step 9 in factory mode: it writes the pull request text for the factory, which opens the pull request itself. Set `PR_TITLE` to the title and `PR_BODY_FILE` to the body file step 8 wrote and checked. With no factory job it prints `PR_FACTORY_OUT: not_factory_mode` and does nothing.
+`PR_FACTORY_OUT` is step 9 in factory mode: it writes the pull request text for the factory, which opens the pull request itself. Set `PR_TITLE` to the title and `PR_BODY_FILE` to the body file step 8 wrote and checked. With no factory job it prints `PR_FACTORY_OUT: not_factory_mode` and does nothing. It refuses a body that holds an attribution line (`PR_FACTORY_OUT_REFUSED=attribution_line`, each such line printed after `PR_FACTORY_OUT_ATTRIBUTION_LINE=`): a `Co-Authored-By:` trailer that names Claude or an `anthropic.com` address, a `Claude-Session:` trailer, the Claude Code `Generated with` footer as a whole line, or a line that is only a Claude session URL. A human `Co-authored-by:` trailer is not one. Write the body again without those lines and run the step again.
 
 ```bash
 # PR_FACTORY_OUT_BEGIN
 # Writes $FLOW_FACTORY_IO/out/pr.md in the shape of design-step D-10: the
 # line <!-- factory-pr job=<job key> -->, the line "# <title>", an empty
-# line, then the body with each CR LF or lone CR read as a line end, without the lines the
-# factory engine's attribution rule names (bin/flow-attribution-lines.sh: a
-# Co-Authored-By or Claude-Session trailer, the Claude Code footer, a line
-# that is only a session URL) and without trailing blank lines. Refuses, with
-# PR_FACTORY_OUT_REFUSED=<what> and exit 1, a title that is blank, not
-# UTF-8, longer than 256 characters or holds a control character; a body
-# file that is missing, a link or not UTF-8; a body with no non-blank line or
-# no "Closes #<issue>"; a file over 65536 bytes; and stops with
-# attribution_filter when the filter fails (python3 missing). A refusal leaves no
-# out/pr.md, so an earlier one is never read as this one.
+# line, then the body with each CR LF or lone CR read as a line end and
+# without trailing blank lines. Refuses, with PR_FACTORY_OUT_REFUSED=<what>
+# and exit 1, a title that is blank, not UTF-8, longer than 256 characters
+# or holds a control character; a body file that is missing, a link or not
+# UTF-8; a body that holds a line the factory engine's attribution rule
+# names (attribution_line, each such line printed first as
+# PR_FACTORY_OUT_ATTRIBUTION_LINE=<line>; the rule is
+# bin/flow-attribution-lines.sh: a Co-Authored-By trailer that names Claude
+# or an anthropic.com address, a Claude-Session trailer, the Claude Code
+# footer as the whole line, a line that is only a session URL); a body with
+# no non-blank line or no "Closes #<issue>"; a file over 65536 bytes; and
+# stops with attribution_filter when the checker fails (python3 missing).
+# A refusal leaves no out/pr.md, so an earlier one is never read as this
+# one.
 FLOW_ROOT="$(__fr="${CLAUDE_PLUGIN_ROOT:-}";[ -x "$__fr/bin/cascade-resolve.sh" ]||__fr=$({ printf '%s\n' plugins/flow;ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/synapti-marketplace/flow/*/ 2>/dev/null|sort -Vr;printf '%s\n' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/marketplaces/synapti-marketplace/plugins/flow"; }|while read -r __p;do [ -x "${__p%/}/bin/cascade-resolve.sh" ]&&{ printf '%s\n' "${__p%/}";break;};done);printf '%s\n' "$__fr")"
 FM=$("$FLOW_ROOT/bin/flow-worker-mode.sh" 2>/dev/null)
 case "$FM" in
@@ -1041,10 +1045,23 @@ if [ -z "$PF_WHY" ]; then
   fi
 fi
 if [ -z "$PF_WHY" ]; then
-  # Each CR LF and each lone CR becomes an LF first, so the filter sees the
-  # lines the engine's check sees. The filter's own exit status, not the
-  # pipe's first command's.
-  PF_BODY=$(LC_ALL=C awk '{ sub(/\r$/, ""); gsub(/\r/, "\n"); print }' < "$PR_BODY_FILE" | "$FLOW_ROOT/bin/flow-attribution-lines.sh" --drop) || PF_WHY=attribution_filter
+  # Each CR LF and each lone CR becomes an LF first, so the checker sees the
+  # lines the engine's check sees. The checker's own exit status: 0 none,
+  # 1 the lines it printed, anything else a checker that did not run.
+  PF_BODY=$(LC_ALL=C awk '{ sub(/\r$/, ""); gsub(/\r/, "\n"); print }' < "$PR_BODY_FILE") || PF_WHY=body_file
+fi
+if [ -z "$PF_WHY" ]; then
+  PF_FOUND=$(printf '%s\n' "$PF_BODY" | "$FLOW_ROOT/bin/flow-attribution-lines.sh" --check)
+  case $? in
+    0) ;;
+    1) if [ -n "$PF_FOUND" ]; then
+         PF_WHY=attribution_line
+         printf '%s\n' "$PF_FOUND" | while IFS= read -r PF_LINE; do printf 'PR_FACTORY_OUT_ATTRIBUTION_LINE=%s\n' "$PF_LINE"; done
+       else
+         PF_WHY=attribution_filter
+       fi ;;
+    *) PF_WHY=attribution_filter ;;
+  esac
 fi
 if [ -z "$PF_WHY" ]; then
   PF_TMP=$(mktemp "$FLOW_FACTORY_IO/out/.pr.md.XXXXXX" 2>/dev/null) || PF_WHY=out_unwritable

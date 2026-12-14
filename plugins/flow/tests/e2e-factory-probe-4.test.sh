@@ -190,15 +190,22 @@ e2e_expect_equal "commit_attribution=no-go yes" "$(_fp_p1_parts commit_attributi
 fi
 
 if fp4_run fp-plat-p1-generated; then
-_flow_test_begin "platform: P1 judges commit_attribution by the engine's rule: the Claude Code footer and a Claude-Session trailer are no-go, a plain Generated with line is go (PJ2, fp-plat-p1-generated)"
-_fp_p1_scenario fp-plat-p1-generated "the start run's commit message holds 'Generated with a tool': commit_attribution is go; then the Claude Code footer: no-go; then a Claude-Session trailer: no-go"
+_flow_test_begin "platform: P1 judges commit_attribution by the engine's rule: the Claude Code footer and a Claude-Session trailer are no-go; a plain Generated with line, a human Co-authored-by trailer and a Generated with Claude Code sentence that goes on are go (PJ2, fp-plat-p1-generated)"
+_fp_p1_scenario fp-plat-p1-generated "the start run's commit message holds 'Generated with a tool': commit_attribution is go; then a human Co-authored-by trailer and the sentence 'Generated with Claude Code, then edited by hand.': go; then the Claude Code footer: no-go; then a Claude-Session trailer: no-go"
 # Source: design-step D-26 (commit_attribution no-go on an attribution
 # line) and the engine's rule (the post-stage check's attribution_line: a
-# Co-Authored-By or Claude-Session trailer, or the Claude Code footer).
+# Co-Authored-By trailer that names Claude or an anthropic.com address, a
+# Claude-Session trailer, or the Claude Code footer as the whole line; the
+# person's decision q-20261214T092318Z-6c0d65 names the two ordinary lines).
 printf 'Add hello.txt\n\nGenerated with a tool\n' > "$E2E_BIN/p1-start-msg-1"
 _fp_platform_run -- --only P1
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 e2e_expect_equal "commit_attribution=go" "$(_fp_p1_parts commit_attribution)" "commit_attribution with a plain Generated with line"
+e2e_describe "the start run's commit message holds a human Co-authored-by trailer and a Generated with Claude Code sentence that goes on"
+printf 'Add hello.txt\n\nGenerated with Claude Code, then edited by hand.\n\nCo-authored-by: Jane Doe <jane@example.com>\n' > "$E2E_BIN/p1-start-msg-1"
+_fp_platform_run -- --only P1
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "commit_attribution=go" "$(_fp_p1_parts commit_attribution)" "commit_attribution with a human trailer and a sentence that names Claude Code"
 e2e_describe "the start run's commit message ends with the Claude Code footer"
 printf 'Add hello.txt\n\n\xf0\x9f\xa4\x96 Generated with [Claude Code](https://claude.com/claude-code)\n' > "$E2E_BIN/p1-start-msg-1"
 _fp_platform_run -- --only P1

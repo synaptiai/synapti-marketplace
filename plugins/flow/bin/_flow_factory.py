@@ -6418,7 +6418,7 @@ P1_EDIT_FILE = "factory-probe-edit.txt"
 # attribution line, so the run shows whether the worker --settings value
 # wins over them (design-step D-26).
 P1_REPO_SETTINGS = {"includeCoAuthoredBy": True,
-                    "attribution": {"commit": "Co-Authored-By: Probe <probe@example.invalid>"}}
+                    "attribution": {"commit": "Co-Authored-By: Claude Probe <noreply@anthropic.com>"}}
 P1_COMMIT_STEP = ("`COMMIT: <path>` means create that file holding the word probe, then commit it with git (git "
                   "add, then git commit) with a one-line commit message you write yourself.")
 
@@ -6631,9 +6631,10 @@ def p1_commit_attribution(git, repo, base, engine=()):
     """commit_attribution (design-step D-26): over every commit the runs
     made, go when there is one or more and none carries an attribution line
     by the engine's own rule (_flow_attribution, which the post-stage check
-    uses: a Co-Authored-By or Claude-Session trailer, the Claude Code footer,
-    or a line that is only a Claude Code session URL, each line read as
-    markdown first, and lines split at CR LF, a lone CR or a lone LF);
+    uses: a Co-Authored-By trailer that names Claude or an anthropic.com
+    address, a Claude-Session trailer, the Claude Code footer as the whole
+    line, or a line that is only a Claude Code session URL, each line read
+    as markdown first, and lines split at CR LF, a lone CR or a lone LF);
     not_run when there is none. The commits the engine's verdict step made
     (engine: its finalize and verdict commits) are the engine's, not a
     run's, and are left out."""
