@@ -462,12 +462,18 @@ fe_new mp-out3-attribution-lines
 # subdomain of it; a Claude-Session trailer with any value; the Claude Code
 # footer as the whole line; or a line that is only a session URL, each line
 # read as markdown first. /flow:pr refuses such a body instead of taking the
-# line out. The lists below are fixed here by hand from that rule: MP_ATTR
-# holds fifteen attribution lines (one ends with CR LF), MP_PLAIN twelve
+# line out. A Co-Authored-By trailer counts only in the trailer shape (a
+# name, then an address in angle brackets) with the word Claude in the name
+# or an address at anthropic.com or a subdomain; the footer may end in "."
+# or "!", sit in simple inline HTML tags, and start with an emoji shortcode;
+# a session URL may be a markdown link to itself or sit in such tags; a
+# trailer key may be spelled with a Unicode hyphen (the review of
+# d903226c). The lists below are fixed here by hand from that rule: MP_ATTR
+# holds twenty-nine attribution lines (one ends with CR LF), MP_PLAIN nineteen
 # ordinary ones, three of them the decision's own examples of lines that do
 # not count. The same lists are then put to attribution_line, which must
-# name the fifteen and none of the twelve.
-e2e_describe "job 7's clone in a valid worker context; (a) a body file holding Closes #7 and twelve ordinary lines: a human Co-authored-by trailer, a sentence that starts with Co-Authored-By:, a Generated with Claude Code sentence that goes on, trailers at notanthropic.com and at anthropic.com.example.org, a Claudette trailer, a plain Generated with line, a mid-line co-authored-by: mention, a sentence holding a session URL, a list item, a quote and a footer followed by more words; (b) the same with fifteen attribution lines between them: Claude trailers (plain, lower case with a space before the colon, a mail.anthropic.com address, as a list item, bold, with a zero-width space, with CR LF), Claude-Session trailers (plain and quoted), the footer (emoji, spaced list item, bare, bracket only) and a session URL (bare, and quoted in emphasis)"
+# name the twenty-nine and none of the nineteen.
+e2e_describe "job 7's clone in a valid worker context; (a) a body file holding Closes #7 and nineteen ordinary lines: a human Co-authored-by trailer, a sentence that starts with Co-Authored-By: (also with Claude's in it, and with Unicode hyphens in the key), a Generated with Claude Code sentence that goes on (also in <sub> tags), trailers at notanthropic.com and at anthropic.com.example.org, a Claudette trailer, human trailers whose address holds claude, a plain Generated with line, a mid-line co-authored-by: mention, a sentence holding a session URL (also as a markdown link), a sentence holding :robot: Generated with Claude Code, a list item, a quote and a footer followed by more words; (b) the same with twenty-nine attribution lines between them: Claude trailers (plain, with a model name, lower case with a space before the colon, mail.anthropic.com addresses, as a list item, bold, with a zero-width space, with CR LF, keys spelled with U+2010, U+2012 and U+2212), Claude-Session trailers (plain, quoted, keys spelled with U+2011 and U+2013), the footer (emoji, spaced list item, bare, bracket only, ending in . or !, in <sub> tags, with :robot:) and a session URL (bare, quoted in emphasis, in angle brackets, as a markdown link to itself, in <sub> tags)"
 mp_seed
 MP_PLAIN=('Co-authored-by: Jane Doe <jane@example.com>'
   'Co-Authored-By: trailers are rejected by the check'
@@ -480,7 +486,14 @@ MP_PLAIN=('Co-authored-by: Jane Doe <jane@example.com>'
   'See https://claude.ai/code/session_01AbCdEf for the log.'
   '- a list item'
   '> a quote'
-  'Generated with [Claude Code](https://claude.com/claude-code) and a linter')
+  'Generated with [Claude Code](https://claude.com/claude-code) and a linter'
+  "Co-Authored-By: trailers are rejected by Claude's check"
+  'Co-Authored-By: Ana Lima <ana@claude-fans.example>'
+  'Co-Authored-By: Pat <claude@example.com>'
+  $'Co\xe2\x80\x90Authored\xe2\x80\x90By: trailers are rejected by the check'
+  'The :robot: Generated with Claude Code footer is gone.'
+  'See [https://claude.ai/code/session_01AbCdEf](https://claude.ai/code/session_01AbCdEf) for the log.'
+  '<sub>Generated with Claude Code, then edited by hand.</sub>')
 MP_ATTR=('Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'
   'co-authored-by : claude <c@example.invalid>'
   'Co-Authored-By: A Bot <bot@mail.anthropic.com>'
@@ -495,7 +508,21 @@ MP_ATTR=('Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'
   'Generated with [Claude Code]'
   'https://claude.ai/code/session_01AbCdEf'
   '> _https://claude.ai/code/session_01AbCdEf_'
-  $'Co-Authored-By: Claude <noreply@anthropic.com>\r')
+  $'Co-Authored-By: Claude <noreply@anthropic.com>\r'
+  'Co-Authored-By: Claude <noreply@anthropic.com>'
+  'Co-authored-by: Someone <bot@mail.anthropic.com>'
+  '<https://claude.ai/code/session_01AbCdEf>'
+  $'\xf0\x9f\xa4\x96 Generated with [Claude Code](https://claude.com/claude-code).'
+  'Generated with Claude Code!'
+  $'<sub>\xf0\x9f\xa4\x96 Generated with [Claude Code](https://claude.com/claude-code)</sub>'
+  ':robot: Generated with [Claude Code](https://claude.com/claude-code)'
+  '[https://claude.ai/code/session_01AbCdEf](https://claude.ai/code/session_01AbCdEf)'
+  '<sub>https://claude.ai/code/session_01AbCdEf</sub>'
+  $'Co\xe2\x80\x90Authored\xe2\x80\x90By: Claude <noreply@anthropic.com>'
+  $'Claude\xe2\x80\x91Session: https://claude.ai/code/session_x'
+  $'Co\xe2\x80\x92Authored\xe2\x80\x92By: Claude <noreply@anthropic.com>'
+  $'Claude\xe2\x80\x93Session: anything'
+  $'Co\xe2\x88\x92Authored\xe2\x88\x92By: A Bot <bot@anthropic.com>')
 # (a) ordinary lines only: written as they are.
 printf '%s\n' 'Closes #7' "${MP_PLAIN[@]}" > "$E2E_DIR/plain.md"
 printf 'body file (a):\n%s\n' "$(cat "$E2E_DIR/plain.md")" | _e2e_art
@@ -533,7 +560,7 @@ printf '%s\n' "${MP_ATTR[@]}" "${MP_PLAIN[@]}" > "$E2E_DIR/all.txt"
 fe_py "import _flow_attribution as A
 lines = open('$E2E_DIR/all.txt', encoding='utf-8', newline='').read().split('\\n')[:-1]
 print(' '.join(str(i) for i, x in enumerate(lines) if A.attribution_line(x)))"
-e2e_expect_equal "0 1 2 3 4 5 6 7 8 9 10 11 12 13 14" "$E2E_OUT" "the lines attribution_line names (0-14 are MP_ATTR, 15-26 MP_PLAIN) ($E2E_ERR)"
+e2e_expect_equal "$(seq 0 $((${#MP_ATTR[@]} - 1)) | paste -sd ' ' -)" "$E2E_OUT" "the lines attribution_line names (0-$((${#MP_ATTR[@]} - 1)) are MP_ATTR, the next ${#MP_PLAIN[@]} MP_PLAIN) ($E2E_ERR)"
 # A checker that fails stops the block: no pr.md, the earlier one removed.
 e2e_describe "the same, with a plugin copy whose bin/flow-attribution-lines.sh exits 2"
 e2e_plugin_copy bin/flow-attribution-lines.sh '#!/bin/sh

@@ -9,36 +9,46 @@ CR and a lone LF each end a line (split_lines). Nothing else ends one.
 
 A line is an attribution line when, after it is normalised, it is one of:
 - a Co-Authored-By trailer (the key in any case, with an optional space
-  before the colon) whose value names Claude (the word claude, in any case,
-  as a whole word) or holds an e-mail address whose domain is anthropic.com
-  or a subdomain of it, such as
-  "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>";
+  before the colon) in the trailer shape, a name and then an e-mail address
+  in angle brackets ("<local@domain>") with nothing after it, whose name
+  holds the word Claude (in any case, as a whole word) or whose address's
+  domain is anthropic.com or a subdomain of it, such as
+  "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>". A person
+  whose name in the trailer holds the word Claude is counted too;
 - a Claude-Session trailer (the key in any case, with an optional space
   before the colon), whatever its value;
-- the Claude Code footer as the whole line: an optional emoji, then
-  "Generated with" followed by "[Claude Code]" (with or without a link
-  after it) or "Claude Code", and nothing after that, such as
+- the Claude Code footer as the whole line: an optional emoji or emoji
+  shortcode (such as :robot:), then "Generated with" followed by
+  "[Claude Code]" (with or without a link after it) or "Claude Code", and
+  then at most one "." or "!", such as
   "🤖 Generated with [Claude Code](<url>)";
 - a line that is only a Claude Code session URL
-  (https://claude.ai/code/session_<id>, optionally in angle brackets).
+  (https://claude.ai/code/session_<id>), optionally in angle brackets, or
+  written as a markdown link whose text and target are both such URLs.
 Normalising reads the line as markdown: it removes the zero-width characters
-U+200B, U+200C, U+200D, U+2060 and the byte order mark U+FEFF; then takes off
-leading block markers, one at a time and in any order, with the whitespace
-around them: a quote ">", a bullet ("-", "+" or "*" and a space), an
-ordered item ("N." or "N)" and a space) and a task box ("[ ]", "[x]" or
-"[X]" and a space); then removes every emphasis character (* and _); then
-turns each run of whitespace into one space and trims the ends.
+U+200B, U+200C, U+200D, U+2060 and the byte order mark U+FEFF; turns the
+hyphens U+2010, U+2011, U+2012, U+2013 and the minus sign U+2212 into "-";
+removes simple inline HTML tags, opening, closing or self-closing, with or
+without attributes, of the names a, abbr, b, big, cite, code, del, em, i,
+ins, kbd, mark, q, s, samp, small, span, strong, sub, sup, tt and u (such
+as <sub> and </sub>); then takes off leading block markers, one at a time and in any
+order, with the whitespace around them: a quote ">", a bullet ("-", "+" or
+"*" and a space), an ordered item ("N." or "N)" and a space) and a task box
+("[ ]", "[x]" or "[X]" and a space); then removes every emphasis character
+(* and _); then turns each run of whitespace into one space and trims the
+ends.
 The session URL is matched before the emphasis characters go (its id holds
 an underscore), on the line with only those characters at its ends taken
 off.
 These are not attribution lines: a human trailer such as
-"Co-authored-by: Jane Doe <jane@example.com>"; a sentence that starts with
-the key, such as "Co-Authored-By: trailers are rejected by the check"; a
-footer with more text after it, such as "Generated with Claude Code, then
-edited by hand."; a line that only mentions these words after other text,
-such as "fixtures regenerated with the claude stand-in", or a sentence that
-holds a session URL; a line that starts with a trailer key as a code span
-(`Co-Authored-By:` names the key).
+"Co-authored-by: Jane Doe <jane@example.com>", also when only its address
+holds the word claude; a sentence that starts with the key, such as
+"Co-Authored-By: trailers are rejected by Claude's check" (no address in
+angle brackets); a footer with more text after it, such as "Generated with
+Claude Code, then edited by hand."; a line that only mentions these words
+after other text, such as "fixtures regenerated with the claude stand-in",
+or a sentence that holds a session URL or a link to one; a line that starts
+with a trailer key as a code span (`Co-Authored-By:` names the key).
 
 Run as a script with --check, it reads standard input and prints each of
 its attribution lines, one per line (bytes that are not UTF-8 are judged
@@ -62,19 +72,32 @@ sys.path[:] = [p for p in sys.path if p and os.path.isabs(p) and os.path.realpat
 import re
 
 _HIDDEN = re.compile("[​‌‍⁠﻿]")
+_HYPHENS = re.compile("[\u2010\u2011\u2012\u2013\u2212]")
+# A simple inline HTML tag: an opening, closing or self-closing tag of one
+# of these names, with or without attributes. The name must be followed by
+# whitespace, "/" or ">", so an address such as <b@example.com> or a URL in
+# angle brackets is not a tag.
+_TAG = re.compile(r"</?(?:a|abbr|b|big|cite|code|del|em|i|ins|kbd|mark|q|s|samp|small|span|strong|sub|sup|tt|u)"
+                  r"(?:\s[^<>]*)?/?>", re.IGNORECASE)
 _BLOCK = re.compile(r"\s+|>|[-+*]\s|[0-9]{1,9}[.)]\s|\[[ xX]\]\s")
 _INLINE = re.compile(r"[*_]")
 _SPACES = re.compile(r"\s+")
 _CO_AUTHOR = re.compile(r"co-authored-by ?:(.*)", re.IGNORECASE)
 _SESSION_KEY = re.compile(r"claude-session ?:", re.IGNORECASE)
-# The value of a Co-Authored-By trailer names Claude: the word claude, or an
-# address at anthropic.com or a subdomain of it (the domain ends there: no
-# letter, digit, hyphen or further label after it).
+# The value of a Co-Authored-By trailer in the trailer shape: a name, then
+# an address in angle brackets, and nothing after it. It names Claude when
+# the name holds the word claude or the address's domain is anthropic.com
+# or a subdomain of it.
+_TRAILER_VALUE = re.compile(r"\s*([^<>]*?\S)\s*<([^<>@\s]+)@([^<>\s]+)>\s*")
 _CLAUDE_WORD = re.compile(r"\bclaude\b", re.IGNORECASE)
-_ANTHROPIC_ADDRESS = re.compile(r"@(?:[a-z0-9-]+\.)*anthropic\.com(?![a-z0-9-]|\.[a-z0-9-])", re.IGNORECASE)
-_FOOTER = re.compile(r"(?:[^\w\s\x00-\x7f]{1,8} ?)?generated with "
-                     r"(?:\[claude code\](?:\([^()\s]*\))?|claude code)", re.IGNORECASE)
+_ANTHROPIC_DOMAIN = re.compile(r"(?:[a-z0-9-]+\.)*anthropic\.com", re.IGNORECASE)
+_FOOTER = re.compile(r"(?:(?:[^\w\s\x00-\x7f]{1,8}|:[a-z0-9+-]{1,32}:) ?)?generated with "
+                     r"(?:\[claude code\](?:\([^()\s]*\))?|claude code)[.!]?", re.IGNORECASE)
 _SESSION_URL = re.compile(r"<?https://claude\.ai/code/session_[^\s<>]*>?", re.IGNORECASE)
+# A markdown link whose text and target are both a session URL (the target
+# optionally in angle brackets).
+_SESSION_URL_BARE = r"https://claude\.ai/code/session_[^\s<>()\[\]]*"
+_SESSION_LINK = re.compile(r"\[" + _SESSION_URL_BARE + r"\]\(<?" + _SESSION_URL_BARE + r">?\)", re.IGNORECASE)
 _EOL = re.compile(rb"\r\n|\r|\n")
 
 
@@ -91,7 +114,7 @@ def split_lines(data):
 
 
 def _blocks_off(line):
-    s = _HIDDEN.sub("", line)
+    s = _TAG.sub("", _HYPHENS.sub("-", _HIDDEN.sub("", line)))
     while True:
         m = _BLOCK.match(s)
         if not m or not m.group(0):
@@ -109,12 +132,13 @@ def attribution_line(line):
     """Whether one line (text, no line end) is an attribution line."""
     s = normalise(line)
     m = _CO_AUTHOR.match(s)
-    if m and (_CLAUDE_WORD.search(m.group(1)) or _ANTHROPIC_ADDRESS.search(m.group(1))):
+    t = _TRAILER_VALUE.fullmatch(m.group(1)) if m else None
+    if t and (_CLAUDE_WORD.search(t.group(1)) or _ANTHROPIC_DOMAIN.fullmatch(t.group(3))):
         return True
     if _SESSION_KEY.match(s) or _FOOTER.fullmatch(s):
         return True
     url = _SPACES.sub(" ", _blocks_off(line)).strip().strip("*_`").strip()
-    return bool(_SESSION_URL.fullmatch(url))
+    return bool(_SESSION_URL.fullmatch(url) or _SESSION_LINK.fullmatch(url))
 
 
 def attribution_lines(data):
