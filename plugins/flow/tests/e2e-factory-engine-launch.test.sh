@@ -2822,7 +2822,7 @@ for stage, line in first.items():
     # A command line's text after the command (its placeholder left out)
     # reaches the command's bash blocks inside "$ARGUMENTS".
     if head.startswith("/"):
-        bad = sorted(set(re.findall(r"[\"'`$\\!;&|<>()*?\[\]{}#~]", re.sub(r"\{(?:issue|pr|job_key)\}", "", head.partition(" ")[2]))))
+        bad = sorted(set(re.findall(r"[\"'\x60$\\!;&|<>()*?\[\]{}#~]", re.sub(r"\{(?:issue|pr|job_key)\}", "", head.partition(" ")[2]))))
         print(f"{stage}: shell characters after the argument {' '.join(bad) or 'none'}")
 spec = open(os.path.join(plugin, "templates", "factory", "spec.prompt.md"), encoding="utf-8").read()
 bare, named, absent = [], [], []
