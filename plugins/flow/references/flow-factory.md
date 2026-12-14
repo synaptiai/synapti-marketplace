@@ -385,26 +385,47 @@ out, so another person's trailer there does not count. A commit whose message ha
 line fails the stage `commit_attribution <commit>...`, each commit by its first 12 characters, oldest
 first. Case does not matter. A message is split into lines at every line end of its raw bytes: CR LF, a
 lone CR and a lone LF each end a line. A line is then read as markdown: the zero-width characters
-U+200B, U+200C, U+200D, U+2060 and the byte order mark are taken out; the hyphens U+2010, U+2011,
-U+2012, U+2013 and the minus sign U+2212 become `-`; simple inline HTML tags such as `<sub>` and
+U+200B, U+200C, U+200D, U+2060 and the byte order mark are taken out; the dashes U+2010 to U+2015 and
+the minus sign U+2212 become `-`, and the fullwidth colon U+FF1A becomes `:`; a `<code>`, `<kbd>`,
+`<samp>` or `<tt>` tag becomes a backtick, so its span reads as a code span; a `<br>`, `<p>`, `<div>`
+or `<h1>` to `<h6>` tag becomes a space; other simple inline HTML tags such as `<sub>`, `<b>` and
 `</sub>` are taken out; leading block markers go, one at a time and in any order, with the whitespace
-around them (a quote `>`, a bullet `-`, `+` or `*`, an ordered item `N.` or `N)`, a task box `[ ]` or
-`[x]`); every `*` and `_` is taken out; and each run of whitespace becomes one space. The line
-is an attribution line when it is then a `Co-Authored-By` trailer, with an optional space before the
-colon, in the trailer shape (a name, then an e-mail address in angle brackets, and nothing after it)
-whose name holds the word `claude` or whose address is at `anthropic.com` or a subdomain of it, such
-as `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` (a person whose name in the trailer holds
-the word Claude is counted too); or a `Claude-Session` trailer, whatever its value; or the Claude Code
-footer as the whole line: an optional emoji or emoji shortcode such as `:robot:`, then `Generated
-with` followed by `[Claude Code]` (with or without its link) or `Claude Code`, and at most one `.` or
-`!` after it, such as `🤖 Generated with [Claude Code](<url>)`; or only a Claude Code session URL
-(`https://claude.ai/code/session_<id>`), bare, in angle brackets, or as a markdown link whose text and
-target are both such a URL. A human co-author's trailer such as
-`Co-authored-by: Jane Doe <jane@example.com>` does not count, also when only its address holds the
-word claude, nor does a sentence that starts with the key (`Co-Authored-By: trailers are rejected by
-Claude's check`), a footer with more text after it (`Generated with Claude Code, then edited by
-hand.`), a line that mentions co-authored-by after other text, a line that says "generated with" and "claude" in any other way (such as "fixtures regenerated
-with the claude stand-in"), or a session URL inside a sentence. The probe's P1 (on commits and on
+around them (a quote `>`, a heading marker `#` to `######`, a bullet `-`, `+` or `*`, an ordered item
+`N.` or `N)`, a task box `[ ]` or `[x]`); every `*` and `_` is taken out; and each run of whitespace
+becomes one space.
+
+The line is an attribution line when it is then one of these:
+
+- a `Co-Authored-By` trailer, with an optional space before the colon, whose name holds the word
+  `claude` or whose address is at `anthropic.com` or a subdomain of it. The address is either in angle
+  brackets right after the name, with any text or nothing after it
+  (`Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`,
+  `Co-Authored-By: Claude <noreply@anthropic.com> # bot`), or, when the value holds no `<`, the
+  value's last word with at most one `.`, `,`, `;` or `!` after it
+  (`Co-Authored-By: Claude noreply@anthropic.com`). The name may be empty
+  (`Co-Authored-By: <noreply@anthropic.com>`). A person whose name in the trailer holds the word
+  Claude is counted too;
+- a `Claude-Session` trailer whose value is one word or nothing
+  (`Claude-Session: https://claude.ai/code/session_<id>`);
+- the Claude Code footer as the whole line: an optional emoji or emoji shortcode such as `:robot:`,
+  then `Generated with` followed by `[Claude Code]` (with or without its link) or `Claude Code`, and
+  at most one `.` or `!` after it (`🤖 Generated with [Claude Code](<url>)`);
+- only a Claude Code session URL (`https://claude.ai/code/session_<id>`), bare, in angle brackets, in
+  a code span, or as a markdown link whose text and target are both such a URL.
+
+These lines pass: a human co-author's trailer such as `Co-authored-by: Jane Doe <jane@example.com>`,
+also with text after the address, without angle brackets, or when only its address holds the word
+claude; a sentence that starts with `Co-Authored-By:` and holds no address
+(`Co-Authored-By: trailers are rejected by Claude's check`), or holds an address without angle
+brackets that is not its last word; a `Claude-Session:` key followed by more than one word
+(`<b>Claude-Session:</b> is a trailer the check rejects`); a footer with more text after it
+(`Generated with Claude Code, then edited by hand.`); a line that mentions co-authored-by after other
+text, or says "generated with" and "claude" in any other way (such as "fixtures regenerated with the
+claude stand-in"); a session URL inside a sentence; and a line that starts with a code span, in
+backticks or in a `<code>`, `<kbd>`, `<samp>` or `<tt>` tag (`<code>Claude-Session:</code> names the
+key`).
+
+The probe's P1 (on commits and on
 `out/pr.md`) and the pr command's `pr.md` writer (`bin/flow-attribution-lines.sh --check`) use the same
 rule; the writer refuses a body with such a line (`PR_FACTORY_OUT_REFUSED=attribution_line`, each
 line printed) instead of taking the line out.

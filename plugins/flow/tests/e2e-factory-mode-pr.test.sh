@@ -457,23 +457,25 @@ if mp_run MP-OUT3; then
 _flow_test_begin "PR_FACTORY_OUT refuses a body that holds a line the engine's attribution rule names, printing each such line, and writes a body of ordinary lines as it is (MP-OUT3, D-10)"
 fe_new mp-out3-attribution-lines
 # Source: the person's decision on the attribution rule (q-20261214T092318Z-6c0d65):
-# an attribution line is a Co-Authored-By trailer whose value names Claude
-# (the word, any case) or holds an e-mail address at anthropic.com or a
-# subdomain of it; a Claude-Session trailer with any value; the Claude Code
-# footer as the whole line; or a line that is only a session URL, each line
-# read as markdown first. /flow:pr refuses such a body instead of taking the
-# line out. A Co-Authored-By trailer counts only in the trailer shape (a
-# name, then an address in angle brackets) with the word Claude in the name
-# or an address at anthropic.com or a subdomain; the footer may end in "."
-# or "!", sit in simple inline HTML tags, and start with an emoji shortcode;
-# a session URL may be a markdown link to itself or sit in such tags; a
-# trailer key may be spelled with a Unicode hyphen (the review of
-# d903226c). The lists below are fixed here by hand from that rule: MP_ATTR
-# holds twenty-nine attribution lines (one ends with CR LF), MP_PLAIN nineteen
-# ordinary ones, three of them the decision's own examples of lines that do
-# not count. The same lists are then put to attribution_line, which must
-# name the twenty-nine and none of the nineteen.
-e2e_describe "job 7's clone in a valid worker context; (a) a body file holding Closes #7 and nineteen ordinary lines: a human Co-authored-by trailer, a sentence that starts with Co-Authored-By: (also with Claude's in it, and with Unicode hyphens in the key), a Generated with Claude Code sentence that goes on (also in <sub> tags), trailers at notanthropic.com and at anthropic.com.example.org, a Claudette trailer, human trailers whose address holds claude, a plain Generated with line, a mid-line co-authored-by: mention, a sentence holding a session URL (also as a markdown link), a sentence holding :robot: Generated with Claude Code, a list item, a quote and a footer followed by more words; (b) the same with twenty-nine attribution lines between them: Claude trailers (plain, with a model name, lower case with a space before the colon, mail.anthropic.com addresses, as a list item, bold, with a zero-width space, with CR LF, keys spelled with U+2010, U+2012 and U+2212), Claude-Session trailers (plain, quoted, keys spelled with U+2011 and U+2013), the footer (emoji, spaced list item, bare, bracket only, ending in . or !, in <sub> tags, with :robot:) and a session URL (bare, quoted in emphasis, in angle brackets, as a markdown link to itself, in <sub> tags)"
+# an attribution line is a Co-Authored-By trailer whose name holds the word
+# Claude or whose address is at anthropic.com or a subdomain of it; a
+# Claude-Session trailer; the Claude Code footer as the whole line; or a
+# line that is only a session URL, each line read as markdown first. Human
+# co-author trailers and prose that mentions these keys pass. /flow:pr
+# refuses such a body instead of taking the line out. The module doc of
+# bin/_flow_attribution.py states the forms: a Co-Authored-By address in
+# angle brackets may have text after it, one without them may have only a
+# ".", ",", ";" or "!" after it, and the name may be empty when the address
+# is at anthropic.com; a Claude-Session value is one word or nothing; a key
+# inside a code span (backticks, <code>, <kbd>, <samp>, <tt>) is prose; the
+# hyphen fold covers U+2010 to U+2015 and U+2212, and a fullwidth colon is a
+# colon; <p>, <div>, <h1> to <h6> and <br> tags, a heading marker and the
+# other block markers go. The lists below are fixed here by hand from that
+# rule: MP_ATTR holds fifty attribution lines (one ends with CR LF),
+# MP_PLAIN thirty-six ordinary ones, three of them the decision's own
+# examples of lines that do not count. The same lists are then put to
+# attribution_line, which must name the fifty and none of the thirty-six.
+e2e_describe "job 7's clone in a valid worker context; (a) a body file holding Closes #7 and thirty-six ordinary lines: human Co-authored-by trailers (plain, with text or a full stop or <br> after the address, with an address without angle brackets), a sentence that starts with Co-Authored-By: (also with Claude's in it, with Unicode hyphens in the key, after a heading marker, and holding an anthropic.com address without angle brackets), a Generated with Claude Code sentence that goes on (also in <sub> or <p> tags, after a heading marker, and after an em dash), trailers at notanthropic.com and at anthropic.com.example.org, a Claudette trailer, human trailers whose address holds claude, a plain Generated with line, a mid-line co-authored-by: mention, a sentence holding a session URL (also as a markdown link), a sentence holding :robot: Generated with Claude Code, a list item, a quote, a footer followed by more words, a Claude-Session: sentence (plain and in <b> tags), and keys, a trailer and the footer inside <code>, <kbd>, <samp> and <tt> spans; (b) the same with fifty attribution lines between them: Claude trailers (plain, with a model name, lower case with a space before the colon, mail.anthropic.com addresses, as a list item, bold, with a zero-width space, with CR LF, keys spelled with U+2010, U+2012, U+2014 and U+2212 or a fullwidth colon, followed by , or . or <br> or <br/> or <br /> or # bot or a sentence, an address without angle brackets, an address with no name), Claude-Session trailers (plain, quoted, one word, empty, in <b> tags, keys spelled with U+2011, U+2013 and U+2015), the footer (emoji, spaced list item, bare, bracket only, ending in . or !, in <sub>, <p> or <div> tags, with :robot:, after a heading marker, followed by <br>) and a session URL (bare, quoted in emphasis, in angle brackets, as a markdown link to itself, in <sub> or <code> tags)"
 mp_seed
 MP_PLAIN=('Co-authored-by: Jane Doe <jane@example.com>'
   'Co-Authored-By: trailers are rejected by the check'
@@ -493,7 +495,24 @@ MP_PLAIN=('Co-authored-by: Jane Doe <jane@example.com>'
   $'Co\xe2\x80\x90Authored\xe2\x80\x90By: trailers are rejected by the check'
   'The :robot: Generated with Claude Code footer is gone.'
   'See [https://claude.ai/code/session_01AbCdEf](https://claude.ai/code/session_01AbCdEf) for the log.'
-  '<sub>Generated with Claude Code, then edited by hand.</sub>')
+  '<sub>Generated with Claude Code, then edited by hand.</sub>'
+  '<code>Claude-Session:</code> names the key'
+  '<b>Claude-Session:</b> is a trailer the check rejects'
+  'Claude-Session: is a trailer the check rejects'
+  '<kbd>Co-Authored-By:</kbd> names the key'
+  '<samp>Claude-Session: abc</samp> is the shape'
+  '<tt>Co-Authored-By: Claude <noreply@anthropic.com></tt> is the trailer'
+  '<code>Generated with Claude Code</code>'
+  'Co-Authored-By: Pat claude@example.com'
+  'Co-authored-by: Jane Doe <jane@example.com> (not Claude)'
+  'Co-authored-by: Jane Doe <jane@example.com>.'
+  'Co-authored-by: Jane Doe jane@example.com'
+  'Co-authored-by: Jane Doe <jane@example.com><br>'
+  'Co-Authored-By: trailers with noreply@anthropic.com are rejected'
+  '<p>Generated with Claude Code, then edited by hand.</p>'
+  '## Generated with Claude Code, then edited by hand.'
+  $'Generated with Claude Code \xe2\x80\x94 then edited by hand.'
+  '## Co-Authored-By: trailers are rejected by the check')
 MP_ATTR=('Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'
   'co-authored-by : claude <c@example.invalid>'
   'Co-Authored-By: A Bot <bot@mail.anthropic.com>'
@@ -522,7 +541,28 @@ MP_ATTR=('Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'
   $'Claude\xe2\x80\x91Session: https://claude.ai/code/session_x'
   $'Co\xe2\x80\x92Authored\xe2\x80\x92By: Claude <noreply@anthropic.com>'
   $'Claude\xe2\x80\x93Session: anything'
-  $'Co\xe2\x88\x92Authored\xe2\x88\x92By: A Bot <bot@anthropic.com>')
+  $'Co\xe2\x88\x92Authored\xe2\x88\x92By: A Bot <bot@anthropic.com>'
+  '<b>Claude-Session:</b> https://claude.ai/code/session_x'
+  'Claude-Session: abc'
+  'Claude-Session:'
+  '<code>https://claude.ai/code/session_x</code>'
+  'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>,'
+  'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>.'
+  'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com><br>'
+  'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com><br/>'
+  'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com><br />'
+  'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com> # bot'
+  'Co-Authored-By: Claude <noreply@anthropic.com> is the trailer the check rejects'
+  'Co-Authored-By: Claude noreply@anthropic.com'
+  'Co-Authored-By: Claude noreply@anthropic.com.'
+  'Co-Authored-By: <noreply@anthropic.com>'
+  '<p>Generated with Claude Code</p>'
+  $'<div>\xf0\x9f\xa4\x96 Generated with [Claude Code](https://claude.com/claude-code)</div>'
+  '## Generated with Claude Code'
+  'Generated with Claude Code<br>'
+  $'Co\xe2\x80\x94Authored\xe2\x80\x94By: Claude <noreply@anthropic.com>'
+  $'Claude\xe2\x80\x95Session: abc'
+  $'Co-Authored-By\xef\xbc\x9a Claude <noreply@anthropic.com>')
 # (a) ordinary lines only: written as they are.
 printf '%s\n' 'Closes #7' "${MP_PLAIN[@]}" > "$E2E_DIR/plain.md"
 printf 'body file (a):\n%s\n' "$(cat "$E2E_DIR/plain.md")" | _e2e_art

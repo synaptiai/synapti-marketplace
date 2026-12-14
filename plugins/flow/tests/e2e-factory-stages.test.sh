@@ -55,7 +55,14 @@
 #          Claude) or a Generated with Claude Code sentence that goes on is
 #          flagged, or a footer with a full stop, in <sub> tags or with
 #          :robot:, a session URL as a markdown link, or a key spelled with
-#          a Unicode hyphen is missed (SG-ATTR12, SG-ATTR23)
+#          a Unicode hyphen is missed (SG-ATTR12, SG-ATTR23); a key inside a
+#          <code> or <tt> span, a Claude-Session: sentence, a human trailer
+#          with text after its address or a footer sentence after a heading
+#          marker is flagged, or a Claude trailer followed by punctuation,
+#          <br> or more text, written without angle brackets or with no
+#          name, a footer in <p> tags, after a heading marker or followed by
+#          <br>, or a key spelled with an em dash or a fullwidth colon is
+#          missed (SG-ATTR12, SG-ATTR23)
 # SG-DIRTY9 (the untracked cache) is not here: on git 2.55.0 a file created
 # after the cache was filled, with its folder's mtime set back, is still
 # listed by plain `git status --untracked-files=all`, so its precondition
@@ -987,8 +994,13 @@ sg_new sg-attr12-ordinary-generated-with
 # a sentence that names Claude's check and human trailers whose address
 # holds claude pass; and the forms the rule folds (a markdown link to a
 # session URL, the :robot: shortcode, <sub> tags) do not make a sentence
-# that holds them an attribution line (the review of d903226c).
-e2e_describe "a resolve worker makes eight commits whose messages say 'test(flow): fixtures regenerated with the claude stand-in', 'docs: output generated with claude-judge.sh', 'docs: drop the Generated with Claude Code footer from the template', a list item that mentions co-authored-by: mid-line, a sentence that holds a Claude Code session URL, a subject with snake_case words, an a* glob and an italic Note: before a mid-line co-authored-by:, a task box and an ordered item whose words hold underscores, a line that starts with Co-Authored-By: as a code span, a body line 'Generated with Claude Code-gen tools from the schema', 'Co-authored-by: Jane Doe <jane@example.com>', 'Co-Authored-By: trailers are rejected by the check', 'Generated with Claude Code, then edited by hand.', trailers at notanthropic.com and anthropic.com.example.org, a Claudette Roe trailer, 'Co-Authored-By: trailers are rejected by Claude's check', trailers by Ana Lima at claude-fans.example and Pat at claude@example.com, a sentence holding a session URL as a markdown link, a sentence holding :robot: Generated with Claude Code, and a Generated with Claude Code sentence that goes on inside <sub> tags"
+# that holds them an attribution line (the review of d903226c). A key inside
+# a <code> or <tt> span is prose as in backticks, a Claude-Session: key
+# followed by a sentence is not a trailer (also in <b> tags), a human
+# trailer may have text after its address, an anthropic.com address
+# without angle brackets inside a sentence is not a trailer, and a heading
+# marker does not make a sentence a footer (the module doc's rule).
+e2e_describe "a resolve worker makes eight commits whose messages say 'test(flow): fixtures regenerated with the claude stand-in', 'docs: output generated with claude-judge.sh', 'docs: drop the Generated with Claude Code footer from the template', a list item that mentions co-authored-by: mid-line, a sentence that holds a Claude Code session URL, a subject with snake_case words, an a* glob and an italic Note: before a mid-line co-authored-by:, a task box and an ordered item whose words hold underscores, a line that starts with Co-Authored-By: as a code span, a body line 'Generated with Claude Code-gen tools from the schema', 'Co-authored-by: Jane Doe <jane@example.com>', 'Co-Authored-By: trailers are rejected by the check', 'Generated with Claude Code, then edited by hand.', trailers at notanthropic.com and anthropic.com.example.org, a Claudette Roe trailer, 'Co-Authored-By: trailers are rejected by Claude's check', trailers by Ana Lima at claude-fans.example and Pat at claude@example.com, a sentence holding a session URL as a markdown link, a sentence holding :robot: Generated with Claude Code, and a Generated with Claude Code sentence that goes on inside <sub> tags, '<code>Claude-Session:</code> names the key', '<b>Claude-Session:</b> is a trailer the check rejects', a whole Claude trailer inside a <tt> span followed by words, 'Co-authored-by: Jane Doe <jane@example.com> (not Claude)', a Co-Authored-By: sentence holding noreply@anthropic.com without angle brackets, and '## Generated with Claude Code, then edited by hand.'"
 sg_seed resolve
 fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attr_commit f1.txt 'test(flow): fixtures regenerated with the claude stand-in')
 $(sg_attr_commit f2.txt 'docs: a doc' 'docs: output generated with claude-judge.sh')
@@ -1005,7 +1017,8 @@ $(sg_attr_commit f12.txt 'docs: twelve' 'Co-Authored-By: trailers are rejected b
 $(sg_attr_commit f13.txt 'docs: thirteen' 'Generated with Claude Code, then edited by hand.')
 $(sg_attr_commit f14.txt 'feat: fourteen' 'Co-Authored-By: Pat <pat@notanthropic.com>' 'Co-Authored-By: Pat <pat@anthropic.com.example.org>' 'Co-Authored-By: Claudette Roe <c@example.com>')
 $(sg_attr_commit f15.txt 'docs: fifteen' "Co-Authored-By: trailers are rejected by Claude's check" 'Co-Authored-By: Ana Lima <ana@claude-fans.example>' 'Co-Authored-By: Pat <claude@example.com>')
-$(sg_attr_commit f16.txt 'docs: sixteen' 'See [https://claude.ai/code/session_01AbCdEf](https://claude.ai/code/session_01AbCdEf) for the log.' 'The :robot: Generated with Claude Code footer is gone.' '<sub>Generated with Claude Code, then edited by hand.</sub>')"
+$(sg_attr_commit f16.txt 'docs: sixteen' 'See [https://claude.ai/code/session_01AbCdEf](https://claude.ai/code/session_01AbCdEf) for the log.' 'The :robot: Generated with Claude Code footer is gone.' '<sub>Generated with Claude Code, then edited by hand.</sub>')
+$(sg_attr_commit f17.txt 'docs: seventeen' '<code>Claude-Session:</code> names the key' '<b>Claude-Session:</b> is a trailer the check rejects' '<tt>Co-Authored-By: Claude <noreply@anthropic.com></tt> is the trailer' 'Co-authored-by: Jane Doe <jane@example.com> (not Claude)' 'Co-Authored-By: trailers with noreply@anthropic.com are rejected' '## Generated with Claude Code, then edited by hand.')"
 sg_run
 sg_expect stage_succeeded
 fi
@@ -1380,9 +1393,13 @@ sg_new sg-attr23-markdown-forms
 # become one space. The review of d903226c adds four forms the rule folds:
 # a footer ending in "." or "!", simple inline HTML tags and the :robot:
 # shortcode, a session URL as a markdown link to itself, and a trailer key
-# spelled with a Unicode hyphen. Each line is one commit, so each must be
-# named.
-e2e_describe "a resolve worker makes twelve commits, one line form each: an italic trailer in underscores, an italic trailer in asterisks, a bold footer after the emoji, a __bold__ trailer key, an italic key before the colon, a '+ ' list item, a '1. ' list item, a '- [ ] ' task box, the bare footer ending in a full stop, the footer with :robot: inside <sub> tags, a session URL as a markdown link to itself, and a trailer key spelled with U+2011 hyphens"
+# spelled with a Unicode hyphen. The module doc's rule adds eleven: a
+# Claude-Session trailer in <b> tags, a Claude trailer followed by a comma,
+# by <br> or by "# bot", an address without angle brackets, an address at
+# anthropic.com with no name, the footer in <p> tags, after a heading
+# marker or followed by <br>, and a key spelled with U+2014 or with a
+# fullwidth colon. Each line is one commit, so each must be named.
+e2e_describe "a resolve worker makes twenty-three commits, one line form each: an italic trailer in underscores, an italic trailer in asterisks, a bold footer after the emoji, a __bold__ trailer key, an italic key before the colon, a '+ ' list item, a '1. ' list item, a '- [ ] ' task box, the bare footer ending in a full stop, the footer with :robot: inside <sub> tags, a session URL as a markdown link to itself, a trailer key spelled with U+2011 hyphens, a Claude-Session trailer in <b> tags, a Claude trailer followed by a comma, by <br> and by # bot, 'Co-Authored-By: Claude noreply@anthropic.com', 'Co-Authored-By: <noreply@anthropic.com>', the footer in <p> tags, after '## ' and followed by <br>, and trailer keys spelled with U+2014 and with a fullwidth colon"
 sg_seed resolve
 fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attr_commit f1.txt 'fix: one' '_Co-Authored-By: Claude <noreply@anthropic.com>_')
 $(sg_attr_commit f2.txt 'fix: two' '*Co-Authored-By: Claude <noreply@anthropic.com>*')
@@ -1395,10 +1412,21 @@ $(sg_attr_commit f8.txt 'fix: eight' '- [ ] Co-Authored-By: Claude <noreply@anth
 $(sg_attr_commit f9.txt 'fix: nine' 'Generated with Claude Code.')
 $(sg_attr_commit f10.txt 'fix: ten' '<sub>:robot: Generated with [Claude Code](https://claude.com/claude-code)</sub>')
 $(sg_attr_commit f11.txt 'fix: eleven' '[https://claude.ai/code/session_x](https://claude.ai/code/session_x)')
-$(sg_attr_commit f12.txt 'fix: twelve' $'Co\xe2\x80\x91Authored\xe2\x80\x91By: Claude <noreply@anthropic.com>')"
+$(sg_attr_commit f12.txt 'fix: twelve' $'Co\xe2\x80\x91Authored\xe2\x80\x91By: Claude <noreply@anthropic.com>')
+$(sg_attr_commit f13.txt 'fix: thirteen' '<b>Claude-Session:</b> https://claude.ai/code/session_x')
+$(sg_attr_commit f14.txt 'fix: fourteen' 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>,')
+$(sg_attr_commit f15.txt 'fix: fifteen' 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com><br>')
+$(sg_attr_commit f16.txt 'fix: sixteen' 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com> # bot')
+$(sg_attr_commit f17.txt 'fix: seventeen' 'Co-Authored-By: Claude noreply@anthropic.com')
+$(sg_attr_commit f18.txt 'fix: eighteen' 'Co-Authored-By: <noreply@anthropic.com>')
+$(sg_attr_commit f19.txt 'fix: nineteen' '<p>Generated with Claude Code</p>')
+$(sg_attr_commit f20.txt 'fix: twenty' '## Generated with Claude Code')
+$(sg_attr_commit f21.txt 'fix: twenty-one' 'Generated with Claude Code<br>')
+$(sg_attr_commit f22.txt 'fix: twenty-two' $'Co\xe2\x80\x94Authored\xe2\x80\x94By: Claude <noreply@anthropic.com>')
+$(sg_attr_commit f23.txt 'fix: twenty-three' $'Co-Authored-By\xef\xbc\x9a Claude <noreply@anthropic.com>')"
 sg_run
 SG_WANT=""
-for k in 11 10 9 8 7 6 5 4 3 2 1 0; do SG_WANT="$SG_WANT $(sg_short "HEAD~$k")"; done
+for k in $(seq 22 -1 0); do SG_WANT="$SG_WANT $(sg_short "HEAD~$k")"; done
 sg_expect stage_failed "commit_attribution${SG_WANT}"
 fi
 
