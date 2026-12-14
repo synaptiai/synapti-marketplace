@@ -92,6 +92,7 @@ resume, `rewrite_in` (`bin/_flow_factory_launch.py`) makes `<io_dir>/in/` hold e
 | `in/job.env` | `job_env_text` through `rewrite_in` at every launch, and prepare when it makes the io folder (`bin/_flow_factory_prepare.py`) | no command reads it; the same four values reach a command as variables, which `context --mode` check 8 compares with `job.json` |
 | `in/spec-change.md` | row 16's `spec_redraft` effect (`bin/_flow_factory_next.py`): the person's change request for a redraft, quoted inside an `<<<UNTRUSTED_ISSUE_SPEC_CHANGE>>>` fence; the `spec_record` effect of rows 13 and 14 removes it | the spec stage prompt (`templates/factory/spec.prompt.md`), which applies it to the redraft |
 | `in/verdict-feedback.md` | the verdict step (see *The verdict step*), after a FAIL or NEEDS-HUMAN-REVIEW | start.md Phase 4 step 6 in factory mode (before :1053, `VERDICT_JUDGE_BLOCK`); the resume prompt's verdict line |
+| `in/stage-feedback.md` | `write_stage_feedback` (`bin/_flow_factory_launch.py`) at a relaunch whose last attempt failed `commit_attribution` or `stage_committed` (see *What the worker is told after a failed commit check*) | the fresh spec, build and open_pr prompts, which say to read it first; the resume prompt's feedback line |
 | `in/snapshot.md` | `snapshot_note` (`bin/_flow_factory_launch.py`) at a fresh launch whose directive names a snapshot ref (the launch's own snapshot of a dirty tree, or the job's last snapshot for a row 39d or 39ld relaunch): one line naming the ref; a fresh launch with no ref removes it, and a resume keeps the note of the fresh launch it continues. The stage prompt never names the ref: a fresh prompt is the template and nothing after its slash command | start.md (the factory-mode sentence after the `in/issue.md` one), address.md (Phase 1's checkout step), resolve.md (the factory-mode mode line) and the spec prompt (`templates/factory/spec.prompt.md`, step 1), which read it when it exists |
 | `in/review-context.env` | phase 1f (no engine writer in phase 1d; tests and the P1 probe write it by hand) | review.md: the PR context `!` fence (PR facts, linked issue, goal path, the exceptions base, Previous Reviews, Diff Files), `PREVIOUS_CYCLES_BLOCK` (cycles), `REVIEW_CHECKOUT_BLOCK` (`PR_HEAD_OID`), `REVIEW_MODE_BLOCK`, `REVIEW_CYCLE_MANIFEST_BLOCK` (`LINKED_ISSUE`); address.md: the Phase 1 `!` fence (PR facts, exceptions base), the Review Cycle `!` fence, `FINDING_DISMISSED_BLOCK` and `DISPUTED_ARRAY_BLOCK` (`LINKED_ISSUE`); `flow-pr-linked-issue.sh --linked-issue` is called by review.md's PR context fence and `REVIEW_CYCLE_MANIFEST_BLOCK`, and by address.md's `FINDING_DISMISSED_BLOCK` and `DISPUTED_ARRAY_BLOCK` |
 | `in/pr-feedback.md` | phase 1f (no engine writer in phase 1d; tests and the P1 probe write it by hand) | review.md: the PR context `!` fence (header check, Previous Reviews); address.md: the Phase 1 `!` fence (header check, the item rows, Review-Cycle Findings), `STILL_APPLIES_BLOCK` (an inline item by id); feedback-resolution's Collect fence (header check, then the file) |
@@ -196,6 +197,14 @@ never from answers in the question store.
 The verdict judge's reply text from the last build attempt, cut at a line end to at most 65,536 bytes
 with a last line saying it was cut, quoted with the engine's untrusted fence. It exists only after a
 FAIL or NEEDS-HUMAN-REVIEW: a PASS removes it, and so does the first launch of a new build of the job.
+
+### in/stage-feedback.md
+
+The stage's start commit, the commits since then whose message holds an attribution line (each with
+those lines) or the committed paths the stage may not commit (with the paths it may), and how to
+rewrite the commits; every worker line and path is quoted in an `UNTRUSTED_WORKER` fence, each cut at
+1,000 characters, and the file stays within 65,536 bytes. It exists only at a relaunch after a
+`commit_attribution` or `stage_committed` failure: a pass removes it, and so does any other launch.
 
 ## FLOW_FACTORY_* variables
 
