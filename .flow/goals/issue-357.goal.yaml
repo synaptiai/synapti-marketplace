@@ -52,17 +52,17 @@ objective:
   - id: AC3
     text: /flow:start run in a factory worker completes on an ordinary issue without
       asking, on the branch and goal id the engine gave it.
-    verification_command: MS_ONLY="MS-GOAL1 MS-GOAL2 MS-GOAL3 MS-GOAL4 MS-PRE3 MS-LINK1
-      MS-EXPLORE1 MS-PRE1 MS-PRE2 MS-CRIT1 MS-VERDICT1 MS-NOEVAL1 MS-NOASK1 MS-BTM1"
-      plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-mode-start.test.sh
-      && t=$(for d in bin commands hooks skills templates; do git rev-parse HEAD:plugins/flow/$d;
-      done | shasum -a 256 | cut -c1-64) && e=$(jq -r .probes.P1.evidence docs/flow-factory/probes.json)
-      && jq -e --arg t "$t" '.plugin_tree == $t' "$e/facts.json" && jq -e '.probes.P1
-      | .ran_at > "2026-12-04" and .parts.runs.result == "go" and .parts.factory_mode.result
-      == "go" and .parts.start_branch.result == "go" and .parts.start_goal.result
-      == "go" and .parts.no_ask.result == "go"' docs/flow-factory/probes.json && VJ_ONLY="SG-JUDGE1"
-      plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-verdict.test.sh &&
-      TF_ONLY=TF-STOP1 plugins/flow/tests/run.sh plugins/flow/tests/e2e-tier-factory.test.sh
+    verification_command: T=plugins/flow/tests && MS_ONLY="MS-GOAL1 MS-GOAL2 MS-GOAL3
+      MS-GOAL4 MS-PRE3 MS-LINK1 MS-EXPLORE1 MS-PRE1 MS-PRE2 MS-CRIT1 MS-VERDICT1 MS-NOEVAL1
+      MS-NOASK1 MS-BTM1" $T/run.sh $T/e2e-factory-mode-start.test.sh && P=docs/flow-factory/probes.json
+      && t=$(for d in bin commands hooks skills templates; do git rev-parse f930411d:plugins/flow/$d;
+      done | shasum -a 256 | cut -c1-64) && jq -e --arg t "$t" '.plugin_tree == $t'
+      "$(jq -r .probes.P1.evidence $P)/facts.json" && test "$(git diff --name-only
+      f930411d HEAD -- plugins/flow/{bin,commands,hooks,skills,templates} | tr '\n'
+      ' ')" = "plugins/flow/bin/_flow_factory.py plugins/flow/hooks/scripts/lib/tier-factory.sh
+      " && jq -e '.probes.P1 | .ran_at > "2026-12-04" and (.parts | [.runs, .factory_mode,
+      .start_branch, .start_goal, .no_ask] | all(.result == "go"))' $P && VJ_ONLY="SG-JUDGE1"
+      $T/run.sh $T/e2e-factory-verdict.test.sh && TF_ONLY=TF-STOP1 $T/run.sh $T/e2e-tier-factory.test.sh
     must_pass: true
     status: pending
     evidence_ref: null
@@ -601,12 +601,12 @@ continuation:
   on_complete: mark_achieved
   max_iterations: 20
 lifecycle:
-  status: waiting_for_user
+  status: active
   current_phase: code
   current_activity: build waves (paused so the Stop hook runs no criteria commands;
     resume before final evaluation)
   turns_evaluated: 1
   last_evaluation:
     result: incomplete
-    reason: paused by user choice during the build waves (q-20261205T125014Z-29d723)
-    at: '2026-12-05T14:17:33Z'
+    reason: resumed by the user for the final evaluation; criteria AC9 AC12 AC13 amended
+    at: '2026-12-13T22:41:22Z'

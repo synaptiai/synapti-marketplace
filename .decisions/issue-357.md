@@ -667,6 +667,67 @@ artifacts:
   - and AC9's gh_log is shown by the tests with P1-9's three fetches (S21
   - TF15) instead of the live part
   question_id: q-20261213T175352Z-8e5e73
+- type: goal-evaluation
+  captured_at: '2026-12-13T22:41:23Z'
+  goal_id: issue-357
+  result: active
+  reason: resumed-for-final-evaluation
+- type: escalation-asked
+  captured_at: '2026-12-14T00:46:01Z'
+  question_id: q-20261214T004600Z-137b58
+  blocking: 'yes'
+  class: decision
+  command: /flow:goal evaluate issue-357
+  situation:
+  - 'AC3 failed only on its plugin-tree check: it compares the P1-9 record''s tree
+    (taken at f930411d) with HEAD''s'
+  - which changed with the git rule fix. AC9
+  - AC12 and AC13 were amended for the same reason;
+- type: escalation-resolved
+  captured_at: '2026-12-14T09:21:25Z'
+  escalation_field: options
+  outcome: 'Amend AC3 the same way: compare the record with f930411d''s tree and require
+    that only _flow_factory.py and tier-factory.sh changed since'
+  question_id: q-20261214T004600Z-137b58
+- type: escalation-asked
+  captured_at: '2026-12-14T09:23:17Z'
+  question_id: q-20261214T092316Z-1c37d2
+  blocking: 'yes'
+  class: decision
+  command: /flow:goal evaluate issue-357
+  situation:
+  - The user chose a post-stage check that fails a stage whose commits carry an attribution
+    line. Without asking
+  - 'I added a repair: before a retry the engine rewrites the flagged commit messages
+    (new ids'
+- type: escalation-asked
+  captured_at: '2026-12-14T09:23:19Z'
+  question_id: q-20261214T092318Z-6c0d65
+  blocking: 'yes'
+  class: decision
+  command: /flow:goal evaluate issue-357
+  situation:
+  - 'The attribution line rule also deletes matching lines from the PR body in factory
+    /flow:pr without reporting them. Tested: it deletes ''- Co-Authored-By: trailers
+    are rejected by the check'''
+  - '''Generated'
+- type: escalation-resolved
+  captured_at: '2026-12-14T09:27:51Z'
+  escalation_field: options
+  outcome: Remove the repair; the retry prompt names the flagged commits and the worker
+    rewrites them itself
+  question_id: q-20261214T092316Z-1c37d2
+- type: escalation-resolved
+  captured_at: '2026-12-14T09:27:52Z'
+  escalation_field: options
+  outcome:
+  - Narrow the rule to Claude's own lines (Co-Authored-By naming Claude or an anthropic.com
+    address
+  - Claude-Session
+  - the footer as a whole line
+  - a bare session URL) for commits and PR text
+  - and have /flow:pr refuse a body with such a line instead of deleting it
+  question_id: q-20261214T092318Z-6c0d65
 ---
 
 ## Design
