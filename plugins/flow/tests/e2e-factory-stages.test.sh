@@ -36,19 +36,26 @@
 #          commit_attribution or stage_committed failure; in/stage-feedback.md
 #          is missing at the next launch, names commits origin holds or a
 #          plain commit, leaves a worker-written line or path outside its
-#          fence, stays after the stage passes, after another kind of
-#          failure or at a stage entry; the resume prompt does not name it
-#          or names it when it is absent; a retry that fixed nothing passes
-#          (SG-FEED1 to SG-FEED5); a long line or many commits make the
-#          file pass its cap or lose its instructions, or many paths are
-#          counted without their quote (SG-FEED6, SG-FEED7); the check and the other readers split a
+#          fence, stays after the stage passes, once the commits are fixed
+#          or at a stage entry, or is missing after an attempt that ended
+#          with no result while the commits are still flagged; the resume
+#          prompt does not name it or names it when it is absent; a
+#          command a fresh relaunch runs does not tell the worker to read
+#          it; a retry that fixed nothing passes (SG-FEED1 to SG-FEED5,
+#          SG-FEED8); a long line or many commits make the file pass its
+#          cap or lose its instructions, many paths are counted without
+#          their quote, or a path that is not UTF-8 stops the launch
+#          (SG-FEED6, SG-FEED7, SG-FEED9); the check and the other readers split a
 #          message into lines differently, so a line after a lone CR is
 #          missed (SG-ATTR21); a trailer or footer written with other
 #          markdown (italic, __bold__, a "+ ", "1. " or task-box list item)
 #          is missed, or an ordinary line with underscores or asterisks is
 #          flagged (SG-ATTR23, SG-ATTR12); a human Co-authored-by trailer, a
-#          sentence that starts with Co-Authored-By: or a Generated with
-#          Claude Code sentence that goes on is flagged (SG-ATTR12)
+#          sentence that starts with Co-Authored-By: (also one naming
+#          Claude) or a Generated with Claude Code sentence that goes on is
+#          flagged, or a footer with a full stop, in <sub> tags or with
+#          :robot:, a session URL as a markdown link, or a key spelled with
+#          a Unicode hyphen is missed (SG-ATTR12, SG-ATTR23)
 # SG-DIRTY9 (the untracked cache) is not here: on git 2.55.0 a file created
 # after the cache was filled, with its folder's mtime set back, is still
 # listed by plain `git status --untracked-files=all`, so its precondition
@@ -975,8 +982,13 @@ sg_new sg-attr12-ordinary-generated-with
 # Co-authored-by trailer, a sentence that starts with Co-Authored-By:, and a
 # Generated with Claude Code sentence that goes on; and the rule's own
 # bounds: an address at notanthropic.com or anthropic.com.example.org, and a
-# name that only starts with Claude.
-e2e_describe "a resolve worker makes eight commits whose messages say 'test(flow): fixtures regenerated with the claude stand-in', 'docs: output generated with claude-judge.sh', 'docs: drop the Generated with Claude Code footer from the template', a list item that mentions co-authored-by: mid-line, a sentence that holds a Claude Code session URL, a subject with snake_case words, an a* glob and an italic Note: before a mid-line co-authored-by:, a task box and an ordered item whose words hold underscores, a line that starts with Co-Authored-By: as a code span, a body line 'Generated with Claude Code-gen tools from the schema', 'Co-authored-by: Jane Doe <jane@example.com>', 'Co-Authored-By: trailers are rejected by the check', 'Generated with Claude Code, then edited by hand.', trailers at notanthropic.com and anthropic.com.example.org, and a Claudette Roe trailer"
+# name that only starts with Claude. A Co-Authored-By line counts only in
+# the trailer shape with Claude in the name or an anthropic.com address, so
+# a sentence that names Claude's check and human trailers whose address
+# holds claude pass; and the forms the rule folds (a markdown link to a
+# session URL, the :robot: shortcode, <sub> tags) do not make a sentence
+# that holds them an attribution line (the review of d903226c).
+e2e_describe "a resolve worker makes eight commits whose messages say 'test(flow): fixtures regenerated with the claude stand-in', 'docs: output generated with claude-judge.sh', 'docs: drop the Generated with Claude Code footer from the template', a list item that mentions co-authored-by: mid-line, a sentence that holds a Claude Code session URL, a subject with snake_case words, an a* glob and an italic Note: before a mid-line co-authored-by:, a task box and an ordered item whose words hold underscores, a line that starts with Co-Authored-By: as a code span, a body line 'Generated with Claude Code-gen tools from the schema', 'Co-authored-by: Jane Doe <jane@example.com>', 'Co-Authored-By: trailers are rejected by the check', 'Generated with Claude Code, then edited by hand.', trailers at notanthropic.com and anthropic.com.example.org, a Claudette Roe trailer, 'Co-Authored-By: trailers are rejected by Claude's check', trailers by Ana Lima at claude-fans.example and Pat at claude@example.com, a sentence holding a session URL as a markdown link, a sentence holding :robot: Generated with Claude Code, and a Generated with Claude Code sentence that goes on inside <sub> tags"
 sg_seed resolve
 fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attr_commit f1.txt 'test(flow): fixtures regenerated with the claude stand-in')
 $(sg_attr_commit f2.txt 'docs: a doc' 'docs: output generated with claude-judge.sh')
@@ -991,13 +1003,16 @@ $(sg_attr_commit f10.txt 'docs: ten' 'Generated with Claude Code-gen tools from 
 $(sg_attr_commit f11.txt 'feat: eleven' 'Co-authored-by: Jane Doe <jane@example.com>')
 $(sg_attr_commit f12.txt 'docs: twelve' 'Co-Authored-By: trailers are rejected by the check')
 $(sg_attr_commit f13.txt 'docs: thirteen' 'Generated with Claude Code, then edited by hand.')
-$(sg_attr_commit f14.txt 'feat: fourteen' 'Co-Authored-By: Pat <pat@notanthropic.com>' 'Co-Authored-By: Pat <pat@anthropic.com.example.org>' 'Co-Authored-By: Claudette Roe <c@example.com>')"
+$(sg_attr_commit f14.txt 'feat: fourteen' 'Co-Authored-By: Pat <pat@notanthropic.com>' 'Co-Authored-By: Pat <pat@anthropic.com.example.org>' 'Co-Authored-By: Claudette Roe <c@example.com>')
+$(sg_attr_commit f15.txt 'docs: fifteen' "Co-Authored-By: trailers are rejected by Claude's check" 'Co-Authored-By: Ana Lima <ana@claude-fans.example>' 'Co-Authored-By: Pat <claude@example.com>')
+$(sg_attr_commit f16.txt 'docs: sixteen' 'See [https://claude.ai/code/session_01AbCdEf](https://claude.ai/code/session_01AbCdEf) for the log.' 'The :robot: Generated with Claude Code footer is gone.' '<sub>Generated with Claude Code, then edited by hand.</sub>')"
 sg_run
 sg_expect stage_succeeded
 fi
 
 # The engine does not change the job branch after a commit_attribution or
-# stage_committed failure: at the next launch of the stage it writes
+# stage_committed failure: at every relaunch of the stage (cause row not
+# first or 52e) whose commits are still flagged it writes
 # in/stage-feedback.md (J/in-copies first, copied by rewrite_in), and the
 # worker fixes its own commits. The expected values below come from the
 # person's decision (q-20261214T092316Z-1c37d2): the file names the stage's
@@ -1005,7 +1020,9 @@ fi
 # or the committed paths the stage may not commit with the allowed list,
 # every worker-written string inside an UNTRUSTED_WORKER fence; a resume
 # prompt names it, a fresh prompt of spec, build or open_pr says to read it
-# first; it is removed when the stage passes and at a stage entry.
+# first, and so do the commands resolve, address, review, start and pr; it
+# is removed when the stage passes, when nothing is flagged any more and at
+# a stage entry.
 #
 # sg_feed_copy <file> — worker-script lines that copy in/stage-feedback.md
 # to <file>, or write "absent" there when there is none.
@@ -1023,6 +1040,10 @@ sg_count() { grep -cF -- "$2" "$1" 2>/dev/null || true; }
 sg_names() { grep -qF -- "$2" "$1" 2>/dev/null && echo yes || echo no; }
 SG_SID=44444444-4444-4444-8444-444444444444
 SG_FEED="in-copies/stage-feedback.md"
+# The sentence each of commands/resolve.md, address.md, review.md, start.md
+# and pr.md holds once: a fresh relaunch of resolve, review or rework runs
+# the bare command, so the command tells the worker about the file.
+SG_FEED_SENTENCE='when `$FLOW_FACTORY_IO/in/stage-feedback.md` exists, read it first: the factory'"'"'s checks failed on commits of this stage, and the file names those commits and says how to rewrite them. Rewrite them before anything else.'
 
 if sg_run_id SG-FEED1; then
 sg_new sg-feed1-resume-not-fixed
@@ -1069,7 +1090,10 @@ sg_new sg-feed2-fresh-origin-moved
 # Source: the decision above, and the rule that the commits origin holds
 # are not the worker's: a commit that reached origin/<job branch> between
 # the failure and the relaunch is not named. A worker that rewrites the
-# flagged commit passes, and the file is then removed.
+# flagged commit passes, and the file is then removed. The fresh resolve
+# prompt is the bare command, so commands/resolve.md (and the other
+# commands a stage runs) tells the worker to read the file first (the
+# review of d903226c).
 e2e_describe "resolve attempt 1 commits one.txt with a Claude-Session trailer, then two.txt with the Claude Code footer, and fails commit_attribution naming both; then the main checkout's origin/<job branch> is set to the first commit; attempt 2 (row 39d, fresh) copies in/stage-feedback.md and makes the second commit again with a plain message"
 sg_seed resolve
 fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attempt)
@@ -1095,7 +1119,11 @@ e2e_expect_equal "<<<UNTRUSTED_WORKER_ATTRIBUTION commit=$SG_TWO>>>
 > 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 <<<END_UNTRUSTED_WORKER_ATTRIBUTION commit=$SG_TWO>>>" "$(sg_fence "$E2E_DIR/feed-2" "ATTRIBUTION commit=$SG_TWO")" "the flagged commit's fenced footer line"
 e2e_expect_equal "$SG_ONE fix: two" "$(sg_git rev-parse HEAD~1) $(sg_git log -1 --format=%B HEAD | tr '\n' ' ' | sed 's/ *$//')" "the commit origin holds stays, under the worker's new commit and its plain message"
-e2e_expect_equal "" "$(cmp "$E2E_BIN/claude-stdin-1.txt" "$E2E_BIN/claude-stdin-2.txt" 2>&1)" "the row 39d prompt is the first launch's prompt, byte for byte"
+# The row 39d prompt of resolve, review and rework is the bare command, so
+# the command text itself tells the worker to read the file first.
+for SG_C in resolve address review start pr; do
+  e2e_expect_equal 1 "$(grep -cF "$SG_FEED_SENTENCE" "$E2E_PLUGIN_DIR/commands/$SG_C.md")" "lines of commands/$SG_C.md that say to read in/stage-feedback.md first"
+done
 e2e_expect_equal no "$(sg_has_file "$SG_J/$SG_FEED")" "J/$SG_FEED after the stage passed"
 fi
 
@@ -1142,9 +1170,9 @@ fi
 
 if sg_run_id SG-FEED4; then
 sg_new sg-feed4-other-failure
-# Source: the decision above: the file is written only when the last
-# attempt failed commit_attribution or stage_committed, so after a tree_dirty
-# failure it is gone, and the resume prompt then has no line naming it.
+# Source: the decision above: the file names only commits still flagged, so
+# once attempt 2 rewrote them (and then failed tree_dirty) it is gone, and
+# the resume prompt then has no line naming it.
 e2e_describe "resolve attempt 1 commits fix.txt with a Claude trailer and fails commit_attribution; attempt 2 (row 39, a resume) copies in/stage-feedback.md, resets softly to the start commit and commits again plainly, but leaves an untracked notes.txt, and fails tree_dirty; attempt 3 (row 39, a resume) copies in/stage-feedback.md and removes notes.txt"
 sg_seed resolve "" "d['sessions'] = {'resolve': '$SG_SID'}" "d['session_id'] = '$SG_SID'"
 SG_H0=$(sg_head)
@@ -1262,6 +1290,69 @@ e2e_expect_equal "1 1 yes" "$(grep -c '^<<<UNTRUSTED_WORKER_COMMITTED_PATHS>>>$'
 unset SG_STATE
 fi
 
+if sg_run_id SG-FEED8; then
+sg_new sg-feed8-no-result-between
+# Source: the review of d903226c (RV-FEED-ERR): the file follows the
+# commits, not the last failure. At a relaunch (cause row not first or
+# 52e) it is written whenever the commits since the stage's start commit
+# are still flagged, so an attempt that ends with no result between two
+# others does not take it away.
+e2e_describe "resolve attempt 1 commits fix.txt with a Claude trailer and fails commit_attribution; attempt 2 (39d) copies the feedback file, then the worker run ends with no result (no checks run); attempt 3 (39d) copies the feedback file and changes nothing"
+sg_seed resolve
+fe_worker_says "worker-result=$SG_OK" worker-on-answer=exit "worker-script=if [ -e $(printf %q "$E2E_DIR/attempt-2") ]; then A=3; elif [ -e $(printf %q "$E2E_DIR/attempt-1") ]; then : > $(printf %q "$E2E_DIR/attempt-2"); A=2; else : > $(printf %q "$E2E_DIR/attempt-1"); A=1; fi
+if [ \$A = 1 ]; then
+$(sg_attr_commit fix.txt 'fix: a fix' 'Co-Authored-By: Claude <noreply@anthropic.com>')
+elif [ \$A = 2 ]; then
+$(sg_feed_copy "$E2E_DIR/feed-2")
+exit 99
+else
+$(sg_feed_copy "$E2E_DIR/feed-3")
+fi"
+sg_run
+SG_OLD=$(sg_head)
+sg_expect stage_failed "commit_attribution ${SG_OLD:0:12}"
+fe_directive "$SG_KEY-resolve-2" "d['cause_row'] = '39d'"
+sg_job "d['directive'] = '$SG_KEY-resolve-2'"
+sg_run "$SG_KEY-resolve-2"
+printf 'attempt 2 result: %s\n' "$(cat "$SG_J/results/$SG_KEY-resolve-2.json" 2>&1)" | _e2e_art
+fe_directive "$SG_KEY-resolve-3" "d['cause_row'] = '39d'"
+sg_job "d['directive'] = '$SG_KEY-resolve-3'"
+sg_run "$SG_KEY-resolve-3"
+printf 'attempt 3 result: %s\n' "$(cat "$SG_J/results/$SG_KEY-resolve-3.json" 2>&1)" | _e2e_art
+e2e_expect_equal "yes" "$(sg_names "$E2E_DIR/feed-2" "$SG_OLD")" "attempt 2's file names the flagged commit"
+e2e_expect_equal "$SG_OLD" "$(sg_head)" "HEAD is still the flagged commit after attempt 3"
+e2e_expect_equal "yes" "$(sg_names "$E2E_DIR/feed-3" "$SG_OLD")" "attempt 3 (the commit still flagged) got the file naming it"
+sg_expect stage_failed "commit_attribution ${SG_OLD:0:12}" "$SG_KEY-resolve-3"
+fi
+
+if sg_run_id SG-FEED9; then
+sg_new sg-feed9-non-utf8-path
+# Source: the review of d903226c: git gives a path that is not UTF-8 with
+# its bytes kept as surrogate escapes, and in/stage-feedback.md is UTF-8,
+# so each path is written with its bad bytes as U+FFFD. The worker commits
+# bad<0xFF>.txt through the index only (a file system may refuse the name),
+# marked skip-worktree so the tree looks clean.
+e2e_describe "open_pr attempt 1 commits a path whose name holds the byte 0xFF, through git update-index only, and fails stage_committed; attempt 2 (row 39d) copies in/stage-feedback.md"
+sg_seed open_pr
+fe_seed_spec "$SG_WT" "$SG_KEY"
+fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attempt)
+if [ \$A = 1 ]; then
+P=\$(printf 'bad\\377.txt') && B=\$(printf 'x\\n' | git hash-object -w --stdin) && git update-index --add --cacheinfo \"100644,\$B,\$P\" && git update-index --skip-worktree -- \"\$P\" && git -c commit.gpgsign=false commit -q -m 'pr: bad' || exit 3
+else
+$(sg_feed_copy "$E2E_DIR/feed-2")
+fi"
+sg_run
+printf 'attempt 1 result: %s\n' "$(cat "$SG_J/results/$SG_KEY-open_pr-1.json" 2>&1)" | _e2e_art
+fe_directive "$SG_KEY-open_pr-2" "d['cause_row'] = '39d'"
+sg_job "d['directive'] = '$SG_KEY-open_pr-2'"
+sg_run "$SG_KEY-open_pr-2"
+printf 'attempt 2 result: %s\n' "$(cat "$SG_J/results/$SG_KEY-open_pr-2.json" 2>&1)" | _e2e_art
+printf 'in/stage-feedback.md as attempt 2 saw it:\n%s\n' "$(cat "$E2E_DIR/feed-2" 2>&1)" | _e2e_art
+e2e_expect_equal "<<<UNTRUSTED_WORKER_COMMITTED_PATHS>>>
+> bad$(printf '\357\277\275').txt
+<<<END_UNTRUSTED_WORKER_COMMITTED_PATHS>>>" "$(sg_fence "$E2E_DIR/feed-2" COMMITTED_PATHS)" "the fenced committed path, its bad byte written as U+FFFD"
+fi
+
 if sg_run_id SG-ATTR21; then
 sg_new sg-attr21-lone-cr
 # Source: the review's P3-2 and the lead's rule that the check, P1 and the
@@ -1285,8 +1376,12 @@ sg_new sg-attr23-markdown-forms
 # block markers go (a quote ">", a bullet "-", "+" or "*", an ordered "N."
 # or "N)", a task box "[ ]" or "[x]"), then every *, _ and ` character, the
 # zero-width characters and the byte order mark, and runs of whitespace
-# become one space. Each line is one commit, so each must be named.
-e2e_describe "a resolve worker makes eight commits, one line form each: an italic trailer in underscores, an italic trailer in asterisks, a bold footer after the emoji, a __bold__ trailer key, an italic key before the colon, a '+ ' list item, a '1. ' list item and a '- [ ] ' task box"
+# become one space. The review of d903226c adds four forms the rule folds:
+# a footer ending in "." or "!", simple inline HTML tags and the :robot:
+# shortcode, a session URL as a markdown link to itself, and a trailer key
+# spelled with a Unicode hyphen. Each line is one commit, so each must be
+# named.
+e2e_describe "a resolve worker makes twelve commits, one line form each: an italic trailer in underscores, an italic trailer in asterisks, a bold footer after the emoji, a __bold__ trailer key, an italic key before the colon, a '+ ' list item, a '1. ' list item, a '- [ ] ' task box, the bare footer ending in a full stop, the footer with :robot: inside <sub> tags, a session URL as a markdown link to itself, and a trailer key spelled with U+2011 hyphens"
 sg_seed resolve
 fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attr_commit f1.txt 'fix: one' '_Co-Authored-By: Claude <noreply@anthropic.com>_')
 $(sg_attr_commit f2.txt 'fix: two' '*Co-Authored-By: Claude <noreply@anthropic.com>*')
@@ -1295,10 +1390,14 @@ $(sg_attr_commit f4.txt 'fix: four' '__Co-Authored-By__: Claude <noreply@anthrop
 $(sg_attr_commit f5.txt 'fix: five' '*Claude-Session*: https://claude.ai/code/session_x')
 $(sg_attr_commit f6.txt 'fix: six' '+ Co-Authored-By: Claude <noreply@anthropic.com>')
 $(sg_attr_commit f7.txt 'fix: seven' '1. Co-Authored-By: Claude <noreply@anthropic.com>')
-$(sg_attr_commit f8.txt 'fix: eight' '- [ ] Co-Authored-By: Claude <noreply@anthropic.com>')"
+$(sg_attr_commit f8.txt 'fix: eight' '- [ ] Co-Authored-By: Claude <noreply@anthropic.com>')
+$(sg_attr_commit f9.txt 'fix: nine' 'Generated with Claude Code.')
+$(sg_attr_commit f10.txt 'fix: ten' '<sub>:robot: Generated with [Claude Code](https://claude.com/claude-code)</sub>')
+$(sg_attr_commit f11.txt 'fix: eleven' '[https://claude.ai/code/session_x](https://claude.ai/code/session_x)')
+$(sg_attr_commit f12.txt 'fix: twelve' $'Co\xe2\x80\x91Authored\xe2\x80\x91By: Claude <noreply@anthropic.com>')"
 sg_run
 SG_WANT=""
-for k in 7 6 5 4 3 2 1 0; do SG_WANT="$SG_WANT $(sg_short "HEAD~$k")"; done
+for k in 11 10 9 8 7 6 5 4 3 2 1 0; do SG_WANT="$SG_WANT $(sg_short "HEAD~$k")"; done
 sg_expect stage_failed "commit_attribution${SG_WANT}"
 fi
 

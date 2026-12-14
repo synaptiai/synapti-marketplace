@@ -92,7 +92,7 @@ resume, `rewrite_in` (`bin/_flow_factory_launch.py`) makes `<io_dir>/in/` hold e
 | `in/job.env` | `job_env_text` through `rewrite_in` at every launch, and prepare when it makes the io folder (`bin/_flow_factory_prepare.py`) | no command reads it; the same four values reach a command as variables, which `context --mode` check 8 compares with `job.json` |
 | `in/spec-change.md` | row 16's `spec_redraft` effect (`bin/_flow_factory_next.py`): the person's change request for a redraft, quoted inside an `<<<UNTRUSTED_ISSUE_SPEC_CHANGE>>>` fence; the `spec_record` effect of rows 13 and 14 removes it | the spec stage prompt (`templates/factory/spec.prompt.md`), which applies it to the redraft |
 | `in/verdict-feedback.md` | the verdict step (see *The verdict step*), after a FAIL or NEEDS-HUMAN-REVIEW | start.md Phase 4 step 6 in factory mode (before :1053, `VERDICT_JUDGE_BLOCK`); the resume prompt's verdict line |
-| `in/stage-feedback.md` | `write_stage_feedback` (`bin/_flow_factory_launch.py`) at a relaunch whose last attempt failed `commit_attribution` or `stage_committed` (see *What the worker is told after a failed commit check*) | the fresh spec, build and open_pr prompts, which say to read it first; the resume prompt's feedback line |
+| `in/stage-feedback.md` | `write_stage_feedback` (`bin/_flow_factory_launch.py`) at a relaunch while the stage's commits would fail `commit_attribution` or `stage_committed` (see *What the worker is told after a failed commit check*) | the fresh spec, build and open_pr prompts and the factory mode of the resolve, address, review, start and pr commands, which say to read it first; the resume prompt's feedback line |
 | `in/snapshot.md` | `snapshot_note` (`bin/_flow_factory_launch.py`) at a fresh launch whose directive names a snapshot ref (the launch's own snapshot of a dirty tree, or the job's last snapshot for a row 39d or 39ld relaunch): one line naming the ref; a fresh launch with no ref removes it, and a resume keeps the note of the fresh launch it continues. The stage prompt never names the ref: a fresh prompt is the template and nothing after its slash command | start.md (the factory-mode sentence after the `in/issue.md` one), address.md (Phase 1's checkout step), resolve.md (the factory-mode mode line) and the spec prompt (`templates/factory/spec.prompt.md`, step 1), which read it when it exists |
 | `in/review-context.env` | phase 1f (no engine writer in phase 1d; tests and the P1 probe write it by hand) | review.md: the PR context `!` fence (PR facts, linked issue, goal path, the exceptions base, Previous Reviews, Diff Files), `PREVIOUS_CYCLES_BLOCK` (cycles), `REVIEW_CHECKOUT_BLOCK` (`PR_HEAD_OID`), `REVIEW_MODE_BLOCK`, `REVIEW_CYCLE_MANIFEST_BLOCK` (`LINKED_ISSUE`); address.md: the Phase 1 `!` fence (PR facts, exceptions base), the Review Cycle `!` fence, `FINDING_DISMISSED_BLOCK` and `DISPUTED_ARRAY_BLOCK` (`LINKED_ISSUE`); `flow-pr-linked-issue.sh --linked-issue` is called by review.md's PR context fence and `REVIEW_CYCLE_MANIFEST_BLOCK`, and by address.md's `FINDING_DISMISSED_BLOCK` and `DISPUTED_ARRAY_BLOCK` |
 | `in/pr-feedback.md` | phase 1f (no engine writer in phase 1d; tests and the P1 probe write it by hand) | review.md: the PR context `!` fence (header check, Previous Reviews); address.md: the Phase 1 `!` fence (header check, the item rows, Review-Cycle Findings), `STILL_APPLIES_BLOCK` (an inline item by id); feedback-resolution's Collect fence (header check, then the file) |
@@ -203,8 +203,9 @@ FAIL or NEEDS-HUMAN-REVIEW: a PASS removes it, and so does the first launch of a
 The stage's start commit, the commits since then whose message holds an attribution line (each with
 those lines) or the committed paths the stage may not commit (with the paths it may), and how to
 rewrite the commits; every worker line and path is quoted in an `UNTRUSTED_WORKER` fence, each cut at
-1,000 characters, and the file stays within 65,536 bytes. It exists only at a relaunch after a
-`commit_attribution` or `stage_committed` failure: a pass removes it, and so does any other launch.
+1,000 characters, and the file stays within 65,536 bytes. It exists only at a relaunch (cause row
+not `first` or `52e`) while the stage's commits since its start commit would fail `commit_attribution`
+or `stage_committed`: a pass removes it, and so does a stage entry or a launch with nothing flagged.
 
 ## FLOW_FACTORY_* variables
 
@@ -384,21 +385,25 @@ out, so another person's trailer there does not count. A commit whose message ha
 line fails the stage `commit_attribution <commit>...`, each commit by its first 12 characters, oldest
 first. Case does not matter. A message is split into lines at every line end of its raw bytes: CR LF, a
 lone CR and a lone LF each end a line. A line is then read as markdown: the zero-width characters
-U+200B, U+200C, U+200D, U+2060 and the byte order mark are taken out; leading block markers go, one
-at a time and in any order, with the whitespace around them (a quote `>`, a bullet `-`, `+` or `*`, an
-ordered item `N.` or `N)`, a task box `[ ]` or `[x]`); every `*`, `_` and `` ` `` is taken out; and each
-run of whitespace becomes one space. The line is an attribution line when it is then a
-`Co-Authored-By` trailer, with an optional space before the colon, whose value names Claude (the word
-`claude` as a whole word) or holds an e-mail address at `anthropic.com` or a subdomain of it, such as
-`Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`; or a `Claude-Session` trailer, whatever its
-value; or the Claude Code footer as the whole line: an optional emoji, then `Generated with` followed
-by `[Claude Code]` (with or without its link) or `Claude Code`, and nothing after it, such as
-`🤖 Generated with [Claude Code](<url>)`; or only a Claude Code session URL
-(`https://claude.ai/code/session_<id>`). A human co-author's trailer such as
-`Co-authored-by: Jane Doe <jane@example.com>` does not count, nor does a sentence that starts with the
-key (`Co-Authored-By: trailers are rejected by the check`), a footer with more text after it
-(`Generated with Claude Code, then edited by hand.`), a line that mentions co-authored-by after other
-text, a line that says "generated with" and "claude" in any other way (such as "fixtures regenerated
+U+200B, U+200C, U+200D, U+2060 and the byte order mark are taken out; the hyphens U+2010, U+2011,
+U+2012, U+2013 and the minus sign U+2212 become `-`; simple inline HTML tags such as `<sub>` and
+`</sub>` are taken out; leading block markers go, one at a time and in any order, with the whitespace
+around them (a quote `>`, a bullet `-`, `+` or `*`, an ordered item `N.` or `N)`, a task box `[ ]` or
+`[x]`); every `*` and `_` is taken out; and each run of whitespace becomes one space. The line
+is an attribution line when it is then a `Co-Authored-By` trailer, with an optional space before the
+colon, in the trailer shape (a name, then an e-mail address in angle brackets, and nothing after it)
+whose name holds the word `claude` or whose address is at `anthropic.com` or a subdomain of it, such
+as `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` (a person whose name in the trailer holds
+the word Claude is counted too); or a `Claude-Session` trailer, whatever its value; or the Claude Code
+footer as the whole line: an optional emoji or emoji shortcode such as `:robot:`, then `Generated
+with` followed by `[Claude Code]` (with or without its link) or `Claude Code`, and at most one `.` or
+`!` after it, such as `🤖 Generated with [Claude Code](<url>)`; or only a Claude Code session URL
+(`https://claude.ai/code/session_<id>`), bare, in angle brackets, or as a markdown link whose text and
+target are both such a URL. A human co-author's trailer such as
+`Co-authored-by: Jane Doe <jane@example.com>` does not count, also when only its address holds the
+word claude, nor does a sentence that starts with the key (`Co-Authored-By: trailers are rejected by
+Claude's check`), a footer with more text after it (`Generated with Claude Code, then edited by
+hand.`), a line that mentions co-authored-by after other text, a line that says "generated with" and "claude" in any other way (such as "fixtures regenerated
 with the claude stand-in"), or a session URL inside a sentence. The probe's P1 (on commits and on
 `out/pr.md`) and the pr command's `pr.md` writer (`bin/flow-attribution-lines.sh --check`) use the same
 rule; the writer refuses a body with such a line (`PR_FACTORY_OUT_REFUSED=attribution_line`, each
@@ -409,10 +414,12 @@ The check runs before the finalize commit, so the engine's own commits (finalize
 
 A relaunch keeps the start head, so the commits that failed a stage `commit_attribution` or
 `stage_committed` stay in range, and a retry that does not change them fails the same way. The engine
-does not change the job branch; the worker rewrites its own commits. At the next launch of the stage
-whose cause row is not `first` or `52e`, when the stage's last attempt failed either way, the engine
-writes `in/stage-feedback.md` (first to `J/in-copies/`, which every launch copies to `in/`), read from
-the clone at that launch:
+does not change the job branch; the worker rewrites its own commits. At every launch of the stage
+whose cause row is not `first` or `52e` and that has the stage's start commit, the engine reads the
+clone and, when it finds such commits or paths, writes `in/stage-feedback.md` (first to
+`J/in-copies/`, which every launch copies to `in/`), whatever the last attempt's result was, so an
+attempt that ends with no result or fails another way does not take the file away while the commits
+are still in range. The file holds:
 
 - the stage's start commit;
 - the commits in the range (HEAD, less the start head and the commits origin holds then) whose message
@@ -423,11 +430,14 @@ the clone at that launch:
   listed path back as it was at the start commit, and commit again with a clean message); the factory
   checks the commits again when the stage ends.
 
-Every line and path the worker wrote is quoted inside an `UNTRUSTED_WORKER` fence, and the file is cut
-at 65,536 bytes. A resume prompt gets a fixed line naming the file; the fresh spec, build and open_pr
-prompts say to read it first when it exists. The file is removed when the stage passes, at a stage
-entry (cause row `first` or `52e`), and at any launch whose last attempt failed some other way. The
-failed attempt still counts.
+Every line and path the worker wrote is quoted inside an `UNTRUSTED_WORKER` fence, each cut at 1,000
+characters (a path that is not UTF-8 has each bad byte written as U+FFFD). The file stays within
+65,536 bytes: commits and paths that do not fit are left out and counted, and the start commit and the
+instructions always stay. A resume prompt gets a fixed line naming the file; the fresh spec, build and
+open_pr prompts say to read it first when it exists, and so does the factory mode of the resolve,
+address, review, start and pr commands, since a fresh resolve, review or rework prompt is the bare
+command. The file is removed when the stage passes, at a stage entry (cause row `first` or `52e`), and
+at any launch that finds nothing to name. The failed attempt still counts.
 
 ## The finalize commit
 

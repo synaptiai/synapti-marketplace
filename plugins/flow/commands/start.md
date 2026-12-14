@@ -1101,6 +1101,8 @@ true
 
 **Step 9: commit messages.** In factory mode (`FACTORY_MODE=on` above) a commit message carries no `Co-Authored-By:` trailer that names Claude or an `anthropic.com` address, no `Claude-Session:` line, no line that is only the Claude Code `Generated with` footer, and no line that is only a Claude session URL (`https://claude.ai/code/session_...`); a human co-author's trailer is fine. Attribution keys in a repository's `.claude` settings files (`attribution`, `includeCoAuthoredBy`) are Claude Code configuration, not a commit convention of the repository: do not copy them into a message. The engine fails a stage whose commits carry such a line.
 
+In factory mode (`FACTORY_MODE=on` above), when `$FLOW_FACTORY_IO/in/stage-feedback.md` exists, read it first: the factory's checks failed on commits of this stage, and the file names those commits and says how to rewrite them. Rewrite them before anything else.
+
 **Parallel task detection**: If tasks have no overlapping files and agent teams are enabled, suggest parallel execution via agent team.
 
 **Quality loop** (bounded by `timeouts.qualityCheckMaxIterations`):

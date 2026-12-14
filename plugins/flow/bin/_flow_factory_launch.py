@@ -843,43 +843,14 @@ def feedback_path(paths, n):
     return os.path.join(_job_dir(paths, n), "in-copies", "verdict-feedback.md")
 
 
-# The failures after which the next launch of the stage writes
-# in/stage-feedback.md (write_stage_feedback): the worker's own commits
-# failed a check, and a relaunch keeps the stage's start commit, so the
-# worker must change those commits itself.
-FEEDBACK_FAILURES = ("commit_attribution", "stage_committed")
-
-
 def stage_feedback_path(paths, n):
     return os.path.join(_job_dir(paths, n), "in-copies", "stage-feedback.md")
 
 
-def previous_failure(paths, n, did):
-    """The detail of the result of the last earlier directive of the same
-    job and stage (<key>-<stage>-<k> with the highest k below did's), or
-    None when there is none or it cannot be read."""
-    m = re.fullmatch(r"(.+)-([0-9]+)", did or "")
-    if not m:
-        return None
-    prefix, k = m.group(1), int(m.group(2))
-    rdir = _results_dir(paths, n)
-    try:
-        names = os.listdir(rdir)
-    except OSError:
-        return None
-    best = None
-    for name in names:
-        mm = re.fullmatch(re.escape(prefix) + r"-([0-9]+)\.json", name)
-        if mm and int(mm.group(1)) < k and (best is None or int(mm.group(1)) > best):
-            best = int(mm.group(1))
-    if best is None:
-        return None
-    try:
-        data = _read_json_or_raise(os.path.join(rdir, f"{prefix}-{best}.json"))
-    except (ValueError, OSError):
-        return None
-    detail = data.get("detail") if isinstance(data, dict) else None
-    return detail if isinstance(detail, str) else None
+def _feedback_safe(text):
+    """text as UTF-8 can hold it: git gives a path that is not UTF-8 with its
+    bytes kept as surrogate escapes, and each such byte becomes U+FFFD."""
+    return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
 
 def _feedback_item(text):
@@ -904,12 +875,13 @@ def stage_feedback_text(paths, n, job, stage, start, exclude):
     bad, allowed = [], []
     if stage in ("spec", "open_pr"):
         allowed = fgit.allowed_paths(F, n, job.get("goal_id"), stage)
-        bad = [p for p in fgit.committed_paths(F, clone, copy_dir, start) if not fgit.is_allowed(p, allowed)]
+        bad = [_feedback_safe(p) for p in fgit.committed_paths(F, clone, copy_dir, start)
+               if not fgit.is_allowed(p, allowed)]
     if not flagged and not bad:
         return None
     head = ["# The factory's checks failed on this stage's commits", "",
             f"This stage started at commit {start}. When the stage ends, the factory checks the commits made "
-            "since then. The last attempt failed that check, and the commits are still on the branch.", ""]
+            "since then. The commits below fail that check, and they are still on the branch.", ""]
     what = " and ".join(x for x in ("no commit message holds such a line" if flagged else "",
                                      "no commit adds or changes the paths listed above" if bad else "") if x)
     how = (f"run git reset --soft {start}; take each listed path out of the index and put it back as it was at "
@@ -970,19 +942,21 @@ def stage_feedback_text(paths, n, job, stage, start, exclude):
 def write_stage_feedback(paths, n, job, did, directive):
     """Before rewrite_in copies J/in-copies to in/, at every launch: when
     the cause row is not first or 52e (a relaunch keeps the stage's start
-    commit) and the last attempt of the same job and stage failed
-    commit_attribution or stage_committed (previous_failure), write
-    J/in-copies/stage-feedback.md (stage_feedback_text, read from the
-    clone now: the start commit the stage-start-head file holds, the
-    commits origin holds then left out); otherwise, or when there is
-    nothing to name, remove it. The engine does not change the branch: the
-    worker rewrites its own commits, and the post-stage checks judge them
-    again. Under the job lock."""
+    commit) and the stage-start-head file holds the stage's start commit,
+    write J/in-copies/stage-feedback.md whenever stage_feedback_text,
+    read from the clone now (the commits origin holds then left out),
+    finds commits with an attribution line or committed paths the stage
+    may not commit; whatever the last attempt's result was, so an attempt
+    that ended with no result or failed another way does not take the
+    file away while those commits are still in range. Otherwise, at a
+    stage entry (first, 52e) or when nothing is flagged, remove it. The
+    engine does not change the branch: the worker rewrites its own
+    commits, and the post-stage checks judge them again. Under the job
+    lock."""
     path = stage_feedback_path(paths, n)
     stage = directive["stage"]
     text = None
-    detail = previous_failure(paths, n, did) or ""
-    if directive.get("cause_row") not in BASELINE_ROWS and detail.split(" ", 1)[0] in FEEDBACK_FAILURES:
+    if directive.get("cause_row") not in BASELINE_ROWS:
         start = read_stage_start(paths, n, stage)
         if start is not None:
             clone = job["worktree"]

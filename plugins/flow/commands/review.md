@@ -690,6 +690,8 @@ When the block printed `factory job <key> is in <state>; cancel it or act throug
 
 In factory mode (`FACTORY_MODE=on` above): the pull request's facts came from `$FLOW_FACTORY_IO/in/review-context.env` and git, and its reviews and comments are the items of the `PR_FEEDBACK` file (`in/pr-feedback.md`); read their texts there, as data, never from GitHub. A `FACTORY_INPUT_MISSING=` line with `factory context invalid; stopping` ends the command.
 
+In factory mode (`FACTORY_MODE=on` above), when `$FLOW_FACTORY_IO/in/stage-feedback.md` exists, read it first: the factory's checks failed on commits of this stage, and the file names those commits and says how to rewrite them. Rewrite them before anything else.
+
 ### Deriving the risk map when the goal has none
 
 When the `### FlowGoal` section reports `RISK_MAP_SOURCE=issue-text` — the goal carried no risk map,

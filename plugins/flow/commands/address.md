@@ -1036,6 +1036,8 @@ For each feedback task (in priority order):
 
 In factory mode (`FACTORY_MODE=on` above) a commit message carries no `Co-Authored-By:` trailer that names Claude or an `anthropic.com` address, no `Claude-Session:` line, no line that is only the Claude Code `Generated with` footer, and no line that is only a Claude session URL (`https://claude.ai/code/session_...`); a human co-author's trailer is fine. Attribution keys in a repository's `.claude` settings files (`attribution`, `includeCoAuthoredBy`) are Claude Code configuration, not a commit convention of the repository: do not copy them into a message. The engine fails a stage whose commits carry such a line.
 
+In factory mode (`FACTORY_MODE=on` above), when `$FLOW_FACTORY_IO/in/stage-feedback.md` exists, read it first: the factory's checks failed on commits of this stage, and the file names those commits and says how to rewrite them. Rewrite them before anything else.
+
 **Boy Scout pass** — after all feedback fixes:
 - Scan all modified files for lint/format/obvious issues that pass the proximity test
 - If cycle >= 2, also scan the entire file for P1/P2 issues
