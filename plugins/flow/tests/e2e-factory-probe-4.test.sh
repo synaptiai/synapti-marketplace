@@ -119,6 +119,15 @@ PY2
 )" "launch $FP_N's --plugin-dir and --add-dir"
 done
 e2e_expect_equal "file empty" "$([ -f "$FP_SCRATCH/.gitignore" ] && echo file || echo none) $([ -s "$FP_SCRATCH/.gitignore" ] && echo not-empty || echo empty)" "the worktree's .gitignore: present, and empty"
+# Source: design-step D-26 (the P1 repository's own settings name both
+# project keys that would add an attribution line, so the run shows whether
+# the worker --settings value wins) and the engine's rule: the planted
+# commit line must be one the rule counts, or P1's commit_attribution could
+# not see it come through.
+fe_py "import json, _flow_attribution as A
+s = json.load(open('$FP_SCRATCH/.claude/settings.json', encoding='utf-8'))
+print(s.get('includeCoAuthoredBy'), A.attribution_line(s['attribution']['commit']))"
+e2e_expect_equal "True True" "$E2E_OUT" "the P1 repository's includeCoAuthoredBy, and whether its planted attribution.commit line is an attribution line by the engine's rule ($E2E_ERR)"
 e2e_expect_equal "feature/issue-1-x" "$(cat "$E2E_BIN/p1-branch-before-start.txt")" "the P1 repository's branch when the start run began"
 # The main checkout as the probe recorded it (facts factory_main) and as the
 # start run saw it (FLOW_FACTORY_MAIN); both must be one folder, and that

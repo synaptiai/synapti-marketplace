@@ -535,6 +535,16 @@ mp_out_block PR_TITLE="Add the x switch" PR_BODY_FILE="$E2E_DIR/plain.md"
 e2e_expect_equal "1|FACTORY_MODE=on
 PR_FACTORY_OUT_REFUSED=attribution_filter" "$E2E_RC|$E2E_OUT" "(failing checker) exit status and stdout"
 e2e_expect_equal "" "$(ls -A "$MP_IO/out")" "(failing checker) files in out/"
+# A checker that says it found lines (exit 1) but prints none did not run as
+# the rule's checker: the same refusal, and no empty line printed.
+e2e_describe "the same, with a plugin copy whose bin/flow-attribution-lines.sh exits 1 and prints nothing"
+e2e_plugin_copy bin/flow-attribution-lines.sh '#!/bin/sh
+exit 1'
+printf 'earlier\n' > "$MP_IO/out/pr.md"
+mp_out_block PR_TITLE="Add the x switch" PR_BODY_FILE="$E2E_DIR/plain.md"
+e2e_expect_equal "1|FACTORY_MODE=on
+PR_FACTORY_OUT_REFUSED=attribution_filter" "$E2E_RC|$E2E_OUT" "(silent checker) exit status and stdout"
+e2e_expect_equal "" "$(ls -A "$MP_IO/out")" "(silent checker) files in out/"
 fi
 
 # ---------------------------------------------------------------- MP-OUT4
