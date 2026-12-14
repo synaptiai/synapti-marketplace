@@ -563,44 +563,31 @@ def committed_paths(fdir, clone, copy_dir, start, head="HEAD"):
 
 def attribution_line(line):
     """Whether one commit message line is an attribution line: the shared
-    rule of _flow_attribution (a Co-Authored-By or Claude-Session trailer,
-    the Claude Code footer, or a line that is only a Claude Code session URL,
-    the line read as markdown first)."""
+    rule of _flow_attribution (a Co-Authored-By trailer that names Claude or
+    an anthropic.com address, a Claude-Session trailer, the Claude Code
+    footer as the whole line, or a line that is only a Claude Code session
+    URL, the line read as markdown first)."""
     return _flow_attribution.attribution_line(line)
 
 
-def attribution_commits(fdir, clone, copy_dir, start, exclude=()):
-    """The ids, oldest first (`git rev-list --reverse`), of the commits
-    reachable from HEAD and not from start or any of the exclude commits
-    whose message has an attribution line. Each message is read as the
-    repair reads it (_commit_object, raw bytes) and split into lines by the
-    shared rule (_flow_attribution.split_lines), so a commit is named here
-    exactly when without_attribution would change its message."""
+def attribution_found(fdir, clone, copy_dir, start, exclude=()):
+    """[(commit id, [attribution line, ...]), ...], oldest first (`git
+    rev-list --reverse`), for the commits reachable from HEAD and not from
+    start or any of the exclude commits whose message has an attribution
+    line. Each message is read as raw bytes (_commit_object) and split into
+    lines by the shared rule (_flow_attribution.split_lines)."""
     ids = _must(fdir, ["rev-list", "--reverse", "HEAD", "--not", start] + list(exclude), clone, copy_dir).split()
-    return [c for c in ids if _flow_attribution.attribution_lines(_commit_object(fdir, clone, copy_dir, c)["message"])]
+    found = []
+    for c in ids:
+        lines = _flow_attribution.attribution_lines(_commit_object(fdir, clone, copy_dir, c)["message"])
+        if lines:
+            found.append((c, lines))
+    return found
 
 
-# ------------------------------------------------- the engine's branch repair
-# Before a relaunch that follows a commit_attribution or stage_committed
-# failure (_flow_factory_launch.repair_branch), the engine changes the job
-# branch itself, so a retry does not fail on the same commits again.
-
-_IDENT = re.compile(rb"(.*) <([^<>]*)> (-?[0-9]+) ([+-][0-9]{4})")
-
-
-def sign_args(fdir, clone, copy_dir, gitconfig):
-    """["-S"] when commit.gpgSign is true as `git commit` reads it in the
-    clone with GIT_CONFIG_GLOBAL=<gitconfig> (the finalize commit's
-    reading), else []. `git commit-tree` does not read commit.gpgSign
-    itself, so the repair passes -S. Raises GitFailed when git cannot read
-    the setting."""
-    rc, out, err = git(fdir, ["config", "--type=bool", "--get", "commit.gpgSign"], clone, clone=clone,
-                       copy_dir=copy_dir, extra_env={"GIT_CONFIG_GLOBAL": gitconfig})
-    if rc == 0 and out.strip() == "true":
-        return ["-S"]
-    if (rc == 0 and out.strip() == "false") or rc == 1:
-        return []
-    raise GitFailed(f"git config {p0.exit_text(rc, p0.first_text(err))}")
+def attribution_commits(fdir, clone, copy_dir, start, exclude=()):
+    """The ids of the commits attribution_found names, oldest first."""
+    return [c for c, _ in attribution_found(fdir, clone, copy_dir, start, exclude)]
 
 
 def _commit_object(fdir, clone, copy_dir, commit):
@@ -625,178 +612,6 @@ def _commit_object(fdir, clone, copy_dir, commit):
         else:
             obj["headers"].append(key)
     return obj
-
-
-def _ident_env(prefix, value):
-    m = _IDENT.fullmatch(value or b"")
-    if not m:
-        raise GitFailed(f"repair_ident_unreadable {prefix.lower()}")
-    name, email, when, tz = (x.decode("utf-8", "surrogateescape") for x in m.groups())
-    return {f"GIT_{prefix}_NAME": name, f"GIT_{prefix}_EMAIL": email, f"GIT_{prefix}_DATE": f"@{when} {tz}"}
-
-
-def without_attribution(message):
-    """message (bytes) without its attribution lines, each with its line end;
-    every other byte kept, no line end added (_flow_attribution.drop, the
-    lines split as attribution_commits splits them)."""
-    return _flow_attribution.drop(message)
-
-
-# Header lines a repair does not keep (rewrite_attribution's doc): a new
-# commit may lack them, and the read-back leaves them out of its compare.
-_UNKEPT_HEADERS = (b"gpgsig", b"gpgsig-sha256", b"mergetag")
-
-
-def _kept_headers(obj):
-    return [h for h in obj["headers"] if h not in _UNKEPT_HEADERS]
-
-
-def _commit_tree(fdir, clone, copy_dir, tree, parents, message, env, sign):
-    """A new commit object from tree, parents and message (bytes, given as
-    is with -F), with env (author, committer, GIT_CONFIG_GLOBAL) and sign;
-    its id."""
-    tmp = tempfile.mkdtemp(prefix="repair-", dir=_git_dir(fdir))
-    try:
-        path = os.path.join(tmp, "message")
-        with open(path, "wb") as f:
-            f.write(message)
-        args = ["commit-tree", tree]
-        for p in parents:
-            args += ["-p", p]
-        rc, out, err = git_bytes(fdir, args + ["-F", path] + sign, clone, clone=clone, copy_dir=copy_dir,
-                                 extra_env=env)
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-    if rc != 0:
-        raise GitFailed(f"git commit-tree {p0.exit_text(rc, p0.first_text(err))}")
-    return out.decode().strip()
-
-
-def _move_branch(fdir, clone, copy_dir, ref, new, old, why):
-    """`git update-ref -m <why> <ref> <new> <old>`: moves the branch only
-    when it still names old. Raises GitFailed when it does not."""
-    rc, _, err = git(fdir, ["update-ref", "-m", why, ref, new, old], clone, clone=clone, copy_dir=copy_dir)
-    if rc != 0:
-        raise GitFailed(f"repair_branch_moved git update-ref {p0.exit_text(rc, p0.first_text(err))}")
-
-
-def rewrite_attribution(fdir, clone, copy_dir, ref, start, exclude, gitconfig):
-    """Remove the attribution lines from the messages of the commits
-    attribution_commits would name (the range HEAD --not start exclude),
-    and change nothing else. Each flagged commit is made again with its
-    message less those lines (without_attribution), and each later commit
-    of the range with a parent made again is made again with its own
-    message; every one keeps its tree, its parents (a made-again parent by
-    its new id, any other as it is), and its author and committer lines,
-    name, email, date and time zone (GIT_AUTHOR_* and GIT_COMMITTER_*). A
-    commit's signature or mergetag header is not kept; the new commit is
-    signed when commit.gpgSign is set (sign_args). Each new commit is read
-    back and compared with what was asked, its header names too (gpgsig,
-    gpgsig-sha256 and mergetag left out), so a header git adds, such as the
-    encoding header commit-tree writes under a non-UTF-8
-    i18n.commitEncoding, refuses the repair; then ref moves from the old
-    HEAD to the new one with update-ref's compare. The working tree and the
-    index are not touched (every tree is the same). A commit with an
-    encoding header, a read-back that differs (repair_read_back,
-    repair_header_changed), or a branch that moved raise GitFailed with
-    nothing moved. Returns None when nothing is flagged,
-    else {old_head, new_head, rewritten: [[old id, new id], ...]}."""
-    old = _must(fdir, ["rev-parse", "--verify", "-q", "HEAD^{commit}"], clone, copy_dir).strip()
-    ids = _must(fdir, ["rev-list", "--topo-order", "--reverse", "HEAD", "--not", start] + list(exclude),
-                clone, copy_dir).split()
-    objs = {c: _commit_object(fdir, clone, copy_dir, c) for c in ids}
-    flagged = {c for c in ids if without_attribution(objs[c]["message"]) != objs[c]["message"]}
-    if not flagged:
-        return None
-    sign = sign_args(fdir, clone, copy_dir, gitconfig)
-    made, rewritten = {}, []
-    for c in ids:
-        o = objs[c]
-        parents = [made.get(p.decode(), p.decode()) for p in o["parents"]]
-        if c not in flagged and parents == [p.decode() for p in o["parents"]]:
-            continue
-        if b"encoding" in o["headers"]:
-            raise GitFailed(f"repair_encoding_header {c}")
-        message = without_attribution(o["message"]) if c in flagged else o["message"]
-        env = {"GIT_CONFIG_GLOBAL": gitconfig}
-        env.update(_ident_env("AUTHOR", o["author"]))
-        env.update(_ident_env("COMMITTER", o["committer"]))
-        new = _commit_tree(fdir, clone, copy_dir, o["tree"].decode(), parents, message, env, sign)
-        n_obj = _commit_object(fdir, clone, copy_dir, new)
-        if (n_obj["tree"], [p.decode() for p in n_obj["parents"]], n_obj["author"], n_obj["committer"],
-                n_obj["message"]) != (o["tree"], parents, o["author"], o["committer"], message):
-            raise GitFailed(f"repair_read_back {c}")
-        if _kept_headers(n_obj) != _kept_headers(o):
-            raise GitFailed(f"repair_header_changed {c} "
-                            + ",".join(h.decode("utf-8", "replace") for h in _kept_headers(n_obj)))
-        made[c] = new
-        rewritten.append([c, new])
-    new_head = made.get(old, old)
-    _move_branch(fdir, clone, copy_dir, ref, new_head, old, "flow factory: remove attribution lines")
-    return {"old_head": old, "new_head": new_head, "rewritten": rewritten}
-
-
-def _tree_entry(fdir, clone, copy_dir, commit, path):
-    """(mode, object id) of path in commit, or None when it is absent."""
-    out = _must(fdir, ["ls-tree", "-z", commit, "--", path], clone, copy_dir,
-                extra_env={"GIT_LITERAL_PATHSPECS": "1"})
-    for rec in out.split("\0"):
-        meta, _, name = rec.partition("\t")
-        if name == path:
-            mode, _, rest = meta.partition(" ")
-            return mode, rest.split(" ")[-1]
-    return None
-
-
-def restore_paths(fdir, clone, copy_dir, ref, start, paths, gitconfig, message):
-    """One commit on HEAD that puts each of paths back to its state at start
-    (removed when start has none), every other path as HEAD has it; made
-    from a temporary index with the finalize commit's identity
-    (commit_identity) and signing (sign_args), and ref moved to it with
-    update-ref's compare. Then, for each path whose index entry and
-    working-tree file both still equal the old HEAD (no uncommitted change,
-    read with a fresh index as _changed reads, so no index flag hides one),
-    the clone's index and file are set to the new state; a path with an
-    uncommitted change is left as the worker left it (its work is kept) and
-    listed in kept_dirty. Raises GitFailed with nothing moved when making
-    the commit fails or the branch moved. The index entries and files are
-    set after the branch moved, so a git failure there raises with the
-    branch moved and those paths dirty (the stage then fails tree_dirty on
-    them). Returns {old_head, new_head, restored, kept_dirty}."""
-    old = _must(fdir, ["rev-parse", "--verify", "-q", "HEAD^{commit}"], clone, copy_dir).strip()
-    lit = {"GIT_LITERAL_PATHSPECS": "1"}
-    staged = set(_record_paths(_must(fdir, ["--no-optional-locks", "diff", "--cached", "--name-status", "-z", "HEAD",
-                                            "--"] + list(paths), clone, copy_dir, lit), True))
-    tmp = tempfile.mkdtemp(prefix="restore-", dir=_git_dir(fdir))
-    try:
-        idx = dict(lit, GIT_INDEX_FILE=os.path.join(tmp, "index"))
-        _must(fdir, ["read-tree", "HEAD"], clone, copy_dir, idx)
-        out = _must(fdir, ["-c", "core.untrackedCache=false", "--no-optional-locks", "status", "--porcelain=v1",
-                           "-z", "--untracked-files=all", "--"] + list(paths), clone, copy_dir, idx)
-        changed = set(_record_paths(out, False))
-        for p in paths:
-            entry = _tree_entry(fdir, clone, copy_dir, start, p)
-            if entry:
-                _must(fdir, ["update-index", "--add", "--cacheinfo", f"{entry[0]},{entry[1]},{p}"], clone, copy_dir,
-                      idx)
-            else:
-                _must(fdir, ["update-index", "--force-remove", "--", p], clone, copy_dir, idx)
-        tree = _must(fdir, ["write-tree"], clone, copy_dir, idx).strip()
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-    env = dict(commit_identity(fdir, clone, copy_dir, gitconfig), GIT_CONFIG_GLOBAL=gitconfig)
-    new = _commit_tree(fdir, clone, copy_dir, tree, [old], message.encode("utf-8"), env,
-                       sign_args(fdir, clone, copy_dir, gitconfig))
-    _move_branch(fdir, clone, copy_dir, ref, new, old, "flow factory: restore paths the stage may not commit")
-    kept = byte_sorted(p for p in paths if p in staged or p in changed)
-    for p in paths:
-        if p in kept:
-            continue
-        if _tree_entry(fdir, clone, copy_dir, start, p):
-            _must(fdir, ["checkout", new, "--", p], clone, copy_dir, lit)
-        else:
-            _must(fdir, ["rm", "-q", "-f", "--ignore-unmatch", "--", p], clone, copy_dir, lit)
-    return {"old_head": old, "new_head": new, "restored": byte_sorted(paths), "kept_dirty": kept}
 
 
 def index_flagged(fdir, clone, copy_dir):

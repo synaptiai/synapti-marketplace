@@ -2793,14 +2793,16 @@ fe_new la-tpl1-shipped-templates
 # clone and names the plugin through CLAUDE_PLUGIN_ROOT, so a plugin file the
 # spec prompt names by a bare relative path (references/..., bin/...) would
 # be looked for in the clone, where it is not.
-e2e_describe "the six shipped stage templates: each exists, starts with its command line (D-23), holds no placeholder but {issue}, {job_key} and {pr}; the spec prompt names every plugin file through \$CLAUDE_PLUGIN_ROOT and each such file exists in the plugin"
+e2e_describe "the six shipped stage templates: each exists, starts with its command line (D-23) (spec, build and open_pr then with the sentence on in/stage-feedback.md), holds no placeholder but {issue}, {job_key} and {pr}; the spec prompt names every plugin file through \$CLAUDE_PLUGIN_ROOT and each such file exists in the plugin"
 LA_TPL_OUT=$(python3 - "$E2E_PLUGIN_DIR" <<'LATPL'
 import os, re, sys
 plugin = sys.argv[1]
+feed = (" When in/stage-feedback.md exists, read it first: the factory checks failed on the commits of this "
+        "stage, and the file says how to fix them.")
 first = {
-    "spec": "Draft the specification for issue {issue} (job {job_key}). Follow these steps in order.",
-    "build": "/flow:start {issue}",
-    "open_pr": "/flow:pr",
+    "spec": "Draft the specification for issue {issue} (job {job_key})." + feed + " Follow these steps in order.",
+    "build": "/flow:start {issue}" + feed,
+    "open_pr": "/flow:pr" + feed,
     "review": "/flow:review {pr}",
     "rework": "/flow:address {pr}",
     "resolve": "/flow:resolve",
@@ -2817,6 +2819,11 @@ for stage, line in first.items():
     print(f"{stage}: first line {'ok' if head == line else 'WRONG: ' + head}")
     extra = sorted(set(re.findall(r"\{[A-Za-z_][A-Za-z0-9_]*\}", text)) - known)
     print(f"{stage}: unknown placeholders {' '.join(extra) or 'none'}")
+    # A command line's text after the command (its placeholder left out)
+    # reaches the command's bash blocks inside "$ARGUMENTS".
+    if head.startswith("/"):
+        bad = sorted(set(re.findall(r"[\"'`$\\!;&|<>()*?\[\]{}#~]", re.sub(r"\{(?:issue|pr|job_key)\}", "", head.partition(" ")[2]))))
+        print(f"{stage}: shell characters after the argument {' '.join(bad) or 'none'}")
 spec = open(os.path.join(plugin, "templates", "factory", "spec.prompt.md"), encoding="utf-8").read()
 bare, named, absent = [], [], []
 for m in re.finditer(r"(\S*?)((?:references|bin|skills|commands|templates|hooks|scripts|agents)/[A-Za-z0-9_./-]*[A-Za-z0-9_])", spec):
@@ -2837,6 +2844,14 @@ printf '%s\n' "$LA_TPL_OUT" | _e2e_art
 for LA_S in spec build open_pr review rework resolve; do
   e2e_expect_equal "$LA_S: first line ok" "$(printf '%s\n' "$LA_TPL_OUT" | grep -F "$LA_S: first line" | head -n 1)" "$LA_S.prompt.md exists and starts with its command line"
   e2e_expect_equal "$LA_S: unknown placeholders none" "$(printf '%s\n' "$LA_TPL_OUT" | grep -F "$LA_S: unknown placeholders")" "$LA_S.prompt.md holds only {issue}, {job_key} and {pr}"
+done
+# Source: the decision on the engine's repair (q-20261214T092316Z-1c37d2): a
+# fresh relaunch keeps the commits, so the fresh prompts of the stages whose
+# commits the checks judge say to read in/stage-feedback.md first, in a
+# sentence free of shell characters (the text after a command's argument
+# lands inside "$ARGUMENTS" in its bash blocks).
+for LA_S in build open_pr; do
+  e2e_expect_equal "$LA_S: shell characters after the argument none" "$(printf '%s\n' "$LA_TPL_OUT" | grep -F "$LA_S: shell characters")" "$LA_S.prompt.md: no shell character in the text after the command"
 done
 e2e_expect_equal "spec: plugin files named by a bare relative path none" "$(printf '%s\n' "$LA_TPL_OUT" | grep -F 'bare relative path')" "the spec prompt names no plugin file by a bare relative path"
 e2e_expect_equal "spec: plugin files named through CLAUDE_PLUGIN_ROOT that do not exist none" "$(printf '%s\n' "$LA_TPL_OUT" | grep -F 'that do not exist')" "every plugin file the spec prompt names exists"

@@ -378,48 +378,47 @@ lone CR and a lone LF each end a line. A line is then read as markdown: the zero
 U+200B, U+200C, U+200D, U+2060 and the byte order mark are taken out; leading block markers go, one
 at a time and in any order, with the whitespace around them (a quote `>`, a bullet `-`, `+` or `*`, an
 ordered item `N.` or `N)`, a task box `[ ]` or `[x]`); every `*`, `_` and `` ` `` is taken out; and each
-run of whitespace becomes one space. The line is an attribution line when it is then a trailer whose
-key is `Co-Authored-By` or `Claude-Session`, with an optional space before the colon; or the Claude
-Code footer: an optional emoji, then `Generated with` followed by `[Claude Code]` or `Claude Code`,
-such as `🤖 Generated with [Claude Code](<url>)`; or only a Claude Code session URL
-(`https://claude.ai/code/session_<id>`). A line that mentions co-authored-by after other text, says
-"generated with" and "claude" in any other way (such as "fixtures regenerated with the claude
-stand-in"), or holds a session URL inside a sentence, does not count. The probe's P1 (on commits and on
-`out/pr.md`) and the pr command's `pr.md` writer (`bin/flow-attribution-lines.sh`) use the same rule.
+run of whitespace becomes one space. The line is an attribution line when it is then a
+`Co-Authored-By` trailer, with an optional space before the colon, whose value names Claude (the word
+`claude` as a whole word) or holds an e-mail address at `anthropic.com` or a subdomain of it, such as
+`Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`; or a `Claude-Session` trailer, whatever its
+value; or the Claude Code footer as the whole line: an optional emoji, then `Generated with` followed
+by `[Claude Code]` (with or without its link) or `Claude Code`, and nothing after it, such as
+`🤖 Generated with [Claude Code](<url>)`; or only a Claude Code session URL
+(`https://claude.ai/code/session_<id>`). A human co-author's trailer such as
+`Co-authored-by: Jane Doe <jane@example.com>` does not count, nor does a sentence that starts with the
+key (`Co-Authored-By: trailers are rejected by the check`), a footer with more text after it
+(`Generated with Claude Code, then edited by hand.`), a line that mentions co-authored-by after other
+text, a line that says "generated with" and "claude" in any other way (such as "fixtures regenerated
+with the claude stand-in"), or a session URL inside a sentence. The probe's P1 (on commits and on
+`out/pr.md`) and the pr command's `pr.md` writer (`bin/flow-attribution-lines.sh --check`) use the same
+rule; the writer refuses a body with such a line (`PR_FACTORY_OUT_REFUSED=attribution_line`, each
+line printed) instead of taking the line out.
 The check runs before the finalize commit, so the engine's own commits (finalize and verdict) are never the ones it fails on.
 
-## The engine's repair before a relaunch
+## What the worker is told after a failed commit check
 
 A relaunch keeps the start head, so the commits that failed a stage `commit_attribution` or
-`stage_committed` stay in range and a retry would fail on them again. The worker is not asked to fix
-them. When the stage's last attempt failed either way, the engine repairs the job branch at the next
-launch of the stage whose cause row is not `first` or `52e`, in the clone, under the job lock, before
-the worker starts and after the start-head file is written for that launch (so the origin commits it
-leaves out are the ones origin holds then). Both repairs run after either failure, each only when it
-finds something:
+`stage_committed` stay in range, and a retry that does not change them fails the same way. The engine
+does not change the job branch; the worker rewrites its own commits. At the next launch of the stage
+whose cause row is not `first` or `52e`, when the stage's last attempt failed either way, the engine
+writes `in/stage-feedback.md` (first to `J/in-copies/`, which every launch copies to `in/`), read from
+the clone at that launch:
 
-- Attribution lines: each commit in the range (HEAD, less the start head and the origin commits) whose
-  message has an attribution line is made again with only those lines, each with its line end, taken
-  out; every other byte of the message stays, and no line end is added. Each later commit in the range is made again with its
-  own message. Every new commit keeps its tree, its parents (a merge keeps its second parent) and its
-  author and committer lines: name, email, date and time zone. A signature or mergetag header is not
-  kept; the new commits are signed when `commit.gpgSign` is set, as the finalize commit is. Each new
-  commit is read back and compared, its header names included (a header git adds, such as the
-  `encoding` header under a non-UTF-8 `i18n.commitEncoding`, refuses the repair), and the branch moves
-  only if it still names the old head. The
-  working tree and the index are not touched. A commit with an `encoding` header is not repaired.
-- Paths the stage may not commit (spec and open_pr): one commit, with the finalize commit's identity
-  and signing, puts each committed path outside the stage's allowed paths back to its state at the
-  start head (removed when it was not there); every other path stays as it is. A path with no
-  uncommitted change is also set back in the index and the working tree. A path with an uncommitted
-  change keeps it, so no work is lost; it is then dirty, and the stage fails `tree_dirty` on it until
-  the worker deals with it.
+- the stage's start commit;
+- the commits in the range (HEAD, less the start head and the commits origin holds then) whose message
+  has an attribution line, each by its full id with those lines;
+- for spec and open_pr, the committed paths outside the stage's allowed paths, and the allowed paths;
+- fixed instructions: rewrite the commits made since the start commit so that no message holds such a
+  line and no commit adds or changes those paths (for example `git reset --soft <start>`, put each
+  listed path back as it was at the start commit, and commit again with a clean message); the factory
+  checks the commits again when the stage ends.
 
-Each repair is recorded as a `stage_repair` event with its kind, the old and new head and what changed
-(`rewritten` pairs of commits, or `restored` and `kept_dirty` paths). A repair that git refuses, or a
-branch that is not the job branch, is recorded as `stage_repair_failed` with the reason; the launch
-goes on, and the stage's checks fail as before. The failed attempt still counts. A resume prompt gets
-a fixed sentence saying what was repaired; a fresh prompt gets nothing about the repair.
+Every line and path the worker wrote is quoted inside an `UNTRUSTED_WORKER` fence, and the file is cut
+at 65,536 bytes. A resume prompt gets a fixed line naming the file; the fresh spec, build and open_pr
+prompts say to read it first when it exists. The file is removed when the stage passes, at a stage
+entry (cause row `first` or `52e`), and at any launch whose last attempt failed some other way. The
+failed attempt still counts.
 
 ## The finalize commit
 

@@ -786,6 +786,23 @@ def read_stage_exclude(paths, n, stage):
         else []
 
 
+def _origin_commits(paths, job, clone, copy_dir):
+    """The commits refs/remotes/origin/<base> and refs/remotes/origin/<job
+    branch> name in the clone, those that exist, in that order."""
+    found = []
+    for name in (job.get("base"), job.get("branch")):
+        if not isinstance(name, str) or not name:
+            continue
+        rc, out, err = fgit.git(paths.fdir, ["rev-parse", "--verify", "-q", f"refs/remotes/origin/{name}^{{commit}}"],
+                                clone, clone=clone, copy_dir=copy_dir)
+        if rc == 0:
+            if out.strip():
+                found.append(out.strip())
+        elif rc != 1:
+            raise fgit.GitFailed(f"git rev-parse {ff.exit_text(rc, ff.first_text(err))}")
+    return found
+
+
 def write_stage_start(paths, n, job, directive):
     """J/stage-start-head for every worker stage (design-step D-14): the
     clone's HEAD and, as exclude, the commits refs/remotes/origin/<base>
@@ -804,16 +821,9 @@ def write_stage_start(paths, n, job, directive):
     else:
         head = fgit._must(paths.fdir, ["rev-parse", "--verify", "-q", "HEAD^{commit}"], clone, copy_dir).strip()
         exclude = []
-    for name in (job.get("base"), job.get("branch")):
-        if not isinstance(name, str) or not name:
-            continue
-        rc, out, err = fgit.git(paths.fdir, ["rev-parse", "--verify", "-q", f"refs/remotes/origin/{name}^{{commit}}"],
-                                clone, clone=clone, copy_dir=copy_dir)
-        if rc == 0:
-            if out.strip() and out.strip() not in exclude:
-                exclude.append(out.strip())
-        elif rc != 1:
-            raise fgit.GitFailed(f"git rev-parse {ff.exit_text(rc, ff.first_text(err))}")
+    for c in _origin_commits(paths, job, clone, copy_dir):
+        if c not in exclude:
+            exclude.append(c)
     _atomic_write(stage_start_path(paths, n), json.dumps({"stage": stage, "head": head, "exclude": exclude}) + "\n")
 
 
@@ -830,24 +840,15 @@ def feedback_path(paths, n):
     return os.path.join(_job_dir(paths, n), "in-copies", "verdict-feedback.md")
 
 
-# The failures the engine repairs on the job branch before it relaunches the
-# stage (repair_branch), and the fixed sentence a resume prompt gets for each
-# repair made (no shell character and nothing the worker wrote: the resume
-# prompt goes on stdin as it is).
-REPAIR_FAILURES = ("commit_attribution", "stage_committed")
-REPAIR_LINES = {
-    "commit_attribution": "Before this run the factory removed the attribution lines from this stage's commit "
-                          "messages, so those commits and the ones after them have new ids; their changes are "
-                          "the same.",
-    "stage_committed": "Before this run the factory added a commit that puts the files this stage may not "
-                       "commit back as they were when the stage started.",
-}
+# The failures after which the next launch of the stage writes
+# in/stage-feedback.md (write_stage_feedback): the worker's own commits
+# failed a check, and a relaunch keeps the stage's start commit, so the
+# worker must change those commits itself.
+FEEDBACK_FAILURES = ("commit_attribution", "stage_committed")
 
 
-def repairs_path(paths, n, did):
-    """<results dir>/<did>.repairs.json: the kinds of repair repair_branch
-    made before this launch, which the launcher's resume prompt names."""
-    return os.path.join(_results_dir(paths, n), did + ".repairs.json")
+def stage_feedback_path(paths, n):
+    return os.path.join(_job_dir(paths, n), "in-copies", "stage-feedback.md")
 
 
 def previous_failure(paths, n, did):
@@ -878,72 +879,87 @@ def previous_failure(paths, n, did):
     return detail if isinstance(detail, str) else None
 
 
-def repair_branch(paths, n, job, did, directive):
-    """At a relaunch (a cause row other than first and 52e) whose stage's
-    last attempt failed commit_attribution or stage_committed: repair the
-    job branch in the clone before the worker starts, outside the sandbox,
-    under the job lock, after write_stage_start (so the origin commits the
-    stage-start-head file lists are the ones it holds now). Both repairs
-    run after either failure, each only when it finds something:
-    fgit.rewrite_attribution over the stage's range, then, for spec and
-    open_pr, fgit.restore_paths for the committed paths outside the
-    stage's allowed paths. The job's gh gitconfig gives the identity and
-    signing, as for the finalize commit. Each repair is recorded as a
-    stage_repair event; a repair git refuses (the branch moved, a read-back
-    that differs) as stage_repair_failed, and the launch goes on (the
-    stage's checks then fail as before). The stage still counts as failed:
-    nothing about its attempts changes. Writes repairs_path. Returns the
-    kinds repaired."""
-    stage = directive["stage"]
-    done = []
-    if directive.get("cause_row") in BASELINE_ROWS:
-        return done
-    detail = previous_failure(paths, n, did) or ""
-    if detail.split(" ", 1)[0] not in REPAIR_FAILURES:
-        return done
+def stage_feedback_text(paths, n, job, stage, start, exclude):
+    """The text of in/stage-feedback.md, or None when the stage's commits
+    since start (less the exclude commits) carry no attribution line and,
+    for spec and open_pr, add no path the stage may not commit. Everything
+    but the commit ids, the allowed paths and the fixed sentences is the
+    worker's, and goes inside an UNTRUSTED_WORKER fence, quoted."""
     F = paths.fdir
     clone = job["worktree"]
     copy_dir = os.path.join(_job_dir(paths, n), "clone-config")
-    gitconfig = os.path.join(jobs.gh_dir(job["io_dir"]), "gitconfig")
-    base = {"job": job["key"], "directive": did, "stage": stage}
-
-    def failed(kind, why):
-        jobs.append_event(paths, n, dict(base, type="stage_repair_failed", kind=kind, reason=str(why)))
-
-    ref = f"refs/heads/{job.get('branch')}"
-    rc, out, _ = fgit.git(F, ["symbolic-ref", "-q", "HEAD"], clone, clone=clone, copy_dir=copy_dir)
-    if rc != 0 or out.strip() != ref:
-        failed(detail.split(" ", 1)[0], f"branch_moved {out.strip() or 'detached'}")
-        return done
-    start = read_stage_start(paths, n, stage)
-    if start is None:
-        failed(detail.split(" ", 1)[0], "stage_start_head_missing")
-        return done
-    try:
-        got = fgit.rewrite_attribution(F, clone, copy_dir, ref, start, read_stage_exclude(paths, n, stage),
-                                       gitconfig)
-    except fgit.GitFailed as e:
-        failed("commit_attribution", e)
-    else:
-        if got:
-            jobs.append_event(paths, n, dict(base, type="stage_repair", kind="commit_attribution", **got))
-            done.append("commit_attribution")
+    flagged = fgit.attribution_found(F, clone, copy_dir, start, exclude)
+    bad, allowed = [], []
     if stage in ("spec", "open_pr"):
-        try:
-            allowed = fgit.allowed_paths(F, n, job.get("goal_id"), stage)
-            bad = [p for p in fgit.committed_paths(F, clone, copy_dir, start) if not fgit.is_allowed(p, allowed)]
-            got = fgit.restore_paths(F, clone, copy_dir, ref, start, bad, gitconfig,
-                                     f"chore(flow): restore the paths the {stage} stage may not commit for "
-                                     f"#{int(n)}") if bad else None
-        except fgit.GitFailed as e:
-            failed("stage_committed", e)
-        else:
-            if got:
-                jobs.append_event(paths, n, dict(base, type="stage_repair", kind="stage_committed", **got))
-                done.append("stage_committed")
-    _real_dir(_results_dir(paths, n))
-    _atomic_write(repairs_path(paths, n, did), json.dumps(done) + "\n")
-    return done
+        allowed = fgit.allowed_paths(F, n, job.get("goal_id"), stage)
+        bad = [p for p in fgit.committed_paths(F, clone, copy_dir, start) if not fgit.is_allowed(p, allowed)]
+    if not flagged and not bad:
+        return None
+    out = ["# The factory's checks failed on this stage's commits", "",
+           f"This stage started at commit {start}. When the stage ends, the factory checks the commits made "
+           "since then. The last attempt failed that check, and the commits are still on the branch.", ""]
+    if flagged:
+        out += ["## Commits whose message holds an attribution line", "",
+                "An attribution line is a Co-Authored-By trailer that names Claude or an anthropic.com address, "
+                "a Claude-Session trailer, the Claude Code footer (Generated with Claude Code) as a whole line, "
+                "or a line that is only a Claude Code session URL.", ""]
+        for commit, lines in flagged:
+            out += [f"- {commit}", ""]
+            out += ftext._fence(f"ATTRIBUTION commit={commit}", ftext._quote("\n".join(lines)),
+                                prefix="UNTRUSTED_WORKER")
+    if bad:
+        out += ["## Committed paths this stage may not commit", ""]
+        out += ftext._fence("COMMITTED_PATHS", ftext._quote("\n".join(bad)), prefix="UNTRUSTED_WORKER")
+        out += ["The paths this stage may commit:", ""]
+        out += [f"- {p}" for p in allowed] or ["- none"]
+        out += [""]
+    what = " and ".join(x for x in ("no commit message holds such a line" if flagged else "",
+                                     "no commit adds or changes the paths listed above" if bad else "") if x)
+    how = (f"run git reset --soft {start}; take each listed path out of the index and put it back as it was at "
+           f"{start} (git restore --source={start} --staged --worktree -- <path>, or git rm --cached -- <path> "
+           "and delete the file when that commit does not have it); then commit again"
+           + (" with a message that holds no such line" if flagged else "")) if bad else \
+        f"run git reset --soft {start}, then commit again with a message that holds no such line"
+    out += ["## What to do", "",
+            f"Rewrite the commits made since {start} so that {what}. For example: {how}. Keep your other "
+            "changes. The factory checks the commits again when the stage ends."]
+    text = "\n".join(out) + "\n"
+    data = text.encode("utf-8")
+    if len(data) > FEEDBACK_CAP:
+        text = data[:FEEDBACK_CAP - 200].decode("utf-8", "ignore").rsplit("\n", 1)[0] + \
+            "\n(the list was longer; it was cut here)\n"
+    return text
+
+
+def write_stage_feedback(paths, n, job, did, directive):
+    """Before rewrite_in copies J/in-copies to in/, at every launch: when
+    the cause row is not first or 52e (a relaunch keeps the stage's start
+    commit) and the last attempt of the same job and stage failed
+    commit_attribution or stage_committed (previous_failure), write
+    J/in-copies/stage-feedback.md (stage_feedback_text, read from the
+    clone now: the start commit the stage-start-head file holds, the
+    commits origin holds then left out); otherwise, or when there is
+    nothing to name, remove it. The engine does not change the branch: the
+    worker rewrites its own commits, and the post-stage checks judge them
+    again. Under the job lock."""
+    path = stage_feedback_path(paths, n)
+    stage = directive["stage"]
+    text = None
+    detail = previous_failure(paths, n, did) or ""
+    if directive.get("cause_row") not in BASELINE_ROWS and detail.split(" ", 1)[0] in FEEDBACK_FAILURES:
+        start = read_stage_start(paths, n, stage)
+        if start is not None:
+            clone = job["worktree"]
+            copy_dir = os.path.join(_job_dir(paths, n), "clone-config")
+            exclude = read_stage_exclude(paths, n, stage)
+            exclude += [c for c in _origin_commits(paths, job, clone, copy_dir) if c not in exclude]
+            text = stage_feedback_text(paths, n, job, stage, start, exclude)
+    if text is None:
+        _unlink_quiet(path)
+        return False
+    _real_dir(os.path.dirname(path))
+    _atomic_write(path, text)
+    return True
 
 
 def pending_verdict_check(paths, n, job):
@@ -1088,7 +1104,7 @@ def prompt_unfilled(plugin, directive, job):
     return None
 
 
-def render_prompt(plugin, directive, job, question_line="", outputs_line="", verdict_line="", repair_line=""):
+def render_prompt(plugin, directive, job, question_line="", outputs_line="", verdict_line="", feedback_line=""):
     """The prompt text: the stage template for a fresh launch, {issue},
     {job_key} and {pr} replaced from job.json by exact replacement of those
     three strings only (design-step D-23), and nothing else: the templates
@@ -1101,9 +1117,10 @@ def render_prompt(plugin, directive, job, question_line="", outputs_line="", ver
     that holds another placeholder is not expanded. outputs_line and
     verdict_line fill {outputs_line} (the out/ files the launch removed) and
     {verdict_line} (in/verdict-feedback.md is there), design-step D-13 and
-    D-28; each line is dropped when empty. repair_line fills {repair_line}
-    of a resume (the fixed REPAIR_LINES sentences for the repairs made
-    before this launch); a fresh launch does not get it."""
+    D-28; each line is dropped when empty. feedback_line fills
+    {feedback_line} of a resume (in/stage-feedback.md is there), dropped
+    when empty; a fresh launch's template says itself to read that file
+    first when it exists."""
     snap = directive.get("snapshot_ref")
     snapshot_line = snapshot_note_text(snap).rstrip("\n") if snap else ""
     if directive["start_mode"] == "resume":
@@ -1113,7 +1130,7 @@ def render_prompt(plugin, directive, job, question_line="", outputs_line="", ver
                  "{snapshot_line}": snapshot_line,
                  "{outputs_line}": outputs_line,
                  "{verdict_line}": verdict_line,
-                 "{repair_line}": repair_line,
+                 "{feedback_line}": feedback_line,
                  "{question_line}": question_line}
         out = []
         for line in text.splitlines():
@@ -1397,6 +1414,19 @@ def _claim_worker(paths, n, job_key, did, stage, directive, job, record, fetch=N
     # removed before rewrite_in copies J/in-copies to in/ (design-step D-28).
     if stage == "build" and directive.get("cause_row") == "first":
         _unlink_quiet(feedback_path(paths, n))
+    # The worker's commits that failed a check last time are named in
+    # in/stage-feedback.md, written (or removed) before rewrite_in copies
+    # J/in-copies to in/.
+    try:
+        write_stage_feedback(paths, n, job, did, directive)
+    except fgit.CloneConfigChanged as e:
+        jobs.append_event(paths, n, {"type": "clone_config_changed", "job": job["key"], "directive": did,
+                                     "file": e.file, "key": e.key})
+        raise Refused(f"clone_config_changed directive={did} file={e.file} key={e.key}")
+    except fgit.GitFailed as e:
+        raise Refused(f"git_failed directive={did} {e}")
+    except (OSError, JournalAtomicError) as e:
+        raise Refused(f"io_dir_unwritable directive={did} {getattr(e, 'strerror', None) or e}")
     # in/ first: a refusal there leaves the tree as it was, so a retry
     # still finds the dirty tree and snapshots it.
     try:
@@ -1414,7 +1444,6 @@ def _claim_worker(paths, n, job_key, did, stage, directive, job, record, fetch=N
             pending_verdict_check(paths, n, job)
         remove_stage_outputs(paths, n, job, did, stage)
         write_stage_start(paths, n, job, directive)
-        repair_branch(paths, n, job, did, directive)
     except fgit.CloneConfigChanged as e:
         jobs.append_event(paths, n, {"type": "clone_config_changed", "job": job["key"], "directive": did,
                                      "file": e.file, "key": e.key})
@@ -1749,16 +1778,13 @@ class Launcher:
             if os.path.isfile(os.path.join(job["io_dir"], "in", "verdict-feedback.md")):
                 verdict_line = ("The factory's verdict judge did not pass the last attempt; its reply is in "
                                 "in/verdict-feedback.md. Read it before you write the evidence files again.")
-        repair_line = ""
-        if directive.get("start_mode") == "resume":
-            try:
-                done = _read_json_or_raise(repairs_path(self.paths, self.n, self.did))
-            except (ValueError, OSError):
-                done = []
-            done = done if isinstance(done, list) else []
-            repair_line = " ".join(REPAIR_LINES[k] for k in REPAIR_FAILURES if k in done)
+        feedback_line = ""
+        if directive.get("start_mode") == "resume" and \
+                os.path.isfile(os.path.join(job["io_dir"], "in", "stage-feedback.md")):
+            feedback_line = ("The factory's checks failed on this stage's commits; in/stage-feedback.md names "
+                             "them and says how to fix them. Fix the commits before you stop.")
         _atomic_write(prompt_path, render_prompt(plugin, directive, job, question_line, outputs_line, verdict_line,
-                                                 repair_line))
+                                                 feedback_line))
         self.questions_at_start(job)
         self.stream = os.path.join(self.rdir, self.did + ".stream.jsonl")
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
@@ -2068,6 +2094,8 @@ class Launcher:
                 if self.verdict is not None:
                     self.verdict["detail"] = d
             detail = d or detail
+        if event == "stage_succeeded":
+            _unlink_quiet(stage_feedback_path(self.paths, self.n))
         self.checked = {"outcome": outcome, "event": event, "detail": detail}
         return outcome, event, detail
 
@@ -2134,8 +2162,9 @@ class Launcher:
             return "stage_start_head_missing"
         found = fgit.attribution_commits(F, clone, copy_dir, start, read_stage_exclude(self.paths, n, stage))
         if found:
-            # A relaunch keeps the start head; the engine repairs these
-            # commits before it (repair_branch), so a retry can pass.
+            # A relaunch keeps the start head; the next launch names these
+            # commits in in/stage-feedback.md (write_stage_feedback), and the
+            # worker rewrites them.
             return "commit_attribution " + " ".join(sha[:12] for sha in found)
         flagged = fgit.index_flagged(F, clone, copy_dir)
         if flagged:
