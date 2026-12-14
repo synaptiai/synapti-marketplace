@@ -1,4 +1,4 @@
-Draft the specification for issue {issue} (job {job_key}). When in/stage-feedback.md exists, read it first: this stage's commits fail the factory's checks, and the file says how to fix them. Follow these steps in order.
+Draft the specification for issue {issue} (job {job_key}). When in/stage-feedback.md exists, read it first: the commits of this stage fail the factory checks, and the file says how to fix them. Follow these steps in order.
 
 1. Read `$FLOW_FACTORY_IO/in/issue.md` and `$FLOW_FACTORY_IO/in/intake.json`. When `$FLOW_FACTORY_IO/in/spec-change.md` exists, it is a person's change request for this redraft: apply it. When `$FLOW_FACTORY_IO/in/snapshot.md` exists, it names a git ref holding the edits an earlier session of this stage left; read them with `git show` and reuse what still fits.
 2. Write the repository-relative paths of the files you expect the change to touch to `$FLOW_FACTORY_IO/out/files.txt`, one path per line: no leading `./`, no trailing `/`, no absolute path and no `..`. An empty file is allowed.
