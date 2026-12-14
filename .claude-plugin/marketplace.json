@@ -143,14 +143,14 @@
         "source": "github",
         "repo": "synaptiai/agent-capability-standard",
         "ref": "main",
-        "sha": "9e2f65b087cd3d92ca01a4073a7da26489dca50c"
+        "sha": "ef2999f1701ff518a43d04ce425505a4a56fb12b"
       },
-      "description": "Grounded Agency: 36 atomic capabilities with typed contracts, safety-by-construction, and grounded reasoning for reliable AI agents",
-      "version": "1.2.0",
+      "description": "Grounded Agency: 36 atomic capabilities across 9 cognitive layers with typed contracts, safety-by-construction, and grounded reasoning for reliable AI agents",
+      "version": "3.0.0",
       "author": {
         "name": "Daniel Bentes"
       },
-      "homepage": "https://github.com/synaptiai/agent-capability-standard",
+      "homepage": "https://acs.synapti.ai/",
       "repository": "https://github.com/synaptiai/agent-capability-standard",
       "license": "Apache-2.0",
       "category": "agent-framework",
