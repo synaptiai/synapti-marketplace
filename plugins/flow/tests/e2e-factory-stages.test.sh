@@ -1331,9 +1331,10 @@ sg_new sg-feed9-non-utf8-path
 # its bytes kept as surrogate escapes, and in/stage-feedback.md is UTF-8,
 # so each path is written with its bad bytes as U+FFFD. The worker commits
 # bad<0xFF>.txt through the index only (a file system may refuse the name),
-# marked skip-worktree so the tree looks clean.
-e2e_describe "open_pr attempt 1 commits a path whose name holds the byte 0xFF, through git update-index only, and fails stage_committed; attempt 2 (row 39d) copies in/stage-feedback.md"
-sg_seed open_pr
+# marked skip-worktree so the tree looks clean. Attempt 2 is a resume (row
+# 39): a fresh launch resets the tree, which cannot write that name here.
+e2e_describe "open_pr attempt 1 commits a path whose name holds the byte 0xFF, through git update-index only, and fails stage_committed; attempt 2 (row 39, a resume) copies in/stage-feedback.md"
+sg_seed open_pr "" "d['sessions'] = {'open_pr': '$SG_SID'}" "d['session_id'] = '$SG_SID'"
 fe_seed_spec "$SG_WT" "$SG_KEY"
 fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attempt)
 if [ \$A = 1 ]; then
@@ -1343,7 +1344,7 @@ $(sg_feed_copy "$E2E_DIR/feed-2")
 fi"
 sg_run
 printf 'attempt 1 result: %s\n' "$(cat "$SG_J/results/$SG_KEY-open_pr-1.json" 2>&1)" | _e2e_art
-fe_directive "$SG_KEY-open_pr-2" "d['cause_row'] = '39d'"
+fe_directive "$SG_KEY-open_pr-2" "d['start_mode'] = 'resume'; d['cause_row'] = '39'; d['prompt_template'] = 'templates/factory/resume.prompt.md'; d['session_id'] = '$SG_SID'"
 sg_job "d['directive'] = '$SG_KEY-open_pr-2'"
 sg_run "$SG_KEY-open_pr-2"
 printf 'attempt 2 result: %s\n' "$(cat "$SG_J/results/$SG_KEY-open_pr-2.json" 2>&1)" | _e2e_art
