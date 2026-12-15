@@ -56,4 +56,138 @@ artifacts:
   workflow: start-issue
   run_id: 2026-12-15T102456Z-issue-358
   status: active
+- type: escalation-asked
+  captured_at: '2026-12-15T11:58:22Z'
+  question_id: q-20261215T115822Z-bac2b3
+  blocking: 'yes'
+  class: permission
+  command: /flow:start 358 design step
+  situation: 'Q1: Phase 1e builds the engine''s push and PR create. P1 is fixed as
+    a stand-in run and cannot be go; 1d said P1 can be go only after a run where the
+    engine creates the PR. One P1 run fits the 55 USD c'
+- type: escalation-asked
+  captured_at: '2026-12-15T11:58:23Z'
+  question_id: q-20261215T115822Z-1b9a67
+  blocking: 'yes'
+  class: decision
+  command: /flow:start 358 design step
+  situation: 'Q2: Criterion 9 asks the ready summary to say the base gate commands
+    are the only check the branch could not change. The ready summary is built in
+    1g.'
+- type: escalation-asked
+  captured_at: '2026-12-15T11:58:23Z'
+  question_id: q-20261215T115823Z-86fc61
+  blocking: 'no'
+  class: decision
+  command: /flow:start 358 design step
+  situation:
+  - 'Q3: The design lists review carry-over in 1e'
+  - but it needs review categories (1f) and the engine merge (1g).
+- type: escalation-asked
+  captured_at: '2026-12-15T11:58:24Z'
+  question_id: q-20261215T115823Z-b90909
+  blocking: soft
+  class: permission
+  command: /flow:start 358 design step
+  situation:
+  - 'Q4: P15 runs in the environment group. A run with --only P15 restamps the whole
+    group with today''s tool versions and rewrites the recorded interpreter'
+  - so P3
+  - P7 and P11 would show stale.
+- type: escalation-asked
+  captured_at: '2026-12-15T11:58:24Z'
+  question_id: q-20261215T115824Z-c506fb
+  blocking: 'no'
+  class: permission
+  command: /flow:start 358 design step
+  situation:
+  - 'Q5: P3''s sandbox_push and sandbox_draft_pr parts were recorded under an older
+    interpreter path'
+  - so the record check fails for them.
+- type: escalation-asked
+  captured_at: '2026-12-15T11:58:25Z'
+  question_id: q-20261215T115825Z-f12d38
+  blocking: 'yes'
+  class: decision
+  command: /flow:start 358 design step
+  situation:
+  - 'Q6: Criterion 8: a high diff risk with no approval parks the job. The fact text
+    in the transition table needs specApproval ''high'''
+  - so under the stricter 'all' a high-risk diff would pass with no appro
+- type: escalation-asked
+  captured_at: '2026-12-15T11:58:26Z'
+  question_id: q-20261215T115825Z-3574d6
+  blocking: 'yes'
+  class: decision
+  command: /flow:start 358 design step
+  situation:
+  - 'Q7: The engine will post the PR body from the worker''s out/pr.md under the user''s
+    gh login. Comments go through clean_post today'
+  - which also cuts at 60
+  - 000 characters and could remove the Closes line.
+- type: escalation-asked
+  captured_at: '2026-12-15T11:58:26Z'
+  question_id: q-20261215T115826Z-dad495
+  blocking: 'yes'
+  class: decision
+  command: /flow:start 358 design step
+  situation: 'Q8: Gate commands are defined on the base branch but run code the worker
+    wrote. The design says a cleaned environment and gives no default time limit.'
+- type: escalation-resolved
+  captured_at: '2026-12-15T12:20:32Z'
+  escalation_field: options
+  outcome:
+  - 'Real draft PR in the sandbox repository: the probe pushes'
+  - opens a draft PR
+  - checks it
+  - closes it and deletes the branch; P1 recorded as not a stand-in; evidence kept
+    if later fixes are off P1's path
+  question_id: q-20261215T115822Z-bac2b3
+- type: escalation-resolved
+  captured_at: '2026-12-15T12:20:33Z'
+  escalation_field: options
+  outcome:
+  - 'Amend criterion 9: the PR body carries the sentence now'
+  - the ready summary in 1g
+  question_id: q-20261215T115822Z-1b9a67
+- type: escalation-resolved
+  captured_at: '2026-12-15T12:20:34Z'
+  escalation_field: options
+  outcome: Move carry-over to 1g
+  question_id: q-20261215T115823Z-86fc61
+- type: escalation-resolved
+  captured_at: '2026-12-15T12:20:34Z'
+  escalation_field: options
+  outcome: 'Add a refusal: --only refuses when tool versions or interpreter moved;
+    expect it to lead to a full --environment run (P3 reads from GitHub and does a
+    dry-run push)'
+  question_id: q-20261215T115823Z-b90909
+- type: escalation-resolved
+  captured_at: '2026-12-15T12:20:35Z'
+  escalation_field: options
+  outcome:
+  - Re-run them in 1e after the push and PR code is final
+  - if Q1 takes the sandbox option
+  question_id: q-20261215T115824Z-c506fb
+- type: escalation-resolved
+  captured_at: '2026-12-15T12:20:36Z'
+  escalation_field: options
+  outcome:
+  - Only an approval naming this head clears a high-risk diff
+  - under either setting
+  question_id: q-20261215T115825Z-f12d38
+- type: escalation-resolved
+  captured_at: '2026-12-15T12:20:36Z'
+  escalation_field: options
+  outcome:
+  - Comment rules without the cut
+  - plus breaking closing references to other issues
+  question_id: q-20261215T115825Z-3574d6
+- type: escalation-resolved
+  captured_at: '2026-12-15T12:20:37Z'
+  escalation_field: options
+  outcome:
+  - Worker sandbox
+  - no per-command limit beyond the lease
+  question_id: q-20261215T115826Z-dad495
 ---
