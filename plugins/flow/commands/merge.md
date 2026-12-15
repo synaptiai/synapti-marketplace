@@ -34,11 +34,19 @@ Which questions reach the person ([`references/ask-policy.md`](../references/ask
 printf '%s\n' "### Ask Policy"
 FLOW_ROOT="$(__fr="${CLAUDE_PLUGIN_ROOT:-}";[ -x "$__fr/bin/cascade-resolve.sh" ]||__fr=$({ printf '%s\n' plugins/flow;ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/synapti-marketplace/flow/*/ 2>/dev/null|sort -Vr;printf '%s\n' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/marketplaces/synapti-marketplace/plugins/flow"; }|while read -r __p;do [ -x "${__p%/}/bin/cascade-resolve.sh" ]&&{ printf '%s\n' "${__p%/}";break;};done);printf '%s\n' "$__fr")"
 # Settings that cannot be read leave the policy attended: a person is there.
-ASK_POLICY=$("$FLOW_ROOT/bin/flow-ask-policy.sh" 2>/dev/null) || ASK_POLICY=attended
+# In a factory worker nobody is: autonomous only for a valid job context.
+ASK_POLICY=$("$FLOW_ROOT/bin/flow-ask-policy.sh" 2>/dev/null) || {
+  if [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ]; then ASK_POLICY=attended
+  elif [ "$("$FLOW_ROOT/bin/flow-worker-mode.sh" 2>/dev/null < /dev/null)" = FACTORY_MODE=on ]; then ASK_POLICY=autonomous
+  else ASK_POLICY=halt; fi
+}
 printf '%s\n' "ASK_POLICY=$ASK_POLICY"
+if [ "$ASK_POLICY" = halt ]; then printf '%s\n' "factory context invalid; stopping"; fi
 # ASK_POLICY_BLOCK_END
 true
 ```
+
+`ASK_POLICY=halt`: stop the command here and print the reason line; run no further step.
 
 ## References
 

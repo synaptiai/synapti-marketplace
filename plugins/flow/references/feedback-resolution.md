@@ -2,6 +2,28 @@
 
 Detail for `skills/feedback-resolution/SKILL.md`, which `/flow:address` applies.
 
+## Categories
+
+- **P1 — Must fix**: code bug, security issue, logic error
+- **P2 — Should fix**: convention violation, missing test, unclear code
+- **P3 — Consider**: style preference, optimization suggestion
+- **Question**: needs a response, not necessarily a code change
+- **Resolved**: already fixed or no longer relevant
+
+## Locating the code
+
+Find the code a comment names by its quoted snippet within its path, for example `grep -n "quoted_code" $FILE`; a line number in the comment may be out of date.
+
+## Pushback
+
+Pushback replaces a fix only when one of these holds, with the evidence in the response:
+
+- **Factually incorrect** — cite `file:line` showing the current state and why the feedback does not apply.
+- **Would break existing tests** — name the test and its `file:line`.
+- **Contradicts CLAUDE.md** — quote the rule and its location.
+
+"I disagree" is not pushback; preferences resolve in the reviewer's favor. Never ignore feedback silently. [ask: decision] Beyond these three grounds, a product or architecture judgment is a six-field escalation (`flow:decision`); finding triage never is (see Escalation below).
+
 ## System One checks
 
 When the System One decision point `address.category` is on, `/flow:address` asks it for each item after the category is chosen; a confident answer can raise the item (P1 > P2 > P3 > Question), never lower it. When `address.still_applies` is on, an inline comment it finds already addressed is listed as "Already addressed", with the path, lines and commit checked and the confidence, in its reply, the Thread Status table and the summary.

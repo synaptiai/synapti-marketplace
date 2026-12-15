@@ -15,7 +15,7 @@
 #   PB4 a signer that needs a person passes the re-run
 #   PB5 a fresh record does not launch
 #
-# PB_ONLY=<id> (PB1 ... PB5) runs only that scenario.
+# PB_ONLY=<id> or "<id> <id> ..." (PB1 ... PB5) runs only those scenarios.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -25,7 +25,11 @@
 # shellcheck source=lib/factory-e2e.sh
 source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh"
 
-pb_run() { [ -z "${PB_ONLY:-}" ] || [ "$PB_ONLY" = "$1" ]; }
+_pb_ran=" "
+pb_run() {
+  [ -z "${PB_ONLY:-}" ] || case " $PB_ONLY " in *" $1 "*) ;; *) return 1 ;; esac
+  _pb_ran="$_pb_ran$1 "
+}
 
 PB_SUCCESS='{"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0.05}'
 PB_D7=issue-7-j1-build-1
@@ -200,4 +204,19 @@ e2e_expect_equal 66b "$(pb_rows 7)" "job 7 rows"
 fe_wait_for 45 "[ -f '$PB_F/jobs/issue-7/results/$PB_D7.json' ]"
 e2e_expect_equal 1 "$(pb_launches)" "claude launches"
 e2e_expect_equal 0 "$(printf '%s\n' "$E2E_OUT" | grep -c 'probes_stale=platform\|probes_failed=')" "probe PAUSED lines"
+fi
+
+# An id that names no scenario is reported in a scenario of its own, so the
+# failure has an artifact to go to even when no scenario ran.
+_pb_unknown=""
+for _pb_id in ${PB_ONLY:-}; do
+  case "$_pb_ran" in *" $_pb_id "*) ;; *) _pb_unknown="$_pb_unknown $_pb_id" ;; esac
+done
+if [ -n "$_pb_unknown" ]; then
+  _flow_test_begin "PB_ONLY names only scenarios of this file"
+  e2e_new pb-only-unknown-id
+  e2e_describe "PB_ONLY='${PB_ONLY}' names ids that are not scenarios of this file:$_pb_unknown"
+  for _pb_id in $_pb_unknown; do
+    _e2e_result fail "PB_ONLY names $_pb_id, which is not a scenario of this file"
+  done
 fi

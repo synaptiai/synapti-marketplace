@@ -137,6 +137,11 @@ Files beside it:
                          fails as an Edit of a file not read first does: an
                          error tool result and no permission_denials entry,
                          whatever the rules say
+  claude-ask-when        a run whose prompt contains one of its lines makes
+                         one AskUserQuestion call (one turn, before its steps),
+                         as a model that asks the person does
+  claude-max-turns-when  lines `<text>\t<n>`: a run whose prompt contains the
+                         text has a turn limit of n, in place of --max-turns
 
 The sandbox. When the --settings file has sandbox.enabled, each RUN command
 runs under a small copy of Claude Code's sandbox, played through the
@@ -795,6 +800,10 @@ def main(argv):
         steps = [ln.strip() for ln in text.splitlines() if STEP.match(ln.strip())]
     start_cost = s.cost
     max_turns = int(opts.get("--max-turns", "1000"))
+    for ln in knob_lines("claude-max-turns-when"):
+        text_, _, n_ = ln.partition("\t")
+        if text_ and text_ in prompt:
+            max_turns = int(n_)
     budget = float(opts.get("--max-budget-usd", "1000"))
     subtype = "success"
     base_tokens = state.get("tokens") or {}
@@ -807,6 +816,10 @@ def main(argv):
 
     rest = list(steps)
     save(rest)
+    if any(x in prompt for x in knob_lines("claude-ask-when")):
+        s.turns += 1
+        s.assistant([{"type": "tool_use", "id": f"toolu_ask_{s.turns}", "name": "AskUserQuestion",
+                      "input": {"questions": [{"question": "Which way?", "options": ["a", "b"]}]}}])
     while rest:
         if s.turns >= max_turns:
             subtype = "error_max_turns"

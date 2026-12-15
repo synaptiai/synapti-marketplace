@@ -46,6 +46,14 @@
 #      check finds nothing because it looks at nothing
 #   S14 a worker question id field takes intake's NI-<n> ids, or its pattern
 #      drifts from the one flow-question.sh mints
+#   S15 a phase 1d job field is missing from the job schema, is not
+#      nullable, or takes a value the 1d spec refuses: a spec_hash that is
+#      not 64 lower-case hex, a commit that is neither 40 nor 64 hex, an
+#      effective risk of unknown, a closed object with an extra key
+#   S16 a phase 1d settings key (spec.maxRounds, specApproval,
+#      resolve.nonTrivial) is missing from settings.json or schema.json, has
+#      another default, or takes a value D-09 refuses; or the spec stage's
+#      default tools are not D-16's list in either file
 #
 # The stdlib validator has no propertyNames, patternProperties, minItems or
 # if/then, so three rules of plan 2.2 and 5.3 are not in the schemas and are
@@ -414,8 +422,8 @@ done
 e2e_expect_equal '^(terminal|launcher|engine|session:.+|comment:[0-9]+)$' "$(jq -r '."$defs".pending_event.properties.channel.pattern' "$FS_DIR_SCHEMA")" "the stored event's channel pattern"
 # Source: 1c spec "Record shapes" (the directive's not_started_reason list);
 # impl-notes "Lead decisions after waves 5-7" (B8 temp folder) adds
-# worker_tmp_refused.
-e2e_expect_equal '["fetch_failed","kind_not_built","probes_stale","prompt_missing","sandbox_unavailable","sandbox_unchecked","stage_budget_exhausted","worker_config_loading","worker_mcp_unchecked","worker_signing_unavailable","worker_tmp_refused","worker_token_missing","worker_token_unchecked",null]' \
+# worker_tmp_refused. design-step D-23 adds prompt_unfilled.
+e2e_expect_equal '["fetch_failed","kind_not_built","probes_stale","prompt_missing","prompt_unfilled","sandbox_unavailable","sandbox_unchecked","stage_budget_exhausted","worker_config_loading","worker_mcp_unchecked","worker_signing_unavailable","worker_tmp_refused","worker_token_missing","worker_token_unchecked",null]' \
   "$(jq -c '.properties.not_started_reason.enum | (map(select(. != null)) | sort) + [null]' "$FS_DIR_SCHEMA")" "the directive's not_started_reason list"
 # S14. Source: bin/flow-question.sh ID_RE, the ids the clone's store mints.
 FS_QID_RE=$(sed -n 's/^ID_RE = re.compile(r"\(.*\)")$/\1/p' "$FS_BIN/flow-question.sh")
@@ -660,6 +668,115 @@ PY
   done
 else
   _flow_test_begin "factory schema: the phase 1c settings keys, their defaults, the Settings Reference and the values schema.json refuses (S12)"
+  _flow_assert_pass "SKIP: python3 has no jsonschema; CI installs it from plugins/flow/requirements.txt"
+fi
+
+_flow_test_begin "factory schema: the phase 1d job fields are in the job schema, each nullable (S15)"
+e2e_new fs-job-1d-fields
+# Source: 1d spec "Interface contracts" (the new job.json fields, each
+# nullable) and design-step D-13 (probe_scratch) and D-34 (criteria_unjudged).
+e2e_describe "the job schema lists spec_hash, spec_commit, spec_risk, spec_approval, spec_changed_unapproved, goal_freeze, spec_file, probe_scratch and criteria_unjudged, none of them required, each taking null; the objects spec_risk, spec_approval and goal_freeze are closed; the fixtures of S1-S7 hold the value checks"
+FS_JOB="$FS_SCHEMAS/factory-job.schema.json"
+for FS_F in spec_hash spec_commit spec_risk spec_approval spec_changed_unapproved goal_freeze spec_file probe_scratch criteria_unjudged; do
+  FS_T=$(jq -c --arg k "$FS_F" '.properties[$k].type // "absent"' "$FS_JOB")
+  printf '%s: type %s, required %s\n' "$FS_F" "$FS_T" "$(jq -r --arg k "$FS_F" '[.required[] | select(. == $k)] | length' "$FS_JOB")" >> "$E2E_ARTIFACT"
+  e2e_expect_equal yes "$(jq -r --arg k "$FS_F" 'if (.properties[$k].type | type) == "array" and (.properties[$k].type | index("null")) then "yes" else "no" end' "$FS_JOB")" \
+    "$FS_F is in the job schema and takes null"
+  e2e_expect_equal 0 "$(jq -r --arg k "$FS_F" '[.required[] | select(. == $k)] | length' "$FS_JOB")" "$FS_F is not required"
+done
+for FS_F in spec_risk spec_approval goal_freeze; do
+  e2e_expect_equal false "$(jq -c --arg k "$FS_F" '.properties[$k].additionalProperties' "$FS_JOB")" "$FS_F is a closed object"
+done
+# Source: 1d spec (spec_risk {intake, check, effective}; spec_approval
+# {spec_hash, channel, at, head}, head optional by design-step D-18;
+# goal_freeze {sha256, commit}).
+e2e_expect_equal '["check","effective","intake"]' "$(jq -c '.properties.spec_risk.properties | keys' "$FS_JOB")" "spec_risk's keys"
+e2e_expect_equal '["at","channel","head","spec_hash"]' "$(jq -c '.properties.spec_approval.properties | keys' "$FS_JOB")" "spec_approval's keys"
+e2e_expect_equal '["at","channel","spec_hash"]' "$(jq -c '.properties.spec_approval.required | sort' "$FS_JOB")" "spec_approval's required keys"
+e2e_expect_equal '["commit","sha256"]' "$(jq -c '.properties.goal_freeze.properties | keys' "$FS_JOB")" "goal_freeze's keys"
+
+if [ "$FS_HAVE_JSONSCHEMA" = 1 ]; then
+  _flow_test_begin "factory schema: the phase 1d settings keys, their defaults and the values schema.json refuses (S16)"
+  e2e_new fs-settings-1d
+  e2e_describe "settings.json validates against schema.json; flow.factory.spec.maxRounds, specApproval and resolve.nonTrivial have D-09's defaults in both files; the spec stage's default allowedTools is D-16's list in both files and the build stage's is unchanged; schema.json refuses spec.maxRounds 0 or 2.5, a specApproval outside high and all, a resolve.nonTrivial outside park and soft, and an unknown key under spec or resolve"
+  cat > "$E2E_DIR/settings-1d.py" <<'PY'
+import copy, json, sys
+sys.path[:] = [p for p in sys.path if p not in ("", ".")]
+import jsonschema
+P = sys.argv[1]
+schema = json.load(open(P + "/schema.json"))
+settings = json.load(open(P + "/settings.json"))
+V = jsonschema.Draft7Validator(schema)
+def check(label, doc):
+    print("%s %s" % (label, "invalid" if list(V.iter_errors(doc)) else "valid"))
+check("shipped", settings)
+f = settings["flow"]["factory"]
+fs = schema["properties"]["flow"]["properties"]["factory"]["properties"]
+def sdefault(*path):
+    node = fs
+    for i, part in enumerate(path):
+        node = node.get(part, {}) if i == 0 else node.get("properties", {}).get(part, {})
+    return json.dumps(node.get("default", "<none>"))
+print("settings spec", json.dumps(f.get("spec"), sort_keys=True))
+print("settings specApproval", json.dumps(f.get("specApproval")))
+print("settings resolve", json.dumps(f.get("resolve"), sort_keys=True))
+print("schema spec.maxRounds", sdefault("spec", "maxRounds"))
+print("schema specApproval", sdefault("specApproval"))
+print("schema resolve.nonTrivial", sdefault("resolve", "nonTrivial"))
+stages = fs["worker"]["properties"]["stages"]["properties"]
+print("settings spec tools", ",".join(f["worker"]["stages"]["spec"]["allowedTools"]))
+print("schema spec tools", ",".join(stages["spec"]["properties"]["allowedTools"]["default"]))
+print("settings build tools", ",".join(f["worker"]["stages"]["build"]["allowedTools"]))
+print("schema build tools", ",".join(stages["build"]["properties"]["allowedTools"]["default"]))
+def fac(d):
+    return d["flow"]["factory"]
+for label, edit in (
+        ("spec.maxRounds 0", lambda d: fac(d).setdefault("spec", {}).update(maxRounds=0)),
+        ("spec.maxRounds 1", lambda d: fac(d).setdefault("spec", {}).update(maxRounds=1)),
+        ("spec.maxRounds 2.5", lambda d: fac(d).setdefault("spec", {}).update(maxRounds=2.5)),
+        ("spec.maxRounds string", lambda d: fac(d).setdefault("spec", {}).update(maxRounds="3")),
+        ("spec unknown key", lambda d: fac(d).setdefault("spec", {}).update(maxDrafts=2)),
+        ("specApproval all", lambda d: fac(d).update(specApproval="all")),
+        ("specApproval high", lambda d: fac(d).update(specApproval="high")),
+        ("specApproval none", lambda d: fac(d).update(specApproval="none")),
+        ("specApproval normal", lambda d: fac(d).update(specApproval="normal")),
+        ("resolve.nonTrivial soft", lambda d: fac(d).setdefault("resolve", {}).update(nonTrivial="soft")),
+        ("resolve.nonTrivial park", lambda d: fac(d).setdefault("resolve", {}).update(nonTrivial="park")),
+        ("resolve.nonTrivial ask", lambda d: fac(d).setdefault("resolve", {}).update(nonTrivial="ask")),
+        ("resolve unknown key", lambda d: fac(d).setdefault("resolve", {}).update(trivial="park"))):
+    d = copy.deepcopy(settings)
+    edit(d)
+    check(label, d)
+PY
+  cd "$E2E_DIR" || exit 1
+  FS_SET_OUT=$(python3 "$E2E_DIR/settings-1d.py" "$E2E_PLUGIN_DIR" 2>&1)
+  FS_SET_RC=$?
+  cd "$REPO_ROOT" || exit 1
+  printf '%s\n' "$FS_SET_OUT" >> "$E2E_ARTIFACT"
+  e2e_expect_equal 0 "$FS_SET_RC" "settings check exit status"
+  # Source of every expected line: design-step D-09 (keys, types, values and
+  # defaults: maxRounds an integer of at least 1, default 3; specApproval
+  # high or all, default high; nonTrivial park or soft, default park) and
+  # D-16 (the spec stage's tools); the build stage keeps the list settings.json
+  # had at 8b8d34e8.
+  for FS_LINE in "shipped valid" 'settings spec {"maxRounds": 3}' 'settings specApproval "high"' \
+      'settings resolve {"nonTrivial": "park"}' "schema spec.maxRounds 3" 'schema specApproval "high"' \
+      'schema resolve.nonTrivial "park"' "settings spec tools Bash,Read,Write,Glob,Grep,Skill" \
+      "schema spec tools Bash,Read,Write,Glob,Grep,Skill" \
+      "settings build tools Bash,Read,Write,Edit,Glob,Grep,Agent,Task,Skill,TaskCreate,TaskUpdate,TaskList,TaskGet" \
+      "schema build tools Bash,Read,Write,Edit,Glob,Grep,Agent,Task,Skill,TaskCreate,TaskUpdate,TaskList,TaskGet" \
+      "spec.maxRounds 0 invalid" "spec.maxRounds 1 valid" "spec.maxRounds 2.5 invalid" "spec.maxRounds string invalid" \
+      "spec unknown key invalid" "specApproval all valid" "specApproval high valid" "specApproval none invalid" \
+      "specApproval normal invalid" "resolve.nonTrivial soft valid" "resolve.nonTrivial park valid" \
+      "resolve.nonTrivial ask invalid" "resolve unknown key invalid"; do
+    if printf '%s\n' "$FS_SET_OUT" | grep -qxF -- "$FS_LINE"; then
+      _e2e_result pass "settings line: $FS_LINE"
+    else
+      _e2e_result fail "settings line: $FS_LINE"
+    fi
+  done
+else
+  _flow_test_begin "factory schema: the phase 1d settings keys, their defaults and the values schema.json refuses (S16)"
   _flow_assert_pass "SKIP: python3 has no jsonschema; CI installs it from plugins/flow/requirements.txt"
 fi
 

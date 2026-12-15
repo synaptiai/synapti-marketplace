@@ -73,8 +73,8 @@
     "not_started_reason": {
       "type": ["string", "null"],
       "enum": [
-        "probes_stale", "stage_budget_exhausted", "prompt_missing", "kind_not_built", "worker_token_missing",
-        "worker_token_unchecked", "sandbox_unchecked", "sandbox_unavailable", "worker_config_loading",
+        "probes_stale", "stage_budget_exhausted", "prompt_missing", "prompt_unfilled", "kind_not_built",
+        "worker_token_missing", "worker_token_unchecked", "sandbox_unchecked", "sandbox_unavailable", "worker_config_loading",
         "worker_mcp_unchecked", "worker_signing_unavailable", "fetch_failed", "worker_tmp_refused", null
       ]
     }
@@ -180,6 +180,22 @@
         "detail": {
           "description": "A prepare directive's failure, in words: the refusal line, the refused host, the refused write or the path that made the tree dirty (plan 1c B7; name Inferred). For a worker run, the question rule that changed or kept its mapping: question_unanswered, question_store_unreadable or question_store_refused (plan 1c B13; names Inferred).",
           "type": "string"
+        },
+        "verdict": {
+          "description": "A build's verdict step (design-step D-28): the judge's overall verdict (unavailable when no verdict was read), the stage's detail when the step failed, the judge's cost, whether the criteria items at the judged head differ from those at criteria_commit, the job.spec_commit the criteria were read at, the judged head, and on PASS the verdict commit and the sha256 of the goal it holds.",
+          "type": "object",
+          "required": ["overall", "detail", "charged_usd", "criteria_changed", "criteria_commit", "judged_head", "commit", "goal_sha256"],
+          "additionalProperties": false,
+          "properties": {
+            "overall": { "enum": ["PASS", "FAIL", "NEEDS-HUMAN-REVIEW", "unavailable"] },
+            "detail": { "type": "string" },
+            "charged_usd": { "type": ["number", "null"], "minimum": 0 },
+            "criteria_changed": { "type": "boolean" },
+            "criteria_commit": { "type": ["string", "null"], "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+            "judged_head": { "type": ["string", "null"], "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+            "commit": { "type": ["string", "null"], "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+            "goal_sha256": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" }
+          }
         },
         "prepared": {
           "description": "What a completed prepare directive made, which row 11 writes into job.json (plan 1c B7; name Inferred).",

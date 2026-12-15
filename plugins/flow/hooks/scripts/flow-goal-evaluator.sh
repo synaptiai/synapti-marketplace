@@ -789,10 +789,11 @@ _s1_stuck() {
 # run. Reading that as an empty report would find nothing failing and approve
 # the stop as "all checks pass", recording an achieved verdict.
 CHECKS_ERR=$(mktemp -t flow-checks-err.XXXXXX 2>/dev/null) && _TMP_FILES+=("$CHECKS_ERR")
-# A factory worker (FLOW_FACTORY_JOB set) can write the goal and the trust
+# A factory worker (any of FLOW_FACTORY_JOB, FLOW_FACTORY_DIRECTIVE or
+# FLOW_FACTORY_IO set) can write the goal and the trust
 # ledger, and this hook runs outside its sandbox: the checks report each
 # command not_executed there (plan 1c B8 step 8).
-if [ -n "${FLOW_FACTORY_JOB:-}" ]; then
+if [ -n "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ]; then
   REPORT=$(FLOW_CHECKS_NO_EXEC=1 "${PLUGIN_ROOT}/hooks/scripts/flow-run-deterministic-checks.sh" "${ACTIVE_GOAL}" 2>"${CHECKS_ERR:-/dev/null}"); CHECKS_RC=$?
 else
   REPORT=$(FLOW_CHECKS_NO_EXEC= "${PLUGIN_ROOT}/hooks/scripts/flow-run-deterministic-checks.sh" "${ACTIVE_GOAL}" 2>"${CHECKS_ERR:-/dev/null}"); CHECKS_RC=$?

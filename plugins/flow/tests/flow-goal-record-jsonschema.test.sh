@@ -312,3 +312,41 @@ for run in "flow-record-activity.sh --run-id R-link --activity-file $DIR7/activi
   assert_contains "jsonschema unavailable" "$ERR" "${run%% *} warns"
   assert_equal "absent" "$([ -e "$DIR7/made-through-link" ] && echo present || echo absent)" "${run%% *} makes nothing at the symlink's target"
 done
+
+# --- An option the mode does not use is refused, exit 1, before anything is
+# written: --create takes only --goal-file (and --runtime-dir, which every
+# mode takes); --update-lifecycle takes every option but --goal-file. The
+# header's Usage is the source.
+_flow_test_begin "--create refuses, exit 1, each option it does not use, and writes no goal"
+DIR8=$(_fjs_mkdir)
+_fjs_write_goal "$DIR8/goal.yaml"
+printf 'lifecycle:\n  status: active\n' > "$DIR8/frag.yaml"
+for opt in "--goal-id|issue-jsonschema-test" "--lifecycle-file|$DIR8/frag.yaml" "--from-status|draft" \
+           --merge --patch --increment-turns "--goal-id|"; do
+  case "$opt" in
+    *"|"*) args=("${opt%%|*}" "${opt#*|}") ;;
+    *) args=("$opt") ;;
+  esac
+  OUT=$(cd "$DIR8" && CLAUDE_PLUGIN_ROOT="$REPO_ROOT/plugins/flow" FLOW_STATE_DIR="$DIR8.flow-state" \
+    bash "$HELPER" --create --goal-file "$DIR8/goal.yaml" "${args[@]}" 2>&1); RC=$?
+  assert_exit 1 "$RC" "--create with $opt is refused"
+  assert_contains "${args[0]} is not an option of --create" "$OUT" "and the message names ${args[0]}"
+  assert_equal "absent" "$([ -e "$DIR8/.flow/goals/issue-jsonschema-test.goal.yaml" ] && echo present || echo absent)" "no goal written with $opt"
+done
+
+_flow_test_begin "--update-lifecycle refuses, exit 1, --goal-file, and leaves the goal as it was"
+DIR9=$(_fjs_mkdir)
+_fjs_write_goal "$DIR9/goal.yaml"
+(cd "$DIR9" && CLAUDE_PLUGIN_ROOT="$REPO_ROOT/plugins/flow" FLOW_STATE_DIR="$DIR9.flow-state" \
+  bash "$HELPER" --create --goal-file "$DIR9/goal.yaml" >/dev/null 2>&1)
+printf 'lifecycle:\n  status: active\n' > "$DIR9/frag.yaml"
+BEFORE=$(cat "$DIR9/.flow/goals/issue-jsonschema-test.goal.yaml" 2>/dev/null || echo absent)
+for opt in "--goal-file|$DIR9/goal.yaml" "--goal-file|"; do
+  OUT=$(cd "$DIR9" && CLAUDE_PLUGIN_ROOT="$REPO_ROOT/plugins/flow" FLOW_STATE_DIR="$DIR9.flow-state" \
+    bash "$HELPER" --update-lifecycle --goal-id issue-jsonschema-test --lifecycle-file "$DIR9/frag.yaml" \
+    "${opt%%|*}" "${opt#*|}" 2>&1); RC=$?
+  assert_exit 1 "$RC" "--update-lifecycle with $opt is refused"
+  assert_contains "--goal-file is not an option of --update-lifecycle" "$OUT" "and the message names --goal-file"
+done
+assert_contains "status: draft" "$BEFORE" "the goal was created as draft"
+assert_equal "$BEFORE" "$(cat "$DIR9/.flow/goals/issue-jsonschema-test.goal.yaml" 2>/dev/null || echo absent)" "the goal is unchanged"

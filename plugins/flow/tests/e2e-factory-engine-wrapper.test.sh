@@ -48,7 +48,7 @@
 # records that it did, so a scenario cannot pass because a lease was not there
 # yet.
 #
-# FW_ONLY=<id> (WR1 ... WR18) runs only that scenario.
+# FW_ONLY=<id> or "<id> <id> ..." (WR1 ... WR18) runs only those scenarios.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -58,7 +58,11 @@
 # shellcheck source=lib/factory-e2e.sh
 source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh"
 
-fw_run() { [ -z "${FW_ONLY:-}" ] || [ "$FW_ONLY" = "$1" ]; }
+_fw_ran=" "
+fw_run() {
+  [ -z "${FW_ONLY:-}" ] || case " $FW_ONLY " in *" $1 "*) ;; *) return 1 ;; esac
+  _fw_ran="$_fw_ran$1 "
+}
 # fw_expect_status_json <what> — E2E_OUT is status --json of a factory with no
 # job: {"jobs": [], ..., "unreadable": []} (bin/_flow_factory_person.py
 # cmd_status), output only the engine prints.
@@ -237,6 +241,13 @@ fw_wr2() {
     e2e_expect_equal PARK "$E2E_OUT" "stdout of $*"
     return
   fi
+  # context --mode prints one mode line, exit 0, the refusal on stderr
+  # (design-step D-02).
+  if [ "$1" = context ]; then
+    e2e_expect_equal "0 FACTORY_MODE=invalid" "$E2E_RC $E2E_OUT" "exit status and stdout of $*"
+    e2e_expect_equal "flow-factory.sh context: $FW_NO_RECORD" "$E2E_ERR" "stderr of $*"
+    return
+  fi
   e2e_expect_equal 5 "$E2E_RC" "exit status of $*"
   e2e_expect_equal "$FW_NO_RECORD" "$E2E_OUT" "stdout of $*"
 }
@@ -267,6 +278,12 @@ fw_wr3() {
     e2e_run_bin FLOW_FACTORY_JOB=x bin/flow-factory.sh "$@" < /dev/null
   else
     e2e_run_bin bin/flow-factory.sh "$@" < /dev/null
+  fi
+  if [ "$1" = context ]; then
+    # One mode line, exit 0, the refusal on stderr (design-step D-02).
+    e2e_expect_equal "0 FACTORY_MODE=invalid" "$E2E_RC $E2E_OUT" "(a) exit status and stdout of $*"
+    e2e_expect_equal "flow-factory.sh context: $FW_MISSING" "$E2E_ERR" "(a) stderr of $*"
+    return
   fi
   e2e_expect_equal 5 "$E2E_RC" "(a) exit status of $*"
   e2e_expect_equal "$FW_MISSING" "$E2E_OUT" "(a) stdout of $*"
@@ -622,4 +639,19 @@ fw_expect_no_python
 FW_SHELL=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^Person: //p')
 FW_PY=$("$(fe_python)" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import _flow_factory_caller as c; print(" ".join(c.PERSON))' "$E2E_ACTIVE_PLUGIN/bin")
 e2e_expect_equal "$FW_PY" "$FW_SHELL" "the Person group equals _flow_factory_caller.PERSON"
+fi
+
+# An id that names no scenario is reported in a scenario of its own, so the
+# failure has an artifact to go to even when no scenario ran.
+_fw_unknown=""
+for _fw_id in ${FW_ONLY:-}; do
+  case "$_fw_ran" in *" $_fw_id "*) ;; *) _fw_unknown="$_fw_unknown $_fw_id" ;; esac
+done
+if [ -n "$_fw_unknown" ]; then
+  _flow_test_begin "FW_ONLY names only scenarios of this file"
+  e2e_new fw-only-unknown-id
+  e2e_describe "FW_ONLY='${FW_ONLY}' names ids that are not scenarios of this file:$_fw_unknown"
+  for _fw_id in $_fw_unknown; do
+    _e2e_result fail "FW_ONLY names $_fw_id, which is not a scenario of this file"
+  done
 fi

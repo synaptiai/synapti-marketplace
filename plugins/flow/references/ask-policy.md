@@ -5,9 +5,12 @@ Flow asks a person with `AskUserQuestion` at the points its commands and skills 
 | Policy | Set by | Questions asked |
 |---|---|---|
 | `attended` | the default (`autonomous: false`) | every question |
-| `autonomous` | `autonomous: true` from the settings cascade (`bin/cascade-resolve.sh`: the highest-precedence file that sets it; a project `false` overrides a user `true`) | decisions and permissions only; a default is taken, recorded and reported |
+| `autonomous` | `autonomous: true` from the settings cascade (`bin/cascade-resolve.sh`: the highest-precedence file that sets it; a project `false` overrides a user `true`); in a factory worker, a valid job context, whatever the settings say | decisions and permissions only; a default is taken, recorded and reported |
+| `halt` | a factory worker whose job context is not valid | none: the command stops and prints why |
 
-`bin/flow-ask-policy.sh` prints the policy. The preflight of the six pipeline commands, `/flow:start`, `/flow:pr`, `/flow:address`, `/flow:review`, `/flow:commit` and `/flow:resolve`, and of `/flow:merge`, `/flow:setup`, `/flow:goal` and `/flow:resume`, prints it as `ASK_POLICY=attended` or `ASK_POLICY=autonomous`, and `hooks/scripts/ask-policy.sh` enforces it.
+A factory worker is a process with any of `FLOW_FACTORY_JOB`, `FLOW_FACTORY_DIRECTIVE` or `FLOW_FACTORY_IO` set and not empty. In a worker `bin/flow-ask-policy.sh` does not read the settings cascade: it runs `flow-factory.sh context --mode` and prints `autonomous` when that prints exactly `FACTORY_MODE=on`, and `halt` for any other answer, both with exit 0, so a job clone's `autonomous: false` cannot make a worker attended. Outside a worker it never prints `halt`.
+
+`bin/flow-ask-policy.sh` prints the policy. The preflight of the six pipeline commands, `/flow:start`, `/flow:pr`, `/flow:address`, `/flow:review`, `/flow:commit` and `/flow:resolve`, and of `/flow:merge`, `/flow:setup`, `/flow:goal` and `/flow:resume`, prints it as `ASK_POLICY=attended`, `ASK_POLICY=autonomous` or, in a factory worker whose job context is not valid, `ASK_POLICY=halt`, and `hooks/scripts/ask-policy.sh` enforces it.
 
 ## Question classes
 
@@ -40,10 +43,13 @@ On a branch with no issue number, pass `--session` in place of `--issue "$ISSUE_
 
 | Situation | Decision |
 |---|---|
+| a factory worker, whatever the question's source, the job context or the policy | deny, with one fixed reason: no person is at the session; if the command printed `ASK_POLICY=halt`, stop; otherwise store a blocking question with `bin/flow-question.sh add --issue <N> --blocking yes` and wait for it with `flow-factory.sh await <qid>`, and take the recommended option for any other question |
 | the payload cannot be read, or the policy cannot be read | allow: a person is there to answer |
 | `attended` | allow |
 | `autonomous`, `metadata.source` is `flow:decision` or `flow:permission` | allow |
 | `autonomous`, any other question | deny, with a reason that tells the agent to take its recommendation, record it with `--type default-taken`, and continue |
+
+In a worker the hook decides with a shell test before it reads the payload, writes the deny without `jq`, and runs nothing: neither the wrapper nor `bin/flow-ask-policy.sh`. A worker has no person at the tool (in `claude -p`, `AskUserQuestion` is not offered; see below), and nothing in a worker falls back to asking, so decisions and permissions are denied as well.
 
 Under `autonomous` the hook judges every `AskUserQuestion` in the session, not only flow's: a question from another plugin or from the conversation that does not declare a class is denied the same way. Set `autonomous: false` (the default) to be asked everything.
 

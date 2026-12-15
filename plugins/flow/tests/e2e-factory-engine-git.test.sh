@@ -129,10 +129,10 @@ fg_setup fg-snapshot
 e2e_describe "a.txt changed from one to two, untracked new.txt (fresh), ignored build/x.log; snapshot(7, stage_failed), then reset_and_clean"
 printf 'two\n' > "$FG_C/a.txt"; printf 'fresh\n' > "$FG_C/new.txt"; mkdir -p "$FG_C/build"; printf 'log\n' > "$FG_C/build/x.log"
 fg_py "print('config_changed=%r' % (g.config_changed(C, CD),))
-print('dirty=%s' % g.tree_dirty(F, C, CD, 7, 'issue-7-f2'))
+print('dirty=%s' % g.tree_dirty(F, C, CD, 7, 'issue-7-f2', 'build'))
 print('ref=' + g.snapshot(F, C, CD, 7, 'stage_failed'))
 g.reset_and_clean(F, C, CD)
-print('dirty after=%s' % g.tree_dirty(F, C, CD, 7, 'issue-7-f2'))"
+print('dirty after=%s' % g.tree_dirty(F, C, CD, 7, 'issue-7-f2', 'build'))"
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
 e2e_expect_line "config_changed=None"
 e2e_expect_line "dirty=True"
@@ -189,14 +189,14 @@ for p in ('.decisions/issue-7.md.lock', '.flow/goals/issue-7.goal.yaml.lock', '.
           '.flow/watch/w', '.decisions/auto-log/a', '.flow/goals/issue-7-f2.goal.yaml'):
     w(p)
 w('.decisions/issue-7.md', 'journal, edited\n')
-print('(i) %s' % g.tree_dirty(F, C, CD, 7, 'issue-7-f2'))
+print('(i) %s' % g.tree_dirty(F, C, CD, 7, 'issue-7-f2', 'build'))
 for case, p in (('(ii)', 'src/x.py'), ('(iii)', '.decisions/issue-8.md'), ('(iv)', '.claude/sub/y.lock')):
     w(p)
-    print('%s %s' % (case, g.tree_dirty(F, C, CD, 7, 'issue-7-f2')))
+    print('%s %s' % (case, g.tree_dirty(F, C, CD, 7, 'issue-7-f2', 'build')))
     os.remove(os.path.join(C, p))
-print('(v) %s' % g.tree_dirty(F, C, CD, 7, None))
+print('(v) %s' % g.tree_dirty(F, C, CD, 7, None, 'build'))
 os.remove(os.path.join(C, '.flow/goals/issue-7-f2.goal.yaml'))
-print('(vi) %s' % g.tree_dirty(F, C, CD, 7, None))"
+print('(vi) %s' % g.tree_dirty(F, C, CD, 7, None, 'build'))"
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
 e2e_expect_line "(i) False"
 e2e_expect_line "(v) True"
@@ -223,7 +223,7 @@ print('control update-ref rc=%s' % run_cmd([git, 'update-ref', 'refs/control/x',
 fg_expect_present fsmonitor-ran
 fg_expect_present hook-ran
 rm -f "$E2E_DIR/fsmonitor-ran" "$E2E_DIR/hook-ran"
-fg_py "print('dirty=%s' % g.tree_dirty(F, C, CD, 7, 'issue-7-f2'))
+fg_py "print('dirty=%s' % g.tree_dirty(F, C, CD, 7, 'issue-7-f2', 'build'))
 print('ref=' + g.snapshot(F, C, CD, 7, 'stage_failed'))
 g.reset_and_clean(F, C, CD)"
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
@@ -253,7 +253,7 @@ fg_git for-each-ref --format='%(refname) %(objectname)'; FG_REFS_BEFORE=$E2E_OUT
 fg_git rev-parse --verify -q HEAD; FG_HEAD=$E2E_OUT
 rm -f "$E2E_DIR/filter-ran"
 fg_py "print('config_changed=%r' % (g.config_changed(C, CD),))
-print('tree_dirty: ' + refused(g.tree_dirty, F, C, CD, 7, 'issue-7-f2'))
+print('tree_dirty: ' + refused(g.tree_dirty, F, C, CD, 7, 'issue-7-f2', 'build'))
 print('snapshot: ' + refused(g.snapshot, F, C, CD, 7, 'stage_failed'))
 print('reset_and_clean: ' + refused(g.reset_and_clean, F, C, CD))
 print('copy_refs_to_main: ' + refused(g.copy_refs_to_main, F, C, MAIN, 7))
@@ -298,7 +298,7 @@ fg_expect_present filter-ran
 printf 'control: the raw runner ran the filter named through commondir (filter-ran written)\n' | _e2e_art
 rm -f "$E2E_DIR/filter-ran"
 fg_py "print('config_changed=%r' % (g.config_changed(C, CD),))
-print('tree_dirty: ' + refused(g.tree_dirty, F, C, CD, 7, 'issue-7-f2'))
+print('tree_dirty: ' + refused(g.tree_dirty, F, C, CD, 7, 'issue-7-f2', 'build'))
 print('snapshot: ' + refused(g.snapshot, F, C, CD, 7, 'stage_failed'))
 print('reset_and_clean: ' + refused(g.reset_and_clean, F, C, CD))
 print('copy_refs_to_main: ' + refused(g.copy_refs_to_main, F, C, MAIN, 7))
@@ -339,12 +339,12 @@ def kind(fn, *a):
         return 'timed out'
     except g.GitFailed as e:
         return 'failed %s' % e
-print('tree_dirty: ' + kind(g.tree_dirty, F, C, CD, 7, 'issue-7-f2'))
+print('tree_dirty: ' + kind(g.tree_dirty, F, C, CD, 7, 'issue-7-f2', 'build'))
 print('nested_repositories: ' + kind(g.nested_repositories, F, C))
 print('snapshot: ' + kind(g.snapshot, F, C, CD, 7, 'deadline'))
 print('reset_and_clean: ' + kind(g.reset_and_clean, F, C, CD))
 g.set_deadline(None)
-print('tree_dirty after: ' + kind(g.tree_dirty, F, C, CD, 7, 'issue-7-f2'))"
+print('tree_dirty after: ' + kind(g.tree_dirty, F, C, CD, 7, 'issue-7-f2', 'build'))"
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
 e2e_expect_line "tree_dirty: timed out"
 e2e_expect_line "nested_repositories: timed out"
@@ -357,7 +357,7 @@ fg_setup fg-no-copy
 e2e_describe "J/clone-config/config deleted, then tree_dirty"
 rm -f "$FG_CD/config"
 fg_py "print('config_changed=%r' % (g.config_changed(C, CD),))
-print('tree_dirty: ' + refused(g.tree_dirty, F, C, CD, 7, 'issue-7-f2'))"
+print('tree_dirty: ' + refused(g.tree_dirty, F, C, CD, 7, 'issue-7-f2', 'build'))"
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
 e2e_expect_line "config_changed=('config', '<no prepare copy>')"
 e2e_expect_line "tree_dirty: refused config <no prepare copy>"
@@ -402,7 +402,7 @@ run_cmd(g.git_argv(F, ['read-tree', 'HEAD']), C, e)
 print('control add rc=%s' % run_cmd(g.git_argv(F, ['add', '-A']), C, e)[0])"
 fg_expect_present filter-ran
 rm -f "$E2E_DIR/filter-ran" "$E2E_DIR/fsmonitor-ran"
-fg_py "print('dirty=%s' % g.tree_dirty(F, C, CD, 7, 'issue-7-f2'))
+fg_py "print('dirty=%s' % g.tree_dirty(F, C, CD, 7, 'issue-7-f2', 'build'))
 print('ref=' + g.snapshot(F, C, CD, 7, 'stage_failed'))"
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
 e2e_expect_line "dirty=True"
@@ -421,7 +421,7 @@ chmod +x "$E2E_DIR/w/hooks/shims/git"
 printf 'two\n' > "$FG_C/a.txt"
 fg_py "os.environ['PATH'] = '$E2E_DIR/w/hooks/shims' + os.pathsep + os.environ['PATH']
 print('first git on PATH: ' + os.path.relpath(shutil.which('git'), '$E2E_DIR'))
-print('dirty=%s' % g.tree_dirty(F, C, CD, 7, 'issue-7-f2'))
+print('dirty=%s' % g.tree_dirty(F, C, CD, 7, 'issue-7-f2', 'build'))
 print('ref=' + g.snapshot(F, C, CD, 7, 'stage_failed'))"
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
 e2e_expect_line "first git on PATH: w/hooks/shims/git"
@@ -478,7 +478,7 @@ fg_setup fg-git-fails
 e2e_describe "the clone's .git/HEAD made unreadable to git (garbage), the config unchanged; tree_dirty and snapshot"
 printf 'two\n' > "$FG_C/a.txt"
 printf 'garbage\n' > "$FG_C/.git/HEAD"
-fg_py "print('tree_dirty: ' + refused(g.tree_dirty, F, C, CD, 7, 'issue-7-f2').split(':')[0])
+fg_py "print('tree_dirty: ' + refused(g.tree_dirty, F, C, CD, 7, 'issue-7-f2', 'build').split(':')[0])
 print('snapshot: ' + refused(g.snapshot, F, C, CD, 7, 'stage_failed').split(':')[0])
 print('reset_and_clean: ' + refused(g.reset_and_clean, F, C, CD).split(':')[0])"
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
@@ -597,21 +597,30 @@ e2e_expect_line "depth over: failed nested_repository_scan_limit: chain"
 rm -r "$FG_C/wide" "$FG_C/chain"
 
 # The three plausible wrong versions, each a copy of the module with one
-# line changed, must each fail a check above.
-FG_GIT_SRC=$(cat "$E2E_PLUGIN_DIR/bin/_flow_factory_git.py")
+# line changed, must each fail a check above. fg_mutant <old line> <new line>
+# prints the module with the one line that is exactly <old line> replaced, or
+# fails when that line is not there exactly once. Python does the
+# replacement: bash 3.2's ${var/pattern/word} over the 41 KB module took
+# minutes of CPU for each mutant.
+fg_mutant() {
+  "$(fe_python)" -I -c 'import sys
+src, old, new = sys.argv[1:4]
+text = open(src, encoding="utf-8").read()
+if text.count(old + "\n") != 1:
+    sys.exit("the line occurs %d times, not once: %s" % (text.count(old + "\n"), old))
+sys.stdout.write(text.replace(old + "\n", new + "\n", 1))' "$E2E_PLUGIN_DIR/bin/_flow_factory_git.py" "$1" "$2"
+}
 FG_LINE='        if not _has_git_entry(clone, rel):'
-case "$FG_GIT_SRC" in *"$FG_LINE"*) e2e_expect_equal found found "the line the mutants change" ;;
-  *) e2e_expect_equal found missing "the line the mutants change" ;; esac
-e2e_plugin_copy bin/_flow_factory_git.py "${FG_GIT_SRC/"$FG_LINE"/        if False:}"
+FG_MUT=$(fg_mutant "$FG_LINE" '        if False:') && e2e_expect_equal found found "the line the mutants change" \
+  || e2e_expect_equal found missing "the line the mutants change"
+e2e_plugin_copy bin/_flow_factory_git.py "$FG_MUT"
 fg_nested_driver
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status (mutant: every untracked folder)"
 e2e_expect_no_line "nested=['deep/inner/r2', 'nocommit', 'src/vendored', 'withcommit']"
 e2e_expect_line "nested=['deep', 'deep2', 'lib.git', 'nocommit', 'src/vendored', 'withcommit']"
-# The replacement is expanded from a variable: bash 5.2 removes the quotes in
-# a literal replacement word, which turned '-C' into -C (a NameError, not the
-# mutant); bash 3.2 keeps them. The text holds no '&', which 5.2 would expand.
 FG_REVPARSE="        if git(fdir, ['-C', os.path.join(clone, rel), 'rev-parse', '--show-toplevel'], clone, clone, copy_dir)[1].strip() != os.path.realpath(os.path.join(clone, rel)):"
-e2e_plugin_copy bin/_flow_factory_git.py "${FG_GIT_SRC/"$FG_LINE"/$FG_REVPARSE}"
+FG_MUT=$(fg_mutant "$FG_LINE" "$FG_REVPARSE") || e2e_expect_equal found missing "the line the rev-parse mutant changes"
+e2e_plugin_copy bin/_flow_factory_git.py "$FG_MUT"
 fg_nested_driver
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status (mutant: git rev-parse in the nested folder)"
 # What this mutant lists is not checked: git() pins GIT_DIR to the clone's own
@@ -619,9 +628,9 @@ e2e_expect_equal 0 "$E2E_RC" "the driver's exit status (mutant: git rev-parse in
 # inside a nested folder is what catches it.
 e2e_expect_no_line "git calls in or naming a nested folder: 0"
 FG_WALK='            found.extend(_walk_untracked(clone, rel))'
-case "$FG_GIT_SRC" in *"$FG_WALK"*) e2e_expect_equal found found "the line the walk mutant changes" ;;
-  *) e2e_expect_equal found missing "the line the walk mutant changes" ;; esac
-e2e_plugin_copy bin/_flow_factory_git.py "${FG_GIT_SRC/"$FG_WALK"/            pass}"
+FG_MUT=$(fg_mutant "$FG_WALK" '            pass') && e2e_expect_equal found found "the line the walk mutant changes" \
+  || e2e_expect_equal found missing "the line the walk mutant changes"
+e2e_plugin_copy bin/_flow_factory_git.py "$FG_MUT"
 fg_nested_driver
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status (mutant: untracked folders not walked)"
 e2e_expect_no_line "nested=['deep/inner/r2', 'nocommit', 'src/vendored', 'withcommit']"

@@ -9,7 +9,8 @@
   cmd_rebuild(argv)       rebuild <job>: row 68, applied here; job.json is
                           rebuilt from events.jsonl and the directive files,
                           the old bytes kept in job.json.bak
-  cmd_status(argv)        status [--brief|--json], status --intent <id>
+  cmd_status(argv)        status [--brief|--json] [--issue N], status --json --issue N --jobs-only,
+                          status --intent <id>
   cmd_context(argv)       context --mode: FACTORY_MODE=off|on|invalid
 
 An outbox intent (plan 1b 2.2) is shown and checked through the write
@@ -105,9 +106,9 @@ ISSUE_NUMBER = re.compile(r"^[1-9][0-9]*\Z")
 ITEM_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
 HEX = re.compile(r"^[0-9a-f]{12,64}\Z")
 PASS_ID = re.compile(r"^p([0-9]+)\Z")
-WORKER_VARS = ("FLOW_FACTORY_JOB", "FLOW_FACTORY_DIRECTIVE")
 PROBE_ID = re.compile(r"^probe-p9-([0-9]+)\Z")
 NI_ID = re.compile(r"^NI-[0-9]+\Z")
+SPEC_ID = re.compile(r"^SPEC-[0-9]+-[0-9]+\Z")
 # The states whose person_answer rows take a needs-info answer (qid NI-<k>
 # and its text): 8a and 9a in needs_info, 44v, 44u, 44w, 44x and 44q in
 # needs_human (plan 5.3 Context answer; Inferred over plan 2.3's "needs_info
@@ -529,6 +530,25 @@ def _worker_answer_refused(paths, table, sub, args, job):
     return True
 
 
+def _spec_answer_refused(sub, args, job):
+    """For answer SPEC-<issue>-<k>: print the refusal line and return True
+    unless the id is the spec question the job waits for now
+    (fspec.current_question_id: round spec_round + 1 in
+    needs_spec_approval). An earlier round's question file stays in
+    J/questions, so the lookup finds the job; this check keeps its answer
+    from redrafting again. Checked before the confirmation and again under
+    the job lock."""
+    import _flow_factory_spec as fspec
+    qid = args.get("qid") if sub == "answer" else None
+    if not isinstance(qid, str) or not SPEC_ID.match(qid):
+        return False
+    current = fspec.current_question_id(job)
+    if qid == current:
+        return False
+    print(f"ANSWER_REFUSED=spec_question_not_current job={job['key']} qid={qid} current={current or 'none'}")
+    return True
+
+
 def cmd_person(sub, argv):
     event = EVENTS.get(sub)
     if event is None or sub == "rebuild":
@@ -555,7 +575,7 @@ def cmd_person(sub, argv):
     if not _occurs(table, event, job["state"]) or (ni and job["state"] not in NI_STATES):
         print(f"EVENT_REFUSED={event} state={job['state']}")
         return 3
-    if _worker_answer_refused(paths, table, sub, args, job):
+    if _worker_answer_refused(paths, table, sub, args, job) or _spec_answer_refused(sub, args, job):
         return 3
     channel = confirm(sub, argv, job, session_ok=(sub == "answer" and "text" not in args), paths=paths)
     if channel is None:
@@ -570,7 +590,7 @@ def cmd_person(sub, argv):
         if not _occurs(table, event, again["state"]) or (ni and again["state"] not in NI_STATES):
             print(f"EVENT_REFUSED={event} state={again['state']}")
             return 3
-        if _worker_answer_refused(paths, table, sub, args, again):
+        if _worker_answer_refused(paths, table, sub, args, again) or _spec_answer_refused(sub, args, again):
             return 3
         jobs.store_pending(paths, n, event, args, channel, caller, {"unvouched_session_action": False})
     print(f"RAISED {event} job={job['key']}")
@@ -769,12 +789,15 @@ LOGGED_LISTS = {"orphan_group": "orphan_groups", "snapshot": "snapshots", "pendi
 # in rebuild (plan 2.2 "How rebuild restores the 1b fields"): the 1b fields a
 # handler sets from the sync or the clock, and the four row 11 sets from the
 # prepare result (plan 1c B7), and blocked_questions from rows 43 and 43qr
-# (plan 1c B13). A line naming any other field (state, key,
+# (plan 1c B13), and the spec fields the 1d handlers set (design-step D-12,
+# D-18, D-19, D-29, D-34). A line naming any other field (state, key,
 # cost) changes nothing (Inferred: only the writers of these fields put them
 # in a line).
 REPLAYED_FIELDS = ("vouch_at", "vouch_event_id", "base", "revouched_replies", "baseline_digest", "baseline_pending",
                    "intake_inputs", "intake", "needs_info", "pending_keys", "pending_intent", "held_result",
-                   "confirmed_intent", "branch", "goal_id", "worktree", "io_dir", "blocked_questions")
+                   "confirmed_intent", "branch", "goal_id", "worktree", "io_dir", "blocked_questions",
+                   "spec_hash", "spec_commit", "spec_file", "spec_risk", "spec_approval", "spec_changed_unapproved",
+                   "goal_freeze", "criteria_unjudged")
 
 
 def _apply_fields(job, line):
@@ -1183,25 +1206,74 @@ def cmd_status_intent(argv):
     return 0
 
 
+def _json_job(j):
+    """One job of status --json's jobs list."""
+    return {"key": j["key"], "issue": j["issue"], "state": j["state"], "attempt": j.get("attempt", 0),
+            "reason": j.get("reason"), "paused_reason": j.get("paused_reason"),
+            "slot": j.get("holds_slot") is True,
+            # The journal path and the commit its spec hash was taken at,
+            # null when absent (tier-factory's approve-spec ask text reads
+            # them).
+            "spec_file": j.get("spec_file"), "spec_commit": j.get("spec_commit")}
+
+
 def cmd_status(argv):
     if argv[:1] == ["--intent"]:
         return cmd_status_intent(argv[1:])
     if argv[:1] and argv[0].startswith("--intent="):
         return cmd_status_intent([argv[0][len("--intent="):]] + list(argv[1:]))
     mode = None
-    for a in argv:
+    issue = None
+    jobs_only = False
+    args = list(argv)
+    while args:
+        a = args.pop(0)
         if a in ("--brief", "--json") and mode is None:
             mode = a
+        elif a == "--jobs-only" and not jobs_only:
+            jobs_only = True
+        elif (a == "--issue" or a.startswith("--issue=")) and issue is None:
+            if a == "--issue":
+                if not args:
+                    return _usage("status", "--issue takes an issue number")
+                value = args.pop(0)
+            else:
+                value = a[len("--issue="):]
+            # ISSUE_NUMBER: ASCII digits with no leading zero; int() would
+            # also take "+7", " 7", "1_0" and other scripts' digits.
+            if not ISSUE_NUMBER.match(value):
+                return _usage("status", f"--issue takes a positive integer, not {value!r}")
+            issue = int(value)
         else:
-            return _usage("status", f"unexpected argument {a!r} (takes --brief or --json)")
+            return _usage("status", f"unexpected argument {a!r} (takes --brief or --json, --issue N, and --jobs-only with --json)")
+    if jobs_only and mode != "--json":
+        return _usage("status", "--jobs-only goes with --json")
     paths = _status_paths()
     table = ftable.load_table()
     found = jobs.jobs(paths)
     readable = sorted((j for _n, j in found if isinstance(j, dict)), key=lambda j: j["key"])
     unreadable = [(n, j) for n, j in found if isinstance(j, jobs.Unreadable)]
+    if issue is not None:
+        # --issue N (design-step D-21) limits the jobs listed, readable and
+        # unreadable (with their UNREADABLE lines), to the one in folder
+        # issue-<N>; the engine's other status lines are computed from every
+        # job as before, so a line about the budget or another job's clone
+        # stays what it is without the option.
+        readable = [j for n, j in found if isinstance(j, dict) and n == issue]
+        unreadable = [(n, j) for n, j in unreadable if n == issue]
     if mode == "--brief":
         for job in readable:
             print(_job_line(job))
+        return 0
+    if jobs_only:
+        # The off-mode live-job guard's read (bin/flow-live-job.sh, design-step
+        # D-21), and the spec-file lookup of the approve-spec ask text
+        # (hooks/scripts/lib/tier-factory.sh, D-19): the two job lists only. It runs in every person's command
+        # while the factory is enabled, so it computes none of the status
+        # lines, whose staleness part runs claude --version and gh --version.
+        print(json.dumps({"jobs": [_json_job(j) for j in readable],
+                          "unreadable": [{"folder": j.folder, "issue": n, "reason": j.reason} for n, j in unreadable]},
+                         sort_keys=True))
         return 0
     try:
         state = jobs.read_state(paths)
@@ -1217,9 +1289,7 @@ def cmd_status(argv):
         lines += groups[g]
     if mode == "--json":
         until = state.get("paused_until")
-        out = {"jobs": [{"key": j["key"], "issue": j["issue"], "state": j["state"], "attempt": j.get("attempt", 0),
-                         "reason": j.get("reason"), "paused_reason": j.get("paused_reason"),
-                         "slot": j.get("holds_slot") is True} for j in readable],
+        out = {"jobs": [_json_job(j) for j in readable],
                "unreadable": [{"folder": j.folder, "issue": n, "reason": j.reason} for n, j in unreadable],
                "status_lines": lines, "orphan_groups": orphans, "outbox": outbox,
                "paused_until": until if isinstance(until, str) and until > ff.utc_now() else None}
@@ -1238,29 +1308,57 @@ def cmd_status(argv):
 # ---------------------------------------------------------------- context --mode
 
 def _context_check():
-    """None when every Detection check of design factory_mode_in_commands
-    L5-L10 holds for this process, else the name of the first that fails."""
+    """None when every check of design-step D-03 holds for this process,
+    else the name of the first that fails. The checks, in order: variables,
+    job_key, factory_dir, job, io, lease, worktree and toplevel, then the
+    four FLOW_FACTORY_* values job.json names. None reads the process
+    ancestry: inside the worker sandbox /bin/ps cannot run, and on Linux a
+    sandboxed caller's ancestors are hidden (D-03)."""
+    import _flow_factory_questions as fquestions
     env = os.environ
-    # jobs.resolve below changes into the main checkout; the toplevel check
-    # is about the caller's own folder.
+    # await_paths and jobs.resolve change into the main checkout; the
+    # toplevel check is about the caller's own folder.
     here = os.getcwd()
-    key, did, main = env.get("FLOW_FACTORY_JOB"), env.get("FLOW_FACTORY_DIRECTIVE"), env.get("FLOW_FACTORY_MAIN")
-    if not (key and did and main):
+    key, did, io, main = (env.get("FLOW_FACTORY_JOB"), env.get("FLOW_FACTORY_DIRECTIVE"),
+                          env.get("FLOW_FACTORY_IO"), env.get("FLOW_FACTORY_MAIN"))
+    # 1. variables
+    if not (key and did and io and main):
         return "variables"
+    # 2. job_key
     m = JOB_KEY.match(key)
     if not m:
         return "job_key"
     n = int(m.group(1))
-    fdir, _how = fcaller.find_factory_dir()
-    if not fdir or not os.path.isdir(main):
+    # 3. factory_dir: the factory await serves (the launcher walk when ps can
+    # run, else the cwd's, which a job clone never has, else
+    # FLOW_FACTORY_MAIN's), whose main checkout is FLOW_FACTORY_MAIN.
+    paths = fquestions.await_paths()
+    if paths is None or not os.path.isdir(main) \
+            or os.path.realpath(paths.main) != os.path.realpath(main):
         return "factory_dir"
-    main_paths = jobs.resolve(cwd=main, create=False)
-    if os.path.realpath(main_paths.fdir) != os.path.realpath(fdir):
-        return "main"
-    paths = jobs.Paths(main_paths.main, fdir, main_paths.plugin)
+    # 4. job: job.json of the key's issue names this key.
     job = jobs.read_job(paths, n)
     if not isinstance(job, dict) or job.get("key") != key:
         return "job"
+    # 5. io: FLOW_FACTORY_IO is the job's io folder, and this process can
+    # write it (inside the sandbox only the job's own io folder takes a
+    # write).
+    io_dir = job.get("io_dir")
+    if not isinstance(io_dir, str) or os.path.realpath(io) != os.path.realpath(io_dir) \
+            or not fquestions._io_writable(io_dir):
+        return "io"
+    # 6. lease: this directive's lease names it, is not revoked, is the job's
+    # current directive, and its heartbeat is within leaseSeconds (the rule
+    # live_lease_jobs applies).
+    ddir = os.path.join(jobs.job_dir(paths, n), "directives")
+    lease = _read_item(os.path.join(ddir, did + ".lease.json")) if _real_folder(ddir) else None
+    if not lease or lease.get("directive") != did or lease.get("revoked_at") is not None \
+            or job.get("directive") != did:
+        return "lease"
+    beat, now, window = fquestions._epoch(lease.get("heartbeat_at")), time.time(), fquestions._lease_seconds()
+    if beat is None or now - beat >= window or beat - now > window:
+        return "lease"
+    # 7. worktree and toplevel: the caller's folder is in the job's clone.
     wt = job.get("worktree")
     git = ff.which_real("git")
     if not isinstance(wt, str) or not git:
@@ -1268,14 +1366,7 @@ def _context_check():
     top = ff.git_out(git, here, ["rev-parse", "--show-toplevel"])
     if not top or os.path.realpath(top[0]) != os.path.realpath(wt):
         return "toplevel"
-    ddir = os.path.join(jobs.job_dir(paths, n), "directives")
-    lease = _read_item(os.path.join(ddir, did + ".lease.json")) if _real_folder(ddir) else None
-    if not lease or lease.get("directive") != did or lease.get("revoked_at") is not None:
-        return "lease"
-    child, child_start = lease.get("child_pid"), lease.get("child_start")
-    above = [(p, s) for p, _pp, s, _c in fcaller.ancestry()[1:]]
-    if not isinstance(child, int) or not any(p == child and (child_start is None or s == child_start) for p, s in above):
-        return "claude_ancestor"
+    # 8. the values the launcher set from job.json.
     want = (("FLOW_FACTORY_JOB_KEY", job.get("key")), ("FLOW_FACTORY_ISSUE", str(job.get("issue"))),
             ("FLOW_FACTORY_BRANCH", job.get("branch") or ""), ("FLOW_FACTORY_GOAL_ID", job.get("goal_id") or ""))
     for name, value in want:
@@ -1287,13 +1378,14 @@ def _context_check():
 def cmd_context(argv):
     if list(argv) != ["--mode"]:
         return _usage("context", "takes --mode")
-    if not any(os.environ.get(v) for v in WORKER_VARS):
+    if not any(os.environ.get(v) for v in fcaller.WORKER_VARS):
         print("FACTORY_MODE=off")
         return 0
     try:
         failed = _context_check()
-    except (Refused, fcaller.AncestryUnreadable, OSError, ValueError) as e:
-        failed = f"error {e}"
+    except Exception as e:
+        # Whatever failed, a worker gets one mode line (design-step D-02).
+        failed = f"error {type(e).__name__} {e}"
     if failed:
         sys.stderr.write(f"flow-factory.sh context: check failed: {failed}\n")
     print("FACTORY_MODE=invalid" if failed else "FACTORY_MODE=on")

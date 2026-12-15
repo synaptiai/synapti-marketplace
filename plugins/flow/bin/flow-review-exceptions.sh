@@ -13,6 +13,7 @@
 # Usage:
 #   flow-review-exceptions.sh --repo <owner/name> --pr <number>
 #   flow-review-exceptions.sh --repo <owner/name> --ref <branch-or-sha>
+#   flow-review-exceptions.sh --repo <owner/name> --base-oid <sha> --base-ref <name>
 #   [--path <file>]   the file to read; default <runtime dir>/review-exceptions.md,
 #                     the runtime directory being flow.runtime.stateDir
 #                     (bin/flow-runtime-dir.sh, default .flow), resolved here
@@ -21,6 +22,22 @@
 # request yet: /flow:pr runs before the pull request exists, so its base is the
 # default branch rather than a baseRefOid. Either way the ref is a commit the
 # author of the change under review does not control.
+#
+# --base-oid and --base-ref (given together, never with --pr or --ref) are for
+# a factory worker (design-step D-24): the review fence's factory branch
+# passes PR_BASE_OID and PR_BASE_REF from the job's review-context.env, after
+# its mode call printed FACTORY_MODE=on. With them the script makes no
+# gh pr view call; it still asks `gh repo view` for the default branch and
+# keeps the refusal of a base that is not the default branch, and it reads
+# the file at the base commit with git (`git cat-file`, in the working
+# directory's repository) instead of the contents API, so the output is the
+# one --pr prints for the same base. The values come only as flags: the script
+# reads no environment variable for them, so a shell profile or a project env
+# block cannot choose the commit exceptions are read at. Inside a factory
+# stage the base commit is the one the worker's in/ file names: the worker can
+# rewrite that file and move any ref in its clone, and no check run in the
+# clone can tell, so until the engine passes the base from its own copy the
+# exceptions base inside a stage is chosen by the worker.
 #
 # Output (per references/command-output-format.md):
 #   ENCODING=a literal | inside a value is written %7C
@@ -68,6 +85,10 @@ REPO=""
 PR_NUM=""
 REF=""
 EXC_PATH=""
+BASE_OID=""
+BASE_REF=""
+BASE_OID_SET=0
+BASE_REF_SET=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -75,6 +96,8 @@ while [ $# -gt 0 ]; do
     --pr)   [ $# -lt 2 ] && { echo "flow-review-exceptions.sh: --pr requires a value" >&2; exit 2; };   PR_NUM="$2"; shift 2 ;;
     --ref)  [ $# -lt 2 ] && { echo "flow-review-exceptions.sh: --ref requires a value" >&2; exit 2; };  REF="$2"; shift 2 ;;
     --path) [ $# -lt 2 ] && { echo "flow-review-exceptions.sh: --path requires a value" >&2; exit 2; }; EXC_PATH="$2"; shift 2 ;;
+    --base-oid) [ $# -lt 2 ] && { echo "flow-review-exceptions.sh: --base-oid requires a value" >&2; exit 2; }; BASE_OID="$2"; BASE_OID_SET=1; shift 2 ;;
+    --base-ref) [ $# -lt 2 ] && { echo "flow-review-exceptions.sh: --base-ref requires a value" >&2; exit 2; }; BASE_REF="$2"; BASE_REF_SET=1; shift 2 ;;
     -h|--help) awk 'NR == 1 { next } !/^#/ { exit } { sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
     *) echo "flow-review-exceptions.sh: unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -87,10 +110,16 @@ if [ -z "$EXC_PATH" ]; then
   RT=${RT#./}
   EXC_PATH="${RT:-.flow}/review-exceptions.md"
 fi
+if [ "$BASE_OID_SET" != "$BASE_REF_SET" ]; then
+  echo "flow-review-exceptions.sh: pass --base-oid and --base-ref together" >&2; exit 2
+fi
+if [ "$BASE_OID_SET" = 1 ] && { [ -n "$PR_NUM" ] || [ -n "$REF" ]; }; then
+  echo "flow-review-exceptions.sh: pass --base-oid and --base-ref without --pr or --ref" >&2; exit 2
+fi
 if [ -n "$PR_NUM" ] && [ -n "$REF" ]; then
   echo "flow-review-exceptions.sh: pass --pr or --ref, not both" >&2; exit 2
 fi
-if [ -z "$PR_NUM" ] && [ -z "$REF" ]; then
+if [ -z "$PR_NUM" ] && [ -z "$REF" ] && [ "$BASE_OID_SET" = 0 ]; then
   echo "flow-review-exceptions.sh: --pr or --ref is required" >&2; exit 2
 fi
 if [ -n "$PR_NUM" ]; then
@@ -102,22 +131,27 @@ fi
 echo "ENCODING=a literal | inside a value is written %7C; a value that ends … was cut at 1000 characters"
 echo "EXCEPTIONS_PATH=$(one_line "$EXC_PATH")"
 
-if [ -n "$PR_NUM" ]; then
+if [ -n "$PR_NUM" ] || [ "$BASE_OID_SET" = 1 ]; then
   # The base branch is chosen by whoever opened the pull request
   # (`gh pr create --base <branch>`), so baseRefOid alone is NOT outside the
   # author control this design rests on: push a branch carrying your own
   # exceptions, target it, collect the exemptions, then retarget to the default
   # branch. The ref is trusted only when the base IS the repository default.
-  BASE_INFO=$(gh pr view "$PR_NUM" --repo "$REPO" --json baseRefOid,baseRefName --jq '"\(.baseRefOid) \(.baseRefName)"' 2>/dev/null)
-  if [ -z "$BASE_INFO" ]; then
-    # Distinct from an untrusted base: nothing was read, so nothing is known
-    # about what the author chose.
-    echo "STATE=unavailable"
-    echo "REASON=the pull request could not be read, so the base it targets is unknown"
-    exit 0
+  if [ "$BASE_OID_SET" = 1 ]; then
+    BASE_SHA=$BASE_OID
+    BASE_NAME=$BASE_REF
+  else
+    BASE_INFO=$(gh pr view "$PR_NUM" --repo "$REPO" --json baseRefOid,baseRefName --jq '"\(.baseRefOid) \(.baseRefName)"' 2>/dev/null)
+    if [ -z "$BASE_INFO" ]; then
+      # Distinct from an untrusted base: nothing was read, so nothing is known
+      # about what the author chose.
+      echo "STATE=unavailable"
+      echo "REASON=the pull request could not be read, so the base it targets is unknown"
+      exit 0
+    fi
+    BASE_SHA=${BASE_INFO%% *}
+    BASE_NAME=${BASE_INFO#* }
   fi
-  BASE_SHA=${BASE_INFO%% *}
-  BASE_NAME=${BASE_INFO#* }
   DEFAULT_NAME=$(gh repo view "$REPO" --json defaultBranchRef --jq '.defaultBranchRef.name' 2>/dev/null)
   if [ -z "$DEFAULT_NAME" ]; then
     echo "STATE=unavailable"
@@ -149,7 +183,24 @@ echo "EXCEPTIONS_REF=$BASE_SHA"
 # told apart by the protocol rather than by the wording of an error message,
 # which changes with the gh version and the locale. A 404 is the only absent;
 # 403, 5xx and a dead network are unreadable.
-RESP=$(gh api -i "repos/$REPO/contents/$EXC_PATH?ref=$BASE_SHA" 2>/dev/null)
+if [ "$BASE_OID_SET" = 1 ]; then
+  # The same response shape the contents API gives, built from git, so the one
+  # reader below reads both: 200 with the base64 content, or 404 when the
+  # commit has no such file. A commit that is not in this repository is
+  # neither: nothing can be read at it.
+  if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+    echo "STATE=unavailable"
+    echo "REASON=the base commit is not in this repository, so the exceptions file could not be read at it"
+    exit 0
+  fi
+  if git cat-file -e "$BASE_SHA:$EXC_PATH" 2>/dev/null; then
+    RESP=$(printf 'HTTP/2.0 200 OK\r\n\r\n{"content":"%s"}' "$(git cat-file blob "$BASE_SHA:$EXC_PATH" | base64 | tr -d '\n')")
+  else
+    RESP=$(printf 'HTTP/2.0 404 Not Found\r\n\r\n{"message":"Not Found"}')
+  fi
+else
+  RESP=$(gh api -i "repos/$REPO/contents/$EXC_PATH?ref=$BASE_SHA" 2>/dev/null)
+fi
 
 OUT=$(FLOW_RX_RESP="$RESP" PYTHONSAFEPATH=1 python3 - <<'PYEOF'
 # Keep the working directory (the repository) off sys.path before any other

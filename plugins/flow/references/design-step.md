@@ -16,6 +16,8 @@ structure is chosen once, on purpose, instead of one review finding at a time.
   content the user does not control, per `references/review-scope.md`). That fix is not made inside
   the loop: the cycle stops, the design step runs, and its record is updated before the fix.
 
+**In factory mode** the design step runs only in the factory's spec stage, which runs it on every spec run whatever the risk and writes a `## Design` section marked with the job's marker ([`flow-factory.md`](flow-factory.md)). At build, a `## Design` with this job's marker is the design: `/flow:start` runs no risk check and no design step.
+
 Why: when a risky change is designed inside review-fix loops, each fix settles one finding and opens
 the next, and the rule that would have ended it (an invariant, a boundary, a format) is written down
 only after several rounds. Writing it first lets the fixes follow it.

@@ -65,7 +65,9 @@ Check each commit against: `^(type)(scope)?: subject` format.
 ### Step 4: Validate Branch
 
 When the dispatch names a pull request, check its head branch, since the tree under review may be a
-detached worktree: `gh pr view <number> --json headRefName --jq .headRefName`. Otherwise:
+detached worktree: `gh pr view <number> --json headRefName --jq .headRefName`. When the dispatch gives
+the head branch itself (a factory review, which reads nothing about the pull request from GitHub),
+check that name and make no `gh pr view` call. Otherwise:
 
 ```bash
 git branch --show-current

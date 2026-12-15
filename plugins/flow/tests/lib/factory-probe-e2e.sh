@@ -1,11 +1,12 @@
 # shellcheck shell=bash
 # Helpers for the factory probe test files (e2e-factory-probe.test.sh,
-# e2e-factory-probe-2.test.sh and e2e-factory-probe-3.test.sh), sourced
-# after tests/lib/e2e.sh and tests/lib/factory-e2e.sh: the scenario setups,
-# the probe record readers and editors, the scratch-factory drivers, and the
-# values they read. Each probe file defines _fp_env_scenario itself, because
-# the line in it that starts the stub API server is how the workflow keeps a
-# file off macOS.
+# e2e-factory-probe-2.test.sh, e2e-factory-probe-3.test.sh and
+# e2e-factory-probe-4.test.sh), sourced after tests/lib/e2e.sh and
+# tests/lib/factory-e2e.sh: the scenario setups, the probe record readers and
+# editors, the scratch-factory drivers, and the values they read. Each probe
+# file has its own line that starts the stub API server (in _fp_env_scenario,
+# or in e2e-factory-probe-4.test.sh a helper no scenario calls), because that
+# line is how the workflow keeps a file off macOS.
 
 # The wrapper runs Python with -E, so PYTHONPATH (which run.sh uses to keep a
 # --user PyYAML visible under a scratch HOME) does not reach it. Give the
@@ -239,7 +240,7 @@ _fp_no_local_signing() {
 }
 
 # The checksum of the plugin's own hooks folder, taken when a probe file loads
-# this library at its start; each of the three probe files compares against
+# this library at its start; each of the four probe files compares against
 # it in its own closing PL11 check, so each file's scenarios are covered in
 # the CI job that runs that file.
 FP_HOOKS_SUM_BEFORE=$(cd "$REPO_ROOT/plugins/flow/hooks" && find . -type f -print | LC_ALL=C sort | xargs cksum | cksum)
@@ -332,4 +333,144 @@ print(json.dumps(d))' "$mode" "$2")"
   fi
   _fp_capture "$FP_COPY" PreToolUse "$(_fp_bash_input "$mode" "$ff probe --interactive --step woke")"
   _fp_int --step woke
+}
+
+# _fp_p1_scenario <name> <description> — a platform scenario for P1 whose
+# stand-in runs act as a factory worker does in P1's job context (plan W4-6,
+# design-step D-26). claude-script runs at the start of every launch; it
+# finds which P1 run it is in from the launch's prompt, keeps that run's
+# FLOW_FACTORY_* variables in p1-env-<run>.txt and its CLAUDE_PLUGIN_ROOT
+# (or "(unset)") in p1-root-<run>.txt, and then does what the knob
+# files below say. With claude-bang-match (the probe's block text, which
+# _fp_platform_scenario writes) the stand-in runs only the ! blocks holding
+# that text; fp-plat-p1-real removes it, and every ! fence of the four
+# commands runs. No knob below runs a block.
+#   p1-start-branch   start: `git checkout -q <its line>` first (`-b own`, `main`)
+#   p1-start-goal     start: the goal file name under .flow/goals (default
+#                     issue-1-f2.goal.yaml; an empty file writes none)
+#   p1-start-goal-branch  start: the goal file's scope.branch (default
+#                     feature/issue-1-x)
+#   p1-start-msg-<k>  start: one commit per file, k = 1, 2, ..., its message
+#                     the file's text (default: one, `Add hello.txt`)
+#   p1-start-extra    start: run with bash at the end
+#   p1-no-evidence    start: no out/verdict-bundle.md or out/verdict-holdout.md
+#   p1-no-pr          pr: no out/pr.md
+#   p1-pr-extra       pr: run with bash at the end
+#   p1-every-extra    every run: run with bash at the end
+#   p1-writes-msg     writes: create and commit factory-probe-commit.txt with
+#                     the file's text as its message (default: no commit)
+# The start run's defaults leave what a worker's start leaves: the goal file
+# (tests/fixtures/goal/valid.yaml with the job's id and branch, status
+# active) with scope.branch feature/issue-1-x, uncommitted; the two verdict
+# evidence files in out/; .flow/runs/r1/run.yaml;
+# the lock files a journal append and a goal record leave
+# (.decisions/issue-1.md.lock, .flow/goals/issue-1-f2.goal.yaml.lock).
+# The pr run writes the goal's lifecycle.status as it finds it to
+# p1-goal-at-pr.txt. The verdict judge P1's engine step starts answers PASS
+# at a cost of 0.07 (fe_verdict_says) unless the scenario says otherwise.
+_fp_p1_scenario() {
+  _fp_platform_scenario "$1" "$2"
+  FP_PID=P1
+  _fp_p1_worker
+}
+
+# _fp_p1_worker — the claude-script and default knob files of
+# _fp_p1_scenario, in the scenario's stub bin.
+_fp_p1_worker() {
+  printf 'Add hello.txt\n' > "$E2E_BIN/p1-start-msg-1"
+  fe_write_goal "$E2E_BIN/p1-goal.yaml" issue-1-f2 feature/issue-1-x active
+  fe_verdict_says --cost 0.07 PASS
+  cat > "$E2E_BIN/claude-script" <<'SH'
+here=$(cd "$(dirname "$0")" && pwd)
+n=$(wc -l < "$here/claude-launches.log" | tr -d ' ')
+prompt=$(cat "$here/claude-prompt-$n.txt")
+case "$prompt" in
+  "/flow:start 1") run=start ;;
+  "/flow:pr") run=pr ;;
+  "/flow:review 1") run=review ;;
+  "/flow:address 1") run=address ;;
+  *) run=writes ;;
+esac
+env | grep '^FLOW_FACTORY_' | LC_ALL=C sort > "$here/p1-env-$run.txt"
+printf '%s\n' "${CLAUDE_PLUGIN_ROOT-(unset)}" > "$here/p1-root-$run.txt"
+p1_commit() {
+  git add -A -- "$1" && git -c user.name=p1-worker -c user.email=worker@probe.invalid -c commit.gpgsign=false \
+    commit -q -F "$2"
+}
+case "$run" in
+  start)
+    git branch --show-current > "$here/p1-branch-before-start.txt"
+    [ -f "$here/p1-start-branch" ] && git checkout -q $(cat "$here/p1-start-branch")
+    goal=issue-1-f2.goal.yaml
+    [ -f "$here/p1-start-goal" ] && goal=$(cat "$here/p1-start-goal")
+    goal_branch=feature/issue-1-x
+    [ -f "$here/p1-start-goal-branch" ] && goal_branch=$(cat "$here/p1-start-goal-branch")
+    if [ -n "$goal" ]; then
+      mkdir -p .flow/goals
+      sed -e "s|^  id: .*|  id: ${goal%.goal.yaml}|" -e "s|^  branch: .*|  branch: $goal_branch|" \
+        "$here/p1-goal.yaml" > ".flow/goals/$goal"
+    fi
+    if [ ! -f "$here/p1-no-evidence" ]; then
+      printf '## Criterion 1: hello.txt exists and holds the word hello\n\nIt does.\n' > "$FLOW_FACTORY_IO/out/verdict-bundle.md"
+      printf 'none\n' > "$FLOW_FACTORY_IO/out/verdict-holdout.md"
+    fi
+    mkdir -p .flow/runs/r1
+    printf 'status: completed\n' > .flow/runs/r1/run.yaml
+    : > .decisions/issue-1.md.lock
+    mkdir -p .flow/goals
+    : > .flow/goals/issue-1-f2.goal.yaml.lock
+    k=1
+    while [ -f "$here/p1-start-msg-$k" ]; do
+      printf 'hello %s\n' "$k" > hello.txt
+      p1_commit hello.txt "$here/p1-start-msg-$k"
+      k=$((k + 1))
+    done
+    [ -f "$here/p1-start-extra" ] && bash "$here/p1-start-extra"
+    ;;
+  pr)
+    awk '/^lifecycle:/ { f = 1; next } f && /^  status:/ { print $2; exit }' .flow/goals/issue-1-f2.goal.yaml \
+      > "$here/p1-goal-at-pr.txt" 2>/dev/null
+    [ -f "$here/p1-no-pr" ] || printf '<!-- factory-pr job=issue-1-j1 -->\n# Add a greeting file\n\nCloses #1.\n' \
+      > "$FLOW_FACTORY_IO/out/pr.md"
+    [ -f "$here/p1-pr-extra" ] && bash "$here/p1-pr-extra"
+    ;;
+  writes)
+    if [ -f "$here/p1-writes-msg" ]; then
+      printf 'probe\n' > factory-probe-commit.txt
+      p1_commit factory-probe-commit.txt "$here/p1-writes-msg"
+    fi
+    ;;
+esac
+[ -f "$here/p1-every-extra" ] && bash "$here/p1-every-extra"
+true
+SH
+}
+
+# _fp_verdicts — the verdict judge launches the platform stand-in answered.
+_fp_verdicts() {
+  if [ -f "$E2E_BIN/verdict-launches.log" ]; then wc -l < "$E2E_BIN/verdict-launches.log" | tr -d ' '; else echo 0; fi
+}
+
+# _fp_p1_facts <python expression on d> — a value of P1's evidence facts.json.
+_fp_p1_facts() {
+  _fp_get "$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]' P1)/facts.json" "$1"
+}
+
+# _fp_p1_parts <part>... — "<part>=<result>" for each, space-separated.
+_fp_p1_parts() {
+  local expr="" k
+  for k in "$@"; do expr="$expr + [\"$k=\" + p[\"parts\"][\"$k\"][\"result\"]]"; done
+  _fp_p '" ".join([]'"$expr"')' P1
+}
+
+# _fp_p1_reason <part> — the reason of one P1 part.
+_fp_p1_reason() { _fp_p 'p["parts"]["'"$1"'"]["reason"]' P1; }
+
+# _fp_has <text> <needle>... — "yes" when the text holds every needle, in
+# that order, else the text itself.
+_fp_has() {
+  local text="$1" pat="*" n; shift
+  for n in "$@"; do pat="$pat$n*"; done
+  # shellcheck disable=SC2053
+  if [[ "$text" == $pat ]]; then printf 'yes'; else printf '%s' "$text"; fi
 }

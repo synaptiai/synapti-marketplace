@@ -186,6 +186,8 @@ case "$args" in
   "pr view "*" --json headRefName,headRefOid") n=${args#pr view }; f=pr-head-${n%% *} ;;
   # bin/flow-pr-feedback.sh's review list.
   "pr view "*" --json reviews") n=${args#pr view }; f=pr-reviews-${n%% *} ;;
+  # bin/flow-pr-linked-issue.sh's list of the issues the pull request closes.
+  "pr view "*" --json closingIssuesReferences") n=${args#pr view }; f=pr-closing-${n%% *} ;;
   # Each is keyed on the values the guard passes, so a call that asks about
   # another branch, or compares the two commits the other way round, has no
   # fixture: protection-<branch>, rules-<branch>, merged-prs-<head>-<base>
@@ -392,6 +394,7 @@ e2e_judge_says() {
 # user, auth, repo, prs, issue-<n>, reviews-<pr>, comments-<pr>, pull-comment-<id>
 # (one pull request review comment), pull-comments-<pr> (a pull request's
 # inline review comments), pr-reviews-<pr> (gh pr view <pr> --json reviews),
+# pr-closing-<pr> (gh pr view <pr> --json closingIssuesReferences),
 # reply-<id> (the answer to a reply posted
 # in the thread of comment <id>; the posted text is appended to
 # $E2E_GH/reply-<id>.posted), pr-<n> (gh pr view <n> with its checks),

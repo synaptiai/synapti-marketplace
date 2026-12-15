@@ -194,11 +194,18 @@
       "intake": {
         "maxRounds": 3
       },
+      "spec": {
+        "maxRounds": 3
+      },
+      "specApproval": "high",
+      "resolve": {
+        "nonTrivial": "park"
+      },
       "worker": {
         "extraEnv": [],
         "allowedHosts": [],
         "stages": {
-          "spec": {"maxBudgetUsd": 5, "timeoutSeconds": 1800, "allowedTools": ["Bash", "Read", "Write", "Edit", "Glob", "Grep", "Agent", "Task", "Skill", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"]},
+          "spec": {"maxBudgetUsd": 5, "timeoutSeconds": 1800, "allowedTools": ["Bash", "Read", "Write", "Glob", "Grep", "Skill"]},
           "build": {"maxBudgetUsd": 20, "timeoutSeconds": 3600, "allowedTools": ["Bash", "Read", "Write", "Edit", "Glob", "Grep", "Agent", "Task", "Skill", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"]},
           "open_pr": {"maxBudgetUsd": 5, "timeoutSeconds": 1800, "allowedTools": ["Bash", "Read", "Write", "Edit", "Glob", "Grep", "Agent", "Task", "Skill", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"]},
           "review": {"maxBudgetUsd": 10, "timeoutSeconds": 1800, "allowedTools": ["Bash", "Read", "Write", "Edit", "Glob", "Grep", "Agent", "Task", "Skill", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"]},

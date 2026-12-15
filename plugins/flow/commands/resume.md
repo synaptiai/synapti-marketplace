@@ -33,11 +33,19 @@ Which questions reach the person ([`references/ask-policy.md`](../references/ask
 printf '%s\n' "### Ask Policy"
 FLOW_ROOT="$(__fr="${CLAUDE_PLUGIN_ROOT:-}";[ -x "$__fr/bin/cascade-resolve.sh" ]||__fr=$({ printf '%s\n' plugins/flow;ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/synapti-marketplace/flow/*/ 2>/dev/null|sort -Vr;printf '%s\n' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/marketplaces/synapti-marketplace/plugins/flow"; }|while read -r __p;do [ -x "${__p%/}/bin/cascade-resolve.sh" ]&&{ printf '%s\n' "${__p%/}";break;};done);printf '%s\n' "$__fr")"
 # Settings that cannot be read leave the policy attended: a person is there.
-ASK_POLICY=$("$FLOW_ROOT/bin/flow-ask-policy.sh" 2>/dev/null) || ASK_POLICY=attended
+# In a factory worker nobody is: autonomous only for a valid job context.
+ASK_POLICY=$("$FLOW_ROOT/bin/flow-ask-policy.sh" 2>/dev/null) || {
+  if [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ]; then ASK_POLICY=attended
+  elif [ "$("$FLOW_ROOT/bin/flow-worker-mode.sh" 2>/dev/null < /dev/null)" = FACTORY_MODE=on ]; then ASK_POLICY=autonomous
+  else ASK_POLICY=halt; fi
+}
 printf '%s\n' "ASK_POLICY=$ASK_POLICY"
+if [ "$ASK_POLICY" = halt ]; then printf '%s\n' "factory context invalid; stopping"; fi
 # ASK_POLICY_BLOCK_END
 true
 ```
+
+`ASK_POLICY=halt`: stop the command here and print the reason line; run no further step.
 
 ## Pre-flight
 
@@ -294,13 +302,23 @@ if [ "$Q_RC" -ne 0 ]; then
 elif [ -z "$Q_LIST" ]; then
   printf '%s\n' "STATE=none"
 else
+  # Read before any question is shown: in a factory worker whose job
+  # context is not valid the policy is halt, and the block stops here.
+  Q_POLICY=$("$FLOW_ROOT/bin/flow-ask-policy.sh" 2>/dev/null) || {
+    if [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ]; then Q_POLICY=attended
+    elif [ "$("$FLOW_ROOT/bin/flow-worker-mode.sh" 2>/dev/null < /dev/null)" = FACTORY_MODE=on ]; then Q_POLICY=autonomous
+    else Q_POLICY=halt; fi
+  }
+  if [ "$Q_POLICY" = halt ]; then
+    printf '%s\n' "ASK_POLICY=halt" "factory context invalid; stopping"
+    exit 0
+  fi
   printf '%s\n' "STATE=open"
   printf '%s\n' "$Q_LIST" | sed 's/^/QUESTION=/'
   # How each one is asked: with the class it was stored with, under the ask
   # policy of this session (references/ask-policy.md). A default is not asked
   # under the autonomous policy; a record with no class is never lifted past
   # it, so it is shown and left open.
-  Q_POLICY=$("$FLOW_ROOT/bin/flow-ask-policy.sh" 2>/dev/null) || Q_POLICY=attended
   printf '%s\n' "$Q_LIST" | while IFS='|' read -r Q_ID Q_STATE Q_CLASS Q_REST; do
     case "$Q_CLASS" in
       decision|permission) Q_HOW="flow:$Q_CLASS" ;;
@@ -312,6 +330,8 @@ else
 fi
 # RESUME_QUESTIONS_BLOCK_END
 ```
+
+`ASK_POLICY=halt`: stop the command here and print the reason line; run no further step.
 
 [ask: decision] [ask: permission] [ask: default] With `STATE=open`, show each question in the report (Step 4) with `bin/flow-question.sh get <id> --prompt`, and make the next safe action answering the blocking one, the way its `ASK=<id>|<how>` line says, which is the class it was stored with: `flow:decision` or `flow:permission` — ask it with `AskUserQuestion` when the session can, passing that as `metadata.source`; `ask` (a default, or a record with no class, while attended) — ask it with no `metadata`; `take-recommendation` (a default under `ASK_POLICY=autonomous`) — do not ask: record option 1 with `bin/flow-question.sh answer <id> --choice 1 --by recommendation --journal` and list it in the summary; `leave-open` (a record with no class under `ASK_POLICY=autonomous`) — do not ask and do not answer it: show it as waiting for a person. Record an answer the person gave with `bin/flow-question.sh answer <id> --choice <n> --journal`.
 

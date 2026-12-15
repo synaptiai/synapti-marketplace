@@ -1,0 +1,4 @@
+{"argv": ["gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"], "answered": true}
+{"argv": ["gh", "auth", "status"], "answered": true}
+{"argv": ["gh", "repo", "view", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"], "answered": true}
+{"argv": ["gh", "issue", "view", "1", "--json", "state", "--jq", ".state"], "answered": true}

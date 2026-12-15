@@ -826,6 +826,39 @@ artifacts:
   result: achieved
   evidence_bundle: .flow/runs/2026-11-24T080439Z-issue-356
   failures: none
+- type: workflow-run
+  captured_at: '2026-12-04T19:49:42Z'
+  workflow: start-issue
+  run_id: 2026-11-24T080439Z-issue-356
+  status: completed
+- type: workflow-run
+  captured_at: '2026-12-04T19:49:57Z'
+  workflow: merge-pr
+  run_id: 2026-12-04T194854Z-merge-pr-384
+  status: active
+- type: escalation-asked
+  captured_at: '2026-12-04T19:50:04Z'
+  question_id: q-20261204T195004Z-3ab726
+  blocking: 'yes'
+  class: permission
+  command: /flow:merge 384
+  situation:
+  - 'PR #384 at 977da4d0: 25 checks passed'
+  - mergeable
+  - ledger clear
+  - goal achieved
+  - description current
+  - linked run completed
+- type: escalation-resolved
+  captured_at: '2026-12-04T19:50:36Z'
+  escalation_field: options
+  outcome: Squash-merge and delete the branch
+  question_id: q-20261204T195004Z-3ab726
+- type: workflow-run
+  captured_at: '2026-12-04T19:52:09Z'
+  workflow: merge-pr
+  run_id: 2026-12-04T194854Z-merge-pr-384
+  status: completed
 ---
 
 ## Specification

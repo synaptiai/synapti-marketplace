@@ -116,6 +116,7 @@ An escalation is a record with an id and a status, not only a live tool call, so
    - `Blocking: yes` — stop the pipeline. The final reply says the run is waiting and names the question id; `/flow:status` and `/flow:resume` show it, and whoever answers it records the answer with `answer`.
    - `Blocking: soft` — go on with the recommended option and record that with `answer <id> --choice 1 --by recommendation --journal`. The pull request body lists it under `## Decisions taken on a recommendation` (`/flow:pr` reads them with `flow-question.sh list --status answered --issue N`).
    - `Blocking: no` — record it the same way as `soft`; it is not listed in the pull request body.
+   - **In a factory worker** (any of `FLOW_FACTORY_JOB`, `FLOW_FACTORY_DIRECTIVE` or `FLOW_FACTORY_IO` set; [`flow-factory.md`](flow-factory.md)), `--issue N` is required, and `flow-question.sh add` refuses without it. `Blocking: yes` means `flow-question.sh add --journal --issue N ... --blocking yes`, then `flow-factory.sh await <qid>` in a loop: `WAITING` means call it again, `ANSWERED <choice> <text>` gives the answer, and the worker stops only on `PARK`. A decision or permission site with no Blocking level counts as `yes`. `soft` and `no` are recorded as above. [ask: none]
 
 ## Anti-patterns
 

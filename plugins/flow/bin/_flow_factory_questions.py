@@ -423,8 +423,8 @@ def scan(paths, job, only=None):
 
 def _raisable(job, rec):
     """T:events.question_stored: a Blocking: yes question of the job's issue
-    that is still open."""
-    return rec.get("blocking") == "yes" and rec.get("issue") == job.get("issue") and rec.get("status") == "open"
+    that is still open (ff.question_blocking: also an unquoted yes)."""
+    return ff.question_blocking(rec) and rec.get("issue") == job.get("issue") and rec.get("status") == "open"
 
 
 def validate_hint(paths, job, qid):
@@ -780,7 +780,7 @@ def unanswered(paths, job, at_start):
         return None, store.unreadable
     bad = set()
     for qid, rec in store.records.items():
-        if rec.get("blocking") != "yes" or rec.get("issue") != job.get("issue") \
+        if not ff.question_blocking(rec) or rec.get("issue") != job.get("issue") \
                 or rec.get("status") not in ("open", "answered"):
             continue
         if isinstance(at_start, list) and qid in at_start:

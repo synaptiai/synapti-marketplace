@@ -53,7 +53,7 @@ A transition to the same status (`active → active`) is accepted by the helper 
 
 The helper rejects these with exit 1 and a stderr explanation:
 
-- `terminal → any` — once `achieved`, `failed`, or `cancelled`, the goal is immutable. New work takes a new goal, not a transition: `bin/flow-goal-record.sh --create` replaces a `failed` or `cancelled` goal with a new one under the same id (so `/flow:goal clear` and then `/flow:start` works), and refuses to replace an `achieved` goal, whose file is removed first or whose id the new goal does not reuse.
+- `terminal → any` — once `achieved`, `failed`, or `cancelled`, the goal is immutable. New work takes a new goal, not a transition: `bin/flow-goal-record.sh --create` replaces a `failed` or `cancelled` goal with a new one under the same id (so `/flow:goal clear` and then `/flow:start` works), and refuses to replace an `achieved` goal, whose file is removed first or whose id the new goal does not reuse. In factory mode, `/flow:start` removes an achieved goal under the job's goal id with `bin/flow-goal-record.sh --remove-achieved --goal-id <id>`, which removes it only for a worker of a valid job, under that job's goal id, when the goal's status is `achieved`.
 - `active → draft` — no going back to draft.
 - `blocked → achieved` — must pass through `active` first, which forces an evaluation step.
 - `waiting_for_* → achieved | failed | blocked` — resume to `active` first.

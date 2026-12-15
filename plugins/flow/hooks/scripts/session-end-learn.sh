@@ -19,7 +19,8 @@
 #      it probes).
 #
 # The flag is <user home>/.claude/flow-learn-pending. In a flow factory worker
-# (FLOW_FACTORY_JOB set and not empty) it is written in the job's state folder
+# (any of FLOW_FACTORY_JOB, FLOW_FACTORY_DIRECTIVE or FLOW_FACTORY_IO set and
+# not empty) it is written in the job's state folder
 # instead, FLOW_STATE_DIR as bin/cascade-resolve.sh --state-dir accepts it, so
 # a worker never writes in the person's home folder. When that folder cannot
 # be used there (FLOW_STATE_DIR unset or refused, the folder missing, or a
@@ -126,7 +127,7 @@ if [ "$PENDING" = "0" ] && [ -x "$MINER" ] && _transcripts_enabled; then
   [ -n "$FOUND" ] && PENDING=1
 fi
 
-if [ "$PENDING" = "1" ] && [ -n "${FLOW_FACTORY_JOB:-}" ]; then
+if [ "$PENDING" = "1" ] && [ -n "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ]; then
   # A factory worker: the job's state folder or nothing. When FLOW_STATE_DIR
   # is unset or refused, the resolver prints its default under the user's
   # home, so an answer in the home's .claude folder is not the job's state

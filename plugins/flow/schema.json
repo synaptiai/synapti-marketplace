@@ -920,6 +920,38 @@
                 }
               }
             },
+            "spec": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "The spec stage.",
+              "properties": {
+                "maxRounds": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "default": 3,
+                  "description": "Spec rounds a job may take before it parks for a person (a round is one spec draft). A value below 1 or not an integer reads as 3."
+                }
+              }
+            },
+            "specApproval": {
+              "type": "string",
+              "enum": ["high", "all"],
+              "default": "high",
+              "description": "Which specs wait for a person's approval before the build: high, a spec whose effective risk is high (the intake judge said high, or the risk check printed RISK=high or RISK=unknown); all, every spec. Any other value reads as high."
+            },
+            "resolve": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "The resolve stage.",
+              "properties": {
+                "nonTrivial": {
+                  "type": "string",
+                  "enum": ["park", "soft"],
+                  "default": "park",
+                  "description": "How /flow:resolve in a factory worker stores its question about a conflict that is not trivial: park stores it Blocking: yes, so the worker waits for an answer or the job parks for a person; soft stores a semantic or structural conflict's question Blocking: soft, and the worker goes on with the recommended resolution. Any other value reads as park."
+                }
+              }
+            },
             "judges": {
               "type": "object",
               "additionalProperties": false,
@@ -1023,16 +1055,9 @@
                             "Bash",
                             "Read",
                             "Write",
-                            "Edit",
                             "Glob",
                             "Grep",
-                            "Agent",
-                            "Task",
-                            "Skill",
-                            "TaskCreate",
-                            "TaskUpdate",
-                            "TaskList",
-                            "TaskGet"
+                            "Skill"
                           ],
                           "description": "The tools the worker may use in this stage (--allowedTools)."
                         }

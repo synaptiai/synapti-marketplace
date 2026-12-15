@@ -33,9 +33,10 @@
 #        orphan group, or --json and --brief disagree with the text form; or
 #        takes a directive reached through a J/directives that is a symbolic
 #        link as running, and so hides a spent budget
-#   PS10 context --mode gives on with a failed check, or invalid with every
-#        check holding; or reads the lease through a J/directives that is a
-#        symbolic link
+#   PS10 context --mode gives on with a failed check of design-step D-03, or
+#        invalid with every check holding; or reads the lease through a
+#        J/directives that is a symbolic link; or still needs the lease's
+#        claude as an ancestor (D-03 keeps no ancestor check)
 #   PS11 the enabled gate covers the wrong subcommands (A.3)
 #   PS12 status from a worker's clone reads the clone's own factory folder
 #   PS13 a rebuilt job differs from the live one it replaces: a field a
@@ -80,7 +81,7 @@
 #        or reads the log of a job folder that is a symbolic link, or is
 #        reached through one, and asks the person before refusing it
 #
-# PS_ONLY=<id> (PS1 ... PS19) runs only that scenario.
+# PS_ONLY=<id> or "<id> <id> ..." (PS1 ... PS19) runs only those scenarios.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -90,7 +91,11 @@
 # shellcheck source=lib/factory-e2e.sh
 source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh"
 
-ps_run() { [ -z "${PS_ONLY:-}" ] || [ "$PS_ONLY" = "$1" ]; }
+_ps_ran=" "
+ps_run() {
+  [ -z "${PS_ONLY:-}" ] || case " $PS_ONLY " in *" $1 "*) ;; *) return 1 ;; esac
+  _ps_ran="$_ps_ran$1 "
+}
 
 PS_T0="2026-11-16T00:00:00Z"
 PS_CALLER='{"pid":4242,"start":"Mon Nov 16 00:00:00 2026","ancestry":[4242,1]}'
@@ -558,7 +563,13 @@ PS_RECORD_EDITS="d['groups']['interactive']['keyed_on']['claude_version'] = '2.1
 fe_enable
 fe_job 7 needs_human "d['reason'] = 'attempts_exhausted'; d['blocked_stage'] = 'build'"
 fe_job 8 build "d['vouch_at'] = '2026-11-16T00:00:00Z'; d['directive'] = 'issue-8-j1-build-1'"
-fe_directive issue-8-j1-build-1
+# The worker that stored the question is still the job's run: its directive
+# was made now and has no result and no revoked lease, so it is open and no
+# pass relaunches the stage (1a's directive_open, as NX27 seeds it). With
+# an old directive and no lease, a pass sees a lost run and, now that 1d
+# ships build.prompt.md, launches build-2, and the question belongs to a
+# directive that is no longer current.
+fe_directive issue-8-j1-build-1 "d['created_at'] = __import__('time').strftime('%Y-%m-%dT%H:%M:%SZ', __import__('time').gmtime())"
 mkdir -p "$PS_F/jobs/issue-8/questions" "$PS_F/jobs/issue-8/pending"
 jq -n --arg q "$PS_QA" '{job: "issue-8-j1", id: $q, text: "Which port?", stage: "build", directive: "issue-8-j1-build-1",
   hold: null, held_since: null, polls: 0, poll_bytes: 0, answer_event: null}' > "$PS_F/jobs/issue-8/questions/$PS_QA.json"
@@ -823,7 +834,7 @@ ps_ctx_script() {
   local file="$1" lease="$2" body="$3"
   mkdir -p "$E2E_DIR/w"
   {
-    printf 'W=%q\nR=%q\nLEASE=%q\nME=%q\nMAIN=%q\n' "$PS_W" "$E2E_DIR/w" "$lease" "$(basename -- "$file")" "$PS_MAIN"
+    printf 'W=%q\nR=%q\nLEASE=%q\nME=%q\nMAIN=%q\nIO=%q\n' "$PS_W" "$E2E_DIR/w" "$lease" "$(basename -- "$file")" "$PS_MAIN" "$PS_IO"
     cat <<'SH'
 i=0
 until [ "$(jq -r '.launcher_pid // empty' "$LEASE" 2>/dev/null)" = "$PPID" ]; do
@@ -838,7 +849,7 @@ run_in() {
 }
 ctx() {
   local tag="$1" cwd="$2"; shift 2
-  run_in "$tag" "$cwd" FLOW_FACTORY_JOB=issue-7-j1 FLOW_FACTORY_DIRECTIVE=issue-7-j1-build-1 FLOW_FACTORY_MAIN="$MAIN" \
+  run_in "$tag" "$cwd" FLOW_FACTORY_JOB=issue-7-j1 FLOW_FACTORY_DIRECTIVE=issue-7-j1-build-1 FLOW_FACTORY_IO="$IO" FLOW_FACTORY_MAIN="$MAIN" \
     FLOW_FACTORY_JOB_KEY=issue-7-j1 FLOW_FACTORY_ISSUE=7 FLOW_FACTORY_BRANCH=feature/issue-7-x-2 \
     FLOW_FACTORY_GOAL_ID=issue-7-f2 "$@" "$W" context --mode
 }
@@ -853,14 +864,18 @@ SH
 ps_out() { printf '%s %s' "$(cat "$E2E_DIR/w/$1.rc" 2>/dev/null || echo none)" "$(tr '\n' ' ' < "$E2E_DIR/w/$1.out" 2>/dev/null | sed 's/ $//')"; }
 
 fe_new ps10-context-mode
-# Source: design factory_mode_in_commands L5-L10 (the one list of checks);
-# e2e_tests L38; plan T12 cmd_context; plan 2.4 (a worker's status reads the F
-# its launcher names).
-e2e_describe "job 7 in build with its clone, below a fake launcher of issue-7-j1-build-1; hand leases build-2 (live) and build-3 (revoked) copied from it; a second fake launcher of issue-8-j1-build-1 runs one check with job 7's values"
+# Source: design-step D-03 (the checks and their names, in order: variables,
+# job_key, factory_dir, job, io, lease, worktree/toplevel, then the four
+# values; the lease must name the job's current directive; no ancestor
+# check, so a caller below another launcher with job 7's values and cwd is
+# on); e2e_tests L38; plan T12 cmd_context; plan 2.4 (a worker's status reads
+# the F its launcher names).
+e2e_describe "job 7 in build with its clone, its current directive issue-7-j1-build-1, below a fake launcher of issue-7-j1-build-1; hand leases build-2 (live) and build-3 (revoked) copied from it; a second fake launcher of issue-8-j1-build-1 runs one check with job 7's values"
 ps_seed
-fe_job 7 build
+fe_job 7 build "d['directive'] = 'issue-7-j1-build-1'"
 fe_job_clone 7
 PS_WT=$(ps_jq "$PS_J/job.json" .worktree)
+PS_IO=$(ps_jq "$PS_J/job.json" .io_dir)
 PS_MAIN=$(cd "$E2E_REPO" && pwd -P)
 _fe_in_scratch git clone -q "$E2E_REPO" "$E2E_DIR/other" >/dev/null 2>&1
 PS_OTHER=$(cd "$E2E_DIR/other" && pwd -P)
@@ -908,22 +923,25 @@ for PS_TAG in on branch issue main directive cwd lease2 revoked notbelow linked 
 done
 if ps_run PS10; then
 e2e_expect_equal "0 FACTORY_MODE=on" "$(ps_out on)" "(a) every check holds"
-e2e_expect_equal "0 FACTORY_MODE=on" "$(ps_out lease2)" "(a) a second live lease naming its directive, same claude"
+e2e_expect_equal "0 FACTORY_MODE=invalid" "$(ps_out lease2)" "(b) a second live lease naming its directive, which is not the job's current one"
 e2e_expect_equal "0 FACTORY_MODE=invalid" "$(ps_out branch)" "(b) FLOW_FACTORY_BRANCH differs from job.json"
 e2e_expect_equal "0 FACTORY_MODE=invalid" "$(ps_out issue)" "(b) FLOW_FACTORY_ISSUE differs from job.json"
 e2e_expect_equal "0 FACTORY_MODE=invalid" "$(ps_out main)" "(b) FLOW_FACTORY_MAIN names another checkout"
 e2e_expect_equal "0 FACTORY_MODE=invalid" "$(ps_out directive)" "(b) FLOW_FACTORY_DIRECTIVE names a directive with no lease"
 e2e_expect_equal "0 FACTORY_MODE=invalid" "$(ps_out cwd)" "(b) the cwd is not the job clone"
 e2e_expect_equal "0 FACTORY_MODE=invalid" "$(ps_out revoked)" "(b) the lease is revoked"
-e2e_expect_equal "0 FACTORY_MODE=invalid" "$(ps_out notbelow)" "(b) not below the lease's claude pid"
+# D-03 keeps no ancestor check: a process below another launcher, with job
+# 7's values, in job 7's clone and with job 7's lease live, is on (D-03's
+# residual: the binding outside the sandbox rests on checks 6-8).
+e2e_expect_equal "0 FACTORY_MODE=on" "$(ps_out notbelow)" "(a) not below the lease's claude pid (no ancestor check)"
 # Journal wave 3 (linked folders): a J/directives that is a symbolic link is
 # treated as not found, so its lease is not read. The copy behind the link
 # holds the same live lease, so a read through it would give on.
 e2e_expect_equal "0 FACTORY_MODE=invalid" "$(ps_out linked)" "(b) J/directives is a symbolic link to a copy holding the live lease"
 # Each case fails on its own check, so no case passes because another check
 # happens to fail.
-for PS_PAIR in branch:FLOW_FACTORY_BRANCH issue:FLOW_FACTORY_ISSUE main:main directive:lease cwd:toplevel \
-    revoked:lease notbelow:claude_ancestor linked:lease; do
+for PS_PAIR in branch:FLOW_FACTORY_BRANCH issue:FLOW_FACTORY_ISSUE main:factory_dir directive:lease cwd:toplevel \
+    revoked:lease lease2:lease linked:lease; do
   e2e_expect_equal "flow-factory.sh context: check failed: ${PS_PAIR#*:}" "$(cat "$E2E_DIR/w/${PS_PAIR%%:*}.err" 2>/dev/null)" "(b) ${PS_PAIR%%:*}: the check named on stderr"
 done
 fi
@@ -1125,9 +1143,10 @@ e2e_expect_equal 0 "$E2E_RC" "pass 3 exit status ($E2E_ERR)"
 fe_gh api_repos_flow-e2e_scratch_pulls_12 "{\"state\":\"open\",\"merged\":false,\"merged_at\":null,\"head\":{\"sha\":\"$PS_B40\"}}"
 # No default_unbuilt: an unbuilt fact has no value, as without the seam, so
 # github_change in needs_human is blocked and the change stays pending. The
-# one fact named is a 1d fact that pair does not read (plan 1c B12 made the
-# 1c fact named here before a built one, which a seam may not give).
-printf '%s\n' '{"unbuilt": {"*": {"spec_approval_required": false}}}' > "$E2E_DIR/blocking.json"
+# one fact named is a 1e fact that pair does not read (plan 1c B12 made the
+# 1c fact named here before a built one, and plan W3-2 the 1d one after it,
+# which a seam may not give).
+printf '%s\n' '{"unbuilt": {"*": {"gate_pass": false}}}' > "$E2E_DIR/blocking.json"
 fe_e "$E2E_DIR/blocking.json" next --executor headless
 e2e_expect_equal 0 "$E2E_RC" "pass 4 exit status ($E2E_ERR)"
 e2e_expect_equal "39ld 66b 39ld 66b 43o" "$(ps_rows)" "rows of the live job"
@@ -2000,6 +2019,21 @@ fe_person_terminal issue-8-j1 "$PS_W" answer "$QB" --choice 1
 e2e_expect_equal 3 "$E2E_RC" "not blocked: exit status"
 e2e_expect_line "ANSWER_REFUSED=question_not_waiting job=issue-8-j1 qid=$QB state=needs_human waiting=none"
 e2e_expect_equal 0 "$(ps_pending_count 8)" "not blocked: pending files of job 8"
+fi
+
+# An id that names no scenario is reported in a scenario of its own, so the
+# failure has an artifact to go to even when no scenario ran.
+_ps_unknown=""
+for _ps_id in ${PS_ONLY:-}; do
+  case "$_ps_ran" in *" $_ps_id "*) ;; *) _ps_unknown="$_ps_unknown $_ps_id" ;; esac
+done
+if [ -n "$_ps_unknown" ]; then
+  _flow_test_begin "PS_ONLY names only scenarios of this file"
+  e2e_new ps-only-unknown-id
+  e2e_describe "PS_ONLY='${PS_ONLY}' names ids that are not scenarios of this file:$_ps_unknown"
+  for _ps_id in $_ps_unknown; do
+    _e2e_result fail "PS_ONLY names $_ps_id, which is not a scenario of this file"
+  done
 fi
 
 _flow_test_summary

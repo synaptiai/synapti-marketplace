@@ -110,6 +110,8 @@ The two must agree, and a reader is the dangerous one to get wrong. A reader tha
 
 The journal is the source of truth. A journal section is reused verbatim only when all four subsections are present AND the issue has not been updated since the journal was last written (`git log -1 --format=%cd <journal dir>/issue-{N}.md` versus the issue's `updatedAt` from `gh issue view --json updatedAt`). Otherwise the skill fills only the missing or stale elements — it never re-prompts for elements the journal already holds.
 
+In factory mode the `updatedAt` rule is not applied. A `## Specification`, `## Factory criteria` or `## Design` section counts as present only when its first non-blank line after the heading is `<!-- flow-factory job=<job key> -->` for the running job; any other section counts as absent. The spec stage rewrites all three sections with that marker on every run. Which issue text the spec was drafted from is named by the job's `issue_digest` in its `job.json`, the digest of the issue text the job last read. See [`flow-factory.md`](flow-factory.md).
+
 ## Anti-patterns
 
 - "The acceptance criteria are enough": criteria scope WHAT; the elements scope IS NOT, FAILS HOW, WHICH SCHEMAS, WRONG WHERE.

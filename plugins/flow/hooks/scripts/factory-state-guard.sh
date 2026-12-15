@@ -10,8 +10,8 @@
 #   - Otherwise the main checkout of the payload's cwd (the parent of the
 #     common git directory, so a linked worktree finds it), and its
 #     <runtime dir>/factory.
-# Before the factory directory is resolved, in every repository, a session's
-# write under a sessions folder of the factory is denied (the block "The
+# Before the factory directory is resolved, in every repository, any
+# session's write (a worker's too) under a sessions folder of the factory is denied (the block "The
 # session folder" below, plan B11 step 2a). Then, with FLOW_FACTORY_MAIN unset
 # and no factory directory there, the hook exits and allows the write. It also allows the write when the directory
 # cannot be resolved (FLOW_FACTORY_MAIN naming no folder, an unreadable
@@ -135,53 +135,53 @@ physical() {
 # cascade-resolve.sh --user-home gives (as the tier gate and the engine find
 # it, so a HOME the repository's settings set does not move the folder). The
 # check runs before the factory directory is resolved, so it holds in every
-# repository. A worker (FLOW_FACTORY_JOB or FLOW_FACTORY_DIRECTIVE set) is
-# kept out of the folder by its sandbox settings, not here. Without jq the
-# payload text is matched in one case for flow-factory/sessions or
+# repository. It holds in a worker too (any of FLOW_FACTORY_JOB,
+# FLOW_FACTORY_DIRECTIVE or FLOW_FACTORY_IO set), whose sandbox settings
+# also keep it out of the folder: no worker writes a mode record, and
+# design-step D-30 lets no site become more permissive for a worker. Without
+# jq the payload text is matched in one case for flow-factory/sessions or
 # sessions/modes followed by /, a quote or a backslash.
 SESS_TAIL="is in a session folder of the flow factory (a path holding flow-factory/sessions or sessions/modes), where only flow's hook and the factory's engine write each session's permission mode."
-if [ -z "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}" ]; then
-  if [ "$HAVE_JQ" = 0 ]; then
-    STEXT=$(printf '%s' "$INPUT" | LC_ALL=C tr 'A-Z' 'a-z') || STEXT=""
-    STEXT=${STEXT//'\/'/\/}
-    while :; do
-      case "$STEXT" in
-        *//*) STEXT=${STEXT//\/\//\/} ;;
-        */./*) STEXT=${STEXT//\/.\//\/} ;;
-        *) break ;;
-      esac
-    done
+if [ "$HAVE_JQ" = 0 ]; then
+  STEXT=$(printf '%s' "$INPUT" | LC_ALL=C tr 'A-Z' 'a-z') || STEXT=""
+  STEXT=${STEXT//'\/'/\/}
+  while :; do
     case "$STEXT" in
-      *flow-factory/sessions/*|*flow-factory/sessions\"*|*flow-factory/sessions\\*|*sessions/modes/*|*sessions/modes\"*|*sessions/modes\\*)
-        deny "This write names a path that $SESS_TAIL" ;;
+      *//*) STEXT=${STEXT//\/\//\/} ;;
+      */./*) STEXT=${STEXT//\/.\//\/} ;;
+      *) break ;;
     esac
-  else
-    STARGET=$(printf '%s' "$INPUT" | jq -r '.tool_input.file_path // .tool_input.notebook_path // empty | strings' 2>/dev/null) || STARGET=""
-    if [ -n "$STARGET" ]; then
-      SESS_OWN=""
-      case "${XDG_STATE_HOME:-}" in
-        /*) SESS_OWN="$XDG_STATE_HOME/flow-factory/sessions" ;;
-        *) S_HOME=$("${BASH:-bash}" "$PLUGIN_ROOT/bin/cascade-resolve.sh" --user-home 2>/dev/null) || S_HOME=""
-           case "$S_HOME" in /*) SESS_OWN="${S_HOME%/}/.local/state/flow-factory/sessions" ;; esac ;;
+  done
+  case "$STEXT" in
+    *flow-factory/sessions/*|*flow-factory/sessions\"*|*flow-factory/sessions\\*|*sessions/modes/*|*sessions/modes\"*|*sessions/modes\\*)
+      deny "This write names a path that $SESS_TAIL" ;;
+  esac
+else
+  STARGET=$(printf '%s' "$INPUT" | jq -r '.tool_input.file_path // .tool_input.notebook_path // empty | strings' 2>/dev/null) || STARGET=""
+  if [ -n "$STARGET" ]; then
+    SESS_OWN=""
+    case "${XDG_STATE_HOME:-}" in
+      /*) SESS_OWN="$XDG_STATE_HOME/flow-factory/sessions" ;;
+      *) S_HOME=$("${BASH:-bash}" "$PLUGIN_ROOT/bin/cascade-resolve.sh" --user-home 2>/dev/null) || S_HOME=""
+         case "$S_HOME" in /*) SESS_OWN="${S_HOME%/}/.local/state/flow-factory/sessions" ;; esac ;;
+    esac
+    SSHOWN="$STARGET"
+    case "$STARGET" in /*) ;; *) STARGET="$CWD/$STARGET" ;; esac
+    S_NORM=$(norm "$STARGET")
+    S_OWN_ID=""
+    [ -n "$SESS_OWN" ] && [ -d "$SESS_OWN" ] && S_OWN_ID="$SESS_OWN"
+    for T in "$S_NORM" "$(physical "$S_NORM")" "$(physical "$STARGET")"; do
+      case "$(printf '%s/' "$T" | LC_ALL=C tr 'A-Z' 'a-z')" in
+        */flow-factory/sessions/*|*/sessions/modes/*) deny "$SSHOWN $SESS_TAIL" ;;
       esac
-      SSHOWN="$STARGET"
-      case "$STARGET" in /*) ;; *) STARGET="$CWD/$STARGET" ;; esac
-      S_NORM=$(norm "$STARGET")
-      S_OWN_ID=""
-      [ -n "$SESS_OWN" ] && [ -d "$SESS_OWN" ] && S_OWN_ID="$SESS_OWN"
-      for T in "$S_NORM" "$(physical "$S_NORM")" "$(physical "$STARGET")"; do
-        case "$(printf '%s/' "$T" | LC_ALL=C tr 'A-Z' 'a-z')" in
-          */flow-factory/sessions/*|*/sessions/modes/*) deny "$SSHOWN $SESS_TAIL" ;;
-        esac
-        if [ -n "$S_OWN_ID" ]; then
-          P="$T"
-          while [ -n "$P" ] && [ "$P" != / ]; do
-            if [ -e "$P" ] && [ "$P" -ef "$S_OWN_ID" ]; then deny "$SSHOWN $SESS_TAIL"; fi
-            P="${P%/*}"
-          done
-        fi
-      done
-    fi
+      if [ -n "$S_OWN_ID" ]; then
+        P="$T"
+        while [ -n "$P" ] && [ "$P" != / ]; do
+          if [ -e "$P" ] && [ "$P" -ef "$S_OWN_ID" ]; then deny "$SSHOWN $SESS_TAIL"; fi
+          P="${P%/*}"
+        done
+      fi
+    done
   fi
 fi
 
