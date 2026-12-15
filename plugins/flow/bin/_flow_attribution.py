@@ -8,21 +8,24 @@ Lines: the text is split at every line end, on its raw bytes: CR LF, a lone
 CR and a lone LF each end a line (split_lines). Nothing else ends one.
 
 A line is an attribution line when, after it is normalised, it is one of:
-- a Co-Authored-By trailer (the key in any case, with an optional space
-  before the colon) whose name holds the word Claude (in any case, as a
-  whole word) or whose address's domain is anthropic.com or a subdomain of
-  it. The address is either in angle brackets ("<local@domain>") right
-  after the name, with any text or nothing after it, such as
-  "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>" or
-  "Co-Authored-By: Claude <noreply@anthropic.com> # bot"; or, when the value
-  holds no "<", it is the value's last word with at most one ".", ",", ";"
-  or "!" after it, such as "Co-Authored-By: Claude noreply@anthropic.com".
-  The name is the text before the address and may be empty, such as
+- a Co-Authored-By trailer: the key (in any case, with an optional space
+  before the colon), the colon, then the value and nothing else. The value
+  is an optional name, then an address, then at most one ".", ",", ";" or
+  "!". The address is "<local@domain>" or a bare "local@domain". The name
+  is at most four words, and no word holds any of , ; : ? ! ( ) [ ] < >.
+  The trailer counts when its name holds the word Claude (in any case, as
+  a whole word) or its address's domain is anthropic.com or a subdomain of
+  it, such as "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>",
+  "Co-Authored-By: Claude noreply@anthropic.com." or
   "Co-Authored-By: <noreply@anthropic.com>". A person whose name in the
   trailer holds the word Claude is counted too;
-- a Claude-Session trailer (the key in any case, with an optional space
-  before the colon) whose value is one word or nothing, such as
-  "Claude-Session: https://claude.ai/code/session_<id>";
+- a Claude-Session trailer: the key (in any case, with an optional space
+  before the colon), the colon, then no value, a value that starts with a
+  Claude Code session URL (bare, in angle brackets, or as the target of a
+  markdown link) whatever follows it, or a value of one word that holds a
+  digit or an underscore, such as
+  "Claude-Session: https://claude.ai/code/session_<id>" or
+  "Claude-Session: 01Jea2V";
 - the Claude Code footer as the whole line: an optional emoji or emoji
   shortcode (such as :robot:), then "Generated with" followed by
   "[Claude Code]" (with or without a link after it) or "Claude Code", and
@@ -32,7 +35,8 @@ A line is an attribution line when, after it is normalised, it is one of:
   (https://claude.ai/code/session_<id>), optionally in angle brackets or a
   code span, or written as a markdown link whose text and target are both
   such URLs.
-Normalising reads the line as markdown: it removes the zero-width characters
+Normalising reads the line as markdown: it decodes HTML character
+references (such as &lt; and &gt;); removes the zero-width characters
 U+200B, U+200C, U+200D, U+2060 and the byte order mark U+FEFF; turns the
 dashes U+2010 to U+2015 and the minus sign U+2212 into "-" and the
 fullwidth colon U+FF1A into ":"; turns each HTML tag, opening, closing or
@@ -48,23 +52,29 @@ and a task box ("[ ]", "[x]" or "[X]" and a space); then removes every
 emphasis character (* and _); then turns each run of whitespace into one
 space and trims the ends. A backtick stays, so a line that starts with a
 code span is never a trailer or footer.
-The session URL is matched before the emphasis characters go (its id holds
-an underscore), on the line with only *, _ and backticks at its ends taken
-off.
+The Claude-Session value and the session URL are read before the emphasis
+characters go (an id holds an underscore): the value is the text after the
+key's colon with spaces, * and _ taken off its ends, and the URL-only line
+is the line with only *, _ and backticks at its ends taken off.
 These are not attribution lines: a human trailer such as
-"Co-authored-by: Jane Doe <jane@example.com>", also with text after the
-address, without angle brackets, or when only its address holds the word
-claude; a sentence that starts with the key and holds no address, such as
-"Co-Authored-By: trailers are rejected by Claude's check", or holds an
-address without angle brackets that is not its last word; a Claude-Session
-key followed by more than one word, such as "<b>Claude-Session:</b> is a
-trailer the check rejects"; a footer with more text after it, such as
-"Generated with Claude Code, then edited by hand."; a line that only
-mentions these words after other text, such as "fixtures regenerated with
-the claude stand-in", or a sentence that holds a session URL or a link to
-one; a line that starts with a code span (backticks, or a <code>, <kbd>,
-<samp> or <tt> tag), such as "`Co-Authored-By:` names the key" or
-"<code>Generated with Claude Code</code>".
+"Co-authored-by: Jane Doe <jane@example.com>", also without angle
+brackets, or when only its address holds the word claude; a line that
+starts with the Co-Authored-By key and does not fit the trailer grammar,
+such as "Co-Authored-By: trailers are rejected by Claude's check" (no
+address), "Co-Authored-By: Claude <noreply@anthropic.com> is the trailer
+the check rejects" or "... # bot" (words after the address),
+"Co-Authored-By: when a name has Claude, the trailer <x@y.z> fails" (a
+comma in the name) or "Co-Authored-By: questions about Claude go to
+jane@example.com" (five words in the name); a Claude-Session key followed
+by one word with no digit and no underscore, such as "Claude-Session: TBD",
+or by a sentence, such as "<b>Claude-Session:</b> is a trailer the check
+rejects"; a footer with more text after it, such as "Generated with Claude
+Code, then edited by hand."; a line that only mentions these words after
+other text, such as "fixtures regenerated with the claude stand-in", or a
+sentence that holds a session URL or a link to one; a line that starts
+with a code span (backticks, or a <code>, <kbd>, <samp> or <tt> tag), such
+as "`Co-Authored-By:` names the key" or "<code>Generated with Claude
+Code</code>".
 
 Run as a script with --check, it reads standard input and prints each of
 its attribution lines, one per line (bytes that are not UTF-8 are judged
@@ -85,6 +95,7 @@ except OSError:
     _flow_cwd = None
 sys.path[:] = [p for p in sys.path if p and os.path.isabs(p) and os.path.realpath(p) != _flow_cwd]
 
+import html
 import re
 
 _HIDDEN = re.compile("[​‌‍⁠﻿]")
@@ -105,13 +116,21 @@ _BLOCK = re.compile(r"\s+|>|#{1,6}\s|[-+*]\s|[0-9]{1,9}[.)]\s|\[[ xX]\]\s")
 _INLINE = re.compile(r"[*_]")
 _SPACES = re.compile(r"\s+")
 _CO_AUTHOR = re.compile(r"co-authored-by ?:(.*)", re.IGNORECASE)
-# A Claude-Session trailer: the key and a value of one word, or no value.
-_SESSION_TRAILER = re.compile(r"claude-session ?: ?\S*", re.IGNORECASE)
-# The address of a Co-Authored-By trailer: in angle brackets, right after
-# the name (anything may follow it), or without them as the value's last
-# word (only one ".", ",", ";" or "!" may follow it).
-_ADDRESS_BRACKETED = re.compile(r"<([^<>@\s]+)@([^<>\s]+)>")
-_ADDRESS_BARE = re.compile(r"([^<>@\s]+)@([a-z0-9-]+(?:\.[a-z0-9-]+)*)[.,;!]?", re.IGNORECASE)
+# The most words the name of a Co-Authored-By trailer may have.
+_NAME_WORDS = 4
+# A Co-Authored-By value: the name (words without , ; : ? ! ( ) [ ] < >),
+# then the address in angle brackets or bare, then at most one ".", ",",
+# ";" or "!", and nothing else.
+_TRAILER_VALUE = re.compile(r"(?P<name>(?:[^\s,;:?!()\[\]<>]+ )*)"
+                            r"(?:<[^\s<>@]+@(?P<d1>[^\s<>@]+)>|[^\s<>@]+@(?P<d2>[a-z0-9-]+(?:\.[a-z0-9-]+)*))"
+                            r"[.,;!]?", re.IGNORECASE)
+_SESSION_KEY = re.compile(r"claude-session ?:", re.IGNORECASE)
+# A Claude-Session value that starts with a session URL (bare, in angle
+# brackets or as the target of a markdown link); anything may follow it.
+_SESSION_URL_BARE = r"https://claude\.ai/code/session_[^\s<>()\[\]]*"
+_SESSION_VALUE_URL = re.compile(r"<?" + _SESSION_URL_BARE + r"|\[[^\[\]]*\]\(<?" + _SESSION_URL_BARE,
+                                re.IGNORECASE)
+_SESSION_ID = re.compile(r"\S*[0-9_]\S*")
 _CLAUDE_WORD = re.compile(r"\bclaude\b", re.IGNORECASE)
 _ANTHROPIC_DOMAIN = re.compile(r"(?:[a-z0-9-]+\.)*anthropic\.com", re.IGNORECASE)
 _FOOTER = re.compile(r"(?:(?:[^\w\s\x00-\x7f]{1,8}|:[a-z0-9+-]{1,32}:) ?)?generated with "
@@ -119,7 +138,6 @@ _FOOTER = re.compile(r"(?:(?:[^\w\s\x00-\x7f]{1,8}|:[a-z0-9+-]{1,32}:) ?)?genera
 _SESSION_URL = re.compile(r"<?https://claude\.ai/code/session_[^\s<>]*>?", re.IGNORECASE)
 # A markdown link whose text and target are both a session URL (the target
 # optionally in angle brackets).
-_SESSION_URL_BARE = r"https://claude\.ai/code/session_[^\s<>()\[\]]*"
 _SESSION_LINK = re.compile(r"\[" + _SESSION_URL_BARE + r"\]\(<?" + _SESSION_URL_BARE + r">?\)", re.IGNORECASE)
 _EOL = re.compile(rb"\r\n|\r|\n")
 
@@ -137,7 +155,7 @@ def split_lines(data):
 
 
 def _blocks_off(line):
-    s = _COLONS.sub(":", _HYPHENS.sub("-", _HIDDEN.sub("", line)))
+    s = _COLONS.sub(":", _HYPHENS.sub("-", _HIDDEN.sub("", html.unescape(line))))
     s = _TAG.sub("", _BREAK_TAG.sub(" ", _CODE_TAG.sub("`", s)))
     while True:
         m = _BLOCK.match(s)
@@ -156,24 +174,35 @@ def _claude_trailer(value):
     """Whether a Co-Authored-By value (normalised, after the colon) is a
     trailer whose name holds the word Claude or whose address is at
     anthropic.com or a subdomain of it."""
-    at = value.find("<")
-    if at >= 0:
-        name, m = value[:at], _ADDRESS_BRACKETED.match(value, at)
-    else:
-        name, _, last = value.strip().rpartition(" ")
-        m = _ADDRESS_BARE.fullmatch(last)
-    return bool(m) and bool(_CLAUDE_WORD.search(name) or _ANTHROPIC_DOMAIN.fullmatch(m.group(2)))
+    m = _TRAILER_VALUE.fullmatch(value.strip())
+    if not m or len(m.group("name").split()) > _NAME_WORDS:
+        return False
+    return bool(_CLAUDE_WORD.search(m.group("name"))
+                or _ANTHROPIC_DOMAIN.fullmatch(m.group("d1") or m.group("d2")))
+
+
+def _session_trailer(kept):
+    """Whether a line (block markers off, emphasis kept) whose normalised
+    form starts with the Claude-Session key is a Claude-Session trailer:
+    no value, a value that starts with a session URL, or a value of one
+    word that holds a digit or an underscore."""
+    value = kept[kept.find(":") + 1:].strip(" *_")
+    return (not value or bool(_SESSION_VALUE_URL.match(value))
+            or bool(_SESSION_ID.fullmatch(value)))
 
 
 def attribution_line(line):
     """Whether one line (text, no line end) is an attribution line."""
     s = normalise(line)
+    kept = _SPACES.sub(" ", _blocks_off(line)).strip()
     m = _CO_AUTHOR.match(s)
     if m and _claude_trailer(m.group(1)):
         return True
-    if _SESSION_TRAILER.fullmatch(s) or _FOOTER.fullmatch(s):
+    if _SESSION_KEY.match(s) and _session_trailer(kept):
         return True
-    url = _SPACES.sub(" ", _blocks_off(line)).strip().strip("*_`").strip()
+    if _FOOTER.fullmatch(s):
+        return True
+    url = kept.strip("*_`").strip()
     return bool(_SESSION_URL.fullmatch(url) or _SESSION_LINK.fullmatch(url))
 
 
