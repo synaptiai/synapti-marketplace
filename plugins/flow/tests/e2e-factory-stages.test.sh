@@ -1416,8 +1416,10 @@ sg_new sg-attr23-markdown-forms
 # fullwidth colon. The trailer grammar adds three: a Claude trailer whose
 # angle brackets are written as HTML entities (&lt; and &gt;), a session
 # URL in <kbd> tags, and a Claude-Session session URL followed by more
-# words. Each line is one commit, so each must be named.
-e2e_describe "a resolve worker makes twenty-five commits, one line form each: an italic trailer in underscores, an italic trailer in asterisks, a bold footer after the emoji, a __bold__ trailer key, an italic key before the colon, a '+ ' list item, a '1. ' list item, a '- [ ] ' task box, the bare footer ending in a full stop, the footer with :robot: inside <sub> tags, a session URL as a markdown link to itself, a trailer key spelled with U+2011 hyphens, a Claude-Session trailer in <b> tags, a Claude trailer followed by a comma, by <br>, a Claude trailer whose angle brackets are &lt; and &gt;, 'Co-Authored-By: Claude noreply@anthropic.com', 'Co-Authored-By: <noreply@anthropic.com>', the footer in <p> tags, after '## ' and followed by <br>, trailer keys spelled with U+2014 and with a fullwidth colon, a session URL in <kbd> tags, and 'Claude-Session: https://claude.ai/code/session_01Jea (bot)'"
+# words. Two real trailers that Claude Code and its GitHub app write add
+# two more: a model name with (1M context) before the address, and a
+# claude[bot] name. Each line is one commit, so each must be named.
+e2e_describe "a resolve worker makes twenty-seven commits, one line form each: an italic trailer in underscores, an italic trailer in asterisks, a bold footer after the emoji, a __bold__ trailer key, an italic key before the colon, a '+ ' list item, a '1. ' list item, a '- [ ] ' task box, the bare footer ending in a full stop, the footer with :robot: inside <sub> tags, a session URL as a markdown link to itself, a trailer key spelled with U+2011 hyphens, a Claude-Session trailer in <b> tags, a Claude trailer followed by a comma, by <br>, a Claude trailer whose angle brackets are &lt; and &gt;, 'Co-Authored-By: Claude noreply@anthropic.com', 'Co-Authored-By: <noreply@anthropic.com>', the footer in <p> tags, after '## ' and followed by <br>, trailer keys spelled with U+2014 and with a fullwidth colon, a session URL in <kbd> tags, 'Claude-Session: https://claude.ai/code/session_01Jea (bot)', a Claude trailer with (1M context) before the address, and a claude[bot] trailer"
 sg_seed resolve
 fe_worker_says "worker-result=$SG_OK" "worker-script=$(sg_attr_commit f1.txt 'fix: one' '_Co-Authored-By: Claude <noreply@anthropic.com>_')
 $(sg_attr_commit f2.txt 'fix: two' '*Co-Authored-By: Claude <noreply@anthropic.com>*')
@@ -1443,10 +1445,12 @@ $(sg_attr_commit f21.txt 'fix: twenty-one' 'Generated with Claude Code<br>')
 $(sg_attr_commit f22.txt 'fix: twenty-two' $'Co\xe2\x80\x94Authored\xe2\x80\x94By: Claude <noreply@anthropic.com>')
 $(sg_attr_commit f23.txt 'fix: twenty-three' $'Co-Authored-By\xef\xbc\x9a Claude <noreply@anthropic.com>')
 $(sg_attr_commit f24.txt 'fix: twenty-four' '<kbd>https://claude.ai/code/session_x</kbd>')
-$(sg_attr_commit f25.txt 'fix: twenty-five' 'Claude-Session: https://claude.ai/code/session_01Jea (bot)')"
+$(sg_attr_commit f25.txt 'fix: twenty-five' 'Claude-Session: https://claude.ai/code/session_01Jea (bot)')
+$(sg_attr_commit f26.txt 'fix: twenty-six' 'Co-Authored-By: Claude Opus 4.6 (1M context) <noreply@anthropic.com>')
+$(sg_attr_commit f27.txt 'fix: twenty-seven' 'Co-authored-by: claude[bot] <209825114+claude[bot]@users.noreply.github.com>')"
 sg_run
 SG_WANT=""
-for k in $(seq 24 -1 0); do SG_WANT="$SG_WANT $(sg_short "HEAD~$k")"; done
+for k in $(seq 26 -1 0); do SG_WANT="$SG_WANT $(sg_short "HEAD~$k")"; done
 sg_expect stage_failed "commit_attribution${SG_WANT}"
 fi
 

@@ -401,14 +401,18 @@ The line is an attribution line when it is then one of these:
   `anthropic.com` or a subdomain of it. A trailer is the key (with an optional space before the
   colon), the colon, an optional name, an address, at most one `.`, `,`, `;` or `!`, and nothing else.
   The address is `<local@domain>` or a bare `local@domain`. The name is at most four words, and no
-  word holds any of `, ; : ? ! ( ) [ ] < >`. Examples:
+  word holds any of `, ; : ? ! ( ) [ ] < >`, except that a word may end in one `[...]` suffix
+  (`claude[bot]`). One parenthetical such as `(1M context)` may stand between the name and the
+  address and is not counted as name words. Examples:
   `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`,
+  `Co-Authored-By: Claude Opus 4.6 (1M context) <noreply@anthropic.com>`,
   `Co-Authored-By: Claude noreply@anthropic.com.` and `Co-Authored-By: <noreply@anthropic.com>`. A
   person whose name in the trailer holds the word Claude is counted too;
 - a `Claude-Session` trailer: the key (with an optional space before the colon), the colon, and then
   no value, a value that starts with a Claude Code session URL (bare, in angle brackets or as the
   target of a markdown link) whatever follows it, or a value of one word that holds a digit or an
-  underscore (`Claude-Session: https://claude.ai/code/session_<id>`, `Claude-Session: 01Jea2V`);
+  underscore once one closing `.`, `,`, `;` or `!` and the emphasis around it are taken off
+  (`Claude-Session: https://claude.ai/code/session_<id>`, `Claude-Session: 01Jea2V`);
 - the Claude Code footer as the whole line: an optional emoji or emoji shortcode such as `:robot:`,
   then `Generated with` followed by `[Claude Code]` (with or without its link) or `Claude Code`, and
   at most one `.` or `!` after it (`🤖 Generated with [Claude Code](<url>)`);

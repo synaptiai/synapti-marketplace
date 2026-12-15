@@ -12,7 +12,10 @@ A line is an attribution line when, after it is normalised, it is one of:
   before the colon), the colon, then the value and nothing else. The value
   is an optional name, then an address, then at most one ".", ",", ";" or
   "!". The address is "<local@domain>" or a bare "local@domain". The name
-  is at most four words, and no word holds any of , ; : ? ! ( ) [ ] < >.
+  is at most four words, and no word holds any of , ; : ? ! ( ) [ ] < >,
+  except that a word may end in one [...] suffix (claude[bot]). One
+  parenthetical such as "(1M context)" may stand between the name and the
+  address and is not counted as name words.
   The trailer counts when its name holds the word Claude (in any case, as
   a whole word) or its address's domain is anthropic.com or a subdomain of
   it, such as "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>",
@@ -23,7 +26,8 @@ A line is an attribution line when, after it is normalised, it is one of:
   before the colon), the colon, then no value, a value that starts with a
   Claude Code session URL (bare, in angle brackets, or as the target of a
   markdown link) whatever follows it, or a value of one word that holds a
-  digit or an underscore, such as
+  digit or an underscore (after one closing ".", ",", ";" or "!" and any
+  emphasis around it are taken off, so "_removed_." is not an id), such as
   "Claude-Session: https://claude.ai/code/session_<id>" or
   "Claude-Session: 01Jea2V";
 - the Claude Code footer as the whole line: an optional emoji or emoji
@@ -118,10 +122,13 @@ _SPACES = re.compile(r"\s+")
 _CO_AUTHOR = re.compile(r"co-authored-by ?:(.*)", re.IGNORECASE)
 # The most words the name of a Co-Authored-By trailer may have.
 _NAME_WORDS = 4
-# A Co-Authored-By value: the name (words without , ; : ? ! ( ) [ ] < >),
-# then the address in angle brackets or bare, then at most one ".", ",",
-# ";" or "!", and nothing else.
-_TRAILER_VALUE = re.compile(r"(?P<name>(?:[^\s,;:?!()\[\]<>]+ )*)"
+# A Co-Authored-By value: the name (words without , ; : ? ! ( ) [ ] < >,
+# each of which may end in one [...] suffix, as in claude[bot]), then at
+# most one parenthetical such as "(1M context)", which is not counted as
+# name words, then the address in angle brackets or bare, then at most one
+# ".", ",", ";" or "!", and nothing else.
+_TRAILER_VALUE = re.compile(r"(?P<name>(?:[^\s,;:?!()\[\]<>]+(?:\[[^\s\[\]<>]*\])? )*)"
+                            r"(?:\([^()<>,;:?!]*\) )?"
                             r"(?:<[^\s<>@]+@(?P<d1>[^\s<>@]+)>|[^\s<>@]+@(?P<d2>[a-z0-9-]+(?:\.[a-z0-9-]+)*))"
                             r"[.,;!]?", re.IGNORECASE)
 _SESSION_KEY = re.compile(r"claude-session ?:", re.IGNORECASE)
@@ -186,7 +193,10 @@ def _session_trailer(kept):
     form starts with the Claude-Session key is a Claude-Session trailer:
     no value, a value that starts with a session URL, or a value of one
     word that holds a digit or an underscore."""
-    value = kept[kept.find(":") + 1:].strip(" *_")
+    value = kept[kept.find(":") + 1:].strip()
+    if value[-1:] in (".", ",", ";", "!"):
+        value = value[:-1]
+    value = value.strip(" *_")
     return (not value or bool(_SESSION_VALUE_URL.match(value))
             or bool(_SESSION_ID.fullmatch(value)))
 
