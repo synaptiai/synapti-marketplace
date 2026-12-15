@@ -774,6 +774,19 @@ artifacts:
   goal_id: issue-357
   result: achieved
   reason: user-confirmed
+- type: escalation-asked
+  captured_at: '2026-12-15T07:58:35Z'
+  question_id: q-20261215T075832Z-008e1c
+  blocking: 'no'
+  class: permission
+  command: /flow:pr description update
+  situation: The PR 387 description says the attribution rule does not read headings
+    or session links; commits after P1-9 changed that. Four sentences need updating.
+- type: escalation-resolved
+  captured_at: '2026-12-15T08:15:07Z'
+  escalation_field: options
+  outcome: Update the description as shown
+  question_id: q-20261215T075832Z-008e1c
 ---
 
 ## Design
