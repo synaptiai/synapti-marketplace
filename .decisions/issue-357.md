@@ -747,6 +747,33 @@ artifacts:
     rework without another run'
   - listing the changed files; shorten AC9 below 1000.
   question_id: q-20261214T214526Z-9be25b
+- type: goal-evaluation
+  captured_at: '2026-12-15T06:48:44Z'
+  goal_id: issue-357
+  result: pass
+  evidence_bundle: .flow/runs/2026-12-04T195816Z-issue-357
+  failures: none
+  commit: 3b0760a9
+- type: escalation-asked
+  captured_at: '2026-12-15T06:49:13Z'
+  question_id: q-20261215T064912Z-3a748a
+  blocking: 'yes'
+  class: permission
+  command: /flow:goal evaluate issue-357
+  situation:
+  - All 13 acceptance checks of goal issue-357 exited 0 at commit 3b0760a9
+  - and CI on 3b0760a9 is green (31 passed
+  - 1 skipped). The goal can move from active to achieved.
+- type: escalation-resolved
+  captured_at: '2026-12-15T07:56:40Z'
+  escalation_field: options
+  outcome: Mark the goal achieved
+  question_id: q-20261215T064912Z-3a748a
+- type: goal-evaluation
+  captured_at: '2026-12-15T07:56:46Z'
+  goal_id: issue-357
+  result: achieved
+  reason: user-confirmed
 ---
 
 ## Design

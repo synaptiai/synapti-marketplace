@@ -32,8 +32,10 @@ objective:
       e2e-address-still-applies flow-pr-goal-gate; do plugins/flow/tests/run.sh plugins/flow/tests/$f.test.sh
       || exit 1; done
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-04T195816Z-issue-357/evidence/evidence-ac1-final-3b0760a9.evidence.yaml
+    last_evaluated_at: '2026-12-15T06:48:13Z'
+    last_result: exit 0 at 3b0760a9
   - id: AC2
     text: With a valid factory job the ask policy is autonomous; with an invalid one
       it is halt, every reader of the policy stops, and the ask hook denies every
@@ -47,8 +49,10 @@ objective:
       plugins/flow/tests/e2e-tier-factory.test.sh && TF_ONLY=TF-IO3 plugins/flow/tests/run.sh
       plugins/flow/tests/e2e-tier-factory.test.sh
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-04T195816Z-issue-357/evidence/evidence-ac2-final-3b0760a9.evidence.yaml
+    last_evaluated_at: '2026-12-15T06:48:13Z'
+    last_result: exit 0 at 3b0760a9
   - id: AC3
     text: /flow:start run in a factory worker completes on an ordinary issue without
       asking, on the branch and goal id the engine gave it.
@@ -63,8 +67,10 @@ objective:
       .no_ask] | all(.result == "go"))' $P && VJ_ONLY="SG-JUDGE1" $T/run.sh $T/e2e-factory-verdict.test.sh
       && TF_ONLY=TF-STOP1 $T/run.sh $T/e2e-tier-factory.test.sh
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-04T195816Z-issue-357/evidence/evidence-ac3-final-3b0760a9.evidence.yaml
+    last_evaluated_at: '2026-12-15T06:48:13Z'
+    last_result: exit 0 at 3b0760a9
   - id: AC4
     text: An old specification, criteria list or design in the journal is never reused
       by a factory job; the spec stage rewrites each one with the job marker.
@@ -75,8 +81,10 @@ objective:
       plugins/flow/tests/e2e-factory-stage-outputs.test.sh && VJ_ONLY="SG-REBUILD1"
       plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-verdict.test.sh
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-04T195816Z-issue-357/evidence/evidence-ac4-final-3b0760a9.evidence.yaml
+    last_evaluated_at: '2026-12-15T06:48:13Z'
+    last_result: exit 0 at 3b0760a9
   - id: AC5
     text: Spec elements the factory drafts are stored as decisions answered by recommendation
       with the issue number, and they are listed in the PR text (out/pr.md).
@@ -84,8 +92,10 @@ objective:
       && MP_ONLY="MP-OUT1 MP-OUT2" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-mode-pr.test.sh
       && plugins/flow/tests/run.sh plugins/flow/tests/e2e-question-store.test.sh
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-04T195816Z-issue-357/evidence/evidence-ac5-final-3b0760a9.evidence.yaml
+    last_evaluated_at: '2026-12-15T06:48:13Z'
+    last_result: exit 0 at 3b0760a9
   - id: AC6
     text: A high-risk job parks for spec approval; a trusted approval naming the current
       spec hash, or the terminal command, releases it; an approval naming an old hash
@@ -97,8 +107,10 @@ objective:
       && SO_ONLY="SG-RISK1" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-stage-outputs.test.sh
       && plugins/flow/tests/run.sh plugins/flow/tests/e2e-risk-check.test.sh
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-04T195816Z-issue-357/evidence/evidence-ac6-final-3b0760a9.evidence.yaml
+    last_evaluated_at: '2026-12-15T06:48:13Z'
+    last_result: exit 0 at 3b0760a9
   - id: AC7
     text: A spec that changes after approval needs approval again, and when a build
       changed the factory criteria the approval leads to a new build judged on the
@@ -111,8 +123,10 @@ objective:
       && VJ_ONLY="SG-TOOLONG2 SG-REBUILD2" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-verdict.test.sh
       && SG_ONLY="SG-REPL2" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-stages.test.sh
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-04T195816Z-issue-357/evidence/evidence-ac7-final-3b0760a9.evidence.yaml
+    last_evaluated_at: '2026-12-15T06:48:13Z'
+    last_result: exit 0 at 3b0760a9
   - id: AC8
     text: A worker stage that leaves files changed outside the allowed list (the issue's
       journal and the job's goal file) fails the stage.
@@ -126,8 +140,10 @@ objective:
       SG-JUDGE2 SG-JUDGE3 SG-JUDGE4 SG-JUDGE5 SG-JUDGE6 SG-JUDGE7 SG-JUDGE8 SG-JUDGE9"
       plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-verdict.test.sh
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-04T195816Z-issue-357/evidence/evidence-ac8-final-3b0760a9.evidence.yaml
+    last_evaluated_at: '2026-12-15T06:48:13Z'
+    last_result: exit 0 at 3b0760a9
   - id: AC9
     text: Without the read-only token, P1 run with the probe's gh stand-in reports
       no GitHub write and no unanswered gh call. The live P1 record is P1-9 at f930411d;
@@ -147,23 +163,29 @@ objective:
       (.parts.gh_log.result == "go" or (.parts.gh_log.reason | test("^[^:]*: (git
       fetch --upload-pack=git-upload-pack [^,]*(, |$))+$")))'' $P'
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-04T195816Z-issue-357/evidence/evidence-ac9-final-3b0760a9.evidence.yaml
+    last_evaluated_at: '2026-12-15T06:48:13Z'
+    last_result: exit 0 at 3b0760a9
   - id: AC10
     text: Every change ships with E2E tests through the flow E2E harness with repeatable
       artifacts, and the full suite passes (CI on the PR).
     verification_command: pr="$(gh pr view --json number -q .number)" && test -n "$pr"
       && gh pr checks "$pr"
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-04T195816Z-issue-357/evidence/evidence-ac10-final-3b0760a9.evidence.yaml
+    last_evaluated_at: '2026-12-15T06:48:13Z'
+    last_result: exit 0 at 3b0760a9
   - id: AC11
     text: The phase merges to main without a release and leaves the flow version unchanged.
     verification_command: git rev-parse --verify -q origin/main >/dev/null && test
       -z "$(git diff origin/main -- plugins/flow/.claude-plugin/plugin.json .claude-plugin/marketplace.json)"
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-04T195816Z-issue-357/evidence/evidence-ac11-final-3b0760a9.evidence.yaml
+    last_evaluated_at: '2026-12-15T06:48:13Z'
+    last_result: exit 0 at 3b0760a9
   - id: AC12
     text: 'P1 factory_mode: flow-factory.sh context --mode reports on from a ! block
       and from a sandboxed Bash call in a worker. The live P1 record is P1-9 at f930411d;
@@ -177,8 +199,10 @@ objective:
       -- plugins/flow/{bin,commands,hooks,skills,templates} && jq -e '.probes.P1 |
       .ran_at > "2026-12-04" and .parts.factory_mode.result == "go"' $P
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-04T195816Z-issue-357/evidence/evidence-ac12-final-3b0760a9.evidence.yaml
+    last_evaluated_at: '2026-12-15T06:48:13Z'
+    last_result: exit 0 at 3b0760a9
   - id: AC13
     text: 'Worker commits follow the repository''s rules: the worker settings turn
       Claude Code''s commit attribution off, and P1''s commits (the start run''s and
@@ -194,8 +218,10 @@ objective:
       && jq -e '.probes.P1 | .ran_at > "2026-12-04" and .parts.commit_attribution.result
       == "go"' $P
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-04T195816Z-issue-357/evidence/evidence-ac13-final-3b0760a9.evidence.yaml
+    last_evaluated_at: '2026-12-15T06:48:13Z'
+    last_result: exit 0 at 3b0760a9
 specification:
   non_goals:
   - 'No `bin/factory-gh` stand-in on the worker PATH and no `in/gh-facts.env`: factory
@@ -598,12 +624,11 @@ continuation:
   on_complete: mark_achieved
   max_iterations: 20
 lifecycle:
-  status: active
-  current_phase: code
-  current_activity: build waves (paused so the Stop hook runs no criteria commands;
-    resume before final evaluation)
+  status: achieved
+  current_phase: verify
+  current_activity: final evaluation
   turns_evaluated: 1
   last_evaluation:
-    result: incomplete
-    reason: resumed by the user for the final evaluation; criteria AC9 AC12 AC13 amended
-    at: '2026-12-13T22:41:22Z'
+    result: pass
+    reason: all 13 checks exit 0 at 3b0760a9; CI green; user confirmed achieved
+    at: '2026-12-15T06:50:00Z'
