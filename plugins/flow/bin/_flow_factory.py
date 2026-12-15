@@ -708,6 +708,35 @@ class Refused(Exception):
     """A refusal: printed as FACTORY_REFUSED=<reason>, exit 5."""
 
 
+class CannotCheck(Refused):
+    """A protected check or gate view that could not run: a fetch failed,
+    the base did not resolve, the copy of the clone's HEAD into the main
+    checkout failed, or the settings at the base could not be read. Never
+    read as "no change". The text starts with cannot_check; cause is one of
+    fetch, settings or git (design-step E-08), so each caller can map it."""
+
+    def __init__(self, detail, cause):
+        super().__init__(detail if detail.startswith("cannot_check") else f"cannot_check {detail}")
+        self.cause = cause
+
+
+class PushRefused(Refused):
+    """The check right before an engine push found something (design-step
+    E-12): findings is the list of protected-check findings, a clone config
+    difference included. Nothing was pushed."""
+
+    def __init__(self, findings, detail=None):
+        super().__init__(detail or "push_refused " + " ".join(
+            f"{f.get('set')} {f.get('path')}" for f in findings))
+        self.findings = list(findings)
+
+
+class StageFails(Exception):
+    """Raised by an effect handler when the stage result being decided must
+    be replaced by a failed one (design-step E-12, spec.md): the detail
+    names why, for example push_head_not_stage_head."""
+
+
 def utc_now():
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
