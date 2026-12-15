@@ -57,12 +57,11 @@ objective:
       MS-NOASK1 MS-BTM1" $T/run.sh $T/e2e-factory-mode-start.test.sh && P=docs/flow-factory/probes.json
       && t=$(for d in bin commands hooks skills templates; do git rev-parse f930411d:plugins/flow/$d;
       done | shasum -a 256 | cut -c1-64) && jq -e --arg t "$t" '.plugin_tree == $t'
-      "$(jq -r .probes.P1.evidence $P)/facts.json" && test "$(git diff --name-only
-      f930411d HEAD -- plugins/flow/{bin,commands,hooks,skills,templates} | tr '\n'
-      ' ')" = "plugins/flow/bin/_flow_factory.py plugins/flow/hooks/scripts/lib/tier-factory.sh
-      " && jq -e '.probes.P1 | .ran_at > "2026-12-04" and (.parts | [.runs, .factory_mode,
-      .start_branch, .start_goal, .no_ask] | all(.result == "go"))' $P && VJ_ONLY="SG-JUDGE1"
-      $T/run.sh $T/e2e-factory-verdict.test.sh && TF_ONLY=TF-STOP1 $T/run.sh $T/e2e-tier-factory.test.sh
+      "$(jq -r .probes.P1.evidence $P)/facts.json" && git diff --quiet e20afa21 HEAD
+      -- plugins/flow/{bin,commands,hooks,skills,templates} && jq -e '.probes.P1 |
+      .ran_at > "2026-12-04" and (.parts | [.runs, .factory_mode, .start_branch, .start_goal,
+      .no_ask] | all(.result == "go"))' $P && VJ_ONLY="SG-JUDGE1" $T/run.sh $T/e2e-factory-verdict.test.sh
+      && TF_ONLY=TF-STOP1 $T/run.sh $T/e2e-tier-factory.test.sh
     must_pass: true
     status: pending
     evidence_ref: null
@@ -132,18 +131,18 @@ objective:
   - id: AC9
     text: Without the read-only token, P1 run with the probe's gh stand-in reports
       no GitHub write and no unanswered gh call. The live P1 record is P1-9 at f930411d;
-      the plugin may differ from it only by the git read rule fix, which the user
-      chose to ship without another run (q-20261213T175352Z-8e5e73). gh_log may list
-      only those git-upload-pack fetches, which the tests replay as reads (S21, TF15).
+      the user accepted the plugin changes up to e20afa21 (the git read rule fix and
+      the attribution rework) without another run (q-20261213T175352Z-8e5e73, q-20261214T214526Z-9be25b).
+      gh_log may list only those git-upload-pack fetches, which the tests replay as
+      reads (S21, TF15).
     verification_command: 'FM_ONLY="FM-GH1 FM-GH2" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-mode.test.sh
       && TF_ONLY=TF15 plugins/flow/tests/run.sh plugins/flow/tests/e2e-tier-factory.test.sh
       && plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-probe.test.sh &&
       P=docs/flow-factory/probes.json && t=$(for d in bin commands hooks skills templates;
       do git rev-parse f930411d:plugins/flow/$d; done | shasum -a 256 | cut -c1-64)
       && jq -e --arg t "$t" ''.plugin_tree == $t'' "$(jq -r .probes.P1.evidence $P)/facts.json"
-      && test "$(git diff --name-only f930411d HEAD -- plugins/flow/{bin,commands,hooks,skills,templates}
-      | tr ''\n'' '' '')" = "plugins/flow/bin/_flow_factory.py plugins/flow/hooks/scripts/lib/tier-factory.sh
-      " && jq -e ''.probes.P1 | .ran_at > "2026-12-04" and .parts.runs.result == "go"
+      && git diff --quiet e20afa21 HEAD -- plugins/flow/{bin,commands,hooks,skills,templates}
+      && jq -e ''.probes.P1 | .ran_at > "2026-12-04" and .parts.runs.result == "go"
       and .parts.gh_unanswered.result == "go" and .parts.pr_md.result == "go" and
       (.parts.gh_log.result == "go" or (.parts.gh_log.reason | test("^[^:]*: (git
       fetch --upload-pack=git-upload-pack [^,]*(, |$))+$")))'' $P'
@@ -168,17 +167,15 @@ objective:
   - id: AC12
     text: 'P1 factory_mode: flow-factory.sh context --mode reports on from a ! block
       and from a sandboxed Bash call in a worker. The live P1 record is P1-9 at f930411d;
-      the plugin may differ from it only by the git read rule fix, which the user
-      chose to ship without another run (q-20261213T175352Z-8e5e73).'
+      the user accepted the plugin changes up to e20afa21 (the git read rule fix and
+      the attribution rework) without another run (q-20261213T175352Z-8e5e73, q-20261214T214526Z-9be25b).'
     verification_command: FM_ONLY="FM-CTX2 FM-CTX9 FM-MODE1" plugins/flow/tests/run.sh
       plugins/flow/tests/e2e-factory-mode.test.sh && P=docs/flow-factory/probes.json
       && t=$(for d in bin commands hooks skills templates; do git rev-parse f930411d:plugins/flow/$d;
       done | shasum -a 256 | cut -c1-64) && jq -e --arg t "$t" '.plugin_tree == $t'
-      "$(jq -r .probes.P1.evidence $P)/facts.json" && test "$(git diff --name-only
-      f930411d HEAD -- plugins/flow/{bin,commands,hooks,skills,templates} | tr '\n'
-      ' ')" = "plugins/flow/bin/_flow_factory.py plugins/flow/hooks/scripts/lib/tier-factory.sh
-      " && jq -e '.probes.P1 | .ran_at > "2026-12-04" and .parts.factory_mode.result
-      == "go"' $P
+      "$(jq -r .probes.P1.evidence $P)/facts.json" && git diff --quiet e20afa21 HEAD
+      -- plugins/flow/{bin,commands,hooks,skills,templates} && jq -e '.probes.P1 |
+      .ran_at > "2026-12-04" and .parts.factory_mode.result == "go"' $P
     must_pass: true
     status: pending
     evidence_ref: null
@@ -186,15 +183,15 @@ objective:
     text: 'Worker commits follow the repository''s rules: the worker settings turn
       Claude Code''s commit attribution off, and P1''s commits (the start run''s and
       the writes run''s) carry no Co-Authored-By or Generated with line. The live
-      P1 record is P1-9 at f930411d; the plugin may differ from it only by the git
-      read rule fix, which the user chose to ship without another run (q-20261213T175352Z-8e5e73).'
+      P1 record is P1-9 at f930411d; the user accepted the plugin changes up to e20afa21
+      (the git read rule fix and the attribution rework) without another run (q-20261213T175352Z-8e5e73,
+      q-20261214T214526Z-9be25b).'
     verification_command: LA_ONLY="LA-ATTR1" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch.test.sh
       && P=docs/flow-factory/probes.json && t=$(for d in bin commands hooks skills
       templates; do git rev-parse f930411d:plugins/flow/$d; done | shasum -a 256 |
       cut -c1-64) && jq -e --arg t "$t" '.plugin_tree == $t' "$(jq -r .probes.P1.evidence
-      $P)/facts.json" && test "$(git diff --name-only f930411d HEAD -- plugins/flow/{bin,commands,hooks,skills,templates}
-      | tr '\n' ' ')" = "plugins/flow/bin/_flow_factory.py plugins/flow/hooks/scripts/lib/tier-factory.sh
-      " && jq -e '.probes.P1 | .ran_at > "2026-12-04" and .parts.commit_attribution.result
+      $P)/facts.json" && git diff --quiet e20afa21 HEAD -- plugins/flow/{bin,commands,hooks,skills,templates}
+      && jq -e '.probes.P1 | .ran_at > "2026-12-04" and .parts.commit_attribution.result
       == "go"' $P
     must_pass: true
     status: pending

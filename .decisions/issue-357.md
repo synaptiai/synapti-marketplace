@@ -728,6 +728,25 @@ artifacts:
   - a bare session URL) for commits and PR text
   - and have /flow:pr refuse a body with such a line instead of deleting it
   question_id: q-20261214T092318Z-6c0d65
+- type: escalation-asked
+  captured_at: '2026-12-14T21:45:27Z'
+  question_id: q-20261214T214526Z-9be25b
+  blocking: 'yes'
+  class: decision
+  command: /flow:goal
+  situation:
+  - The attribution rework changed 17 plugin files since the P1-9 record at f930411d
+  - including P1's planted fixture and the stage prompts. Goal checks AC3
+  - AC9
+  - AC12 and AC13 allow only two changed files
+- type: escalation-resolved
+  captured_at: '2026-12-14T23:10:28Z'
+  escalation_field: options
+  outcome:
+  - 'Amend the four checks: keep P1-9 as the live record and accept the attribution
+    rework without another run'
+  - listing the changed files; shorten AC9 below 1000.
+  question_id: q-20261214T214526Z-9be25b
 ---
 
 ## Design
