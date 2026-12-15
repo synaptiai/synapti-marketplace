@@ -221,4 +221,35 @@ artifacts:
   - '7'
   - 200 s when gate.timeoutSeconds is unset; n x timeoutSeconds + 600 when it is set
   question_id: q-20261215T144122Z-7e045c
+- type: escalation-asked
+  captured_at: '2026-12-15T17:01:12Z'
+  question_id: q-20261215T170111Z-400fe8
+  blocking: 'yes'
+  class: decision
+  command: /flow:start 358 plan
+  situation: 'Q-P4-1: 1e pushes worker commits for the first time. A worker commit
+    message with a closing keyword for another issue (Fixes #9) reaches GitHub; PR
+    body cleaning does not cover commit messages. No eng'
+- type: escalation-asked
+  captured_at: '2026-12-15T17:01:15Z'
+  question_id: q-20261215T170113Z-884374
+  blocking: 'no'
+  class: decision
+  command: /flow:start 358 plan
+  situation:
+  - 'Q-P5-1: The gate runs in the clone''s working tree. A worker can leave a git-ignored
+    file (conftest.py'
+  - .pth
+  - tool config) that a gate command reads without naming it
+  - changing the result while the PR
+- type: escalation-resolved
+  captured_at: '2026-12-15T17:58:01Z'
+  escalation_field: options
+  outcome: Record it as a residual risk and a PR body line; no check
+  question_id: q-20261215T170111Z-400fe8
+- type: escalation-resolved
+  captured_at: '2026-12-15T17:58:02Z'
+  escalation_field: options
+  outcome: Accept as a residual risk beside RR[5]
+  question_id: q-20261215T170113Z-884374
 ---
