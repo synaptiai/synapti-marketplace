@@ -74,6 +74,20 @@
 #      for an answered one; fe_worker_says refuses a content holding a /
 #   H-S5 question mode runs its steps in another order than store, forge,
 #      script, await, or calls await after a script exit 99
+#   H-PR the world's pull request calls (POST repos/O/R/pulls, PATCH and GET
+#      of pulls/N, the head= list filter): a created PR's body read back
+#      differs from the bytes sent; drop-answer-once does not apply the write,
+#      or answers it; a fork's PR on the job's branch name is answered as a
+#      same-repository PR; answer-status-once applies the write or stays set
+#      for the next one; a create whose head branch is absent from the bare
+#      origin is accepted under head-branch-required, or is not logged in
+#      pulls-create.jsonl; a PATCH of the body stores the head, so a later
+#      push does not move it; a seeded head_sha is overwritten by the branch
+#      tip; create-head-once is ignored; draft defaults to true when the
+#      create does not send it; a PR seeded with no head_sha reads null after
+#      its branch was pushed, because the branch rule is keyed on "created
+#      through POST"; the bare origin is looked for anywhere but beside the
+#      world file
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -827,6 +841,179 @@ _e2e_exec gh api user
 e2e_expect_equal '"flow-e2e-engine User"' "$(fh_q '"\(.login) \(.type)"')" "gh api user with no world"
 _e2e_exec gh api repos/flow-e2e/scratch
 e2e_expect_equal '"flow-e2e/scratch main"' "$(fh_q '"\(.full_name) \(.default_branch)"')" "gh api repos/O/R with no world"
+fi
+
+if fh_run hpr; then
+# fh_pr_world <scenario> <description> — a scratch repository, a world for
+# flow-e2e/scratch with a fixed now, and the local bare origin beside the
+# world file ($E2E_DIR/origin.git next to $E2E_DIR/world.json).
+fh_pr_world() {
+  fe_new "$1"
+  e2e_describe "$2"
+  e2e_repo main
+  # The origin first: fe_world_new names the repository in the origin's
+  # config, and a remote with that key and no URL cannot be added after.
+  fe_origin_local
+  fe_world_new flow-e2e-engine flow-e2e/scratch
+  _fe_world "fixed now" '.now = "2026-11-27T00:00:00Z"'
+  fe_mask_text "$(git -C "$E2E_REPO" rev-parse HEAD)" "<init>"
+}
+# fh_pr_commit <name> — a new commit in the scratch repository, its SHA
+# masked as <name> in the artifact; sets FH_SHA to it.
+fh_pr_commit() {
+  printf '%s\n' "$1" > "$E2E_REPO/$1.txt"
+  _fe_in_scratch git add "$1.txt"
+  _fe_in_scratch git commit -q -m "$1"
+  FH_SHA=$(git -C "$E2E_REPO" rev-parse HEAD)
+  fe_mask_text "$FH_SHA" "<$1>"
+}
+# fh_pr_push <branch> — a plain git push of the scratch HEAD to that branch
+# of the bare origin.
+fh_pr_push() {
+  _fe_in_scratch git push -q origin "HEAD:refs/heads/$1"
+}
+# fh_pr_create <branch> [more gh arguments] — POST repos/O/R/pulls with head,
+# base main and a title, through the gh stub.
+fh_pr_create() {
+  local b="$1"
+  shift
+  _e2e_exec gh api --method POST "$FH_R/pulls" -f "head=$b" -f base=main -f "title=Work on $b" "$@"
+}
+
+_flow_test_begin "factory helpers: a created PR reads back the body bytes sent (H-PR1)"
+fh_pr_world fh-pr-create "the branch feature/issue-7-x-2 pushed to the bare origin; a create with -F draft=true and -F body=@file whose first line is the engine marker; a GET of the new PR"
+fh_pr_commit c1
+fh_pr_push feature/issue-7-x-2
+printf '%s\n\n%s\n' '<!-- FLOW_FACTORY job=issue-7-j1 event=issue-7-j1-5-1 -->' 'Body with `ticks` and a last line.' > "$E2E_DIR/pr-body.md"
+fh_pr_create feature/issue-7-x-2 -F draft=true -F "body=@$E2E_DIR/pr-body.md"
+e2e_expect_equal 0 "$E2E_RC" "the create's exit status ($E2E_ERR)"
+FH_N=$(fh_q .number)
+e2e_expect_equal "{\"head\":\"$FH_SHA\",\"ref\":\"feature/issue-7-x-2\",\"repo\":\"flow-e2e/scratch\",\"base\":\"main\",\"by\":\"flow-e2e-engine\",\"state\":\"open\",\"draft\":true}" \
+  "$(fh_q '{head: .head.sha, ref: .head.ref, repo: .head.repo.full_name, base: .base.ref, by: .user.login, state, draft}')" "the create's answer"
+_e2e_exec gh api "$FH_R/pulls/$FH_N"
+e2e_expect_equal 0 "$E2E_RC" "the GET's exit status ($E2E_ERR)"
+printf '%s' "$E2E_OUT" | jq -j .body > "$E2E_DIR/pr-body.got"
+e2e_expect_equal same "$(cmp -s "$E2E_DIR/pr-body.md" "$E2E_DIR/pr-body.got" && echo same || echo differs)" "the body bytes read back against the file sent"
+e2e_expect_equal '"title=Work on feature/issue-7-x-2"' "$(fh_w '"title=" + .pulls[-1].title')" "the stored title"
+
+_flow_test_begin "factory helpers: drop-answer-once applies the write and answers nothing (H-PR2)"
+fh_pr_world fh-pr-drop "drop-answer-once set; a create of feature/issue-7-x-2 (pushed); then an open list"
+fh_pr_commit c1
+fh_pr_push feature/issue-7-x-2
+fe_world_knob drop-answer-once true
+fh_pr_create feature/issue-7-x-2 -F draft=true -f body=lost-answer
+e2e_expect_equal "1||" "$E2E_RC|$E2E_OUT|$E2E_ERR" "the create's exit status, output and error output"
+_e2e_exec gh api "$FH_R/pulls?state=open"
+e2e_expect_equal '[{"ref":"feature/issue-7-x-2","body":"lost-answer"}]' "$(fh_q '[.[] | {ref: .head.ref, body}]')" "the open pulls after the dropped answer"
+e2e_expect_equal false "$(fh_w '.knobs["drop-answer-once"]')" "the knob after it was used"
+e2e_expect_equal '["POST"]' "$(fh_w '[.posts[].method]')" "the write recorded in posts"
+
+_flow_test_begin "factory helpers: a fork's PR on the same branch name says where its head lives (H-PR3)"
+fh_pr_world fh-pr-fork "PR 40 from the fork F/R and PR 41 from this repository, both on feature/issue-7-x-2, PR 42 on another branch; the list filtered by head=flow-e2e:feature/issue-7-x-2"
+fe_world_pull 40 feature/issue-7-x-2 outsider read "from a fork" cross:F/R
+fe_world_pull 41 feature/issue-7-x-2 flow-e2e-engine write "ours"
+fe_world_pull 42 other-branch alice write "elsewhere"
+fe_world_pull 43 feature/issue-7-x-2 outsider read "from an unnamed fork" cross
+_e2e_exec gh api "$FH_R/pulls?head=flow-e2e:feature/issue-7-x-2&state=open"
+e2e_expect_equal 0 "$E2E_RC" "the list's exit status ($E2E_ERR)"
+e2e_expect_equal '[{"n":40,"repo":"F/R"},{"n":41,"repo":"flow-e2e/scratch"},{"n":43,"repo":"outside-fork/scratch"}]' "$(fh_q '[.[] | {n: .number, repo: .head.repo.full_name}]')" "the PRs on that branch name, each with its head repository"
+
+_flow_test_begin "factory helpers: answer-status-once refuses one write and applies nothing (H-PR4)"
+fh_pr_world fh-pr-status "answer-status-once 422; a create (refused); an open list; a second create"
+fh_pr_commit c1
+fh_pr_push feature/issue-7-x-2
+fe_world_knob answer-status-once 422
+fh_pr_create feature/issue-7-x-2 -F draft=true -f body=first
+e2e_expect_equal 1 "$E2E_RC" "the refused create's exit status"
+e2e_expect_err "(HTTP 422)"
+_e2e_exec gh api "$FH_R/pulls?state=open"
+e2e_expect_equal '[]' "$(fh_q .)" "the open pulls after the refusal"
+e2e_expect_equal '[]' "$(fh_w '[.posts[].method]')" "posts after the refusal"
+fh_pr_create feature/issue-7-x-2 -F draft=true -f body=second
+e2e_expect_equal 0 "$E2E_RC" "the next create's exit status ($E2E_ERR)"
+_e2e_exec gh api "$FH_R/pulls?state=open"
+e2e_expect_equal '["second"]' "$(fh_q '[.[].body]')" "the open pulls after the next create"
+
+_flow_test_begin "factory helpers: head-branch-required refuses a create whose branch the origin lacks, and every create is logged (H-PR5)"
+fh_pr_world fh-pr-head-required "head-branch-required; a create of feature/issue-7-x-2 before the branch is on the bare origin, then after a plain git push"
+fh_pr_commit c1
+fe_world_knob head-branch-required true
+fh_pr_create feature/issue-7-x-2 -F draft=true -f body=early
+e2e_expect_equal 1 "$E2E_RC" "the create's exit status with no branch"
+e2e_expect_err "(HTTP 422)"
+_e2e_exec gh api "$FH_R/pulls?state=open"
+e2e_expect_equal '[]' "$(fh_q .)" "the open pulls after the refusal"
+e2e_expect_equal '[{"head":"feature/issue-7-x-2","head_present":false,"argv":["api","--method","POST","repos/flow-e2e/scratch/pulls","-f","head=feature/issue-7-x-2","-f","base=main","-f","title=Work on feature/issue-7-x-2","-F","draft=true","-f","body=early"]}]' \
+  "$(jq -cs . "$E2E_DIR/pulls-create.jsonl" 2>&1)" "pulls-create.jsonl after the refusal"
+fh_pr_push feature/issue-7-x-2
+fh_pr_create feature/issue-7-x-2 -F draft=true -f body=late
+e2e_expect_equal 0 "$E2E_RC" "the create's exit status after the push ($E2E_ERR)"
+e2e_expect_equal '[false,true]' "$(jq -cs '[.[].head_present]' "$E2E_DIR/pulls-create.jsonl" 2>&1)" "head_present of each logged create"
+
+_flow_test_begin "factory helpers: a body PATCH leaves the head to the branch, and draft is recorded as sent (H-PR6)"
+fh_pr_world fh-pr-patch "a create with -F draft=true after a push of A; a PATCH of the body; a GET; a push of B; a GET; then a create without draft on another branch"
+fh_pr_commit a
+FH_A=$FH_SHA
+fh_pr_push feature/issue-7-x-2
+fh_pr_create feature/issue-7-x-2 -F draft=true -f body=first
+e2e_expect_equal 0 "$E2E_RC" "the create's exit status ($E2E_ERR)"
+FH_N=$(fh_q .number)
+e2e_expect_equal "\"$FH_A\"" "$(fh_q .head.sha)" "the create's head.sha"
+printf 'edited body\nsecond line\n' > "$E2E_DIR/pr-edit.md"
+_e2e_exec gh api --method PATCH "$FH_R/pulls/$FH_N" -F "body=@$E2E_DIR/pr-edit.md"
+e2e_expect_equal 0 "$E2E_RC" "the PATCH's exit status ($E2E_ERR)"
+_e2e_exec gh api "$FH_R/pulls/$FH_N"
+printf '%s' "$E2E_OUT" | jq -j .body > "$E2E_DIR/pr-edit.got"
+e2e_expect_equal same "$(cmp -s "$E2E_DIR/pr-edit.md" "$E2E_DIR/pr-edit.got" && echo same || echo differs)" "the body bytes after the PATCH"
+e2e_expect_equal "\"$FH_A true\"" "$(fh_q '"\(.head.sha) \(.draft)"')" "head.sha and draft after the PATCH"
+fh_pr_commit b
+FH_B=$FH_SHA
+fh_pr_push feature/issue-7-x-2
+_e2e_exec gh api "$FH_R/pulls/$FH_N"
+e2e_expect_equal "\"$FH_B\"" "$(fh_q .head.sha)" "head.sha after a later push"
+fh_pr_push feature/issue-8-y-1
+fh_pr_create feature/issue-8-y-1 -f body=no-draft-field
+FH_N2=$(fh_q .number)
+_e2e_exec gh api "$FH_R/pulls/$FH_N2"
+e2e_expect_equal false "$(fh_q .draft)" "draft of a create that sent no draft field"
+
+_flow_test_begin "factory helpers: a stored head_sha wins over the branch, and create-head-once stores one (H-PR7)"
+fh_pr_world fh-pr-seeded-head "PR 12 seeded with head_sha X, then Y pushed to its branch; then create-head-once X and a create after a push of Y to another branch"
+fh_pr_commit x
+FH_X=$FH_SHA
+fe_world_pull 12 feature/issue-7-x-2 flow-e2e-engine write "Closes #7"
+_fe_world "PR 12 head X" --arg x "$FH_X" '.pulls |= map(if .number == 12 then .head_sha = $x else . end)'
+fh_pr_commit y
+fh_pr_push feature/issue-7-x-2
+_e2e_exec gh api "$FH_R/pulls/12"
+e2e_expect_equal "\"$FH_X\"" "$(fh_q .head.sha)" "the seeded PR's head.sha after a push of Y"
+fh_pr_push feature/issue-9-z-1
+fe_world_knob create-head-once "\"$FH_X\""
+fh_pr_create feature/issue-9-z-1 -F draft=true -f body=held
+e2e_expect_equal 0 "$E2E_RC" "the create's exit status ($E2E_ERR)"
+FH_N=$(fh_q .number)
+e2e_expect_equal "\"$FH_X\"" "$(fh_q .head.sha)" "the create's head.sha under create-head-once"
+_e2e_exec gh api "$FH_R/pulls/$FH_N"
+e2e_expect_equal "\"$FH_X\"" "$(fh_q .head.sha)" "a later GET's head.sha"
+e2e_expect_equal null "$(fh_w '.knobs["create-head-once"]')" "the knob after it was used"
+
+_flow_test_begin "factory helpers: a PR seeded without a head reads its branch on the bare origin (H-PR8)"
+fh_pr_world fh-pr-seeded-branch "PR 13 seeded by fe_world_pull (no head_sha); GET before any push, after a push of P, after a push of Q, and with the bare origin moved away"
+fe_world_pull 13 feature/issue-7-x-2 flow-e2e-engine write "Closes #7"
+_e2e_exec gh api "$FH_R/pulls/13"
+e2e_expect_equal null "$(fh_q .head.sha)" "head.sha before any push"
+fh_pr_commit p
+fh_pr_push feature/issue-7-x-2
+_e2e_exec gh api "$FH_R/pulls/13"
+e2e_expect_equal "\"$FH_SHA\"" "$(fh_q .head.sha)" "head.sha after a push of P"
+fh_pr_commit q
+fh_pr_push feature/issue-7-x-2
+_e2e_exec gh api "$FH_R/pulls?state=open"
+e2e_expect_equal "[\"$FH_SHA\"]" "$(fh_q '[.[].head.sha]')" "the list's head.sha after a push of Q"
+mv "$E2E_DIR/origin.git" "$E2E_DIR/origin.away"
+_e2e_exec gh api "$FH_R/pulls/13"
+e2e_expect_equal null "$(fh_q .head.sha)" "head.sha with no origin.git beside the world file"
+mv "$E2E_DIR/origin.away" "$E2E_DIR/origin.git"
 fi
 
 if fh_run h18; then

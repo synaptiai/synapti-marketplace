@@ -839,7 +839,9 @@ fe_world_new() {
   export FE_WORLD
   jq -n --arg l "$1" --arg r "$2" '{engine_login: $l, actor_types: {}, repo: $r, default_branch: "main",
     issues: {}, events: {}, comments: {}, edits: {}, permissions: {}, pulls: [], next_id: 1,
-    knobs: {die_after_post: false, list_fails: [], permission_fails: [], post_fails: false}, posts: []}' > "$FE_WORLD"
+    knobs: {die_after_post: false, list_fails: [], permission_fails: [], post_fails: false,
+            "drop-answer-once": false, "answer-status-once": null, "create-head-once": null,
+            "head-branch-required": false}, posts: []}' > "$FE_WORLD"
   _fe_in_scratch git config remote.origin.gh-resolved "$2" \
     || { _e2e_result fail "fe_world_new set remote.origin.gh-resolved"; return 1; }
   printf 'world: fe_world_new %s %s\n' "$1" "$2" | _e2e_art
@@ -926,19 +928,25 @@ fe_world_close() {
     | perm($a; $r)'
 }
 
-# fe_world_pull <number> <head ref> <author> <role> <body> [cross] — an open
-# pull request (one with the same number is replaced; from a fork when the
-# last argument is cross), and the author's permission.
+# fe_world_pull <number> <head ref> <author> <role> <body> [cross | cross:<owner/name>]
+# — an open pull request (one with the same number is replaced; from a fork
+# when the last argument is cross, named outside-fork/<name>, or the fork
+# <owner/name> given after cross:), with no head_sha (its head then reads the
+# branch on the bare origin beside the world file), and the author's
+# permission.
 fe_world_pull() {
   _fe_world "fe_world_pull $1 $2 $3 $4 ${6:-}" --argjson num "$1" --arg h "$2" --arg a "$3" --arg r "$4" \
     --arg b "$5" --arg c "${6:-}" "$_FE_WORLD_DEFS"'
     .pulls = (((.pulls // []) | map(select(.number != $num)))
               + [{number: $num, head_ref: $h, body: $b, state: "open", author: $a,
-                  isCrossRepository: ($c == "cross")}])
+                  isCrossRepository: ($c == "cross" or ($c | startswith("cross:")))}
+                 + (if ($c | startswith("cross:")) then {head_repo: $c[6:]} else {} end)])
     | perm($a; $r)'
 }
 
-# fe_world_knob <name> <json value> — one of the knobs of engine/gh_world.py.
+# fe_world_knob <name> <json value> — one of the knobs of engine/gh_world.py
+# (a string value is given with its quotes: fe_world_knob create-head-once
+# '"<sha>"').
 fe_world_knob() {
   _fe_world "fe_world_knob $*" --arg k "$1" --argjson v "$2" '.knobs[$k] = $v'
 }

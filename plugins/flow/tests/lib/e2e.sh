@@ -84,9 +84,21 @@ _e2e_stop_stubs() {
   done < "$E2E_ROOT/stub.pids"
   : > "$E2E_ROOT/stub.pids"
 }
+# E2E_STOPPED names the signal that stopped the file (INT or TERM), set by the
+# handlers below. A stopped run keeps its whole scratch root and says where it
+# is: a run stopped part way may still have processes writing there, and its
+# state is what a person looks at to see why it was stopped. The print is made
+# here and not in an EXIT handler of its own, because a test file that loads
+# tests/lib/factory-e2e.sh replaces this file's EXIT trap with one that still
+# calls _e2e_cleanup.
+E2E_STOPPED=""
 _e2e_cleanup() {
   local e
   _e2e_stop_stubs
+  if [ -n "$E2E_STOPPED" ]; then
+    printf 'e2e: stopped by SIG%s; kept scratch: %s (artifacts in %s)\n' "$E2E_STOPPED" "$E2E_ROOT" "$E2E_ARTIFACT_DIR" >&2
+    return 0
+  fi
   if [ "$E2E_KEEP" = 1 ]; then
     if [ "${FLOW_E2E_KEEP_SCRATCH:-}" = 1 ]; then
       printf 'e2e: an expectation failed; artifacts kept in %s, scratch kept in %s\n' "$E2E_ARTIFACT_DIR" "$E2E_ROOT" >&2
@@ -108,6 +120,10 @@ _e2e_cleanup() {
   fi
 }
 trap _e2e_cleanup EXIT
+# A signal only records its name and exits with the shell's status for it, so
+# whichever EXIT trap is set runs and its _e2e_cleanup prints the kept root.
+trap 'E2E_STOPPED=INT; exit 130' INT
+trap 'E2E_STOPPED=TERM; exit 143' TERM
 E2E_ARTIFACT_DIR="${FLOW_E2E_ARTIFACT_DIR:-$E2E_ROOT/artifacts}"
 if ! mkdir -p "$E2E_ARTIFACT_DIR"; then
   _flow_assert_fail "cannot create the artifact directory $E2E_ARTIFACT_DIR"
