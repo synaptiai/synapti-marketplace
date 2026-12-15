@@ -190,4 +190,35 @@ artifacts:
   - Worker sandbox
   - no per-command limit beyond the lease
   question_id: q-20261215T115826Z-dad495
+- type: escalation-asked
+  captured_at: '2026-12-15T14:41:22Z'
+  question_id: q-20261215T144120Z-521819
+  blocking: 'yes'
+  class: decision
+  command: /flow:start 358 plan
+  situation:
+  - 'QP-1: The --only refusal (Q4) was asked for the environment group. The P1 run
+    uses probe --platform --only P1. If every group refused when tool versions moved'
+  - P1 could run only as a full platform run
+- type: escalation-asked
+  captured_at: '2026-12-15T14:41:25Z'
+  question_id: q-20261215T144122Z-7e045c
+  blocking: 'yes'
+  class: decision
+  command: /flow:start 358 plan
+  situation: 'QP-2: Gate commands have no per-command default limit (Q8 option 2);
+    the gate directive needs a run limit. No source gives one.'
+- type: escalation-resolved
+  captured_at: '2026-12-15T14:49:04Z'
+  escalation_field: options
+  outcome: Environment group only; the P1 run restamps the platform group and the
+    ask says five other platform probes stay stale
+  question_id: q-20261215T144120Z-521819
+- type: escalation-resolved
+  captured_at: '2026-12-15T14:49:07Z'
+  escalation_field: options
+  outcome:
+  - '7'
+  - 200 s when gate.timeoutSeconds is unset; n x timeoutSeconds + 600 when it is set
+  question_id: q-20261215T144122Z-7e045c
 ---
