@@ -252,4 +252,35 @@ artifacts:
   escalation_field: options
   outcome: Accept as a residual risk beside RR[5]
   question_id: q-20261215T170113Z-884374
+- type: escalation-asked
+  captured_at: '2026-12-15T19:59:40Z'
+  question_id: q-20261215T195939Z-664840
+  blocking: 'yes'
+  class: decision
+  command: /flow:start 358 plan
+  situation:
+  - 'Q-WT: Gate commands run in the clone''s working tree'
+  - which the worker can write. Rounds 5-8 each found a new way for a worker to change
+    what a gate command runs without the change being in H or the PR
+- type: escalation-asked
+  captured_at: '2026-12-15T19:59:41Z'
+  question_id: q-20261215T195940Z-745da3
+  blocking: 'no'
+  class: decision
+  command: /flow:start 358 plan
+  situation:
+  - 'Q-P8-1: A leftover process could commit with an attribution line in the clone
+    between two stages. The push check finds it and fails the stage'
+  - but the relaunched worker is not told which commit
+  - so re
+- type: escalation-resolved
+  captured_at: '2026-12-15T20:44:36Z'
+  escalation_field: options
+  outcome: Residual risk for the whole class
+  question_id: q-20261215T195939Z-664840
+- type: escalation-resolved
+  captured_at: '2026-12-15T20:44:37Z'
+  escalation_field: options
+  outcome: No range check; record as a residual risk
+  question_id: q-20261215T195940Z-745da3
 ---
