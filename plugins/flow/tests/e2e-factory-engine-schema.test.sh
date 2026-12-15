@@ -54,6 +54,19 @@
 #      resolve.nonTrivial) is missing from settings.json or schema.json, has
 #      another default, or takes a value D-09 refuses; or the spec stage's
 #      default tools are not D-16's list in either file
+#   S17 a phase 1e record field (#358 spec.md interface contracts) is
+#      missing, takes a value the spec refuses, or refuses one it allows: the
+#      job's gate object (closed) and push_pending (40 or 64 hex), the held
+#      push in pending_intent, the outbox's two PR kinds and the effect's
+#      head (no new oneOf branch, so pr with sha is still two branches), the
+#      result's gate record (closed) and optional head, the lease's
+#      revoked_holding_result (the probe record's engine flag is
+#      flow-schemas.test.sh's)
+#   S18 a phase 1e settings key (gate.commands, gate.timeoutSeconds,
+#      protectedPaths) is missing from schema.json or the Settings
+#      Reference, has a default where E-03 gives none, takes a value E-03
+#      refuses, or the descriptions still call bootstrap the one view-B
+#      section
 #
 # The stdlib validator has no propertyNames, patternProperties, minItems or
 # if/then, so three rules of plan 2.2 and 5.3 are not in the schemas and are
@@ -400,10 +413,13 @@ e2e_expect_equal "$FS_TIER_KEYS" "$(jq -c '."$defs".tier_key.enum | sort' "$FS_J
 e2e_expect_equal '{"$ref":"#/$defs/tier_key"}' "$(jq -c '.properties.pending_keys.items' "$FS_JOB")" "job pending_keys items"
 e2e_expect_equal '{"$ref":"#/$defs/tier_key"}' "$(jq -c '.properties.pending_intent.properties.key.items' "$FS_JOB")" "job pending_intent.key items"
 e2e_expect_equal "$FS_TIER_KEYS" "$(jq -c '."$defs".tier_key.enum | sort' "$FS_OUT_SCHEMA")" "outbox key items"
-# Source: plan 2.2 outbox kinds; Q11 leaves the push and PR kinds to phase 1e.
-e2e_expect_equal '["comment","label_add","label_remove","assign_label","pr_close"]' "$(jq -c '.properties.kind.enum' "$FS_OUT_SCHEMA")" "outbox kinds"
-e2e_expect_equal "$(jq -c '.properties.kind.enum' "$FS_OUT_SCHEMA")" "$(jq -c '.properties.pending_intent.properties.kind.enum' "$FS_JOB")" \
-  "job pending_intent.kind is the outbox item's kind"
+# Source: plan 2.2 outbox kinds, and design-step E-15, which adds pr_create
+# and pr_edit (spec.md "Outbox kinds").
+e2e_expect_equal '["comment","label_add","label_remove","assign_label","pr_close","pr_create","pr_edit"]' "$(jq -c '.properties.kind.enum' "$FS_OUT_SCHEMA")" "outbox kinds"
+# Source: design-step E-16: a held push is not an outbox item, so the job's
+# pending intent kinds are the outbox kinds plus push.
+e2e_expect_equal "$(jq -c '.properties.kind.enum + ["push"] | sort' "$FS_OUT_SCHEMA")" "$(jq -c '.properties.pending_intent.properties.kind.enum | sort' "$FS_JOB")" \
+  "job pending_intent.kind is the outbox item's kind plus push"
 # Source: plan 2.2, the intent id pattern issue-N-j<seq>-<row>-<k>.
 e2e_expect_equal '^issue-[0-9]+-j[0-9]+-[0-9a-z]+-[0-9]+$' "$(jq -r '."$defs".job_intent_id.pattern' "$FS_OUT_SCHEMA")" "the outbox job intent id pattern"
 e2e_expect_equal "$(jq -r '."$defs".job_intent_id.pattern' "$FS_OUT_SCHEMA")" "$(jq -r '."$defs".intent_id.pattern' "$FS_JOB")" \
@@ -422,9 +438,15 @@ done
 e2e_expect_equal '^(terminal|launcher|engine|session:.+|comment:[0-9]+)$' "$(jq -r '."$defs".pending_event.properties.channel.pattern' "$FS_DIR_SCHEMA")" "the stored event's channel pattern"
 # Source: 1c spec "Record shapes" (the directive's not_started_reason list);
 # impl-notes "Lead decisions after waves 5-7" (B8 temp folder) adds
-# worker_tmp_refused. design-step D-23 adds prompt_unfilled.
-e2e_expect_equal '["fetch_failed","kind_not_built","probes_stale","prompt_missing","prompt_unfilled","sandbox_unavailable","sandbox_unchecked","stage_budget_exhausted","worker_config_loading","worker_mcp_unchecked","worker_signing_unavailable","worker_tmp_refused","worker_token_missing","worker_token_unchecked",null]' \
+# worker_tmp_refused. design-step D-23 adds prompt_unfilled. #358 design-step
+# E-08 and E-17 add gate_settings_unreadable.
+e2e_expect_equal '["fetch_failed","gate_settings_unreadable","kind_not_built","probes_stale","prompt_missing","prompt_unfilled","sandbox_unavailable","sandbox_unchecked","stage_budget_exhausted","worker_config_loading","worker_mcp_unchecked","worker_signing_unavailable","worker_tmp_refused","worker_token_missing","worker_token_unchecked",null]' \
   "$(jq -c '.properties.not_started_reason.enum | (map(select(. != null)) | sort) + [null]' "$FS_DIR_SCHEMA")" "the directive's not_started_reason list"
+# Source: #358 spec.md, the result-in-hand rule: the lease's
+# revoked_holding_result names a job state, so its list is the job schema's
+# state list (compared as state_at_write is, above).
+e2e_expect_equal "$(jq -c '."$defs".state.enum' "$FS_JOB")" "$(jq -c '."$defs".lease.properties.revoked_holding_result.enum' "$FS_DIR_SCHEMA")" \
+  "the lease's revoked_holding_result lists the job states"
 # S14. Source: bin/flow-question.sh ID_RE, the ids the clone's store mints.
 FS_QID_RE=$(sed -n 's/^ID_RE = re.compile(r"\(.*\)")$/\1/p' "$FS_BIN/flow-question.sh")
 printf 'flow-question.sh id pattern: %s\n' "$FS_QID_RE" >> "$E2E_ARTIFACT"
@@ -522,7 +544,7 @@ fi
 if [ "$FS_HAVE_JSONSCHEMA" = 1 ]; then
   _flow_test_begin "factory schema: the phase 1c settings keys, their defaults, the Settings Reference and the values schema.json refuses (S12)"
   e2e_new fs-settings-1c
-  e2e_describe "settings.json validates against schema.json; every flow.factory key with a default in schema.json has the same value in settings.json and the other way round; the Settings Reference names every flow.factory key schema.json lists; ports, the presence and hold keys and worker.allowedHosts have the 1c spec's defaults; worktreeRoot, worker.ghTokenKeychainService and bootstrap have no default entry; schema.json refuses a relative worktreeRoot, a port step below 3, a port base outside 1024-65535, a hold or presence key below 1, worker.ghTokenEnv, and an allowed host that is localhost, an IP literal, a wildcard or has an empty label; the factory description names bootstrap as the one view-B exception"
+  e2e_describe "settings.json validates against schema.json; every flow.factory key with a default in schema.json has the same value in settings.json and the other way round; the Settings Reference names every flow.factory key schema.json lists; ports, the presence and hold keys and worker.allowedHosts have the 1c spec's defaults; worktreeRoot, worker.ghTokenKeychainService and bootstrap have no default entry; schema.json refuses a relative worktreeRoot, a port step below 3, a port base outside 1024-65535, a hold or presence key below 1, worker.ghTokenEnv, and an allowed host that is localhost, an IP literal, a wildcard or has an empty label; the factory description names bootstrap among the view-B exceptions"
   cat > "$E2E_DIR/settings-1c.py" <<'PY'
 import copy, json, sys
 sys.path[:] = [p for p in sys.path if p not in ("", ".")]
@@ -694,6 +716,219 @@ e2e_expect_equal '["check","effective","intake"]' "$(jq -c '.properties.spec_ris
 e2e_expect_equal '["at","channel","head","spec_hash"]' "$(jq -c '.properties.spec_approval.properties | keys' "$FS_JOB")" "spec_approval's keys"
 e2e_expect_equal '["at","channel","spec_hash"]' "$(jq -c '.properties.spec_approval.required | sort' "$FS_JOB")" "spec_approval's required keys"
 e2e_expect_equal '["commit","sha256"]' "$(jq -c '.properties.goal_freeze.properties | keys' "$FS_JOB")" "goal_freeze's keys"
+
+_flow_test_begin "factory schema: the phase 1e job, outbox and directive fields (S17)"
+e2e_new fs-1e-fields
+# Source of every expected verdict: #358 spec.md interface contracts (the
+# new job.json fields, the outbox kinds and effect, the gate record, the
+# result's head, the result-in-hand rule) and design-step E-09, E-12, E-15,
+# E-16. Each instance is an existing valid fixture with one change.
+e2e_describe "job: gate and push_pending set valid, both null valid, push_pending of 39 hex invalid, push_pending of 64 hex valid, an extra key in gate invalid, a gate result outside the four invalid, a held push {id, kind push, key [push], sha, branch} valid, a pending pr_create valid; outbox: kinds pr_create and pr_edit valid, effect {pr, head} valid, effect {pr, sha} invalid (two oneOf branches); result: completed stage_succeeded with a gate record valid, an extra key in the record invalid, a record result outside the four invalid, head of 40 hex valid, no head valid, head of 39 hex invalid; lease: revoked_holding_result open_pr valid, true invalid, nowhere invalid. Both the stdlib validator and jsonschema; an invalid instance's one stdlib error is at the path written beside it"
+cat > "$E2E_DIR/cases.py" <<'PY'
+import copy, json, os, sys
+mode, fix, schemas = sys.argv[1:4]
+if mode == "stdlib":
+    sys.path.insert(0, sys.argv[4])
+    import _flow_factory_schema as fs
+else:
+    sys.path[:] = [p for p in sys.path if p and os.path.isabs(p) and os.path.realpath(p) != os.path.realpath(os.getcwd())]
+    import jsonschema
+FILES = {"job": "factory-job.schema.json", "outbox": "factory-outbox.schema.json",
+         "result": "factory-directive.schema.json", "lease": "factory-directive.schema.json"}
+DEFS = {"job": None, "outbox": None, "result": "result", "lease": "lease"}
+def load(name):
+    with open(os.path.join(fix, name), encoding="utf-8") as f:
+        return json.load(f)
+H40 = "a" * 40
+H39 = "b" * 39
+H64 = "c" * 64
+GATE = {"head_sha": H40, "base_sha": "d" * 40, "round": 1, "result": "pass", "record": "round-1/gate-" + H40 + ".json"}
+RECORD = {
+    "head_sha": H40, "base_sha": "d" * 40, "merge_base": "e" * 40,
+    "gate_def_ref": "refs/remotes/origin/main@" + "d" * 40 + " " + "f" * 40,
+    "interpreter": "/usr/local/bin/python3.14",
+    "commands": [{"command": "exit 7", "run": True, "exit": 7, "seconds": 0.1, "timed_out": False,
+                  "output": "round-1/gate-" + H40 + "-1.out"},
+                 {"command": "true", "run": False, "exit": None, "seconds": None, "timed_out": False, "output": None}],
+    "advisory_checks": [{"command": "pytest -q", "run": False}],
+    "protected_violations": [],
+    "goal_status": "active", "goal_hash_ok": True,
+    "diff_risk": {"risk": "normal", "reason": "RISK=normal", "files": ["a.py"]},
+    "timeout_seconds": None, "round": 1, "ran_at": "2026-12-15T10:00:00Z", "reused_from": None,
+    "definition_sha256": "0" * 64, "result": "fail"}
+def job(**kw):
+    d = load("job-valid-1d-fields.json")
+    d.update(kw)
+    return d
+def with_pending(p):
+    return job(state="waiting_operator", resume_state="open_pr", pending_intent=p)
+def outbox(**kw):
+    d = load("outbox-valid-note-sent.json")
+    d.update(kw)
+    return d
+def result(**kw):
+    d = load("result-valid-completed.json")
+    d.update(kw)
+    return d
+def lease(**kw):
+    d = load("lease-valid-revoked.json")
+    d.update(kw)
+    return d
+gate_extra = dict(GATE, extra=1)
+record_extra = dict(RECORD, extra=1)
+record_bad = dict(RECORD, result="maybe")
+CASES = [
+    ("job-gate-set", "job", job(gate=GATE, push_pending=H40)),
+    ("job-gate-null", "job", job(gate=None, push_pending=None)),
+    ("job-push-pending-39", "job", job(push_pending=H39)),
+    ("job-push-pending-64", "job", job(push_pending=H64)),
+    ("job-gate-extra", "job", job(gate=gate_extra)),
+    ("job-gate-result", "job", job(gate=dict(GATE, result="maybe"))),
+    ("job-held-push", "job", with_pending({"id": "issue-12-j2-40-3", "kind": "push", "key": ["push"], "sha": H40,
+                                           "branch": "feature/issue-12-x"})),
+    ("job-pending-pr-create", "job", with_pending({"id": "issue-12-j2-21-4", "kind": "pr_create", "key": ["prCreate"]})),
+    ("outbox-pr-create", "outbox", outbox(kind="pr_create", ref=None, effect={"pr": 3, "head": H40})),
+    ("outbox-pr-edit", "outbox", outbox(kind="pr_edit", ref=None, effect=None)),
+    ("outbox-pr-head-64", "outbox", outbox(kind="pr_create", ref=None, effect={"pr": 3, "head": H64})),
+    ("outbox-pr-sha", "outbox", outbox(kind="pr_create", ref=None, effect={"pr": 3, "sha": H40})),
+    ("result-gate", "result", result(directive="issue-12-j2-gate-1", session_id=None, gate=RECORD)),
+    ("result-gate-extra", "result", result(directive="issue-12-j2-gate-1", session_id=None, gate=record_extra)),
+    ("result-gate-result", "result", result(directive="issue-12-j2-gate-1", session_id=None, gate=record_bad)),
+    ("result-head-40", "result", result(head=H40)),
+    ("result-no-head", "result", result()),
+    ("result-head-39", "result", result(head=H39)),
+    ("lease-holding-open-pr", "lease", lease(revoked_holding_result="open_pr")),
+    ("lease-holding-true", "lease", lease(revoked_holding_result=True)),
+    ("lease-holding-nowhere", "lease", lease(revoked_holding_result="nowhere")),
+]
+for label, shape, inst in CASES:
+    path = os.path.join(schemas, FILES[shape])
+    if mode == "stdlib":
+        errs = fs.validate(inst, path, DEFS[shape])
+        print("%s %s%s" % (label, "invalid" if errs else "valid", (" " + errs[0].split(": ")[0] + " n=%d" % len(errs)) if errs else ""))
+    else:
+        with open(path, encoding="utf-8") as f:
+            s = json.load(f)
+        if DEFS[shape]:
+            s = {"$schema": s["$schema"], "$ref": "#/$defs/" + DEFS[shape], "$defs": s["$defs"]}
+        ok = jsonschema.Draft202012Validator(s).is_valid(inst)
+        print("%s %s" % (label, "valid" if ok else "invalid"))
+PY
+cd "$E2E_DIR" || exit 1
+FS_STD=$(python3 -I -S "$E2E_DIR/cases.py" stdlib "$FS_FIX" "$FS_SCHEMAS" "$FS_BIN" 2>&1); FS_STD_RC=$?
+printf 'stdlib:\n%s\n' "$FS_STD" >> "$E2E_ARTIFACT"
+e2e_expect_equal 0 "$FS_STD_RC" "stdlib run exit status"
+if [ "$FS_HAVE_JSONSCHEMA" = 1 ]; then
+  FS_REF=$(python3 "$E2E_DIR/cases.py" reference "$FS_FIX" "$FS_SCHEMAS" 2>&1); FS_REF_RC=$?
+  printf 'jsonschema:\n%s\n' "$FS_REF" >> "$E2E_ARTIFACT"
+  e2e_expect_equal 0 "$FS_REF_RC" "jsonschema run exit status"
+fi
+cd "$REPO_ROOT" || exit 1
+# <label> <verdict> [<path of the one stdlib error>]
+for FS_CASE in "job-gate-set valid" "job-gate-null valid" "job-push-pending-39 invalid push_pending" \
+    "job-push-pending-64 valid" "job-gate-extra invalid gate.extra" "job-gate-result invalid gate.result" \
+    "job-held-push valid" "job-pending-pr-create valid" "outbox-pr-create valid" "outbox-pr-edit valid" \
+    "outbox-pr-head-64 valid" "outbox-pr-sha invalid effect" "result-gate valid" "result-gate-extra invalid gate.extra" \
+    "result-gate-result invalid gate.result" "result-head-40 valid" "result-no-head valid" "result-head-39 invalid head" \
+    "lease-holding-open-pr valid" "lease-holding-true invalid revoked_holding_result" \
+    "lease-holding-nowhere invalid revoked_holding_result"; do
+  set -- $FS_CASE
+  FS_GOT=$(printf '%s\n' "$FS_STD" | awk -v l="$1" '$1 == l { print $2 }')
+  e2e_expect_equal "$2" "$FS_GOT" "stdlib verdict on $1"
+  if [ -n "${3:-}" ]; then
+    e2e_expect_equal "$3 n=1" "$(printf '%s\n' "$FS_STD" | awk -v l="$1" '$1 == l { print $3, $4 }')" "the one stdlib error on $1 and its path"
+  fi
+  if [ "$FS_HAVE_JSONSCHEMA" = 1 ]; then
+    e2e_expect_equal "$2" "$(printf '%s\n' "$FS_REF" | awk -v l="$1" '$1 == l { print $2 }')" "jsonschema verdict on $1"
+  fi
+done
+set --
+
+if [ "$FS_HAVE_JSONSCHEMA" = 1 ]; then
+  _flow_test_begin "factory schema: the phase 1e settings keys, their defaults and the values schema.json refuses (S18)"
+  e2e_new fs-settings-1e
+  e2e_describe "settings.json validates against schema.json; protectedPaths defaults to [] in both files; gate has no default in either file, nor do gate.commands and gate.timeoutSeconds; the Settings Reference names the three keys; schema.json refuses gate.commands as a string or with an empty command, gate.timeoutSeconds 0, 86401, 2.5 or a string, an unknown gate key, gate as a list and a protectedPaths item that is not a string, and accepts timeoutSeconds 1 and 86400; the timeoutSeconds description says unset means no per-command limit; the factory and bootstrap descriptions no longer call bootstrap the one view-B section"
+  cat > "$E2E_DIR/settings-1e.py" <<'PY'
+import copy, json, sys
+sys.path[:] = [p for p in sys.path if p not in ("", ".")]
+import jsonschema
+P = sys.argv[1]
+schema = json.load(open(P + "/schema.json"))
+settings = json.load(open(P + "/settings.json"))
+ref = open(P + "/references/gate-configuration.md").read()
+V = jsonschema.Draft7Validator(schema)
+def check(label, doc):
+    print("%s %s" % (label, "invalid" if list(V.iter_errors(doc)) else "valid"))
+check("shipped", settings)
+f = settings["flow"]["factory"]
+fs = schema["properties"]["flow"]["properties"]["factory"]
+gate = fs["properties"].get("gate", {})
+print("settings protectedPaths", json.dumps(f.get("protectedPaths", "<absent>")))
+print("schema protectedPaths", json.dumps(fs["properties"].get("protectedPaths", {}).get("default", "<none>")))
+print("settings gate", json.dumps(f.get("gate", "<absent>")))
+print("schema gate default", json.dumps(gate.get("default", "<none>")))
+print("schema gate.commands default", json.dumps(gate.get("properties", {}).get("commands", {}).get("default", "<none>")))
+print("schema gate.timeoutSeconds default", json.dumps(gate.get("properties", {}).get("timeoutSeconds", {}).get("default", "<none>")))
+print("gate closed", gate.get("additionalProperties"))
+for k in ("flow.factory.gate.commands", "flow.factory.gate.timeoutSeconds", "flow.factory.protectedPaths"):
+    print("reference row", k, ("| `" + k + "` |") in ref)
+print("timeoutSeconds unset text", "no per-command limit" in gate.get("properties", {}).get("timeoutSeconds", {}).get("description", ""))
+print("factory description one exception", "the one exception" in fs["description"])
+print("bootstrap description one section", "The one factory section" in fs["properties"]["bootstrap"]["description"])
+def fac(d):
+    return d["flow"]["factory"]
+def g(d):
+    return fac(d).setdefault("gate", {})
+for label, edit in (
+        ("gate commands two", lambda d: g(d).update(commands=["npm test", "npm run lint"])),
+        ("gate commands string", lambda d: g(d).update(commands="npm test")),
+        ("gate commands empty command", lambda d: g(d).update(commands=[""])),
+        ("gate timeoutSeconds 0", lambda d: g(d).update(timeoutSeconds=0)),
+        ("gate timeoutSeconds 1", lambda d: g(d).update(timeoutSeconds=1)),
+        ("gate timeoutSeconds 86400", lambda d: g(d).update(timeoutSeconds=86400)),
+        ("gate timeoutSeconds 86401", lambda d: g(d).update(timeoutSeconds=86401)),
+        ("gate timeoutSeconds 2.5", lambda d: g(d).update(timeoutSeconds=2.5)),
+        ("gate timeoutSeconds string", lambda d: g(d).update(timeoutSeconds="60")),
+        ("gate unknown key", lambda d: g(d).update(timeout=60)),
+        ("gate list", lambda d: fac(d).update(gate=["npm test"])),
+        ("protectedPaths two", lambda d: fac(d).update(protectedPaths=["secret/**", "infra/*.tf"])),
+        ("protectedPaths number", lambda d: fac(d).update(protectedPaths=[5])),
+        ("protectedPaths string", lambda d: fac(d).update(protectedPaths="secret/**"))):
+    d = copy.deepcopy(settings)
+    edit(d)
+    check(label, d)
+PY
+  cd "$E2E_DIR" || exit 1
+  FS_SET_OUT=$(python3 "$E2E_DIR/settings-1e.py" "$E2E_PLUGIN_DIR" 2>&1)
+  FS_SET_RC=$?
+  cd "$REPO_ROOT" || exit 1
+  printf '%s\n' "$FS_SET_OUT" >> "$E2E_ARTIFACT"
+  e2e_expect_equal 0 "$FS_SET_RC" "settings check exit status"
+  # Source of every expected line: design-step E-03 (gate an object with
+  # additionalProperties false; commands an array of non-empty strings with
+  # no default; timeoutSeconds an integer 1-86,400 with no default, unset
+  # meaning no per-command limit; protectedPaths an array of strings,
+  # default []) and E-23 (schema.json:786 and :970 corrected).
+  for FS_LINE in "shipped valid" "settings protectedPaths []" "schema protectedPaths []" 'settings gate "<absent>"' \
+      'schema gate default "<none>"' 'schema gate.commands default "<none>"' 'schema gate.timeoutSeconds default "<none>"' \
+      "gate closed False" "reference row flow.factory.gate.commands True" "reference row flow.factory.gate.timeoutSeconds True" \
+      "reference row flow.factory.protectedPaths True" "timeoutSeconds unset text True" \
+      "factory description one exception False" "bootstrap description one section False" \
+      "gate commands two valid" "gate commands string invalid" "gate commands empty command invalid" \
+      "gate timeoutSeconds 0 invalid" "gate timeoutSeconds 1 valid" "gate timeoutSeconds 86400 valid" \
+      "gate timeoutSeconds 86401 invalid" "gate timeoutSeconds 2.5 invalid" "gate timeoutSeconds string invalid" \
+      "gate unknown key invalid" "gate list invalid" "protectedPaths two valid" "protectedPaths number invalid" \
+      "protectedPaths string invalid"; do
+    if printf '%s\n' "$FS_SET_OUT" | grep -qxF -- "$FS_LINE"; then
+      _e2e_result pass "settings line: $FS_LINE"
+    else
+      _e2e_result fail "settings line: $FS_LINE"
+    fi
+  done
+else
+  _flow_test_begin "factory schema: the phase 1e settings keys, their defaults and the values schema.json refuses (S18)"
+  _flow_assert_pass "SKIP: python3 has no jsonschema; CI installs it from plugins/flow/requirements.txt"
+fi
 
 if [ "$FS_HAVE_JSONSCHEMA" = 1 ]; then
   _flow_test_begin "factory schema: the phase 1d settings keys, their defaults and the values schema.json refuses (S16)"

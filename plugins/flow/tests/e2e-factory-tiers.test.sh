@@ -65,6 +65,28 @@
 #        a tree git read-tree refuses ('..' or '.git' as a name) is read as no
 #        project file; reading runs the main checkout's post-index-change
 #        hook, or leaves its temporary index behind
+#   TR-GS (gate_settings, design-step E-03; spec.md "unreadable settings at
+#        B" and "what settings add to the protected set")
+#        - the reader reads the main checkout's local settings file
+#        - the first source with a value wins instead of the union
+#        - the user list is put before the base list
+#        - the smaller timeout is taken, or the user value always wins
+#        - a default timeout appears when neither file sets one
+#        - a list item that is not a non-empty string is accepted
+#        - a settings file that is a symbolic link or not a blob at B is read
+#          (through the working tree, or as its target's text)
+#        - an unreadable file (not JSON, a wrong type, a ref that does not
+#          resolve) is folded into an empty result with no problem
+#        - a protectedPaths entry that would split an Edit(...) argument (a
+#          comma, white space, a parenthesis, a leading -) is accepted
+#        - a protectedPaths entry with a shape that never matches a
+#          repository path (empty, leading / or ./, trailing /, a . or ..
+#          segment) is accepted, or the shape is checked in the project
+#          file only; or every leading . is refused, so .hidden/** is too
+#        - no file at B is read as a problem that drops the user file
+#        - bootstrap_settings ignores its at argument and reads the moved ref
+#        - protectedPaths is taken from the first file that has it, or the
+#          user list is dropped
 #
 # Every expected value is written out by hand from the design lines named in
 # each scenario's description; none comes from the module.
@@ -736,3 +758,178 @@ tr_py "$TR_CODE"
 e2e_expect_line "read journal None []"
 e2e_expect_equal "no" "$([ -e "$E2E_DIR/hook-ran" ] && echo yes || echo no)" "whether the post-index-change hook ran"
 e2e_expect_equal "same" "$(cmp -s "$E2E_DIR/index-before" "$E2E_REPO/.git/index" && echo same || echo changed)" "the main checkout's index"
+
+# ---- gate_settings (design-step E-03) and bootstrap_settings' at ----------
+# Every expected value below is written out by hand from E-03 and spec.md
+# (interface contracts, "New settings under flow.factory"); the blob id is
+# read from git in the scenario, not from the module.
+
+# tr_gs_b <json> — commit <json> as the project file on main and move
+# origin/main (the main checkout's refs/remotes/origin/main) to it.
+tr_gs_b() { tr_commit "$1"; fe_origin_local; }
+
+# tr_gs_user <json> / tr_gs_local <json> — the user file and the main
+# checkout's local settings file.
+tr_gs_user() { tr_file "~/.claude/settings.flow.json" "$1"; }
+tr_gs_local() { tr_file .claude/settings.flow.local.json "$1"; }
+
+# gs(case) prints, for gate_settings at B = origin/main as it is now:
+#   <case> commands=<json> timeout=<n or None> protected=<sorted json> problem=<None|absent|first word>
+#   <case> blob=<blob>
+# and the whole problem text on a third line, for the artifact.
+read -r -d '' TR_GS_PRE <<'PY' || true
+import subprocess
+import _flow_factory_jobs as jobs
+paths = jobs.resolve()
+def git(*a):
+    return subprocess.run(('git',) + a, cwd=M, capture_output=True, text=True).stdout.strip()
+def gs(case, base=None):
+    b = base or git('rev-parse', 'refs/remotes/origin/main')
+    r = R.gate_settings(paths, b)
+    p = r['problem']
+    word = p if p in (None, 'absent') else p.split(' ', 1)[0]
+    print('%s commands=%s timeout=%s protected=%s problem=%s' % (
+        case, json.dumps(r['commands']), r['timeout_seconds'], json.dumps(sorted(r['protected_paths'])), word))
+    print('%s blob=%s' % (case, r['blob']))
+    print('%s full problem: %s' % (case, p))
+    return r
+PY
+tr_gs() { tr_py "$TR_GS_PRE
+$1"; }
+
+# gate settings JSON: tr_gs_set <gate object json> [<protectedPaths json>]
+tr_gs_set() {
+  if [ -n "${2:-}" ]; then
+    printf '{"flow": {"factory": {"gate": %s, "protectedPaths": %s}}}' "$1" "$2"
+  else
+    printf '{"flow": {"factory": {"gate": %s}}}' "$1"
+  fi
+}
+
+_flow_test_begin "factory tiers: gate_settings is B's list then the user's, the larger timeout, never the local file (TR-GS1)"
+tr_start tr-gs1 "$(tr_gs_set '{"commands": ["exit 7"], "timeoutSeconds": 30}')"
+e2e_describe "E-03: B's project file lists [\"exit 7\"] with timeoutSeconds 30, the user file [\"exit 7\", \"true\"] with 60, the main checkout's local file [\"false\"] with 5 -> commands [\"exit 7\", \"true\"] (base then user, the later duplicate dropped, the local file not read), timeout 60 (the larger), no problem, blob the id of the file at B, and exactly the five keys of the interface contract"
+tr_gs_user "$(tr_gs_set '{"commands": ["exit 7", "true"], "timeoutSeconds": 60}')"
+tr_gs_local "$(tr_gs_set '{"commands": ["false"], "timeoutSeconds": 5}')"
+TR_GS_BLOB=$(_fe_in_scratch git rev-parse refs/remotes/origin/main:.claude/settings.flow.json)
+printf 'blob of .claude/settings.flow.json at origin/main, from git: %s\n' "$TR_GS_BLOB" | _e2e_art
+tr_gs "r = gs('gs1')
+print('gs1 keys=%s' % json.dumps(sorted(r)))"
+e2e_expect_line 'gs1 commands=["exit 7", "true"] timeout=60 protected=[] problem=None'
+e2e_expect_line "gs1 blob=$TR_GS_BLOB"
+e2e_expect_line 'gs1 keys=["blob", "commands", "problem", "protected_paths", "timeout_seconds"]'
+
+_flow_test_begin "factory tiers: gate_settings keeps B's list first and the larger timeout when B's is larger (TR-GS1b)"
+tr_start tr-gs1b "$(tr_gs_set '{"commands": ["a", "b"], "timeoutSeconds": 90}')"
+e2e_describe "E-03: B commands [a, b] with timeoutSeconds 90, the user file [c, a] with 20 -> commands [a, b, c], timeout 90"
+tr_gs_user "$(tr_gs_set '{"commands": ["c", "a"], "timeoutSeconds": 20}')"
+tr_gs "gs('gs1b')"
+e2e_expect_line 'gs1b commands=["a", "b", "c"] timeout=90 protected=[] problem=None'
+
+_flow_test_begin "factory tiers: gate_settings has no default timeout (TR-GS2)"
+tr_start tr-gs2 "$(tr_gs_set '{"commands": ["x"]}')"
+e2e_describe "E-03 and design settings_keys gate.timeoutSeconds (none): neither file sets timeoutSeconds -> None"
+tr_gs_user "$(tr_gs_set '{"commands": ["y"]}')"
+tr_gs "gs('gs2')"
+e2e_expect_line 'gs2 commands=["x", "y"] timeout=None protected=[] problem=None'
+
+_flow_test_begin "factory tiers: a gate value of the wrong type makes the settings unreadable (TR-GS3)"
+tr_start tr-gs3 "$(tr_gs_set '{"commands": [""]}')"
+e2e_describe "E-03: B's commands holding an empty string, then the number 5, then timeoutSeconds true, then 0, then 86401, then gate a list, then an unknown gate key -> each: an empty command list, problem unreadable, blob none; then timeoutSeconds 86400 -> read"
+tr_gs "gs('gs3-empty')"
+e2e_expect_line 'gs3-empty commands=[] timeout=None protected=[] problem=unreadable'
+e2e_expect_line 'gs3-empty blob=none'
+TR_N=0
+for TR_V in '{"commands": [5]}' '{"commands": ["x"], "timeoutSeconds": true}' '{"commands": ["x"], "timeoutSeconds": 0}' \
+    '{"commands": ["x"], "timeoutSeconds": 86401}' '["x"]' '{"commands": ["x"], "timeout": 5}'; do
+  TR_N=$((TR_N + 1))
+  tr_gs_b "$(tr_gs_set "$TR_V")"
+  tr_gs "gs('gs3-$TR_N')"
+  e2e_expect_line "gs3-$TR_N commands=[] timeout=None protected=[] problem=unreadable"
+  e2e_expect_line "gs3-$TR_N blob=none"
+done
+tr_gs_b "$(tr_gs_set '{"commands": ["x"], "timeoutSeconds": 86400}')"
+tr_gs "gs('gs3-max')"
+e2e_expect_line 'gs3-max commands=["x"] timeout=86400 protected=[] problem=None'
+
+_flow_test_begin "factory tiers: a settings file that is not JSON, or a base that does not resolve, is unreadable (TR-GS3b)"
+tr_start tr-gs3b ''
+tr_gs_b '{not json'
+e2e_describe "E-03: B's project file is not JSON -> an empty command list and problem unreadable; a valid B with a user file that is not JSON -> the same; a base SHA that names no commit -> the same; a base that is not a hex SHA -> the same"
+tr_gs_user "$(tr_gs_set '{"commands": ["u"]}')"
+tr_gs "gs('gs3b-project')"
+e2e_expect_line 'gs3b-project commands=[] timeout=None protected=[] problem=unreadable'
+tr_gs_b "$(tr_gs_set '{"commands": ["x"]}')"
+tr_gs_user '{not json'
+tr_gs "gs('gs3b-user')"
+e2e_expect_line 'gs3b-user commands=[] timeout=None protected=[] problem=unreadable'
+tr_gs_user "$(tr_gs_set '{"commands": ["u"]}')"
+tr_gs "gs('gs3b-ref', '0' * 40)
+gs('gs3b-name', 'main')"
+e2e_expect_line 'gs3b-ref commands=[] timeout=None protected=[] problem=unreadable'
+e2e_expect_line 'gs3b-name commands=[] timeout=None protected=[] problem=unreadable'
+
+_flow_test_begin "factory tiers: a settings file that is a symbolic link at B is unreadable (TR-GS4)"
+tr_start tr-gs4 ''
+e2e_describe "E-03 and read_at: .claude/settings.flow.json at B is a symbolic link to a file that holds a valid gate list -> an empty command list, problem unreadable, blob none (not read through the link or the working tree)"
+_fe_in_scratch sh -c 'printf "%s\n" "$1" > real.json && mkdir -p .claude && ln -s ../real.json .claude/settings.flow.json \
+    && git add real.json .claude/settings.flow.json && git commit -q -m "settings as a link"' _ "$(tr_gs_set '{"commands": ["linked"]}')" \
+  || _e2e_result fail "committed .claude/settings.flow.json as a link to real.json"
+printf 'committed .claude/settings.flow.json on main as a symbolic link to real.json, which lists ["linked"]\n' | _e2e_art
+fe_origin_local
+tr_gs "gs('gs4')"
+e2e_expect_line 'gs4 commands=[] timeout=None protected=[] problem=unreadable'
+e2e_expect_line 'gs4 blob=none'
+
+_flow_test_begin "factory tiers: a protectedPaths entry that cannot go into an Edit(...) rule is unreadable (TR-GS5)"
+tr_start tr-gs5 ''
+e2e_describe "E-03: B's protectedPaths holding, one per case, a,b / a b / x(y) / -x -> problem unreadable and no commands"
+TR_N=0
+for TR_V in '"a,b"' '"a b"' '"x(y)"' '"-x"'; do
+  TR_N=$((TR_N + 1))
+  tr_gs_b "$(tr_gs_set '{"commands": ["x"]}' "[$TR_V]")"
+  tr_gs "gs('gs5-$TR_N')"
+  e2e_expect_line "gs5-$TR_N commands=[] timeout=None protected=[] problem=unreadable"
+done
+
+_flow_test_begin "factory tiers: a protectedPaths entry with a shape that never matches is unreadable, in either file (TR-GS5b)"
+tr_start tr-gs5b ''
+e2e_describe "E-03: B's protectedPaths holding, one per case, \"\", secret/, /secret/**, ./secret/**, a/./b, a/../b -> problem unreadable; secret/ in the user file only -> unreadable; secret/** and .hidden/** at B -> read, no problem"
+TR_N=0
+for TR_V in '""' '"secret/"' '"/secret/**"' '"./secret/**"' '"a/./b"' '"a/../b"'; do
+  TR_N=$((TR_N + 1))
+  tr_gs_b "$(tr_gs_set '{"commands": ["x"]}' "[$TR_V]")"
+  tr_gs "gs('gs5b-$TR_N')"
+  e2e_expect_line "gs5b-$TR_N commands=[] timeout=None protected=[] problem=unreadable"
+done
+tr_gs_b "$(tr_gs_set '{"commands": ["x"]}' '["secret/**", ".hidden/**"]')"
+tr_gs "gs('gs5b-ok')"
+e2e_expect_line 'gs5b-ok commands=["x"] timeout=None protected=[".hidden/**", "secret/**"] problem=None'
+tr_gs_user '{"flow": {"factory": {"protectedPaths": ["secret/"]}}}'
+tr_gs "gs('gs5b-user')"
+e2e_expect_line 'gs5b-user commands=[] timeout=None protected=[] problem=unreadable'
+
+_flow_test_begin "factory tiers: no settings file at B is absent, and the user file is kept (TR-GS6)"
+tr_start tr-gs6 ''
+e2e_describe "E-03: B has no .claude/settings.flow.json; the user file lists commands [u], timeoutSeconds 5, protectedPaths [p/**] -> those values, problem absent, blob none"
+tr_gs_user "$(tr_gs_set '{"commands": ["u"], "timeoutSeconds": 5}' '["p/**"]')"
+tr_gs "gs('gs6')"
+e2e_expect_line 'gs6 commands=["u"] timeout=5 protected=["p/**"] problem=absent'
+e2e_expect_line 'gs6 blob=none'
+
+_flow_test_begin "factory tiers: bootstrap_settings reads the commit at, not the moved ref (TR-GS7)"
+tr_start tr-gs7 '{"flow": {"factory": {"bootstrap": {"commands": ["first"]}}}}'
+e2e_describe "E-03: B is origin/main with bootstrap.commands [first]; origin/main then moves to a commit with [second] -> bootstrap_settings(paths, 'main', at=B) gives [first], and at=None (today's behaviour) gives [second]"
+TR_GS_B=$(_fe_in_scratch git rev-parse refs/remotes/origin/main)
+tr_gs_b '{"flow": {"factory": {"bootstrap": {"commands": ["second"]}}}}'
+tr_gs "print('gs7 at %s' % json.dumps(R.bootstrap_settings(paths, 'main', at='$TR_GS_B')['commands']))
+print('gs7 ref %s' % json.dumps(R.bootstrap_settings(paths, 'main')['commands']))"
+e2e_expect_line 'gs7 at ["first"]'
+e2e_expect_line 'gs7 ref ["second"]'
+
+_flow_test_begin "factory tiers: protectedPaths is the union of B's and the user's (TR-GS8)"
+tr_start tr-gs8 "$(tr_gs_set '{"commands": ["x"]}' '["a/**", "b"]')"
+e2e_describe "E-03 (union; no order given, so compared as a set): B's protectedPaths [a/**, b], the user file's [b, c/**] -> {a/**, b, c/**}, each once"
+tr_gs_user '{"flow": {"factory": {"protectedPaths": ["b", "c/**"]}}}'
+tr_gs "gs('gs8')"
+e2e_expect_line 'gs8 commands=["x"] timeout=None protected=["a/**", "b", "c/**"] problem=None'

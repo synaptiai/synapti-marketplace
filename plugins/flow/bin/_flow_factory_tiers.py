@@ -24,8 +24,10 @@ API:
   base_ref(job) -> "refs/remotes/origin/<base>" or None
   fetch_base(main, base, fdir=None) -> (ok, reason)
   read_at(main, ref, path, fdir=None) -> (bytes or None, problem or None)
-  bootstrap_settings(paths, base) -> {"commands", "copy", "rerunOn": [str]}
+  bootstrap_settings(paths, base, at=None) -> {"commands", "copy", "rerunOn": [str]}
       (BootstrapUnreadable)
+  gate_settings(paths, base_sha) -> {"commands", "timeout_seconds",
+      "protected_paths", "blob", "problem"}
   resolver(main, base_ref, fdir=None) -> Tiers, a callable tiers(key) with
       .base_problem: None, "no_base", "ref_unresolved <ref>" or
       "project_unreadable <reason>" (the caller prints BASE_REF_UNRESOLVED or
@@ -57,6 +59,7 @@ except OSError:
     _flow_cwd = None
 sys.path[:] = [p for p in sys.path if p and os.path.isabs(p) and os.path.realpath(p) != _flow_cwd]
 
+import hashlib
 import json
 import re
 import shutil
@@ -79,7 +82,8 @@ PROJECT_PATH = ".claude/settings.flow.json"
 # park at the push), so a state's keys are those of its own stage and every
 # later one, each key once at its first use, in the design's stage order:
 # prepare, open_pr, review/rework/sync/resolve, ready, approve. push and
-# prCreate stay on the path though phase 1e builds those writes.
+# prCreate are on the path: the engine makes both writes, the push of the
+# job branch and the pull request.
 _FROM_PREPARE = ("issueAssign", "issueUpdate", "push", "prCreate")
 _FROM_OPEN_PR = ("push", "prCreate", "issueUpdate")
 _FROM_REVIEW = ("push", "issueUpdate")
@@ -338,11 +342,13 @@ def _project_at(main, ref, fdir):
 BOOTSTRAP_KEYS = ("commands", "copy", "rerunOn")
 
 
-def bootstrap_settings(paths, base):
+def bootstrap_settings(paths, base, at=None):
     """The bootstrap settings of view B (design settings_keys L43): the
     project file at refs/remotes/origin/<base> in the main checkout (after
-    the engine's fetch) and the user file, never the local file, the clone
-    or the job branch. {"commands": [...], "copy": [...], "rerunOn": [...]},
+    the engine's fetch), or at the commit at when it is given, and the user
+    file, never the local file, the clone or the job branch. at lets a caller
+    read both bootstrap and gate settings at one base commit, so a fetch by
+    another process in between cannot change what it reads. {"commands": [...], "copy": [...], "rerunOn": [...]},
     each the project's entries, then the user's, without duplicates. The one
     reader of bootstrap.* (design-step invariants). BootstrapUnreadable when
     base is not a branch name, the ref does not resolve, either file cannot
@@ -355,7 +361,9 @@ def bootstrap_settings(paths, base):
         raise BootstrapUnreadable("bootstrap keys out of step")
     if not _branch_ok(base):
         raise BootstrapUnreadable(f"base_invalid {base!r}")
-    ref = f"refs/remotes/origin/{base}"
+    if at is not None and not (isinstance(at, str) and _HEX_SHA.fullmatch(at)):
+        raise BootstrapUnreadable(f"at_invalid {at!r}")
+    ref = at if at is not None else f"refs/remotes/origin/{base}"
 
     def section(text, src):
         try:
@@ -407,6 +415,156 @@ def bootstrap_settings(paths, base):
                 joined.append(value)
         out[key] = joined
     return out
+
+
+_HEX_SHA = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
+
+# A protectedPaths entry with one of these characters cannot be one Edit(...)
+# argument of the worker's variadic --disallowedTools, which a comma, white
+# space or a parenthesis would split, and a leading - would read as an option.
+_PATTERN_CHARS = re.compile(r"[\s,()]")
+
+
+def _pattern_problem(pattern):
+    """Why a protectedPaths entry is refused, or None. Besides the characters
+    above, refused: a shape that never matches a repository-relative path
+    under glob.translate (empty, starting with / or ./, ending with /, or a
+    . or .. path segment), so a person who writes secret/ or /secret/** from
+    .gitignore habit is told instead of getting no protection."""
+    if not isinstance(pattern, str):
+        return "is not a string"
+    if _PATTERN_CHARS.search(pattern) or pattern.startswith("-"):
+        return "holds a comma, white space, a parenthesis or a leading -"
+    if not pattern or pattern.startswith("/") or pattern.endswith("/"):
+        return "is empty, starts with / or ends with /"
+    if any(seg in (".", "..") for seg in pattern.split("/")):
+        return "holds a . or .. path segment"
+    return None
+
+
+def gate_settings(paths, base_sha):
+    """The gate settings of view B (design-step E-03): the project file at
+    the commit base_sha in the main checkout (read_at) and the user file,
+    never the local file, the clone or the job branch. Returns
+    {"commands", "timeout_seconds", "protected_paths", "blob", "problem"}:
+    - commands: the project's gate.commands, then the user's, a later
+      duplicate dropped;
+    - timeout_seconds: the larger of the two gate.timeoutSeconds, None when
+      neither sets it (no default: unset means no per-command limit);
+    - protected_paths: the project's protectedPaths and the user's, joined,
+      each once;
+    - blob: the blob id of the project file at base_sha, or "none";
+    - problem: None; "absent" when base_sha has no project file (the user
+      file's values are kept); or "unreadable <why>" when base_sha is not a
+      commit SHA or does not resolve, read_at refuses the file (a git
+      failure, an entry that is not a regular file), either file is not
+      JSON, a value has the wrong type, or a protectedPaths entry in either
+      file is refused (_pattern_problem). With "unreadable" every list is
+      empty, timeout_seconds is None and blob is "none": an unreadable file
+      never gives a smaller protected set, since protected_sets raises on
+      it."""
+    # The settings read here, by their full names (the one place in bin/
+    # that names them; references/gate-configuration.md lists them).
+    names = ("flow.factory.gate.commands", "flow.factory.gate.timeoutSeconds", "flow.factory.protectedPaths")
+
+    def unreadable(why):
+        return {"commands": [], "timeout_seconds": None, "protected_paths": [], "blob": "none",
+                "problem": f"unreadable {why}"}
+
+    class _Bad(Exception):
+        pass
+
+    def section(text, src):
+        """(commands, timeout or None, protected) of one file's text."""
+        try:
+            doc = json.loads(text)
+        except ValueError as e:
+            raise _Bad(f"{src}: not JSON ({e.msg})")
+        node = doc
+        for name in ("flow", "factory"):
+            if not isinstance(node, dict):
+                raise _Bad(f"{src}: not a JSON object at {name}")
+            node = node.get(name)
+            if node is None:
+                return [], None, []
+        if not isinstance(node, dict):
+            raise _Bad(f"{src}: flow.factory is not an object")
+        gate = node.get(names[0].split(".")[2])
+        protected = node.get(names[2].rsplit(".", 1)[1])
+        commands, timeout = [], None
+        if gate is not None:
+            if not isinstance(gate, dict):
+                raise _Bad(f"{src}: gate is not an object")
+            keys = tuple(x.rsplit(".", 1)[1] for x in names[:2])
+            for key in gate:
+                if key not in keys:
+                    raise _Bad(f"{src}: gate.{key} is not a gate key")
+            commands = gate.get(keys[0], [])
+            if not isinstance(commands, list) or not all(isinstance(c, str) and c for c in commands):
+                raise _Bad(f"{src}: gate.commands is not a list of non-empty strings")
+            timeout = gate.get(keys[1])
+            if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, int)
+                                        or not 1 <= timeout <= 86400):
+                raise _Bad(f"{src}: gate.timeoutSeconds is not a whole number from 1 to 86400")
+        if protected is None:
+            protected = []
+        if not isinstance(protected, list):
+            raise _Bad(f"{src}: protectedPaths is not a list")
+        for entry in protected:
+            why = _pattern_problem(entry)
+            if why:
+                raise _Bad(f"{src}: protectedPaths entry {entry!r} {why}")
+        return commands, timeout, protected
+
+    if not (isinstance(base_sha, str) and _HEX_SHA.fullmatch(base_sha)):
+        return unreadable(f"base_sha_invalid {base_sha!r}")
+    src = f"{base_sha}:{PROJECT_PATH}"
+    try:
+        data, problem = read_at(paths.main, base_sha, PROJECT_PATH, paths.fdir)
+    except _Unreadable as e:
+        return unreadable(str(e))
+    if problem:
+        return unreadable(problem)
+    try:
+        if data is None:
+            project = ([], None, [])
+        else:
+            try:
+                project = section(data.decode("utf-8"), src)
+            except UnicodeDecodeError:
+                raise _Bad(f"{src}: not UTF-8")
+        try:
+            user_path = _user_path(paths.main)
+        except _Unreadable as e:
+            raise _Bad(str(e))
+        user = ([], None, [])
+        if user_path and os.path.lexists(user_path):
+            try:
+                with open(user_path, encoding="utf-8") as f:
+                    user = section(f.read(), "user")
+            except (OSError, UnicodeDecodeError) as e:
+                raise _Bad(f"user: {type(e).__name__}")
+    except _Bad as e:
+        return unreadable(str(e))
+
+    def joined(a, b):
+        out = []
+        for value in a + b:
+            if value not in out:
+                out.append(value)
+        return out
+
+    timeouts = [t for t in (project[1], user[1]) if t is not None]
+    blob = "none"
+    if data is not None:
+        # The blob id git gives these bytes, in the object format the length
+        # of base_sha names, computed here rather than asked of git by path,
+        # since read_at chose the entry a checkout writes.
+        algo = hashlib.sha1 if len(base_sha) == 40 else hashlib.sha256
+        blob = algo(b"blob %d\0" % len(data) + data).hexdigest()
+    return {"commands": joined(project[0], user[0]), "timeout_seconds": max(timeouts) if timeouts else None,
+            "protected_paths": joined(project[2], user[2]), "blob": blob,
+            "problem": "absent" if data is None else None}
 
 
 class Tiers:

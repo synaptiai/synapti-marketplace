@@ -54,11 +54,23 @@ settings cannot turn it on.
   `ghTokenKeychainService` (the Keychain item holding the workers'
   read-only token) and `allowedHosts` (hosts the worker sandbox can reach
   besides GitHub), all from your user settings only; and
-  `bootstrap.commands`, `bootstrap.copy` and `bootstrap.rerunOn`, the one
-  factory section a repository's own settings can set, read from the
+  `bootstrap.commands`, `bootstrap.copy` and `bootstrap.rerunOn`, which a
+  repository's own settings can set as well: they are read from the
   repository's settings at the job's base ref and from your user settings.
   `bootstrap.rerunOn` takes effect once a later release merges the base
   branch into a job's branch.
+- The `flow.factory.*` settings for the gate (#358): `gate.commands` (the
+  commands the gate runs on a job's branch, under the worker sandbox),
+  `gate.timeoutSeconds` (how long each of them may run; when it is not set,
+  a command has no limit of its own and only the gate's run limit stops it)
+  and `protectedPaths` (paths a job's branch may not change, added to the
+  plugin's own list). Like the `bootstrap` settings, they are read from the
+  repository's settings at the job's base ref and from your user settings,
+  never from the local settings file or the job's branch, so a branch cannot
+  change the commands that check it. Lists are joined, the base branch's
+  entries first, and the larger time limit wins. A file that cannot be read,
+  or a `protectedPaths` entry such as `secret/` or `/secret/**` that would
+  never match a path, stops the job until it is fixed.
 - `next` adds the `flow:needs-info` or `flow:needs-human` label (the names
   `labels.needsInfo` and `labels.needsHuman` set) to the issue when its job
   enters needs_info or needs_human, and removes it when the job leaves. Both
