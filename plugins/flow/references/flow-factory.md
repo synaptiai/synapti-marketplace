@@ -315,7 +315,14 @@ removed for a resume, the resume prompt says which ones and that they must be wr
   character; line 3 is empty; lines 4 onward are the pull request body, with one or more non-blank
   lines, holding `Closes #<N>` and, when soft questions were answered by recommendation, the
   `## Decisions taken on a recommendation` section. `/flow:pr` writes this file and stops; the engine
-  creates or edits the pull request (phase 1e).
+  pushes the branch and creates the draft pull request, or edits its body (see
+  [The pull request](#the-pull-request)). At the end of the stage the launcher checks the file again
+  and refuses it as `pr_md_invalid <why>` when the title, cleaned as the engine cleans it, is over 256
+  characters (`title`); when the body, cleaned the same way, is over 65,024 characters, which is
+  65,536 less 512 characters kept for the marker line, the blank lines and the sentence the engine
+  adds (`too_large`); or when the title or body holds an attribution line (`attribution`). GitHub's
+  title limit of 256 characters and its body limit of 65,536, and whether GitHub counts the body in
+  characters or bytes, are inferred from GitHub's documentation, not checked.
 - **`out/review-body.md`** (review) and **`out/resolution.md`** (rework): UTF-8, at most 65,536 bytes,
   one or more non-blank lines.
 - **`out/replies.jsonl`** (rework, optional): at most 1,000 lines and 256 KiB; each line one JSON
@@ -550,6 +557,70 @@ build launch reads the file: when the commit is the job's frozen verdict commit 
 file; when HEAD is that commit and the commit holds nothing but the goal move, it moves the branch back
 to the judged head; then it removes the file. The worker then finds the goal `active`, and the build
 is judged again.
+
+## The gate
+
+The gate is an engine directive: it starts no worker and no session. It runs in the launcher process
+and holds the job's worker slot, so its commands get the slot's `PORT`.
+
+- **Settings at the base.** `flow.factory.gate.commands`, `flow.factory.gate.timeoutSeconds` and
+  `flow.factory.protectedPaths` are read from `.claude/settings.flow.json` at the base commit B and from
+  your user settings, never from a local settings file or from the job clone. B is the commit the main
+  checkout's `refs/remotes/origin/<base>` names after the engine's own fetch. The commands are the
+  base list followed by your list, a later duplicate dropped; the larger of the two timeouts counts;
+  the two `protectedPaths` lists are joined.
+- **Committed content only.** The engine copies the clone's HEAD into the main checkout as
+  `refs/flow-factory/issue-<N>/head` and calls that commit H. The protected check reads the changes
+  from the merge base of H and B to H there, never the clone's objects, refs, index or working tree.
+- **Protected check.** A committed change under a protected or config-loading path, under a script
+  a base gate or bootstrap command names, or to the job's goal file after build sends the job to
+  needs_human with reason `protected`, and no command runs. So does a symlink or submodule committed
+  at such a path or at a folder above one. The plugin's protected set is `.claude/**`, `.mcp.json`,
+  `**/CLAUDE.md`, `**/CLAUDE.local.md`, `AGENTS.md`, `.flow/workflows/**`, `.flow/triggers/**`,
+  `.github/workflows/**`, `.github/actions/**`, `CODEOWNERS`, `.github/CODEOWNERS`,
+  `docs/CODEOWNERS` and `<runtime dir>/goals/**`, plus the `protectedPaths` lists. Paths are compared
+  without regard to case or Unicode normal form. The same check runs before every launch and right
+  before every engine push.
+- **No commands.** With no gate commands at B, or with settings at B the engine cannot read, the job
+  parks in needs_human with reason `gate_commands_missing`.
+- **Running the commands.** In the job clone, under the worker sandbox, with no GitHub token and no
+  `SSH_AUTH_SOCK`, and with `python` and `python3` linked to the recorded interpreter. They run in
+  order and stop at the first failure. A command has no time limit of its own unless
+  `gate.timeoutSeconds` is set, and then that is each command's limit. The gate as a whole stops after
+  7,200 seconds, or, when `gate.timeoutSeconds` is set, after that many seconds for each command plus
+  600.
+- **Branch-written checks.** The verification commands of the job's goal file are listed as advisory
+  checks and not run: the base gate commands are the only check the branch could not change.
+- **Diff risk.** The risk check runs over the paths changed from the merge base to H. A high risk
+  (an unknown risk counts as high) with no approval naming H parks the job in needs_spec_approval,
+  whether `specApproval` is `high` or `all`; an approval at H returns it to the gate.
+- **The record.** Each run writes `J/round-<k>/gate-<H>.json`: the head, the base, the merge base,
+  the settings it read, the interpreter, each command with its exit status, time and output tail, the
+  protected findings, the goal status, the diff risk, the advisory checks and the result (`pass`,
+  `fail`, `protected` or `gate_commands_missing`). A pass counts only while H is the clone's HEAD, the
+  remote job branch and the pull request's head.
+
+## The pull request
+
+The engine pushes the job branch itself, with one push function that runs the clone config comparison
+and the protected check on the exact commit right before git, and never forces. It then creates a
+draft pull request, or edits the body of the job's pull request, from the launcher's copy of
+`out/pr.md`, never from `out/pr.md` itself.
+
+- **Title.** Line 2 without `# `, cleaned as below.
+- **Body.** Line 1 is the engine's marker `<!-- FLOW_FACTORY job=<job key> event=<intent id> -->`,
+  then a blank line, the worker's body (lines 4 onward) cleaned as below, a blank line, and the
+  sentence "The only check this branch could not change is the base-branch gate command list
+  (`gate.commands`); every other check, including this job's acceptance evidence, was written by the
+  job's own worker."
+- **Cleaning.** The rules of the engine's comments, without their cut: every backtick is escaped,
+  `<!--` is broken, a line starting `/flow-factory` and every @mention are put in a code span. A
+  closing keyword (close, closes, closed, fix, fixes, fixed, resolve, resolves, resolved) followed by
+  another issue's reference has the `#` written as `&#35;`, or the `/` before the number of an issue
+  link as `&#47;`, so the pull request closes no other issue. `Closes #<N>` for the job's own issue
+  is kept.
+- **Size.** The body is never cut. An assembled body over 65,536 characters fails the stage
+  `pr_md_invalid too_large` before any GitHub call.
 
 ## Engine git
 

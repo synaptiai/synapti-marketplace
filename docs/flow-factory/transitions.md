@@ -519,7 +519,7 @@ Expected outcomes. The checker requires every id below to be present. In each li
 | gate_commands_missing | gate.commands at origin/<base> is empty or unreadable. | every non-terminal state |
 | gate_pass | The gate commands passed at H. | every non-terminal state |
 | round_limit_reached | round has reached round_limit. | every non-terminal state |
-| diff_risk_needs_approval | Diff risk over merge-base..H is high, specApproval is 'high', and no approval is recorded. | every non-terminal state |
+| diff_risk_needs_approval | Diff risk over merge-base..H is high, and no approval naming H is recorded. | every non-terminal state |
 | valid_review_at_head | An engine-posted review marker of the current round has head_end == H, or one was carried to H. | every non-terminal state |
 | ledger_passes | The review ledger passes at H (review_routing_and_markers item 4). | every non-terminal state |
 | gate_at_head | A passing gate record exists for the current HEAD, with HEAD == remote == headRefOid. | every non-terminal state |

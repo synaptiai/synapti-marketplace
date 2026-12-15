@@ -60,7 +60,7 @@
   "gate_commands_missing": {"meaning": "gate.commands at origin/<base> is empty or unreadable."},
   "gate_pass": {"meaning": "The gate commands passed at H."},
   "round_limit_reached": {"meaning": "round has reached round_limit."},
-  "diff_risk_needs_approval": {"meaning": "Diff risk over merge-base..H is high, specApproval is 'high', and no approval is recorded."},
+  "diff_risk_needs_approval": {"meaning": "Diff risk over merge-base..H is high, and no approval naming H is recorded."},
   "valid_review_at_head": {"meaning": "An engine-posted review marker of the current round has head_end == H, or one was carried to H."},
   "ledger_passes": {"meaning": "The review ledger passes at H (review_routing_and_markers item 4)."},
   "gate_at_head": {"meaning": "A passing gate record exists for the current HEAD, with HEAD == remote == headRefOid."},
