@@ -283,4 +283,95 @@ artifacts:
   escalation_field: options
   outcome: No range check; record as a residual risk
   question_id: q-20261215T195940Z-745da3
+- type: escalation-asked
+  captured_at: '2026-12-15T22:08:32Z'
+  question_id: q-20261215T220832Z-c167b5
+  blocking: 'yes'
+  class: decision
+  command: /flow:start 358 plan round 10
+  situation:
+  - 'Q-R10: Plan critique reached round 10 (the stop-and-ask limit). Rounds 9 and
+    10 found 2 P1 each'
+  - all fixed; round 10's were path-matching edge cases (case-insensitive APFS
+  - folder symlinks outside a f
+- type: escalation-asked
+  captured_at: '2026-12-15T22:08:33Z'
+  question_id: q-20261215T220833Z-518627
+  blocking: 'yes'
+  class: decision
+  command: /flow:start 358 plan round 10
+  situation: 'QW-1: Criterion 4 says an untracked or ignored local settings file in
+    the job clone is a violation. The gate and push now read committed content only;
+    the launcher''s 1c check (SB-L13) still refuses su'
+- type: escalation-asked
+  captured_at: '2026-12-15T22:08:34Z'
+  question_id: q-20261215T220833Z-fcab31
+  blocking: 'no'
+  class: decision
+  command: /flow:start 358 plan round 10
+  situation: 'QP9-1: The stage attribution check reads commit messages in the job
+    clone; a leftover process could rewrite a commit object there so the check reads
+    a clean copy while the push sends the real one.'
+- type: escalation-asked
+  captured_at: '2026-12-15T22:08:34Z'
+  question_id: q-20261215T220834Z-85dd2c
+  blocking: 'yes'
+  class: decision
+  command: /flow:start 358 plan round 10
+  situation:
+  - 'QP10-1: If the base branch has a protected folder as a symlink (.claude -> tools/claude-config)'
+  - a branch can edit tools/claude-config/hooks/x.sh with no finding
+  - and Claude Code loads it as a hook.
+- type: escalation-asked
+  captured_at: '2026-12-15T22:08:35Z'
+  question_id: q-20261215T220835Z-dbd70f
+  blocking: 'no'
+  class: decision
+  command: /flow:start 358 plan round 10
+  situation: 'QP10-2: Gate command forms whose script is not protected: a glued short
+    option (-cci/pytest.ini) and a NAME=value prefix (CONFIG=scripts/rc.sh).'
+- type: escalation-asked
+  captured_at: '2026-12-15T22:08:36Z'
+  question_id: q-20261215T220835Z-f818c3
+  blocking: 'no'
+  class: decision
+  command: /flow:start 358 plan round 10
+  situation:
+  - 'QP10-3: PR body cleaning breaks #M'
+  - owner/repo#K and https issue URLs after a closing keyword. Whether GitHub honours
+    http://
+  - www.
+  - no-scheme or GH-<n> forms is not known here.
+- type: escalation-resolved
+  captured_at: '2026-12-15T22:27:22Z'
+  escalation_field: options
+  outcome: Start building now; the build's tests-first scenarios and PR review rounds
+    carry the remaining checking
+  question_id: q-20261215T220832Z-c167b5
+- type: escalation-resolved
+  captured_at: '2026-12-15T22:27:23Z'
+  escalation_field: options
+  outcome: Keep the launcher check; amend criterion 4 to say the file is refused before
+    any worker launches
+  question_id: q-20261215T220833Z-518627
+- type: escalation-resolved
+  captured_at: '2026-12-15T22:27:24Z'
+  escalation_field: options
+  outcome: Keep it in the clone; widen the accepted between-stages residual risk
+  question_id: q-20261215T220833Z-fcab31
+- type: escalation-resolved
+  captured_at: '2026-12-15T22:27:24Z'
+  escalation_field: options
+  outcome: Follow the link and protect the matching paths under its target
+  question_id: q-20261215T220834Z-85dd2c
+- type: escalation-resolved
+  captured_at: '2026-12-15T22:27:25Z'
+  escalation_field: options
+  outcome: Name both in the residual-risk entry for unresolved script forms
+  question_id: q-20261215T220835Z-dbd70f
+- type: escalation-resolved
+  captured_at: '2026-12-15T22:27:26Z'
+  escalation_field: options
+  outcome: State the limit in the closing-keyword residual-risk entry
+  question_id: q-20261215T220835Z-f818c3
 ---
