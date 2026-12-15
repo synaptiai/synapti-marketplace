@@ -471,11 +471,11 @@ fe_new mp-out3-attribution-lines
 # hyphen fold covers U+2010 to U+2015 and U+2212, and a fullwidth colon is a
 # colon; <p>, <div>, <h1> to <h6> and <br> tags, a heading marker and the
 # other block markers go. The lists below are fixed here by hand from that
-# rule: MP_ATTR holds fifty attribution lines (one ends with CR LF),
+# rule: MP_ATTR holds fifty-three attribution lines (one ends with CR LF),
 # MP_PLAIN thirty-six ordinary ones, three of them the decision's own
 # examples of lines that do not count. The same lists are then put to
-# attribution_line, which must name the fifty and none of the thirty-six.
-e2e_describe "job 7's clone in a valid worker context; (a) a body file holding Closes #7 and thirty-six ordinary lines: human Co-authored-by trailers (plain, with text or a full stop or <br> after the address, with an address without angle brackets), a sentence that starts with Co-Authored-By: (also with Claude's in it, with Unicode hyphens in the key, after a heading marker, and holding an anthropic.com address without angle brackets), a Generated with Claude Code sentence that goes on (also in <sub> or <p> tags, after a heading marker, and after an em dash), trailers at notanthropic.com and at anthropic.com.example.org, a Claudette trailer, human trailers whose address holds claude, a plain Generated with line, a mid-line co-authored-by: mention, a sentence holding a session URL (also as a markdown link), a sentence holding :robot: Generated with Claude Code, a list item, a quote, a footer followed by more words, a Claude-Session: sentence (plain and in <b> tags), and keys, a trailer and the footer inside <code>, <kbd>, <samp> and <tt> spans; (b) the same with fifty attribution lines between them: Claude trailers (plain, with a model name, lower case with a space before the colon, mail.anthropic.com addresses, as a list item, bold, with a zero-width space, with CR LF, keys spelled with U+2010, U+2012, U+2014 and U+2212 or a fullwidth colon, followed by , or . or <br> or <br/> or <br /> or # bot or a sentence, an address without angle brackets, an address with no name), Claude-Session trailers (plain, quoted, one word, empty, in <b> tags, keys spelled with U+2011, U+2013 and U+2015), the footer (emoji, spaced list item, bare, bracket only, ending in . or !, in <sub>, <p> or <div> tags, with :robot:, after a heading marker, followed by <br>) and a session URL (bare, quoted in emphasis, in angle brackets, as a markdown link to itself, in <sub> or <code> tags)"
+# attribution_line, which must name the fifty-three and none of the thirty-six.
+e2e_describe "job 7's clone in a valid worker context; (a) a body file holding Closes #7 and thirty-six ordinary lines: human Co-authored-by trailers (plain, with text or a full stop or <br> after the address, with an address without angle brackets), a sentence that starts with Co-Authored-By: (also with Claude's in it, with Unicode hyphens in the key, after a heading marker, and holding an anthropic.com address without angle brackets), a Generated with Claude Code sentence that goes on (also in <sub> or <p> tags, after a heading marker, and after an em dash), trailers at notanthropic.com and at anthropic.com.example.org, a Claudette trailer, human trailers whose address holds claude, a plain Generated with line, a mid-line co-authored-by: mention, a sentence holding a session URL (also as a markdown link), a sentence holding :robot: Generated with Claude Code, a list item, a quote, a footer followed by more words, a Claude-Session: sentence (plain and in <b> tags), and keys, a trailer and the footer inside <code>, <kbd>, <samp> and <tt> spans; (b) the same with fifty-three attribution lines between them: Claude trailers (plain, with a model name, lower case with a space before the colon, mail.anthropic.com addresses, as a list item, bold, with a zero-width space, with CR LF, keys spelled with U+2010, U+2012, U+2014 and U+2212 or a fullwidth colon, followed by , or . or <br> or <br/> or <br /> or # bot or a sentence, an address without angle brackets, also ending a sentence, an address with no name), Claude-Session trailers (plain, quoted, one word, a one-word sentence, empty, in <b> tags, keys spelled with U+2011, U+2013 and U+2015), the footer (emoji, spaced list item, bare, bracket only, ending in . or !, in <sub>, <p>, <div> or <h2> tags, with :robot:, after a heading marker, followed by <br>) and a session URL (bare, quoted in emphasis, in angle brackets, as a markdown link to itself, in <sub> or <code> tags)"
 mp_seed
 MP_PLAIN=('Co-authored-by: Jane Doe <jane@example.com>'
   'Co-Authored-By: trailers are rejected by the check'
@@ -562,7 +562,10 @@ MP_ATTR=('Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'
   'Generated with Claude Code<br>'
   $'Co\xe2\x80\x94Authored\xe2\x80\x94By: Claude <noreply@anthropic.com>'
   $'Claude\xe2\x80\x95Session: abc'
-  $'Co-Authored-By\xef\xbc\x9a Claude <noreply@anthropic.com>')
+  $'Co-Authored-By\xef\xbc\x9a Claude <noreply@anthropic.com>'
+  'Co-Authored-By: lines are sent from noreply@anthropic.com.'
+  'Claude-Session: removed'
+  '<h2>Generated with Claude Code</h2>')
 # (a) ordinary lines only: written as they are.
 printf '%s\n' 'Closes #7' "${MP_PLAIN[@]}" > "$E2E_DIR/plain.md"
 printf 'body file (a):\n%s\n' "$(cat "$E2E_DIR/plain.md")" | _e2e_art

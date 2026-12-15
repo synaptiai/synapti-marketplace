@@ -989,8 +989,8 @@ sg_new sg-attr12-ordinary-generated-with
 # Co-authored-by trailer, a sentence that starts with Co-Authored-By:, and a
 # Generated with Claude Code sentence that goes on; and the rule's own
 # bounds: an address at notanthropic.com or anthropic.com.example.org, and a
-# name that only starts with Claude. A Co-Authored-By line counts only in
-# the trailer shape with Claude in the name or an anthropic.com address, so
+# name that only starts with Claude. A Co-Authored-By line counts only with
+# an address after a name that holds Claude or an anthropic.com address, so
 # a sentence that names Claude's check and human trailers whose address
 # holds claude pass; and the forms the rule folds (a markdown link to a
 # session URL, the :robot: shortcode, <sub> tags) do not make a sentence

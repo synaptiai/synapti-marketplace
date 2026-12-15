@@ -88,8 +88,8 @@ sys.path[:] = [p for p in sys.path if p and os.path.isabs(p) and os.path.realpat
 import re
 
 _HIDDEN = re.compile("[​‌‍⁠﻿]")
-_HYPHENS = re.compile("[‐‑‒–—―−]")
-_COLONS = re.compile("：")
+_HYPHENS = re.compile("[\u2010\u2011\u2012\u2013\u2014\u2015\u2212]")
+_COLONS = re.compile("\uff1a")
 # Simple HTML tags: an opening, closing or self-closing tag of one of these
 # names, with or without attributes. The name must be followed by
 # whitespace, "/" or ">", so an address such as <b@example.com> or a URL in
