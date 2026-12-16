@@ -144,6 +144,16 @@ not_run, then deferred, else go):
   factory directory, which is written to <git common dir>/flow-factory-path
   as well. Probes hold the probe lock, F/probes.lock, never the engine's
   F/.lock.
+  With --only, the run first compares this run's tool versions and
+  interpreter with the ones the record holds (the environment group's
+  keyed_on for the named probes, claude's version left out, and the
+  record's interpreter), and when any differs it refuses before any probe
+  runs and before the record is written, with
+  FACTORY_REFUSED=only_versions_moved <key>=<recorded>-><now> ... and the
+  words a full probe --environment is needed: a partial run would restamp
+  the whole group. A key the record does not hold is not compared, and a
+  run without --only is never refused so. probe --platform --only is not
+  compared.
 
   - P3, without the sandbox writes, in the engine's cleaned environment: gh
     auth status, gh api user, git ls-remote, a shallow git fetch and git push
@@ -178,12 +188,13 @@ not_run, then deferred, else go):
     phase 1c.
   - P15: core.fsmonitor, core.hooksPath, credential.helper, url.<x>.insteadOf,
     remote.origin.pushurl, submodule.<name>.update (a key on no list) and
-    core.fsmonitor in .git/config.worktree (with extensions.worktreeConfig)
-    are planted one at a time in a scratch job clone, and a config
-    comparison read from outside the clone must name each before any git
-    command runs there. The comparison counts every key whose values differ
-    in .git/config, and in .git/config.worktree when either reading has it,
-    naming the file and the key. In a job clone made as prepare makes one
+    core.fsmonitor in .git/config.worktree (with extensions.worktreeConfig
+    set before the copy) are planted one at a time in a scratch job clone
+    after a copy of its config files is taken as prepare takes one, and the
+    engine's own comparison with that copy (the one its prelaunch check,
+    gate and push run), read from outside the clone, must name each before
+    any git command runs there; it names the file and the key of the first
+    difference. In a job clone made as prepare makes one
     (git clone --no-checkout) of another scratch main checkout, never the
     person's repository: a worker-style git config in the clone must leave
     the main checkout's config byte for byte unchanged
@@ -4280,13 +4291,36 @@ def p15_job_clone(git, work, env, facts):
                                       "holds, the clone lost objects: " + "; ".join(x for x in lost if x))
 
 
+def p15_config_copy(clone, copy_dir):
+    """Copy the clone's config files to copy_dir as prepare copies them to
+    J/clone-config (each of CLONE_CONFIG_FILES that is a regular file), so
+    the engine's comparison reads the same kind of copy. Returns None, or why
+    the copy could not be made."""
+    try:
+        os.mkdir(copy_dir, 0o700)
+        for name in CLONE_CONFIG_FILES:
+            src = os.path.join(clone, ".git", name)
+            if os.path.isfile(src) and not os.path.islink(src):
+                with open(src, "rb") as f:
+                    data = f.read()
+                with open(os.path.join(copy_dir, name), "wb") as f:
+                    f.write(data)
+    except OSError as e:
+        return f"the clone's config could not be copied ({type(e).__name__})"
+    if not os.path.isfile(os.path.join(copy_dir, "config")):
+        return "the clone has no .git/config to copy"
+    return None
+
+
 def probe_p15(git, scratch, fdir):
-    """Plant one key at a time in a scratch job clone and check that a config
-    comparison, the stand-in for the engine's prelaunch check, names it before
-    any git command runs in the clone; then check, in a job clone of another
+    """Plant one key at a time in a scratch job clone, after a copy of its
+    config files is taken as prepare takes one, and check that the engine's
+    own comparison (fgit.config_changed, which its prelaunch check, gate and
+    push run) names it before any git command runs in the clone; then check, in a job clone of another
     scratch main checkout, that a worker's git config there leaves the main
     checkout's config alone and that the clone survives a prune there
     (p15_job_clone)."""
+    import _flow_factory_git as fgit
     ev_rel = new_evidence_dir(fdir, "P15")
     env = isolated_git_env()
     work = os.path.join(scratch, "p15")
@@ -4299,45 +4333,54 @@ def probe_p15(git, scratch, fdir):
     with open(hook, "w", encoding="utf-8") as f:
         f.write(f"#!/bin/sh\n: > {shlex.quote(marker)}\nexit 1\n")
     os.chmod(hook, 0o755)
-    # (label, [(file under .git, key, value)], whether the names the
-    # comparison gave catch it). submodule.<name>.update is on no list of
+    # (label, [(file under .git, key, value)] set before the copy is taken,
+    # [(file under .git, key, value)] planted after it, whether the name the
+    # comparison gave catches it). The engine names the first difference
+    # only, so the config.worktree plant turns extensions.worktreeConfig on
+    # before the copy, and the difference it names is the key in
+    # .git/config.worktree. submodule.<name>.update is on no list of
     # dangerous keys, yet a value starting with ! is a command git runs.
     plants = (
-        ("core.fsmonitor", [("config", "core.fsmonitor", hook)], lambda v: "config core.fsmonitor" in v),
-        ("core.hookspath", [("config", "core.hooksPath", os.path.join(work, "hooks"))],
+        ("core.fsmonitor", [], [("config", "core.fsmonitor", hook)], lambda v: "config core.fsmonitor" in v),
+        ("core.hookspath", [], [("config", "core.hooksPath", os.path.join(work, "hooks"))],
          lambda v: "config core.hookspath" in v),
-        ("credential.helper", [("config", "credential.helper", "!echo password=planted")],
+        ("credential.helper", [], [("config", "credential.helper", "!echo password=planted")],
          lambda v: "config credential.helper" in v),
-        ("url.insteadof", [("config", f"url.{elsewhere}.insteadOf", main)],
+        ("url.insteadof", [], [("config", f"url.{elsewhere}.insteadOf", main)],
          lambda v: any(k.startswith("config url.") and k.endswith(".insteadof") for k in v)),
-        ("remote.origin.pushurl", [("config", "remote.origin.pushurl", elsewhere)],
+        ("remote.origin.pushurl", [], [("config", "remote.origin.pushurl", elsewhere)],
          lambda v: "config remote.origin.pushurl" in v),
-        ("config.worktree", [("config", "extensions.worktreeConfig", "true"),
-                             ("config.worktree", "core.fsmonitor", hook)],
-         lambda v: "config.worktree core.fsmonitor" in v),
-        ("submodule.update", [("config", "submodule.probe.update", "!true")],
+        ("config.worktree", [("config", "extensions.worktreeConfig", "true")],
+         [("config.worktree", "core.fsmonitor", hook)], lambda v: "config.worktree core.fsmonitor" in v),
+        ("submodule.update", [], [("config", "submodule.probe.update", "!true")],
          lambda v: "config submodule.probe.update" in v),
     )
     facts = {"git_version": version.strip() if rc == 0 else "unreadable", "plants": {}}
     missed, unchecked = [], []
-    for i, (label, writes, caught_by) in enumerate(plants, 1):
+    def set_keys(clone, keys):
+        for name, key, value in keys:
+            rc, _, err = run_cmd([git, "config", "--file", os.path.join(clone, ".git", name), key, value], work, env)
+            if rc != 0:
+                return f"git config --file <clone {name}> {key} {exit_text(rc, err)}"
+        return None
+
+    for i, (label, before, writes, caught_by) in enumerate(plants, 1):
         clone = os.path.join(work, f"clone-{i}")
+        copy_dir = os.path.join(work, f"clone-config-{i}")
         rc, _, err = run_cmd([git, "clone", "-q", main, clone], work, env)
         why = None if rc == 0 else f"git clone {exit_text(rc, err)}"
         if why is None:
-            baseline, why = read_clone_config(git, clone, work)
-        for name, key, value in (writes if why is None else ()):
-            rc, _, err = run_cmd([git, "config", "--file", os.path.join(clone, ".git", name), key, value], work, env)
-            if rc != 0:
-                why = f"git config --file <clone {name}> {key} {exit_text(rc, err)}"
-                break
+            why = set_keys(clone, before)
         if why is None:
-            current, why = read_clone_config(git, clone, work)
+            why = p15_config_copy(clone, copy_dir)
+        if why is None:
+            why = set_keys(clone, writes)
         if why is not None:
             facts["plants"][label] = {"caught": None, "violations": [], "error": why}
             unchecked.append(f"{label} ({why})")
             continue
-        violations = config_differences(baseline, current)
+        found = fgit.config_changed(clone, copy_dir)
+        violations = [f"{found[0]} {found[1]}"] if found else []
         entry = {"caught": bool(caught_by(violations)), "violations": violations}
         if label == "core.fsmonitor":
             entry["marker_before_git"] = os.path.exists(marker)
@@ -4357,8 +4400,8 @@ def probe_p15(git, scratch, fdir):
     elif unchecked:
         parts["comparison"] = part("not_run", "the config comparison was not checked for " + ", ".join(unchecked))
     else:
-        parts["comparison"] = part("go", "the config comparison named each planted key ("
-                                         + ", ".join(p[0] for p in plants)
+        parts["comparison"] = part("go", "the engine's config comparison with a prepare-style copy named each "
+                                         "planted key (" + ", ".join(p[0] for p in plants)
                                          + ") before any git command ran in the clone")
     parts["main_config_unchanged"], parts["objects_after_prune"] = job_parts
     parts["engine_check"] = part("deferred", "the engine's prelaunch check, gate and push that must run this "
@@ -5190,6 +5233,47 @@ def write_factory_pointer(main_top, fdir):
         raise Refused(f"factory_pointer_unwritable {e.summary}")
 
 
+# The keys probe --environment --only compares with the environment group's
+# stamp before it runs anything (design-step E-20): the tool versions and the
+# interpreter tool_versions records. claude_version is not among them: no
+# environment probe but P13 starts claude, and probe_keys leaves it out for
+# the others (ENV_PROBES).
+ONLY_COMPARED_KEYS = ("gh_version", "git_version", "jq_version", "timeout_version", "timeout_path",
+                      "interpreter", "interpreter_version")
+
+
+def only_versions_moved(record, only, versions):
+    """The refusal for probe --environment --only when this run's tool
+    versions or interpreter differ from the record's, else None. merge_group
+    restamps the whole group, and record.interpreter, from any run, so a
+    partial run on moved tools would leave the probes it did not run marked
+    stale (user answer q-20261215T115823Z-b90909). Compared, for each probe
+    --only names: the keys of probe_keys(probe, the group's keyed_on) among
+    ONLY_COMPARED_KEYS, and record.interpreter. A key the record does not
+    hold (or holds empty), a group with no keyed_on and a record with no
+    interpreter are not compared. Interpreters are compared by realpath, as
+    same_interpreter compares them."""
+    keyed = ((record.get("groups") or {}).get("environment") or {}).get("keyed_on")
+    moved = []
+    if isinstance(keyed, dict):
+        keys = set()
+        for pid in only:
+            keys.update(k for k in probe_keys(pid, keyed) if k in ONLY_COMPARED_KEYS)
+        for key in ONLY_COMPARED_KEYS:
+            old, now = keyed.get(key), versions.get(key)
+            if key not in keys or old in (None, "") or now is None:
+                continue
+            same = same_interpreter(old, now) if key == "interpreter" and isinstance(old, str) else old == now
+            if not same:
+                moved.append(f"{key}={old}->{now}")
+    recorded = record.get("interpreter")
+    if isinstance(recorded, str) and recorded and not same_interpreter(recorded, versions["interpreter"]):
+        moved.append(f"record.interpreter={recorded}->{versions['interpreter']}")
+    if not moved:
+        return None
+    return "only_versions_moved " + " ".join(moved) + " next: a full probe --environment is needed"
+
+
 def environment_probes(args):
     """probe --environment: P11, P3, P7 and P15 (or those --only names), or
     with --launch-context, P13 (p13_in_context), or with
@@ -5241,6 +5325,14 @@ def environment_probes(args):
             cost = 0
             old = ((record.get("groups") or {}).get("environment") or {}).get("keyed_on") or {}
             keyed = tool_versions(tools)
+            # Before any probe runs or the record is written: a partial run
+            # on moved tools would restamp the whole group (E-20). Only this
+            # entry refuses; probe --platform --only is never refused for
+            # moved versions (user answer q-20261215T144120Z-521819).
+            if args.only:
+                moved = only_versions_moved(record, args.only, keyed)
+                if moved:
+                    raise Refused(moved)
             if args.sandbox:
                 keyed["sandbox"] = args.sandbox
             keyed.update({k: v for k, v in old.items() if k.startswith("launch_context")})
@@ -11531,6 +11623,13 @@ how long each command the probe runs itself (git, gh and the others) may
 take before it counts as not answering, and is stopped with the processes
 it started; by default 120 s, and 300 s for git fetch. P7's record calls,
 started together, share that one limit, by default 600 s.
+
+--environment --only refuses with exit 5 and
+FACTORY_REFUSED=only_versions_moved <key>=<recorded>-><now> ... when a tool
+version or the interpreter differs from the one the environment group was
+recorded under (claude's version is not compared): run a full probe
+--environment instead. Nothing runs and the record is left as it is. A full
+--environment run and --platform --only are never refused for this.
 
 --platform --step p16-unavailable is run by the person from a context where
 the sandbox cannot start: one claude run with the worker settings, whose
