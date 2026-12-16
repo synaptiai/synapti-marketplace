@@ -42,7 +42,9 @@ escapes every backtick of any other str, so a caller that forgets to mark
 or escape cannot leave a model backtick that GitHub pairs with a mention's
 fence.
 record_job_intent adds the marker and that argument itself, since both need
-the id it makes.
+the id it makes. The pull request writes pr_create (a draft) and pr_edit
+(the body only) store their body the same way, assembled by pr_body, and
+are recorded with no ref (design-step E-15).
 
 API:
   intent_digest(argv, body: bytes) -> hex
@@ -53,14 +55,23 @@ API:
   escape_ticks(text) -> text (model text, before it goes into an EngineText)
   literal_comment(repo, n), literal_label_add(repo, n, label),
   literal_label_remove(repo, n, label),
-  literal_assign_label(repo, n, login, label), literal_pr_close(repo, pr)
-      -> argv (a comment's body argument is added when it is recorded)
+  literal_assign_label(repo, n, login, label), literal_pr_close(repo, pr),
+  literal_pr_create(repo, head, base, title), literal_pr_edit(repo, pr)
+      -> argv (the body argument of a comment or a PR write is added when
+      it is recorded, as the last two elements)
+  pr_body(job, id, text, *, repo) -> the PR body: the marker, the worker's
+      body cleaned with clean_pr_text (bin/_flow_factory_pr_text.py, where
+      the comment cleaning rules also live) and never cut, the fixed
+      sentence; StageFails("pr_md_invalid too_large") over 65,536
+      characters
   record_job_intent(paths, job, row, kind, argv, body, key, blocking, ref=None,
                     state=None, *, repo) -> id, or None for a pr_close on a job
                     with no PR; repo is the pass's repository
   record_probe_intent(folder, n, argv, body) -> "probe-p9-<n>"
   drain(paths, job, gh_real, tiers, login, enough=None) -> [status line]
   run_literal(paths, job, id, gh_real, login, tiers=None, lines=None) -> effect
+  run_recorded(paths, job, id, gh_real, login, tiers=None, lines=None) -> effect
+      (run_literal with no pending-intent check: the inline PR write)
   drop_intent(paths, job, id) -> None (the item becomes dropped)
   lookup(gh_real, job, id, login, paths=None) -> effect or None
   check_item(events_path, item) -> None or IntentChanged
@@ -70,8 +81,9 @@ API:
 
 record_job_intent, drain, run_literal and drop_intent need the job's lock (the caller
 holds it); record_probe_intent takes no lock. An effect is one of
-{comment_id}, {label} or {pr}: the label for label_add, label_remove and
-assign_label, the PR number for pr_close.
+{comment_id}, {label}, {pr} or {pr, head}: the label for label_add,
+label_remove and assign_label, the PR number for pr_close, and the PR
+number and its head commit for pr_create and pr_edit (design-step E-15).
 """
 
 # The guard below must stay verbatim (tests/syspath-guard.test.sh matches it)
@@ -97,11 +109,27 @@ from urllib.parse import quote, unquote
 import _flow_factory as ff
 import _flow_factory_jobs as jobs
 import _flow_factory_schema as schema
-from _flow_factory import Refused
+from _flow_factory import Refused, StageFails
+from _flow_factory_pr_text import (_MENTION, _MENTION_AT, _TICKS, _code, _fences, _mentions,  # noqa: F401
+                                   _odd_backslashes, break_markers, clean_pr_text, escape_ticks,
+                                   fence_commands)
 from _journal_atomic import JournalAtomicError, _atomic_write
 
 OUTBOX_SCHEMA = os.path.join(ff.PLUGIN_ROOT, "schemas", "v1", "factory-outbox.schema.json")
-KINDS = ("comment", "label_add", "label_remove", "assign_label", "pr_close")
+KINDS = ("comment", "label_add", "label_remove", "assign_label", "pr_close", "pr_create", "pr_edit")
+# The kinds whose literal ends in -F body=@<J/outbox/<id>.body.md>, posted
+# from standard input; the two PR kinds are also the ones a 4xx answer fails
+# the stage for (run_recorded).
+BODY_KINDS = ("comment", "pr_create", "pr_edit")
+PR_KINDS = ("pr_create", "pr_edit")
+# GitHub's body limit, in characters (inferred from GitHub's documentation,
+# not checked; design-step E-15 "Size").
+PR_BODY_MAX = 65536
+# The last part of every engine PR body (design gate_and_commit_binding item
+# 5, stages item 12; design-step E-15).
+PR_SENTENCE = ("The only check this branch could not change is the base-branch gate command list "
+               "(`gate.commands`); every other check, including this job's acceptance evidence, was "
+               "written by the job's own worker.")
 TIER_KEYS = ("push", "prCreate", "issueAssign", "issueCreate", "issueUpdate", "merge", "release")
 # The terminal states of references/factory-transitions.json.
 TERMINAL = jobs.TERMINAL_STATES
@@ -121,15 +149,11 @@ _REPO = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
 _ISSUE_PATH = re.compile(r"^repos/(" + _REPO + r")/issues/([1-9][0-9]*)/(comments|labels)\Z")
 _LABEL_PATH = re.compile(r"^repos/(" + _REPO + r")/issues/([1-9][0-9]*)/labels/([^/\s]+)\Z")
 _PULL_PATH = re.compile(r"^repos/(" + _REPO + r")/pulls/([1-9][0-9]*)\Z")
-# A GitHub login or team after @, not right after a word character (an
-# address such as a@b.com). _MENTION_AT is the same mention with no rule
-# about the character before it: _mentions uses it right after a mention it
-# has put in backticks, because that closing backtick is a boundary in the
-# cleaned text even when a login character came before the @ in the raw text.
-_MENTION_BODY = r"@[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:/[A-Za-z0-9_.-]+)?(?![A-Za-z0-9_-])"
-_MENTION = re.compile(r"(?<![A-Za-z0-9_])" + _MENTION_BODY)
-_MENTION_AT = re.compile(_MENTION_BODY)
-_TICKS = re.compile(r"`+")
+_PULLS_PATH = re.compile(r"^repos/(" + _REPO + r")/pulls\Z")
+_MARKER = re.compile(r"<!-- FLOW_FACTORY job=(\S+) event=(\S+) -->\Z")
+_HEX = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
+# gh's error line for an answer GitHub gave: "... (HTTP <status>)".
+_HTTP_STATUS = re.compile(r"\(HTTP ([0-9]{3})\)")
 
 
 class IntentNotPending(Refused):
@@ -188,113 +212,6 @@ class EngineText(str):
     __slots__ = ()
 
 
-def escape_ticks(text):
-    """text with every backtick escaped: a backtick gets a backslash before
-    it unless an odd run of backslashes already escapes it, so escaping
-    escaped text changes nothing. clean_post does this to every body that is
-    not an EngineText, and the callers that fill a template do it to each
-    model value they put in, so the only backticks GitHub can pair in a
-    comment are the engine's own and the mention fences, and clean_post
-    never has to predict how GitHub pairs the model's (design
-    trust_and_untrusted_text L59; the user's choice of 2026-11-23). Model
-    code formatting then shows as plain backticks."""
-    if not isinstance(text, str):
-        return text
-    out = []
-    for i, ch in enumerate(text):
-        if ch == "`" and not _odd_backslashes(text, i):
-            out.append("\\")
-        out.append(ch)
-    return "".join(out)
-
-
-def _code(text):
-    """text as one code span, its fence one backtick longer than any run in it."""
-    longest = max((len(m) for m in re.findall(r"`+", text)), default=0)
-    fence = "`" * (longest + 1)
-    pad = " " if text.startswith("`") or text.endswith("`") else ""
-    return fence + pad + text + pad + fence
-
-
-def _odd_backslashes(text, i):
-    """True when an odd run of backslashes ends just before text[i], so the
-    character at i is escaped in GitHub Markdown."""
-    n = 0
-    while i - n - 1 >= 0 and text[i - n - 1] == "\\":
-        n += 1
-    return n % 2 == 1
-
-
-def _fences(text):
-    """The mention fences already in text: {length: [(open start, close end)]}
-    for each backtick run length whose runs all pair, in order, as a run, one
-    mention and a run, with no escaped opening run. Such a pair is a code
-    span however the rest of the text pairs its backticks: no other run has
-    that length, so nothing else closes it or is closed by it."""
-    runs = {}
-    for m in _TICKS.finditer(text):
-        runs.setdefault(len(m.group(0)), []).append(m)
-    out = {}
-    for length, ms in runs.items():
-        if len(ms) % 2:
-            continue
-        pairs = []
-        for a, b in zip(ms[0::2], ms[1::2]):
-            if _odd_backslashes(text, a.start()) or not _MENTION.fullmatch(text[a.end():b.start()]):
-                break
-            pairs.append((a.start(), b.end()))
-        else:
-            out[length] = pairs
-    return out
-
-
-def _mentions(text):
-    """text with every @mention put in a code span, wherever it is, because
-    GitHub pairs backticks across line breaks and the cleaner does not parse
-    paragraphs. The fence is a run length no other run in text has (or the
-    longest one already used only for mention fences), so it can neither
-    close nor be closed by another run; inside a real code span it is only
-    more code. A space keeps the fence from joining a backtick next to the
-    mention, and a second backslash keeps a backslash before it from
-    escaping the fence. Wrapping a mention changes the characters around it
-    only, so the one place it can make a new mention is an @ right after it
-    (as in @x@y, where the raw text has a login character before the second
-    @ and the cleaned text has a backtick): a mention that starts where the
-    last wrapped one ended is wrapped too, with a space between the two
-    fences so they do not join into one run. A mention already in such a
-    fence is left alone, so cleaning cleaned text changes nothing."""
-    fences = _fences(text)
-    done = {(a, b) for pairs in fences.values() for a, b in pairs}
-    lengths = {len(m.group(0)) for m in _TICKS.finditer(text)}
-    if fences:
-        fence = "`" * max(fences)
-    else:
-        fence = "`" * next(n for n in range(1, len(lengths) + 2) if n not in lengths)
-    out, i, pos, last = [], 0, 0, None
-    while True:
-        m = _MENTION_AT.match(text, last) if last is not None else None
-        if m is None:
-            m = _MENTION.search(text, pos)
-            if m is None:
-                break
-        s, e = m.start(), m.end()
-        pos = e
-        if any(a < s < b for a, b in done):
-            last = None
-            continue
-        out.append(text[i:s])
-        if s == last or (s > 0 and text[s - 1] == "`"):
-            out.append(" ")
-        elif _odd_backslashes(text, s):
-            out.append("\\")
-        out.append(fence + m.group(0) + fence)
-        if e < len(text) and text[e] == "`":
-            out.append(" ")
-        i = last = e
-    out.append(text[i:])
-    return "".join(out)
-
-
 # An @ and the login, team or underscore characters after it, up to the end
 # of the text, not right after a word character.
 _TAIL_AT = re.compile(r"(?<![A-Za-z0-9_])@[A-Za-z0-9_./-]*\Z")
@@ -334,15 +251,30 @@ def clean_post(text, limit=POST_LIMIT):
     it."""
     t = text if isinstance(text, EngineText) else escape_ticks(text)
     t = t.replace("\r\n", "\n").replace("\r", "\n")
-    while "<!--" in t:
-        t = t.replace("<!--", "< !--")
-    out = []
-    for line in t.split("\n"):
-        stripped = line.strip()
-        if stripped.startswith("/flow-factory"):
-            line = line[:len(line) - len(line.lstrip())] + _code(stripped)
-        out.append(line)
-    return EngineText(_cap(_mentions("\n".join(out)), limit))
+    t = fence_commands(break_markers(t))
+    return EngineText(_cap(_mentions(t), limit))
+
+
+def _issue_of(job_key):
+    m = re.fullmatch(r"issue-([1-9][0-9]*)-j[1-9][0-9]*", job_key or "")
+    _need(m, f"job {job_key!r}")
+    return int(m.group(1))
+
+
+def pr_body(job, iid, text, *, repo):
+    """The body of the job's pull request write iid (design-step E-15,
+    spec.md "PR body bytes"): the engine marker naming iid, a blank line,
+    the worker's body (out/pr.md line 4 onward) cleaned with clean_pr_text
+    for the job's issue in repo and never cut, a blank line, and
+    PR_SENTENCE. Over PR_BODY_MAX characters raises
+    StageFails("pr_md_invalid too_large"), so nothing is recorded or sent."""
+    _need(isinstance(text, str), "a pull request write needs its text")
+    key = job.get("key")
+    body = (marker(key, iid) + "\n\n" + clean_pr_text(text, _issue_of(key), repo)
+            + "\n\n" + PR_SENTENCE)
+    if len(body) > PR_BODY_MAX:
+        raise StageFails("pr_md_invalid too_large")
+    return body
 
 
 # literals --------------------------------------------------------------------
@@ -389,6 +321,30 @@ def literal_pr_close(repo, pr):
     return ["gh", "api", "--method", "PATCH", f"repos/{repo}/pulls/{pr}", "-f", "state=closed"]
 
 
+def _one_line(value, what):
+    _need(isinstance(value, str) and value.strip() and not re.search(r"[\x00-\x1f\x7f]", value),
+          f"{what} {value!r}")
+
+
+def literal_pr_create(repo, head, base, title):
+    """The draft PR create; title is already cleaned (clean_pr_text). The
+    body pair is added when the intent is recorded, as the last two
+    elements, so -F draft=true stays before it (design-step E-15)."""
+    _need(isinstance(repo, str) and re.fullmatch(_REPO, repo), f"repository {repo!r}")
+    _one_line(head, "head")
+    _one_line(base, "base")
+    _one_line(title, "title")
+    return ["gh", "api", "--method", "POST", f"repos/{repo}/pulls", "-f", f"head={head}", "-f", f"base={base}",
+            "-f", f"title={title}", "-F", "draft=true"]
+
+
+def literal_pr_edit(repo, pr):
+    """The body edit of the job's PR; the body pair is added when the
+    intent is recorded."""
+    _repo_n(repo, pr)
+    return ["gh", "api", "--method", "PATCH", f"repos/{repo}/pulls/{pr}"]
+
+
 def _target(kind, argv):
     """What the literal acts on, from its exact form: {repo, n} plus label,
     login or the body path; ValueError for any other form."""
@@ -419,6 +375,18 @@ def _target(kind, argv):
         m = _PULL_PATH.match(path)
         _need(method == "PATCH" and m and rest == ["-f", "state=closed"], f"literal {argv!r}")
         return {"repo": m.group(1), "n": int(m.group(2))}
+    if kind == "pr_create":
+        m = _PULLS_PATH.match(path)
+        _need(method == "POST" and m and len(rest) == 10 and rest[0::2] == ["-f", "-f", "-f", "-F", "-F"]
+              and rest[1].startswith("head=") and rest[3].startswith("base=") and rest[5].startswith("title=")
+              and rest[7] == "draft=true" and rest[9].startswith("body=@"), f"literal {argv!r}")
+        return {"repo": m.group(1), "n": None, "head": rest[1][len("head="):], "base": rest[3][len("base="):],
+                "title": rest[5][len("title="):], "body": rest[9][len("body=@"):]}
+    if kind == "pr_edit":
+        m = _PULL_PATH.match(path)
+        _need(method == "PATCH" and m and len(rest) == 2 and rest[0] == "-F" and rest[1].startswith("body=@"),
+              f"literal {argv!r}")
+        return {"repo": m.group(1), "n": int(m.group(2)), "body": rest[1][len("body=@"):]}
     raise ValueError(f"kind {kind!r}")
 
 
@@ -465,7 +433,7 @@ def _save(path, item):
         raise _unwritable(path, e)
 
 
-def _write_intent(outbox, events_path, iid, mark, fields, argv, body, append, number=None, repo=None):
+def _write_intent(outbox, events_path, iid, mark, fields, argv, body, append, number=None, repo=None, pr=None):
     """Write the body file, the intent_recorded line and the item, in that
     order, so a process that dies part way leaves a record with no item
     (which nothing reads, and the same write is recorded again) and never an
@@ -473,12 +441,20 @@ def _write_intent(outbox, events_path, iid, mark, fields, argv, body, append, nu
     again and could never run). A failure removes the body file and raises
     outbox_unwritable naming the file that could not be written. With a
     number, the literal must act on that issue or pull request number, and
-    with a repo, in that repository (ignoring case). A comment's body goes to
-    clean_post as the caller passed it, so an EngineText keeps its mark."""
+    with a repo, in that repository (ignoring case); with pr, a dict of
+    literal fields (head, base), each must equal the literal's. A comment's
+    body goes to clean_post as the caller passed it, so an EngineText keeps
+    its mark; a pull request write's body is already assembled (pr_body),
+    its line 1 this intent's marker. Each of those kinds gets the body pair
+    -F body=@<body file> as the literal's last two elements."""
     text, body_bytes, body_file, body_path = None, b"", None, None
     if fields["kind"] == "comment":
         _need(isinstance(body, str), "a comment needs its text")
         text = mark + "\n" + clean_post(body, POST_LIMIT - len(mark) - 1)
+    elif fields["kind"] in PR_KINDS:
+        _need(isinstance(body, str) and body.startswith(mark + "\n"), "a pull request write needs its assembled body")
+        text = body
+    if text is not None:
         body_bytes = text.encode("utf-8")
         body_file = iid + ".body.md"
         body_path = os.path.join(outbox, body_file)
@@ -488,6 +464,8 @@ def _write_intent(outbox, events_path, iid, mark, fields, argv, body, append, nu
     t = _target(fields["kind"], argv)
     _need(number is None or t["n"] == number, f"literal for #{t['n']}, not the job's #{number}")
     _need(repo is None or t["repo"].lower() == repo.lower(), f"literal for {t['repo']}, not {repo}")
+    for k, v in (pr or {}).items():
+        _need(t.get(k) == v, f"literal {k} {t.get(k)!r}, not the job's {v!r}")
     sha = intent_digest(argv, body_bytes)
     item = dict(fields, id=iid, argv=list(argv), body_file=body_file, sha256=sha, status="recorded", effect=None)
     errors = schema.validate(item, OUTBOX_SCHEMA)
@@ -538,6 +516,9 @@ def record_job_intent(paths, job, row, kind, argv, body, key, blocking, ref=None
     no PR records nothing and returns None. Raises Refused("outbox_unwritable ...") for
     any failure to write, the job lock not held included."""
     _check_fields(kind, key, blocking, ref)
+    # A ref lookup returns a dropped item too, which run_literal then refuses
+    # on every pass, so the PR writes are recorded with no ref (E-15).
+    _need(kind not in PR_KINDS or ref is None, f"a {kind} is recorded with no ref")
     _need(isinstance(repo, str) and re.fullmatch(_REPO, repo), f"repository {repo!r}")
     n, job_key = job.get("issue"), job.get("key")
     _need(isinstance(job_key, str) and re.fullmatch(r"issue-[1-9][0-9]*-j[1-9][0-9]*", job_key)
@@ -545,12 +526,16 @@ def record_job_intent(paths, job, row, kind, argv, body, key, blocking, ref=None
     word = "note" if row in (None, "note") else row
     _need(word == "note" or (isinstance(word, str) and _ROW.match(word)), f"row {row!r}")
     item_row = None if word == "note" else word
-    number = n
-    if kind == "pr_close":
+    number, pr_fields = n, None
+    if kind in ("pr_close", "pr_edit"):
         pr = job.get("pr")
         if not isinstance(pr, int) or isinstance(pr, bool) or pr < 1:
+            _need(kind == "pr_close", "a pr_edit needs the job's PR")
             return None
         number = pr
+    elif kind == "pr_create":
+        # No number yet; the literal must name the job's branch and base.
+        number, pr_fields = None, {"head": job.get("branch"), "base": job.get("base")}
     jdir = jobs.job_dir(paths, n)
     events_path = os.path.join(jdir, "events.jsonl")
     outbox = os.path.join(jdir, "outbox")
@@ -574,8 +559,11 @@ def record_job_intent(paths, job, row, kind, argv, body, key, blocking, ref=None
     iid = f"{job_key}-{word}-{k}"
     fields = {"job": job_key, "row": item_row, "state_at_write": state or job.get("state"), "ref": ref,
               "kind": kind, "blocking": blocking, "key": list(key)}
+    if kind in PR_KINDS:
+        # Raises StageFails("pr_md_invalid too_large") before anything is written.
+        body = pr_body(job, iid, body, repo=repo)
     _write_intent(outbox, events_path, iid, marker(job_key, iid), fields, argv, body,
-                  lambda line: jobs.append_event(paths, n, line), number=number, repo=repo)
+                  lambda line: jobs.append_event(paths, n, line), number=number, repo=repo, pr=pr_fields)
     job["write_seq"] = k
     return iid
 
@@ -671,18 +659,18 @@ def _history(events_path, iid):
 
 
 def _body(item):
-    """The bytes the literal posts: b"" for a write with no body. A
-    comment's body is read once from the file its argv names after
-    -F body=@; body_file must be <id>.body.md, and the argv path is part
+    """The bytes the literal posts: b"" for a write with no body. The body
+    of a comment or a pull request write (BODY_KINDS) is read once from
+    the file its argv names after -F body=@; body_file must be <id>.body.md, and the argv path is part
     of the hash, so a recorded hash matches only when that path is the
     J/outbox/<id>.body.md the record wrote. These bytes, once checked, are
     the ones gh posts (_run). None when body_file is another name, or the
     file is a symbolic link, not a regular file, or cannot be read."""
     bf = item.get("body_file")
-    if item.get("kind") != "comment":
+    if item.get("kind") not in BODY_KINDS:
         return b"" if bf is None else None
     try:
-        path = _target("comment", item.get("argv"))["body"]
+        path = _target(item.get("kind"), item.get("argv"))["body"]
     except ValueError:
         return None
     if bf != f"{item.get('id')}.body.md":
@@ -840,14 +828,98 @@ def _read(gh_real, args, cwd):
         raise ReadFailed("gh printed output that is not JSON")
 
 
-def _look(gh_real, item, login, cwd):
+def _pr_effect(pull, n):
+    """{pr, head} from a pull request object: head only when it is a full
+    commit SHA, since the outbox schema allows nothing else there."""
+    head = (pull.get("head") or {}).get("sha") if isinstance(pull.get("head"), dict) else None
+    return {"pr": n, "head": head} if isinstance(head, str) and _HEX.match(head) else {"pr": n}
+
+
+def _recorded_ids(item, t, kind):
+    """The ids of the intents of item's job and of kind that an
+    intent_recorded line names, dropped or not, read from the events file
+    of the job folder the item's body file sits in (J/outbox/<id>.body.md,
+    a path the item's hash covers)."""
+    jdir = os.path.dirname(os.path.dirname(t["body"]))
+    return {i for i, d in _records(os.path.join(jdir, "events.jsonl")).items()
+            if d.get("job") == item.get("job") and d.get("kind") == kind}
+
+
+def _marker_names(body, job_key, ids):
+    """True when line 1 of body is an engine marker of job_key naming one of ids."""
+    m = _MARKER.fullmatch(_line1(body))
+    return bool(m) and m.group(1) == job_key and m.group(2) in ids
+
+
+def _look_pr(gh_real, item, login, cwd, t, job):
+    """The look-first of the pull request kinds (design-step E-15).
+    pr_create: the open PRs whose head is <owner>:<branch>; one is adopted
+    only when its head repository is this repository, its base is the
+    literal's, its author is login, line 1 of its body is this job's marker
+    naming a pr_create intent the job recorded (dropped or not: the replay
+    after a lost answer has a new id), and its head is job.head_sha, the
+    pushed commit; any other open PR there raises
+    StageFails("pr_adopt_refused <n>"). pr_edit: the PR counts as edited
+    only when line 1 of its body is this job's marker naming a pr_edit
+    intent the job recorded and the bytes after line 1 equal the item's
+    body file after its line 1 (whose marker names the item's own id)."""
+    repo, kind = t["repo"], item["kind"]
+    if kind == "pr_edit":
+        pull = _read(gh_real, ["api", f"repos/{repo}/pulls/{t['n']}"], cwd)
+        if not isinstance(pull, dict):
+            raise ReadFailed("the pull request is not an object")
+        body = _body(item)
+        text = pull.get("body")
+        if body is None or not isinstance(text, str):
+            return None
+        if _marker_names(text, item.get("job"), _recorded_ids(item, t, "pr_edit")) \
+                and text.encode("utf-8").partition(b"\n")[2] == body.partition(b"\n")[2]:
+            return _pr_effect(pull, t["n"])
+        return None
+    if not isinstance(job, dict):
+        raise ReadFailed("no job to read the pushed commit from")
+    owner = repo.split("/", 1)[0]
+    pages = _read(gh_real, ["api", "--paginate", "--slurp",
+                            f"repos/{repo}/pulls?state=open&head={quote(owner + ':' + t['head'], safe=':/')}"
+                            "&per_page=100"], cwd)
+    if not isinstance(pages, list) or not all(isinstance(p, list) for p in pages):
+        raise ReadFailed("the pull request list is not a list of pages")
+    ids = _recorded_ids(item, t, "pr_create")
+    found = None
+    for page in pages:
+        for pull in page:
+            if not isinstance(pull, dict):
+                raise ReadFailed("a pull request is not an object")
+            n = pull.get("number")
+            head = pull.get("head") if isinstance(pull.get("head"), dict) else {}
+            base = pull.get("base") if isinstance(pull.get("base"), dict) else {}
+            head_repo = head.get("repo") if isinstance(head.get("repo"), dict) else {}
+            user = pull.get("user") if isinstance(pull.get("user"), dict) else {}
+            ours = (isinstance(head_repo.get("full_name"), str) and head_repo["full_name"].lower() == repo.lower()
+                    and base.get("ref") == t["base"] and user.get("login") == login
+                    and isinstance(pull.get("body"), str)
+                    and _marker_names(pull["body"], item.get("job"), ids)
+                    and isinstance(job.get("head_sha"), str) and head.get("sha") == job["head_sha"]
+                    and isinstance(n, int) and not isinstance(n, bool) and n > 0)
+            if not ours:
+                raise StageFails(f"pr_adopt_refused {n}")
+            found = found or _pr_effect(pull, n)
+    return found
+
+
+def _look(gh_real, item, login, cwd, job=None):
     """The write's effect when it is already on GitHub, else None; ReadFailed
-    when a read does not answer or there is no engine login."""
+    when a read does not answer or there is no engine login. For pr_create,
+    job is the job whose head_sha is the pushed commit (ReadFailed without
+    it), and an open PR on the branch that is not the engine's own raises
+    StageFails (_look_pr)."""
     if not isinstance(login, str) or not login:
         raise ReadFailed("engine_login_unknown")
     kind = item["kind"]
     t = _target(kind, item["argv"])
     repo, n = t["repo"], t["n"]
+    if kind in PR_KINDS:
+        return _look_pr(gh_real, item, login, cwd, t, job)
     if kind == "comment":
         mark = marker(item.get("job") or PROBE_JOB, item["id"])
         pages = _read(gh_real, ["api", "--paginate", "--slurp", f"repos/{repo}/issues/{n}/comments?per_page=100"], cwd)
@@ -879,29 +951,46 @@ def _look(gh_real, item, login, cwd):
 
 
 def _run(gh_real, item, body, cwd):
-    """(effect, None) once the literal ran, or (None, why not). A comment's
-    body is body, the bytes check_item hashed, given to gh on its standard
-    input: the literal's last element, body=@<file>, becomes body=@- here
-    only, so a file changed after the check is never what gh posts."""
+    """(effect, None) once the literal ran, or (None, why not). The body of
+    a comment or a pull request write is body, the bytes check_item hashed,
+    given to gh on its standard input: the literal's last element,
+    body=@<file>, becomes body=@- here only, so a file changed after the
+    check is never what gh posts. A pull request write's effect is {pr,
+    head} from gh's answer."""
+    return _run_answer(gh_real, item, body, cwd)[:2]
+
+
+def _run_answer(gh_real, item, body, cwd):
+    """_run's (effect, why) and, third, gh's standard error when it failed
+    (else None), which run_recorded reads for GitHub's HTTP status."""
     kind = item["kind"]
     t = _target(kind, item["argv"])
-    if kind == "comment":
+    if kind in BODY_KINDS:
         rc, out, err = _gh(gh_real, item["argv"][1:-1] + ["body=@-"], cwd, data=body)
     else:
         rc, out, err = _gh(gh_real, item["argv"][1:], cwd)
     if rc != 0:
-        return None, _why(rc, err)
+        return None, _why(rc, err), err or ""
+    if kind in PR_KINDS:
+        try:
+            pull = json.loads(out)
+        except ValueError:
+            pull = None
+        n = pull.get("number") if isinstance(pull, dict) else None
+        if not isinstance(n, int) or isinstance(n, bool) or n < 1 or (t["n"] is not None and n != t["n"]):
+            return None, "gh printed no pull request number", None
+        return _pr_effect(pull, n), None, None
     if kind == "comment":
         try:
             cid = json.loads(out).get("id")
         except (ValueError, AttributeError):
             cid = None
         if not isinstance(cid, int) or isinstance(cid, bool) or cid < 1:
-            return None, "gh printed no comment id"
-        return {"comment_id": cid}, None
+            return None, "gh printed no comment id", None
+        return {"comment_id": cid}, None, None
     if kind == "pr_close":
-        return {"pr": t["n"]}, None
-    return {"label": t["label"]}, None
+        return {"pr": t["n"]}, None, None
+    return {"label": t["label"]}, None, None
 
 
 def _found_text(effect):
@@ -1066,24 +1155,36 @@ def drain(paths, job, gh_real, tiers, login, enough=None):
 
 
 def run_literal(paths, job, iid, gh_real, login, tiers=None, lines=None):
-    """Run the job's pending intent (rows 41 and 41k) and return its effect.
-    Raises IntentNotPending unless iid is job.pending_intent.id, and
-    IntentChanged when the item's hash is not the recorded one; then looks
-    first, and an effect found is recorded (a WRITE_SKIPPED line appended to
-    lines) with nothing run. With tiers, one breadcrumb per journal key
-    after a run. An intent a write_recorded line names returns that line's
-    effect with no gh call (it already ran: the item the drain ran, or a
-    run before a process died) and saves the item as sent if its file says
-    otherwise; one an intent_dropped line names raises
-    Refused("intent_dropped ..."). A failed lookup or run raises
-    Refused("write_failed ..."); no engine login raises
-    Refused("engine_login_unknown")."""
-    n, job_key = job["issue"], job["key"]
-    jobs._need_job_lock(n)
+    """Run the job's pending intent (rows 41 and 41k) and return its effect:
+    raises IntentNotPending unless iid is job.pending_intent.id, then does
+    what run_recorded does."""
+    jobs._need_job_lock(job["issue"])
     pending = job.get("pending_intent")
     pending_id = pending.get("id") if isinstance(pending, dict) else None
     if iid != pending_id:
         raise IntentNotPending(iid, pending_id)
+    return run_recorded(paths, job, iid, gh_real, login, tiers, lines)
+
+
+def run_recorded(paths, job, iid, gh_real, login, tiers=None, lines=None):
+    """Run the job's recorded intent iid now and return its effect, whether
+    or not it is the job's pending intent (design-step E-15: the inline PR
+    write). Raises IntentChanged when the item's hash is not the recorded
+    one; then looks first, and an effect found is recorded (a WRITE_SKIPPED
+    line appended to lines) with nothing run. With tiers, one breadcrumb per
+    journal key after a run. An intent a write_recorded line names returns
+    that line's effect with no gh call (it already ran: the item the drain
+    ran, or a run before a process died) and saves the item as sent if its
+    file says otherwise; one an intent_dropped line names raises
+    Refused("intent_dropped ..."). A failed lookup or run raises
+    Refused("write_failed ..."), except that a pr_create or pr_edit that gh
+    says GitHub answered with an HTTP status from 400 to 499 other than 408
+    and 429 raises StageFails("pr_write_refused <status>"), and a pr_create
+    whose look-first finds an open PR on the branch that is not the
+    engine's own raises StageFails("pr_adopt_refused <n>"); no engine login
+    raises Refused("engine_login_unknown")."""
+    n, job_key = job["issue"], job["key"]
+    jobs._need_job_lock(n)
     jdir = jobs.job_dir(paths, n)
     outbox = os.path.join(jdir, "outbox")
     path = os.path.join(outbox, f"{iid}.json")
@@ -1101,7 +1202,7 @@ def run_literal(paths, job, iid, gh_real, login, tiers=None, lines=None):
     if not isinstance(login, str) or not login:
         raise Refused("engine_login_unknown")
     try:
-        effect = _look(gh_real, item, login, paths.main)
+        effect = _look(gh_real, item, login, paths.main, job)
     except ReadFailed as e:
         raise Refused(f"write_failed {iid}: lookup: {e}")
     if effect:
@@ -1109,13 +1210,28 @@ def run_literal(paths, job, iid, gh_real, login, tiers=None, lines=None):
         if lines is not None:
             lines.append(f"WRITE_SKIPPED job={job_key} intent={iid} found={_found_text(effect)}")
         return effect
-    effect, why = _run(gh_real, item, body, paths.main)
+    effect, why, err = _run_answer(gh_real, item, body, paths.main)
     if effect is None:
+        status = _refused_status(err) if item["kind"] in PR_KINDS else None
+        if status is not None:
+            raise StageFails(f"pr_write_refused {status}")
         raise Refused(f"write_failed {iid}: {why}")
     _sent(paths, n, path, item, effect)
     if tiers is not None:
         _crumbs(paths.main, n, item, tiers)
     return effect
+
+
+def _refused_status(err):
+    """The HTTP status of a refusal GitHub gave, read from gh's standard
+    error ("(HTTP <status>)" on any line): a status from 400 to 499 other
+    than 408 (timeout) and 429 (rate limit), else None (no answer, a server
+    error, or a status worth retrying)."""
+    for m in _HTTP_STATUS.finditer(err or ""):
+        status = int(m.group(1))
+        if 400 <= status <= 499 and status not in (408, 429):
+            return status
+    return None
 
 
 def drop_intent(paths, job, iid):
@@ -1143,7 +1259,8 @@ def lookup(gh_real, job, iid, login, paths=None):
     Raises ReadFailed when a read does not answer, the item cannot be read,
     the item is not the one recorded ('intent_changed ...', check_item), or
     login is not a login. paths defaults to the main checkout found from the
-    working directory."""
+    working directory. For a pr_create, an open PR on the branch that the
+    adoption rule refuses is not the effect: None."""
     if paths is not None:
         fdir, cwd = paths.fdir, paths.main
     else:
@@ -1163,4 +1280,9 @@ def lookup(gh_real, job, iid, login, paths=None):
     changed = check_item(os.path.join(jdir, "events.jsonl"), item)
     if changed:
         raise ReadFailed(str(changed))
-    return _look(gh_real, item, login, cwd)
+    try:
+        return _look(gh_real, item, login, cwd, job)
+    except StageFails:
+        # An open PR on the branch that is not the engine's own: the
+        # effect is not on GitHub.
+        return None
