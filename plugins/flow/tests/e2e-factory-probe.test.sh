@@ -491,7 +491,7 @@ _fp_verify_case fp-verify-stale "P4 was recorded under claude 2.1.300 and the pl
   1 "PROBES_STALE=P4 claude_version"
 e2e_expect_no_out "PROBES_RECORD=ok"
 _fp_verify_case fp-verify-current "entries whose keyed_on agrees with their group on every key both hold pass, although the environment group has since gained launch_context and the interactive group's permission_modes grew" \
-  'd["groups"]["environment"]["keyed_on"]["launch_context"] = "launchd"; d["groups"]["interactive"] = {"keyed_on": {"claude_version": "2.1.322", "permission_modes": "auto,default"}, "ran_at": "2026-11-12T14:00:00Z"}; d["probes"]["P4"].update(keyed_on={"claude_version": "2.1.322"}, ran_at="2026-11-12T13:00:00Z"); d["probes"]["P3"].update(group="environment", keyed_on={"gh_version": "2.80.0", "git_version": "2.55.0"}, ran_at="2026-11-12T13:00:00Z"); d["probes"]["P14"].update(group="interactive", keyed_on={"claude_version": "2.1.322", "permission_modes": "default"}, ran_at="2026-11-12T13:30:00Z")' \
+  'd["groups"]["environment"]["keyed_on"]["launch_context"] = "launchd"; d["groups"]["interactive"] = {"keyed_on": {"claude_version": "2.1.322", "permission_modes": "auto,default"}, "ran_at": "2026-11-12T14:00:00Z"}; d["probes"]["P4"].update(keyed_on={"claude_version": "2.1.322"}, ran_at="2026-11-12T13:00:00Z"); d["probes"]["P3"].update(group="environment", keyed_on={k: d["groups"]["environment"]["keyed_on"][k] for k in ("gh_version", "git_version")}, ran_at="2026-11-12T13:00:00Z"); d["probes"]["P14"].update(group="interactive", keyed_on={"claude_version": "2.1.322", "permission_modes": "default"}, ran_at="2026-11-12T13:30:00Z")' \
   0 "PROBES_RECORD=ok"
 e2e_expect_no_out "PROBES_STALE"
 
