@@ -890,11 +890,11 @@ continuation:
   on_complete: mark_achieved
   max_iterations: 20
 lifecycle:
-  status: active
+  status: waiting_for_user
   current_phase: code
-  current_activity: wave 1
-  turns_evaluated: 0
+  current_activity: wave 2
+  turns_evaluated: 1
   last_evaluation:
     result: incomplete
-    reason: specification captured, plan passed the stranger test
-    at: '2026-12-16T00:00:00Z'
+    reason: paused during build waves; Stop-hook checks leave orphaned test runs
+    at: '2026-12-16T09:10:46Z'

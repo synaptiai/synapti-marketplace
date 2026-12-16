@@ -445,6 +445,11 @@ artifacts:
   - delete the plugin copies
   - print the path
   question_id: q-20261216T075940Z-b4cfc8
+- type: goal-evaluation
+  captured_at: '2026-12-16T09:11:14Z'
+  goal_id: issue-358
+  result: waiting_for_user
+  reason: paused-during-build-waves
 ---
 
 ## Design
