@@ -36,6 +36,10 @@
 #      or the print is made only by a handler that a file loading
 #      tests/lib/factory-e2e.sh replaces (its EXIT trap runs _e2e_cleanup,
 #      not a handler of its own that e2e.sh adds)
+#   H12 a stopped run keeps the plugin copies its scenarios made (each one
+#      most of the plugin's size), so stopped runs fill the disk; or it
+#      removes something other than those copies: the scenario files beside
+#      them, or a copy made outside the scratch root
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -195,7 +199,7 @@ if _want hs-copy-keeps-named; then
   _hs_ok '[ "$rc" != 0 ]' "a path that leaves the plugin is refused"
 fi
 
-# _hs_stop_inner <also load factory-e2e.sh: yes|no> — an inner file with one
+# _hs_stop_inner <also load factory-e2e.sh: yes|no> [extra body] — an inner file with one
 # passing scenario that writes its scratch root, its shell's pid and the pid
 # of a background sleep into $HS_OUT, then waits on that sleep, so a signal
 # reaches the shell's trap at once (bash runs a trap only after a foreground
@@ -210,6 +214,7 @@ _flow_test_begin inner
 e2e_new inner
 e2e_repo main
 e2e_expect_equal same same "an expectation that holds"
+${2:-}
 printf '%s\n' "\$E2E_ROOT" > "\$HS_OUT/root"
 sleep 60 &
 printf '%s\n' "\$!" > "\$HS_OUT/sleep"
@@ -258,4 +263,24 @@ if _want hs-stop-term-factory; then
   e2e_expect_equal 143 "$HS_RC" "the stopped run's exit status"
   _hs_ok 'grep -qF "kept scratch: $HS_ROOT" "$E2E_DIR/inner.err"' "stderr names the kept scratch root"
   _hs_ok '[ -n "$HS_ROOT" ] && [ -d "$HS_ROOT" ]' "the scratch root it names exists"
+fi
+
+if _want hs-stop-copies; then
+  _hs_case hs-stop-copies "H12: a run stopped by SIGTERM removes the plugin copies its scenarios made under the scratch root, and keeps everything else, a copy made outside the root included"
+  _hs_stop_inner no 'e2e_plugin_copy bin/flow-e2e-marker.sh "echo marker"
+e2e_copy_plugin "$E2E_PLUGIN_DIR" "$E2E_DIR/copy2" || exit 95
+e2e_copy_plugin "$E2E_PLUGIN_DIR" "$HS_OUT/outside-copy" || exit 94
+printf keep > "$E2E_DIR/keep.txt"
+printf "%s\n" "$E2E_ACTIVE_PLUGIN" > "$HS_OUT/copy1"
+printf "%s\n" "$E2E_DIR" > "$HS_OUT/dir"'
+  _hs_stop_run TERM
+  HS_DIR=$(cat "$HS_OUT/dir" 2>/dev/null)
+  HS_COPY1=$(cat "$HS_OUT/copy1" 2>/dev/null)
+  e2e_expect_equal 143 "$HS_RC" "the stopped run's exit status"
+  _hs_ok 'grep -qF "kept scratch: $HS_ROOT" "$E2E_DIR/inner.err"' "stderr names the kept scratch root"
+  _hs_ok 'grep -qF "plugin copies removed: 2" "$E2E_DIR/inner.err"' "stderr says two plugin copies were removed"
+  _hs_ok '[ -n "$HS_DIR" ] && [ -f "$HS_DIR/keep.txt" ]' "the scenario's own file is kept"
+  _hs_ok '[ -n "$HS_COPY1" ] && [ ! -e "$HS_COPY1" ]' "the e2e_plugin_copy copy is removed"
+  _hs_ok '[ -n "$HS_DIR" ] && [ ! -e "$HS_DIR/copy2" ]' "the e2e_copy_plugin copy under the root is removed"
+  _hs_ok '[ -d "$HS_OUT/outside-copy/bin" ]' "the copy made outside the scratch root is kept"
 fi
