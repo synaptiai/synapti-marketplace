@@ -47,7 +47,9 @@
 #   GA-P10 only scripts B holds are protected; commands are split only on
 #         spaces; a word is looked up as written (scripts//ci.sh), byte for
 #         byte (a committed Scripts/ci.sh), or whole (--rcfile=x); a
-#         symlinked folder above a script word is not checked
+#         symlinked folder above a script word is not checked; a # inside
+#         a word is read as a comment, which bash does not do, so the rest of
+#         the command is dropped
 #   GA-P10b shell patterns, variables, quoted commands, words with .., glued
 #         short options or NAME=value prefixes are resolved after all (the
 #         design leaves them as residual risks)
@@ -689,7 +691,7 @@ ga_setup ga-p10-scripts
 # doubled slashes", "the case of script words"; design-step E-05, the
 # scripts rule): each case has B's gate.commands as given, B lacking the
 # script, and the branch adding it.
-e2e_describe "eight cases, each a new B (settings) and a branch on it: 'bash scripts/ci.sh;true', 'bash scripts//ci.sh', 'pytest tests/' (B holds tests/test_a.py, the branch edits it), 'pytest --rcfile=scripts/rc.sh', 'pytest --rcfile=./scripts//rc.sh', 'bash < scripts/in.sh', 'bash scripts/ci.sh' with a committed Scripts/ci.sh, and 'bash scripts/ci.sh' with a committed SCRIPTS -> tools plus tools/ci.sh"
+e2e_describe "nine cases, each a new B (settings) and a branch on it: 'bash scripts/ci.sh;true', 'bash scripts//ci.sh', 'pytest tests/' (B holds tests/test_a.py, the branch edits it), 'pytest --rcfile=scripts/rc.sh', 'pytest --rcfile=./scripts//rc.sh', 'bash < scripts/in.sh', 'bash scripts/ci.sh' with a committed Scripts/ci.sh, 'bash scripts/ci.sh' with a committed SCRIPTS -> tools plus tools/ci.sh, and 'echo a#b; bash scripts/ci.sh' (bash reads a # inside a word as a plain character, so the comment rule must not drop the rest of the command)"
 read -r -d '' GA_CODE <<'PY' || true
 cases = [
     ('p10a', ['bash scripts/ci.sh;true'], [], [('exec', 'scripts/ci.sh', 'x\n')]),
@@ -700,6 +702,7 @@ cases = [
     ('p10f', ['bash < scripts/in.sh'], [], [('file', 'scripts/in.sh', 'x\n')]),
     ('p10g', ['bash scripts/ci.sh'], [], [('exec', 'Scripts/ci.sh', 'x\n')]),
     ('p10h', ['bash scripts/ci.sh'], [], [('link', 'SCRIPTS', 'tools'), ('exec', 'tools/ci.sh', 'x\n')]),
+    ('p10i', ['echo a#b; bash scripts/ci.sh'], [], [('exec', 'scripts/ci.sh', 'x\n')]),
 ]
 for label, cmds, bops, ops in cases:
     base([settings(cmds)] + bops)
@@ -716,6 +719,7 @@ e2e_expect_line "p10e finding protected scripts/rc.sh when=gate"
 e2e_expect_line "p10f finding protected scripts/in.sh when=gate"
 e2e_expect_line "p10g finding protected Scripts/ci.sh when=gate"
 e2e_expect_line "p10h finding protected SCRIPTS when=gate"
+e2e_expect_line "p10i finding protected scripts/ci.sh when=gate"
 fi
 
 # ---------------------------------------------------------------- GA-P10b
@@ -877,7 +881,7 @@ ga_pv "branch([('file', b'.claude/x\xffy.md', 'x\n')])
 check('p18')"
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
 e2e_expect_line 'p18 finding protected .claude/x\udcffy.md when=gate'
-e2e_expect_no_out "Traceback"
+e2e_expect_err_lacks "Traceback"
 fi
 
 # ---------------------------------------------------------------- GA-P19

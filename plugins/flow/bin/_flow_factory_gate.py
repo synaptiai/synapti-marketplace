@@ -137,6 +137,12 @@ def _words(command):
     try:
         lex = shlex.shlex(command, posix=True, punctuation_chars=True)
         lex.whitespace_split = True
+        # shlex ends a word at a # and drops the rest of the line as a
+        # comment, while bash reads a # inside a word as a plain character
+        # (echo a#b; bash scripts/ci.sh runs scripts/ci.sh). With no comment
+        # characters every word after it is still looked up, which can only
+        # protect more, never less.
+        lex.commenters = ""
         words = list(lex)
     except ValueError as e:
         raise _cannot(f"command_unsplittable {command[:80]!r}: {e}", "settings")
