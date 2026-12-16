@@ -1144,6 +1144,52 @@ def _engine_lines(paths, table, found, state):
     return groups, orphans, outbox
 
 
+def _gate_lines(paths, table, found):
+    """The gate_commands_missing warnings (design-step E-04): one line,
+    WARN gate_commands_missing base=<base> ref=<first 12 hex of B>, for each
+    distinct base of a non-terminal job and for the branch the main
+    checkout's refs/remotes/origin/HEAD names when that ref exists, whose
+    gate command list at B is empty or cannot be read. B is
+    refs/remotes/origin/<base> in the main checkout as it is now: nothing is
+    fetched. A base whose ref does not resolve gets ref=none, since an
+    unreadable list is a missing list. The list is read by
+    ftiers.gate_settings (the project file at B and the user file, never the
+    local file). A job whose base is not a branch name the engine reads is
+    left out: the gate never runs for it."""
+    import _flow_factory_git as fgit
+    import _flow_factory_tiers as ftiers
+    bases = []
+    for _n, job in found:
+        if not isinstance(job, dict) or table.kind(job.get("state")) == "terminal":
+            continue
+        base = job.get("base")
+        if fgit.branch_ok(base) and base not in bases:
+            bases.append(base)
+    prefix = "refs/remotes/origin/"
+    try:
+        rc, out, _err = fgit.git(paths.fdir, ["symbolic-ref", "-q", prefix + "HEAD"], paths.main)
+    except fgit.GitFailed:
+        rc, out = None, ""
+    target = (out or "").strip()
+    if rc == 0 and target.startswith(prefix):
+        default = target[len(prefix):]
+        if fgit.branch_ok(default) and default not in bases:
+            bases.append(default)
+    lines = []
+    for base in bases:
+        try:
+            sha = fgit._commit_in(paths.fdir, paths.main, prefix + base)
+        except fgit.GitFailed:
+            sha = None
+        if sha is None:
+            lines.append(f"WARN gate_commands_missing base={base} ref=none")
+            continue
+        got = ftiers.gate_settings(paths, sha)
+        if not got["commands"]:
+            lines.append(f"WARN gate_commands_missing base={base} ref={sha[:12]}")
+    return lines
+
+
 def _outbox_items(jdir):
     """[(id, kind, status)] of the job's outbox items, by id, where the
     status is what the events file says (journal wave 2: the line, not the
@@ -1284,6 +1330,9 @@ def cmd_status(argv):
         lines += staleness.status_lines(paths.fdir, jobs.setting)
     except Refused as r:
         lines.append(f"FACTORY_REFUSED={r}")
+    # The gate_commands_missing warnings (design-step E-04) come right after
+    # the staleness lines; --brief and --jobs-only returned above.
+    lines += _gate_lines(paths, table, found)
     groups, orphans, outbox = _engine_lines(paths, table, found, state)
     for g in ("usage", "budget", "orphan", "blocked", "clone", "outbox", "sync"):
         lines += groups[g]
