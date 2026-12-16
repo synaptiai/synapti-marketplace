@@ -1542,8 +1542,9 @@ def _fresh_tree(paths, n, job, did, stage):
         # a launch that does not start. The names are read from HEAD's tree,
         # not the working tree or the clone's index, and the check is the
         # same on every platform. The path is shown with each byte that is
-        # not UTF-8 as U+FFFD and each control or format character escaped,
-        # so a crafted name cannot add a line or redraw the refusal.
+        # not UTF-8 as U+FFFD and each control character other than tab, and
+        # each format character, escaped, so a crafted name cannot add a line
+        # or redraw the refusal.
         for name in fgit.tree_names(paths.fdir, clone, copy_dir):
             try:
                 name.decode("utf-8")

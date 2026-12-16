@@ -363,9 +363,10 @@ never by prefix.
   refuses such a name, so the reset would fail), the launch is refused
   `FACTORY_REFUSED=checkout_unwritable directive=<did> path=<p>`, nothing is snapshotted or reset, and
   a `checkout_unwritable` event names the path. In both, each byte that is not UTF-8 is shown as
-  U+FFFD and each control or format character as `\xNN` or `\u{xxxx}`. The check is the same on every
-  platform, so a job is refused even where the file system could write the name. A resume launch does
-  not reset and is not checked. A person resolves it by removing the commit that adds the name.
+  U+FFFD, each control character other than tab as `\xNN`, and each format character as
+  `\u{xxxx}`. The check is the same on every platform, so a job is refused even where the file system
+  could write the name. A resume launch does not reset and is not checked. A person resolves it by
+  removing the commit that adds the name.
 - **Index flags.** An entry of the clone's index that carries skip-worktree or assume-unchanged fails
   the stage `index_flags <paths>`.
 - **Ignored config-loading files.** Ignored files are not counted, except a file in the config-loading
