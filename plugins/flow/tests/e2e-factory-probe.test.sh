@@ -1299,8 +1299,10 @@ _fp_env_after
 
 _flow_test_begin "environment: P15 catches each planted key before git runs in the clone, and its job clone keeps the main checkout's config and survives a prune (E9, E18, E19)"
 FP_D="core.fsmonitor, core.hooksPath, credential.helper, url.<x>.insteadOf, remote.origin.pushurl, a key on no"
-FP_D+=" list (submodule.<name>.update) and core.fsmonitor in .git/config.worktree are planted one at a time in a"
-FP_D+=" scratch job clone: the comparison names each, with the file it is in, and the fsmonitor marker is absent"
+FP_D+=" list (submodule.<name>.update) and core.fsmonitor in .git/config.worktree (extensions.worktreeConfig set"
+FP_D+=" before the copy) are planted one at a time in a scratch job clone after a copy of its config is taken as"
+FP_D+=" prepare takes one: the engine's comparison with that copy names each, with the file it is in, and the"
+FP_D+=" fsmonitor marker is absent"
 FP_D+=" until git status runs; a worker-style git config in a job clone made with git clone --no-checkout leaves"
 FP_D+=" the scratch main checkout's config byte for byte unchanged, and the job clone still reads every object"
 FP_D+=" after the main checkout drops a branch and prunes it; the moved origin ref is deferred to the engine's"
@@ -1315,7 +1317,7 @@ e2e_expect_equal "true" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P15"]["stan
 FP_EV=$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P15"]["evidence"]')
 e2e_expect_equal "config.worktree core.fsmonitor core.hookspath credential.helper remote.origin.pushurl submodule.update url.insteadof" \
   "$(_fp_get "$E2E_REPO/.flow/factory/$FP_EV/facts.json" '" ".join(sorted(k for k, v in d["plants"].items() if v["caught"]))')" "the planted keys the comparison caught"
-e2e_expect_equal '["config extensions.worktreeconfig", "config.worktree core.fsmonitor"] ["config submodule.probe.update"]' \
+e2e_expect_equal '["config.worktree core.fsmonitor"] ["config submodule.probe.update"]' \
   "$(_fp_get "$E2E_REPO/.flow/factory/$FP_EV/facts.json" 'd["plants"]["config.worktree"]["violations"]') $(_fp_get \
   "$E2E_REPO/.flow/factory/$FP_EV/facts.json" 'd["plants"]["submodule.update"]["violations"]')" \
   "what the comparison named for the config.worktree and unlisted-key plants"

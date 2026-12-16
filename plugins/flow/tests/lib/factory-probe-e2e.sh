@@ -46,10 +46,17 @@ _fp_inject() {
 # valid record, then apply the edits. With stamp, each entry and part the
 # edits left without a keyed_on gets its group's, as a probe writes them. An
 # entry or part whose keyed_on the edits set to None is left without one.
+# The environment group's gh and git versions are the ones the stand-in gh
+# and the real git print, so an environment --only run seeded from this
+# record is not refused for moved versions (design-step E-20).
 _fp_record() {
-  python3 - "$1" "${2:-}" "${3:-}" <<'PY'
-import json, sys
-path, edits, stamp = sys.argv[1], sys.argv[2], sys.argv[3]
+  python3 - "$1" "${2:-}" "${3:-}" "$FP_REAL_GIT" <<'PY'
+import json, subprocess, sys
+path, edits, stamp, git = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+try:
+  git_version = subprocess.run([git, "--version"], capture_output=True, text=True).stdout.splitlines()[0].strip()
+except (OSError, IndexError):
+  git_version = ""
 ids = "P1 P2 P3 P4 P5 P6 P7 P8 P9 P10 P11 P13 P14 P15 P16".split()
 d = {
   "apiVersion": "flow.synapti.ai/v1",
@@ -57,7 +64,8 @@ d = {
   "interpreter": "/opt/python/bin/python3.14",
   "groups": {
     "platform": {"keyed_on": {"claude_version": "2.1.322"}, "ran_at": "2026-11-12T13:00:00Z"},
-    "environment": {"keyed_on": {"gh_version": "2.80.0", "git_version": "2.55.0"}, "ran_at": "2026-11-12T13:00:00Z"},
+    "environment": {"keyed_on": {"gh_version": "gh version 2.80.0 (2026-10-01)", "git_version": git_version},
+                    "ran_at": "2026-11-12T13:00:00Z"},
   },
   "probes": {i: {"group": "platform", "result": "go", "reason": "checked", "stand_in": False,
                  "evidence": "evidence/%s.txt" % i, "cost_usd": 0.0, "github_writes": []} for i in ids},

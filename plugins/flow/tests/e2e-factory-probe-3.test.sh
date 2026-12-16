@@ -1084,9 +1084,16 @@ e2e_expect_equal "5" "$E2E_RC" "exit status after typing nope ($E2E_OUT)"
 e2e_expect_out "type probe to re-record the interpreter /opt/python/bin/python3.14 -> "
 e2e_expect_out "FACTORY_REFUSED=interpreter_rerecord_not_confirmed"
 e2e_expect_equal "$FP_SUM" "$(cksum < "$E2E_REPO/$FP_REC")" "the record after the unconfirmed prompt"
-e2e_describe "(c) at a terminal where the person types probe: exit 0, and the record names the resolved interpreter"
+e2e_describe "(c) at a terminal where the person types probe, with --only P15: exit 5 with only_versions_moved naming the recorded interpreter, since a partial run may not restamp the group (design-step E-20), and the record is unchanged"
 fe_person_terminal probe "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" probe --environment --sandbox "$FP_SANDBOX" \
   --github-api "$(e2e_stub_url api)" --only P15
+e2e_expect_equal "5" "$E2E_RC" "exit status after typing probe with --only ($E2E_OUT)"
+e2e_expect_out "FACTORY_REFUSED=only_versions_moved "
+e2e_expect_out " record.interpreter=/opt/python/bin/python3.14->"
+e2e_expect_equal "$FP_SUM" "$(cksum < "$E2E_REPO/$FP_REC")" "the record after the --only refusal"
+e2e_describe "(c2) a full probe --environment at a terminal where the person types probe: exit 0, and the record names the resolved interpreter"
+fe_person_terminal probe "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" probe --environment --sandbox "$FP_SANDBOX" \
+  --github-api "$(e2e_stub_url api)"
 e2e_expect_equal "0" "$E2E_RC" "exit status after typing probe ($E2E_OUT)"
 FP_INTERP=$(_fp_get "$E2E_REPO/$FP_REC" 'd["interpreter"]')
 e2e_expect_equal "$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$(fe_python)")" "$FP_INTERP" "the recorded interpreter"
