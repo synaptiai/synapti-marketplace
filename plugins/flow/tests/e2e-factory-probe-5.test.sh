@@ -85,10 +85,18 @@ P5_GIT_VERSION=$("$FP_REAL_GIT" --version | sed -n 1p)
 P5_INTERP=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$(fe_python)")
 P5_INTERP_VERSION=$(cd / && "$P5_INTERP" -E -c 'import platform; print(platform.python_version())')
 
+# _p5_masks — the machine's git version and interpreter path, masked in the
+# artifact so it reads the same on every machine.
+_p5_masks() {
+  fe_mask_text "$P5_GIT_VERSION" '<git version>'
+  fe_mask_text "$P5_INTERP" '<interpreter>'
+}
+
 # _p5_seed <python statements on the record d> — the base record of
 # _fp_record with these edits, written where the probe reads it; its sum is
 # kept in P5_SUM.
 _p5_seed() {
+  _p5_masks
   mkdir -p "$E2E_REPO/.flow/factory"
   _fp_record "$E2E_REPO/$FP_REC" "$1"
   P5_SUM=$(cksum < "$E2E_REPO/$FP_REC")
@@ -125,8 +133,9 @@ _p5_refused() {
 
 # _p5_not_refused — no only_versions_moved on stdout or stderr.
 _p5_not_refused() {
-  e2e_expect_equal "no" "$(_p5_has "$E2E_OUT$E2E_ERR" only_versions_moved | sed 's/^no: .*/no/')" \
-    "only_versions_moved printed"
+  local said=no
+  case "$E2E_OUT$E2E_ERR" in *only_versions_moved*) said=yes ;; esac
+  e2e_expect_equal "no" "$said" "only_versions_moved printed"
 }
 
 if p5_run P5-ONLY1; then
@@ -151,7 +160,6 @@ fi
 if p5_run P5-ONLY3; then
 _flow_test_begin "environment --only: the same tool versions and interpreter let the run go on (P5-ONLY3)"
 _fp_env_scenario p5-only3-same "the environment group and the record hold the gh, git, timeout path and interpreter this run finds: probe --environment --only P15 runs, P15 is recorded from this run, and nothing is refused"
-fe_mask_text "$P5_INTERP" '<interpreter>'
 _p5_seed "
 d['interpreter'] = '$P5_INTERP'
 d['groups']['environment']['keyed_on'].update(interpreter='$P5_INTERP', interpreter_version='$P5_INTERP_VERSION',
@@ -203,6 +211,7 @@ fi
 if p5_run P5-ONLY7; then
 _flow_test_begin "platform --only: a moved git version does not refuse the run, which restamps the platform group (P5-ONLY7)"
 _fp_platform_scenario p5-only7-platform "the platform group was recorded on git 2.0.0: probe --platform --only P10 with the platform stand-ins runs, P10 is recorded from this run, and the platform group's git_version is this run's"
+_p5_masks
 mkdir -p "$E2E_REPO/.flow/factory"
 _fp_record "$E2E_REPO/$FP_REC" "d['groups']['platform']['keyed_on']['git_version'] = 'git version 2.0.0'"
 _fp_platform_run -- --only P10
