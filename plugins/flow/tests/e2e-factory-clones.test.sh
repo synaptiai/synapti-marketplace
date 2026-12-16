@@ -1514,7 +1514,7 @@ fe_new cl11b-copy-refused
 # assignment or label, T:11). failure_needs_person is computed from the
 # result's terminal_reason (plan 1c B12), so row 12 follows with no seam
 # value.
-e2e_describe "a link lnk.env in the main checkout (ignored); bootstrap.copy [lnk.env] through next with a world; then direct launches with [../x], [.claude/settings.json] and [README.md] (tracked)"
+e2e_describe "a link lnk.env in the main checkout (ignored); bootstrap.copy [lnk.env] through next with a world; then direct launches with [../x], [.claude/settings.json], [.github/workflows/ci.yml] (protected, design-step E-18) and [README.md] (tracked)"
 cl_prep "d['directive'] = None; d['holds_slot'] = False; d.pop('slot')"
 printf 'lnk.env\n' > "$E2E_REPO/.gitignore"
 _fe_in_scratch sh -c 'git add .gitignore && git commit -q -m ignore && ln -s README.md lnk.env' || _e2e_result fail "the link"
@@ -1536,7 +1536,7 @@ e2e_expect_equal 0 "$(fe_world_posts | jq -c 'select(.fields["add-assignee"] != 
 # Directive numbers past the ones next made (it made prepare-2 beside the
 # unused prepare-1 file).
 CL_K=10
-for CL_E in '../x outside' '.claude/settings.json config_loading' 'README.md not_ignored'; do
+for CL_E in '../x outside' '.claude/settings.json config_loading' '.github/workflows/ci.yml protected' 'README.md not_ignored'; do
   cl_boot '[]' "[\"${CL_E% *}\"]"
   cl_new_prepare "$CL_K"
   cl_launch "issue-7-j1-prepare-$CL_K"

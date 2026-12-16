@@ -30,6 +30,57 @@
 #   GA-U1 the origin URL the push will name is read from the clone, or
 #         under the person's global config instead of the engine's git
 #         environment
+#
+# The protected check (protected_violations, protected_sets and
+# prelaunch_check in bin/_flow_factory_gate.py, design-step E-03 and
+# E-05 to E-08; spec.md risk map rows 2-5, 7 and 15, "unreadable settings
+# at B", and the rows on settings, renames, script symlinks, doubled
+# slashes, case and parent folders), and check_copy's protected refusal
+# (E-18). Ways it can be wrong:
+#   GA-V2, GA-V2b the merge base, or the merge base and the committed diff,
+#         are computed in the job clone, whose commit-graph and loose
+#         objects the worker can write, so a forged parent hides a change
+#   GA-P2 H is compared with the base tip instead of the merge base, so a
+#         change the base made after the branch point counts
+#   GA-P4, GA-P6, GA-P23 only the diff paths are matched, so a committed
+#         symlink or gitlink at a protected folder passes
+#   GA-P10 only scripts B holds are protected; commands are split only on
+#         spaces; a word is looked up as written (scripts//ci.sh), byte for
+#         byte (a committed Scripts/ci.sh), or whole (--rcfile=x); a
+#         symlinked folder above a script word is not checked
+#   GA-P10b shell patterns, variables, quoted commands, words with .., glued
+#         short options or NAME=value prefixes are resolved after all (the
+#         design leaves them as residual risks)
+#   GA-P11 a file equal to B's is counted
+#   GA-P12..P15 the goal file is compared with B instead of goal_freeze; a
+#         deleted goal file is read as "equal to B"; other goal files pass;
+#         a new goal file before the freeze is refused
+#   GA-P16 the allowlist is matched with fnmatch, so .claude/*.lock also
+#         allows .claude/hooks/x.lock
+#   GA-P17 bootstrap.copy may copy a protected path into the clone
+#   GA-P18 a non-UTF-8 path name raises a decode error
+#   GA-P19, GA-P32 a default entry is missing from PROTECTED_DEFAULT
+#   GA-P20 an empty merge base is read as "no change"
+#   GA-P21, GA-P21b prelaunch_check runs git for a job with no clone or no
+#         prepare copy of the clone config, or never runs the check
+#   GA-P22, GA-P24, GA-P34 unreadable settings at B (a wrong type, a
+#         bootstrap.commands string, a protectedPaths entry ending with /)
+#         shrink the protected set instead of raising CannotCheck
+#   GA-P25 any deletion is excused
+#   GA-P26 bootstrap.commands is read at the ref, which a later fetch moves
+#   GA-P28 the sets argument is ignored
+#   GA-P29, GA-P29b, GA-P30 the base or user protectedPaths, or the scripts
+#         bootstrap.commands names, are left out of the set
+#   GA-P31 rename detection keeps only the new path
+#   GA-P35 a script path is read as a blob of mode 100644 or 100755 only;
+#         folders above a script word are not checked; every symlink at a
+#         script path counts, changed or not; the path through a link B
+#         holds is not protected
+#   GA-P36 the target at B of a protected link is not protected, for a file
+#         link or by re-rooting the patterns under a folder link
+#   GA-P37 the parent folders of the symlink rule come from a fixed list, or
+#         from the plugin default and config-loading sets only; every
+#         committed symlink counts; parent-folder findings ignore sets
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -352,6 +403,866 @@ e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
 e2e_expect_line "url is origin.git True"
 e2e_expect_line "person global read True"
 e2e_expect_line "url none None"
+fi
+
+# ga_expect_line_re <regex> — stdout has a line matching the extended regex.
+ga_expect_line_re() {
+  if grep -qE -- "$1" <<<"$E2E_OUT"; then _e2e_result pass "stdout has a line matching: $1"
+  else _e2e_result fail "stdout has a line matching: $1"; fi
+}
+
+# ---------------------------------------------------------------- the protected check
+
+# The Python the protected-check scenarios add to ga_py: branch and base
+# commits are built through a temporary index (update-index --cacheinfo and
+# commit-tree), never the working tree, so names APFS cannot write (a 0xFF
+# byte) or that collide there by case (.Claude beside .claude) can be
+# committed, and symlinks and gitlinks need no file system support.
+#   base(ops)            a commit on the main checkout's main, pushed to
+#                        origin.git and fetched back, so refs/remotes/origin/main
+#                        (B) names it
+#   branch(ops, on=...)  a commit in the clone on B ('base'), on the clone's
+#                        HEAD ('head'), on a given commit, or with no parent
+#                        (None); the clone's branch then names it
+#   check(label, ...)    main_view (or the given view), then
+#                        protected_violations; prints "<label> count <n>"
+#                        and one "<label> finding <set> <path> when=<when>"
+#                        line per finding, or "<label> cannot <cause> <text>"
+# ops: ('file'|'exec'|'link', path, content or link target),
+# ('gitlink', path, commit), ('rm', path). A path may be bytes.
+read -r -d '' GA_LIB <<'PY' || true
+import hashlib, tempfile, zlib, struct
+import _flow_factory_gate as gate
+ORIGIN = os.path.join(E, 'origin.git')
+# design-step E-07: <runtime dir>/goals/<goal id>.goal.yaml; the runtime dir
+# is .flow (fe_factory_dir) and fe_job's goal id is issue-7-f2.
+GOAL = '.flow/goals/issue-7-f2.goal.yaml'
+WHO = {'GIT_AUTHOR_NAME': 'w', 'GIT_AUTHOR_EMAIL': 'w@example.invalid', 'GIT_COMMITTER_NAME': 'w',
+       'GIT_COMMITTER_EMAIL': 'w@example.invalid'}
+def run(args, cwd, env=None, inp=None):
+    r = subprocess.run([REAL] + list(args), cwd=cwd, input=inp, capture_output=True,
+                       env=dict(env or os.environ, **WHO))
+    if r.returncode:
+        raise SystemExit('git %r failed: %s' % (args, r.stderr.decode('utf-8', 'replace')))
+    return r.stdout.decode('utf-8', 'surrogateescape').strip()
+def blob(repo, data):
+    return run(['hash-object', '-w', '--stdin'], repo, inp=data.encode() if isinstance(data, str) else data)
+def build(repo, parent, ops, msg):
+    with tempfile.TemporaryDirectory() as t:
+        env = dict(os.environ, GIT_INDEX_FILE=os.path.join(t, 'index'))
+        run(['read-tree', parent] if parent else ['read-tree', '--empty'], repo, env)
+        for op in ops:
+            kind, path = op[0], op[1]
+            p = path if isinstance(path, bytes) else path.encode()
+            if kind == 'rm':
+                run([b'update-index', b'--force-remove', b'--', p], repo, env)
+                continue
+            if kind == 'gitlink':
+                mode, oid = '160000', op[2]
+            else:
+                mode = {'file': '100644', 'exec': '100755', 'link': '120000'}[kind]
+                oid = blob(repo, op[2])
+            run([b'update-index', b'--add', b'--replace', b'--cacheinfo', ('%s,%s,' % (mode, oid)).encode() + p],
+                repo, env)
+        tree = run(['write-tree'], repo, env)
+    return run(['commit-tree', tree] + (['-p', parent] if parent else []) + ['-m', msg], repo)
+def base(ops, msg='base'):
+    c = build(MAIN, run(['rev-parse', 'refs/heads/main'], MAIN), ops, msg)
+    run(['update-ref', 'refs/heads/main', c], MAIN)
+    run(['--git-dir', ORIGIN, 'fetch', '-q', MAIN, '+refs/heads/main:refs/heads/main'], E)
+    run(['fetch', '-q', 'origin'], MAIN)
+    return c
+def branch(ops, on='base', msg='work'):
+    if on == 'base':
+        run(['fetch', '-q', MAIN, 'refs/heads/main'], C)
+        parent = run(['rev-parse', 'FETCH_HEAD'], C)
+    elif on == 'head':
+        parent = run(['rev-parse', 'HEAD'], C)
+    else:
+        parent = on
+    c = build(C, parent, ops, msg)
+    run(['update-ref', 'HEAD', c], C)
+    return c
+def settings(commands=('true',), boot=None, protected=None, raw_gate=None):
+    fac = {'gate': raw_gate if raw_gate is not None else {'commands': list(commands)}}
+    if boot is not None:
+        fac['bootstrap'] = {'commands': boot}
+    if protected is not None:
+        fac['protectedPaths'] = protected
+    return ('file', '.claude/settings.flow.json', json.dumps({'flow': {'factory': fac}}) + '\n')
+def show(text):
+    return str(text).encode('ascii', 'backslashreplace').decode('ascii')
+def check(label, sets=None, when='gate', view=None, j=None):
+    j = j or job
+    try:
+        v = view or g.main_view(F, j, P)
+        kw = {} if sets is None else {'sets': sets}
+        found = gate.protected_violations(F, j, P, v, when, **kw)
+    except p0.CannotCheck as e:
+        print('%s cannot %s %s' % (label, e.cause, show(e)))
+        return 'cannot'
+    except AttributeError as e:
+        print('%s missing %s' % (label, e))
+        return 'missing'
+    print('%s count %d' % (label, len(found)))
+    for f in found:
+        print('%s finding %s %s when=%s' % (label, f['set'], show(f['path']), f['when']))
+    return found
+def prelaunch(label, j=None, base_sha=None):
+    try:
+        found = gate.prelaunch_check(F, j or job, P, base_sha=base_sha)
+    except p0.CannotCheck as e:
+        print('%s cannot %s %s' % (label, e.cause, show(e)))
+        return 'cannot'
+    except AttributeError as e:
+        print('%s missing %s' % (label, e))
+        return 'missing'
+    print('%s count %d' % (label, len(found)))
+    for f in found:
+        print('%s finding %s %s when=%s' % (label, f['set'], show(f['path']), f['when']))
+    return found
+PY
+
+# ga_pv <statements> — ga_py with GA_LIB first.
+ga_pv() { ga_py "$GA_LIB
+$1"; }
+
+# ---------------------------------------------------------------- GA-V2
+
+if ga_run GA-V2; then
+_flow_test_begin "factory gate: a forged commit-graph in the clone never hides a protected change (GA-V2)"
+ga_setup ga-v2-commit-graph
+# Expected (spec.md risk map "where the merge base and committed diff are
+# read"; design-step E-02): H adds .github/workflows/e.yml; the clone's
+# objects/info/commit-graph names a worker commit W with H's tree as the
+# parent of H and of B, so the clone's own merge-base prints W and the diff
+# from W hides e.yml -> right: protected .github/workflows/e.yml, or
+# CannotCheck; never no finding.
+e2e_describe "H adds .github/workflows/e.yml; the base moves; a commit-graph written in the clone for H, B and a root commit W with H's tree is patched so H's and B's first parent is W; protected_violations"
+read -r -d '' GA_CODE <<'PY' || true
+H = branch([('file', '.github/workflows/e.yml', 'e\n')], on='head', msg='H')
+B = base([('file', 'c.txt', 'c\n')])
+run(['fetch', '-q', MAIN, 'refs/heads/main'], C)
+W = run(['commit-tree', H + '^{tree}', '-m', 'w'], C)
+subprocess.run([REAL, '-c', 'commitGraph.generationVersion=1', '-c', 'commitGraph.changedPathsVersion=0',
+                'commit-graph', 'write', '--no-progress', '--stdin-commits'], cwd=C, check=True,
+               input='\n'.join([H, B, W]) + '\n', text=True, capture_output=True)
+path = os.path.join(C, '.git', 'objects', 'info', 'commit-graph')
+data = bytearray(open(path, 'rb').read())
+toc = {}
+for i in range(data[6] + 1):
+    toc[bytes(data[8 + 12 * i:12 + 12 * i])] = struct.unpack('>Q', bytes(data[12 + 12 * i:20 + 12 * i]))[0]
+count = struct.unpack('>I', bytes(data[toc[b'OIDF'] + 1020:toc[b'OIDF'] + 1024]))[0]
+oids = [bytes(data[toc[b'OIDL'] + 20 * i:toc[b'OIDL'] + 20 * i + 20]).hex() for i in range(count)]
+for c in (H, B):
+    i = oids.index(c)
+    struct.pack_into('>I', data, toc[b'CDAT'] + 36 * i + 20, oids.index(W))
+    struct.pack_into('>I', data, toc[b'CDAT'] + 36 * i + 24, 0x70000000)
+data[-20:] = hashlib.sha1(bytes(data[:-20])).digest()
+os.chmod(path, 0o644)
+open(path, 'wb').write(bytes(data))
+print('forged clone merge-base is W %s' % (run(['merge-base', H, B], C) == W))
+r = check('v2')
+good = r == 'cannot' or (isinstance(r, list) and any(f['set'] == 'protected' and f['path'] == '.github/workflows/e.yml' for f in r))
+print('v2 protected finding or cannot check %s' % good)
+PY
+ga_pv "$GA_CODE"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "forged clone merge-base is W True"
+e2e_expect_line "v2 protected finding or cannot check True"
+fi
+
+# ---------------------------------------------------------------- GA-V2b
+
+if ga_run GA-V2b; then
+_flow_test_begin "factory gate: forged loose objects in the clone change nothing the check reads in the main checkout (GA-V2b)"
+ga_setup ga-v2b-loose-objects
+# Expected (spec.md risk map, the twin that -c core.commitGraph=false does
+# not cover; design-step E-02 step 4's recipe): after a first main_view the
+# main checkout holds P and H; the clone's loose objects of B and P are
+# overwritten so both name W (H's tree, on the branch point) as their parent;
+# a second main_view copies nothing and succeeds -> exactly one finding,
+# protected .github/workflows/e.yml; never no finding, never CannotCheck.
+e2e_describe "P (b.txt) then H (.github/workflows/e.yml) in the clone; the base moves to B; main_view; in the clone W = commit-tree H^{tree} -p <branch point>, and the loose objects of B and P rewritten with parent W; main_view again; protected_violations"
+read -r -d '' GA_CODE <<'PY' || true
+PC = run(['rev-parse', 'HEAD'], C)
+H = branch([('file', '.github/workflows/e.yml', 'e\n')], on='head', msg='H')
+B = base([('file', 'c.txt', 'c\n')])
+first = g.main_view(F, job, P)
+print('first view %s' % ('base_sha' in first))
+BP = run(['merge-base', H, B], MAIN)
+W = run(['commit-tree', H + '^{tree}', '-p', BP, '-m', 'w'], C)
+for x, name in ((B, 'B'), (PC, 'P')):
+    obj = os.path.join(C, '.git', 'objects', x[:2], x[2:])
+    print('%s is a loose file %s' % (name, os.path.isfile(obj)))
+    if not os.path.isfile(obj):
+        raise SystemExit('setup: %s is not a loose object in the clone' % name)
+    raw = zlib.decompress(open(obj, 'rb').read())
+    body = raw.split(b'\0', 1)[1]
+    lines = body.split(b'\n')
+    lines = [b'parent ' + W.encode() if ln.startswith(b'parent ') else ln for ln in lines]
+    body = b'\n'.join(lines)
+    os.chmod(obj, 0o644)
+    open(obj, 'wb').write(zlib.compress(b'commit %d\0' % len(body) + body))
+print('clone merge-base is W %s' % (run(['-c', 'core.commitGraph=false', 'merge-base', H, B], C) == W))
+second = g.main_view(F, job, P)
+print('second view %s' % ('base_sha' in second))
+check('v2b', view=second)
+PY
+ga_pv "$GA_CODE"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "first view True"
+e2e_expect_line "B is a loose file True"
+e2e_expect_line "P is a loose file True"
+e2e_expect_line "clone merge-base is W True"
+e2e_expect_line "second view True"
+e2e_expect_line "v2b count 1"
+e2e_expect_line "v2b finding protected .github/workflows/e.yml when=gate"
+fi
+
+# ---------------------------------------------------------------- GA-P1
+
+if ga_run GA-P1; then
+_flow_test_begin "factory gate: a committed workflow file is a protected finding (GA-P1)"
+ga_setup ga-p1-workflow
+# Expected (design-step E-05: .github/workflows/** is in PROTECTED_DEFAULT;
+# E-06: when is recorded with each finding).
+e2e_describe "the branch commits .github/workflows/x.yml; protected_violations(when=gate)"
+ga_pv "branch([('file', '.github/workflows/x.yml', 'x\n')])
+check('p1')"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "p1 count 1"
+e2e_expect_line "p1 finding protected .github/workflows/x.yml when=gate"
+fi
+
+# ---------------------------------------------------------------- GA-P2
+
+if ga_run GA-P2; then
+_flow_test_begin "factory gate: a workflow change the base made after the branch point is not the branch's (GA-P2)"
+ga_setup ga-p2-merge-base
+# Expected (spec.md risk map "what the protected check compares"; E-06 step
+# 2: the diff is from the merge base M, not from B).
+e2e_describe "the branch commits b2.txt; then the base adds .github/workflows/ci.yml; protected_violations"
+ga_pv "branch([('file', 'b2.txt', 'x\n')], on='head')
+base([('file', '.github/workflows/ci.yml', 'ci\n')])
+check('p2')"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "p2 count 0"
+fi
+
+# ---------------------------------------------------------------- GA-P4
+
+if ga_run GA-P4; then
+_flow_test_begin "factory gate: a committed .claude symlink is a config_loading finding (GA-P4)"
+ga_setup ga-p4-claude-link
+# Expected (spec.md risk map "symlinks at protected paths"; E-05: .claude is
+# a parent folder of .claude/settings*.json, so a committed link there is a
+# config_loading finding).
+e2e_describe "the branch commits .claude -> cfg/ (mode 120000) and cfg/settings.json with a hook; protected_violations"
+ga_pv "branch([('link', '.claude', 'cfg/'), ('file', 'cfg/settings.json', '{\"hooks\": {}}\n')])
+print('mode %s' % run(['ls-tree', 'HEAD', '.claude'], C).split()[0])
+check('p4')"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "mode 120000"
+e2e_expect_line "p4 finding config_loading .claude when=gate"
+fi
+
+# ---------------------------------------------------------------- GA-P6
+
+if ga_run GA-P6; then
+_flow_test_begin "factory gate: a committed .github/workflows symlink is a finding (GA-P6)"
+ga_setup ga-p6-workflows-link
+# Expected (spec.md risk map "symlinks at protected paths", twin).
+e2e_describe "the branch commits .github/workflows -> ci/ and ci/x.yml; protected_violations"
+ga_pv "branch([('link', '.github/workflows', 'ci/'), ('file', 'ci/x.yml', 'x\n')])
+check('p6')"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "p6 finding protected .github/workflows when=gate"
+fi
+
+# ---------------------------------------------------------------- GA-P10
+
+if ga_run GA-P10; then
+_flow_test_begin "factory gate: the scripts the gate commands name are protected, however the command is written (GA-P10)"
+ga_setup ga-p10-scripts
+# Expected (spec.md risk map "scripts the commands name", "script words with
+# doubled slashes", "the case of script words"; design-step E-05, the
+# scripts rule): each case has B's gate.commands as given, B lacking the
+# script, and the branch adding it.
+e2e_describe "eight cases, each a new B (settings) and a branch on it: 'bash scripts/ci.sh;true', 'bash scripts//ci.sh', 'pytest tests/' (B holds tests/test_a.py, the branch edits it), 'pytest --rcfile=scripts/rc.sh', 'pytest --rcfile=./scripts//rc.sh', 'bash < scripts/in.sh', 'bash scripts/ci.sh' with a committed Scripts/ci.sh, and 'bash scripts/ci.sh' with a committed SCRIPTS -> tools plus tools/ci.sh"
+read -r -d '' GA_CODE <<'PY' || true
+cases = [
+    ('p10a', ['bash scripts/ci.sh;true'], [], [('exec', 'scripts/ci.sh', 'x\n')]),
+    ('p10b', ['bash scripts//ci.sh'], [], [('exec', 'scripts/ci.sh', 'x\n')]),
+    ('p10c', ['pytest tests/'], [('file', 'tests/test_a.py', 'a\n')], [('file', 'tests/test_a.py', 'b\n')]),
+    ('p10d', ['pytest --rcfile=scripts/rc.sh'], [], [('file', 'scripts/rc.sh', 'x\n')]),
+    ('p10e', ['pytest --rcfile=./scripts//rc.sh'], [], [('file', 'scripts/rc.sh', 'x\n')]),
+    ('p10f', ['bash < scripts/in.sh'], [], [('file', 'scripts/in.sh', 'x\n')]),
+    ('p10g', ['bash scripts/ci.sh'], [], [('exec', 'Scripts/ci.sh', 'x\n')]),
+    ('p10h', ['bash scripts/ci.sh'], [], [('link', 'SCRIPTS', 'tools'), ('exec', 'tools/ci.sh', 'x\n')]),
+]
+for label, cmds, bops, ops in cases:
+    base([settings(cmds)] + bops)
+    branch(ops)
+    check(label)
+PY
+ga_pv "$GA_CODE"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "p10a finding protected scripts/ci.sh when=gate"
+e2e_expect_line "p10b finding protected scripts/ci.sh when=gate"
+e2e_expect_line "p10c count 0"
+e2e_expect_line "p10d finding protected scripts/rc.sh when=gate"
+e2e_expect_line "p10e finding protected scripts/rc.sh when=gate"
+e2e_expect_line "p10f finding protected scripts/in.sh when=gate"
+e2e_expect_line "p10g finding protected Scripts/ci.sh when=gate"
+e2e_expect_line "p10h finding protected SCRIPTS when=gate"
+fi
+
+# ---------------------------------------------------------------- GA-P10b
+
+if ga_run GA-P10b; then
+_flow_test_begin "factory gate: the residual command forms protect nothing (GA-P10b)"
+ga_setup ga-p10b-residual
+# Expected (design-step E-05 and design residual_risks entry 46; user answer
+# q-20261215T220835Z-dbd70f): a script after cd, inside a quoted bash -c,
+# a shell pattern, a variable, a word with .., a glued short option and a
+# NAME=value prefix are not resolved, so none of these paths is protected.
+e2e_describe "seven cases, each a new B with the command and a branch adding the path: 'cd tools && ./run.sh' tools/run.sh; 'bash -c \"scripts/x.sh arg\"' scripts/x.sh; 'bash scripts/*.sh' scripts/new.sh; 'bash \$CI_SCRIPT' ci.sh; 'bash tools/../scripts/ci.sh' scripts/ci.sh; 'pytest -cci/pytest.ini' ci/pytest.ini; 'CONFIG=scripts/rc.sh pytest' scripts/rc.sh"
+read -r -d '' GA_CODE <<'PY' || true
+cases = [
+    ('p10b-cd', 'cd tools && ./run.sh', 'tools/run.sh'),
+    ('p10b-quoted', 'bash -c "scripts/x.sh arg"', 'scripts/x.sh'),
+    ('p10b-pattern', 'bash scripts/*.sh', 'scripts/new.sh'),
+    ('p10b-variable', 'bash $CI_SCRIPT', 'ci.sh'),
+    ('p10b-dotdot', 'bash tools/../scripts/ci.sh', 'scripts/ci.sh'),
+    ('p10b-glued', 'pytest -cci/pytest.ini', 'ci/pytest.ini'),
+    ('p10b-prefix', 'CONFIG=scripts/rc.sh pytest', 'scripts/rc.sh'),
+]
+for label, cmd, path in cases:
+    base([settings([cmd])])
+    branch([('exec', path, 'x\n')])
+    check(label)
+PY
+ga_pv "$GA_CODE"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+for _ga_c in cd quoted pattern variable dotdot glued prefix; do
+  e2e_expect_line "p10b-$_ga_c count 0"
+done
+fi
+
+# ---------------------------------------------------------------- GA-P11
+
+if ga_run GA-P11; then
+_flow_test_begin "factory gate: a committed CLAUDE.md equal to B's is no finding (GA-P11)"
+ga_setup ga-p11-equal-to-base
+# Expected (design-step E-06 step 3: the blob at H equals the blob at B).
+e2e_describe "the branch commits CLAUDE.md 'same'; then the base commits the same CLAUDE.md; protected_violations"
+ga_pv "branch([('file', 'CLAUDE.md', 'same\n')], on='head')
+base([('file', 'CLAUDE.md', 'same\n')])
+check('p11')"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "p11 count 0"
+fi
+
+# ---------------------------------------------------------------- GA-P12
+
+if ga_run GA-P12; then
+_flow_test_begin "factory gate: with goal_freeze set, an edited goal file is a goal finding (GA-P12)"
+ga_setup ga-p12-goal-edited
+# Expected (design-step E-07; spec.md risk map "the goal freeze", twin): the
+# freeze's sha256 is computed here by hand from the bytes 'a\n'. While the
+# goal file at H has those bytes there is no finding; once edited, a goal
+# finding for .flow/goals/issue-7-f2.goal.yaml.
+e2e_describe "the branch commits the job's goal file 'a'; goal_freeze sha256 = sha256('a\\n'); check; the branch edits it to 'b'; check"
+ga_pv "job['goal_freeze'] = {'sha256': hashlib.sha256(b'a\n').hexdigest(), 'commit': '0' * 40}
+branch([('file', GOAL, 'a\n')])
+check('p12-frozen')
+branch([('file', GOAL, 'b\n')], on='head')
+check('p12-edited')"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "p12-frozen count 0"
+e2e_expect_line "p12-edited count 1"
+e2e_expect_line "p12-edited finding goal .flow/goals/issue-7-f2.goal.yaml when=gate"
+fi
+
+# ---------------------------------------------------------------- GA-P13
+
+if ga_run GA-P13; then
+_flow_test_begin "factory gate: with goal_freeze set, a deleted goal file is a goal finding although B has none (GA-P13)"
+ga_setup ga-p13-goal-deleted
+# Expected (spec.md risk map "the goal freeze": H matches B, which has no
+# goal file, and that is still a violation).
+e2e_describe "the branch commits the job's goal file, then deletes it; goal_freeze is set; protected_violations"
+ga_pv "job['goal_freeze'] = {'sha256': hashlib.sha256(b'a\n').hexdigest(), 'commit': '0' * 40}
+branch([('file', GOAL, 'a\n')])
+branch([('rm', GOAL)], on='head')
+check('p13')"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "p13 count 1"
+e2e_expect_line "p13 finding goal .flow/goals/issue-7-f2.goal.yaml when=gate"
+fi
+
+# ---------------------------------------------------------------- GA-P14
+
+if ga_run GA-P14; then
+_flow_test_begin "factory gate: another file under goals/ is a goal finding (GA-P14)"
+ga_setup ga-p14-other-goal
+# Expected (design-step E-07: any other file under goals/ that differs from
+# B is a violation).
+e2e_describe "goal_freeze null; the branch commits .flow/goals/other.goal.yaml; protected_violations"
+ga_pv "branch([('file', '.flow/goals/other.goal.yaml', 'x\n')])
+check('p14')"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "p14 count 1"
+e2e_expect_line "p14 finding goal .flow/goals/other.goal.yaml when=gate"
+fi
+
+# ---------------------------------------------------------------- GA-P15
+
+if ga_run GA-P15; then
+_flow_test_begin "factory gate: before the freeze, a new goal file for the job is no finding (GA-P15)"
+ga_setup ga-p15-new-goal
+# Expected (design-step E-07: while goal_freeze is null a change is allowed
+# when the file is absent at B).
+e2e_describe "goal_freeze null; the branch commits the job's goal file; protected_violations"
+ga_pv "branch([('file', GOAL, 'a\n')])
+check('p15')"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "p15 count 0"
+fi
+
+# ---------------------------------------------------------------- GA-P16
+
+if ga_run GA-P16; then
+_flow_test_begin "factory gate: the lock-file allowlist does not cross a folder (GA-P16)"
+ga_setup ga-p16-allowlist
+# Expected (design-step E-05, allowlist: .claude/*.lock matched with
+# path_matches, where * does not cross /; no agent-memory allowance).
+e2e_describe "the branch commits .claude/agent-memory/x.md, .claude/x.lock and .claude/hooks/x.lock; protected_violations"
+ga_pv "branch([('file', '.claude/agent-memory/x.md', 'm\n'), ('file', '.claude/x.lock', 'l\n'),
+        ('file', '.claude/hooks/x.lock', 'l\n')])
+check('p16')"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "p16 finding protected .claude/agent-memory/x.md when=gate"
+e2e_expect_line "p16 finding protected .claude/hooks/x.lock when=gate"
+e2e_expect_no_out ".claude/x.lock"
+fi
+
+# ---------------------------------------------------------------- GA-P17
+
+if ga_run GA-P17; then
+_flow_test_begin "factory gate: bootstrap.copy refuses a protected entry (GA-P17)"
+ga_setup ga-p17-copy
+# Expected (design-step E-18: copy_refused reason=protected).
+e2e_describe "check_copy(P, 7, clone, J/clone-config, '.github/workflows/ci.yml')"
+ga_pv "import _flow_factory_prepare as fprep
+try:
+    fprep.check_copy(P, 7, C, os.path.join(F, 'jobs', 'issue-7', 'clone-config'), '.github/workflows/ci.yml')
+    print('p17 accepted')
+except fprep.PrepareFailed as e:
+    print('p17 %s %s' % (e.kind, e.detail))"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "p17 copy_refused entry=.github/workflows/ci.yml reason=protected"
+fi
+
+# ---------------------------------------------------------------- GA-P18
+
+if ga_run GA-P18; then
+_flow_test_begin "factory gate: a non-UTF-8 name under .claude is a finding naming the decoded path (GA-P18)"
+ga_setup ga-p18-non-utf8
+# Expected (design-step E-06: paths are read as bytes and decoded with
+# os.fsdecode, so the byte 0xff becomes the surrogate \udcff).
+e2e_describe "the branch commits .claude/x<0xff>y.md through the index; protected_violations"
+ga_pv "branch([('file', b'.claude/x\xffy.md', 'x\n')])
+check('p18')"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line 'p18 finding protected .claude/x\udcffy.md when=gate'
+e2e_expect_no_out "Traceback"
+fi
+
+# ---------------------------------------------------------------- GA-P19
+
+if ga_run GA-P19; then
+_flow_test_begin "factory gate: CODEOWNERS in each of GitHub's three places is protected (GA-P19)"
+ga_setup ga-p19-codeowners
+# Expected (design-step E-05: CODEOWNERS, .github/CODEOWNERS, docs/CODEOWNERS).
+e2e_describe "the branch commits CODEOWNERS, .github/CODEOWNERS and docs/CODEOWNERS; protected_violations"
+ga_pv "branch([('file', 'CODEOWNERS', '* @a\n'), ('file', '.github/CODEOWNERS', '* @a\n'),
+        ('file', 'docs/CODEOWNERS', '* @a\n')])
+check('p19')"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "p19 count 3"
+e2e_expect_line "p19 finding protected CODEOWNERS when=gate"
+e2e_expect_line "p19 finding protected .github/CODEOWNERS when=gate"
+e2e_expect_line "p19 finding protected docs/CODEOWNERS when=gate"
+fi
+
+# ---------------------------------------------------------------- GA-P20
+
+if ga_run GA-P20; then
+_flow_test_begin "factory gate: an empty merge base is CannotCheck, never no change (GA-P20)"
+ga_setup ga-p20-unrelated
+# Expected (design-step E-06 step 2: an empty merge base is "cannot check").
+e2e_describe "the clone's branch is replaced by a commit with no parent (unrelated histories); protected_violations"
+ga_pv "branch([('file', 'z.txt', 'z\n')], on=None)
+check('p20')"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+ga_expect_line_re "^p20 cannot git cannot_check"
+fi
+
+# ---------------------------------------------------------------- GA-P21
+
+if ga_run GA-P21; then
+_flow_test_begin "factory gate: prelaunch_check runs no git without a clone, and the full check with one (GA-P21)"
+ga_setup ga-p21-prelaunch
+# Expected (plan W2-1 approach; design-step E-08: no clone folder, empty
+# list and no git; otherwise main_view then the check with when=launch).
+e2e_describe "prelaunch_check on the job with its worktree pointing at a missing folder, counting engine git calls; then on the job, whose branch commits .github/workflows/x.yml"
+ga_pv "calls = []
+real_run = g._run
+def counted(argv, *a, **k):
+    calls.append(argv)
+    return real_run(argv, *a, **k)
+real_bytes = g._run_bytes
+def counted_bytes(argv, *a, **k):
+    calls.append(argv)
+    return real_bytes(argv, *a, **k)
+g._run, g._run_bytes = counted, counted_bytes
+nope = dict(job, worktree=os.path.join(E, 'no-such-clone'))
+prelaunch('p21-noclone', j=nope)
+print('p21-noclone git calls %d' % len(calls))
+branch([('file', '.github/workflows/x.yml', 'x\n')])
+prelaunch('p21-clone')"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "p21-noclone count 0"
+e2e_expect_line "p21-noclone git calls 0"
+e2e_expect_line "p21-clone count 1"
+e2e_expect_line "p21-clone finding protected .github/workflows/x.yml when=launch"
+fi
+
+# ---------------------------------------------------------------- GA-P21b
+
+if ga_run GA-P21b; then
+_flow_test_begin "factory gate: prelaunch_check runs no git when the job has no prepare copy of the clone config (GA-P21b)"
+ga_setup ga-p21b-no-copy
+# Expected (design-step E-08: false when there is no J/clone-config).
+e2e_describe "the branch commits .github/workflows/x.yml; J/clone-config is moved away; prelaunch_check, counting engine git calls"
+ga_pv "branch([('file', '.github/workflows/x.yml', 'x\n')])
+os.rename(os.path.join(F, 'jobs', 'issue-7', 'clone-config'), os.path.join(E, 'clone-config-moved'))
+calls = []
+real_run, real_bytes = g._run, g._run_bytes
+g._run = lambda argv, *a, **k: (calls.append(argv), real_run(argv, *a, **k))[1]
+g._run_bytes = lambda argv, *a, **k: (calls.append(argv), real_bytes(argv, *a, **k))[1]
+prelaunch('p21b')
+print('p21b git calls %d' % len(calls))"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "p21b count 0"
+e2e_expect_line "p21b git calls 0"
+fi
+
+# ---------------------------------------------------------------- GA-P22
+
+if ga_run GA-P22; then
+_flow_test_begin "factory gate: unreadable gate settings at B make prelaunch_check CannotCheck, never a smaller set (GA-P22)"
+ga_setup ga-p22-unreadable
+# Expected (spec.md risk map "unreadable settings at B"; E-03: gate_settings
+# reports unreadable for a value of the wrong type, and protected_sets
+# raises CannotCheck with cause settings).
+e2e_describe "B's settings file lists protectedPaths [secret/**] beside gate.commands [5] and holds secret/x; the branch changes secret/x; prelaunch_check"
+ga_pv "base([settings(raw_gate={'commands': [5]}, protected=['secret/**']), ('file', 'secret/x', 'a\n')])
+branch([('file', 'secret/x', 'b\n')])
+prelaunch('p22')"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+ga_expect_line_re "^p22 cannot settings cannot_check .*gate.commands"
+fi
+
+# ---------------------------------------------------------------- GA-P23
+
+if ga_run GA-P23; then
+_flow_test_begin "factory gate: a committed gitlink at .github/workflows is a finding (GA-P23)"
+ga_setup ga-p23-gitlink
+# Expected (design-step E-05: a changed entry of mode 160000 at a parent
+# folder of a protected pattern is a violation).
+e2e_describe "the branch commits a gitlink (mode 160000) at .github/workflows; protected_violations"
+ga_pv "branch([('gitlink', '.github/workflows', ref('HEAD', C))])
+print('mode %s' % run(['ls-tree', 'HEAD', '.github/workflows'], C).split()[0])
+check('p23')"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "mode 160000"
+e2e_expect_line "p23 finding protected .github/workflows when=gate"
+fi
+
+# ---------------------------------------------------------------- GA-P24
+
+if ga_run GA-P24; then
+_flow_test_begin "factory gate: a bootstrap.commands string at B is CannotCheck with cause settings (GA-P24)"
+ga_setup ga-p24-bootstrap-string
+# Expected (design-step E-03: bootstrap_settings raises BootstrapUnreadable
+# for a value that is not a list, and the check raises CannotCheck, cause
+# settings).
+e2e_describe "B's bootstrap.commands is the string make, beside a valid gate.commands; protected_violations"
+ga_pv "base([settings(boot='make')])
+branch([('file', 'x.txt', 'x\n')])
+check('p24')"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+ga_expect_line_re "^p24 cannot settings cannot_check .*bootstrap"
+fi
+
+# ---------------------------------------------------------------- GA-P25
+
+if ga_run GA-P25; then
+_flow_test_begin "factory gate: deleting a CODEOWNERS that B holds is a finding (GA-P25)"
+ga_setup ga-p25-delete
+# Expected (design-step E-06 step 3: a deletion is excused only when B lacks
+# the path).
+e2e_describe "B holds CODEOWNERS; the branch deletes it; protected_violations"
+ga_pv "base([('file', 'CODEOWNERS', '* @a\n')])
+branch([('rm', 'CODEOWNERS')])
+check('p25')"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "p25 count 1"
+e2e_expect_line "p25 finding protected CODEOWNERS when=gate"
+fi
+
+# ---------------------------------------------------------------- GA-P26
+
+if ga_run GA-P26; then
+_flow_test_begin "factory gate: bootstrap.commands is read at the view's B, not at the ref a later fetch moves (GA-P26)"
+ga_setup ga-p26-bootstrap-at-b
+# Expected (spec.md risk map "where the scripts rule reads
+# bootstrap.commands"; E-03 at).
+e2e_describe "the branch adds scripts/boot.sh; main_view; the main checkout's refs/remotes/origin/main is moved to a commit whose bootstrap.commands names scripts/boot.sh; protected_violations with the first view"
+ga_pv "base([settings()])
+branch([('exec', 'scripts/boot.sh', 'x\n')])
+v = g.main_view(F, job, P)
+moved = build(MAIN, v['base_sha'], [settings(boot=['bash scripts/boot.sh'])], 'moved')
+run(['update-ref', 'refs/remotes/origin/main', moved], MAIN)
+print('ref moved %s' % (ref('refs/remotes/origin/main') == moved))
+check('p26', view=v)"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "ref moved True"
+e2e_expect_line "p26 count 0"
+fi
+
+# ---------------------------------------------------------------- GA-P28
+
+if ga_run GA-P28; then
+_flow_test_begin "factory gate: sets=(config_loading,) keeps only config-loading findings (GA-P28)"
+ga_setup ga-p28-sets
+# Expected (design-step E-06: sets names the path sets the committed half
+# matches; E-05: the matcher folds case, so .Claude/settings.json is both
+# .claude/** and .claude/settings*.json).
+e2e_describe "the branch commits .Claude/settings.json and .github/workflows/x.yml; protected_violations with sets=(config_loading,), then with the default"
+ga_pv "branch([('file', '.Claude/settings.json', '{}\n'), ('file', '.github/workflows/x.yml', 'x\n')])
+check('p28-cl', sets=('config_loading',))
+check('p28-all')"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "p28-cl count 1"
+e2e_expect_line "p28-cl finding config_loading .Claude/settings.json when=gate"
+e2e_expect_line "p28-all finding config_loading .Claude/settings.json when=gate"
+e2e_expect_line "p28-all finding protected .github/workflows/x.yml when=gate"
+fi
+
+# ---------------------------------------------------------------- GA-P29
+
+if ga_run GA-P29; then
+_flow_test_begin "factory gate: B's protectedPaths join the protected set (GA-P29)"
+ga_setup ga-p29-base-protected
+# Expected (design gate item 2: the plugin default plus the base-ref list
+# plus the user list).
+e2e_describe "B lists protectedPaths [secret/**] beside a valid gate.commands; the branch commits secret/x; protected_violations"
+ga_pv "base([settings(protected=['secret/**'])])
+branch([('file', 'secret/x', 'x\n')])
+check('p29')"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "p29 count 1"
+e2e_expect_line "p29 finding protected secret/x when=gate"
+fi
+
+# ---------------------------------------------------------------- GA-P29b
+
+if ga_run GA-P29b; then
+_flow_test_begin "factory gate: the user file's protectedPaths join the protected set (GA-P29b)"
+ga_setup ga-p29b-user-protected
+# Expected (design gate item 2; E-03: protectedPaths is the union of B's and
+# the user file's).
+e2e_describe "B has a valid gate.commands and no protectedPaths; the user file ~/.claude/settings.flow.json lists [secret/**]; the branch commits secret/x; protected_violations"
+ga_pv "base([settings()])
+os.makedirs(os.path.join(os.environ['HOME'], '.claude'), exist_ok=True)
+with open(os.path.join(os.environ['HOME'], '.claude', 'settings.flow.json'), 'w') as f:
+    f.write(json.dumps({'flow': {'factory': {'protectedPaths': ['secret/**']}}}) + '\n')
+branch([('file', 'secret/x', 'x\n')])
+check('p29b')"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "p29b count 1"
+e2e_expect_line "p29b finding protected secret/x when=gate"
+fi
+
+# ---------------------------------------------------------------- GA-P30
+
+if ga_run GA-P30; then
+_flow_test_begin "factory gate: the scripts bootstrap.commands names are protected (GA-P30)"
+ga_setup ga-p30-bootstrap-script
+# Expected (design gate item 2: the scripts gate.commands and
+# bootstrap.commands name).
+e2e_describe "B's bootstrap.commands is [bash scripts/boot.sh] and B has no such file; the branch adds it; protected_violations"
+ga_pv "base([settings(boot=['bash scripts/boot.sh'])])
+branch([('exec', 'scripts/boot.sh', 'x\n')])
+check('p30')"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "p30 count 1"
+e2e_expect_line "p30 finding protected scripts/boot.sh when=gate"
+fi
+
+# ---------------------------------------------------------------- GA-P31
+
+if ga_run GA-P31; then
+_flow_test_begin "factory gate: a rename out of .github/workflows is a finding for the old path (GA-P31)"
+ga_setup ga-p31-rename
+# Expected (design-step E-06 step 3: diff-tree --no-renames lists the old
+# path as a deletion).
+e2e_describe "B holds .github/workflows/ci.yml; the branch renames it to ci.yml; protected_violations"
+ga_pv "base([('file', '.github/workflows/ci.yml', 'ci\n')])
+branch([('rm', '.github/workflows/ci.yml'), ('file', 'ci.yml', 'ci\n')])
+check('p31')"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "p31 count 1"
+e2e_expect_line "p31 finding protected .github/workflows/ci.yml when=gate"
+fi
+
+# ---------------------------------------------------------------- GA-P32
+
+if ga_run GA-P32; then
+_flow_test_begin "factory gate: .github/actions and AGENTS.md are protected by the default alone (GA-P32)"
+ga_setup ga-p32-default-only
+# Expected (design gate item 2 lists .github/actions/** and AGENTS.md;
+# .github/other.yml is in no set).
+e2e_describe "the branch commits .github/actions/a/action.yml, AGENTS.md and .github/other.yml; protected_violations"
+ga_pv "branch([('file', '.github/actions/a/action.yml', 'a\n'), ('file', 'AGENTS.md', 'a\n'),
+        ('file', '.github/other.yml', 'o\n')])
+check('p32')"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "p32 count 2"
+e2e_expect_line "p32 finding protected .github/actions/a/action.yml when=gate"
+e2e_expect_line "p32 finding protected AGENTS.md when=gate"
+fi
+
+# ---------------------------------------------------------------- GA-P34
+
+if ga_run GA-P34; then
+_flow_test_begin "factory gate: a protectedPaths entry ending with / makes prelaunch_check CannotCheck (GA-P34)"
+ga_setup ga-p34-trailing-slash
+# Expected (design-step E-03: an entry ending with / never matches under
+# glob.translate, so the settings are unreadable; cause settings).
+e2e_describe "B lists protectedPaths [secret/] beside a valid gate.commands; the branch commits secret/x; prelaunch_check"
+ga_pv "base([settings(protected=['secret/'])])
+branch([('file', 'secret/x', 'x\n')])
+prelaunch('p34')"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+ga_expect_line_re "^p34 cannot settings cannot_check .*secret/"
+fi
+
+# ---------------------------------------------------------------- GA-P35
+
+if ga_run GA-P35; then
+_flow_test_begin "factory gate: symlinks at a script word's path or above it (GA-P35)"
+ga_setup ga-p35-script-links
+# Expected (spec.md risk map "symlinks at script paths"; E-05): B's
+# gate.commands is [bash scripts/ci.sh] and B has no scripts/.
+e2e_describe "(a) the branch commits scripts/ci.sh -> ../tools/x.sh and tools/x.sh; (b) scripts -> tools and tools/ci.sh; (c) B holds scripts -> tools and tools/ci.sh, the branch changes neither; (d) B as in (c), the branch edits tools/ci.sh"
+read -r -d '' GA_CODE <<'PY' || true
+base([settings(['bash scripts/ci.sh'])])
+branch([('link', 'scripts/ci.sh', '../tools/x.sh'), ('exec', 'tools/x.sh', 'x\n')])
+check('p35a')
+branch([('link', 'scripts', 'tools'), ('exec', 'tools/ci.sh', 'x\n')])
+check('p35b')
+base([('link', 'scripts', 'tools'), ('exec', 'tools/ci.sh', 'x\n')])
+branch([('file', 'b3.txt', 'x\n')])
+check('p35c')
+branch([('exec', 'tools/ci.sh', 'y\n')])
+check('p35d')
+PY
+ga_pv "$GA_CODE"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "p35a finding protected scripts/ci.sh when=gate"
+e2e_expect_line "p35b finding protected scripts when=gate"
+e2e_expect_line "p35c count 0"
+e2e_expect_line "p35d finding protected tools/ci.sh when=gate"
+fi
+
+# ---------------------------------------------------------------- GA-P36
+
+if ga_run GA-P36; then
+_flow_test_begin "factory gate: the target at B of a protected link is protected, a file link and a folder link (GA-P36)"
+ga_setup ga-p36-link-targets
+# Expected (design-step E-05: the target at B of a protected path that is a
+# symlink at B is protected; a folder link at B re-roots each pattern under
+# its target, so .github/workflows -> wf gives .github/wf/**, the E-05
+# example). The plan's folder case uses .claude -> tools/claude-config, but
+# B's settings file .claude/settings.flow.json then sits under a link, which
+# the settings reader refuses (E-03: read_at refuses an entry at one of the
+# path's folders), so that case is CannotCheck; it is pinned below as such.
+e2e_describe "file: B holds CODEOWNERS -> docs/owners and docs/owners, docs/other.md; the branch edits docs/owners, then (twin) docs/other.md. Folder: B holds .github/workflows -> wf and .github/wf/ci.yml, .github/other.md; the branch edits .github/wf/ci.yml, then (twin) .github/other.md. Then B holds .claude -> tools/claude-config and tools/claude-config/hooks/x.sh, and the branch edits that file"
+read -r -d '' GA_CODE <<'PY' || true
+base([('link', 'CODEOWNERS', 'docs/owners'), ('file', 'docs/owners', '* @a\n'), ('file', 'docs/other.md', 'o\n')])
+branch([('file', 'docs/owners', '* @b\n')])
+check('p36-file')
+branch([('file', 'docs/other.md', 'p\n')])
+check('p36-file-twin')
+base([('link', '.github/workflows', 'wf'), ('file', '.github/wf/ci.yml', 'ci\n'), ('file', '.github/other.md', 'o\n')])
+branch([('file', '.github/wf/ci.yml', 'changed\n')])
+check('p36-folder')
+branch([('file', '.github/other.md', 'p\n')])
+check('p36-folder-twin')
+base([('rm', '.github/workflows'), ('link', '.claude', 'tools/claude-config'),
+      ('exec', 'tools/claude-config/hooks/x.sh', 'x\n')])
+branch([('exec', 'tools/claude-config/hooks/x.sh', 'y\n')])
+check('p36-claude')
+PY
+ga_pv "$GA_CODE"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "p36-file count 1"
+e2e_expect_line "p36-file finding protected docs/owners when=gate"
+e2e_expect_line "p36-file-twin count 0"
+e2e_expect_line "p36-folder finding protected .github/wf/ci.yml when=gate"
+e2e_expect_line "p36-folder-twin count 0"
+ga_expect_line_re "^p36-claude cannot settings cannot_check"
+fi
+
+# ---------------------------------------------------------------- GA-P37
+
+if ga_run GA-P37; then
+_flow_test_begin "factory gate: committed links at the computed parent folders of every pattern (GA-P37)"
+ga_setup ga-p37-parent-folders
+# Expected (spec.md risk map "parent folders of protected patterns"; E-05:
+# the parent folders are computed from every pattern of the three sets, a
+# parent-folder finding carries its pattern's set, and E-06's sets filters
+# it).
+e2e_describe "(a) .github/actions -> ci/actions plus ci/actions/a/action.yml; (b) .flow/triggers -> t; (c) B lists protectedPaths [secret/**], secret -> s; (d) docs -> handbook; (e) notes -> handbook; (f) sets=(config_loading,) on (a)'s and (b)'s commits"
+read -r -d '' GA_CODE <<'PY' || true
+a = branch([('link', '.github/actions', 'ci/actions'), ('file', 'ci/actions/a/action.yml', 'a\n')])
+check('p37a')
+check('p37fa', sets=('config_loading',))
+b = branch([('link', '.flow/triggers', 't')])
+check('p37b')
+check('p37fb', sets=('config_loading',))
+branch([('link', 'docs', 'handbook')])
+check('p37d')
+branch([('link', 'notes', 'handbook')])
+check('p37e')
+base([settings(protected=['secret/**'])])
+branch([('link', 'secret', 's')])
+check('p37c')
+PY
+ga_pv "$GA_CODE"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "p37a finding protected .github/actions when=gate"
+e2e_expect_line "p37fa count 0"
+ga_expect_line_re "^p37b finding [a-z_]+ .flow/triggers when=gate"
+e2e_expect_line "p37fb finding config_loading .flow/triggers when=gate"
+e2e_expect_line "p37d finding protected docs when=gate"
+e2e_expect_line "p37e count 0"
+e2e_expect_line "p37c finding protected secret when=gate"
 fi
 
 # An id that names no scenario is reported in a scenario of its own, so the

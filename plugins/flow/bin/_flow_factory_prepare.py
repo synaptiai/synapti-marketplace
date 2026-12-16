@@ -91,6 +91,7 @@ if _BIN_DIR not in sys.path:
 import _flow_factory as ff
 from _flow_factory import Refused
 import _flow_factory_jobs as jobs
+import _flow_factory_gate as fgate
 import _flow_factory_git as fgit
 import _flow_factory_tiers as ftiers
 import _flow_factory_sandbox as fsandbox
@@ -420,7 +421,8 @@ def _reuse_clone(paths, n, job, did, wt, copy_dir, base, branch, goal_id, pr, lo
 def check_copy(paths, n, clone, copy_dir, entry):
     """Refuse a bootstrap.copy entry (copy_refused, design
     worktrees_ports_bootstrap_auth L35): a path that is absolute or leaves
-    the repository (.. or .), a config-loading path, a source in the main
+    the repository (.. or .), a config-loading path, a path the plugin's
+    default protected set names (design-step E-18), a source in the main
     checkout that is a link at any level, missing or not a regular file, a
     destination in the clone with a link on its way, or a path the clone's
     git does not ignore (a tracked file included)."""
@@ -432,6 +434,12 @@ def check_copy(paths, n, clone, copy_dir, entry):
         refuse("outside")
     if flaunch.config_loading(entry):
         refuse("config_loading")
+    try:
+        protected = fgate.protected_default(paths.fdir)
+    except ff.CannotCheck as e:
+        raise fgit.GitFailed(str(e))
+    if any(fgate.path_matches(p, entry) for p in protected):
+        refuse("protected")
     for root, side in ((paths.main, "source"), (clone, "destination")):
         level = root
         for i, part in enumerate(parts):
