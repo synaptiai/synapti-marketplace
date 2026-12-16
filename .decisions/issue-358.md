@@ -405,6 +405,46 @@ artifacts:
   captured_at: '2026-12-15T23:16:28Z'
   goal_id: issue-358
   source: start
+- type: escalation-asked
+  captured_at: '2026-12-16T02:22:47Z'
+  question_id: q-20261216T022243Z-1d3b35
+  blocking: 'yes'
+  class: decision
+  command: /flow:start 358 build wave 1
+  situation:
+  - 'Q-NUTF: AC24 says a non-UTF-8 path name does not fail a fresh relaunch reset.
+    The W1-3 build found the plan''s reading wrong: macOS (APFS) refuses to create
+    a file whose name holds byte 0xFF'
+  - and the r
+- type: escalation-resolved
+  captured_at: '2026-12-16T07:57:18Z'
+  escalation_field: options
+  outcome:
+  - 'Add a later task: the fresh reset maps this git error to a named refusal that
+    parks the job'
+  - with a scenario that commits such a name through the index; amend AC24's wording
+    to say named refusal
+  question_id: q-20261216T022243Z-1d3b35
+- type: escalation-asked
+  captured_at: '2026-12-16T07:59:44Z'
+  question_id: q-20261216T075940Z-b4cfc8
+  blocking: 'no'
+  class: decision
+  command: /flow:start 358 build wave 1
+  situation:
+  - 'Q-STOPKEEP: Since wave 1'
+  - a test run stopped by Ctrl-C or TERM keeps its whole scratch folder
+  - plugin copies included
+  - and prints its path (before
+  - it deleted everything). Nothing removes these folder
+- type: escalation-resolved
+  captured_at: '2026-12-16T08:05:54Z'
+  escalation_field: options
+  outcome:
+  - Keep the test artifacts and scenario repositories
+  - delete the plugin copies
+  - print the path
+  question_id: q-20261216T075940Z-b4cfc8
 ---
 
 ## Design
