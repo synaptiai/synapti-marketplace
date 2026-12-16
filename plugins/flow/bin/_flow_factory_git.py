@@ -852,6 +852,19 @@ def nested_repositories(fdir, clone):
     return sorted(found)
 
 
+def tree_names(fdir, clone, copy_dir, rev="HEAD"):
+    """Every path rev's tree holds in the clone (`ls-tree -r -z
+    --full-tree --name-only`), as bytes, in git's order: the committed
+    names, whatever the working tree or the clone's index holds. Raises
+    GitFailed unless git exits 0."""
+    rc, out, err = git_bytes(fdir, ["ls-tree", "-r", "-z", "--full-tree", "--name-only", rev, "--"], clone,
+                             clone=clone, copy_dir=copy_dir)
+    if rc != 0:
+        cls = GitTimedOut if rc is None and str(err).startswith(p0.TIMED_OUT) else GitFailed
+        raise cls(f"git ls-tree {p0.exit_text(rc, p0.first_text(err))}")
+    return [p for p in out.split(b"\0") if p]
+
+
 def _next_k(fdir, clone, copy_dir, n):
     out = _must(fdir, ["for-each-ref", "--format=%(refname)", f"refs/flow-factory/issue-{int(n)}/"],
                 clone, copy_dir)

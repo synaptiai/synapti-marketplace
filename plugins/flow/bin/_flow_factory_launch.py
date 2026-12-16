@@ -1522,7 +1522,8 @@ def _claim_prepare(paths, n, did, directive):
 def _fresh_tree(paths, n, job, did, stage):
     """Before a fresh launch: refuse a clone whose config changed or that
     holds an untracked nested repository (amendments A.11: no snapshot, no
-    reset); snapshot a dirty tree, untracked files included, then reset and
+    reset), or whose HEAD names a path that is not valid UTF-8
+    (checkout_unwritable, no snapshot, no reset); snapshot a dirty tree, untracked files included, then reset and
     clean it. The snapshot is added to job.json snapshots, with a snapshot
     event carrying the whole list, before the reset: a write that fails
     leaves the edits in the tree as well as in the ref. Returns the snapshot
@@ -1535,6 +1536,23 @@ def _fresh_tree(paths, n, job, did, stage):
             jobs.append_event(paths, n, {"type": "clone_config_changed", "job": job["key"], "directive": did,
                                          "nested_repository": nested[0]})
             raise Refused(f"nested_repository directive={did} path={nested[0]}")
+        # A committed path name that is not valid UTF-8 (APFS refuses to
+        # create such a file, so the reset below would fail) is refused by
+        # name, before the snapshot and the reset, so nothing is written for
+        # a launch that does not start. The names are read from HEAD's tree,
+        # not the working tree or the clone's index, and the check is the
+        # same on every platform. The path is shown with each byte that is
+        # not UTF-8 as U+FFFD and each control or format character escaped,
+        # so a crafted name cannot add a line or redraw the refusal.
+        for name in fgit.tree_names(paths.fdir, clone, copy_dir):
+            try:
+                name.decode("utf-8")
+            except UnicodeDecodeError:
+                import _flow_factory_person as fperson
+                shown = fperson._show(name.decode("utf-8", "replace"))
+                jobs.append_event(paths, n, {"type": "checkout_unwritable", "job": job["key"], "directive": did,
+                                             "path": shown})
+                raise Refused(f"checkout_unwritable directive={did} path={shown}")
         if not fgit.tree_dirty(paths.fdir, clone, copy_dir, n, job.get("goal_id"), stage):
             return None
         reason = f"fresh launch of {did}"

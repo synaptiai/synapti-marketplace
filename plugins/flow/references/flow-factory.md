@@ -358,6 +358,14 @@ never by prefix.
   through the clone's `.git/index`, which the worker can write. The staged paths of the clone's own
   index are added (`git diff --cached`). The reset before a fresh relaunch first rebuilds the clone's
   index from HEAD, so it rewrites every tracked file that differs.
+- **A committed name the file system cannot write.** Before that snapshot and reset, a fresh launch
+  lists the paths of HEAD's tree in the clone. When one of them is not valid UTF-8 (APFS, for one,
+  refuses such a name, so the reset would fail), the launch is refused
+  `FACTORY_REFUSED=checkout_unwritable directive=<did> path=<p>`, nothing is snapshotted or reset, and
+  a `checkout_unwritable` event names the path. In both, each byte that is not UTF-8 is shown as
+  U+FFFD and each control or format character as `\xNN` or `\u{xxxx}`. The check is the same on every
+  platform, so a job is refused even where the file system could write the name. A resume launch does
+  not reset and is not checked. A person resolves it by removing the commit that adds the name.
 - **Index flags.** An entry of the clone's index that carries skip-worktree or assume-unchanged fails
   the stage `index_flags <paths>`.
 - **Ignored config-loading files.** Ignored files are not counted, except a file in the config-loading

@@ -124,12 +124,23 @@
 #        waits; or worker_env alone writes it
 #   SB-L20 a worker launches while the person's config signs and signing is
 #        not shown to work for workers, or the signing keys are not copied
+#   LA-NUTF a fresh launch whose HEAD holds a path name that is not valid
+#        UTF-8 (one the file system may refuse to write) ends in git_failed
+#        or launches, instead of the named refusal checkout_unwritable; the
+#        check runs after the snapshot or the reset, so a snapshot ref is
+#        written or the tree is half reset for a launch that never starts;
+#        the name's bytes are printed raw, so an escape sequence or a line end
+#        reaches the refusal line or the event; the check reads the working
+#        tree, not HEAD's tree, so a name committed through the index with
+#        skip-worktree is missed; a valid UTF-8 name is refused; the check
+#        runs on one platform only; a decode error ends the launch with an
+#        exception; a resume launch (which does not reset) is refused too
 #
 # Amounts are compared in whole cents (or tenths of a cent) through jq, so
 # 1.2 and 1.20 compare equal and a float's last digit does not matter.
 #
 # LA_ONLY=<id> (LA1 ... LA25, LA7r, LA-S1 ... LA-S6, SB-L1 ... SB-L24, SB-L5b, SB-L7d, SB-L18b, LA-ATTR1,
-# LA-RENDER1 ... LA-RENDER4, LA-TPL1, or e.g. LA9vi; SB-L15's cases run with SB-L14) runs only that
+# LA-RENDER1 ... LA-RENDER4, LA-TPL1, LA-NUTF1 ... LA-NUTF4, or e.g. LA9vi; SB-L15's cases run with SB-L14) runs only that
 # scenario; several ids separated by spaces run each of them. An id that names no scenario fails the file.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
@@ -2861,6 +2872,100 @@ e2e_expect_equal "spec: plugin files named through CLAUDE_PLUGIN_ROOT 3" "$(prin
 # spec template is the one fresh prompt that is not a command reading it, so
 # it names the file itself (the review of 1841547d).
 e2e_expect_equal "spec: names in/snapshot.md yes" "$(printf '%s\n' "$LA_TPL_OUT" | grep -F 'spec: names in/snapshot.md')" "the spec prompt names in/snapshot.md"
+fi
+
+# ---------------------------------------------------------------- LA-NUTF
+# Source: plan 1e W2-5 and the user's answer q-20261216T022243Z-1d3b35: a
+# fresh launch whose HEAD holds a path name that is not valid UTF-8 stops
+# with the named refusal checkout_unwritable, before the snapshot and the
+# reset, on every platform; the path is shown with its bad bytes as U+FFFD
+# (UTF-8 bytes 357 277 275) and no control character; a resume (row 39),
+# which does not reset, is not checked. Every name is committed with
+# SG-FEED9's recipe: through the index only, marked skip-worktree, so no file
+# of that name is written and the working tree has none.
+
+# la_index_commit <printf format of the name> — commit a one-line blob under
+# that name in the job clone through git update-index only, with
+# skip-worktree, as SG-FEED9's worker does.
+la_index_commit() {
+  local wt
+  wt=$(la_jq "$LA_J/job.json" .worktree)
+  _fe_in_scratch sh -c 'cd "$1" && P=$(printf "$2") && B=$(printf "x\n" | git hash-object -w --stdin) \
+    && git update-index --add --cacheinfo "100644,$B,$P" && git update-index --skip-worktree -- "$P" \
+    && git -c commit.gpgsign=false commit -q -m worker-commit' _ "$wt" "$1" \
+    || _flow_assert_fail "$E2E_NAME: commit the name $1 in the job clone"
+}
+la_clone_head() { _fe_in_scratch git -C "$(la_jq "$LA_J/job.json" .worktree)" rev-parse HEAD 2>&1; }
+la_clone_refs() { _fe_in_scratch git -C "$(la_jq "$LA_J/job.json" .worktree)" for-each-ref --format='%(refname)' refs/flow-factory/ 2>&1; }
+LA_FFFD=$(printf '\357\277\275')
+
+if la_run LA-NUTF1; then
+fe_new la-nutf1-unwritable-name
+e2e_describe "the job clone's HEAD commits bad<0xFF>.txt through the index only (skip-worktree); the stage's fresh launch"
+la_seed
+la_index_commit 'bad\377.txt'
+LA_HEAD0=$(la_clone_head)
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch
+fe_art_state 7
+e2e_expect_equal 5 "$E2E_RC" "launch exit status"
+e2e_expect_line "FACTORY_REFUSED=checkout_unwritable directive=$LA_ID path=bad${LA_FFFD}.txt"
+e2e_expect_no_out "git_failed"
+e2e_expect_no_out "LAUNCHED"
+e2e_expect_equal "" "$(la_clone_refs)" "snapshot refs in the clone"
+e2e_expect_equal "$LA_HEAD0" "$(la_clone_head)" "the clone's HEAD"
+e2e_expect_equal "$LA_ID bad${LA_FFFD}.txt" "$(jq -r 'select(.type == "checkout_unwritable") | "\(.directive) \(.path)"' "$LA_J/events.jsonl" 2>&1)" "the checkout_unwritable event"
+e2e_expect_equal "checkout_unwritable" "$(jq -r 'select(.type == "launch_not_started") | .reason' "$LA_J/events.jsonl" 2>&1)" "the launch_not_started event's reason"
+e2e_expect_equal 0 "$(la_launches)" "claude launches"
+fi
+
+if la_run LA-NUTF2; then
+fe_new la-nutf2-unwritable-name-escape
+e2e_describe "the job clone's HEAD commits bad<ESC>[2K<0xFF>.txt through the index only (skip-worktree); the stage's fresh launch"
+la_seed
+la_index_commit 'bad\033[2K\377.txt'
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch
+fe_art_state 7
+LA_ESC=$(printf '\033')
+e2e_expect_equal 5 "$E2E_RC" "launch exit status"
+e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -c '^FACTORY_REFUSED=checkout_unwritable ')" "refusal lines"
+e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -c .)" "stdout lines (the refusal is one line)"
+e2e_expect_no_out "$LA_ESC"
+e2e_expect_out "$LA_FFFD"
+e2e_expect_equal no "$(jq -r 'select(.type == "checkout_unwritable") | [.path | explode[] | select(. < 32 or . == 127)] | if length > 0 then "yes" else "no" end' "$LA_J/events.jsonl" 2>&1)" "the event's path holds a control character"
+e2e_expect_equal yes "$(jq -r 'select(.type == "checkout_unwritable") | .path | if contains("�") then "yes" else "no" end' "$LA_J/events.jsonl" 2>&1)" "the event's path holds U+FFFD"
+e2e_expect_equal "" "$(la_clone_refs)" "snapshot refs in the clone"
+fi
+
+if la_run LA-NUTF3; then
+fe_new la-nutf3-valid-utf8-name
+e2e_describe "the job clone's HEAD commits caf<U+00E9>.txt (valid UTF-8, NFC) through the index only (skip-worktree); the stage's fresh launch"
+la_seed
+la_index_commit 'caf\303\251.txt'
+fe_worker_says "worker-result=$LA_SUCCESS"
+la_launch
+e2e_expect_line "LAUNCHED directive=$LA_ID"
+e2e_expect_equal 0 "$E2E_RC" "launch exit status"
+la_wait
+e2e_expect_no_out "checkout_unwritable"
+e2e_expect_equal "" "$(jq -r 'select(.type == "checkout_unwritable") | .path' "$LA_J/events.jsonl" 2>&1)" "checkout_unwritable events"
+fi
+
+if la_run LA-NUTF4; then
+fe_new la-nutf4-resume-not-checked
+e2e_describe "the job clone's HEAD commits bad<0xFF>.txt through the index only (skip-worktree); a resume directive made by row 39"
+la_seed "d['sessions'] = {'build': '11111111-1111-4111-8111-111111111111'}" \
+  "d['start_mode'] = 'resume'; d['cause_row'] = '39'; d['prompt_template'] = 'templates/factory/resume.prompt.md'"
+la_index_commit 'bad\377.txt'
+la_plugin 'RUN: true'
+fe_worker_says
+la_launch
+e2e_expect_line "LAUNCHED directive=$LA_ID"
+e2e_expect_equal 0 "$E2E_RC" "launch exit status"
+la_wait
+e2e_expect_no_out "checkout_unwritable"
+e2e_expect_equal "" "$(jq -r 'select(.type == "checkout_unwritable") | .path' "$LA_J/events.jsonl" 2>&1)" "checkout_unwritable events"
 fi
 
 # ---------------------------------------------------------------- reaping
