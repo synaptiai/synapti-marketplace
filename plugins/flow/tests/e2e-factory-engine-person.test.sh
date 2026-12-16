@@ -80,8 +80,20 @@
 #        or directives of a J/outbox or J/directives that is a symbolic link;
 #        or reads the log of a job folder that is a symbolic link, or is
 #        reached through one, and asks the person before refusing it
+#   PS-GW status's gate_commands_missing warning (design-step E-04): printed
+#        in --brief or --jobs-only; missing from the default output or from
+#        --json's status_lines; printed once per job instead of once per
+#        distinct base; reads the gate commands through the main checkout's
+#        local settings file (which lists a command B does not); fetches
+#        origin before reading, so a list origin gained since the last fetch
+#        hides the warning; prints nothing for a base whose ref is absent
+#        (it must print ref=none); does not read refs/remotes/origin/HEAD,
+#        so with no job the default branch is never checked; or prints a
+#        line for the default branch when that ref is absent, or for a base
+#        whose list is not empty
 #
-# PS_ONLY=<id> or "<id> <id> ..." (PS1 ... PS19) runs only those scenarios.
+# PS_ONLY=<id> or "<id> <id> ..." (PS1 ... PS19, PS-GW1 ... PS-GW5) runs only
+# those scenarios.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -974,6 +986,191 @@ fe_person_terminal issue-7-j1 "$PS_W" rebuild 7
 e2e_expect_equal 0 "$E2E_RC" "rebuild exit status"
 e2e_expect_line "REBUILT job=issue-7-j1 state=build"
 e2e_expect_equal 0 "$(ps_pending_count)" "pending files"
+fi
+
+# ---------------------------------------------------------------- PS-GW helpers
+# Source for every PS-GW scenario: design-step E-04 and spec.md (interface
+# contracts, Status; risk map row "the status warning"); plan W2-4. The line
+# is WARN gate_commands_missing base=<base> ref=<first 12 hex of B, or none>,
+# where B is refs/remotes/origin/<base> in the main checkout as it is, read
+# with no fetch, and the list is the project file at B plus the user file
+# (never the local file). One line per distinct base of a non-terminal job,
+# and for the branch refs/remotes/origin/HEAD names when that ref exists.
+# Printed in the default output and in --json's status_lines, never in
+# --brief or --jobs-only. The scratch user settings hold no gate.commands.
+#
+# ps_gate_commit <json list> — commit .claude/settings.flow.json with that
+# gate.commands list on the scratch repository's current branch.
+ps_gate_commit() {
+  mkdir -p "$E2E_REPO/.claude"
+  jq -nc --argjson c "$1" '{flow: {factory: {gate: {commands: $c}}}}' > "$E2E_REPO/.claude/settings.flow.json"
+  _fe_in_scratch git add .claude/settings.flow.json \
+    && _fe_in_scratch git commit -q -m "gate commands $1" \
+    || _e2e_result fail "committed gate.commands $1"
+  printf 'committed .claude/settings.flow.json with gate.commands %s\n' "$1" | _e2e_art
+}
+# ps_b12 <branch> — the first 12 hex of refs/remotes/origin/<branch> in the
+# main checkout, read here with git (not from status), and masked.
+ps_b12() {
+  local b
+  b=$(_fe_in_scratch git rev-parse -q --verify "refs/remotes/origin/$1^{commit}" 2>/dev/null | cut -c1-12)
+  [ -n "$b" ] && fe_mask_text "$b" "<B12 $1>"
+  printf '%s' "$b"
+}
+# ps_gw_count <text> — the number of gate_commands_missing lines in it.
+ps_gw_count() { printf '%s\n' "$1" | grep -c '^WARN gate_commands_missing ' || true; }
+# ps_gw_json — status --json's status_lines, one per line, in E2E_DIR/gw-json.
+ps_gw_json() {
+  e2e_run_bin bin/flow-factory.sh status --json < /dev/null
+  e2e_expect_equal 0 "$E2E_RC" "status --json exit status ($E2E_ERR)"
+  printf '%s' "$E2E_OUT" | jq -r '.status_lines[]' > "$E2E_DIR/gw-json" 2>/dev/null
+}
+
+# ---------------------------------------------------------------- PS-GW1
+if ps_run PS-GW1; then
+_flow_test_begin "person: status warns once per base with no gate commands, not in --brief or --jobs-only, and never reads the local file (PS-GW1, E-04)"
+fe_new ps-gw1-status-gate-warning
+e2e_describe "jobs 7 and 8 in build on main; origin/HEAD names main; the project file at B lists no gate command; the main checkout's local settings file lists [\"true\"]"
+ps_seed
+ps_gate_commit '[]'
+fe_origin_local main
+printf '%s\n' '{"flow":{"factory":{"gate":{"commands":["true"]}}}}' > "$E2E_REPO/.claude/settings.flow.local.json"
+fe_job 7 build
+fe_job 8 build
+PS_B12=$(ps_b12 main)
+e2e_expect_equal yes "$([ ${#PS_B12} -eq 12 ] && echo yes || echo no)" "refs/remotes/origin/main resolves"
+e2e_run_bin bin/flow-factory.sh status < /dev/null
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_line "WARN gate_commands_missing base=main ref=$PS_B12"
+e2e_expect_equal 1 "$(ps_gw_count "$E2E_OUT")" "gate_commands_missing lines (one per distinct base: two jobs and origin/HEAD all name main)"
+ps_gw_json
+e2e_expect_equal "WARN gate_commands_missing base=main ref=$PS_B12" "$(grep '^WARN gate_commands_missing ' "$E2E_DIR/gw-json")" "--json status_lines: the one gate_commands_missing line"
+e2e_run_bin bin/flow-factory.sh status --brief < /dev/null
+e2e_expect_equal 0 "$E2E_RC" "--brief exit status ($E2E_ERR)"
+e2e_expect_equal "JOB issue-7-j1 state=build attempt=0 reason=- paused_reason=- slot=no
+JOB issue-8-j1 state=build attempt=0 reason=- paused_reason=- slot=no" "$E2E_OUT" "--brief stdout (the job lines only)"
+e2e_run_bin bin/flow-factory.sh status --json --jobs-only < /dev/null
+e2e_expect_equal 0 "$E2E_RC" "--jobs-only exit status ($E2E_ERR)"
+e2e_expect_no_out "gate_commands_missing"
+e2e_expect_equal "jobs,unreadable" "$(printf '%s' "$E2E_OUT" | jq -r 'keys | join(",")' 2>&1)" "--jobs-only keys"
+fi
+
+# ---------------------------------------------------------------- PS-GW2
+if ps_run PS-GW2; then
+_flow_test_begin "person: status warns ref=none for a job base whose ref is absent (PS-GW2, E-04)"
+fe_new ps-gw2-status-gate-ref-none
+e2e_describe "job 7 in build on rel, which the main checkout has no refs/remotes/origin/rel for; origin/HEAD names main, whose list is [\"true\"]"
+ps_seed
+ps_gate_commit '["true"]'
+fe_origin_local main
+fe_job 7 build "d['base'] = 'rel'"
+e2e_expect_equal no "$(_fe_in_scratch git rev-parse -q --verify refs/remotes/origin/rel >/dev/null 2>&1 && echo yes || echo no)" "refs/remotes/origin/rel exists"
+e2e_run_bin bin/flow-factory.sh status < /dev/null
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_line "WARN gate_commands_missing base=rel ref=none"
+e2e_expect_equal 1 "$(ps_gw_count "$E2E_OUT")" "gate_commands_missing lines (main lists a command)"
+ps_gw_json
+e2e_expect_equal "WARN gate_commands_missing base=rel ref=none" "$(grep '^WARN gate_commands_missing ' "$E2E_DIR/gw-json")" "--json status_lines"
+fi
+
+# ---------------------------------------------------------------- PS-GW3
+if ps_run PS-GW3; then
+_flow_test_begin "person: with no refs/remotes/origin/HEAD only job bases are checked, and a base with a command gets no line (PS-GW3, E-04)"
+fe_new ps-gw3-status-gate-no-origin-head
+e2e_describe "no refs/remotes/origin/HEAD; job 7 in build on main, whose list is [\"true\"]; job 8 in build on gone, which has no ref (the control that a line is printed at all)"
+ps_seed
+ps_gate_commit '["true"]'
+fe_origin_local main
+_fe_in_scratch git remote set-head origin -d >/dev/null 2>&1
+e2e_expect_equal "no yes" "$(_fe_in_scratch git symbolic-ref -q refs/remotes/origin/HEAD >/dev/null 2>&1 && echo yes || echo no) $(_fe_in_scratch git rev-parse -q --verify refs/remotes/origin/main >/dev/null 2>&1 && echo yes || echo no)" "origin/HEAD exists, origin/main exists"
+fe_job 7 build
+fe_job 8 build "d['base'] = 'gone'"
+e2e_run_bin bin/flow-factory.sh status < /dev/null
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_line "WARN gate_commands_missing base=gone ref=none"
+e2e_expect_equal 1 "$(ps_gw_count "$E2E_OUT")" "gate_commands_missing lines (none for main)"
+
+fe_new ps-gw3b-status-gate-no-origin-head-empty
+e2e_describe "no refs/remotes/origin/HEAD; main's list is empty and no job is on main; job 8 in build on gone: only the job base is checked, so no line for main"
+ps_seed
+ps_gate_commit '[]'
+fe_origin_local main
+_fe_in_scratch git remote set-head origin -d >/dev/null 2>&1
+fe_job 8 build "d['base'] = 'gone'"
+e2e_run_bin bin/flow-factory.sh status < /dev/null
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_line "WARN gate_commands_missing base=gone ref=none"
+e2e_expect_equal 1 "$(ps_gw_count "$E2E_OUT")" "gate_commands_missing lines (no line for the default branch)"
+fi
+
+# ---------------------------------------------------------------- PS-GW4
+if ps_run PS-GW4; then
+_flow_test_begin "person: status reads the main checkout's current ref and does not fetch (PS-GW4, E-04)"
+fe_new ps-gw4-status-gate-no-fetch
+e2e_describe "no refs/remotes/origin/HEAD; job 7 in build on main; the main checkout's refs/remotes/origin/main names a commit whose list is empty; the bare origin's main has since gained a commit listing [\"true\"]"
+ps_seed
+ps_gate_commit '[]'
+fe_origin_local main
+_fe_in_scratch git remote set-head origin -d >/dev/null 2>&1
+fe_job 7 build
+PS_OLD=$(_fe_in_scratch git rev-parse refs/remotes/origin/main 2>/dev/null)
+PS_B12=$(ps_b12 main)
+# The bare origin moves the way fe_origin_local moves it (a fetch into the
+# bare repository and update-ref), never by a push from the main checkout,
+# which would move refs/remotes/origin/main as well.
+_fe_in_scratch git checkout -q -b later
+ps_gate_commit '["true"]'
+_fe_in_scratch git --git-dir="$E2E_DIR/origin.git" fetch -q "$E2E_REPO" later \
+  && _fe_in_scratch git --git-dir="$E2E_DIR/origin.git" update-ref refs/heads/main FETCH_HEAD \
+  || _e2e_result fail "moved the bare origin's main"
+_fe_in_scratch git checkout -q main
+PS_NEW=$(_fe_in_scratch git --git-dir="$E2E_DIR/origin.git" rev-parse refs/heads/main 2>/dev/null)
+fe_mask_text "$PS_NEW" "<origin main later>"
+fe_mask_text "$PS_OLD" "<origin main before>"
+e2e_expect_equal yes "$([ -n "$PS_NEW" ] && [ "$PS_NEW" != "$PS_OLD" ] && echo yes || echo no)" "the bare origin's main differs from the main checkout's refs/remotes/origin/main"
+e2e_run_bin bin/flow-factory.sh status < /dev/null
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_line "WARN gate_commands_missing base=main ref=$PS_B12"
+e2e_expect_equal 1 "$(ps_gw_count "$E2E_OUT")" "gate_commands_missing lines"
+ps_gw_json
+e2e_expect_equal "WARN gate_commands_missing base=main ref=$PS_B12" "$(grep '^WARN gate_commands_missing ' "$E2E_DIR/gw-json")" "--json status_lines"
+e2e_expect_equal "$PS_OLD" "$(_fe_in_scratch git rev-parse refs/remotes/origin/main 2>/dev/null)" "refs/remotes/origin/main after status (no fetch)"
+fi
+
+# ---------------------------------------------------------------- PS-GW5
+if ps_run PS-GW5; then
+_flow_test_begin "person: with no job, status checks the branch refs/remotes/origin/HEAD names (PS-GW5, E-04)"
+fe_new ps-gw5-status-gate-origin-head
+e2e_describe "no job; refs/remotes/origin/HEAD names main, whose list is empty; claude 2.1.326 installed against 2.1.325 recorded, so a staleness line is printed too"
+ps_seed
+ps_gate_commit '[]'
+fe_origin_local main
+printf '2.1.326 (Claude Code)\n' > "$E2E_BIN/claude-version"
+e2e_expect_equal "refs/remotes/origin/main" "$(_fe_in_scratch git symbolic-ref -q refs/remotes/origin/HEAD 2>/dev/null)" "refs/remotes/origin/HEAD"
+PS_B12=$(ps_b12 main)
+e2e_run_bin bin/flow-factory.sh status < /dev/null
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+PS_STALE="PAUSED probes_stale=platform recorded=2.1.325 (Claude Code) current=2.1.326 (Claude Code) next: flow-factory.sh probe --platform"
+e2e_expect_line "$PS_STALE"
+e2e_expect_line "WARN gate_commands_missing base=main ref=$PS_B12"
+e2e_expect_equal 1 "$(ps_gw_count "$E2E_OUT")" "gate_commands_missing lines"
+# E-04: printed after the staleness lines.
+e2e_expect_equal yes "$(printf '%s\n' "$E2E_OUT" | awk -v s="$PS_STALE" -v w="WARN gate_commands_missing base=main ref=$PS_B12" '$0 == s {si = NR} $0 == w {wi = NR} END {print (si && wi && wi > si) ? "yes" : "no"}')" "the warning comes after the staleness line"
+ps_gw_json
+e2e_expect_equal "WARN gate_commands_missing base=main ref=$PS_B12" "$(grep '^WARN gate_commands_missing ' "$E2E_DIR/gw-json")" "--json status_lines"
+e2e_run_bin bin/flow-factory.sh status --brief < /dev/null
+e2e_expect_equal "0 <>" "$E2E_RC <$E2E_OUT>" "--brief: exit status and stdout (no job, no line)"
+
+fe_new ps-gw5b-status-gate-origin-head-listed
+e2e_describe "no job; refs/remotes/origin/HEAD names main, whose list is [\"true\"]: no line"
+ps_seed
+ps_gate_commit '["true"]'
+fe_origin_local main
+e2e_run_bin bin/flow-factory.sh status < /dev/null
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_equal 0 "$(ps_gw_count "$E2E_OUT")" "gate_commands_missing lines"
+ps_gw_json
+e2e_expect_equal 0 "$(ps_gw_count "$(cat "$E2E_DIR/gw-json")")" "--json gate_commands_missing lines"
 fi
 
 # ---------------------------------------------------------------- PS13
