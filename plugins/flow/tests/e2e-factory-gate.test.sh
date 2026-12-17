@@ -1595,8 +1595,11 @@ GR_LINK=1 gr_setup ga-g8-interpreter "$(gr_settings "python -c 'import os,sys;pr
 e2e_describe "the record names \$E2E_DIR/py/python3.14 (a link, the only entry in its folder); the clone has .python-version 3.9; a shim python and python3 first on the launch's PATH"
 printf '3.9\n' > "$GA_C/.python-version"
 mkdir -p "$E2E_DIR/shim"
+# The shim hands an isolated call (-I, as the srt stand-in starts its own
+# Python) to the real interpreter, so without J/gate-bin the commands still
+# run and reach it.
 for n in python python3; do
-  printf '#!/bin/sh\ntouch %s/shim-ran\necho shim\n' "$E2E_DIR" > "$E2E_DIR/shim/$n"
+  printf '#!/bin/sh\nif [ "$1" = -I ]; then exec %s "$@"; fi\ntouch %s/shim-ran\necho shim\n' "$(fe_python)" "$E2E_DIR" > "$E2E_DIR/shim/$n"
   chmod +x "$E2E_DIR/shim/$n"
 done
 e2e_expect_equal "python3.14" "$(ls -A "$E2E_DIR/py")" "the recorded interpreter's folder"
@@ -1642,6 +1645,7 @@ _flow_test_begin "factory gate run: the risk check's high and unknown are both h
 # Source: E-09 step 6 (RISK=unknown counts as high); E-10.
 GR_RISK='#!/bin/sh
 cat "$2" > "$(dirname "$2")/risk-files-seen"
+printf "%s %s\n" "$3" "$4" > "$(dirname "$2")/risk-ref-seen"
 echo STATE=ok
 echo RISK=high
 echo "RISK_FILE=b.txt|area"' gr_setup ga-g10-risk "$(gr_settings true)"
@@ -1650,6 +1654,7 @@ gr_launch
 gr_wait
 e2e_expect_equal "high true b.txt" "$(gr_rec '"\(.diff_risk.level) \(.diff_risk.high) \(.diff_risk.files | join(","))"')" "diff_risk at RISK=high"
 e2e_expect_equal "b.txt" "$(cat "$GA_J/round-1/risk-files-seen" 2>/dev/null)" "the files the risk check was given"
+e2e_expect_equal "--settings-ref $GR_B" "$(cat "$GA_J/round-1/risk-ref-seen" 2>/dev/null)" "the risk check reads the settings at B"
 e2e_plugin_copy bin/flow-risk-check.sh '#!/bin/sh
 echo STATE=unavailable
 echo REASON=no_ref
@@ -1666,7 +1671,7 @@ if ga_run GA-G12; then
 _flow_test_begin "factory gate run: a pass record job.gate names at the same H, B, definition and interpreter is reused, with a fresh protected check; a moved B runs in full (GA-G12)"
 # Source: E-09 step 2; row 27g.
 gr_setup ga-g12-reuse "$(gr_settings 'echo x >> ran.log')"
-e2e_describe "gate 1 passes; job.gate names its record; gate 2 reuses it; goal_freeze then names another hash, gate 3; B then moves, gate 4"
+e2e_describe "gate 1 passes; job.gate names its record; gate 2 reuses it; B then moves, gate 3 runs in full; job.gate names gate 3's record and goal_freeze then names another hash, gate 4 reuses it with a fresh protected check"
 gr_launch
 gr_wait
 e2e_expect_equal "pass 1" "$(gr_rec .result) $(wc -l < "$GA_C/ran.log" | tr -d ' ')" "gate 1 and the command's runs"
@@ -1676,21 +1681,24 @@ gr_launch issue-7-j1-gate-2
 gr_wait issue-7-j1-gate-2
 e2e_expect_equal "pass $GA_J/round-1/gate-$GR_H.json 1" "$(gr_rec '"\(.result) \(.reused_from)"') $(wc -l < "$GA_C/ran.log" | tr -d ' ')" "gate 2: reused, the command not run again"
 e2e_expect_equal "$(gr_def_sha '["echo x >> ran.log"]' null '[]')" "$(gr_rec .definition_sha256)" "definition_sha256"
-# The protected check runs again on reuse: a frozen goal whose file H lacks
-# is a goal finding (E-07).
-gr_job '.goal_freeze = {sha256: ("0" * 64), commit: ("0" * 40)}'
+# B moves; job.gate still names the pass record at the old B.
+_fe_in_scratch sh -c 'printf "three\n" > c.txt && git add c.txt && git commit -q -m moved && git push -q origin HEAD:main && git fetch -q origin'
+GR_B2=$(_fe_in_scratch git rev-parse refs/remotes/origin/main)
+fe_mask_text "$GR_B2" "<B2>"
 gr_next_directive issue-7-j1-gate-3
 gr_launch issue-7-j1-gate-3
 gr_wait issue-7-j1-gate-3
-e2e_expect_equal "protected goal 1" "$(gr_rec '"\(.result) \([.protected_violations[].set] | join(","))"') $(wc -l < "$GA_C/ran.log" | tr -d ' ')" "gate 3: the fresh check's finding"
-gr_job '.goal_freeze = null'
-_fe_in_scratch sh -c 'printf "three\n" > c.txt && git add c.txt && git commit -q -m moved && git push -q origin HEAD:main && git fetch -q origin'
+e2e_expect_equal "pass null 2" "$(gr_rec '"\(.result) \(.reused_from)"') $(wc -l < "$GA_C/ran.log" | tr -d ' ')" "gate 3: B moved, a full run"
+e2e_expect_equal "$GR_B2" "$(gr_rec .base_sha)" "gate 3's base_sha"
+# The protected check runs again on reuse: job.gate names gate 3's pass
+# record, and a frozen goal whose file H lacks is a goal finding (E-07).
+GR_B="$GR_B2"
 gr_pin_gate
+gr_job '.goal_freeze = {sha256: ("0" * 64), commit: ("0" * 40)}'
 gr_next_directive issue-7-j1-gate-4
 gr_launch issue-7-j1-gate-4
 gr_wait issue-7-j1-gate-4
-e2e_expect_equal "pass null 2" "$(gr_rec '"\(.result) \(.reused_from)"') $(wc -l < "$GA_C/ran.log" | tr -d ' ')" "gate 4: B moved, a full run"
-e2e_expect_equal "$(_fe_in_scratch git rev-parse refs/remotes/origin/main)" "$(gr_rec .base_sha)" "gate 4's base_sha"
+e2e_expect_equal "protected goal 2" "$(gr_rec '"\(.result) \([.protected_violations[].set] | join(","))"') $(wc -l < "$GA_C/ran.log" | tr -d ' ')" "gate 4: the fresh check's finding, the command not run"
 fi
 
 # gr_reuse_case <name> <description> <statements between gate 1 and gate 2>
