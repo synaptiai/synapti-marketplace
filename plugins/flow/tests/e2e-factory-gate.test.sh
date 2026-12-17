@@ -1349,6 +1349,10 @@ ${3:-}"
     || _e2e_result fail "gr_setup: the clone's commit"
   GR_B=$(_fe_in_scratch git rev-parse refs/remotes/origin/main)
   GR_H=$(gr_cgit rev-parse HEAD)
+  # The commits carry the clock's dates, so their ids are written to the
+  # artifact as fixed tokens.
+  fe_mask_text "$GR_B" "<B>"
+  fe_mask_text "$GR_H" "<H>"
   fe_directive "$GR_ID" "d['kind'] = 'directive'; d['session_id'] = None; d['prompt_template'] = None; d['allowed_tools'] = None; d['timeout_seconds'] = ${GR_LIMIT:-60}
 ${4:-}"
   local risk="${GR_RISK:-$GR_RISK_NORMAL}"

@@ -48,6 +48,15 @@ thread renews the lease's heartbeat, then writes the result (prepared, or
 terminal_reason and detail) and a pending stage_succeeded or stage_failed,
 charging nothing.
 
+A gate directive (phase 1e, design-step E-09) is launched as prepare is: no
+claude lookup, template or session, a claim that writes only started_at, and
+a run in the launcher's own process (_flow_factory_gate.gate_run) while a
+thread renews the heartbeat. Its timeout_seconds is the gate's run limit and
+must be a positive integer, or the launch is refused directive_unknown; the
+heartbeat stops at that deadline plus one heartbeatSeconds, so a launcher
+stuck outside a command loses its lease. Its result carries the gate record
+(gate) or the detail of why the gate could not run.
+
 Before a worker claim (plan 1c B8): the base branch is fetched into the
 main checkout before the job lock is taken; then, under it and for fresh and
 resume launches alike, the launch is refused, with no attempt counted, while
@@ -119,6 +128,7 @@ import _flow_factory_intake as intake
 import _flow_factory_schema as schema
 import _flow_factory_sandbox as fsandbox
 import _flow_factory_prepare as fprepare
+import _flow_factory_gate as fgate
 import _flow_factory_questions as fquestions
 import _flow_factory_spec as fspec
 import _flow_factory_text as ftext
@@ -1238,17 +1248,23 @@ def cmd_launch(argv):
         # output, which next keeps in J/results/<id>.launch.log.
         try:
             kind = directive["kind"]
-            # Phase 1b launches the intake judge and 1c the prepare
-            # directive; other judges and engine directives come later.
+            # Phase 1b launches the intake judge, 1c the prepare directive
+            # and 1e the gate directive; other judges and engine directives
+            # come later.
             judge = kind == "judge" and stage == "intake"
             prepare = kind == "directive" and stage == "prepare"
-            if kind != "worker" and not judge and not prepare:
+            gate = kind == "directive" and stage == "gate"
+            if kind != "worker" and not judge and not prepare and not gate:
                 return _not_started(paths, n, job_key, directive, "kind_not_built",
                                     f"FACTORY_REFUSED=kind_not_built directive={did} kind={kind}")
             # Every judge and engine directive has a null session_id
             # (create_directive): flow-judge.sh starts a session of its own,
-            # and prepare runs no session.
-            if not judge and not prepare and not directive.get("session_id"):
+            # and prepare and the gate run no session. A gate directive needs
+            # a positive run limit: with none the gate would have no bound
+            # (design-step E-09), and next always writes one.
+            if not judge and not prepare and not gate and not directive.get("session_id"):
+                raise Refused(f"directive_unknown directive={did}")
+            if gate and not _positive_int(directive.get("timeout_seconds")):
                 raise Refused(f"directive_unknown directive={did}")
             # The probe gate (T10, plan 2.12). A missing module refuses: an
             # unchecked record never launches.
@@ -1261,8 +1277,9 @@ def cmd_launch(argv):
             # claude is looked up before the gate, which runs `claude --version`
             # and would report a missing claude as a stale platform. Prepare
             # runs no claude, and an engine directive waits only for the
-            # environment group (launch_gate).
-            if not prepare and not shutil.which("claude"):
+            # environment group (launch_gate). Prepare and the gate run no
+            # claude.
+            if not prepare and not gate and not shutil.which("claude"):
                 raise Refused(f"claude_missing directive={did}")
             line = staleness.launch_gate(paths.fdir, kind, jobs.setting)
             if line:
@@ -1271,6 +1288,8 @@ def cmd_launch(argv):
                 _claim_judge(paths, n, did, directive, record)
             elif prepare:
                 _claim_prepare(paths, n, did, directive)
+            elif gate:
+                _claim_gate(paths, n, did, directive)
             else:
                 status = _claim_worker(paths, n, job_key, did, stage, directive, job, record, fetch)
                 if status is not None:
@@ -1519,6 +1538,18 @@ def _claim_prepare(paths, n, did, directive):
     _write_checked(_directive_path(paths, n, did), directive, None)
 
 
+def _claim_gate(paths, n, did, directive):
+    """Claim a gate directive (design-step E-09): started_at only, as
+    _claim_prepare does. Its timeout_seconds is the gate's run limit, the one
+    next wrote; nothing is charged. Under the job lock."""
+    directive["started_at"] = _utc()
+    _write_checked(_directive_path(paths, n, did), directive, None)
+
+
+def _positive_int(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
 def _fresh_tree(paths, n, job, did, stage):
     """Before a fresh launch: refuse a clone whose config changed or that
     holds an untracked nested repository (amendments A.11: no snapshot, no
@@ -1739,6 +1770,9 @@ class Launcher:
         if directive.get("kind") == "directive" and directive.get("stage") == "prepare":
             self.run_prepare(record)
             return
+        if directive.get("kind") == "directive" and directive.get("stage") == "gate":
+            self.run_gate(record)
+            return
         plugin = ff.PLUGIN_ROOT
         stage = directive["stage"]
         extra = jobs.setting("flow.factory.worker.extraEnv") or []
@@ -1948,6 +1982,74 @@ class Launcher:
         else:
             result["prepared"] = out["prepared"]
         self.log(f"prepare {out['outcome']} {out['terminal_reason'] or ''} {out['detail'] or ''}".rstrip())
+        none = {"charged_usd": None, "basis": None, "total_cost_usd": None, "since_last_usd": None}
+        self.apply(result, none, None, None, event, out["outcome"])
+        self.applied = True
+
+    def run_gate(self, record):
+        """The gate directive (design-step E-09), run in this process by
+        _flow_factory_gate.gate_run while a thread renews the lease's
+        heartbeat every heartbeatSeconds until the run deadline plus one
+        heartbeatSeconds, and no longer: a launcher stuck past it loses its
+        lease, and next's liveness check revokes it and kills its group. The
+        result is written as prepare's: outcome completed with event
+        stage_succeeded and the record in gate (and the reason in detail when
+        the settings could not be read), or outcome error with event
+        stage_failed, the first word of the detail in terminal_reason;
+        nothing charged."""
+        heartbeat = jobs.setting("flow.factory.heartbeatSeconds")
+        heartbeat = heartbeat if isinstance(heartbeat, int) and not isinstance(heartbeat, bool) and heartbeat > 0 \
+            else 60
+        limit = self.directive.get("timeout_seconds")
+        if not _positive_int(limit):
+            raise Refused(f"directive_unknown directive={self.did}")
+        deadline = time.monotonic() + limit
+        stop = threading.Event()
+
+        def beats():
+            while not stop.wait(heartbeat):
+                if time.monotonic() > deadline + heartbeat:
+                    self.log("heartbeat stopped: the gate's run deadline has passed")
+                    return
+                with self.mutex:
+                    self.beat()
+
+        import contextlib
+
+        @contextlib.contextmanager
+        def lock():
+            with self.mutex, jobs.job_lock(self.paths, self.n):
+                yield
+
+        def child(pid):
+            # The risk check's and each command's process group, named in the
+            # lease as a worker's claude is, so a kill of the lease (a cancel,
+            # a row that leaves gate, an expiry) reaches it too.
+            start = lstart(pid) if pid else None
+            try:
+                with lock():
+                    self.write_lease(child_pid=pid, child_pgid=pid, child_start=start, heartbeat_at=_utc())
+            except Refused as r:
+                self.log(f"lease child not written: {r}")
+
+        beater = threading.Thread(target=beats, daemon=True)
+        beater.start()
+        try:
+            out = fgate.gate_run(self.paths, self.job, record, deadline, lock=lock, on_child=child)
+        finally:
+            stop.set()
+            beater.join(timeout=HEARTBEAT_LOCK_SECONDS + 5)
+        failed = out["outcome"] != "completed"
+        event = "stage_failed" if failed else "stage_succeeded"
+        result = {"directive": self.did, "outcome": out["outcome"], "written_at": _utc(), "event": event,
+                  "session_id": None, "num_turns": None, "api_error_status": None, "is_error": None,
+                  "permission_denials": None, "terminal_reason": out["terminal_reason"], "charged_usd": None,
+                  "charge_basis": None, "total_cost_usd": None, "since_last_usd": None}
+        if out["detail"]:
+            result["detail"] = out["detail"]
+        if not failed:
+            result["gate"] = out["gate"]
+        self.log(f"gate {out['outcome']} {(out['gate'] or {}).get('result') or ''} {out['detail'] or ''}".rstrip())
         none = {"charged_usd": None, "basis": None, "total_cost_usd": None, "since_last_usd": None}
         self.apply(result, none, None, None, event, out["outcome"])
         self.applied = True

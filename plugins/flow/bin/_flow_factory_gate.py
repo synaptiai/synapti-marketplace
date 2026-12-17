@@ -27,6 +27,19 @@ API:
       -> [{"path", "change", "set", "when"}, ...]     raises CannotCheck
   prelaunch_check(fdir, job, paths, base_sha=None) -> [finding, ...]
                                                       raises CannotCheck
+  gate_definition(paths, job, base_sha) -> {base_sha, commands, timeout_seconds,
+      protected_paths, blob, gate_def_ref, problem}
+  definition_sha256(definition) -> hex
+  gate_run(paths, job, record, deadline, lock=None, on_child=None)
+      -> {"outcome", "terminal_reason", "detail", "gate"}
+
+The gate run (design-step E-09) runs in the launcher process of a gate
+directive. It reads B, H, the settings and the goal file in the main
+checkout; it runs the base's gate.commands in the worker sandbox, each
+command bounded by the time left before the directive's run deadline (and by
+gate.timeoutSeconds when that is set), with python and python3 on PATH
+pinned to the recorded interpreter; it checks the clone again before it
+writes the record J/round-<k>/gate-<H>.json.
 """
 
 # The guard below must stay verbatim (tests/syspath-guard.test.sh matches it)
@@ -44,13 +57,28 @@ sys.path[:] = [p for p in sys.path if p and os.path.isabs(p) and os.path.realpat
 
 import glob
 import hashlib
+import json
 import posixpath
 import re
 import shlex
+import signal
+import subprocess
+import tempfile
+import time
+from datetime import UTC, datetime
 
 import _flow_factory as ff
 import _flow_factory_git as fgit
+import _flow_factory_jobs as jobs
+import _flow_factory_sandbox as fsandbox
+import _flow_factory_schema as schema
 import _flow_factory_tiers as ftiers
+# launch.py and prepare.py import this module, and it needs their names
+# (launch_settings, RISK_CHECK_SECONDS, bootstrap_env): each is read from the
+# module at call time, so the import order does not matter.
+import _flow_factory_launch as flaunch
+import _flow_factory_prepare as fprepare
+from _journal_atomic import _atomic_write
 from _flow_factory_match import fold, path_matches  # path_matches is also re-exported for the engine
 
 RUNTIME_DIR = "<runtime dir>"
@@ -401,3 +429,350 @@ def prelaunch_check(fdir, job, paths, base_sha=None):
         return []
     view = fgit.main_view(fdir, job, paths, base_sha=base_sha)
     return protected_violations(fdir, job, paths, view, "launch")
+
+
+# ---------------------------------------------------------------- the gate run
+
+# The tail of each command's output the record points to.
+OUTPUT_TAIL = 64 * 1024
+
+
+class _Failed(Exception):
+    """The gate could not run: the stage fails with this detail."""
+
+
+def gate_definition(paths, job, base_sha):
+    """The gate's base and settings (design-step E-09): gate_settings at the
+    commit base_sha in the main checkout and the user file, with no fetch, so
+    a caller can read it while the clone's refs/remotes/origin/<base> has
+    moved. gate_def_ref is refs/remotes/origin/<base>@<B> and the blob id of
+    the settings file at B (or none), joined by a space."""
+    gs = ftiers.gate_settings(paths, base_sha)
+    return {"base_sha": base_sha, "commands": list(gs["commands"]), "timeout_seconds": gs["timeout_seconds"],
+            "protected_paths": list(gs["protected_paths"]), "blob": gs["blob"],
+            "gate_def_ref": f"refs/remotes/origin/{job.get('base')}@{base_sha} {gs['blob']}",
+            "problem": gs["problem"]}
+
+
+def definition_sha256(definition):
+    """sha256 of the canonical JSON of {commands, timeout_seconds,
+    protected_paths} (design-step E-09 step 2): the project file at B and the
+    user file both count."""
+    d = {k: definition[k] for k in ("commands", "timeout_seconds", "protected_paths")}
+    return hashlib.sha256(json.dumps(d, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def _now():
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _round(job):
+    r = job.get("round")
+    return r if isinstance(r, int) and not isinstance(r, bool) and r >= 0 else 0
+
+
+def _reusable(paths, job, jdir, head, base, dsha, interpreter):
+    """(path, record) of the pass record job.gate names when its head, base,
+    definition_sha256 and interpreter are this run's (E-09 step 2); None
+    otherwise, or when job.gate is null or names a file outside the job
+    folder."""
+    pointer = job.get("gate")
+    if not isinstance(pointer, dict) or not isinstance(pointer.get("record"), str):
+        return None
+    path = pointer["record"]
+    real = os.path.realpath(path)
+    if not os.path.isabs(path) or not real.startswith(os.path.realpath(jdir) + os.sep):
+        return None
+    try:
+        with open(real, encoding="utf-8") as f:
+            old = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(old, dict):
+        return None
+    if (old.get("head_sha"), old.get("base_sha"), old.get("definition_sha256"), old.get("interpreter"),
+            old.get("result")) != (head, base, dsha, interpreter, "pass"):
+        return None
+    return path, old
+
+
+def _goal_at(fdir, paths, job, head):
+    """(advisory checks, goal status, goal_hash_ok) from the job's goal file
+    at H, read in the main checkout (E-07, E-09 step 8). The checks are the
+    verification commands of its acceptance criteria, listed and never run.
+    goal_hash_ok is None while goal_freeze is null, else whether the file's
+    sha256 at H is the frozen one (False when H has no such file)."""
+    try:
+        rel = fgit.goal_path(fdir, job.get("goal_id"))
+    except fgit.GitFailed:
+        rel = None
+    data = None
+    if rel:
+        rc, out, _ = fgit.git_bytes(fdir, ["cat-file", "blob", f"{head}:{rel}"], paths.main)
+        data = out if rc == 0 else None
+    freeze = job.get("goal_freeze") if isinstance(job.get("goal_freeze"), dict) else None
+    hash_ok = None
+    if freeze is not None:
+        hash_ok = data is not None and hashlib.sha256(data).hexdigest() == freeze.get("sha256")
+    checks, status = [], None
+    if data is not None:
+        import yaml
+        try:
+            doc = yaml.safe_load(data.decode("utf-8"))
+        except (yaml.YAMLError, UnicodeDecodeError):
+            doc = None
+        if isinstance(doc, dict):
+            life = doc.get("lifecycle")
+            if isinstance(life, dict) and isinstance(life.get("status"), str):
+                status = life["status"]
+            obj = doc.get("objective")
+            items = obj.get("acceptance_criteria") if isinstance(obj, dict) else None
+            for item in items if isinstance(items, list) else []:
+                command = item.get("verification_command") if isinstance(item, dict) else None
+                if isinstance(command, str) and command:
+                    checks.append({"command": command, "run": False})
+    return checks, status, hash_ok
+
+
+def _gate_bin(paths, jdir, interpreter):
+    """J/gate-bin with python3 and python links to the recorded interpreter,
+    made again on every run (E-09 step 7)."""
+    gbin = os.path.join(jdir, "gate-bin")
+    jobs._ensure(paths, gbin)
+    for name in ("python3", "python"):
+        link = os.path.join(gbin, name)
+        if os.path.lexists(link):
+            os.unlink(link)
+        os.symlink(interpreter, link)
+    return gbin
+
+
+def _risk(paths, job, rdir, head, base, files, on_child):
+    """flow-risk-check.sh --files-from J/round-<k>/gate-files-<H>.txt
+    --settings-ref <B>, cwd the main checkout, in a process group of its own
+    that on_child names in the lease, stopped at RISK_CHECK_SECONDS (E-09
+    step 6). Returns {level, high, reason, files}; raises _Failed
+    risk_check_failed for a time-out, a non-zero exit or no RISK= line."""
+    listed = os.path.join(rdir, f"gate-files-{head}.txt")
+    _atomic_write(listed, "".join(f + "\n" for f in files))
+    env = {k: v for k, v in os.environ.items() if k not in ("FLOW_TIER_DIR", "FLOW_TIER_CALL")}
+    limit = flaunch.RISK_CHECK_SECONDS
+    with tempfile.TemporaryFile() as out:
+        proc = subprocess.Popen([os.path.join(ff.BIN_DIR, "flow-risk-check.sh"), "--files-from", listed,
+                                 "--settings-ref", base], cwd=paths.main, env=env, stdin=subprocess.DEVNULL,
+                                stdout=out, stderr=subprocess.DEVNULL, start_new_session=True)
+        timed_out = False
+        try:
+            if on_child is not None:
+                on_child(proc.pid)
+            try:
+                rc = proc.wait(timeout=limit)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+                proc.wait()
+        finally:
+            if on_child is not None:
+                on_child(None)
+        if timed_out:
+            raise _Failed(f"risk_check_failed timeout={limit}")
+        if rc != 0:
+            raise _Failed(f"risk_check_failed exit={rc}")
+        out.seek(0)
+        text = out.read().decode("utf-8", "replace")
+    level, reasons = None, []
+    for line in text.splitlines():
+        if line.startswith("RISK="):
+            level = line[5:].strip()
+        elif line.startswith(("REASON=", "RISK_FILE=")):
+            reasons.append(line.split("=", 1)[1])
+    if level not in ("high", "normal", "unknown"):
+        raise _Failed("risk_check_failed no_risk_line")
+    # RISK=unknown counts as high, as at the spec stage (E-09 step 6).
+    return {"level": level, "high": level != "normal", "reason": "; ".join(reasons) or None, "files": files}
+
+
+def _not_run(commands):
+    return [{"command": c, "run": False, "exit": None, "seconds": None, "timed_out": False, "output": None}
+            for c in commands]
+
+
+def _sandbox(paths, job, record, env):
+    """Step 5: the worker sandbox settings, the runner, and the runner's
+    self-test in the commands' own environment; (settings, runner), or
+    _Failed sandbox_unavailable."""
+    try:
+        settings = flaunch.launch_settings(paths, job, record)
+    except ff.Refused as r:
+        raise _Failed(f"sandbox_unavailable {r}")
+    runner = fsandbox.find_runner(os.environ.get("PATH", ""))
+    test = fsandbox.self_test(settings, runner, env=env)
+    if test != "ok":
+        raise _Failed(f"sandbox_unavailable self_test={test}")
+    return settings, runner
+
+
+def _commands(job, rdir, head, definition, deadline, settings, runner, env, on_child, clock):
+    """Step 7: each command under fsandbox.run in the clone, stopping at the
+    first failure. The time each command may take is the time left before
+    the run deadline, or gate.timeoutSeconds when that is set and smaller.
+    Returns (command entries, failed). Raises _Failed gate_timeout
+    command=<i> when the deadline passed before command i or stopped it."""
+    per = definition["timeout_seconds"]
+    commands = definition["commands"]
+    entries = []
+    for i, command in enumerate(commands, 1):
+        remaining = deadline - clock()
+        if remaining <= 0:
+            raise _Failed(f"gate_timeout command={i}")
+        by_command = per is not None and per <= remaining
+        limit = per if by_command else remaining
+        start = clock()
+        res = fsandbox.run(command, settings, job["worktree"], env, limit, runner, on_child)
+        seconds = round(max(clock() - start, 0.0), 3)
+        if res.problem == "timeout" and not by_command:
+            raise _Failed(f"gate_timeout command={i}")
+        if res.problem not in (None, "timeout"):
+            raise _Failed(f"sandbox_unavailable command={i} {res.problem}")
+        output = os.path.join(rdir, f"gate-{head}-{i}.out")
+        tail = res.output.encode("utf-8", "replace")[-OUTPUT_TAIL:]
+        _atomic_write(output, tail.decode("utf-8", "replace"))
+        timed_out = res.problem == "timeout"
+        entries.append({"command": command, "run": True, "exit": None if timed_out else res.exit,
+                        "seconds": seconds, "timed_out": timed_out, "output": output})
+        if timed_out or res.exit != 0:
+            return entries + _not_run(commands[i:]), True
+    return entries, False
+
+
+def _error(detail):
+    return {"outcome": "error", "terminal_reason": detail.split(" ", 1)[0], "detail": detail, "gate": None}
+
+
+def _cannot_detail(e):
+    text = str(e)
+    if text.startswith("cannot_check "):
+        text = text[len("cannot_check "):]
+    return f"{'fetch_failed' if e.cause == 'fetch' else 'git_failed'} {text}"
+
+
+def gate_run(paths, job, record, deadline, lock=None, on_child=None, clock=time.monotonic):
+    """The gate (design-step E-09 steps 1-10), for the launcher of a gate
+    directive. deadline is on clock's scale: the directive's started time
+    plus its timeout_seconds. lock (a context-manager callable) is held only
+    around the copy of the clone's HEAD and the read of H, and around the
+    record write; never across a fetch, the risk check or a command.
+    on_child(pid or None) is told of the risk check's and each command's
+    process group. Returns {"outcome", "terminal_reason", "detail", "gate"}:
+    completed with the record in gate (pass, fail, protected,
+    gate_commands_missing, detail the reason when the settings could not be
+    read), or error with the detail of why the gate could not run."""
+    fdir = paths.fdir
+    try:
+        return _gate(paths, fdir, job, record, deadline, lock, on_child, clock)
+    except _Failed as e:
+        return _error(str(e))
+    except ff.CannotCheck as e:
+        return _error(_cannot_detail(e))
+    except ff.Refused as r:
+        # A job folder the gate cannot make or use (jobs._ensure,
+        # _real_folder): the gate could not run.
+        return _error(str(r))
+
+
+def _gate(paths, fdir, job, record, deadline, lock, on_child, clock):
+    import contextlib
+    hold = lock if lock is not None else contextlib.nullcontext
+    jdir = jobs.job_dir(paths, job["issue"])
+    k = _round(job)
+    rdir = os.path.join(jdir, f"round-{k}")
+    interpreter = record.get("interpreter") if isinstance(record, dict) else None
+    if not isinstance(interpreter, str) or not os.path.isabs(interpreter):
+        raise _Failed("interpreter_missing")
+
+    # 1. The view: B and H read in the main checkout.
+    view = fgit.main_view(fdir, job, paths, lock=lock)
+    if "clone_config" in view:
+        file, key = view["clone_config"]
+        raise _Failed(f"clone_config_changed file={file} key={key}")
+    base, head = view["base_sha"], view["head_sha"]
+    merge_base, changes = _committed(fdir, paths.main, base, head)
+    files = [os.fsdecode(raw) for _, _, _, raw in changes]
+    definition = gate_definition(paths, job, base)
+    dsha = definition_sha256(definition)
+    advisory, goal_status, goal_hash_ok = _goal_at(fdir, paths, job, head)
+    rec = {"head_sha": head, "base_sha": base, "merge_base": merge_base,
+           "gate_def_ref": definition["gate_def_ref"], "interpreter": interpreter, "commands": [],
+           "advisory_checks": advisory, "protected_violations": [], "goal_status": goal_status,
+           "goal_hash_ok": goal_hash_ok, "diff_risk": None, "timeout_seconds": definition["timeout_seconds"],
+           "round": k, "ran_at": None, "reused_from": None, "definition_sha256": dsha, "result": None}
+    reason = None
+
+    # 2. Reuse of the pass record job.gate names.
+    old = _reusable(paths, job, jdir, head, base, dsha, interpreter)
+
+    # 3. The settings and the protected check.
+    problem = definition["problem"]
+    findings = None
+    if isinstance(problem, str) and problem.startswith("unreadable"):
+        reason = problem
+        rec["result"] = "gate_commands_missing"
+    else:
+        try:
+            findings = protected_violations(fdir, job, paths, view, "gate")
+        except ff.CannotCheck as e:
+            if e.cause != "settings":
+                raise
+            reason = _cannot_detail(e).split(" ", 1)[1]
+            rec["result"] = "gate_commands_missing"
+    if findings:
+        rec["protected_violations"] = findings
+        rec["commands"] = _not_run(definition["commands"])
+        rec["result"] = "protected"
+    elif rec["result"] is None and old is not None:
+        path, prior = old
+        rec["commands"] = prior.get("commands") or []
+        rec["diff_risk"] = prior.get("diff_risk")
+        rec["reused_from"] = path
+        rec["result"] = "pass"
+    elif rec["result"] is None and not definition["commands"]:
+        # 4. No command list.
+        rec["result"] = "gate_commands_missing"
+    elif rec["result"] is None:
+        jobs._ensure(paths, rdir)
+        gbin = _gate_bin(paths, jdir, interpreter)
+        state = os.path.join(os.path.dirname(job["io_dir"]), "state")
+        jobs._real_folder(state)
+        env = fprepare.bootstrap_env(paths, job, record, state)
+        env["PATH"] = gbin + os.pathsep + env.get("PATH", "")
+        # 5. The sandbox self-test, 6. the diff risk, 7. the commands.
+        settings, runner = _sandbox(paths, job, record, env)
+        rec["diff_risk"] = _risk(paths, job, rdir, head, base, files, on_child)
+        rec["commands"], failed = _commands(job, rdir, head, definition, deadline, settings, runner, env,
+                                            on_child, clock)
+        rec["result"] = "fail" if failed else "pass"
+
+    # 9. The re-check, when commands ran or a record was reused.
+    if rec["reused_from"] is not None or any(c["run"] for c in rec["commands"]):
+        again = fgit.main_view(fdir, job, paths, base_sha=base, lock=lock)
+        if "clone_config" in again:
+            file, key = again["clone_config"]
+            rec["protected_violations"] = [{"path": file, "change": key, "set": "clone_config", "when": "gate"}]
+            rec["result"] = "protected"
+        elif again["head_sha"] != head:
+            rec["protected_violations"] = [{"path": "HEAD", "change": f"{head[:12]}->{again['head_sha'][:12]}",
+                                            "set": "head_moved", "when": "gate"}]
+            rec["result"] = "protected"
+
+    # 10. The record.
+    rec["ran_at"] = _now()
+    errors = schema.validate(rec, jobs.DIRECTIVE_SCHEMA, "gate_record")
+    if errors:
+        raise _Failed(f"record_invalid {errors[0]}")
+    with hold():
+        jobs._ensure(paths, rdir)
+        _atomic_write(os.path.join(rdir, f"gate-{head}.json"), json.dumps(rec, sort_keys=True, indent=2) + "\n")
+    return {"outcome": "completed", "terminal_reason": None, "detail": reason, "gate": rec}
