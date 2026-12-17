@@ -37,7 +37,10 @@ It does, in a small way, the parts of Claude Code the platform probes read:
     -p has no one to ask), TaskCompleted, Stop and SessionEnd, each given its
     JSON input on stdin with CLAUDE_PLUGIN_ROOT and CLAUDE_PROJECT_DIR set;
   - --disallowedTools rules Bash(<prefix>:*), Bash(<command>), Edit(<glob>)
-    and Write(<glob>), globs relative to the working directory; a Write or
+    and Write(<glob>), globs relative to the working directory and matched
+    with the engine's path_matches (a copy of bin/_flow_factory_match.py
+    beside this file, loaded by its path); an Edit rule also refuses a
+    Write; a Write or
     Edit outside the working directory and the --add-dir directories is
     refused;
   - --session-id, --resume (the steps not yet made continue; the prompt is
@@ -193,6 +196,7 @@ a scenario runs reaches a network.
                          containing the text
 """
 import fnmatch
+import importlib.util
 import json
 import os
 import re
@@ -201,6 +205,22 @@ import sys
 import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _load_matcher():
+    """path_matches from the copy of the engine's bin/_flow_factory_match.py
+    beside this file (design-step E-17), loaded by its path: under python3
+    -I this file's own folder is not on sys.path, so a plain import would
+    not find it. Every place that installs this stand-in copies the matcher
+    beside it; a missing copy fails every run, which names the place."""
+    path = os.path.join(HERE, "_flow_factory_match.py")
+    spec = importlib.util.spec_from_file_location("_flow_factory_match", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.path_matches
+
+
+path_matches = _load_matcher()
 VALUE_FLAGS = {"--setting-sources", "--mcp-config", "--output-format", "--max-turns", "--max-budget-usd",
                "--permission-prompts", "--permission-mode", "--model", "--session-id", "--resume", "-r",
                "--settings", "--allowedTools", "--allowed-tools", "--tools"}
@@ -354,7 +374,10 @@ class Session:
             m = re.fullmatch(r"(Edit|Write)\((.*)\)", r)
             if not m:
                 continue
-            if m.group(1) in ("Edit", tool) and fnmatch.fnmatch(rel, m.group(2).removeprefix("./")):
+            # The engine's matcher: * does not cross /, **/ matches no
+            # folder too, and case and Unicode form are folded, as the
+            # engine reads the same rules.
+            if m.group(1) in ("Edit", tool) and path_matches(m.group(2).removeprefix("./"), rel):
                 return True
         return False
 

@@ -297,6 +297,9 @@ fe_new() {
   mkdir -p "$E2E_BIN/fe-gh"
   cp "$FE_FIXTURES/worker/claude" "$E2E_BIN/claude"
   cp "$FE_FIXTURES/platform/claude_platform.py" "$E2E_BIN/claude_platform.py"
+  # The stand-in matches --disallowedTools file rules with the engine's
+  # matcher, loaded from a copy beside it (design-step E-17).
+  cp "${E2E_ACTIVE_PLUGIN:-$E2E_PLUGIN_DIR}/bin/_flow_factory_match.py" "$E2E_BIN/_flow_factory_match.py"
   cp "$FE_FIXTURES/../goal/valid.yaml" "$E2E_BIN/goal-template.yaml"
   # The sandbox runner a worker launch's self-test finds by name on the PATH
   # (plan 1c B8 step 5), in its normal mode; fe_sandbox_runner changes it.
@@ -1111,6 +1114,7 @@ fe_worker_says() {
   local hooks="" k
   cp "$FE_FIXTURES/worker/claude" "$E2E_BIN/claude"
   cp "$FE_FIXTURES/platform/claude_platform.py" "$E2E_BIN/claude_platform.py"
+  cp "${E2E_ACTIVE_PLUGIN:-$E2E_PLUGIN_DIR}/bin/_flow_factory_match.py" "$E2E_BIN/_flow_factory_match.py"
   # The goal file the stand-in's default build outputs write is made from
   # it (a plugin copy made by e2e_copy_plugin holds no tests/).
   cp "$FE_FIXTURES/../goal/valid.yaml" "$E2E_BIN/goal-template.yaml"
