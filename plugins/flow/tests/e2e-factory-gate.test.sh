@@ -2098,11 +2098,13 @@ gn_setup() {
     || _e2e_result fail "gn_setup: the base commit"
   GA_F=$(fe_factory_dir)
   mkdir -p "$GA_F" && printf '*\n' > "$GA_F/.gitignore"
+  # The origin first: fe_world_new writes remote.origin.gh-resolved, which
+  # makes a remote section that fe_origin_local could then not add.
+  fe_origin_local
+  fe_record
   fe_world_new flow-e2e-engine flow-e2e/scratch
   fe_gh --version 'gh version 2.101.0 (2026-09-15)'
   fe_world_issue 7 "Add a port setting" "The service needs a port setting."
-  fe_origin_local
-  fe_record
   fe_enable
   gr_user '.flow.factory.syncIntervalSeconds = 0'
   fe_job 7 "$2" "d['vouch_at'] = '2026-11-16T00:00:00Z'
