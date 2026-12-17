@@ -127,7 +127,9 @@ ${2:-}"
   fe_job_clone 7
   SP_F=$(fe_factory_dir); SP_J="$SP_F/jobs/issue-7"
   SP_WT=$(jq -r .worktree "$SP_J/job.json")
-  printf '%s\n' '{"default_unbuilt": false}' > "$E2E_DIR/seam.json"
+  # The prelaunch and pre-push checks are given as passing (design-step
+  # E-19): these jobs have a clone but no origin to fetch the base from.
+  printf '%s\n' '{"default_unbuilt": false, "built_inputs": {"prelaunch_protected_failed": false}, "derived_inputs": {"prepush_fails": false}}' > "$E2E_DIR/seam.json"
   SP_FIX="$E2E_DIR/seam.json"
 }
 
@@ -840,7 +842,7 @@ sp_built "d['state'] = 'review'
 $SP_APPROVED"
 SP_D2="A spec the review changed."
 sp_spec_commit "$SP_D2" "$SP_CRIT" "$SP_DES"
-printf '%s\n' '{"default_unbuilt": false, "unbuilt": {"*": {"escalated": true}}}' > "$E2E_DIR/seam.json"
+printf '%s\n' '{"default_unbuilt": false, "unbuilt": {"*": {"escalated": true}}, "built_inputs": {"prelaunch_protected_failed": false}, "derived_inputs": {"prepush_fails": false}}' > "$E2E_DIR/seam.json"
 sp_event review
 sp_next
 e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
@@ -862,7 +864,7 @@ $SP_APPROVED"
 SP_C2="$SP_CRIT
 - [ ] beta works"
 sp_spec_commit "$SP_SPEC" "$SP_C2" "$SP_DES"
-printf '%s\n' '{"default_unbuilt": false, "derived_inputs": {"prepush_fails": true}}' > "$E2E_DIR/seam.json"
+printf '%s\n' '{"default_unbuilt": false, "derived_inputs": {"prepush_fails": true}, "built_inputs": {"prelaunch_protected_failed": false}}' > "$E2E_DIR/seam.json"
 sp_event rework
 sp_next
 e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"

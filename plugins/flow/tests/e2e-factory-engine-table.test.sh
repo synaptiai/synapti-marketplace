@@ -35,13 +35,16 @@
 #   TB14 a 1b fact stays unbuilt, falls back to a guessed value without its
 #        input, or a job-computed one ignores baseline_pending, the round
 #        setting, the park reason or the pending foreign head (R91, R100)
-#   TB15 a seam still supplies a 1b fact or confirm_keys (R12, R29)
+#   TB15 a seam still supplies a 1b or 1e fact, confirm_keys or a gate body
+#        (R12, R29, design-step E-19)
 #   TB16 blocking_write_confirm is taken from the seam or guessed instead of
 #        asked of ctx.confirm_writes with the winner's writes
-#   TB17 the push rows lose the pre-push order or the 1e texts are run
+#   TB17 the push rows lose the pre-push order, skip ctx.prepush, or the 1e
+#        push texts are run
 #   TB18 a 1b job handler ignores ctx.sync, acts in rebuild, or leaves a value
 #        out of the transition line's fields (R94, R36)
-#   TB19 a 1b text is left deferred or given the wrong handler
+#   TB19 a 1b text is left deferred or given the wrong handler; the review
+#        carry-over texts are left in 1e
 #   TB20 a handler that reads the issue sync sits in a pair that reads no
 #        issue fact, so it could run in a pass with no sync (R88)
 #   TB21 a settings number outside its schema bound is used as written:
@@ -374,7 +377,7 @@ e2e_expect_line "problem: row 21 effect not classified: teleport the job"
 _flow_test_begin "factory table: outside the seam, a pair that reads an unbuilt fact is Blocked (TB8)"
 fe_new tb8-fence
 e2e_repo main
-e2e_describe "build, launch_due with no seam: Blocked on the first unbuilt fact in sorted order of the facts the pair reads, computed here from the table and the 1a, 1b, 1c and 1d built lists, not from the evaluator"
+e2e_describe "build, launch_due with no seam: Blocked on the first unbuilt fact in sorted order of the facts the pair reads, computed here from the table and the 1a, 1b, 1c, 1d and 1e built lists, not from the evaluator"
 read -r -d '' TB_CODE <<'PY' || true
 BUILT_1A = {'probes_stale', 'group_gone', 'orphan_group_alive', 'attempts_exhausted', 'slot_free', 'slot_available',
             'tree_dirty', 'clone_config_changed', 'unvouched_session_action', 'build_started', 'blocked_before_spec',
@@ -390,7 +393,10 @@ BUILT_1C = {'interactive_presence', 'held_question', 'executor_can_confirm', 'fa
 # The five facts plan W3-2 builds (design-step D-09, D-17, D-18, D-34).
 BUILT_1D = {'spec_approval_required', 'spec_change_needs_approval', 'approval_matches_current',
             'spec_rounds_exhausted', 'build_criteria_changed'}
-BUILT_1A = BUILT_1A | BUILT_1B | BUILT_1C | BUILT_1D
+# The six facts design-step E-19 builds in 1e (E-08, E-10).
+BUILT_1E = {'protected_change', 'gate_commands_missing', 'gate_pass', 'diff_risk_needs_approval', 'gate_at_head',
+            'prelaunch_protected_failed'}
+BUILT_1A = BUILT_1A | BUILT_1B | BUILT_1C | BUILT_1D | BUILT_1E
 c = checker('build')
 state, event = 'build', 'launch_due'
 rows = [r for r in DATA['rows'] if state in r['from'] and r['event'] == event]
@@ -422,7 +428,7 @@ e2e_expect_line "no seam: Blocked fact=cost_cap_reached phase=1g missing=False"
 _flow_test_begin "factory table: outside the seam, a winner that makes a blocking write is Blocked on its derived input (TB8)"
 fe_new tb8-write-fence
 e2e_repo main
-e2e_describe "approve, stage_failed reads only built facts: with attempts exhausted row 43a wins with false and writes the undo of ready, so the confirm input decides: confirm_writes returning issueUpdate gives row 40x (T:40x, precedence 30), returning none gives 43a, and no confirm_writes is a caller defect (FactUnavailable); with attempts left row 39 (no writes) wins and confirm_writes is never asked. open_pr, stage_succeeded's winner pushes, so the pre-push input (1e) blocks it before any confirm input is asked. Under a seam that gives no derived input, the pre-push check passes and confirm_writes returns none, so row 21 wins; a seam that gives no value for an unbuilt fact the pair reads blocks it. creation_allowed is built: no callable is FactUnavailable, true gives row 1, false no move, with or without a seam, and a seam naming it is refused"
+e2e_describe "approve, stage_failed reads only built facts: with attempts exhausted row 43a wins with false and writes the undo of ready, so the confirm input decides: confirm_writes returning issueUpdate gives row 40x (T:40x, precedence 30), returning none gives 43a, and no confirm_writes is a caller defect (FactUnavailable); with attempts left row 39 (no writes) wins and confirm_writes is never asked. open_pr, stage_succeeded's winner pushes, so the pre-push input decides before any confirm input is asked: with no seam value it is ctx.prepush (design-step E-13), so a Context without one is a caller defect (FactUnavailable), one returning true gives row 21f, and one returning false with confirm_writes returning none gives row 21; the same under a seam that gives no derived input; a seam that gives no value for an unbuilt fact the pair reads blocks it. creation_allowed is built: no callable is FactUnavailable, true gives row 1, false no move, with or without a seam, and a seam naming it is refused"
 read -r -d '' TB_CODE <<'PY' || true
 def attempt(label, fn):
     try:
@@ -436,12 +442,18 @@ for ex in (True, False):
         ctx = T.Context(built={'attempts_exhausted': lambda ex=ex: ex, 'tree_dirty': lambda: False}, confirm_writes=cw)
         attempt('approve attempts_exhausted=%s confirm=%s: ' % (ex, name),
                 lambda ctx=ctx: T.choose(TAB, job('approve'), 'stage_failed', ctx))
-print('open_pr: ' + show(T.choose(TAB, job('open_pr'), 'stage_succeeded', T.Context(built={}))))
+attempt('open_pr no prepush: ', lambda: T.choose(TAB, job('open_pr'), 'stage_succeeded', T.Context(built={})))
+for fails in (True, False):
+    print('open_pr prepush=%s: ' % fails + show(T.choose(TAB, job('open_pr'), 'stage_succeeded', T.Context(
+        built={}, confirm_writes=lambda writes: [], prepush=lambda fails=fails: fails))))
 T.set_seam({'unbuilt': {}})
+attempt('seam without derived inputs or prepush: ', lambda: T.choose(
+    TAB, job('open_pr'), 'stage_succeeded', T.Context(built={}, confirm_writes=lambda writes: [])))
 print('seam without derived inputs: ' + show(T.choose(TAB, job('open_pr'), 'stage_succeeded',
-                                                      T.Context(built={}, confirm_writes=lambda writes: []))))
+                                                      T.Context(built={}, confirm_writes=lambda writes: [],
+                                                                prepush=lambda: False))))
 attempt('seam without derived inputs or confirm_writes: ',
-        lambda: T.choose(TAB, job('open_pr'), 'stage_succeeded', T.Context(built={})))
+        lambda: T.choose(TAB, job('open_pr'), 'stage_succeeded', T.Context(built={}, prepush=lambda: False)))
 print('seam without the fact: ' + show(T.choose(TAB, job('build'), 'launch_due', T.Context(built={}))))
 for seam in (None, {'unbuilt': {}}):
     T.set_seam(seam)
@@ -468,7 +480,10 @@ e2e_expect_line "approve attempts_exhausted=True confirm=absent: FactUnavailable
 e2e_expect_line "approve attempts_exhausted=False confirm=issueUpdate: Winner row=39 to=None stay=True"
 e2e_expect_line "approve attempts_exhausted=False confirm=none: Winner row=39 to=None stay=True"
 e2e_expect_line "approve attempts_exhausted=False confirm=absent: Winner row=39 to=None stay=True"
-e2e_expect_line "open_pr: Blocked fact=prepush_protected_failed phase=1e missing=False"
+e2e_expect_line "open_pr no prepush: FactUnavailable"
+e2e_expect_line "open_pr prepush=True: Winner row=21f to=needs_human stay=False"
+e2e_expect_line "open_pr prepush=False: Winner row=21 to=gate stay=False"
+e2e_expect_line "seam without derived inputs or prepush: FactUnavailable"
 e2e_expect_line "seam without derived inputs: Winner row=21 to=gate stay=False"
 e2e_expect_line "seam without derived inputs or confirm_writes: FactUnavailable"
 e2e_expect_line "seam without the fact: Blocked fact=cost_cap_reached phase=1g missing=True"
@@ -726,7 +741,7 @@ e2e_expect_line "R100 no untrusted_edit callable: FactUnavailable"
 _flow_test_begin "factory table: a seam naming a 1b fact or confirm_keys is refused (TB15, R12, R29)"
 fe_new tb15-seam-refusals
 e2e_repo main
-e2e_describe "set_seam with each of the 16 facts that phase 1b builds in unbuilt raises SeamRefused provider=built (R12; plan 1.3); derived_inputs with confirm_keys, empty or not, raises SEAM_REFUSED=blocking_write_confirm provider=derived (R29; plan B13 step 3); prepush_fails alone is still accepted (1e)"
+e2e_describe "set_seam with each of the 16 facts that phase 1b builds in unbuilt raises SeamRefused provider=built (R12; plan 1.3); derived_inputs with confirm_keys, empty or not, raises SEAM_REFUSED=blocking_write_confirm provider=derived (R29; plan B13 step 3); prepush_fails alone is still accepted (design-step E-13); each of the six facts phase 1e builds in unbuilt raises provider=built, prelaunch_protected_failed is accepted under built_inputs and another 1e fact there is refused, and the body directive:gate is refused (design-step E-19)"
 read -r -d '' TB_CODE <<'PY' || true
 B1B = ('issue_changed', 'untrusted_edit', 'needs_info_answer', 'untrusted_needs_info_answer', 'intake_rounds_exhausted',
        'cancel_signal', 'untrusted_close', 'via_comment', 'retry_by_triage_only', 'tier_confirm_blocking',
@@ -750,6 +765,23 @@ for derived in ({'confirm_keys': []}, {'confirm_keys': ['push'], 'prepush_fails'
         print('accepted ' + json.dumps(derived, sort_keys=True))
     except T.SeamRefused as e:
         print(json.dumps(derived, sort_keys=True) + ' ' + e.line)
+B1E = ('protected_change', 'gate_commands_missing', 'gate_pass', 'diff_risk_needs_approval', 'gate_at_head',
+       'prelaunch_protected_failed')
+lines = set()
+for f in B1E:
+    try:
+        T.set_seam({'unbuilt': {'*': {f: False}}})
+        lines.add('accepted')
+    except T.SeamRefused as e:
+        lines.add(e.line.replace(f, '<fact>'))
+print('1e facts: ' + ','.join(sorted(lines)))
+for seam in ({'built_inputs': {'prelaunch_protected_failed': True}}, {'built_inputs': {'gate_pass': True}},
+             {'bodies': {'directive:gate': 'succeeded'}}):
+    try:
+        T.set_seam(seam)
+        print('accepted ' + json.dumps(seam, sort_keys=True))
+    except T.SeamRefused as e:
+        print(json.dumps(seam, sort_keys=True) + ' ' + e.line)
 PY
 tb_py "$TB_CODE"
 e2e_expect_line "1b facts: SEAM_REFUSED=<fact> provider=built"
@@ -757,6 +789,10 @@ e2e_expect_line "SEAM_REFUSED=untrusted_edit provider=built"
 e2e_expect_line '{"confirm_keys": []} SEAM_REFUSED=blocking_write_confirm provider=derived'
 e2e_expect_line '{"confirm_keys": ["push"], "prepush_fails": true} SEAM_REFUSED=blocking_write_confirm provider=derived'
 e2e_expect_line 'accepted {"prepush_fails": true}'
+e2e_expect_line "1e facts: SEAM_REFUSED=<fact> provider=built"
+e2e_expect_line 'accepted {"built_inputs": {"prelaunch_protected_failed": true}}'
+e2e_expect_line '{"built_inputs": {"gate_pass": true}} SEAM_REFUSED=gate_pass provider=built'
+e2e_expect_line '{"bodies": {"directive:gate": "succeeded"}} SEAM_REFUSED=bodies:directive:gate provider=built'
 
 _flow_test_begin "factory table: blocking_write_confirm comes from ctx.confirm_writes, with or without a seam (TB16, AC8)"
 fe_new tb16-confirm-writes
@@ -791,14 +827,15 @@ done
 _flow_test_begin "factory table: the push rows keep the 1e push texts deferred and ask confirm_writes after the pre-push check (TB17)"
 fe_new tb17-push-rows
 e2e_repo main
-e2e_describe "rows 21 (open_pr), 30 (rework) and 34 (resolve) on stage_succeeded with a callable that gives spec_change_needs_approval false (built in 1d), a seam with no unbuilt value and no prepush_fails, with confirm_writes returning none: each row wins, confirm_writes is asked with the row's writes (T:21, T:30, T:34), and apply lists push, the PR create or edit and the PR record in effects_deferred with phase 1e (plan B13 table, Q11); with no seam open_pr is Blocked on the pre-push input (1e) and confirm_writes is not asked"
+e2e_describe "rows 21 (open_pr), 30 (rework) and 34 (resolve) on stage_succeeded with a callable that gives spec_change_needs_approval false (built in 1d), a seam with no unbuilt value and no prepush_fails, a ctx.prepush returning false (design-step E-13) and confirm_writes returning none: each row wins, confirm_writes is asked with the row's writes (T:21, T:30, T:34), and apply lists push, the PR create or edit and the PR record in effects_deferred with phase 1e (plan B13 table, Q11); with no seam and a ctx.prepush returning true open_pr takes row 21f and confirm_writes is not asked"
 read -r -d '' TB_CODE <<'PY' || true
 TEXTS = ('push', 'create the draft PR (prCreate) or edit its body (issueUpdate)', 'record the PR number and head')
 for row, state in (('21', 'open_pr'), ('30', 'rework'), ('34', 'resolve')):
     T.set_seam({'unbuilt': {'*': {}}})
     asked = []
     ctx = T.Context(built={'spec_change_needs_approval': lambda: False},
-                    confirm_writes=lambda w: asked.append(list(w)) or [], now='2026-11-16T00:00:00Z')
+                    confirm_writes=lambda w: asked.append(list(w)) or [], now='2026-11-16T00:00:00Z',
+                    prepush=lambda: False)
     d = T.choose(TAB, job(state), 'stage_succeeded', ctx)
     new, line, run, deferred = T.apply(TAB, job(state), d, ctx)
     print('%s: %s asked=%s' % (row, show(d), json.dumps(asked)))
@@ -806,7 +843,8 @@ for row, state in (('21', 'open_pr'), ('30', 'rework'), ('34', 'resolve')):
 T.set_seam(None)
 asked = []
 print('open_pr no seam: ' + show(T.choose(TAB, job('open_pr'), 'stage_succeeded',
-                                          T.Context(built={}, confirm_writes=lambda w: asked.append(w) or []))) + ' asked=%d' % len(asked))
+                                          T.Context(built={}, confirm_writes=lambda w: asked.append(w) or [],
+                                                    prepush=lambda: True))) + ' asked=%d' % len(asked))
 PY
 tb_py "$TB_CODE"
 e2e_expect_line '21: Winner row=21 to=gate stay=False asked=[["push", "PR create or edit"]]'
@@ -815,7 +853,7 @@ e2e_expect_line '30: Winner row=30 to=gate stay=False asked=[["push", "resolutio
 e2e_expect_line '30 deferred=[["push", "1e"]]'
 e2e_expect_line '34: Winner row=34 to=gate stay=False asked=[["push"]]'
 e2e_expect_line '34 deferred=[["push", "1e"]]'
-e2e_expect_line "open_pr no seam: Blocked fact=prepush_protected_failed phase=1e missing=False asked=0"
+e2e_expect_line "open_pr no seam: Winner row=21f to=needs_human stay=False asked=0"
 
 _flow_test_begin "factory table: the 1b job handlers set their fields from ctx.sync and write them into the line's fields (TB18, R94, R36)"
 fe_new tb18-job-handlers
@@ -919,7 +957,7 @@ e2e_expect_line "rebuild-shaped calls: 11 texts, 11 unchanged"
 _flow_test_begin "factory table: every text of phase 1b is disposed of as plan B13's table says (TB19)"
 fe_new tb19-effect-disposition
 e2e_repo main
-e2e_describe "the 41 texts of the old ('deferred', '1b') group: 38 handled by the named handler and 3 moved to phase 1e (plan B13 table, Q11); the four job handlers are in JOB_HANDLERS and the nine caller handlers in CALLER_HANDLERS; no ('deferred', '1b') group is left in the module source (a grep, no jq)"
+e2e_describe "the 41 texts of the old ('deferred', '1b') group: 38 handled by the named handler and 3 moved to phase 1e (plan B13 table, Q11); the two review carry-over texts deferred to 1g (user answer q-20261215T115823Z-86fc61, design-step E-19); the four job handlers are in JOB_HANDLERS and the nine caller handlers in CALLER_HANDLERS; no ('deferred', '1b') group is left in the module source (a grep, no jq)"
 read -r -d '' TB_CODE <<'PY' || true
 WANT = {
     'pr_close': ['close a factory PR through the outbox', 'close any PR through the outbox'],
@@ -952,6 +990,8 @@ n = sum(len(v) for v in WANT.values())
 ok = sum(T.EFFECTS.get(t) == ('handled', h) for h, ts in WANT.items() for t in ts)
 print('handled as planned: %d of %d' % (ok, n))
 print('moved to 1e: %d of %d' % (sum(T.EFFECTS.get(t) == ('deferred', '1e') for t in MOVED), len(MOVED)))
+CARRY = ['no review carry-over', 'carry the review when the carry-over rule holds']
+print('carry-over: ' + ','.join('%s %s' % T.EFFECTS.get(t, ('none', '-')) for t in CARRY))
 print('job handlers: %s' % all(h in T.JOB_HANDLERS for h in ('intent_clear', 'baseline', 'revouch', 'pending_keys')))
 print('caller handlers: %s' % all(h in T.CALLER_HANDLERS for h in ('pr_close', 'answer', 'notice', 'refuse_note', 'issue_md',
                                                                     'intake_record', 'hold_intent', 'write', 'replay')))
@@ -960,6 +1000,7 @@ PY
 tb_py "$TB_CODE"
 e2e_expect_line "handled as planned: 38 of 38"
 e2e_expect_line "moved to 1e: 3 of 3"
+e2e_expect_line "carry-over: deferred 1g,deferred 1g"
 e2e_expect_line "job handlers: True"
 e2e_expect_line "caller handlers: True"
 e2e_expect_line "deferred 1b texts=0"

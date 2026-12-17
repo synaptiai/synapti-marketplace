@@ -948,7 +948,7 @@ fe_new ex-s12-approve
 ex_jobs_base
 fe_job 7 approve "d['vouch_at'] = '2026-11-16T00:00:00Z'; d['build_started'] = True"
 ex_tier '.tiers.issueUpdate = "confirm"'
-printf '%s\n' '{"default_unbuilt": false, "unbuilt": {"*": {"automerge_enabled": true}}}' > "$E2E_DIR/approve.json"
+printf '%s\n' '{"default_unbuilt": false, "unbuilt": {"*": {"automerge_enabled": true}}, "built_inputs": {"prelaunch_protected_failed": false}, "derived_inputs": {"prepush_fails": false}}' > "$E2E_DIR/approve.json"
 e2e_describe "job 7 in approve, launch due, tiers.issueUpdate confirm; the seam gives automerge_enabled true and the other unbuilt facts false; session s1 in default mode; next --executor interactive below s1"
 ex_e s1 default interactive "$E2E_DIR/approve.json"
 e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR $E2E_OUT)"
@@ -2294,7 +2294,7 @@ e2e_expect_no_out question_unknown
 # facts of a sync, so every pass syncs (syncIntervalSeconds 0).
 ex_set '.flow.factory.syncIntervalSeconds = 0'
 e2e_describe "the passes after the answer, every unbuilt fact false from the seam: row 44, the relaunch resumes, and its prompt names QA"
-printf '%s\n' '{"default_unbuilt": false}' > "$E2E_DIR/all-false.json"
+printf '%s\n' '{"default_unbuilt": false, "built_inputs": {"prelaunch_protected_failed": false}, "derived_inputs": {"prepush_fails": false}}' > "$E2E_DIR/all-false.json"
 fe_e "$E2E_DIR/all-false.json" next --executor headless
 e2e_expect_equal 44 "$(ex_last 7 person_answer)" "the person_answer row"
 [ -f "$E2E_BIN/claude-stdin-2.txt" ] || fe_e "$E2E_DIR/all-false.json" next --executor headless
@@ -2560,7 +2560,7 @@ fe_art_state 7
 fe_new ex-r1-answered
 e2e_describe "the same with question_already_answered true from the seam: T:44b"
 ex_r1
-printf '%s\n' '{"default_unbuilt": false, "unbuilt": {"*": {"question_already_answered": true}}}' > "$E2E_DIR/answered.json"
+printf '%s\n' '{"default_unbuilt": false, "unbuilt": {"*": {"question_already_answered": true}}, "built_inputs": {"prelaunch_protected_failed": false}, "derived_inputs": {"prepush_fails": false}}' > "$E2E_DIR/answered.json"
 ex_lnext
 ex_wait_worker "$EX_DR"
 e2e_expect_equal worker_parked "$(ex_result "$EX_DR" .event)" "the result's event"
@@ -2897,7 +2897,7 @@ ex_rn_park() {
   _fe_world "rn now" '.now = "2026-11-27T00:00:00Z"'
   fe_world_label 7 flow:factory wrt write 2026-11-16T00:00:00Z
   ex_set '.flow.factory.syncIntervalSeconds = 0'
-  printf '%s\n' '{"default_unbuilt": false}' > "$E2E_DIR/all-false.json"
+  printf '%s\n' '{"default_unbuilt": false, "built_inputs": {"prelaunch_protected_failed": false}, "derived_inputs": {"prepush_fails": false}}' > "$E2E_DIR/all-false.json"
   ex_lnext
   ex_wait_worker "$EX_D7"
   e2e_expect_equal "PARK worker_parked" "$(ex_await_log) $(ex_result "$EX_D7" .event)" "await's lines, the result's event"
@@ -3001,7 +3001,7 @@ ex_l7 "$(ex_qknob)" "$EX_OK"
 _fe_world "rn now" '.now = "2026-11-27T00:00:00Z"'
 fe_world_label 7 flow:factory wrt write 2026-11-16T00:00:00Z
 ex_set '.flow.factory.syncIntervalSeconds = 0'
-printf '%s\n' '{"default_unbuilt": false}' > "$E2E_DIR/all-false.json"
+printf '%s\n' '{"default_unbuilt": false, "built_inputs": {"prelaunch_protected_failed": false}, "derived_inputs": {"prepush_fails": false}}' > "$E2E_DIR/all-false.json"
 e2e_describe "job 7 parks on QA with no heartbeat (worker_parked); then QA's store file is replaced by a link to a copy outside the clone and the hold record's text set to 'Which port? (the hold record)'; a headless pass takes T:43 and posts the notices"
 ex_lnext
 ex_wait_worker "$EX_D7"
@@ -3073,7 +3073,7 @@ fe_new ex-rn44q
 # step 4 (the effect handled, open_questions_remaining from the seam until
 # 1g) and step 3 (record the answer for a q- id writes the clone's store).
 ex_rn_park
-printf '%s\n' '{"default_unbuilt": false, "unbuilt": {"*": {"open_questions_remaining": true}}}' > "$E2E_DIR/remaining.json"
+printf '%s\n' '{"default_unbuilt": false, "unbuilt": {"*": {"open_questions_remaining": true}}, "built_inputs": {"prelaunch_protected_failed": false}, "derived_inputs": {"prepush_fails": false}}' > "$E2E_DIR/remaining.json"
 e2e_describe "QB stored in job 7's clone with a parked hold of build-1 that is not in blocked_questions; a stored answer to QB (written as a pending file, past the caller's check): the pass refuses it and writes nothing"
 ex_ask 7 "$EX_QB"
 ex_hold 7 "$EX_QB" parked
@@ -4655,7 +4655,7 @@ fe_new ex-rni1-until-idle
 # timeouts.pass_seconds sets the sleep in E's process).
 e2e_describe "no labelled issue: E's run --until-idle --no-merge with timeouts.pass_seconds 0.2 from a person's terminal; the same fixture with pass_seconds 0"
 ex_base
-printf '%s\n' '{"default_unbuilt": false, "timeouts": {"pass_seconds": 0.2}}' > "$E2E_DIR/pass02.json"
+printf '%s\n' '{"default_unbuilt": false, "timeouts": {"pass_seconds": 0.2}, "built_inputs": {"prelaunch_protected_failed": false}, "derived_inputs": {"prepush_fails": false}}' > "$E2E_DIR/pass02.json"
 _fe_py_cmd fe_e "$E2E_DIR/pass02.json" run --until-idle --no-merge
 fe_person_terminal x "${FE_CMD[@]}"
 e2e_expect_equal 0 "$E2E_RC" "run --until-idle"
@@ -5157,9 +5157,9 @@ EX_FIXED_AT=2026-01-01T00:00:00Z
 # build only) and
 # the knobs given, a prompt template for each worker stage the path reaches,
 # and the drain's seam: the 1d-1g facts the path from queued to ready reads
-# (gate_pass, valid_review_at_head, ledger_passes, marker_agreement and
-# gate_at_head true, every other unbuilt fact false) and bodies for the gate
-# and sync directives (1e, 1g). askHoldPolls 300 (default 18, about 36 s of
+# (valid_review_at_head, ledger_passes and marker_agreement true, every other
+# unbuilt fact false), a body for the sync directive (1g), and B's gate
+# command list `true`, so the real gate directive passes (1e). askHoldPolls 300 (default 18, about 36 s of
 # the stand-in's one-second await calls), so a session answering under a
 # loaded machine reaches the held question before it parks on its poll
 # count (Inferred: no run at concurrency 1 used the default); a headless
@@ -5172,6 +5172,12 @@ EX_FIXED_AT=2026-01-01T00:00:00Z
 ex_drain_base() {
   local i acc=()
   ex_base
+  # B holds the gate's command list (design-step E-03), in the one commit made
+  # with EX_FIXED_AT, so B's SHA is the same on every run; without it every
+  # drain's gate ends gate_commands_missing and row 25e parks the job.
+  mkdir -p "$E2E_REPO/.claude"
+  printf '%s\n' '{"flow":{"factory":{"gate":{"commands":["true"]}}}}' > "$E2E_REPO/.claude/settings.flow.json"
+  _fe_in_scratch git add .claude/settings.flow.json || _e2e_result fail "added the gate settings to the scratch commit"
   _fe_in_scratch env GIT_AUTHOR_DATE="$EX_FIXED_AT" GIT_COMMITTER_DATE="$EX_FIXED_AT" \
     git commit -q --amend --no-edit --reset-author || _e2e_result fail "made the scratch commit again with fixed dates"
   fe_origin_local
@@ -5191,10 +5197,17 @@ ex_drain_base() {
   # verdict launch, more than the drains make.
   fe_verdict_says PASS PASS PASS PASS PASS PASS PASS PASS
   for i in spec build open_pr; do e2e_plugin_copy "templates/factory/$i.prompt.md" 'RUN: true'; done
+  # The gate directive runs for real (design-step E-19): the srt stand-in for
+  # its sandbox self-test and commands (E-09 step 5), and a risk check that
+  # prints RISK=normal (step 6). gate_pass and gate_at_head are built facts,
+  # computed from the gate record and the job's clone, remote branch and PR.
+  fe_sandbox_runner
+  e2e_plugin_copy bin/flow-risk-check.sh '#!/bin/sh
+echo STATE=ok
+echo RISK=normal'
   jq -n '{default_unbuilt: false,
-          unbuilt: {"*": {gate_pass: true, valid_review_at_head: true, ledger_passes: true,
-                          marker_agreement: true, gate_at_head: true}},
-          bodies: {"directive:gate": "succeeded", "directive:sync": "succeeded"},
+          unbuilt: {"*": {valid_review_at_head: true, ledger_passes: true, marker_agreement: true}},
+          bodies: {"directive:sync": "succeeded"},
           timeouts: {pass_seconds: 0.2}}' > "$E2E_DIR/drain.json"
   cp "$FE_FIXTURES/bin/timeout" "$E2E_BIN/timeout"
   fe_record_context launchd

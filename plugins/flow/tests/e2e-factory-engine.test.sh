@@ -50,7 +50,11 @@
 # a live orphan group, a second job holding the slot, the 1c inputs (a live
 # session stub's heartbeat, the pass run as next --executor interactive
 # below a default-mode session stub, a hold record, the prepare result's
-# terminal_reason; plan 1c B12), and the seam for the unbuilt ones. Each
+# terminal_reason; plan 1c B12), the 1e inputs (the gate record in a gate
+# stage result; job.gate, with a local bare origin whose job branch and the
+# PR head are the clone's HEAD for gate_at_head; the seam's built_inputs for
+# prelaunch_protected_failed; design-step E-19), and the seam for the
+# unbuilt ones. Each
 # row's fixture names every unbuilt fact the pair reads
 # and sets no default_unbuilt, so a fact the engine reads that the table does
 # not list for the pair would block it (SEAM_MISSING) and fail the row, and
@@ -251,8 +255,25 @@ en_seed() {
       detail: "", charged_usd: null, criteria_changed: true, criteria_commit: $b, judged_head: $b, commit: $h,
       goal_sha256: ("0" * 64)}')
   fi
-  if [ "$(jq -r '.seed.pr_fixture // empty' <<<"$w")" != "" ]; then
-    fe_gh "$(jq -r .seed.pr_fixture.key <<<"$w")" "$(jq -c .seed.pr_fixture.json <<<"$w")"
+  # Design-step E-10 (witness.py seed_1e): gate_at_head true reads the
+  # clone's HEAD in the main checkout, the job branch fetched from origin and
+  # the PR head the sync read, each equal to job.gate.head_sha. So: a local
+  # bare origin whose job branch is the clone's HEAD H, and job.gate (a pass
+  # at H), job.head_sha and the PR fixture's head all set to H.
+  EN_PRJ=$(jq -c '.seed.pr_fixture.json // empty' <<<"$w")
+  if [ "$(jq -r '.seed.gate_at_head // false' <<<"$w")" = true ]; then
+    wt=$(en_job "$n" .worktree)
+    fe_origin_local
+    EN_GH=$(_fe_in_scratch git -C "$wt" rev-parse HEAD)
+    _fe_in_scratch git --git-dir="$E2E_DIR/origin.git" fetch -q "$wt" "+HEAD:refs/heads/$(en_job "$n" .branch)" \
+      || _e2e_result fail "en_seed: job $n's clone HEAD to the bare origin's job branch"
+    jq --arg h "$EN_GH" --arg r "$j/round-0/gate-$EN_GH.json" '.gate = {head_sha: $h, base_sha: $h, round: 0,
+      result: "pass", record: $r} | .head_sha = $h' "$j/job.json" > "$j/job.json.t" && mv "$j/job.json.t" "$j/job.json"
+    [ -n "$EN_PRJ" ] && EN_PRJ=$(jq -c --arg h "$EN_GH" '.head.sha = $h' <<<"$EN_PRJ")
+    printf 'gate_at_head seed: the bare origin job branch, job.gate, job.head_sha and the PR head at the clone HEAD\n' | _e2e_art
+  fi
+  if [ -n "$EN_PRJ" ]; then
+    fe_gh "$(jq -r .seed.pr_fixture.key <<<"$w")" "$EN_PRJ"
   fi
   did=$(jq -r '.seed.directive.id // empty' <<<"$w")
   if [ -n "$did" ]; then
@@ -266,6 +287,7 @@ en_seed() {
       charged_usd: null, charge_basis: null, total_cost_usd: null, since_last_usd: null}
       + (if $r.judge then {judge: $r.judge} else {} end)
       + (if $r.parked_qid then {parked_qid: $r.parked_qid} else {} end)
+      + (if $r.gate then {gate: $r.gate} else {} end)
       + (if $v != null then {verdict: $v} else {} end)' --argjson v "$EN_VERDICT" > "$j/results/$did.json"
   fi
   if [ "$(jq -r .seed.lease <<<"$w")" = true ]; then

@@ -88,8 +88,8 @@
 #   NX65 a changed issue sent back to intake while the slot is taken raises
 #        row 50 on the next sync, or loses baseline_pending (R91)
 #   NX66 a trusted rename does not reach the next issue.md title fence (R99)
-#   NX67 a blocked replay drops the held result, or holds back the job's
-#        other events (B14 step 10)
+#   NX67 a blocked or failed replay drops the held result, or holds back the
+#        job's other events (B14 step 10)
 #   NX68 a launch that ends without claiming its directive (refused before
 #        it reads it) leaves nothing on record and the job holds its slot
 #        with no worker; or a pass starts a second launch while the first
@@ -281,7 +281,8 @@ if nx_run NX10; then
 _flow_test_begin "next: a launch, then the next pass applies the normal report (NX10, R6)"
 fe_new nx10-normal-report
 # Source: T:66b (launch_due in build under the ordinary fixture: cost_cap_reached,
-# prelaunch_protected_failed, probes_stale, tier_confirm_blocking all false);
+# probes_stale and tier_confirm_blocking false, and prelaunch_protected_failed
+# given false through built_inputs, design-step E-19);
 # T:20 (stage_succeeded in build, spec_change_needs_approval false, precedence 60;
 # 20b needs it true) -> open_pr; amendment B.7, C.2.
 e2e_describe "base seeds, a normal worker result; pass 1 launches, pass 2 applies stage_succeeded"
@@ -1807,9 +1808,9 @@ fe_new nx25d-blocked-event-no-launch
 # that is Blocked has not been decided, like one whose fact failed: the job
 # stays in approve only because that event is still waiting, and launching
 # the approver in the same pass would ignore a change request it may hold.
-e2e_describe "job 7 in approve (issue 7 synced every pass, no sync_seen yet); pass 1 under a seam that gives launch_due's unbuilt facts (cost_cap_reached, prelaunch_protected_failed and automerge_switch_off false, automerge_enabled true) and an approver body, but not trusted_changes_requested: github_change is Blocked and nothing is launched; pass 2 under the same seam with trusted_changes_requested false: github_change does not move the job and the approver is launched"
+e2e_describe "job 7 in approve (issue 7 synced every pass, no sync_seen yet); pass 1 under a seam that gives launch_due's unbuilt facts (cost_cap_reached and automerge_switch_off false, automerge_enabled true), prelaunch_protected_failed false through built_inputs (design-step E-19), and an approver body, but not trusted_changes_requested: github_change is Blocked and nothing is launched; pass 2 under the same seam with trusted_changes_requested false: github_change does not move the job and the approver is launched"
 nx_base approve
-printf '%s\n' '{"unbuilt": {"*": {"cost_cap_reached": false, "prelaunch_protected_failed": false, "automerge_switch_off": false, "automerge_enabled": true}}, "bodies": {"judge:approve": "judge_approve"}}' > "$E2E_DIR/no-tcr.json"
+printf '%s\n' '{"unbuilt": {"*": {"cost_cap_reached": false, "automerge_switch_off": false, "automerge_enabled": true}}, "built_inputs": {"prelaunch_protected_failed": false}, "bodies": {"judge:approve": "judge_approve"}}' > "$E2E_DIR/no-tcr.json"
 jq -c '.unbuilt["*"].trusted_changes_requested = false' "$E2E_DIR/no-tcr.json" > "$E2E_DIR/tcr.json"
 nx_next "$E2E_DIR/no-tcr.json"
 e2e_expect_equal 0 "$E2E_RC" "pass 1 exit status ($E2E_ERR)"
@@ -1986,20 +1987,24 @@ fi
 
 # ---------------------------------------------------------------- NX30
 if nx_run NX30; then
-_flow_test_begin "next: the push rows wait on the 1e pre-push input outside a seam, and under a seam list their push texts as 1e (NX30, B14 step 0)"
+_flow_test_begin "next: outside a seam the push rows wait on a pre-push check that cannot run, and under a seam list their push texts as 1e (NX30, B14 step 0)"
 fe_new nx30-push-rows
-# Source: plan B14 test plan "the push rows through next" (no seam: choose
-# returns Blocked(prepush_protected_failed, 1e) for a winner whose writes
-# include push, so the job stays; under a seam with no prepush_fails and
-# journal tier keys row 21 applies and its line lists the push, PR create
-# and PR record texts in effects_deferred with phase 1e; the same for rows
-# 30 and 34); plan B13 table (the three texts moved to 1e, Q11).
-e2e_describe "job 7 in open_pr with a completed stage result through the shipped wrapper (no seam); then the same under the ordinary seam; then rework and resolve under the seam"
+# Source: design-step E-13 (with no seam, choose runs the pre-push check
+# for a winner whose writes include push; a check that cannot run, here
+# with no origin to fetch the base from, prints FACT_UNAVAILABLE ...
+# fact=prepush_protected_failed and the event waits, so the job stays);
+# plan B14 test plan "the push rows through next" (under the ordinary seam,
+# prepush_fails false, and journal tier keys row 21 applies and its line
+# lists the push, PR create and PR record texts in effects_deferred with
+# phase 1e; the same for rows 30 and 34); plan B13 table (the three texts
+# moved to 1e, Q11).
+e2e_describe "job 7 in open_pr with a completed stage result and no origin, through the shipped wrapper (no seam); then the same under the ordinary seam; then rework and resolve under the seam"
 nx_base open_pr
 nx_stage_result open_pr
 e2e_run_bin bin/flow-factory.sh next --executor headless
 e2e_expect_equal 0 "$E2E_RC" "no seam: exit status ($E2E_ERR)"
-e2e_expect_equal 1 "$(nx_line_count '"BLOCKED_UNBUILT job=issue-7-j1 state=open_pr event=stage_succeeded fact=prepush_protected_failed phase=1e"')" "no seam: the BLOCKED_UNBUILT line"
+e2e_expect_equal 1 "$(nx_line_count '"FACT_UNAVAILABLE job=issue-7-j1 fact=prepush_protected_failed ')" "no seam: the FACT_UNAVAILABLE line"
+e2e_expect_equal 0 "$(nx_line_count 'BLOCKED_UNBUILT')" "no seam: no BLOCKED_UNBUILT line"
 e2e_expect_equal open_pr "$(nx_jq "$NX_J/job.json" .state)" "no seam: the job stays in open_pr"
 for NX_S in open_pr:21 rework:30 resolve:34; do
   fe_new "nx30-row-${NX_S#*:}"
@@ -3078,12 +3083,13 @@ fi
 
 # ---------------------------------------------------------------- NX67
 if nx_run NX67; then
-_flow_test_begin "next: a replay that is blocked keeps the held result, and the job's other events still run (NX67, B14 step 10)"
+_flow_test_begin "next: a replay that fails keeps the held result, and the job's other events still run (NX67, B14 step 10)"
 # Source: plan B14 step 10 (on failed or blocked the replay keeps
 # held_result and confirmed_intent, and the next pass retries it before the
 # events of event_order); T:21 (open_pr, stage_succeeded -> gate, writes a
-# push) and plan B14 test plan (with no seam, a winning row that writes a
-# push is BLOCKED_UNBUILT ... fact=prepush_protected_failed phase=1e);
+# push) and design-step E-13 (with no seam, a winning row that writes a
+# push runs the pre-push check; with no origin it cannot run, so the
+# decision fails with FACT_UNAVAILABLE ... fact=prepush_protected_failed);
 # T:53 (person_cancel -> cancelled).
 NX67_SEED="import os, _flow_factory_jobs as jobs, _flow_factory_github as g
 p = jobs.resolve()
@@ -3099,13 +3105,13 @@ with jobs.job_lock(p, 7, timeout=5):
     j['confirmed_intent'] = iid
     jobs.write_job(p, j)"
 fe_new nx67a-replay-blocked
-e2e_describe "job 7 in open_pr with held_result stage_succeeded and confirmed_intent issue-7-j1-40-1 (recorded and sent); next through the shipped wrapper (no seam, so the push of row 21 is blocked); a plugin copy whose build template is RUN: true; one pass"
+e2e_describe "job 7 in open_pr with held_result stage_succeeded and confirmed_intent issue-7-j1-40-1 (recorded and sent); next through the shipped wrapper (no seam and no origin, so the pre-push check of row 21 cannot run); a plugin copy whose build template is RUN: true; one pass"
 nx_base open_pr
 nx_plugin 'RUN: true'
 fe_py "$NX67_SEED"
 nx_wrapper_next
 e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
-e2e_expect_equal 1 "$(nx_line_count 'BLOCKED_UNBUILT job=issue-7-j1 state=open_pr event=stage_succeeded fact=prepush_protected_failed phase=1e')" "the BLOCKED_UNBUILT line"
+e2e_expect_equal 1 "$(nx_line_count 'FACT_UNAVAILABLE job=issue-7-j1 fact=prepush_protected_failed ')" "the FACT_UNAVAILABLE line"
 e2e_expect_equal "open_pr stage_succeeded issue-7-j1-40-1" "$(nx_jq "$NX_J/job.json" '"\(.state) \(.held_result.event) \(.confirmed_intent)"')" "the held result and confirmed intent kept"
 e2e_expect_equal "0 " "$(nx_ev_count 7 '.type == "replayed"') $(nx_rows)" "no replayed line, no transition"
 fe_new nx67b-replay-blocked-then-cancel
@@ -3116,7 +3122,7 @@ fe_py "$NX67_SEED"
 nx_pend 1 person_cancel '{}'
 nx_wrapper_next
 e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
-e2e_expect_equal 1 "$(nx_line_count 'BLOCKED_UNBUILT job=issue-7-j1 state=open_pr event=stage_succeeded')" "the replay was blocked"
+e2e_expect_equal 1 "$(nx_line_count 'FACT_UNAVAILABLE job=issue-7-j1 fact=prepush_protected_failed ')" "the replay failed on the pre-push check"
 e2e_expect_equal "53 cancelled" "$(nx_rows) $(nx_jq "$NX_J/job.json" .state)" "the cancel applied after the blocked replay"
 fi
 
