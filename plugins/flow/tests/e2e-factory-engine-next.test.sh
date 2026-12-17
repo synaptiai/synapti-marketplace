@@ -4445,7 +4445,7 @@ import _flow_factory_next as nx
 p = nx.Pass(jobs.resolve(create=False), 'headless', time.time())
 p.pass_id = 'nx-t2'
 job = jobs.read_job(p.paths, 7)
-jp = nx.JobPass(p, 7, job)
+jp = nx.JobPass(p, 7, job, holds=0, open_jobs=0)
 try:
     pre = jp.built()['prelaunch_protected_failed']()
 except Exception as e:
