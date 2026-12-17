@@ -740,6 +740,7 @@ print('origin', origin_head())
 print('events', events())
 print('disk', disk())"
 e2e_expect_line "p4 detail push_rejected True"
+e2e_expect_out "p4 StageFails push_rejected "
 e2e_expect_line "p4 new push_pending=None head_sha=None state=gate"
 e2e_expect_line "origin X"
 e2e_expect_line 'events ["push_started H"]'
