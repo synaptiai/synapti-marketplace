@@ -450,6 +450,58 @@ artifacts:
   goal_id: issue-358
   result: waiting_for_user
   reason: paused-during-build-waves
+- type: escalation-asked
+  captured_at: '2026-12-16T19:59:39Z'
+  question_id: q-20261216T195937Z-8a0e21
+  blocking: soft
+  class: decision
+  command: /flow:start 358 wave 2 merge
+  situation: The goal Stop hook runs the trusted goal's 24 check commands with a 30
+    s timeout that kills only the bash process; the test runs it started keep going
+    without the test lock (seen during wave 2).
+- type: escalation-asked
+  captured_at: '2026-12-16T19:59:41Z'
+  question_id: q-20261216T195940Z-9a8527
+  blocking: soft
+  class: decision
+  command: /flow:start 358 wave 2 merge
+  situation:
+  - 'W2-5''s checkout_unwritable refusal is not parked like nested_repository: when
+    next launches the job'
+  - it restarts the unclaimed launch every pass (read from code; in 1e no stage launches
+    through next).
+- type: escalation-asked
+  captured_at: '2026-12-16T19:59:43Z'
+  question_id: q-20261216T195941Z-2394fa
+  blocking: soft
+  class: decision
+  command: /flow:start 358 wave 2 merge
+  situation:
+  - W2-1's check_copy refuses only the plugin's default protected set
+  - not the base's and user's protectedPaths or the scripts. The gate checks the full
+    set at launch and gate time.
+- type: escalation-resolved
+  captured_at: '2026-12-17T00:20:46Z'
+  escalation_field: options
+  outcome:
+  - 'Fix it in this PR: kill the whole process group on timeout'
+  - with a test
+  question_id: q-20261216T195937Z-8a0e21
+- type: escalation-resolved
+  captured_at: '2026-12-17T00:20:47Z'
+  escalation_field: options
+  outcome:
+  - Add the park in this PR as a new task in a later wave (fact
+  - rows
+  - status line
+  - scenarios)
+  question_id: q-20261216T195940Z-9a8527
+- type: escalation-resolved
+  captured_at: '2026-12-17T00:20:48Z'
+  escalation_field: options
+  outcome: Keep the default set in check_copy and say in the docs that the gate checks
+    the rest
+  question_id: q-20261216T195941Z-2394fa
 ---
 
 ## Design
