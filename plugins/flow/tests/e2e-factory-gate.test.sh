@@ -1760,12 +1760,15 @@ _flow_test_begin "factory gate run: a clone config change fails the gate before 
 # Source: E-09 steps 1 and 5.
 gr_setup ga-g13-config-first "$(gr_settings true)"
 e2e_describe "no sandbox runner on PATH; the clone's .git/config gains core.fsmonitor naming a marker script"
-rm -f "$E2E_BIN/srt"
+# The launch gets a PATH without srt: removing the stand-in alone would let
+# a runner installed on this machine answer.
+GR_NOSRT=$(e2e_path_without srt)
 printf '#!/bin/sh\ntouch %s/fsmonitor-ran\n' "$E2E_DIR" > "$E2E_DIR/fsmonitor.sh"
 chmod +x "$E2E_DIR/fsmonitor.sh"
 gr_cgit config core.fsmonitor "$E2E_DIR/fsmonitor.sh"
 rm -f "$E2E_DIR/fsmonitor-ran"
-gr_launch
+e2e_expect_equal absent "$(gr_present "$GR_NOSRT/srt")" "srt on the launch's PATH"
+gr_launch "$GR_ID" "PATH=$GR_NOSRT"
 gr_wait
 e2e_expect_equal "error stage_failed clone_config_changed" "$(gr_res '"\(.outcome) \(.event) \(.terminal_reason)"')" "the result"
 e2e_expect_equal "clone_config_changed file=config key=core.fsmonitor" "$(gr_res .detail)" "the detail"
