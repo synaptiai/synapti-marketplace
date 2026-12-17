@@ -1923,12 +1923,16 @@ e2e_expect_equal yes "$("$(fe_python)" -I -c 'import sys, datetime as d
 f = lambda s: d.datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ")
 print("yes" if (f(sys.argv[2]) - f(sys.argv[1])).total_seconds() <= 2 + 1 + 1 else "no: %d s" % (f(sys.argv[2]) - f(sys.argv[1])).total_seconds())' "$GR_START" "$GR_BEAT2")" "the last heartbeat within deadline + 1 s"
 e2e_expect_equal alive "$(kill -0 "$GR_LP" 2>/dev/null && echo alive || echo gone)" "the launcher before the pass"
+# The launcher is alive and running, so the first pass gives it one
+# heartbeat interval of grace (next.py's liveness check) and the second,
+# after it, expires the lease.
 gr_next
 sleep 2
 gr_next
 fe_wait_for 15 "! kill -0 $GR_LP 2>/dev/null"
 e2e_expect_equal gone "$(kill -0 "$GR_LP" 2>/dev/null && echo alive || echo gone)" "the launcher after the passes"
 e2e_expect_equal yes "$(jq -r 'if .revoked_at then "yes" else "no" end' "$GA_J/directives/$GR_ID.lease.json")" "the lease revoked"
+e2e_expect_equal 1 "$(jq -c 'select(.type == "transition" and .event == "lease_expired")' "$GA_J/events.jsonl" 2>/dev/null | wc -l | tr -d ' ')" "lease_expired transitions"
 fe_art_state 7
 fi
 
@@ -1945,6 +1949,7 @@ GR_PID=$(cat "$GA_C/g19b.pid")
 fe_mask_text "$GR_PID" "<command pid>"
 fe_wait_for 10 "[ -n \"\$(jq -r '.child_pgid // empty' '$GA_J/directives/$GR_ID.lease.json' 2>/dev/null)\" ]"
 GR_PG=$(jq -r .child_pgid "$GA_J/directives/$GR_ID.lease.json")
+e2e_expect_equal named "$([ -n "$GR_PG" ] && [ "$GR_PG" != null ] && echo named)" "the lease's child_pgid while the command runs"
 e2e_expect_equal alive "$(kill -0 "$GR_PID" 2>/dev/null && echo alive || echo gone)" "the command before the cancel"
 fe_py "import _flow_factory_jobs as j
 p = j.resolve(create=False)
@@ -2010,10 +2015,15 @@ if ga_run GA-G23; then
 _flow_test_begin "factory gate run: a command that changes the clone's config is protected clone_config at the re-check (GA-G23)"
 # Source: E-09 step 9 (a clone_config finding at the re-check is protected).
 gr_setup ga-g23-config "$(gr_settings 'git config core.fsmonitor @E2E_DIR@/fsmonitor.sh')"
-e2e_describe "srt stand-in mode leak-write; the command sets core.fsmonitor in the clone to a marker script"
+# The srt stand-in in its normal mode: it reads only the top-level
+# redirections and touch or mkdir arguments of a command, so the write git
+# config makes to the clone's .git/config gets through, as a write the real
+# sandbox missed would. Its leak-write mode is not used: the gate's sandbox
+# self-test sees that mode's unrefused write and stops the gate before any
+# command (sandbox_unavailable self_test=write_not_refused).
+e2e_describe "the command sets core.fsmonitor in the clone to a marker script; the srt stand-in lets that write through"
 printf '#!/bin/sh\ntouch %s/fsmonitor-ran\n' "$E2E_DIR" > "$E2E_DIR/fsmonitor.sh"
 chmod +x "$E2E_DIR/fsmonitor.sh"
-fe_sandbox_runner leak-write
 gr_launch
 gr_wait
 # The marker is read before anything here runs git in the clone.
