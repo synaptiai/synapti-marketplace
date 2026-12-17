@@ -98,6 +98,13 @@
 #        a launcher of a directive the engine replaced runs beside the
 #        relaunch (nx68g); a launch refused on every pass is never parked
 #        (nx68i)
+#   NX-T1 the prelaunch fact or the pre-push check makes a second base fetch
+#        in a pass, or a failed fetch no longer reads the project tier
+#        source as confirm
+#   NX-T2 a clone config difference main_view finds changes the tier
+#        resolver's result
+#   NX-BR1 a launch refused gate_settings_unreadable gets a new directive
+#        every pass instead of waiting out syncIntervalSeconds
 #
 # Amounts are compared in whole cents through jq. Elapsed times go to stdout,
 # not to the artifacts, so the artifacts stay the same from run to run.
@@ -4336,6 +4343,135 @@ e2e_expect_equal "" "$NX_BAD" "passes that did not exit 0"
 e2e_expect_equal "needs_human attempts_exhausted 2" "$(nx_jq "$NX_J/job.json" '"\(.state) \(.reason) \(.attempt)"')" "state, reason, attempt"
 e2e_expect_equal "39l 39l 43l" "$(nx_rows | tr ' ' '\n' | grep -E '^(39l|43l)$' | tr '\n' ' ' | sed 's/ $//')" "the expiry rows in order"
 e2e_expect_equal "3 0" "$(nx_directives) $(nx_launches)" "directives, claude launches"
+fe_art_state 7
+fi
+
+
+# nx_git_log — the git stand-in (fixtures/factory/bin/git) first on PATH,
+# logging every call's argv and working folder to $E2E_DIR/git-log.jsonl.
+nx_git_log() {
+  cp "$FE_FIXTURES/bin/git" "$E2E_BIN/git"
+  chmod +x "$E2E_BIN/git"
+  printf '%s\n' "$E2E_DIR/git-log.jsonl" > "$E2E_BIN/git-log"
+  : > "$E2E_DIR/git-log.jsonl"
+  printf 'git stand-in: fixtures/factory/bin/git first on PATH, every call logged\n' | _e2e_art
+}
+# nx_base_fetches — the logged git calls that fetch origin's main into the
+# main checkout's refs/remotes/origin/main (fetch_origin's refspec).
+nx_base_fetches() {
+  local main
+  main=$(cd "$E2E_REPO" && pwd -P)
+  jq -c --arg m "$main" 'select(.cwd == $m and (.argv | index("fetch")) and (.argv | index("+refs/heads/main:refs/remotes/origin/main")))' \
+    "$E2E_DIR/git-log.jsonl" 2>/dev/null | wc -l | tr -d ' '
+}
+
+# ---------------------------------------------------------------- NX-T1
+if nx_run NX-T1; then
+_flow_test_begin "next: a pass fetches each job's base once, and a failed fetch still reads the project tier source as confirm (NX-T1)"
+fe_new nx-t1-one-fetch
+# Source: design-step E-02 step 1 (JobPass.tiers() keeps its one base fetch
+# per job per pass and records the result; the prelaunch callable and
+# Context.prepush read it, so a pass makes one base fetch per job); plan 3.1
+# (a failed fetch reads the project source as confirm: row 40 holds again).
+# Pass 2 releases row 40 by row 41k and replays row 11 into spec, whose
+# launch_due then reads the prelaunch fact on the job's clone: one base fetch
+# for the whole pass.
+e2e_describe "job 7 in prepare with its clone and a completed stage result, a local bare origin; tiers.issueAssign confirm parks by row 40; then journal; pass 2 with every git call logged; then a twin whose origin is gone"
+nx_base prepare
+fe_job_clone 7
+fe_origin_local
+nx_stage_result prepare
+nx_settings '.tiers.issueAssign = "confirm"'
+nx_next
+e2e_expect_equal "0 40" "$E2E_RC $(nx_rows)" "pass 1: exit status and rows ($E2E_ERR)"
+nx_settings '.tiers.issueAssign = "journal"'
+nx_git_log
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+e2e_expect_equal "40 41k 11" "$(nx_rows | cut -d' ' -f1-3)" "pass 2: row 41k releases, the replay applies row 11"
+e2e_expect_equal 1 "$(nx_base_fetches)" "pass 2: base fetches into the main checkout"
+fe_art_state 7
+fe_new nx-t1-fetch-fails
+e2e_describe "the same pass 1 (row 40 holds); then journal, the origin URL pointed at a missing path, pass 2"
+nx_base prepare
+fe_job_clone 7
+fe_origin_local
+nx_stage_result prepare
+nx_settings '.tiers.issueAssign = "confirm"'
+nx_next
+e2e_expect_equal "0 40" "$E2E_RC $(nx_rows)" "pass 1: exit status and rows ($E2E_ERR)"
+nx_settings '.tiers.issueAssign = "journal"'
+_fe_in_scratch git remote set-url origin "$E2E_DIR/missing.git"
+nx_git_log
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+e2e_expect_equal 1 "$(nx_line_count '"BASE_FETCH_FAILED job=issue-7-j1 ref=origin/main ')" "pass 2: the BASE_FETCH_FAILED line"
+e2e_expect_equal "40 waiting_operator" "$(nx_rows) $(nx_jq "$NX_J/job.json" .state)" "pass 2: the project source reads confirm, so row 41k does not release"
+e2e_expect_equal 1 "$(nx_base_fetches)" "pass 2: base fetches tried"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- NX-T2
+if nx_run NX-T2; then
+_flow_test_begin "next: a clone config difference main_view finds leaves the tier resolver's result unchanged (NX-T2)"
+# Source: design-step E-02 step 1 (only the fetch result affects tier
+# resolution; no clone step of main_view does). Expected: the prelaunch fact
+# is true (a clone_config finding, E-06), and the tier resolver of the same
+# pass reads the project file at B (base_problem None, its tiers.push
+# journal), exactly as in the twin with an unchanged clone config.
+for NX_HALF in unchanged changed; do
+fe_new "nx-t2-$NX_HALF"
+e2e_describe "B's project settings set tiers.push journal; job 7 in build with its clone and J/clone-config, a local bare origin; the clone's .git/config $NX_HALF; in one Pass: the prelaunch fact's callable, then JobPass.tiers()"
+e2e_repo main
+mkdir -p "$E2E_REPO/.claude"
+printf '%s\n' '{"tiers": {"push": "journal"}}' > "$E2E_REPO/.claude/settings.flow.json"
+_fe_in_scratch sh -c 'git add -A && git commit -q -m settings' || _e2e_result fail "NX-T2: the settings commit"
+fe_origin_local
+fe_record
+fe_enable
+fe_job 7 build "d['vouch_at'] = '2026-11-16T00:00:00Z'"
+fe_job_clone 7
+NX_F=$(fe_factory_dir); NX_J="$NX_F/jobs/issue-7"
+[ "$NX_HALF" = changed ] && _fe_in_scratch git -C "$(jq -r .worktree "$NX_J/job.json")" config core.fsmonitor false
+fe_py "import json, time
+import _flow_factory_jobs as jobs
+import _flow_factory_next as nx
+p = nx.Pass(jobs.resolve(create=False), 'headless', time.time())
+p.pass_id = 'nx-t2'
+job = jobs.read_job(p.paths, 7)
+jp = nx.JobPass(p, 7, job)
+try:
+    pre = jp.built()['prelaunch_protected_failed']()
+except Exception as e:
+    pre = type(e).__name__
+t = jp.tiers()
+print('prelaunch %s' % pre)
+print('tiers base_problem=%s project=%s push=%s' % (t.base_problem, json.dumps(t.sources.get('project'), sort_keys=True), t('push')))"
+e2e_expect_equal 0 "$E2E_RC" "$NX_HALF: driver exit status ($E2E_ERR)"
+e2e_expect_line "prelaunch $([ "$NX_HALF" = changed ] && echo True || echo False)"
+e2e_expect_line 'tiers base_problem=None project={"push": "journal"} push=journal'
+done
+fi
+
+# ---------------------------------------------------------------- NX-BR1
+if nx_run NX-BR1; then
+_flow_test_begin "next: a launch refused gate_settings_unreadable a second ago waits out syncIntervalSeconds (NX-BR1)"
+fe_new nx-br1-bounded
+# Source: design-step E-17 (BOUNDED_REFUSALS gains gate_settings_unreadable,
+# so the job retries after syncIntervalSeconds once the base settings are
+# fixed); next.py worker_precheck (a bounded refusal less than
+# syncIntervalSeconds old prints PAUSED <reason> and makes no directive).
+e2e_describe "job 7 due in build, build budget 3; its current directive $D1 refused with not_started_reason gate_settings_unreadable and a launch_not_started event one second old; syncIntervalSeconds 60; one pass"
+nx_seed "d['directive'] = '$D1'; d['stage_launches'] = {'build': 1}"
+nx_settings '.flow.factory.worker.stages.build.maxBudgetUsd = 3 | .flow.factory.syncIntervalSeconds = 60'
+fe_directive "$D1" "d['not_started_reason'] = 'gate_settings_unreadable'"
+NX_AT=$("$(fe_python)" -I -c 'import time; print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 1)))')
+jq -cn --arg at "$NX_AT" --arg d "$D1" '{type: "launch_not_started", job: "issue-7-j1", time: $at, directive: $d,
+  reason: "gate_settings_unreadable", detail: "FACTORY_REFUSED=gate_settings_unreadable gate: unreadable"}' >> "$NX_J/events.jsonl"
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_equal 1 "$(nx_line_count 'PAUSED gate_settings_unreadable job=issue-7-j1 stage=build')" "the PAUSED gate_settings_unreadable line"
+e2e_expect_equal "1 $D1" "$(nx_directives) $(nx_jq "$NX_J/job.json" .directive)" "no new directive"
 fe_art_state 7
 fi
 

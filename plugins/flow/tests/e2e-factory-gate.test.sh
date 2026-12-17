@@ -122,6 +122,32 @@
 #   la22b, la22c (e2e-factory-engine-launch.test.sh) a gate directive refused
 #         as kind_not_built, directive_unknown or claude_missing, or claimed
 #         as a worker; a gate directive with no run limit run with none
+#
+# The 1e facts and the gate directive in `next` (design-step E-08, E-10,
+# E-11, E-13, E-19; spec.md risk map rows "which launches run the prelaunch
+# check", "which approval clears high diff risk", "gate_at_head", "the
+# pre-push fact when it cannot check", "how long a gate command may run").
+# GA-N scenarios run `next` through E with a seam that gives only the 1f
+# and 1g facts. Ways it can be wrong:
+#   GA-N1 the prelaunch fact runs only for workers, or is skipped for
+#         prepare on a reused clone, or reads the clone
+#   GA-N2, GA-N3 a protected or gate_commands_missing record read as a pass
+#   GA-N4 the approval matched on an exact typed prefix; the typed head
+#         stored instead of the full commit; a record reused after row 15's
+#         return; the notice not naming H or the files
+#   GA-N5, GA-N5b, GA-N6, GA-N7 diff_risk_needs_approval cleared by a
+#         spec-stage approval (head null), a --head stored at the spec stage,
+#         no check under specApproval all, or an approval of an earlier head
+#   GA-N8, GA-N12, GA-N13 gate_at_head checks only the clone's HEAD, skips
+#         the PR head, reads a remote-branch ref nothing fetched, or skips
+#         the clone's HEAD
+#   GA-N9 row 52 leaves job.gate set, deletes the record files, or writes no
+#         fields.gate on its line
+#   GA-N10, GA-N15 "cannot check" read as false, so the launch or the push
+#         row goes on
+#   GA-N11 a per-command derived limit when unset; a fixed 7,200 cap, or a
+#         min with 7,200, when set; a constant other than 7,200
+#   GA-N14 a gate that could not run is not retried, or never parks
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -2042,6 +2068,468 @@ e2e_expect_equal absent "$(gr_present "$E2E_DIR/fsmonitor-ran")" "the fsmonitor 
 e2e_expect_equal "protected" "$(gr_rec .result)" "the record's result"
 e2e_expect_equal "config core.fsmonitor clone_config gate" "$(gr_rec '.protected_violations[] | "\(.path) \(.change) \(.set) \(.when)"')" "the finding"
 e2e_expect_equal "$E2E_DIR/fsmonitor.sh" "$(git config -f "$GA_C/.git/config" --get core.fsmonitor)" "the command changed the clone config"
+fi
+
+# ---------------------------------------------------------------- the gate in next
+
+# The 1e facts and the gate directive in `next` (design-step E-08, E-10,
+# E-11, E-13, E-19, E-09's directive creation). GA-N scenarios run `next`
+# through the test entry point E with a seam that gives only the 1f and 1g
+# facts (default_unbuilt false, plus the named unbuilt values), so the 1e
+# facts are computed for real. Each expected row is the T row the
+# decision must reach; each value comes from the design-step entry named
+# beside it.
+
+# gn_setup <name> <state> [B settings JSON] [job edits] — a main checkout
+# holding a.txt and, when given, .claude/settings.flow.json (default: gate
+# command `true`); its local bare origin; a world with issue 7 (gh answers
+# from the world, the engine login flow-e2e-engine); a probe record; the
+# factory enabled with a sync every pass; job issue-7-j1 in <state> (vouched,
+# intake risk low, round 1, then the edits) and its clone one commit (b.txt)
+# ahead of B; the srt stand-in; a plugin copy whose flow-risk-check.sh is
+# GN_RISK (default: RISK=normal). GN_FIX is a seam with only
+# default_unbuilt false. Sets GA_F, GA_J, GA_C, GA_MAIN, GR_B and GR_H.
+gn_setup() {
+  fe_new "$1"
+  e2e_repo main
+  mkdir -p "$E2E_REPO/.claude"
+  printf '%s\n' "${3:-$(gr_settings true)}" > "$E2E_REPO/.claude/settings.flow.json"
+  _fe_in_scratch sh -c 'printf "one\n" > a.txt && git add -A && git commit -q -m base' \
+    || _e2e_result fail "gn_setup: the base commit"
+  GA_F=$(fe_factory_dir)
+  mkdir -p "$GA_F" && printf '*\n' > "$GA_F/.gitignore"
+  fe_world_new flow-e2e-engine flow-e2e/scratch
+  fe_gh --version 'gh version 2.101.0 (2026-09-15)'
+  fe_world_issue 7 "Add a port setting" "The service needs a port setting."
+  fe_origin_local
+  fe_record
+  fe_enable
+  gr_user '.flow.factory.syncIntervalSeconds = 0'
+  fe_job 7 "$2" "d['vouch_at'] = '2026-11-16T00:00:00Z'
+d['intake'] = {'risk': 'low', 'surfaces': [], 'scope': 's'}
+d['round'] = 1; d['build_started'] = True
+${4:-}"
+  fe_job_clone 7
+  GA_MAIN=$(cd "$E2E_REPO" && pwd -P)
+  GA_J="$GA_F/jobs/issue-7"
+  GA_C=$(jq -r .worktree "$GA_J/job.json")
+  _fe_in_scratch sh -c 'cd "$1" && printf "two\n" > b.txt && git add b.txt && git commit -q -m work' _ "$GA_C" \
+    || _e2e_result fail "gn_setup: the clone's commit"
+  GR_B=$(_fe_in_scratch git rev-parse refs/remotes/origin/main)
+  GR_H=$(gr_cgit rev-parse HEAD)
+  fe_mask_text "$GR_B" "<B>"
+  fe_mask_text "$GR_H" "<H>"
+  e2e_plugin_copy bin/flow-risk-check.sh "${GN_RISK:-$GR_RISK_NORMAL}"
+  printf '%s\n' '{"default_unbuilt": false}' > "$E2E_DIR/seam.json"
+  GN_FIX="$E2E_DIR/seam.json"
+}
+
+# gn_seam <jq expression> — edit the scenario's seam fixture.
+gn_seam() { jq -c "$1" "$GN_FIX" > "$GN_FIX.t" && mv "$GN_FIX.t" "$GN_FIX"; }
+
+# gn_next [fixture] — one headless next pass through E.
+gn_next() { fe_e "${1:-$GN_FIX}" next --executor headless; }
+
+# gn_rows — the transition rows of job 7, space-joined.
+gn_rows() { jq -r 'select(.type == "transition") | .row' "$GA_J/events.jsonl" 2>/dev/null | tr '\n' ' ' | sed 's/ $//'; }
+# gn_jq <jq> — a value of job 7's job.json.
+gn_jq() { jq -r "$1" "$GA_J/job.json" 2>/dev/null; }
+
+# gn_record <result> [diff level] [head] [violations JSON] — a gate record
+# object as the gate writes it (design-step E-09 record fields), at the head
+# (default GR_H) and B, with the diff risk of that level (default normal;
+# none gives null) over b.txt.
+gn_record() {
+  local lvl="${2:-normal}" h="${3:-$GR_H}"
+  jq -cn --arg r "$1" --arg lvl "$lvl" --arg h "$h" --arg b "$GR_B" --argjson v "${4:-[]}" \
+    --arg rec "$GA_J/round-1/gate-$h.json" '{head_sha: $h, base_sha: $b, merge_base: $b,
+    gate_def_ref: ("refs/remotes/origin/main@" + $b + " none"), interpreter: "/usr/bin/python3",
+    commands: [], advisory_checks: [], protected_violations: $v, goal_status: null, goal_hash_ok: null,
+    diff_risk: (if $lvl == "none" then null else {level: $lvl, high: ($lvl != "normal"), reason: null,
+                files: ["b.txt"]} end),
+    timeout_seconds: null, round: 1, ran_at: "2026-11-16T00:00:00Z", reused_from: null,
+    definition_sha256: ("0" * 64), result: $r}'
+}
+
+# gn_stored <directive id> <result fields JSON> [event] — the directive (an
+# engine directive with no session, template or tools) as the job's
+# current one, its result (outcome completed and event stage_succeeded
+# unless the fields say otherwise) and the stored result event, written
+# as the launcher writes them; a gate record in the fields is also written
+# to J/round-1/gate-<H>.json.
+gn_stored() {
+  local did="$1" ev="${3:-stage_succeeded}"
+  fe_directive "$did" "d['kind'] = 'directive' if '-gate-' in d['id'] or '-sync-' in d['id'] else d['kind']
+if d['kind'] == 'directive':
+    d['session_id'] = None; d['prompt_template'] = None; d['allowed_tools'] = None; d['timeout_seconds'] = 7200
+d['started_at'] = '2026-11-16T00:00:00Z'"
+  gr_job ".directive = \"$did\" | .holds_slot = true | .slot = 0"
+  mkdir -p "$GA_J/results" "$GA_J/pending" "$GA_J/round-1"
+  jq -n --arg d "$did" --argjson x "$2" '{directive: $d, outcome: "completed",
+    written_at: "2026-11-16T00:00:00Z", event: "stage_succeeded", session_id: null, num_turns: null,
+    api_error_status: null, is_error: null, permission_denials: null, terminal_reason: null,
+    charged_usd: null, charge_basis: null, total_cost_usd: null, since_last_usd: null} + $x' \
+    > "$GA_J/results/$did.json"
+  if [ "$(jq -r '.gate | type' "$GA_J/results/$did.json")" = object ]; then
+    jq '.gate' "$GA_J/results/$did.json" > "$GA_J/round-1/gate-$(jq -r .gate.head_sha "$GA_J/results/$did.json").json"
+  fi
+  jq -n --arg e "$ev" --arg d "$did" '{event: $e, args: {directive: $d}, channel: "launcher",
+    caller: {pid: 4242, start: "Mon Nov 16 00:00:00 2026", ancestry: [4242, 1]}, facts: {},
+    raised_at: "2026-11-16T00:00:00Z"}' > "$GA_J/pending/$(printf '%020d' 1)-$ev.json"
+}
+
+# gn_wait_result <directive id> [seconds] — wait for the launcher's result and
+# for the launcher named in the lease to end.
+gn_wait_result() {
+  local lp
+  fe_wait_for "${2:-120}" "[ -f '$GA_J/results/$1.json' ]" || return 1
+  lp=$(jq -r '.launcher_pid // empty' "$GA_J/directives/$1.lease.json" 2>/dev/null)
+  [ -n "$lp" ] && fe_wait_for 15 "! kill -0 $lp 2>/dev/null"
+  return 0
+}
+
+# gn_pull <head sha or ""> — PR 12 on the job branch in the world (its head
+# the bare origin's branch, or the given SHA), and job.pr 12.
+gn_pull() {
+  fe_world_pull 12 feature/issue-7-x-2 flow-e2e-engine write "the PR"
+  if [ -n "${1:-}" ]; then
+    jq --arg h "$1" '.pulls |= map(if .number == 12 then .head_sha = $h else . end)' "$FE_WORLD" > "$FE_WORLD.t" \
+      && mv "$FE_WORLD.t" "$FE_WORLD"
+  fi
+  gr_job '.pr = 12'
+}
+
+# gn_push_branch [sha] — set the bare origin's job branch to the commit (the
+# clone's HEAD by default), copied there from the clone.
+gn_push_branch() {
+  _fe_in_scratch git --git-dir="$E2E_DIR/origin.git" fetch -q "$GA_C" "+HEAD:refs/heads/feature/issue-7-x-2" \
+    || _e2e_result fail "gn_push_branch: the clone's HEAD into the bare origin"
+  if [ -n "${1:-}" ]; then
+    _fe_in_scratch git --git-dir="$E2E_DIR/origin.git" update-ref refs/heads/feature/issue-7-x-2 "$1" \
+      || _e2e_result fail "gn_push_branch: set the job branch to $1"
+  fi
+}
+
+# ---------------------------------------------------------------- GA-N1
+
+if ga_run GA-N1; then
+_flow_test_begin "factory next: a committed .github/workflows file parks every launch kind by row 43p (GA-N1)"
+# Source: design-step E-08 (the fact covers workers, judges and directives in
+# every state of row 43p; prepare with a reused clone runs the full check);
+# T row 43p (reason protected). Expected for each kind: row 43p, needs_human,
+# reason protected, no directive made.
+for GN_KIND in build:worker intake:judge gate:directive prepare:directive; do
+  GN_STATE=${GN_KIND%%:*}
+  gn_setup "ga-n1-$GN_STATE" "$GN_STATE" "" "$([ "$GN_STATE" = intake ] && printf "d['build_started'] = False")"
+  e2e_describe "the clone commits .github/workflows/x.yml; job 7 in $GN_STATE (a ${GN_KIND#*:} launch due) with its clone and J/clone-config; no prelaunch_protected_failed seam value; one next pass"
+  _fe_in_scratch sh -c 'cd "$1" && mkdir -p .github/workflows && printf "on: push\n" > .github/workflows/x.yml && git add -A && git commit -q -m wf' _ "$GA_C" \
+    || _e2e_result fail "GA-N1: the workflow commit"
+  gn_next
+  e2e_expect_equal 0 "$E2E_RC" "$GN_STATE: next exit status ($E2E_ERR)"
+  e2e_expect_equal "43p needs_human protected null" "$(gn_rows) $(gn_jq '"\(.state) \(.reason) \(.directive)"')" "$GN_STATE: row, state, reason, directive"
+  fe_art_state 7
+done
+fi
+
+# ---------------------------------------------------------------- GA-N2
+
+if ga_run GA-N2; then
+_flow_test_begin "factory next: a stored gate result protected sends the job to needs_human by row 25 (GA-N2)"
+# Source: E-10 (protected_change: protected_violations not empty); T row 25.
+gn_setup ga-n2-protected gate
+e2e_describe "job 7 in gate with a stored gate stage_succeeded whose record is protected (.github/workflows/x.yml); one next pass"
+gn_stored issue-7-j1-gate-1 "{\"gate\": $(gn_record protected none "$GR_H" '[{"path": ".github/workflows/x.yml", "change": "A", "set": "protected", "when": "gate"}]')}"
+gn_next
+e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
+e2e_expect_equal "25 needs_human protected" "$(gn_rows) $(gn_jq '"\(.state) \(.reason)"')" "row, state, reason"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- GA-N3
+
+if ga_run GA-N3; then
+_flow_test_begin "factory next: a stored gate result gate_commands_missing parks the job by row 25e (GA-N3)"
+# Source: E-10 (gate_commands_missing: result == gate_commands_missing); T
+# row 25e.
+gn_setup ga-n3-missing gate
+e2e_describe "job 7 in gate with a stored gate stage_succeeded whose record is gate_commands_missing; one next pass"
+gn_stored issue-7-j1-gate-1 "{\"gate\": $(gn_record gate_commands_missing none)}"
+gn_next
+e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
+e2e_expect_equal "25e needs_human gate_commands_missing" "$(gn_rows) $(gn_jq '"\(.state) \(.reason)"')" "row, state, reason"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- GA-N4
+
+if ga_run GA-N4; then
+_flow_test_begin "factory next: a high-risk gate parks by row 23b with a notice naming H; an approval at H with 12-hex prefixes returns it, and the next gate runs in full and passes 23b once (GA-N4)"
+# Source: E-10 (diff_risk_needs_approval), E-11 (the notice names H and the
+# approve-spec --spec-hash <h> --head <H12> form, lists the files; the
+# stored head is the full commit), E-09 step 2 (row 23b records no gate
+# result, so the next gate runs in full); T rows 66, 23b, 15, 22.
+GN_RISK='#!/bin/sh
+echo STATE=ok
+echo RISK=high
+echo REASON=the diff changes many files' gn_setup ga-n4-approval gate
+fe_seed_spec "$GA_C" issue-7-j1
+GR_H=$(gr_cgit rev-parse HEAD)
+fe_mask_text "$GR_H" "<H>"
+e2e_describe "job 7 in gate at H (b.txt and the seeded journal); the risk stand-in prints RISK=high; next launches the gate; next decides it; a stored approve-spec with the spec hash's and H's first 12 hex; next; the second gate; next"
+gn_next
+GN_D1=$(gn_jq .directive)
+e2e_expect_equal "issue-7-j1-gate-1" "$GN_D1" "pass 1: the gate directive"
+gn_wait_result "$GN_D1"
+e2e_expect_equal "completed pass high" "$(jq -r '"\(.outcome) \(.gate.result) \(.gate.diff_risk.level)"' "$GA_J/results/$GN_D1.json" 2>/dev/null)" "gate 1's result"
+gn_next
+e2e_expect_equal "needs_spec_approval gate" "$(gn_jq '"\(.state) \(.resume_state)"')" "pass 2: state and resume_state"
+e2e_expect_equal "23b" "$(gn_rows | tr ' ' '\n' | grep -v '^66$' | tr '\n' ' ' | sed 's/ $//')" "pass 2: rows other than the launch rows"
+GN_NOTE=$(cat "$GA_J/outbox/"*.json 2>/dev/null | jq -r 'select(.row == "23b" and .kind == "comment") | .body_file' | tail -n 1)
+e2e_expect_equal yes "$([ -n "$GN_NOTE" ] && [ -f "$GA_J/outbox/$GN_NOTE" ] && echo yes)" "row 23b's notice is an outbox comment"
+GN_NF="$GA_J/outbox/$GN_NOTE"
+e2e_expect_equal "yes yes yes yes yes" "$(grep -qF -- "$GR_H" "$GN_NF" && echo yes) $(grep -qF -- "--spec-hash ${FE_SPEC_HASH:0:12} --head ${GR_H:0:12}" "$GN_NF" && echo yes) $(grep -qF -- 'b.txt' "$GN_NF" && echo yes) $(grep -qF -- '.decisions/issue-7.md' "$GN_NF" && echo yes) $(grep -qF -- 'RISK=high' "$GN_NF" && echo yes)" "the notice names H, the approve-spec --spec-hash <h12> --head <H12> form, both changed files and the risk"
+mkdir -p "$GA_J/pending"
+jq -n --arg h "${FE_SPEC_HASH:0:12}" --arg hd "${GR_H:0:12}" '{event: "person_approve_spec", args: {spec_hash: $h, head: $hd},
+  channel: "terminal", caller: {pid: 4242, start: "Mon Nov 16 00:00:00 2026", ancestry: [4242, 1]},
+  facts: {unvouched_session_action: false}, raised_at: "2026-11-16T00:00:00Z"}' > "$GA_J/pending/$(printf '%020d' 5)-person_approve_spec.json"
+gn_next
+e2e_expect_equal "$GR_H" "$(gn_jq .spec_approval.head)" "pass 3: spec_approval.head is the full H"
+GN_D2=$(gn_jq .directive)
+e2e_expect_equal "gate issue-7-j1-gate-2" "$(gn_jq .state) $GN_D2" "pass 3: row 15 back to gate and a new gate directive"
+gn_wait_result "$GN_D2"
+e2e_expect_equal "pass null true" "$(jq -r '"\(.gate.result) \(.gate.reused_from) \(.gate.commands[0].run)"' "$GA_J/results/$GN_D2.json" 2>/dev/null)" "gate 2 ran in full"
+gn_next
+e2e_expect_equal "23b 15 22" "$(gn_rows | tr ' ' '\n' | grep -v '^66$' | tr '\n' ' ' | sed 's/ $//')" "rows other than the launch rows: 23b once, then 15, then 22"
+e2e_expect_equal "review" "$(gn_jq .state)" "the job's state"
+fe_art_state 7
+fi
+
+# gn_high_case <name> <description> <job edits> <seam jq or ""> <user jq or "">
+# — job 7 in gate with a stored gate pass at H whose diff risk is high; one
+# next pass; expects row 23b.
+gn_high_case() {
+  gn_setup "$1" gate "" "$3"
+  [ -n "$4" ] && gn_seam "$4"
+  [ -n "$5" ] && gr_user "$5"
+  e2e_describe "$2"
+  gn_stored issue-7-j1-gate-1 "{\"gate\": $(gn_record pass high)}"
+  gn_next
+  e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
+  e2e_expect_equal "23b needs_spec_approval gate" "$(gn_rows) $(gn_jq '"\(.state) \(.resume_state)"')" "row 23b parks"
+  fe_art_state 7
+}
+
+# ---------------------------------------------------------------- GA-N5
+
+if ga_run GA-N5; then
+_flow_test_begin "factory next: a spec-stage approval (head null) does not clear a high diff risk under specApproval high (GA-N5)"
+# Source: E-10 (a spec-stage approval, head null, does not count; the rule is
+# the same under high and all).
+gn_high_case ga-n5-spec-approval "specApproval high; spec_approval from the spec stage (head null) on the job's spec_hash; a stored gate pass at H with RISK=high" \
+  "d['spec_hash'] = '1' * 64; d['spec_approval'] = {'spec_hash': '1' * 12, 'channel': 'terminal', 'at': '2026-11-16T00:00:00Z'}" \
+  "" '.flow.factory.specApproval = "high"'
+fi
+
+# ---------------------------------------------------------------- GA-N5b
+
+if ga_run GA-N5b; then
+_flow_test_begin "factory next: an approve-spec --head given at the spec stage is not stored (GA-N5b)"
+# Source: E-11 (the spec_approval effect stores head only when resume_state
+# is gate, and drops a --head given at the spec stage); T row 15.
+gn_setup ga-n5b-spec-head needs_spec_approval "" "d['resume_state'] = 'build'; d['spec_round'] = 0"
+fe_seed_spec "$GA_C" issue-7-j1
+GN_SC=$(gr_cgit rev-parse HEAD)
+e2e_describe "job 7 in needs_spec_approval from the spec stage (resume_state build) on the seeded spec; a stored approve-spec with the spec hash's first 12 hex and --head the spec commit's full SHA; one next pass"
+mkdir -p "$GA_J/pending"
+jq -n --arg h "${FE_SPEC_HASH:0:12}" --arg hd "$GN_SC" '{event: "person_approve_spec", args: {spec_hash: $h, head: $hd},
+  channel: "terminal", caller: {pid: 4242, start: "Mon Nov 16 00:00:00 2026", ancestry: [4242, 1]},
+  facts: {unvouched_session_action: false}, raised_at: "2026-11-16T00:00:00Z"}' > "$GA_J/pending/$(printf '%020d' 5)-person_approve_spec.json"
+gn_next
+e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
+e2e_expect_equal "15 build" "$(gn_rows | cut -d' ' -f1) $(gn_jq .state)" "row 15 into build"
+e2e_expect_equal "${FE_SPEC_HASH:0:12} null" "$(gn_jq '"\(.spec_approval.spec_hash) \(.spec_approval.head)"')" "the stored approval: the typed hash, head null"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- GA-N6
+
+if ga_run GA-N6; then
+_flow_test_begin "factory next: under specApproval all a high diff risk with no approval at H parks by row 23b (GA-N6)"
+# Source: E-10 (specApproval does not change the rule: under all, a high diff
+# needs an approval at H).
+gn_high_case ga-n6-all "specApproval all; no spec_approval; a stored gate pass at H with RISK=high" \
+  "d['spec_hash'] = '1' * 64" "" '.flow.factory.specApproval = "all"'
+fi
+
+# ---------------------------------------------------------------- GA-N7
+
+if ga_run GA-N7; then
+_flow_test_begin "factory next: an approval at H1 does not clear a high diff risk at H2 (GA-N7)"
+# Source: E-10 (the approval must name this head: spec_approval.head equals
+# H). H1 is the clone's commit; rework then gives H2.
+gn_setup ga-n7-new-head gate
+GN_H1=$GR_H
+_fe_in_scratch sh -c 'cd "$1" && printf "three\n" > c.txt && git add c.txt && git commit -q -m rework' _ "$GA_C" \
+  || _e2e_result fail "GA-N7: the rework commit"
+GR_H=$(gr_cgit rev-parse HEAD)
+fe_mask_text "$GR_H" "<H2>"
+gr_job ".spec_hash = (\"1\" * 64) | .spec_approval = {spec_hash: (\"1\" * 12), head: \"$GN_H1\", channel: \"terminal\", at: \"2026-11-16T00:00:00Z\"}"
+e2e_describe "spec_approval names H1 (the full commit) and the job's spec_hash; rework committed H2; a stored gate pass at H2 with RISK=high"
+gn_stored issue-7-j1-gate-1 "{\"gate\": $(gn_record pass high)}"
+gn_next
+e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
+e2e_expect_equal "23b needs_spec_approval" "$(gn_rows) $(gn_jq .state)" "row 23b parks again"
+fe_art_state 7
+fi
+
+# gn_sync_case <name> <description> <statements> <expected row> — job 7 in
+# sync with PR 12 and job.gate a pass at the clone's HEAD H; marker_agreement
+# true and every other later fact false (seam); the statements arrange the
+# remote branch, the PR head and the clone; a stored sync stage_succeeded;
+# one next pass; expects the row: 32c when gate_at_head holds, 32b when not.
+gn_sync_case() {
+  gn_setup "$1" sync "" "d['head_sha'] = None"
+  gn_seam '.unbuilt = {"*": {"marker_agreement": true}}'
+  gn_push_branch
+  gr_job ".gate = {head_sha: \"$GR_H\", base_sha: \"$GR_B\", round: 1, result: \"pass\", record: \"$GA_J/round-1/gate-$GR_H.json\"} | .head_sha = \"$GR_H\""
+  e2e_describe "$2"
+  eval "$3"
+  gn_stored issue-7-j1-sync-1 '{}'
+  gn_next
+  e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
+  e2e_expect_equal "$4" "$(gn_rows | cut -d' ' -f1)" "the sync result's row"
+  fe_art_state 7
+}
+
+# ---------------------------------------------------------------- GA-N8
+
+if ga_run GA-N8; then
+_flow_test_begin "factory next: gate_at_head is false once another push moved the remote branch (GA-N8)"
+# Source: E-10 (gate_at_head compares job.gate.head_sha with the clone's HEAD,
+# the fetched remote branch and the PR head); spec.md risk map row
+# "gate_at_head". The PR head is pinned at H so only the remote branch moves.
+gn_sync_case ga-n8-moved "job.gate passes at H; the PR's head_sha pinned at H; the bare origin's job branch moved to the base commit B by another push" \
+  'gn_pull "$GR_H"; gn_push_branch "$GR_B"' 32b
+fi
+
+# ---------------------------------------------------------------- GA-N9
+
+if ga_run GA-N9; then
+_flow_test_begin "factory next: a foreign head change in gate clears job.gate by row 52 and keeps the record files (GA-N9)"
+# Source: E-10 (row 52's "invalidate the gate record" sets job.gate to null,
+# the record files are kept, and the transition line carries fields.gate).
+gn_setup ga-n9-invalidate gate "" "d['head_sha'] = None"
+gn_push_branch
+gr_job ".gate = {head_sha: \"$GR_H\", base_sha: \"$GR_B\", round: 1, result: \"pass\", record: \"$GA_J/round-1/gate-$GR_H.json\"} | .head_sha = \"$GR_H\""
+mkdir -p "$GA_J/round-1"
+gn_record pass > "$GA_J/round-1/gate-$GR_H.json"
+gn_pull "$GR_B"
+e2e_describe "job 7 in gate, job.gate a pass at H and its record file; PR 12's head moved to another commit; one next pass"
+gn_next
+e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
+e2e_expect_equal "52 null" "$(gn_rows | cut -d' ' -f1) $(gn_jq .gate)" "row 52 and job.gate"
+e2e_expect_equal "null" "$(jq -c 'select(.type == "transition" and .row == "52") | .fields.gate' "$GA_J/events.jsonl" | head -n 1)" "row 52's line carries fields.gate null"
+e2e_expect_equal present "$(gr_present "$GA_J/round-1/gate-$GR_H.json")" "the record file"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- GA-N10
+
+if ga_run GA-N10; then
+_flow_test_begin "factory next: with the origin gone the prelaunch fact is unavailable and the launch waits (GA-N10)"
+# Source: E-08 (when the check cannot run the callable prints
+# FACT_UNAVAILABLE job= fact=prelaunch_protected_failed and the event waits).
+gn_setup ga-n10-no-origin build
+mv "$E2E_DIR/origin.git" "$E2E_DIR/origin-aside.git"
+e2e_describe "job 7 due in build with its clone; the bare origin renamed aside; one next pass"
+gn_next
+e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
+e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -c 'FACT_UNAVAILABLE job=issue-7-j1 fact=prelaunch_protected_failed')" "the FACT_UNAVAILABLE line"
+e2e_expect_equal "| build null" "$(gn_rows)| $(gn_jq '"\(.state) \(.directive)"')" "no row, the state and no directive"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- GA-N11
+
+if ga_run GA-N11; then
+_flow_test_begin "factory next: the gate directive's run limit is 7200 unset, n x timeoutSeconds + 600 when set, with no cap (GA-N11)"
+# Source: E-09 (GATE_RUN_SECONDS 7,200 when gate.timeoutSeconds is unset;
+# n x gate.timeoutSeconds + 600 when it is set, no cap; user answer
+# q-20261215T144122Z-7e045c). 3 x 40 + 600 = 720; 2 x 4000 + 600 = 8600.
+for GN_CASE in "unset|$(gr_settings true)|7200" \
+    "three|$(jq -cn '{flow: {factory: {gate: {commands: ["true", "true", "true"], timeoutSeconds: 40}}}}')|720" \
+    "two|$(jq -cn '{flow: {factory: {gate: {commands: ["true", "true"], timeoutSeconds: 4000}}}}')|8600"; do
+  IFS='|' read -r GN_N GN_S GN_W <<< "$GN_CASE"
+  gn_setup "ga-n11-$GN_N" gate "$GN_S"
+  e2e_describe "B's settings $GN_S; job 7 in gate, no directive; no timeouts.gate_run_seconds seam value; one next pass"
+  gn_next
+  e2e_expect_equal 0 "$E2E_RC" "$GN_N: next exit status ($E2E_ERR)"
+  GN_D=$(gn_jq .directive)
+  e2e_expect_equal "issue-7-j1-gate-1 directive gate $GN_W" "$GN_D $(jq -r '"\(.kind) \(.stage) \(.timeout_seconds)"' "$GA_J/directives/$GN_D.json" 2>/dev/null)" "$GN_N: the gate directive's run limit"
+  gn_wait_result "$GN_D"
+  fe_art_state 7
+done
+fi
+
+# ---------------------------------------------------------------- GA-N12
+
+if ga_run GA-N12; then
+_flow_test_begin "factory next: gate_at_head holds only when the clone HEAD, the remote branch and the PR head all equal job.gate.head_sha (GA-N12)"
+# Source: E-10 (gate_at_head); E-02 step 1 (the job branch's own fetch, whose
+# failure makes it false). T rows 32b, 32c.
+gn_sync_case ga-n12-all-equal "the bare origin's job branch at H; PR 12's head is that branch (H)" 'gn_pull ""' 32c
+gn_sync_case ga-n12-pr-other "the bare origin's job branch at H; PR 12's head_sha another commit (B), job.head_sha that commit too, so the sync sees no foreign change" \
+  'gn_pull "$GR_B"; gr_job ".head_sha = \"$GR_B\""' 32b
+gn_sync_case ga-n12-branch-gone "the bare origin's job branch deleted; PR 12's head_sha pinned at H" \
+  'gn_pull "$GR_H"; _fe_in_scratch git --git-dir="$E2E_DIR/origin.git" update-ref -d refs/heads/feature/issue-7-x-2' 32b
+fi
+
+# ---------------------------------------------------------------- GA-N13
+
+if ga_run GA-N13; then
+_flow_test_begin "factory next: gate_at_head is false when the clone's HEAD moved past job.gate.head_sha (GA-N13)"
+# Source: E-10 (the clone's HEAD is compared too, read in the main checkout).
+gn_sync_case ga-n13-clone-moved "the bare origin's job branch and PR 12's head at H; then the clone commits c.txt" \
+  'gn_pull "$GR_H"; _fe_in_scratch sh -c '"'"'cd "$1" && printf "x\n" > c.txt && git add c.txt && git commit -q -m more'"'"' _ "$GA_C"' 32b
+fi
+
+# ---------------------------------------------------------------- GA-N14
+
+if ga_run GA-N14; then
+_flow_test_begin "factory next: a gate_timeout stage_failed is retried by row 39 with a new gate directive, parks by 43a after the retry limit, and takes 39d with a dirty tree (GA-N14)"
+# Source: E-09 (rows 39, 39d and 43a retry a gate that could not run, then
+# park); T rows 39, 39d, 43a (attempts_exhausted: attempt >= 2).
+for GN_CASE in "retry|0||39 gate issue-7-j1-gate-2" "limit|2||43a needs_human issue-7-j1-gate-1" "dirty|0|dirty|39d gate issue-7-j1-gate-2"; do
+  IFS='|' read -r GN_N GN_A GN_DIRTY GN_W <<< "$GN_CASE"
+  gn_setup "ga-n14-$GN_N" gate "" "d['attempt'] = $GN_A"
+  [ -n "$GN_DIRTY" ] && printf 'changed\n' > "$GA_C/b.txt"
+  e2e_describe "job 7 in gate, attempt $GN_A${GN_DIRTY:+, b.txt edited in the clone}; a stored gate stage_failed gate_timeout command=1; one next pass"
+  gn_stored issue-7-j1-gate-1 '{"outcome": "error", "event": "stage_failed", "terminal_reason": "gate_timeout", "detail": "gate_timeout command=1", "gate": null}' stage_failed
+  gn_next
+  e2e_expect_equal 0 "$E2E_RC" "$GN_N: next exit status ($E2E_ERR)"
+  e2e_expect_equal "$GN_W" "$(gn_rows | tr ' ' '\n' | grep -v '^66$' | head -n 1) $(gn_jq '"\(.state) \(.directive)"')" "$GN_N: row, state, directive"
+  [ "$(gn_jq .directive)" = issue-7-j1-gate-2 ] && gn_wait_result issue-7-j1-gate-2
+  fe_art_state 7
+done
+fi
+
+# ---------------------------------------------------------------- GA-N15
+
+if ga_run GA-N15; then
+_flow_test_begin "factory next: with the origin gone the pre-push fact is unavailable: no row, no outbox item (GA-N15)"
+# Source: E-13 (an absent prepush_fails runs ctx.prepush; on CannotCheck it
+# prints FACT_UNAVAILABLE job=<key> fact=prepush_protected_failed and raises
+# FactFailed, so the event waits); spec.md risk map row "the pre-push fact
+# when it cannot check".
+gn_setup ga-n15-prepush open_pr
+e2e_describe "job 7 in open_pr with a stored open_pr stage_succeeded; no prepush_fails seam value; the bare origin renamed aside; one next pass"
+gn_stored issue-7-j1-open_pr-1 '{}'
+mv "$E2E_DIR/origin.git" "$E2E_DIR/origin-aside.git"
+gn_next
+e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
+e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -c 'FACT_UNAVAILABLE job=issue-7-j1 fact=prepush_protected_failed')" "the FACT_UNAVAILABLE line"
+e2e_expect_equal "| open_pr 0 1" "$(gn_rows)| $(gn_jq .state) $(find "$GA_J/outbox" -name '*.json' 2>/dev/null | wc -l | tr -d ' ') $(find "$GA_J/pending" -name '*stage_succeeded.json' 2>/dev/null | wc -l | tr -d ' ')" "no row, the state, no outbox item, the event still stored"
+fe_art_state 7
 fi
 
 # An id that names no scenario is reported in a scenario of its own, so the
