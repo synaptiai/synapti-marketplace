@@ -109,6 +109,22 @@
 #      its own .claude/settings.json env block names) holds a trust ledger
 #      that trusts the goal the repository ships, and the Stop hook runs that
 #      goal's verification command
+#
+# The checks script the Stop hook runs (hooks/scripts/
+# flow-run-deterministic-checks.sh) stops a verification command that
+# outlives its 30-second limit and reports it as exit 124. Ways that can be
+# wrong:
+#   E38 only the command's own bash is stopped: the programs it started (a
+#      test run and its children) keep running with no parent, after the
+#      hook has returned
+#   E39 the command is stopped before its 30 seconds are up
+#   E40 a command that ends in time is slowed, or its exit status is
+#      changed
+#   E41 the script waits for output a still-running program keeps open, so
+#      the hook does not return
+#   E42 the stop reaches the hook's own process group (the command was not
+#      started in a session of its own), so the hook is killed and prints no
+#      report
 
 # Only tests/run.sh runs this file: it sets REPO_ROOT and loads assert.sh. Run
 # any other way, the file stops here with a non-zero exit, because `return`
@@ -1198,5 +1214,84 @@ if _want state-dir-from-user; then
   e2e_expect_err_lacks "FLOW_STATE_DIR"
   e2e_run_hook "FLOW_STATE_DIR=$E2E_DIR/fresh/state" "$STOP_HOOK" "$FIRST"
   e2e_expect_equal "ran" "$(_check_ran)" "the goal's check, trusted in the new FLOW_STATE_DIR"
+  e2e_expect_clean_edges
+fi
+
+# The checks script is run directly, the way flow-goal-stop.sh and
+# flow-goal-evaluator.sh run it, on a goal recorded through the shipped create
+# path, so the per-user ledger trusts it and its commands run.
+CHECKS="hooks/scripts/flow-run-deterministic-checks.sh"
+# _checks_report <jq filter> — a field of the report on stdout, compact.
+_checks_report() { printf '%s' "$E2E_OUT" | jq -c "$1" 2>/dev/null || printf 'no report'; }
+# _pid_gone <pid> — whether the process is gone, or only a zombie waiting to
+# be reaped, within 5 seconds.
+_pid_gone() {
+  local i=0
+  while [ "$i" -lt 50 ]; do
+    kill -0 "$1" 2>/dev/null || return 0
+    case "$(ps -o stat= -p "$1" 2>/dev/null)" in Z*) return 0 ;; esac
+    sleep 0.1
+    i=$((i + 1))
+  done
+  return 1
+}
+
+if _want checks-timeout-group; then
+  _flow_test_begin "checks: a command that outlives the 30 s limit is stopped with the programs it started, and reported as exit 124 (E38, E39, E41, E42)"
+  e2e_new checks-timeout-group
+  e2e_describe "AC1 starts sleep 300 in the background, writes its pid to child.pid and waits for it; the checks script runs once"
+  _loop_repo
+  _create_goal g-stuck feature/e2e "" "" "bash -c 'sleep 300 & echo \$! > child.pid; wait'"
+  # A watchdog bounds the scenario when the script hangs on the pipe the
+  # sleep keeps open (E41): after 90 s it kills the sleep and leaves a mark.
+  (
+    i=0
+    while [ "$i" -lt 90 ]; do
+      sleep 1
+      [ -e "$E2E_DIR/watchdog-stop" ] && exit 0
+      i=$((i + 1))
+    done
+    p=$(cat "$E2E_REPO/child.pid" 2>/dev/null)
+    case "$p" in ''|*[!0-9]*) exit 0 ;; esac
+    if kill -0 "$p" 2>/dev/null; then kill -KILL "$p" 2>/dev/null; : > "$E2E_DIR/watchdog-fired"; fi
+  ) </dev/null >/dev/null 2>&1 &
+  WATCHDOG=$!
+  T0=$SECONDS
+  e2e_run_bin "$CHECKS" "$GOAL_FILE"
+  ELAPSED=$((SECONDS - T0))
+  CHILD=$(cat "$E2E_REPO/child.pid" 2>/dev/null)
+  case "$CHILD" in ''|*[!0-9]*) CHILD="" ;; esac
+  e2e_expect_equal 0 "$E2E_RC" "the checks' exit status"
+  e2e_expect_equal true "$(_checks_report .trusted)" "whether the goal is trusted"
+  e2e_expect_equal '[{"id":"AC1","exit_code":124,"must_pass":true}]' "$(_checks_report .checked)" "the checked criteria"
+  e2e_expect_equal '["AC1"]' "$(_checks_report .failing)" "the failing criteria"
+  e2e_expect_equal yes "$([ -n "$CHILD" ] && echo yes || echo no)" "a pid written to child.pid"
+  if [ -n "$CHILD" ] && _pid_gone "$CHILD"; then GONE=gone; else GONE="still running"; fi
+  e2e_expect_equal gone "$GONE" "the background sleep, once the script has returned"
+  e2e_expect_equal yes "$([ "$ELAPSED" -ge 30 ] && echo yes || echo no)" "the script ran the command for its full 30 s"
+  e2e_expect_equal yes "$([ "$ELAPSED" -lt 60 ] && echo yes || echo no)" "the script returned within 60 s"
+  : > "$E2E_DIR/watchdog-stop"
+  wait "$WATCHDOG" 2>/dev/null
+  e2e_expect_equal no "$([ -e "$E2E_DIR/watchdog-fired" ] && echo yes || echo no)" "whether the watchdog had to stop the sleep"
+  # Whatever the result, no sleep is left behind.
+  [ -n "$CHILD" ] && kill -KILL "$CHILD" 2>/dev/null
+  e2e_expect_clean_edges
+fi
+
+if _want checks-in-time; then
+  _flow_test_begin "checks: commands that end within the limit keep their exit status and are not slowed (E39, E40)"
+  e2e_new checks-in-time
+  e2e_describe "AC1 runs sleep 2 (exit 0), AC2 runs exit 3; the checks script runs once"
+  _loop_repo
+  _create_goal g-stuck feature/e2e "" "" "sleep 2" "" "" "exit 3"
+  T0=$SECONDS
+  e2e_run_bin "$CHECKS" "$GOAL_FILE"
+  ELAPSED=$((SECONDS - T0))
+  e2e_expect_equal 0 "$E2E_RC" "the checks' exit status"
+  e2e_expect_equal '[{"id":"AC1","exit_code":0,"must_pass":true},{"id":"AC2","exit_code":3,"must_pass":true}]' \
+    "$(_checks_report .checked)" "the checked criteria"
+  e2e_expect_equal '["AC1"]' "$(_checks_report .passing)" "the passing criteria"
+  e2e_expect_equal '["AC2"]' "$(_checks_report .failing)" "the failing criteria"
+  e2e_expect_equal yes "$([ "$ELAPSED" -lt 15 ] && echo yes || echo no)" "the script returned within 15 s"
   e2e_expect_clean_edges
 fi

@@ -193,6 +193,14 @@ settings cannot turn it on.
   With no probe record the wrapper prints
   `FACTORY_REFUSED=no_probe_record next: run the phase 0 probes`.
 
+### Fixed
+
+- A goal's verification command that outlives the Stop hook's 30-second
+  limit is now stopped together with every program it started (#358).
+  Before, only the command's own shell was stopped, and a test run it had
+  started kept running after the hook returned. The check is still
+  reported as exit 124.
+
 ## 3.17.0 (2026-11-16)
 
 Each entry below describes the change against 3.16.0.

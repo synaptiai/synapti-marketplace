@@ -122,8 +122,10 @@ except OSError:
 sys.path[:] = [p for p in sys.path if p and os.path.isabs(p) and os.path.realpath(p) != _flow_cwd]
 import json
 import os
+import signal
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, os.environ["FLOW_PY_BIN"])
 import yaml
@@ -187,6 +189,89 @@ def user_env():
 
 command_env = user_env()
 
+# How long a verification command may run, how long the programs it started
+# get to end after SIGTERM before SIGKILL, and how long its output is read
+# after that.
+COMMAND_SECONDS = 30
+TERM_GRACE_SECONDS = 2
+DRAIN_SECONDS = 5
+
+
+def ended_unreaped(proc):
+    """Whether proc has exited, read without reaping it, so its pid (the id of
+    its process group) cannot be given to another process before the group is
+    signalled. Where os.waitid is missing it is read with poll(), which reaps."""
+    if hasattr(os, "waitid"):
+        try:
+            return os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+        except ChildProcessError:
+            return proc.returncode is not None
+    return proc.poll() is not None
+
+
+def stop_group(proc):
+    """Stop the command and every program it started. It runs in a session
+    and process group of its own whose id is its pid: SIGTERM to the group,
+    up to TERM_GRACE_SECONDS for the command to end, then SIGKILL to the group,
+    so a program that ignores SIGTERM or outlives the command stops too. The
+    group is never this script's own. Where there are no process groups, or
+    no group of that id, only the command itself is killed."""
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except (AttributeError, OSError):
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    deadline = time.monotonic() + TERM_GRACE_SECONDS
+    while time.monotonic() < deadline and not ended_unreaped(proc):
+        time.sleep(0.05)
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (AttributeError, OSError):
+        pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+    proc.wait()
+
+
+def run_command(cmd):
+    """The exit status of one verification command, 124 when it outlived
+    COMMAND_SECONDS. Its output is read so a full pipe cannot stall it, and
+    is not kept. After a stop, the output is read for at most DRAIN_SECONDS,
+    so a program outside the group that holds the pipe open cannot keep this
+    script waiting."""
+    proc = subprocess.Popen(
+        ["bash", "-c", cmd],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=command_env,
+        start_new_session=True,
+    )
+    timed_out = False
+    try:
+        proc.communicate(timeout=COMMAND_SECONDS)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+    except BaseException:
+        stop_group(proc)
+        raise
+    if timed_out:
+        stop_group(proc)
+        try:
+            proc.communicate(timeout=DRAIN_SECONDS)
+        except subprocess.TimeoutExpired:
+            pass
+        for pipe in (proc.stdout, proc.stderr):
+            try:
+                pipe.close()
+            except OSError:
+                pass
+        return 124
+    return proc.returncode
+
 report = {
     "goal_id": goal_id,
     "trusted": trusted,
@@ -235,18 +320,10 @@ for ac in acs:
     # Run with a hard timeout to keep the Stop hook responsive. 30s is a
     # generous upper bound for test/lint commands; goal authors needing
     # longer-running checks should run them via /flow:goal evaluate
-    # (which has no Stop-hook timeout pressure).
+    # (which has no Stop-hook timeout pressure). A command that outlives it
+    # is stopped with every program it started (run_command).
     try:
-        result = subprocess.run(
-            ["bash", "-c", cmd],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            env=command_env,
-        )
-        exit_code = result.returncode
-    except subprocess.TimeoutExpired:
-        exit_code = 124
+        exit_code = run_command(cmd)
     except Exception as e:
         # Command couldn't even be launched (e.g., bash missing). Surface
         # as incomplete; the warn message will be clear.
