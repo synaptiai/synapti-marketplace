@@ -83,6 +83,45 @@
 #   GA-P37 the parent folders of the symlink rule come from a fixed list, or
 #         from the plugin default and config-loading sets only; every
 #         committed symlink counts; parent-folder findings ignore sets
+#
+# The gate run (gate_definition and gate_run in bin/_flow_factory_gate.py,
+# the gate directive in bin/_flow_factory_launch.py; design-step E-09, spec.md
+# risk map rows "where the gate reads its base and settings", "scripts the
+# commands name", "the gate after a violation", "how gate commands run",
+# "how long a gate command may run", "which interpreter a gate command gets",
+# "how a gate command is stopped", "which gate record is reused"). GA-G
+# scenarios run the gate directive through the real launcher (flow-factory.sh
+# launch) with the srt stand-in and a local bare origin. Ways it can be wrong:
+#   GA-G1, GA-G3, GA-G4 the base or the settings are read from the clone's
+#         refs/remotes/origin/<base> or through the main checkout's local
+#         settings file, not at B in the main checkout
+#   GA-G2, GA-G6 commands run after a protected finding, or a branch that
+#         edits its own gate settings changes what runs
+#   GA-G5, GA-G21 an empty or unreadable list runs something, or unreadable
+#         settings run the protected check with the plugin default only
+#   GA-G7 commands run outside the sandbox, or with GH_TOKEN, SSH_AUTH_SOCK or
+#         another NEVER_PASSED name, or without the slot's PORT
+#   GA-G8 a bare python or python3 reaches a shim on PATH (no J/gate-bin)
+#   GA-G9 the goal file's verification commands are run
+#   GA-G10, GA-G17, GA-G17b RISK=unknown read as normal; a failed or stuck
+#         risk check read as normal risk
+#   GA-G12..G12e a record is reused across a base, settings or interpreter
+#         change, keyed on the project blob only, without the job.gate
+#         pointer, or without a fresh protected check
+#   GA-G13 the sandbox self-test runs before the clone config comparison
+#   GA-G14, GA-G15, GA-G15b, GA-G16 a default per-command limit; the run
+#         deadline not enforced; a deadline already passed read as "no limit";
+#         a set per-command limit not read as a failed command
+#   GA-G18 a failed self-test lets commands run
+#   GA-G19, GA-G19b the heartbeat renewed past the deadline; the command's
+#         group not written to the lease, so a revoked lease leaves it running;
+#         the job lock held across a command, so the lease cannot be written
+#   GA-G20, GA-G23 the record written before the re-check, or the re-check
+#         ignoring a moved HEAD or a changed clone config
+#   GA-G22 the re-check fetches the base again
+#   la22b, la22c (e2e-factory-engine-launch.test.sh) a gate directive refused
+#         as kind_not_built, directive_unknown or claude_missing, or claimed
+#         as a worker; a gate directive with no run limit run with none
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -1267,6 +1306,717 @@ e2e_expect_line "p37fb finding config_loading .flow/triggers when=gate"
 e2e_expect_line "p37d finding protected docs when=gate"
 e2e_expect_line "p37e count 0"
 e2e_expect_line "p37c finding protected secret when=gate"
+fi
+
+# ---------------------------------------------------------------- the gate run
+
+GR_ID=issue-7-j1-gate-1
+GR_RISK_NORMAL='#!/bin/sh
+echo STATE=ok
+echo RISK=normal'
+
+# gr_setup <name> [B settings JSON] [job edits] [directive edits] — a main
+# checkout whose base commit B holds a.txt and, when given, that settings
+# file as .claude/settings.flow.json; its local bare origin (fe_origin_local);
+# a probe record (fe_record_link when GR_LINK is set, else fe_record); the
+# factory enabled; job issue-7 in gate whose current directive is GR_ID,
+# holding slot 0, round 1, with its clone one commit (b.txt) ahead of B; the
+# gate directive (kind directive, no session, template or tools; run limit
+# GR_LIMIT seconds, 60 when unset); a plugin copy whose flow-risk-check.sh is
+# GR_RISK (default: prints RISK=normal). Sets GA_F, GA_J, GA_C, GA_MAIN,
+# GR_B (B) and GR_H (the clone's HEAD). The text @E2E_DIR@ in the settings or
+# in GR_RISK is replaced by this scenario's E2E_DIR.
+gr_setup() {
+  fe_new "$1"
+  e2e_repo main
+  if [ -n "${2:-}" ]; then
+    mkdir -p "$E2E_REPO/.claude" && printf '%s\n' "${2//@E2E_DIR@/$E2E_DIR}" > "$E2E_REPO/.claude/settings.flow.json"
+  fi
+  _fe_in_scratch sh -c 'printf "one\n" > a.txt && git add -A && git commit -q -m base' \
+    || _e2e_result fail "gr_setup: the base commit"
+  GA_F=$(fe_factory_dir)
+  mkdir -p "$GA_F" && printf '*\n' > "$GA_F/.gitignore"
+  fe_origin_local
+  if [ -n "${GR_LINK:-}" ]; then fe_record_link; else fe_record; fi
+  fe_enable
+  fe_job 7 gate "d['directive'] = '$GR_ID'; d['holds_slot'] = True; d['slot'] = 0; d['round'] = 1
+${3:-}"
+  fe_job_clone 7
+  GA_MAIN=$(cd "$E2E_REPO" && pwd -P)
+  GA_J="$GA_F/jobs/issue-7"
+  GA_C=$(jq -r .worktree "$GA_J/job.json")
+  _fe_in_scratch sh -c 'cd "$1" && printf "two\n" > b.txt && git add b.txt && git commit -q -m work' _ "$GA_C" \
+    || _e2e_result fail "gr_setup: the clone's commit"
+  GR_B=$(_fe_in_scratch git rev-parse refs/remotes/origin/main)
+  GR_H=$(gr_cgit rev-parse HEAD)
+  fe_directive "$GR_ID" "d['kind'] = 'directive'; d['session_id'] = None; d['prompt_template'] = None; d['allowed_tools'] = None; d['timeout_seconds'] = ${GR_LIMIT:-60}
+${4:-}"
+  local risk="${GR_RISK:-$GR_RISK_NORMAL}"
+  e2e_plugin_copy bin/flow-risk-check.sh "${risk//@E2E_DIR@/$E2E_DIR}"
+}
+
+# gr_cgit <git arguments> — git in the job clone, in the scratch environment.
+gr_cgit() { _fe_in_scratch git -C "$GA_C" "$@"; }
+
+# gr_settings <json> — the settings JSON of a gate command list, built with jq
+# from its arguments: gr_settings '<command>' ... prints
+# {"flow":{"factory":{"gate":{"commands":[...]}}}}.
+gr_settings() { jq -cn '{flow: {factory: {gate: {commands: $ARGS.positional}}}}' --args "$@"; }
+
+# gr_user <jq expression> — apply it to the scratch user settings file.
+gr_user() {
+  local f="$E2E_HOME/.claude/settings.flow.json" cur='{}'
+  [ -f "$f" ] && cur=$(cat "$f")
+  e2e_user_settings "$(printf '%s' "$cur" | jq -c "$1")"
+}
+
+# gr_next_directive <id> [edits] — another gate directive, made the job's
+# current one.
+gr_next_directive() {
+  fe_directive "$1" "d['kind'] = 'directive'; d['session_id'] = None; d['prompt_template'] = None; d['allowed_tools'] = None; d['timeout_seconds'] = ${GR_LIMIT:-60}
+${2:-}"
+  jq --arg d "$1" '.directive = $d' "$GA_J/job.json" > "$GA_J/job.json.t" && mv "$GA_J/job.json.t" "$GA_J/job.json"
+}
+
+# gr_job <jq expression> — edit the job's job.json.
+gr_job() { jq "$1" "$GA_J/job.json" > "$GA_J/job.json.t" && mv "$GA_J/job.json.t" "$GA_J/job.json"; }
+
+# gr_launch [id] [env NAME=value ...] — flow-factory.sh launch through the
+# shipped wrapper; expects LAUNCHED.
+gr_launch() {
+  local id="${1:-$GR_ID}"
+  shift || true
+  e2e_run_bin "$@" bin/flow-factory.sh launch "$id"
+  e2e_expect_line "LAUNCHED directive=$id"
+  GR_LAUNCHED=""
+  case "$E2E_OUT" in *"LAUNCHED directive=$id"*) GR_LAUNCHED=1 ;; esac
+}
+
+# gr_wait [id] [seconds] — wait for the directive's result, then for the
+# launcher named in its lease to be gone; write the job's state to the
+# artifact. When the last gr_launch was refused (it failed on that already),
+# nothing is waited for.
+gr_wait() {
+  local id="${1:-$GR_ID}" lp
+  [ -n "${GR_LAUNCHED:-}" ] || { fe_art_state 7; return 1; }
+  fe_wait_for "${2:-90}" "[ -f '$GA_J/results/$id.json' ]" || return 1
+  lp=$(jq -r '.launcher_pid // empty' "$GA_J/directives/$id.lease.json" 2>/dev/null)
+  [ -n "$lp" ] && fe_wait_for 15 "! kill -0 $lp 2>/dev/null"
+  fe_art_state 7
+  { printf -- '--- gate records\n'
+    for f in "$GA_J"/round-*/gate-*.json; do [ -f "$f" ] && printf '%s:\n%s\n' "${f#"$GA_J"/}" "$(cat "$f")"; done
+  } | fe_art
+}
+
+# gr_res <jq> [id] — a value of the directive's result.
+gr_res() { jq -r "$1" "$GA_J/results/${2:-$GR_ID}.json" 2>/dev/null; }
+# gr_rec <jq> [head] — a value of the gate record at round 1 for the head.
+gr_rec() { jq -r "$1" "$GA_J/round-1/gate-${2:-$GR_H}.json" 2>/dev/null; }
+# gr_records — the number of gate record files (gate-<H>.json) of the job.
+gr_records() {
+  local f n=0
+  for f in "$GA_J"/round-*/gate-*.json; do [ -f "$f" ] && n=$((n + 1)); done
+  printf '%s' "$n"
+}
+# gr_out <i> [head] — the output tail of command i of the record.
+gr_out() {
+  local p
+  p=$(gr_rec ".commands[$(($1 - 1))].output" "${2:-}")
+  [ -n "$p" ] && [ "$p" != null ] && cat "$p" 2>/dev/null
+}
+# gr_present <path> — present or absent.
+gr_present() { if [ -e "$1" ] || [ -L "$1" ]; then echo present; else echo absent; fi; }
+
+# gr_def_sha <commands JSON> <timeout JSON> <protected JSON> — design-step
+# E-09 step 2: the sha256 of the canonical JSON (sort_keys, separators , and
+# :) of {commands, timeout_seconds, protected_paths}, computed here from the
+# literal values, not by the code under test.
+gr_def_sha() {
+  "$(fe_python)" -I -c 'import hashlib, json, sys
+d = {"commands": json.loads(sys.argv[1]), "timeout_seconds": json.loads(sys.argv[2]),
+     "protected_paths": json.loads(sys.argv[3])}
+print(hashlib.sha256(json.dumps(d, sort_keys=True, separators=(",", ":")).encode()).hexdigest())' "$1" "$2" "$3"
+}
+
+# gr_pin_gate — job.gate naming the round-1 record at GR_H and GR_B, as row
+# 23's effect "record the gate result for H" leaves it (E-10; the record path
+# is the absolute path of the file).
+gr_pin_gate() {
+  jq --arg h "$GR_H" --arg b "$GR_B" --arg r "$GA_J/round-1/gate-$GR_H.json" \
+    '.gate = {head_sha: $h, base_sha: $b, round: 1, result: "pass", record: $r}' "$GA_J/job.json" \
+    > "$GA_J/job.json.t" && mv "$GA_J/job.json.t" "$GA_J/job.json"
+}
+
+# ---------------------------------------------------------------- GA-G1
+
+if ga_run GA-G1; then
+_flow_test_begin "factory gate run: B's command exit 7 is a fail recorded at B (GA-G1)"
+# Source: design-step E-09 steps 3-7 and 10; spec.md gate record fields.
+gr_setup ga-g1-fail "$(gr_settings 'exit 7')"
+e2e_describe "B lists exit 7; the gate directive is launched"
+gr_launch
+gr_wait
+e2e_expect_equal "completed stage_succeeded fail" "$(gr_res '"\(.outcome) \(.event) \(.gate.result)"')" "the result"
+e2e_expect_equal "fail" "$(gr_rec .result)" "the record's result"
+e2e_expect_equal "exit 7|true|7|false" "$(gr_rec '.commands[0] | "\(.command)|\(.run)|\(.exit)|\(.timed_out)"')" "command 1"
+e2e_expect_equal "$GR_B" "$(gr_rec .base_sha)" "base_sha is the main checkout's refs/remotes/origin/main"
+e2e_expect_equal "$GR_H" "$(gr_rec .head_sha)" "head_sha"
+e2e_expect_equal "$GR_B" "$(gr_rec .merge_base)" "merge_base (the clone's commit is on B)"
+e2e_expect_equal "refs/remotes/origin/main@$GR_B $(_fe_in_scratch git rev-parse "$GR_B:.claude/settings.flow.json")" "$(gr_rec .gate_def_ref)" "gate_def_ref"
+e2e_expect_equal "$(gr_def_sha '["exit 7"]' null '[]')" "$(gr_rec .definition_sha256)" "definition_sha256"
+e2e_expect_equal "1 null null" "$(gr_rec '"\(.round) \(.timeout_seconds) \(.reused_from)"')" "round, timeout_seconds, reused_from"
+fi
+
+# ---------------------------------------------------------------- GA-G2
+
+if ga_run GA-G2; then
+_flow_test_begin "factory gate run: a branch that commits its own gate settings is protected and runs nothing (GA-G2)"
+# Source: issue criterion 1; design-step scope row 1 (a); E-09 step 3.
+gr_setup ga-g2-own-settings "$(gr_settings 'touch ran-g2')"
+e2e_describe "B lists touch ran-g2; the clone commits .claude/settings.flow.json listing true"
+_fe_in_scratch sh -c 'cd "$1" && mkdir -p .claude && printf "%s\n" "$2" > .claude/settings.flow.json && git add .claude && git commit -q -m own' \
+  _ "$GA_C" "$(gr_settings true)"
+GR_H=$(gr_cgit rev-parse HEAD)
+gr_launch
+gr_wait
+e2e_expect_equal "completed protected" "$(gr_res '"\(.outcome) \(.gate.result)"')" "the result"
+e2e_expect_equal "config_loading .claude/settings.flow.json gate" "$(gr_rec '.protected_violations[] | select(.set == "config_loading") | "\(.set) \(.path) \(.when)"')" "the finding"
+e2e_expect_equal "refs/remotes/origin/main@$GR_B $(_fe_in_scratch git rev-parse "$GR_B:.claude/settings.flow.json")" "$(gr_rec .gate_def_ref)" "gate_def_ref names B"
+e2e_expect_equal "touch ran-g2 false" "$(gr_rec '.commands[] | "\(.command) \(.run)"')" "B's command, not run"
+e2e_expect_equal absent "$(gr_present "$GA_C/ran-g2")" "the command's marker"
+fi
+
+# ---------------------------------------------------------------- GA-G3
+
+if ga_run GA-G3; then
+_flow_test_begin "factory gate run: the main checkout's local settings file is not read (GA-G3)"
+# Source: design-step E-03 (never the local file); spec.md risk map row 1.
+gr_setup ga-g3-local-file "$(gr_settings 'exit 7')"
+e2e_describe "the main checkout's .claude/settings.flow.local.json lists true; B lists exit 7"
+printf '%s\n' "$(gr_settings true)" > "$E2E_REPO/.claude/settings.flow.local.json"
+gr_launch
+gr_wait
+e2e_expect_equal "fail exit 7" "$(gr_rec '"\(.result) \(.commands[0].command)"')" "the record"
+e2e_expect_equal 1 "$(gr_rec '.commands | length')" "commands recorded"
+fi
+
+# ---------------------------------------------------------------- GA-G4
+
+if ga_run GA-G4; then
+_flow_test_begin "factory gate run: gate_definition reads B in the main checkout after the clone's origin ref moved (GA-G4)"
+# Source: design-step E-09 (gate_definition reads only the main checkout, no
+# fetch); spec.md risk map row 1.
+gr_setup ga-g4-moved-ref "$(gr_settings 'exit 7')"
+e2e_describe "main_view, then the clone's refs/remotes/origin/main moved to a commit listing true; gate_definition called directly"
+ga_pv "import _flow_factory_gate as gate
+v = g.main_view(F, job, P)
+moved = build(C, run(['rev-parse', 'HEAD'], C), [settings(('true',))], 'moved')
+run(['update-ref', 'refs/remotes/origin/main', moved], C)
+d = gate.gate_definition(P, job, v['base_sha'])
+print('base is B %s' % (d['base_sha'] == '$GR_B'))
+print('commands %s' % json.dumps(d['commands']))
+print('problem %s' % d['problem'])
+print('ref %s' % d['gate_def_ref'].split(' ')[0])"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "base is B True"
+e2e_expect_line 'commands ["exit 7"]'
+e2e_expect_line "problem None"
+e2e_expect_line "ref refs/remotes/origin/main@$GR_B"
+fi
+
+# ---------------------------------------------------------------- GA-G5
+
+if ga_run GA-G5; then
+_flow_test_begin "factory gate run: B with no command list is gate_commands_missing and runs nothing (GA-G5)"
+# Source: design-step E-04, E-09 step 4.
+gr_setup ga-g5-no-list "" "" ""
+e2e_describe "B has no settings file; the clone commits b.txt"
+fe_sandbox_runner unavailable
+gr_launch
+gr_wait
+e2e_expect_equal "completed stage_succeeded gate_commands_missing" "$(gr_res '"\(.outcome) \(.event) \(.gate.result)"')" "the result"
+e2e_expect_equal "0 none" "$(gr_rec '"\(.commands | length) \(.gate_def_ref | split(" ")[1])"')" "no command, no settings blob"
+e2e_expect_equal absent "$(gr_present "$E2E_BIN/sandbox-runner.log")" "the sandbox runner log (no self-test, no command)"
+fi
+
+# ---------------------------------------------------------------- GA-G6
+
+if ga_run GA-G6; then
+_flow_test_begin "factory gate run: a committed violation stops the gate before any command (GA-G6)"
+# Source: spec.md risk map "the gate after a violation"; E-09 step 3.
+gr_setup ga-g6-violation "$(gr_settings 'touch ran-g6')"
+e2e_describe "the clone commits .github/workflows/x.yml; B lists touch ran-g6"
+_fe_in_scratch sh -c 'cd "$1" && mkdir -p .github/workflows && printf "x\n" > .github/workflows/x.yml && git add .github && git commit -q -m wf' _ "$GA_C"
+GR_H=$(gr_cgit rev-parse HEAD)
+gr_launch
+gr_wait
+e2e_expect_equal "protected" "$(gr_rec .result)" "the record's result"
+e2e_expect_equal "protected .github/workflows/x.yml" "$(gr_rec '.protected_violations[] | "\(.set) \(.path)"')" "the finding"
+e2e_expect_equal absent "$(gr_present "$GA_C/ran-g6")" "the command's marker"
+fi
+
+# ---------------------------------------------------------------- GA-G7
+
+if ga_run GA-G7; then
+_flow_test_begin "factory gate run: commands run in the sandbox with no token, SSH agent or tier name, and the slot's PORT (GA-G7)"
+# Source: spec.md risk map "how gate commands run"; E-09 step 7. The names
+# are NEVER_PASSED as launch.py:142-144 lists them, written here.
+GR_NEVER="CLAUDECODE FLOW_TIER_DIR FLOW_TIER_CALL CLAUDE_HOOK_GOAL_JUDGE_MODE CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN SSH_AUTH_SOCK GIT_ASKPASS GIT_SSH GIT_SSH_COMMAND"
+gr_setup ga-g7-env "$(gr_settings 'env; echo x > "$HOME/outside"')"
+e2e_describe "every NEVER_PASSED name set in the launch's environment; the command prints env and writes \$HOME/outside"
+GR_ENVS=()
+for n in $GR_NEVER; do GR_ENVS+=("$n=ga-g7-secret"); done
+gr_launch "$GR_ID" "${GR_ENVS[@]}"
+gr_wait
+e2e_expect_equal "true" "$(gr_rec '.commands[0].run')" "the command ran"
+GR_ENVOUT=$(gr_out 1)
+printf 'command 1 output:\n%s\n' "$GR_ENVOUT" | fe_art
+for n in $GR_NEVER; do
+  e2e_expect_equal "" "$(printf '%s\n' "$GR_ENVOUT" | grep "^$n=")" "$n in the command's environment"
+done
+e2e_expect_equal "" "$(printf '%s\n' "$GR_ENVOUT" | grep 'ga-g7-secret')" "a secret value in the output"
+# Slot 0 of the default ports: base 5100 + step 10 x 0 (jobs.py PORT_BASE_DEFAULT).
+e2e_expect_equal "PORT=5100" "$(printf '%s\n' "$GR_ENVOUT" | grep '^PORT=')" "PORT"
+e2e_expect_equal absent "$(gr_present "$E2E_HOME/outside")" "the write outside the clone"
+e2e_expect_equal 1 "$([ -s "$E2E_BIN/sandbox-runner.log" ] && grep -c 'env; echo x' "$E2E_BIN/sandbox-runner.log")" "runner calls of the command"
+fi
+
+# ---------------------------------------------------------------- GA-G8
+
+if ga_run GA-G8; then
+_flow_test_begin "factory gate run: python and python3 are the recorded interpreter, not a shim on PATH (GA-G8)"
+# Source: issue criterion 10; spec.md risk map "which interpreter a gate
+# command gets"; E-09 step 7 (J/gate-bin).
+GR_LINK=1 gr_setup ga-g8-interpreter "$(gr_settings "python -c 'import os,sys;print(os.path.realpath(sys.executable))'" "python3 -c 'import os,sys;print(os.path.realpath(sys.executable))'")"
+e2e_describe "the record names \$E2E_DIR/py/python3.14 (a link, the only entry in its folder); the clone has .python-version 3.9; a shim python and python3 first on the launch's PATH"
+printf '3.9\n' > "$GA_C/.python-version"
+mkdir -p "$E2E_DIR/shim"
+for n in python python3; do
+  printf '#!/bin/sh\ntouch %s/shim-ran\necho shim\n' "$E2E_DIR" > "$E2E_DIR/shim/$n"
+  chmod +x "$E2E_DIR/shim/$n"
+done
+e2e_expect_equal "python3.14" "$(ls -A "$E2E_DIR/py")" "the recorded interpreter's folder"
+GR_REAL=$("$(fe_python)" -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$(fe_python)")
+gr_launch "$GR_ID" "PATH=$E2E_DIR/shim:$E2E_BIN:$PATH"
+gr_wait
+e2e_expect_equal "pass" "$(gr_rec .result)" "the record's result"
+e2e_expect_equal "$GR_REAL" "$(gr_out 1)" "python's real path"
+e2e_expect_equal "$GR_REAL" "$(gr_out 2)" "python3's real path"
+e2e_expect_equal absent "$(gr_present "$E2E_DIR/shim-ran")" "the shim's marker"
+e2e_expect_equal "$E2E_DIR/py/python3.14" "$(gr_rec .interpreter)" "the recorded interpreter"
+fi
+
+# ---------------------------------------------------------------- GA-G9
+
+if ga_run GA-G9; then
+_flow_test_begin "factory gate run: the goal file's verification commands are listed as advisory and not run (GA-G9)"
+# Source: issue criterion 9; E-09 step 8.
+gr_setup ga-g9-advisory "$(gr_settings true)"
+e2e_describe "the clone commits the job's goal file with two verification commands that write markers"
+"$(fe_python)" -I - "$REPO_ROOT/plugins/flow/tests/fixtures/goal/valid.yaml" "$E2E_DIR/goal.yaml" "$E2E_DIR" <<'PY'
+import sys, yaml
+src, dst, e = sys.argv[1:4]
+g = yaml.safe_load(open(src, encoding="utf-8"))
+one = dict(g["objective"]["acceptance_criteria"][0])
+g["objective"]["acceptance_criteria"] = [dict(one, id="AC1", verification_command="touch %s/g9-one" % e),
+                                         dict(one, id="AC2", verification_command="touch %s/g9-two" % e)]
+yaml.safe_dump(g, open(dst, "w", encoding="utf-8"), sort_keys=False)
+PY
+_fe_in_scratch sh -c 'cd "$1" && mkdir -p .flow/goals && cp "$2" .flow/goals/issue-7-f2.goal.yaml && git add .flow && git commit -q -m goal' _ "$GA_C" "$E2E_DIR/goal.yaml"
+GR_H=$(gr_cgit rev-parse HEAD)
+gr_launch
+gr_wait
+e2e_expect_equal "pass" "$(gr_rec .result)" "the record's result"
+e2e_expect_equal "touch $E2E_DIR/g9-one false|touch $E2E_DIR/g9-two false" "$(gr_rec '[.advisory_checks[] | "\(.command) \(.run)"] | join("|")')" "advisory_checks"
+e2e_expect_equal "absent absent" "$(gr_present "$E2E_DIR/g9-one") $(gr_present "$E2E_DIR/g9-two")" "the markers"
+fi
+
+# ---------------------------------------------------------------- GA-G10
+
+if ga_run GA-G10; then
+_flow_test_begin "factory gate run: the risk check's high and unknown are both high, with the files it read (GA-G10)"
+# Source: E-09 step 6 (RISK=unknown counts as high); E-10.
+GR_RISK='#!/bin/sh
+cat "$2" > "$(dirname "$2")/risk-files-seen"
+echo STATE=ok
+echo RISK=high
+echo "RISK_FILE=b.txt|area"' gr_setup ga-g10-risk "$(gr_settings true)"
+e2e_describe "the risk stand-in prints RISK=high, then (directive 2) RISK=unknown"
+gr_launch
+gr_wait
+e2e_expect_equal "high true b.txt" "$(gr_rec '"\(.diff_risk.level) \(.diff_risk.high) \(.diff_risk.files | join(","))"')" "diff_risk at RISK=high"
+e2e_expect_equal "b.txt" "$(cat "$GA_J/round-1/risk-files-seen" 2>/dev/null)" "the files the risk check was given"
+e2e_plugin_copy bin/flow-risk-check.sh '#!/bin/sh
+echo STATE=unavailable
+echo REASON=no_ref
+echo RISK=unknown'
+gr_next_directive issue-7-j1-gate-2
+gr_launch issue-7-j1-gate-2
+gr_wait issue-7-j1-gate-2
+e2e_expect_equal "unknown true" "$(gr_rec '"\(.diff_risk.level) \(.diff_risk.high)"')" "diff_risk at RISK=unknown"
+fi
+
+# ---------------------------------------------------------------- GA-G12
+
+if ga_run GA-G12; then
+_flow_test_begin "factory gate run: a pass record job.gate names at the same H, B, definition and interpreter is reused, with a fresh protected check; a moved B runs in full (GA-G12)"
+# Source: E-09 step 2; row 27g.
+gr_setup ga-g12-reuse "$(gr_settings 'echo x >> ran.log')"
+e2e_describe "gate 1 passes; job.gate names its record; gate 2 reuses it; goal_freeze then names another hash, gate 3; B then moves, gate 4"
+gr_launch
+gr_wait
+e2e_expect_equal "pass 1" "$(gr_rec .result) $(wc -l < "$GA_C/ran.log" | tr -d ' ')" "gate 1 and the command's runs"
+gr_pin_gate
+gr_next_directive issue-7-j1-gate-2
+gr_launch issue-7-j1-gate-2
+gr_wait issue-7-j1-gate-2
+e2e_expect_equal "pass $GA_J/round-1/gate-$GR_H.json 1" "$(gr_rec '"\(.result) \(.reused_from)"') $(wc -l < "$GA_C/ran.log" | tr -d ' ')" "gate 2: reused, the command not run again"
+e2e_expect_equal "$(gr_def_sha '["echo x >> ran.log"]' null '[]')" "$(gr_rec .definition_sha256)" "definition_sha256"
+# The protected check runs again on reuse: a frozen goal whose file H lacks
+# is a goal finding (E-07).
+gr_job '.goal_freeze = {sha256: ("0" * 64), commit: ("0" * 40)}'
+gr_next_directive issue-7-j1-gate-3
+gr_launch issue-7-j1-gate-3
+gr_wait issue-7-j1-gate-3
+e2e_expect_equal "protected goal 1" "$(gr_rec '"\(.result) \([.protected_violations[].set] | join(","))"') $(wc -l < "$GA_C/ran.log" | tr -d ' ')" "gate 3: the fresh check's finding"
+gr_job '.goal_freeze = null'
+_fe_in_scratch sh -c 'printf "three\n" > c.txt && git add c.txt && git commit -q -m moved && git push -q origin HEAD:main && git fetch -q origin'
+gr_pin_gate
+gr_next_directive issue-7-j1-gate-4
+gr_launch issue-7-j1-gate-4
+gr_wait issue-7-j1-gate-4
+e2e_expect_equal "pass null 2" "$(gr_rec '"\(.result) \(.reused_from)"') $(wc -l < "$GA_C/ran.log" | tr -d ' ')" "gate 4: B moved, a full run"
+e2e_expect_equal "$(_fe_in_scratch git rev-parse refs/remotes/origin/main)" "$(gr_rec .base_sha)" "gate 4's base_sha"
+fi
+
+# gr_reuse_case <name> <description> <statements between gate 1 and gate 2>
+# <settings JSON> — gate 1 passes; job.gate names its record; the statements
+# run; gate 2 must run in full: the command's second run and reused_from null.
+gr_reuse_case() {
+  gr_setup "$1" "$4"
+  e2e_describe "$2"
+  gr_launch
+  gr_wait
+  e2e_expect_equal "pass 1" "$(gr_rec .result) $(wc -l < "$GA_C/ran.log" | tr -d ' ')" "gate 1 and the command's runs"
+  gr_pin_gate
+  eval "$3"
+  gr_next_directive issue-7-j1-gate-2
+  gr_launch issue-7-j1-gate-2
+  gr_wait issue-7-j1-gate-2
+  e2e_expect_equal "null 2" "$(gr_rec .reused_from) $(wc -l < "$GA_C/ran.log" | tr -d ' ')" "gate 2: a full run"
+}
+
+# ---------------------------------------------------------------- GA-G12b
+
+if ga_run GA-G12b; then
+_flow_test_begin "factory gate run: a record whose definition_sha256 differs is not reused (GA-G12b)"
+# Source: E-09 step 2.
+gr_reuse_case ga-g12b-definition "the record's definition_sha256 rewritten to another value" \
+  'jq ".definition_sha256 = (\"1\" * 64)" "$GA_J/round-1/gate-$GR_H.json" > "$E2E_DIR/r.t" && mv "$E2E_DIR/r.t" "$GA_J/round-1/gate-$GR_H.json"' \
+  "$(gr_settings 'echo x >> ran.log')"
+fi
+
+# ---------------------------------------------------------------- GA-G12c
+
+if ga_run GA-G12c; then
+_flow_test_begin "factory gate run: a user settings file that adds a command makes the record stale (GA-G12c)"
+# Source: E-09 step 2 (definition_sha256 covers the user file); spec.md risk
+# map "which gate record is reused".
+gr_reuse_case ga-g12c-user-file "the user settings file adds exit 7 to gate.commands" \
+  "gr_user '.flow.factory.gate.commands = [\"exit 7\"]'" \
+  "$(gr_settings 'echo x >> ran.log')"
+e2e_expect_equal "fail exit 7" "$(gr_rec '"\(.result) \(.commands[1].command)"')" "gate 2's result and command 2"
+fi
+
+# ---------------------------------------------------------------- GA-G12d
+
+if ga_run GA-G12d; then
+_flow_test_begin "factory gate run: with job.gate null, a pass record at H is not reused (GA-G12d)"
+# Source: E-09 step 2, E-10 (rows that invalidate the gate record set
+# job.gate to null and keep the files).
+gr_reuse_case ga-g12d-no-pointer "job.gate set to null; the record file kept" \
+  "gr_job '.gate = null'" \
+  "$(gr_settings 'echo x >> ran.log')"
+fi
+
+# ---------------------------------------------------------------- GA-G12e
+
+if ga_run GA-G12e; then
+_flow_test_begin "factory gate run: a record that names another interpreter is not reused (GA-G12e)"
+# Source: E-09 step 2.
+gr_reuse_case ga-g12e-interpreter "the record's interpreter rewritten to /usr/bin/python3-other" \
+  'jq ".interpreter = \"/usr/bin/python3-other\"" "$GA_J/round-1/gate-$GR_H.json" > "$E2E_DIR/r.t" && mv "$E2E_DIR/r.t" "$GA_J/round-1/gate-$GR_H.json"' \
+  "$(gr_settings 'echo x >> ran.log')"
+fi
+
+# ---------------------------------------------------------------- GA-G13
+
+if ga_run GA-G13; then
+_flow_test_begin "factory gate run: a clone config change fails the gate before the sandbox self-test, with no git in the clone (GA-G13)"
+# Source: E-09 steps 1 and 5.
+gr_setup ga-g13-config-first "$(gr_settings true)"
+e2e_describe "no sandbox runner on PATH; the clone's .git/config gains core.fsmonitor naming a marker script"
+rm -f "$E2E_BIN/srt"
+printf '#!/bin/sh\ntouch %s/fsmonitor-ran\n' "$E2E_DIR" > "$E2E_DIR/fsmonitor.sh"
+chmod +x "$E2E_DIR/fsmonitor.sh"
+gr_cgit config core.fsmonitor "$E2E_DIR/fsmonitor.sh"
+rm -f "$E2E_DIR/fsmonitor-ran"
+gr_launch
+gr_wait
+e2e_expect_equal "error stage_failed clone_config_changed" "$(gr_res '"\(.outcome) \(.event) \(.terminal_reason)"')" "the result"
+e2e_expect_equal "clone_config_changed file=config key=core.fsmonitor" "$(gr_res .detail)" "the detail"
+e2e_expect_equal "0 absent" "$(gr_records) $(gr_present "$E2E_DIR/fsmonitor-ran")" "records and the fsmonitor marker"
+fi
+
+# ---------------------------------------------------------------- GA-G14
+
+if ga_run GA-G14; then
+_flow_test_begin "factory gate run: with gate.timeoutSeconds unset, a 3 s command passes (GA-G14)"
+# Source: spec.md risk map "how long a gate command may run" (no default
+# per-command limit).
+GR_LIMIT=60 gr_setup ga-g14-no-default "$(gr_settings 'sleep 3; true')"
+e2e_describe "gate.timeoutSeconds unset, run limit 60, command sleep 3; true"
+gr_launch
+gr_wait
+e2e_expect_equal "pass false null" "$(gr_rec '"\(.result) \(.commands[0].timed_out) \(.timeout_seconds)"')" "the record"
+fi
+
+# ---------------------------------------------------------------- GA-G15
+
+if ga_run GA-G15; then
+_flow_test_begin "factory gate run: a command running at the run deadline ends the gate gate_timeout and leaves no process (GA-G15)"
+# Source: E-09 (the run limit); spec.md risk map "how long a gate command
+# may run". Run limit 20 s covers the setup steps.
+GR_LIMIT=20 gr_setup ga-g15-deadline "$(gr_settings 'touch g15-started; sleep 300')"
+e2e_describe "run limit 20, command touch g15-started; sleep 300"
+GR_T0=$SECONDS
+gr_launch
+fe_wait_for 25 "[ -e '$GA_C/g15-started' ]"
+printf 'setup time measured (launch to command start): %s s\n' "$((SECONDS - GR_T0))" >&2
+fe_wait_for 10 "[ -n \"\$(jq -r '.child_pgid // empty' '$GA_J/directives/$GR_ID.lease.json' 2>/dev/null)\" ]"
+GR_PG=$(jq -r .child_pgid "$GA_J/directives/$GR_ID.lease.json")
+gr_wait "$GR_ID" 60
+e2e_expect_equal "error stage_failed gate_timeout command=1" "$(gr_res '"\(.outcome) \(.event) \(.detail)"')" "the result"
+e2e_expect_equal 0 "$(gr_records)" "gate records"
+e2e_expect_equal "" "$(pgrep -g "$GR_PG" 2>/dev/null)" "processes of the command's group"
+fi
+
+# ---------------------------------------------------------------- GA-G15b
+
+if ga_run GA-G15b; then
+_flow_test_begin "factory gate run: a deadline that passed during the risk check starts no command (GA-G15b)"
+# Source: E-09 (a deadline already passed before command i starts no
+# process).
+GR_LIMIT=1 GR_RISK='#!/bin/sh
+sleep 3
+echo STATE=ok
+echo RISK=normal' gr_setup ga-g15b-passed "$(gr_settings 'touch g15b-started')"
+e2e_describe "run limit 1, the risk stand-in sleeps 3 s, command touch g15b-started"
+gr_launch
+gr_wait
+e2e_expect_equal "error stage_failed gate_timeout command=1" "$(gr_res '"\(.outcome) \(.event) \(.detail)"')" "the result"
+e2e_expect_equal "absent 0" "$(gr_present "$GA_C/g15b-started") $(gr_records)" "the command's marker and records"
+fi
+
+# ---------------------------------------------------------------- GA-G16
+
+if ga_run GA-G16; then
+_flow_test_begin "factory gate run: a command stopped at gate.timeoutSeconds is a failed command (GA-G16)"
+# Source: E-09 step 7 (two time-outs kept apart).
+gr_setup ga-g16-per-command '{"flow":{"factory":{"gate":{"commands":["sleep 5"],"timeoutSeconds":1}}}}'
+e2e_describe "gate.timeoutSeconds 1, command sleep 5, run limit 60"
+gr_launch
+gr_wait
+e2e_expect_equal "completed fail true 1" "$(gr_res .outcome) $(gr_rec '"\(.result) \(.commands[0].timed_out) \(.timeout_seconds)"')" "the result and record"
+fi
+
+# ---------------------------------------------------------------- GA-G17
+
+if ga_run GA-G17; then
+_flow_test_begin "factory gate run: a risk check that exits 2 fails the gate risk_check_failed (GA-G17)"
+# Source: E-09 step 6.
+GR_RISK='#!/bin/sh
+exit 2' gr_setup ga-g17-risk-exit "$(gr_settings 'touch g17-started')"
+e2e_describe "the risk stand-in exits 2"
+gr_launch
+gr_wait
+e2e_expect_equal "error stage_failed risk_check_failed" "$(gr_res '"\(.outcome) \(.event) \(.terminal_reason)"')" "the result"
+e2e_expect_equal "absent 0" "$(gr_present "$GA_C/g17-started") $(gr_records)" "the command's marker and records"
+fi
+
+# ---------------------------------------------------------------- GA-G17b
+
+if ga_run GA-G17b; then
+_flow_test_begin "factory gate run: a risk check past RISK_CHECK_SECONDS fails the gate risk_check_failed (GA-G17b)"
+# Source: E-09 step 6 (its own timeout RISK_CHECK_SECONDS; a time-out there is
+# risk_check_failed).
+GR_RISK='#!/bin/sh
+sleep 10
+echo STATE=ok
+echo RISK=normal' gr_setup ga-g17b-risk-timeout "$(gr_settings 'touch g17b-started')"
+e2e_describe "the risk stand-in sleeps 10 s; RISK_CHECK_SECONDS set to 2 in the plugin copy; run limit 60"
+"$(fe_python)" -I - "$E2E_ACTIVE_PLUGIN/bin/_flow_factory_launch.py" <<'PY'
+import sys
+p = sys.argv[1]
+lines = open(p, encoding="utf-8").read().split("\n")
+hits = [i for i, x in enumerate(lines) if x == "RISK_CHECK_SECONDS = 300"]
+if len(hits) != 1:
+    sys.exit("RISK_CHECK_SECONDS = 300 is on %d lines" % len(hits))
+lines[hits[0]] = "RISK_CHECK_SECONDS = 2"
+open(p, "w", encoding="utf-8").write("\n".join(lines))
+PY
+e2e_expect_equal 0 "$?" "the plugin copy's RISK_CHECK_SECONDS line replaced"
+gr_launch
+gr_wait
+e2e_expect_equal "error stage_failed risk_check_failed" "$(gr_res '"\(.outcome) \(.event) \(.terminal_reason)"')" "the result"
+e2e_expect_equal "absent 0" "$(gr_present "$GA_C/g17b-started") $(gr_records)" "the command's marker and records"
+fi
+
+# ---------------------------------------------------------------- GA-G18
+
+if ga_run GA-G18; then
+_flow_test_begin "factory gate run: a failed sandbox self-test fails the gate sandbox_unavailable (GA-G18)"
+# Source: E-09 step 5.
+gr_setup ga-g18-self-test "$(gr_settings 'touch g18-started')"
+e2e_describe "the srt stand-in in mode unavailable"
+fe_sandbox_runner unavailable
+gr_launch
+gr_wait
+e2e_expect_equal "error stage_failed sandbox_unavailable" "$(gr_res '"\(.outcome) \(.event) \(.terminal_reason)"')" "the result"
+e2e_expect_equal "absent 0" "$(gr_present "$GA_C/g18-started") $(gr_records)" "the command's marker and records"
+fi
+
+# gr_next — one next pass with the ordinary seam fixture.
+gr_next() {
+  jq . "$FE_FIXTURES/seam/ordinary.json" > "$E2E_DIR/fix.json"
+  fe_e "$E2E_DIR/fix.json" next --executor headless
+}
+
+# ---------------------------------------------------------------- GA-G19
+
+if ga_run GA-G19; then
+_flow_test_begin "factory gate run: the heartbeat stops at the deadline plus one heartbeat, and next then expires the lease and kills the launcher (GA-G19)"
+# Source: E-09 (the heartbeat thread stops renewing at deadline +
+# heartbeatSeconds; next's liveness check revokes and kills).
+GR_LIMIT=2 GR_RISK='#!/bin/sh
+sleep 30
+echo STATE=ok
+echo RISK=normal' gr_setup ga-g19-heartbeat "$(gr_settings true)"
+gr_user '.flow.factory.heartbeatSeconds = 1 | .flow.factory.leaseSeconds = 3'
+e2e_describe "run limit 2, heartbeatSeconds 1, leaseSeconds 3, the risk stand-in sleeps 30 s"
+gr_launch
+fe_wait_for 10 "[ -f '$GA_J/directives/$GR_ID.lease.json' ]"
+GR_LP=$(jq -r .launcher_pid "$GA_J/directives/$GR_ID.lease.json")
+GR_START=$(jq -r .started_at "$GA_J/directives/$GR_ID.lease.json")
+sleep 7
+GR_BEAT1=$(jq -r .heartbeat_at "$GA_J/directives/$GR_ID.lease.json")
+sleep 2
+GR_BEAT2=$(jq -r .heartbeat_at "$GA_J/directives/$GR_ID.lease.json")
+e2e_expect_equal same "$([ "$GR_BEAT1" = "$GR_BEAT2" ] && echo same || echo differs)" "heartbeat_at 7 s and 9 s after the launch (no longer renewed)"
+# The last heartbeat is at most deadline (started_at + 2) + heartbeat (1),
+# plus one second for the whole-second clock of both stamps.
+e2e_expect_equal yes "$("$(fe_python)" -I -c 'import sys, datetime as d
+f = lambda s: d.datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ")
+print("yes" if (f(sys.argv[2]) - f(sys.argv[1])).total_seconds() <= 2 + 1 + 1 else "no: %d s" % (f(sys.argv[2]) - f(sys.argv[1])).total_seconds())' "$GR_START" "$GR_BEAT2")" "the last heartbeat within deadline + 1 s"
+e2e_expect_equal alive "$(kill -0 "$GR_LP" 2>/dev/null && echo alive || echo gone)" "the launcher before the pass"
+gr_next
+sleep 2
+gr_next
+fe_wait_for 15 "! kill -0 $GR_LP 2>/dev/null"
+e2e_expect_equal gone "$(kill -0 "$GR_LP" 2>/dev/null && echo alive || echo gone)" "the launcher after the passes"
+e2e_expect_equal yes "$(jq -r 'if .revoked_at then "yes" else "no" end' "$GA_J/directives/$GR_ID.lease.json")" "the lease revoked"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- GA-G19b
+
+if ga_run GA-G19b; then
+_flow_test_begin "factory gate run: a cancel kills a running command's group, which the lease names (GA-G19b)"
+# Source: spec.md risk map "how a gate command is stopped"; E-09 (on_child).
+gr_setup ga-g19b-cancel "$(gr_settings 'echo $$ > g19b.pid; sleep 300')"
+e2e_describe "command writes its PID and sleeps 300 s; once it runs, a stored person_cancel and a next pass"
+gr_launch
+fe_wait_for 30 "[ -s '$GA_C/g19b.pid' ]"
+GR_PID=$(cat "$GA_C/g19b.pid")
+fe_mask_text "$GR_PID" "<command pid>"
+fe_wait_for 10 "[ -n \"\$(jq -r '.child_pgid // empty' '$GA_J/directives/$GR_ID.lease.json' 2>/dev/null)\" ]"
+GR_PG=$(jq -r .child_pgid "$GA_J/directives/$GR_ID.lease.json")
+e2e_expect_equal alive "$(kill -0 "$GR_PID" 2>/dev/null && echo alive || echo gone)" "the command before the cancel"
+fe_py "import _flow_factory_jobs as j
+p = j.resolve(create=False)
+j.store_pending(p, 7, 'person_cancel', {}, 'terminal', {'pid': 1, 'start': 'x', 'ancestry': [1]}, {'unvouched_session_action': False})"
+gr_next
+fe_wait_for 15 "! kill -0 $GR_PID 2>/dev/null"
+e2e_expect_equal gone "$(kill -0 "$GR_PID" 2>/dev/null && echo alive || echo gone)" "the command after the pass"
+e2e_expect_equal "" "$(pgrep -g "$GR_PG" 2>/dev/null)" "processes of the group the lease named"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- GA-G20
+
+if ga_run GA-G20; then
+_flow_test_begin "factory gate run: a command that commits in the clone is protected head_moved, not a pass at H (GA-G20)"
+# Source: E-09 step 9.
+gr_setup ga-g20-head-moved "$(gr_settings 'git commit -q --allow-empty -m x')"
+e2e_describe "the command runs git commit --allow-empty in the clone"
+gr_launch
+gr_wait
+GR_H2=$(gr_cgit rev-parse HEAD)
+e2e_expect_equal "protected" "$(gr_rec .result)" "the record's result"
+e2e_expect_equal "HEAD ${GR_H:0:12}->${GR_H2:0:12} head_moved gate" "$(gr_rec '.protected_violations[] | "\(.path) \(.change) \(.set) \(.when)"')" "the finding"
+e2e_expect_equal "absent" "$(gr_present "$GA_J/round-1/gate-$GR_H2.json")" "a record at the new head"
+fi
+
+# ---------------------------------------------------------------- GA-G21
+
+if ga_run GA-G21; then
+_flow_test_begin "factory gate run: unreadable settings at B are gate_commands_missing with the problem as the reason, and run nothing (GA-G21)"
+# Source: E-03, E-09 step 3; spec.md risk map "unreadable settings at B".
+gr_setup ga-g21-unreadable '{"flow":{"factory":{"gate":{"commands":[5]},"protectedPaths":["secret/**"]}}}'
+e2e_describe "B lists gate.commands [5] and protectedPaths [secret/**]; the clone commits secret/x"
+_fe_in_scratch sh -c 'cd "$1" && mkdir -p secret && printf "x\n" > secret/x && git add secret && git commit -q -m s' _ "$GA_C"
+GR_H=$(gr_cgit rev-parse HEAD)
+gr_launch
+gr_wait
+e2e_expect_equal "completed gate_commands_missing 0 0" "$(gr_res '"\(.outcome) \(.gate.result) \(.gate.commands | length) \(.gate.protected_violations | length)"')" "the result"
+e2e_expect_equal "unreadable" "$(gr_res '.detail | split(" ")[0]')" "the reason's first word (gate_settings' problem)"
+e2e_expect_equal absent "$(gr_present "$E2E_BIN/sandbox-runner.log")" "the sandbox runner log"
+fi
+
+# ---------------------------------------------------------------- GA-G22
+
+if ga_run GA-G22; then
+_flow_test_begin "factory gate run: the re-check before the record fetches no base (GA-G22)"
+# Source: E-09 step 9 (main_view with step 1's base_sha, no second fetch).
+GR_RISK="#!/bin/sh
+mv '@E2E_DIR@/origin.git' '@E2E_DIR@/origin.aside'
+echo STATE=ok
+echo RISK=normal"
+gr_setup ga-g22-no-refetch "$(gr_settings true)"
+e2e_describe "the risk stand-in (run in the main checkout, outside the sandbox) renames the bare origin aside"
+gr_launch
+gr_wait
+e2e_expect_equal "completed pass" "$(gr_res '"\(.outcome) \(.gate.result)"')" "the result"
+e2e_expect_equal "absent present" "$(gr_present "$E2E_DIR/origin.git") $(gr_present "$E2E_DIR/origin.aside")" "the origin renamed"
+fi
+
+# ---------------------------------------------------------------- GA-G23
+
+if ga_run GA-G23; then
+_flow_test_begin "factory gate run: a command that changes the clone's config is protected clone_config at the re-check (GA-G23)"
+# Source: E-09 step 9 (a clone_config finding at the re-check is protected).
+gr_setup ga-g23-config "$(gr_settings 'git config core.fsmonitor @E2E_DIR@/fsmonitor.sh')"
+e2e_describe "srt stand-in mode leak-write; the command sets core.fsmonitor in the clone to a marker script"
+printf '#!/bin/sh\ntouch %s/fsmonitor-ran\n' "$E2E_DIR" > "$E2E_DIR/fsmonitor.sh"
+chmod +x "$E2E_DIR/fsmonitor.sh"
+fe_sandbox_runner leak-write
+gr_launch
+gr_wait
+# The marker is read before anything here runs git in the clone.
+e2e_expect_equal absent "$(gr_present "$E2E_DIR/fsmonitor-ran")" "the fsmonitor marker"
+e2e_expect_equal "protected" "$(gr_rec .result)" "the record's result"
+e2e_expect_equal "config core.fsmonitor clone_config gate" "$(gr_rec '.protected_violations[] | "\(.path) \(.change) \(.set) \(.when)"')" "the finding"
+e2e_expect_equal "$E2E_DIR/fsmonitor.sh" "$(git config -f "$GA_C/.git/config" --get core.fsmonitor)" "the command changed the clone config"
 fi
 
 # An id that names no scenario is reported in a scenario of its own, so the

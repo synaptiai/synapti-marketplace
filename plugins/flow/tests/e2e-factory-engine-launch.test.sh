@@ -968,18 +968,43 @@ e2e_expect_equal null "$(la_jq "$LA_J/directives/$LA_ID.json" .started_at)" "sta
 e2e_expect_equal 1 "$(jq -c 'select(.type == "launch_not_started" and .reason == "kind_not_built")' "$LA_J/events.jsonl" | wc -l | tr -d ' ')" "launch_not_started events"
 e2e_expect_equal 0 "$(la_launches)" "claude launches"
 
-fe_new la22b-directive-kind-not-built
-# Source: plan 1c B7 step 6 (prepare is launched from 1c; the gate's engine
-# directive stays unbuilt until 1e).
-e2e_describe "the job's current directive is the gate's engine directive (kind directive, stage gate), which is not launched before phase 1e"
+fe_new la22b-gate-directive-launches
+# Source: design-step E-09 (from phase 1e the gate's engine directive is
+# launched with no claude and no session, and runs in the launcher; with no
+# gate settings at B its result is gate_commands_missing, E-09 step 4).
+e2e_describe "the job's current directive is the gate's engine directive (kind directive, stage gate, run limit 60); B has no gate settings; no claude on PATH"
 la_seed "d['state'] = 'gate'"
+fe_origin_local
+la_next_directive issue-7-j1-gate-1 "d['kind'] = 'directive'; d['session_id'] = None; d['prompt_template'] = None; d['timeout_seconds'] = 60; d['allowed_tools'] = None"
+la_plugin 'RUN: true'
+e2e_run_bin "PATH=$(e2e_path_without claude)" bin/flow-factory.sh launch issue-7-j1-gate-1
+e2e_expect_line "LAUNCHED directive=issue-7-j1-gate-1"
+e2e_expect_equal 0 "$E2E_RC" "launch exit status"
+la_wait issue-7-j1-gate-1
+e2e_expect_equal "completed stage_succeeded gate_commands_missing" "$(la_jq "$LA_J/results/issue-7-j1-gate-1.json" '"\(.outcome) \(.event) \(.gate.result)"')" "the gate result"
+fe_py "import json, _flow_factory_jobs as jobs, _flow_factory_schema as schema
+r = json.load(open('$LA_J/results/issue-7-j1-gate-1.json', encoding='utf-8'))
+print('gate object %s' % ('present' if isinstance(r.get('gate'), dict) else 'absent'))
+print('schema errors %d' % len(schema.validate(r, jobs.DIRECTIVE_SCHEMA, 'result')))"
+e2e_expect_line "gate object present"
+e2e_expect_line "schema errors 0"
+e2e_expect_equal 0 "$(la_launches)" "claude launches"
+
+fe_new la22c-gate-directive-no-limit
+# Source: design-step E-09 (a gate directive whose timeout_seconds is not a
+# positive integer, null included, is refused directive_unknown through the
+# existing Refused path, with no not_started_reason).
+e2e_describe "the gate directive with timeout_seconds null"
+la_seed "d['state'] = 'gate'"
+fe_origin_local
 la_next_directive issue-7-j1-gate-1 "d['kind'] = 'directive'; d['session_id'] = None; d['prompt_template'] = None; d['timeout_seconds'] = None; d['allowed_tools'] = None"
 la_plugin 'RUN: true'
-fe_worker_says "worker-result=$LA_SUCCESS"
 la_launch issue-7-j1-gate-1
-e2e_expect_line "FACTORY_REFUSED=kind_not_built directive=issue-7-j1-gate-1 kind=directive"
+e2e_expect_line "FACTORY_REFUSED=directive_unknown directive=issue-7-j1-gate-1"
 e2e_expect_equal 5 "$E2E_RC" "launch exit status"
-e2e_expect_equal 0 "$(la_launches)" "claude launches"
+e2e_expect_equal 1 "$(jq -c 'select(.type == "launch_not_started" and .reason == "directive_unknown")' "$LA_J/events.jsonl" 2>/dev/null | wc -l | tr -d ' ')" "launch_not_started events with reason directive_unknown"
+e2e_expect_equal "null null" "$(la_jq "$LA_J/directives/issue-7-j1-gate-1.json" '"\(.not_started_reason) \(.started_at)"')" "not_started_reason and started_at"
+e2e_expect_equal "absent absent" "$([ -e "$LA_J/results/issue-7-j1-gate-1.json" ] && echo present || echo absent) $(ls "$LA_J"/round-*/gate-*.json >/dev/null 2>&1 && echo present || echo absent)" "the result and a gate record"
 
 fe_new la22b-intake-judge-launches
 e2e_describe "plan B11 step 2 and R93: an intake judge directive (kind judge, stage intake, session_id null as create_directive writes every judge directive) is launched, not refused with kind_not_built or directive_unknown; the judge reply comes from the stand-in (fe_judge_says)"
