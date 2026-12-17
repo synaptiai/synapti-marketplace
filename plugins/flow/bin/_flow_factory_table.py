@@ -9,17 +9,20 @@ design's checker reads them, reimplemented here because an installed plugin
 does not ship the checker.
 
 Facts. Every fact of the table has a provider:
-  built    computed in phase 1a, 1b, 1c or 1d, through the callables the
+  built    computed in phase 1a, 1b, 1c, 1d or 1e, through the callables the
            caller passes in Context.built; the job.json facts (and the four
            1b facts and spec_rounds_exhausted, computed from the job and the
            settings) fall back to the job itself; the four 1c facts
            (interactive_presence, held_question, executor_can_confirm,
-           failure_needs_person) and four 1d facts (spec_approval_required,
+           failure_needs_person), four 1d facts (spec_approval_required,
            spec_change_needs_approval, approval_matches_current,
-           build_criteria_changed) come only from next's callables
+           build_criteria_changed) and the six 1e facts (the protected check
+           before a launch and the five gate facts) come only from next's
+           callables
   derived  blocking_write_confirm and prepush_protected_failed, which choose()
-           sets from their inputs (Context.confirm_writes and, under a seam,
-           the pre-push input); no provider computes them
+           sets from their inputs (Context.confirm_writes, and
+           Context.prepush or a seam's pre-push input); no provider computes
+           them
   unbuilt  a later phase computes it; outside a registered seam, a (state,
            event) pair that reads one is not evaluated (Blocked), so the
            engine never moves a job on a guessed value
@@ -35,9 +38,10 @@ the 1b fields they set into the transition line's fields object, and returns
 the others for the caller to run.
 
 The seam registers inputs for unbuilt facts, for the pre-push derived input
-and for two built facts, plus outcomes of directive and judge bodies a later
-phase builds. It never supplies a built fact or the confirm input, nor a body
-for the intake judge (1b) or the prepare directive (1c), which run for real.
+and for three built facts, plus outcomes of directive and judge bodies a
+later phase builds. It never supplies another built fact or the confirm
+input, nor a body for the intake judge (1b), the prepare directive (1c) or
+the gate directive (1e), which run for real.
 Only
 the test entry point registers one; nothing in the shipped
 engine does, and no file, variable or setting turns it on.
@@ -208,7 +212,8 @@ def _park_tier_confirm(ctx, job):
 
 # The pending intent kinds tied to a head (T:facts.pending_intent_stale: a
 # push, or a marker, reply or comment written for the head before a foreign
-# push). Markers and replies are outbox comments; push is 1e's kind.
+# push). Markers and replies are outbox comments; push is the engine push's
+# kind (design-step E-16).
 HEAD_BOUND_KINDS = ("push", "comment")
 
 
@@ -264,10 +269,14 @@ _BUILT_BY_CALLER_1C = ("interactive_presence", "held_question", "executor_can_co
 _BUILT_BY_CALLER_1D = ("spec_approval_required", "spec_change_needs_approval", "approval_matches_current",
                        "build_criteria_changed")
 
-# The phase that builds each fact 1a to 1d do not compute.
+# The 1e facts, read only from next's callables (design-step E-08, E-10):
+# the protected check before a launch, and the gate result's facts. Without a
+# callable they raise FactUnavailable.
+_BUILT_BY_CALLER_1E = ("protected_change", "gate_commands_missing", "gate_pass", "diff_risk_needs_approval",
+                       "gate_at_head", "prelaunch_protected_failed")
+
+# The phase that builds each fact 1a to 1e do not compute.
 _UNBUILT = {
-    "1e": ("protected_change", "gate_commands_missing", "gate_pass", "diff_risk_needs_approval", "gate_at_head",
-           "prelaunch_protected_failed"),
     "1f": ("valid_review_at_head", "ledger_passes", "marker_agreement", "escalated", "unresolved_findings",
            "head_moved"),
     "1g": ("base_moved", "merge_conflict", "conflict_protected", "question_already_answered",
@@ -307,6 +316,8 @@ def _providers():
         out[fact] = Provider("built", "1c", _built_compute(fact))
     for fact in tuple(_FROM_JOB_1D) + _BUILT_BY_CALLER_1D:
         out[fact] = Provider("built", "1d", _built_compute(fact))
+    for fact in _BUILT_BY_CALLER_1E:
+        out[fact] = Provider("built", "1e", _built_compute(fact))
     out[BWC] = Provider("derived", "1b", None)
     out[PPF] = Provider("derived", "1e", None)
     for phase, facts in _UNBUILT.items():
@@ -319,9 +330,11 @@ def _providers():
 
 PROVIDERS = _providers()
 
-# The two built facts whose result a seam may supply instead: the
-# kill-and-confirm result and the person-confirmation result.
-SEAM_BUILT = ("group_gone", "unvouched_session_action")
+# The built facts whose result a seam may supply instead: the
+# kill-and-confirm result, the person-confirmation result, and the protected
+# check before a launch, so a test can set it without building a violation
+# (design-step E-19).
+SEAM_BUILT = ("group_gone", "unvouched_session_action", "prelaunch_protected_failed")
 SEAM_KEYS = ("unbuilt", "default_unbuilt", "derived_inputs", "built_inputs", "bodies")
 
 
@@ -400,6 +413,15 @@ SEAM_KEYS = ("unbuilt", "default_unbuilt", "derived_inputs", "built_inputs", "bo
 #   spec_approval     row 15: the approval with its channel
 #   spec_refuse       row 15s: the refusal and its reason
 #   spec_redraft      row 16: the change request to in-copies/spec-change.md
+# The 1e gate handlers (design-step E-10, E-11), which next runs after the
+# 1d ones; each that changes job.gate writes fields.gate on the line:
+#   gate_record       row 23: job.gate from the gate result being applied
+#   gate_invalidate   rows 52, 52e, 52s, 52h, 52hs, 52w, 52wp: job.gate to
+#                     null (the record files are kept)
+#   gate_rerun        row 32b: job.gate to null, so the gate runs in full
+#   gate_reuse        row 27g: job.gate is kept, so the next gate directive
+#                     reuses the record it names (E-09 step 2)
+#   gate_notice       row 23b: the approval notice with the diff summary
 JOB_HANDLERS = ("reason", "build_started", "counter", "round_limit", "attempt_add", "attempt_reset",
                 "paused_reason", "relaunch_fresh", "relaunch_resume", "records", "noop",
                 "intent_clear", "baseline", "revouch", "pending_keys")
@@ -410,7 +432,8 @@ CALLER_HANDLERS = ("kill", "terminal", "snapshot", "reset", "launch", "no_launch
                    "question_hold", "question_park", "question_answer", "question_refuse", "question_wait",
                    "blocked_questions", "question_ask", "confirm_item", "confirm_at_write",
                    "spec_record", "spec_rehash", "spec_unapproved", "goal_freeze", "criteria_unjudged",
-                   "spec_notice", "spec_approval", "spec_refuse", "spec_redraft")
+                   "spec_notice", "spec_approval", "spec_refuse", "spec_redraft",
+                   "gate_record", "gate_invalidate", "gate_rerun", "gate_reuse", "gate_notice")
 
 _EFFECT_GROUPS = {
     ('handled', 'kill'): [
@@ -689,19 +712,27 @@ _EFFECT_GROUPS = {
     ('handled', 'spec_redraft'): [
         'pass the change request to the spec worker',
     ],
+    ('handled', 'gate_record'): [
+        'record the gate result for H',
+    ],
+    ('handled', 'gate_invalidate'): [
+        'invalidate the gate record',
+    ],
+    ('handled', 'gate_rerun'): [
+        're-run the gate at HEAD',
+    ],
+    ('handled', 'gate_reuse'): [
+        'the gate record at H is reused; gate routes the failing ledger (rows 23c, 23d)',
+    ],
+    ('handled', 'gate_notice'): [
+        'post the approval notice with the diff summary',
+    ],
     ('deferred', '1e'): [
         'push',
         'create the draft PR (prCreate) or edit its body (issueUpdate)',
         'record the PR number and head',
-        'invalidate the gate record',
         'before the push: the protected and config-loading check (rules.push_check); on a violation row 21f applies instead and nothing is pushed',
         'a held push runs only after the protected and config-loading check passes (rules.push_check); on a violation the held push is not run, the job resumes into the recorded stage, and the replayed stage result meets row 21f',
-        'post the approval notice with the diff summary',
-        'record the gate result for H',
-        'the gate record at H is reused; gate routes the failing ledger (rows 23c, 23d)',
-        'no review carry-over',
-        'carry the review when the carry-over rule holds',
-        're-run the gate at HEAD',
     ],
     ('deferred', '1f'): [
         "from review, rework or resolve: the stage's writes are made first, as for the stage's own row (stages)",
@@ -712,6 +743,10 @@ _EFFECT_GROUPS = {
         'list the foreign markers',
     ],
     ('deferred', '1g'): [
+        # Review carry-over needs the review ledger (1f) and the engine merge
+        # (1g); user answer q-20261215T115823Z-86fc61.
+        'no review carry-over',
+        'carry the review when the carry-over rule holds',
         'record merged_by and the merge SHA',
         'record the undo of ready as pending_intent and keep the event for replay after the confirm',
         'keep the event for replay after the undo of ready is confirmed (rows 41, 41k), or after a person runs it (row 41e)',
@@ -1019,11 +1054,12 @@ def set_seam(seam):
     bodies = seam.get("bodies", {})
     if not isinstance(bodies, dict) or not all(isinstance(v, str) for v in bodies.values()):
         raise ValueError("seam bodies is not {kind:stage: outcome}")
-    for body in ("judge:intake", "directive:prepare"):
+    for body in ("judge:intake", "directive:prepare", "directive:gate"):
         if body in bodies:
-            # The intake judge is launched for real in 1b (plan B14 step 11)
-            # and the prepare directive in 1c (plan 1c B7, B12); a seam body
-            # would skip the launch and its result.
+            # The intake judge is launched for real in 1b (plan B14 step 11),
+            # the prepare directive in 1c (plan 1c B7, B12) and the gate
+            # directive in 1e (design-step E-19); a seam body would skip the
+            # launch and its result.
             raise SeamRefused("bodies:" + body, "built")
     _seam = copy.deepcopy(seam)
 
@@ -1052,6 +1088,10 @@ class Context(object):
               winner's blocking writes that resolve to confirm with no
               confirmation; choose() sets blocking_write_confirm when it is
               not empty
+    prepush   prepush() -> bool: the protected check right before a push
+              (design-step E-13), called for a winner whose writes hold the
+              push when no seam gives prepush_fails; it raises the caller's
+              own exception when the check cannot run
     sync      the pass's values for the 1b job handlers, a dict in every
               decision next makes (pending_keys, and revouch, answers and
               untrusted_replies when the job's sync completed); None only in
@@ -1062,7 +1102,7 @@ class Context(object):
               handlers only"""
 
     def __init__(self, built=None, setting=None, pass_id=None, channel=None, caller=None, now=None,
-                 confirm_writes=None, sync=None, args=None, facts=None, result=None):
+                 confirm_writes=None, sync=None, args=None, facts=None, result=None, prepush=None):
         self.built = dict(built or {})
         self.setting = setting
         self.pass_id = pass_id
@@ -1070,6 +1110,7 @@ class Context(object):
         self.caller = caller
         self.now = now
         self.confirm_writes = confirm_writes
+        self.prepush = prepush
         self.sync = sync
         self.args = args
         self.facts = facts
@@ -1102,10 +1143,11 @@ def choose(table, job, event, ctx):
     3. The facts are computed, and the rows evaluated with both derived facts
        false.
     4. When that winner's writes from this state include the push
-       (rules.push_check): with no seam it is Blocked on the pre-push input
-       (1e); under a seam whose prepush_fails is true,
-       prepush_protected_failed is set and the rows evaluated again. The
-       pre-push check comes first, so a push it refuses is never parked as a
+       (rules.push_check): a seam's prepush_fails, when the seam gives one,
+       is the pre-push input; otherwise ctx.prepush() computes it (design-
+       step E-13), and a missing ctx.prepush raises FactUnavailable. When it
+       is true, prepush_protected_failed is set and the rows evaluated again.
+       The pre-push check comes first, so a push it refuses is never parked as a
        push intent. Then, for a winner that still has writes,
        ctx.confirm_writes(writes) gives the keys that resolve to confirm with
        no confirmation; when it is not empty, blocking_write_confirm is set
@@ -1143,10 +1185,18 @@ def choose(table, job, event, ctx):
         return d
     push = table.rules["push_check"]["write"]
     if push in d.writes:
-        if seam is None:
-            return Blocked(PPF, PROVIDERS[PPF].phase)
-        # Under a seam, a pre-push input it does not give means the check passes.
-        if seam.get("derived_inputs", {}).get("prepush_fails", False):
+        derived = seam.get("derived_inputs", {}) if seam is not None else {}
+        if "prepush_fails" in derived:
+            fails = derived["prepush_fails"]
+        else:
+            # No seam value: the real check runs (E-13), so a seamed test
+            # that omits the key reaches it too.
+            if ctx.prepush is None:
+                raise FactUnavailable("no prepush for the push of row %s" % d.row)
+            fails = ctx.prepush()
+            if not isinstance(fails, bool):
+                raise FactUnavailable("prepush gave %r, not a bool" % (fails,))
+        if fails:
             facts[PPF] = True
             return _decide(table, state, event, facts)
     if ctx.confirm_writes is None:

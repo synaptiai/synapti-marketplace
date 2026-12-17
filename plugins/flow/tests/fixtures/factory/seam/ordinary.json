@@ -1,1 +1,1 @@
-{"default_unbuilt": false}
+{"default_unbuilt": false, "built_inputs": {"prelaunch_protected_failed": false}, "derived_inputs": {"prepush_fails": false}}

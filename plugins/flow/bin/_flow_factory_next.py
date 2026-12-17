@@ -146,6 +146,19 @@ DEFAULT_TIMEOUT_SECONDS = 1800
 # directive's timeout_seconds; the test entry point E sets this constant
 # (fixture key timeouts.bootstrap_seconds).
 BOOTSTRAP_TIMEOUT_SECONDS = 1800
+# The gate directive's run limit when gate.timeoutSeconds is unset
+# (design-step E-09; user answers q-20261215T115826Z-dad495 and
+# q-20261215T144122Z-7e045c): four times the 1,800 s a bootstrap command or a
+# worker stage gets. With gate.timeoutSeconds set, the limit is n x that
+# value + GATE_RUN_MARGIN_SECONDS for n commands, with no cap. The test entry
+# point E sets this constant (fixture key timeouts.gate_run_seconds); it is
+# read when the directive is made.
+GATE_RUN_SECONDS = 7200
+# What a gate run does besides its commands: the fetches, the checks and the
+# risk check's 300 s (launch.py RISK_CHECK_SECONDS).
+GATE_RUN_MARGIN_SECONDS = 600
+# The most changed paths row 23b's notice lists (design-step E-11).
+GATE_NOTICE_FILES = 50
 # The 1b caller handlers next runs in JobPass.apply (plan B13 table, B14 step 7).
 CALLER_1B = ("pr_close", "answer", "notice", "refuse_note", "issue_md", "intake_record", "hold_intent", "write")
 # The 1c caller handlers (plan 1c B7 step 4; B13, B14 and B15 add theirs).
@@ -161,6 +174,10 @@ CALLER_1D = ("spec_record", "spec_rehash", "spec_unapproved", "goal_freeze", "cr
 SPEC_REHASH_STAGES = ("build", "review", "rework", "resolve")
 # The rows that record the hash themselves (D-29, D-34).
 SPEC_REHASH_ROWS = ("20b", "20c")
+# The 1e gate handlers (design-step E-10, E-11), run after the 1d ones.
+CALLER_1E = ("gate_record", "gate_invalidate", "gate_rerun", "gate_reuse", "gate_notice")
+# The gate record results a gate stage_succeeded carries (design-step E-09).
+GATE_RESULTS = ("pass", "fail", "protected", "gate_commands_missing")
 # The pending events that carry a run's result: the stage events, the
 # judges' (judge_*) and a park the launcher decided (plan 1c B13 step 3).
 RESULT_EVENTS = STAGE_EVENTS + ("worker_parked",)
@@ -393,6 +410,13 @@ class Pass:
         self._repo = False
         # The tier resolver of each job, after its base fetch (B14 step 3).
         self.tier_memo = {}
+        # The result of that base fetch, (ok, why) per job (design-step E-02
+        # step 1): the prelaunch fact and the pre-push check read B from it,
+        # so a pass makes one base fetch per job.
+        self.base_memo = {}
+        # The PR head SHA the sync read this pass, per job (E-10's
+        # gate_at_head); a job whose PR was not read has none.
+        self.pr_heads = {}
         # The interactive executor's reads for the 1c facts (plan 1c B12),
         # each read once per pass: the heartbeat while present, the
         # caller's own mode record and whether the interactive group is
@@ -584,6 +608,8 @@ class Pass:
             closed = data.get("state") == "closed" and not merged
             head = (data.get("head") or {}).get("sha") if isinstance(data.get("head"), dict) else None
             known = job.get("head_sha")
+            if isinstance(head, str):
+                self.pr_heads[n] = head
             foreign = isinstance(head, str) and isinstance(known, str) and head != known
             self.fresh_changes[n] = [f for f, v in (("pr_merged_by_person", merged), ("pr_closed_by_person", closed),
                                                     ("foreign_head_change", foreign)) if v]
@@ -1256,7 +1282,7 @@ def _live_lease_found(paths):
 # the engine (plan B8 step 3a): a job whose current directive was refused for
 # one of them gets a new directive only syncIntervalSeconds after it.
 BOUNDED_REFUSALS = ("worker_config_loading", "worker_token_missing", "worker_token_unchecked", "sandbox_unavailable",
-                    "fetch_failed", "worker_tmp_refused")
+                    "fetch_failed", "worker_tmp_refused", "gate_settings_unreadable")
 
 
 def last_refusal(paths, n, did):
@@ -1395,6 +1421,11 @@ class JobPass:
         # The spec at the clone's HEAD, read once in the pass's fact step,
         # before any event of the pass is applied (design-step D-18).
         self._spec_head = None
+        # The prelaunch protected check's answer, once per pass (E-08).
+        self._prelaunch = None
+        # H as Context.prepush read it in the main checkout, kept for the
+        # rest of the decision (design-step E-13, E-16).
+        self.push_head = None
 
     # facts -------------------------------------------------------------
     def clone_facts(self):
@@ -1479,8 +1510,12 @@ class JobPass:
             shown = base if isinstance(base, str) and base else "-"
             if ref is None:
                 self.p.status("other", f"BASE_REF_UNRESOLVED job={self.key} ref=origin/{shown}")
+                self.p.base_memo[self.n] = (False, f"base_invalid {base!r}")
             else:
                 ok, why = ftiers.fetch_base(self.paths.main, base, self.paths.fdir)
+                # Only this fetch's result is kept for the checks that read B
+                # (E-02 step 1); nothing they do changes tier resolution.
+                self.p.base_memo[self.n] = (ok, why)
                 if not ok:
                     self.p.status("other", f"BASE_FETCH_FAILED job={self.key} ref=origin/{base} {why}")
                     ref = None
@@ -1489,6 +1524,23 @@ class JobPass:
                 self.p.status("other", f"BASE_REF_UNRESOLVED job={self.key} ref=origin/{base}")
             memo[self.n] = t
         return memo[self.n]
+
+    def base_sha(self):
+        """B for this pass's checks (design-step E-02 step 1): the commit the
+        main checkout's refs/remotes/origin/<base> names after tiers()'s one
+        base fetch of the pass (run first when no fetch ran yet). A failed
+        fetch or a ref that does not resolve raises CannotCheck: never read
+        as "no change"."""
+        if self.n not in self.p.base_memo:
+            self.tiers()
+        ok, why = self.p.base_memo.get(self.n, (False, "no base fetch"))
+        if not ok:
+            raise ff.CannotCheck(why or "fetch_failed", "fetch")
+        base = self.job.get("base")
+        b = fgit._commit_in(self.paths.fdir, self.paths.main, f"refs/remotes/origin/{base}")
+        if b is None:
+            raise ff.CannotCheck(f"base_unresolved refs/remotes/origin/{base}", "git")
+        return b
 
     def outbox_linked(self):
         """Whether J/outbox is a symbolic link or something other than a
@@ -1684,7 +1736,103 @@ class JobPass:
                                                        lambda: self.approval_problem(args) is None),
             "build_criteria_changed": self.spec_fact("build_criteria_changed",
                                                      lambda: self.build_criteria_changed(result)),
+            "prelaunch_protected_failed": self.spec_fact("prelaunch_protected_failed", self.prelaunch_failed),
+            "protected_change": self.spec_fact("protected_change", lambda: self.protected_change(result)),
+            "gate_commands_missing": self.spec_fact(
+                "gate_commands_missing", lambda: self.gate_record(result)["result"] == "gate_commands_missing"),
+            "gate_pass": self.spec_fact("gate_pass", lambda: self.gate_record(result)["result"] == "pass"),
+            "diff_risk_needs_approval": self.spec_fact("diff_risk_needs_approval",
+                                                       lambda: self.diff_risk_needs_approval(result)),
+            "gate_at_head": self.spec_fact("gate_at_head", self.gate_at_head),
         })
+
+    # 1e facts (design-step E-08, E-10, E-13) ------------------------------------
+    def prelaunch_failed(self):
+        """T:facts.prelaunch_protected_failed (E-08): the protected check of
+        committed content before any launch, of any kind, once per pass.
+        False with no git run when the job has no clone folder or no prepare
+        copy of the clone config (J/clone-config); otherwise main_view at
+        this pass's B, then the check with when=launch. A check that cannot
+        run raises (CannotCheck), so the event waits."""
+        if self._prelaunch is not None:
+            return self._prelaunch
+        wt = self.job.get("worktree")
+        copy_dir = fgit._job_copy_dir(self.paths.fdir, self.job)
+        if not isinstance(wt, str) or not os.path.isdir(wt) or copy_dir is None or not os.path.isdir(copy_dir):
+            self._prelaunch = False
+            return False
+        import _flow_factory_gate as fgate
+        found = fgate.prelaunch_check(self.paths.fdir, self.job, self.paths, base_sha=self.base_sha())
+        self._prelaunch = bool(found)
+        return self._prelaunch
+
+    def prepush_failed(self):
+        """Context.prepush (E-13): the protected check right before a push,
+        main_view at this pass's B and the check with when=push. H, as read
+        in the main checkout, is kept on the JobPass for the rest of the
+        decision. Raises CannotCheck when the check cannot run."""
+        import _flow_factory_gate as fgate
+        self.push_head = None
+        view = fgit.main_view(self.paths.fdir, self.job, self.paths, base_sha=self.base_sha())
+        if "clone_config" not in view:
+            self.push_head = view["head_sha"]
+        return bool(fgate.protected_violations(self.paths.fdir, self.job, self.paths, view, "push"))
+
+    @staticmethod
+    def gate_record(result):
+        """The gate record of the gate stage result being decided (E-10);
+        ValueError when the result carries none, so a fact is never guessed."""
+        rec = result.get("gate") if isinstance(result, dict) else None
+        if not isinstance(rec, dict) or rec.get("result") not in GATE_RESULTS:
+            raise ValueError("gate_record_missing")
+        return rec
+
+    def protected_change(self, result):
+        """T:facts.protected_change (E-10): a protected finding in the
+        record, or a goal file whose hash is not the frozen one."""
+        rec = self.gate_record(result)
+        return bool(rec.get("protected_violations")) or rec.get("goal_hash_ok") is False
+
+    def diff_risk_needs_approval(self, result):
+        """T:facts.diff_risk_needs_approval (E-10, user answer
+        q-20261215T115825Z-f12d38): the gate passed with a high (or unknown)
+        diff risk and no approval names this head: job.spec_approval.head
+        equals the record's H and job.spec_hash starts with the approval's
+        spec_hash. A spec-stage approval (head null) does not count, and
+        flow.factory.specApproval does not change the rule."""
+        rec = self.gate_record(result)
+        if rec["result"] != "pass":
+            return False
+        risk = rec.get("diff_risk")
+        if not isinstance(risk, dict) or risk.get("level") not in ("high", "normal", "unknown"):
+            raise ValueError("gate_diff_risk_missing")
+        if risk["level"] == "normal":
+            return False
+        appr = self.job.get("spec_approval")
+        if not isinstance(appr, dict):
+            return True
+        h, typed, spec = appr.get("head"), appr.get("spec_hash"), self.job.get("spec_hash")
+        approved = isinstance(h, str) and h == rec.get("head_sha") and isinstance(typed, str) \
+            and re.fullmatch(r"[0-9a-f]{12,64}", typed) is not None and isinstance(spec, str) \
+            and spec.startswith(typed)
+        return not approved
+
+    def gate_at_head(self):
+        """T:facts.gate_at_head (E-10): job.gate is a pass whose head_sha
+        equals the clone's HEAD (read in the main checkout), the remote job
+        branch (refs/remotes/origin/<branch> after main_view's own fetch of
+        it) and the PR head the sync read this pass. Any one differing, the
+        branch fetch failing or the PR head not read makes it false."""
+        g = self.job.get("gate")
+        if not isinstance(g, dict) or g.get("result") != "pass" or not fgit._hex_sha(g.get("head_sha")):
+            return False
+        h = g["head_sha"]
+        view = fgit.main_view(self.paths.fdir, self.job, self.paths, base_sha=self.base_sha())
+        if "clone_config" in view or view["head_sha"] != h or not view.get("branch_fetched"):
+            return False
+        branch = self.job.get("branch")
+        remote = fgit._commit_in(self.paths.fdir, self.paths.main, f"refs/remotes/origin/{branch}")
+        return remote == h and self.p.pr_heads.get(self.n) == h
 
     # 1d spec facts (design-step D-07, D-17, D-18, D-34) ----------------------
     def spec_fact(self, name, fn):
@@ -1800,7 +1948,8 @@ class JobPass:
         sync = self.sync_values()
         return ftable.Context(built=self.built(sync, args, result), setting=jobs.setting, pass_id=self.p.pass_id,
                               channel=channel, caller=caller, now=ff.utc_now(), confirm_writes=self.confirm_writes,
-                              sync=sync, args=dict(args or {}), facts=dict(facts or {}), result=result)
+                              sync=sync, args=dict(args or {}), facts=dict(facts or {}), result=result,
+                              prepush=self.spec_fact("prepush_protected_failed", self.prepush_failed))
 
     # deciding and applying -----------------------------------------------
     def decide(self, event, channel="engine", caller=None, args=None, facts=None, result=None):
@@ -2068,6 +2217,7 @@ class JobPass:
             elif h == "blocked_questions":
                 self.effect_blocked_questions(ctx, new, fields)
         self.spec_effects(d, ctx, new, fields, names)
+        self.gate_effects(d, ctx, new, fields, names)
         if "confirm_item" in names:
             # After the handlers: row 40's hold_intent records the intent.
             pi = new.get("pending_intent")
@@ -2147,8 +2297,15 @@ class JobPass:
             self.effect_spec_notice(d, new, cur or self.spec_at(new["spec_commit"]), cc)
         if "spec_approval" in names:
             rec = {"spec_hash": args.get("spec_hash"), "channel": ctx.channel, "at": ctx.now}
-            if isinstance(args.get("head"), str):
-                rec["head"] = args["head"]
+            if self.job.get("resume_state") == "gate" and isinstance(args.get("head"), str):
+                # A gate-origin approval (E-11): the full commit the approval
+                # matched (approval_problem's prefix check of the clone's
+                # HEAD), never the prefix typed, so a later commit sharing the
+                # prefix does not inherit it. A --head given at the spec stage
+                # is not stored: such an approval has head null (E-10).
+                cur = self.spec_head()
+                if cur["commit"].startswith(args["head"]):
+                    rec["head"] = cur["commit"]
             put("spec_approval", rec)
         if "spec_refuse" in names:
             why = self.approval_problem(args) or "spec_hash_old"
@@ -2199,6 +2356,57 @@ class JobPass:
                 if isinstance(q, dict) and q.get("job") == self.key and q.get("id") == qid:
                     q["answered"] = {"row": d.row, "at": ctx.now}
                     _atomic_write(qpath, json.dumps(q, sort_keys=True, indent=1) + "\n")
+
+    # 1e gate handlers (design-step E-09, E-10, E-11) -------------------------
+    def gate_effects(self, d, ctx, new, fields, names):
+        """The gate handlers of the decision. Each that changes job.gate puts
+        the new value in the transition line's fields, so rebuild can replay
+        it, whichever row ran it (the handlers are keyed by effect text)."""
+        if not any(h in names for h in CALLER_1E):
+            return
+
+        def put_gate(value):
+            if new.get("gate") != value:
+                new["gate"] = json.loads(json.dumps(value))
+                fields["gate"] = json.loads(json.dumps(value))
+
+        if "gate_record" in names:
+            # Row 23: the record of the gate result being applied (E-10).
+            rec = self.gate_record(ctx.result)
+            k = rec.get("round") if isinstance(rec.get("round"), int) else 0
+            put_gate({"head_sha": rec["head_sha"], "base_sha": rec["base_sha"], "round": k,
+                      "result": rec["result"],
+                      "record": os.path.join(self.jdir, f"round-{k}", f"gate-{rec['head_sha']}.json")})
+        if "gate_invalidate" in names or "gate_rerun" in names:
+            # Rows 52, 52e, 52s, 52h, 52hs, 52w, 52wp and 32b: the next gate
+            # runs in full; the record files are kept.
+            put_gate(None)
+        if "gate_notice" in names:
+            self.effect_gate_notice(d, ctx, new)
+
+    def effect_gate_notice(self, d, ctx, new):
+        """Row 23b's approval notice (E-11): an outbox comment through the
+        spec-approval notice path, naming H and the approve-spec form with
+        --head, with the diff summary: RISK= and its reason, the count of
+        changed files and the first GATE_NOTICE_FILES paths, cleaned by
+        clean_post."""
+        rec = self.gate_record(ctx.result)
+        risk = rec.get("diff_risk") if isinstance(rec.get("diff_risk"), dict) else {}
+        files = [f for f in risk.get("files") or [] if isinstance(f, str)]
+        head = rec["head_sha"]
+        spec = new.get("spec_hash") if isinstance(new.get("spec_hash"), str) else ""
+        lines = [f"The factory's gate for this issue passed at head {head}, and the diff is high risk, so the job "
+                 "waits until a person approves this head.", "",
+                 f"RISK={risk.get('level')}" + (f" ({risk['reason']})" if risk.get("reason") else ""),
+                 f"Changed files: {len(files)}" + (f", the first {GATE_NOTICE_FILES} below." if
+                                                   len(files) > GATE_NOTICE_FILES else "."), ""]
+        lines += [f"- `{fgithub.escape_ticks(f)}`" for f in files[:GATE_NOTICE_FILES]]
+        lines += ["", f"To approve this head, comment `/flow-factory approve-spec {spec[:12]} {head[:12]}`, or run "
+                      f"`flow-factory.sh approve-spec {self.key} --spec-hash {spec[:12]} --head {head[:12]}` in a "
+                      "terminal. An approval counts only for this head; a later commit needs a new one."]
+        body = fgithub.clean_post(fgithub.EngineText("\n".join(lines)), fgithub.POST_LIMIT - 200)
+        self.record(new, d.row, "comment", fgithub.literal_comment(self.repo(), self.n), body, NOTICE_KEY, False,
+                    state=new["state"])
 
     def effect_spec_notice(self, d, new, cur, criteria_commit):
         """The spec-approval notice for new's hash (D-19), recorded through
@@ -3398,10 +3606,11 @@ class JobPass:
             if line:
                 return None
         elif body is None and not (kind == "judge" and state == "intake") \
-                and not (kind == "directive" and state == "prepare"):
-            # The intake judge (B14 step 11) and the prepare directive (1c
-            # B7) are launched for real; other judges and engine directives
-            # keep the seam body until their phase.
+                and not (kind == "directive" and state in ("prepare", "gate")):
+            # The intake judge (B14 step 11), the prepare directive (1c B7)
+            # and the gate directive (1e, E-09) are launched for real; other
+            # judges and engine directives keep the seam body until their
+            # phase.
             sys.stderr.write(f"SEAM_MISSING=bodies:{kind}:{state} state={state} event=launch_due\n")
             return None
         made = {}
@@ -3547,7 +3756,8 @@ class JobPass:
                                 if worker else None),
             "model": None,
             "timeout_seconds": int(_number(timeout, DEFAULT_TIMEOUT_SECONDS, 1)) if worker
-            else (int(BOOTSTRAP_TIMEOUT_SECONDS) if kind == "directive" and stage == "prepare" else None),
+            else (int(BOOTSTRAP_TIMEOUT_SECONDS) if kind == "directive" and stage == "prepare"
+                  else (self.gate_run_seconds() if kind == "directive" and stage == "gate" else None)),
             "allowed_tools": ([t for t in tools if isinstance(t, str)] if isinstance(tools, list) else [])
             if worker else None,
             "max_budget_usd": None, "snapshot_ref": snapshot_ref, "started_at": None, "not_started_reason": None}
@@ -3569,6 +3779,23 @@ class JobPass:
         if body is not None:
             self.inline_body(did, body)
         return did
+
+    def gate_run_seconds(self):
+        """The gate directive's run limit (E-09): n x gate.timeoutSeconds +
+        GATE_RUN_MARGIN_SECONDS for the n commands of the gate settings at
+        this pass's B when gate.timeoutSeconds is set, with no cap; otherwise
+        GATE_RUN_SECONDS. Settings that cannot be read here (no B, an
+        unreadable file) get GATE_RUN_SECONDS: the gate itself reads them
+        again at B and records what it finds."""
+        try:
+            gs = ftiers.gate_settings(self.paths, self.base_sha())
+        except (Refused, fgit.GitFailed, OSError, ValueError):
+            return int(GATE_RUN_SECONDS)
+        per, commands = gs.get("timeout_seconds"), gs.get("commands") or []
+        if gs.get("problem") is not None and gs["problem"] != "absent" or not isinstance(per, int) \
+                or isinstance(per, bool) or not commands:
+            return int(GATE_RUN_SECONDS)
+        return len(commands) * per + GATE_RUN_MARGIN_SECONDS
 
     def inline_body(self, did, body):
         """Under the test entry point's seam only: the outcome of a judge or
