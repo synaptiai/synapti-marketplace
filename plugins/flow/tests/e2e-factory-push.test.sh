@@ -36,6 +36,32 @@
 #   PU10 a rule changed while the cleaning moved into its own module
 #        (e2e-factory-github, -intake and -spec pin today's comment cleaning)
 #
+# The engine push, fgit.push_job_branch (design-step E-12; spec.md risk-map
+# rows "the check inside the push", "the pushed commit", "how the push is
+# made", "the job write around a push", "the push's config" and "unreadable
+# settings at B"), called directly with a local bare origin, the git
+# stand-in (fixtures/factory/bin/git) first on PATH:
+#   PU11 it relies on the check choose made and does not check again, so a
+#        protected commit or a changed clone config is pushed
+#   PU12 it checks main_view's H and pushes another sha its caller passed
+#   PU13 expect is compared after push_started, or before the protected
+#        check, or not at all
+#   PU14 the refspec has a `+`, or --force or a lease flag is added, so a
+#        remote commit the job lacks is lost
+#   PU15 the URL is the clone's remote or the main checkout's pushurl, or
+#        the push runs in the clone
+#   PU16 push_pending is written after git, or left set after an explicit
+#        rejection, or cleared on push_failed (a dropped connection may have
+#        landed the push)
+#   PU17 a clone config change is raised as a git failure, not a finding
+#   PU18 an authentication failure is a Refused (an effect failure retried
+#        every pass), not StageFails push_failed
+#   PU19 it runs without the job lock held
+#   PU20 unreadable settings at B are read as an empty project list
+#   PU21 the main checkout's push.followTags sends a local annotated tag
+#   PU22 a failed ls-remote is read as "branch absent", so git push runs
+#   PU23 a later fast-forward push of the job branch is refused
+#
 # Every expected value is written out by hand from the design-step or spec
 # line named in each scenario's description; none comes from the module.
 #
@@ -474,6 +500,503 @@ PY
 pu_py "$PU_CODE"
 e2e_expect_line "create StageFails pr_adopt_refused 21"
 e2e_expect_line "creates 0"
+fi
+
+# ---------------------------------------------------------------- the engine push
+
+# pup_setup <name> [shell command] — a main checkout whose base commit holds
+# a.txt (and what the command, run there first, wrote), the local bare
+# origin origin.git (branch main), job issue-7 in open_pr on
+# feature/issue-7-x-2 with its clone (fe_job_clone) at the base, and the git
+# stand-in first on PATH with no knob files. Sets PUP_F, PUP_C, PUP_MAIN.
+pup_setup() {
+  fe_new "$1"
+  e2e_repo main
+  _fe_in_scratch sh -c "${2:-true}" || _e2e_result fail "pup_setup: the base files"
+  _fe_in_scratch sh -c 'printf "one\n" > a.txt && git add -A && git commit -q -m base' \
+    || _e2e_result fail "pup_setup: the base commit"
+  PUP_F=$(fe_factory_dir)
+  mkdir -p "$PUP_F" && printf '*\n' > "$PUP_F/.gitignore"
+  fe_origin_local
+  fe_job 7 open_pr
+  fe_job_clone 7
+  PUP_MAIN=$(cd "$E2E_REPO" && pwd -P)
+  PUP_C=$(jq -r .worktree "$PUP_F/jobs/issue-7/job.json")
+  export PUP_F PUP_C PUP_MAIN E2E_BIN E2E_ACTIVE_PLUGIN
+  cp "$FE_FIXTURES/bin/git" "$E2E_BIN/git"
+  printf 'git stand-in: fixtures/factory/bin/git first on PATH\n' | _e2e_art
+}
+
+# The Python every push scenario starts with. The test's own git calls use
+# the git after the stand-in on PATH, so they never meet a knob or the log.
+#   commit(ops)         a commit in the clone: ('file', path, text) or
+#                       ('rm', path); returns its SHA
+#   name(sha, label)    shown() prints the SHA as <label>, its first 12 hex
+#                       as <label12>
+#   knob(name, text)    a knob file beside the stand-in
+#   push(label, sha, expect=None, job=None, lock=True)
+#                       push_job_branch with new = the job with state gate,
+#                       under the job lock unless lock is False; prints the
+#                       outcome (the exception class by name) and new's
+#                       push_pending, head_sha and state
+#   origin_head()       the bare origin's job branch, by name, or absent
+#   events()            the push_started and pushed lines, by name
+#   disk()              job.json's state, push_pending and head_sha
+#   logged(), subs()    the stand-in's log lines, and their subcommands
+read -r -d '' PUP_PRE <<'PY' || true
+import sys
+sys.dont_write_bytecode = True
+import hashlib, json, os, subprocess
+import _flow_factory as p0
+import _flow_factory_git as g
+import _flow_factory_jobs as jobs
+F, C, MAIN, E, BIN = (os.environ['PUP_F'], os.environ['PUP_C'], os.environ['PUP_MAIN'], os.environ['E2E_DIR'],
+                      os.environ['E2E_BIN'])
+P = jobs.Paths(MAIN, F, os.environ['E2E_ACTIVE_PLUGIN'])
+ORIGIN = os.path.join(E, 'origin.git')
+BRANCH = 'feature/issue-7-x-2'
+LOG = os.path.join(E, 'git.log')
+WHO = {'GIT_AUTHOR_NAME': 'w', 'GIT_AUTHOR_EMAIL': 'w@example.invalid', 'GIT_COMMITTER_NAME': 'w',
+       'GIT_COMMITTER_EMAIL': 'w@example.invalid'}
+def _after_standin():
+    here = os.path.realpath(BIN)
+    for d in os.environ['PATH'].split(os.pathsep):
+        if not d or not os.path.isdir(d) or os.path.realpath(d) == here:
+            continue
+        if os.path.isfile(os.path.join(d, '..', 'scripts', 'lib', 'tier-runtime.sh')):
+            continue
+        x = os.path.join(d, 'git')
+        if os.path.isfile(x) and os.access(x, os.X_OK):
+            return x
+    raise SystemExit('no git after the stand-in on PATH')
+REAL = _after_standin()
+def run(args, cwd):
+    r = subprocess.run([REAL] + list(args), cwd=cwd, capture_output=True, text=True, env=dict(os.environ, **WHO))
+    if r.returncode:
+        raise SystemExit('git %r failed: %s' % (args, r.stderr))
+    return r.stdout.strip()
+def commit(ops, msg='work'):
+    for op in ops:
+        path = os.path.join(C, op[1])
+        if op[0] == 'rm':
+            run(['rm', '-q', '--', op[1]], C)
+            continue
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w', encoding='utf-8') as fh:
+            fh.write(op[2])
+        run(['add', '-f', '--', op[1]], C)
+    run(['commit', '-q', '-m', msg], C)
+    return run(['rev-parse', 'HEAD'], C)
+NAMES = {}
+def name(sha, label):
+    NAMES[sha] = label
+def shown(text):
+    text = str(text)
+    for sha, label in NAMES.items():
+        text = text.replace(sha, label).replace(sha[:12], '<%s12>' % label)
+    return text
+def knob(k, text):
+    with open(os.path.join(BIN, k), 'w', encoding='utf-8') as fh:
+        fh.write(text)
+def origin_head(repo=ORIGIN):
+    r = subprocess.run([REAL, '--git-dir', repo, 'rev-parse', '-q', '--verify', 'refs/heads/' + BRANCH],
+                       capture_output=True, text=True)
+    return shown(r.stdout.strip()) if r.returncode == 0 else 'absent'
+def events():
+    out = []
+    path = os.path.join(F, 'jobs', 'issue-7', 'events.jsonl')
+    lines = open(path, encoding='utf-8').read().splitlines() if os.path.exists(path) else []
+    for ln in lines:
+        if ln:
+            d = json.loads(ln)
+            if d.get('type') in ('push_started', 'pushed'):
+                out.append(shown('%s %s' % (d['type'], d.get('sha'))))
+    return json.dumps(out)
+def J():
+    return jobs.read_job(P, 7)
+def disk():
+    j = J()
+    return 'state=%s push_pending=%s head_sha=%s' % (j['state'], shown(j.get('push_pending')),
+                                                    shown(j.get('head_sha')))
+def logged():
+    try:
+        with open(LOG, encoding='utf-8') as fh:
+            return [json.loads(ln) for ln in fh]
+    except OSError:
+        return []
+def sub(argv):
+    i = 0
+    while i < len(argv):
+        if argv[i] in ('-c', '-C'):
+            i += 2
+        elif argv[i].startswith('-'):
+            i += 1
+        else:
+            return argv[i]
+    return ''
+def subs():
+    return [sub(e['argv']) for e in logged()]
+LAST = ['']
+def push(label, sha, expect=None, job=None, lock=True):
+    job = job or J()
+    new = dict(job)
+    new['state'] = 'gate'
+    LAST[0] = ''
+    try:
+        if lock:
+            with jobs.job_lock(P, 7):
+                g.push_job_branch(F, job, P, sha, new, expect=expect)
+        else:
+            g.push_job_branch(F, job, P, sha, new, expect=expect)
+    except AttributeError as e:
+        print('%s missing %s' % (label, e))
+        return None
+    except p0.PushRefused as e:
+        LAST[0] = str(e)
+        print('%s PushRefused %s' % (label, shown(e)))
+        for f in e.findings:
+            print('%s finding %s %s when=%s' % (label, f['set'], f['path'], f['when']))
+    except p0.CannotCheck as e:
+        LAST[0] = str(e)
+        print('%s CannotCheck %s' % (label, e.cause))
+    except p0.Refused as e:
+        LAST[0] = str(e)
+        print('%s Refused %s' % (label, shown(e)))
+    except p0.StageFails as e:
+        LAST[0] = str(e)
+        print('%s StageFails %s' % (label, shown(e)))
+    else:
+        print('%s returned' % label)
+    print('%s new push_pending=%s head_sha=%s state=%s' % (label, shown(new.get('push_pending')),
+                                                          shown(new.get('head_sha')), new['state']))
+    return new
+PY
+
+# pup_py <statements> — fe_py with PUP_PRE first.
+pup_py() { fe_py "$PUP_PRE
+$1"; }
+
+if pu_run PU-P1; then
+_flow_test_begin "factory push: a clean commit lands, head_sha is set and push_pending cleared, on disk and on new (PU-P1)"
+pup_setup pu-p1-clean
+e2e_describe "design-step E-12 steps 3-5: the clone commits b.txt (H); push_job_branch(sha=H) under the job lock, new = the job with state gate. The bare origin's job branch names H; events push_started H then pushed H; job.json keeps state open_pr and has push_pending null and head_sha H; new has push_pending null, head_sha H and keeps state gate"
+pup_py "H = commit([('file', 'b.txt', 'two\n')]); name(H, 'H')
+push('p1', H)
+print('origin', origin_head())
+print('events', events())
+print('disk', disk())"
+e2e_expect_line "p1 returned"
+e2e_expect_line "p1 new push_pending=None head_sha=H state=gate"
+e2e_expect_line "origin H"
+e2e_expect_line 'events ["push_started H", "pushed H"]'
+e2e_expect_line "disk state=open_pr push_pending=None head_sha=H"
+fi
+
+if pu_run PU-P2; then
+_flow_test_begin "factory push: a commit adding CODEOWNERS is refused inside the push, nothing pushed (PU-P2)"
+pup_setup pu-p2-codeowners
+e2e_describe "spec.md risk map 'the check inside the push' and design-step E-12 step 1: H adds CODEOWNERS (PROTECTED_DEFAULT, E-05); push_job_branch called directly, with no choose: PushRefused naming CODEOWNERS (set protected, when push), the bare origin's branch absent, no push_started line"
+pup_py "H = commit([('file', 'CODEOWNERS', '* @x\n')]); name(H, 'H')
+push('p2', H)
+print('origin', origin_head())
+print('events', events())"
+e2e_expect_line "p2 PushRefused push_refused protected CODEOWNERS"
+e2e_expect_line "p2 finding protected CODEOWNERS when=push"
+e2e_expect_line "origin absent"
+e2e_expect_line "events []"
+fi
+
+if pu_run PU-P3; then
+_flow_test_begin "factory push: a clone core.fsmonitor is a clone_config finding, and its program never runs (PU-P3)"
+pup_setup pu-p3-fsmonitor
+e2e_describe "spec.md risk map 'the check inside the push', twin: after H is committed, the clone's .git/config gains core.fsmonitor naming a script that writes a marker; push_job_branch: PushRefused with a clone_config finding (path config, when push), no marker file, the bare origin's branch absent, no push_started line"
+pup_py "H = commit([('file', 'b.txt', 'two\n')]); name(H, 'H')
+script = os.path.join(E, 'fsm.sh')
+with open(script, 'w', encoding='utf-8') as fh:
+    fh.write('#!/bin/sh\ntouch \"%s\"\n' % os.path.join(E, 'marker'))
+os.chmod(script, 0o755)
+run(['config', 'core.fsmonitor', script], C)
+push('p3', H)
+print('marker', os.path.exists(os.path.join(E, 'marker')))
+print('origin', origin_head())
+print('events', events())"
+e2e_expect_line "p3 finding clone_config config when=push"
+e2e_expect_line "marker False"
+e2e_expect_line "origin absent"
+e2e_expect_line "events []"
+e2e_expect_no_out "p3 StageFails"
+fi
+
+if pu_run PU-P4; then
+_flow_test_begin "factory push: a remote branch holding a commit the job lacks refuses the push; nothing forced, push_pending cleared (PU-P4)"
+pup_setup pu-p4-rejected
+e2e_describe "spec.md risk map 'how the push is made', twin, and design-step E-12 'Failures': the bare origin's job branch holds X, a commit on the base the job lacks; the clone commits H; push_job_branch raises StageFails whose detail starts 'push_rejected ', the remote branch still X, job.json push_pending null (the explicit rejection clears it), one push_started line and no pushed line"
+pup_py "X = run(['commit-tree', run(['rev-parse', 'HEAD^{tree}'], MAIN), '-p', 'HEAD', '-m', 'other'], MAIN); name(X, 'X')
+run(['push', '-q', ORIGIN, X + ':refs/heads/' + BRANCH], MAIN)
+H = commit([('file', 'b.txt', 'two\n')]); name(H, 'H')
+push('p4', H)
+print('p4 detail push_rejected', LAST[0].startswith('push_rejected '))
+print('origin', origin_head())
+print('events', events())
+print('disk', disk())"
+e2e_expect_line "p4 detail push_rejected True"
+e2e_expect_line "p4 new push_pending=None head_sha=None state=gate"
+e2e_expect_line "origin X"
+e2e_expect_line 'events ["push_started H"]'
+e2e_expect_line "disk state=open_pr push_pending=None head_sha=None"
+fi
+
+if pu_run PU-P5; then
+_flow_test_begin "factory push: when the remote branch already holds sha, no git push runs and pushed is written (PU-P5)"
+pup_setup pu-p5-already
+e2e_describe "design-step E-12 step 2: the clone commits H and it is pushed to the bare origin's job branch by plain git; then the stand-in's git-fail lists push and git-log is set; push_job_branch: returns, no push argv in the log (an ls-remote argv there), events only pushed H, job.json head_sha H and push_pending null"
+pup_py "H = commit([('file', 'b.txt', 'two\n')]); name(H, 'H')
+run(['push', '-q', ORIGIN, H + ':refs/heads/' + BRANCH], C)
+knob('git-fail', 'push\n')
+knob('git-log', LOG + '\n')
+push('p5', H)
+print('push logged', 'push' in subs())
+print('ls-remote logged', 'ls-remote' in subs())
+print('events', events())
+print('disk', disk())"
+e2e_expect_line "p5 returned"
+e2e_expect_line "push logged False"
+e2e_expect_line "ls-remote logged True"
+e2e_expect_line 'events ["pushed H"]'
+e2e_expect_line "disk state=open_pr push_pending=None head_sha=H"
+fi
+
+if pu_run PU-P6; then
+_flow_test_begin "factory push: a push with no answer is Refused push_failed no_answer, push_pending kept (PU-P6)"
+pup_setup pu-p6-no-answer
+e2e_describe "design-step E-12 'Failures': git-no-answer lists push, the call limit set to 10 s in the driver (p0.CALL_TIMEOUT); push_job_branch raises Refused push_failed no_answer (not StageFails); push_started H was written before git, so job.json keeps push_pending H"
+pup_py "H = commit([('file', 'b.txt', 'two\n')]); name(H, 'H')
+knob('git-no-answer', 'push\n')
+p0.CALL_TIMEOUT['seconds'] = 10
+push('p6', H)
+print('events', events())
+print('disk', disk())"
+e2e_expect_line "p6 Refused push_failed no_answer"
+e2e_expect_line 'events ["push_started H"]'
+e2e_expect_line "disk state=open_pr push_pending=H head_sha=None"
+fi
+
+if pu_run PU-P7; then
+_flow_test_begin "factory push: push_pending is on disk before git runs (PU-P7)"
+pup_setup pu-p7-late
+e2e_describe "design-step E-12 step 3: git-answer-late lists push (the push lands, then the stand-in sleeps); the call runs in the background and is killed, with every process below it, once the bare origin's branch names H: job.json then holds push_pending H and no pushed line, and no killed process is left"
+pup_py "H = commit([('file', 'b.txt', 'two\n')])
+with open(os.path.join(E, 'h'), 'w') as fh:
+    fh.write(H)"
+printf 'push\n' > "$E2E_BIN/git-answer-late"
+PUP_H=$(cat "$E2E_DIR/h")
+fe_bg p7 fe_py "$PUP_PRE
+push('p7', open(os.path.join(E, 'h')).read())"
+fe_wait_for 60 "[ \"\$(git --git-dir='$E2E_DIR/origin.git' rev-parse -q --verify refs/heads/feature/issue-7-x-2)\" = '$PUP_H' ]" \
+  || _e2e_result fail "the bare origin's branch names H within 60 s"
+_fe_cleanup
+_pup_alive=""
+while IFS= read -r _pup_pid; do
+  [ -n "$_pup_pid" ] || continue
+  case "$(/bin/ps -o stat= -p "$_pup_pid" 2>/dev/null)" in ''|Z*) ;; *) _pup_alive="$_pup_alive $_pup_pid" ;; esac
+done < "$E2E_ROOT/fe-killed"
+e2e_expect_equal "" "$_pup_alive" "processes of the killed call still running"
+pup_py "name(open(os.path.join(E, 'h')).read(), 'H')
+print('events', events())
+print('disk', disk())"
+e2e_expect_line 'events ["push_started H"]'
+e2e_expect_line "disk state=open_pr push_pending=H head_sha=None"
+fi
+
+if pu_run PU-P8; then
+_flow_test_begin "factory push: the push goes to remote.origin.url, not remote.origin.pushurl (PU-P8)"
+pup_setup pu-p8-pushurl
+e2e_describe "design-step E-12 step 4: the main checkout's remote.origin.pushurl names a second bare repository other.git; push_job_branch lands H on origin.git (remote.origin.url); other.git has no job branch"
+pup_py "OTHER = os.path.join(E, 'other.git')
+run(['init', '-q', '--bare', OTHER], E)
+run(['config', 'remote.origin.pushurl', OTHER], MAIN)
+H = commit([('file', 'b.txt', 'two\n')]); name(H, 'H')
+push('p8', H)
+print('origin', origin_head())
+print('other', origin_head(OTHER))"
+e2e_expect_line "p8 returned"
+e2e_expect_line "origin H"
+e2e_expect_line "other absent"
+fi
+
+if pu_run PU-P10; then
+_flow_test_begin "factory push: a goal file edited after goal_freeze is refused inside the push (PU-P10)"
+pup_setup pu-p10-goal
+e2e_describe "design-step E-07 and E-12 step 1: the clone commits the job's goal file .flow/goals/issue-7-f2.goal.yaml as 'a', then edits it to 'b' (H); goal_freeze sha256 = sha256('a\\n') computed here; push_job_branch: PushRefused with a goal finding for that file, nothing pushed"
+pup_py "GOAL = '.flow/goals/issue-7-f2.goal.yaml'
+A = commit([('file', GOAL, 'a\n')], 'goal')
+H = commit([('file', GOAL, 'b\n')], 'edit'); name(H, 'H')
+job = J()
+job['goal_freeze'] = {'sha256': hashlib.sha256(b'a\n').hexdigest(), 'commit': A}
+push('p10', H, job=job)
+print('origin', origin_head())"
+e2e_expect_line "p10 finding goal .flow/goals/issue-7-f2.goal.yaml when=push"
+e2e_expect_line "origin absent"
+fi
+
+if pu_run PU-P11; then
+_flow_test_begin "factory push: a sha that is not main_view's H is refused before any check (PU-P11)"
+pup_setup pu-p11-not-head
+e2e_describe "spec.md risk map 'the pushed commit': the clone commits CODEOWNERS (Q), then removes it (H, its HEAD); push_job_branch(sha=Q): Refused push_sha_not_head <Q12> <H12> (not PushRefused), the bare origin's branch absent, no push_started"
+pup_py "Q = commit([('file', 'CODEOWNERS', '* @x\n')]); name(Q, 'Q')
+H = commit([('rm', 'CODEOWNERS')], 'revert'); name(H, 'H')
+push('p11', Q)
+print('origin', origin_head())
+print('events', events())"
+e2e_expect_line "p11 Refused push_sha_not_head <Q12> <H12>"
+e2e_expect_line "origin absent"
+e2e_expect_line "events []"
+fi
+
+if pu_run PU-P12; then
+_flow_test_begin "factory push: an authentication failure of the push fails the stage, push_pending kept (PU-P12)"
+pup_setup pu-p12-auth
+e2e_describe "design-step E-12 'Failures': git-fail lists push and git-fail-text holds 'fatal: Authentication failed'; push_job_branch raises StageFails push_failed fatal: Authentication failed; job.json keeps push_pending H (a dropped connection may have landed the push)"
+pup_py "H = commit([('file', 'b.txt', 'two\n')]); name(H, 'H')
+knob('git-fail', 'push\n')
+knob('git-fail-text', 'fatal: Authentication failed\n')
+push('p12', H)
+print('events', events())
+print('disk', disk())"
+e2e_expect_line "p12 StageFails push_failed fatal: Authentication failed"
+e2e_expect_line "p12 new push_pending=H head_sha=None state=gate"
+e2e_expect_line 'events ["push_started H"]'
+e2e_expect_line "disk state=open_pr push_pending=H head_sha=None"
+fi
+
+if pu_run PU-P13; then
+_flow_test_begin "factory push: the push argv is exactly the one E-12 names, run in the main checkout (PU-P13)"
+pup_setup pu-p13-argv
+e2e_describe "spec.md risk map 'how the push is made' and design-step E-12 step 4: git-log set; the one push call's argv after git_argv's four -c pairs is, written out here: -c credential.helper= -c 'credential.helper=!gh auth git-credential' -c push.followTags=false -c push.gpgSign=false -c push.pushOption= push --porcelain --no-recurse-submodules <E2E_DIR>/origin.git H:refs/heads/feature/issue-7-x-2, and its working folder is the main checkout (pwd -P), not the clone"
+pup_py "H = commit([('file', 'b.txt', 'two\n')]); name(H, 'H')
+knob('git-log', LOG + '\n')
+push('p13', H)
+calls = [e for e in logged() if sub(e['argv']) == 'push']
+print('push calls', len(calls))
+want = ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential',
+        '-c', 'push.followTags=false', '-c', 'push.gpgSign=false', '-c', 'push.pushOption=',
+        'push', '--porcelain', '--no-recurse-submodules', E + '/origin.git',
+        H + ':refs/heads/feature/issue-7-x-2']
+for c in calls:
+    print('engine flags', [a.split('=', 1)[0] for a in c['argv'][1:8:2]])
+    print('argv equal', c['argv'][8:] == want)
+    if c['argv'][8:] != want:
+        print('argv got', shown(json.dumps(c['argv'][8:])))
+    print('cwd main', c['cwd'] == MAIN, 'cwd clone', c['cwd'] == os.path.realpath(C))"
+e2e_expect_line "p13 returned"
+e2e_expect_line "push calls 1"
+e2e_expect_line "engine flags ['core.hooksPath', 'core.fsmonitor', 'core.commitGraph', 'advice.graftFileDeprecated']"
+e2e_expect_line "argv equal True"
+e2e_expect_line "cwd main True cwd clone False"
+fi
+
+if pu_run PU-P14; then
+_flow_test_begin "factory push: settings at B that cannot be read raise CannotCheck before git (PU-P14)"
+pup_setup pu-p14-unreadable "mkdir -p .claude secret && printf '%s\n' '{\"flow\": {\"factory\": {\"gate\": {\"commands\": [5]}, \"protectedPaths\": [\"secret/**\"]}}}' > .claude/settings.flow.json && printf 'a\n' > secret/x"
+e2e_describe "spec.md risk map 'unreadable settings at B': B's .claude/settings.flow.json lists protectedPaths [secret/**] beside gate.commands [5]; H changes secret/x; push_job_branch raises CannotCheck (cause settings), no push_started, the bare origin's branch absent"
+pup_py "H = commit([('file', 'secret/x', 'b\n')]); name(H, 'H')
+push('p14', H)
+print('origin', origin_head())
+print('events', events())"
+e2e_expect_line "p14 CannotCheck settings"
+e2e_expect_line "origin absent"
+e2e_expect_line "events []"
+fi
+
+if pu_run PU-P15; then
+_flow_test_begin "factory push: called without the job lock it is refused and runs no git (PU-P15)"
+pup_setup pu-p15-no-lock
+e2e_describe "design-step E-12: the function calls jobs._need_job_lock first; called without job_lock: Refused lock_not_held lock=issue-7, and the stand-in's log (git-log set) holds no call"
+pup_py "H = commit([('file', 'b.txt', 'two\n')]); name(H, 'H')
+knob('git-log', LOG + '\n')
+push('p15', H, lock=False)
+print('calls', json.dumps(subs()))"
+e2e_expect_line "p15 Refused lock_not_held lock=issue-7"
+e2e_expect_line "calls []"
+fi
+
+if pu_run PU-P16; then
+_flow_test_begin "factory push: the main checkout's push.followTags does not send a local tag (PU-P16)"
+pup_setup pu-p16-follow-tags
+e2e_describe "design-step E-12 step 4 (PUSH_CONFIG): the main checkout sets push.followTags=true in its own .git/config and holds an annotated tag v1 on the base commit, which H descends from and the bare origin has no tag for; after push_job_branch the bare origin has no tags"
+pup_py "run(['config', 'push.followTags', 'true'], MAIN)
+run(['tag', '-a', 'v1', '-m', 'v1', 'HEAD'], MAIN)
+H = commit([('file', 'b.txt', 'two\n')]); name(H, 'H')
+push('p16', H)
+print('origin', origin_head())
+print('tags', json.dumps(run(['--git-dir', ORIGIN, 'for-each-ref', 'refs/tags'], E).split()))"
+e2e_expect_line "p16 returned"
+e2e_expect_line "origin H"
+e2e_expect_line "tags []"
+fi
+
+if pu_run PU-P17; then
+_flow_test_begin "factory push: a later fast-forward push of the job branch lands (PU-P17)"
+pup_setup pu-p17-fast-forward
+e2e_describe "design stages item 6 (rows 30 and 34 push again): H1 pushed, then the clone commits H2 on it; the second push_job_branch lands H2, head_sha H2 on disk, no StageFails"
+pup_py "H1 = commit([('file', 'b.txt', 'two\n')]); name(H1, 'H1')
+push('first', H1)
+H2 = commit([('file', 'c.txt', 'three\n')]); name(H2, 'H2')
+push('second', H2)
+print('origin', origin_head())
+print('disk', disk())"
+e2e_expect_line "first returned"
+e2e_expect_line "second returned"
+e2e_expect_line "origin H2"
+e2e_expect_line "disk state=open_pr push_pending=None head_sha=H2"
+fi
+
+if pu_run PU-P18; then
+_flow_test_begin "factory push: a failed ls-remote fails the stage before push_started and before any push (PU-P18)"
+pup_setup pu-p18-ls-remote
+e2e_describe "design-step E-12 step 2: git-fail lists ls-remote, git-fail-text holds 'fatal: Authentication failed', git-log set; push_job_branch raises StageFails push_failed fatal: Authentication failed; no push_started line, an ls-remote argv and no push argv in the log, push_pending null"
+pup_py "H = commit([('file', 'b.txt', 'two\n')]); name(H, 'H')
+knob('git-fail', 'ls-remote\n')
+knob('git-fail-text', 'fatal: Authentication failed\n')
+knob('git-log', LOG + '\n')
+push('p18', H)
+print('push logged', 'push' in subs())
+print('ls-remote logged', 'ls-remote' in subs())
+print('events', events())
+print('disk', disk())"
+e2e_expect_line "p18 StageFails push_failed fatal: Authentication failed"
+e2e_expect_line "push logged False"
+e2e_expect_line "ls-remote logged True"
+e2e_expect_line "events []"
+e2e_expect_line "disk state=open_pr push_pending=None head_sha=None"
+fi
+
+if pu_run PU-P19; then
+_flow_test_begin "factory push: expect binds the pushed commit to the stage's head, after the protected check (PU-P19)"
+pup_setup pu-p19-expect
+e2e_describe "design-step E-12 step 1: git-log set; H is a clean commit on B (the clone's start). expect=B: StageFails push_head_not_stage_head <H12> <B12>, no push_started, no ls-remote or push argv, branch absent; expect='none': the same with none; expect=H: lands. Second case: H2 adds CODEOWNERS on H and expect=H (its parent): PushRefused naming CODEOWNERS, since the protected check comes first"
+pup_py "B = run(['rev-parse', 'HEAD'], C); name(B, 'B')
+H = commit([('file', 'b.txt', 'two\n')]); name(H, 'H')
+knob('git-log', LOG + '\n')
+push('parent', H, expect=B)
+push('none', H, expect='none')
+print('ls-remote or push logged', any(s in ('ls-remote', 'push') for s in subs()))
+print('origin', origin_head())
+print('events', events())
+push('same', H, expect=H)
+print('origin after same', origin_head())
+H2 = commit([('file', 'CODEOWNERS', '* @x\n')]); name(H2, 'H2')
+push('protected', H2, expect=H)
+print('origin after protected', origin_head())"
+e2e_expect_line "parent StageFails push_head_not_stage_head <H12> <B12>"
+e2e_expect_line "none StageFails push_head_not_stage_head <H12> none"
+e2e_expect_line "ls-remote or push logged False"
+e2e_expect_line "origin absent"
+e2e_expect_line "events []"
+e2e_expect_line "same returned"
+e2e_expect_line "origin after same H"
+e2e_expect_line "protected PushRefused push_refused protected CODEOWNERS"
+e2e_expect_line "origin after protected H"
 fi
 
 # An id that names no scenario is reported in a scenario of its own, so the

@@ -82,6 +82,9 @@ API:
       -> {"base_sha", "head_sha", "branch_fetched"} or {"clone_config": [file, key]}
       raises p0.CannotCheck
   origin_push_url(fdir, main) -> URL or None
+  push_job_branch(fdir, job, paths, sha, new, base_sha=None, expect=None)
+      the engine's one git push; the caller holds the job lock; raises
+      p0.PushRefused, p0.CannotCheck, p0.Refused or p0.StageFails
 """
 
 # The guard below must stay verbatim (tests/syspath-guard.test.sh matches it)
@@ -134,6 +137,12 @@ FETCH_FLAGS = ("-q", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodu
 # credential helper; the empty value first clears every helper a config file
 # names (decisions Q4). Workers never get it.
 ORIGIN_CREDENTIAL = ("-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential")
+# The engine push's own settings (design-step E-12 step 4): the main
+# checkout's .git/config, which git_env keeps, could otherwise make the push
+# also send annotated tags (push.followTags; pushing a tag is a Tier 3
+# action), sign it, or send push options. An empty push.pushOption clears
+# the list.
+PUSH_CONFIG = ("-c", "push.followTags=false", "-c", "push.gpgSign=false", "-c", "push.pushOption=")
 # The bounds of nested_repositories' walk of one untracked folder: levels
 # (the folder itself is level 1) and directory entries read in all.
 NESTED_SCAN_MAX_DEPTH = 20
@@ -1144,3 +1153,115 @@ def origin_push_url(fdir, main):
     rc, out, _ = git(fdir, ["config", "--get", "remote.origin.url"], main)
     url = (out or "").strip()
     return url if rc == 0 and url else None
+
+
+def _no_answer(rc, err):
+    """Whether a git call got no answer (stopped at its time limit), as
+    opposed to failing to start or exiting non-zero."""
+    return rc is None and str(err).startswith(p0.TIMED_OUT)
+
+
+def _push_rejected(out, ref):
+    """The reason of the porcelain line that shows ref rejected (flag "!"),
+    or None when no line does. A porcelain line is
+    "<flag>\t<from>:<to>\t<summary>"."""
+    for line in (out or "").splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 2 and parts[0] == "!" and parts[1].endswith(":" + ref):
+            return (parts[2].strip() if len(parts) > 2 else "") or "rejected"
+    return None
+
+
+def _push_fields(paths, job, new, fields):
+    """Set fields in job.json as it is on disk, nothing else of it changed
+    (never the decision's new job, which must not reach disk before its
+    effects finish), and in new. The caller holds the job lock."""
+    import _flow_factory_jobs as jobs
+    n = job["issue"]
+    disk = jobs.read_job(paths, n)
+    if not isinstance(disk, dict):
+        raise p0.Refused(f"job_unreadable job=issue-{n}")
+    disk.update(fields)
+    jobs.write_job(paths, disk)
+    if new is not None:
+        new.update(fields)
+
+
+def push_job_branch(fdir, job, paths, sha, new, base_sha=None, expect=None):
+    """The engine's one git push (design-step E-12): push sha, the job's
+    head H, to the job branch on origin, from the main checkout. The caller
+    must hold the job lock (jobs.job_lock); without it this raises
+    Refused("lock_not_held ...") and runs no git.
+
+    1. main_view (with base_sha when given). A clone config difference is a
+       clone_config finding. Then Refused("push_sha_not_head <sha12> <H12>")
+       when sha is not main_view's H, before any check; the protected check
+       (when push) on sha, whose findings raise PushRefused; then, when
+       expect is not None (the head of the stage result being decided, or
+       the string "none" for a result with no head), StageFails
+       ("push_head_not_stage_head <sha12> <expect12>") when it differs from
+       sha. A check that cannot run raises CannotCheck.
+    2. ls-remote of the job branch at origin's URL; when it already holds
+       sha, no push runs and step 5 follows. A failed ls-remote is never
+       read as "branch absent": no answer raises Refused("push_failed
+       no_answer"), any other failure StageFails("push_failed <first
+       line>").
+    3. The event line push_started {sha}, and push_pending = sha written on
+       disk and on new, before git runs.
+    4. git ORIGIN_CREDENTIAL PUSH_CONFIG push --porcelain
+       --no-recurse-submodules <url> <sha>:refs/heads/<branch>, in the main
+       checkout, url being remote.origin.url there (never pushurl). Never
+       forced. No answer raises Refused("push_failed no_answer"); the ref
+       rejected in the porcelain output ("!") clears push_pending on disk
+       and on new and raises StageFails("push_rejected <reason>"); any other
+       failure keeps push_pending (a dropped connection may have landed the
+       push) and raises StageFails("push_failed <first line>").
+    5. head_sha = sha and push_pending = null, on disk and on new, then the
+       event line pushed {sha}.
+    No commit message is read."""
+    import _flow_factory_gate as gate
+    import _flow_factory_jobs as jobs
+    n = _issue_of(job)
+    if n is None:
+        raise p0.Refused(f"push_job_invalid issue {job.get('issue')!r}")
+    jobs._need_job_lock(n)
+    if not _hex_sha(sha):
+        raise p0.Refused(f"push_sha_invalid {str(sha)[:80]!r}")
+    branch = job.get("branch")
+    if not branch_ok(branch):
+        raise p0.Refused(f"branch_invalid {str(branch)[:80]!r}")
+    view = main_view(fdir, job, paths, base_sha=base_sha)
+    if "clone_config" not in view and view["head_sha"] != sha:
+        raise p0.Refused(f"push_sha_not_head {sha[:12]} {view['head_sha'][:12]}")
+    # "push" is the check's moment here (E-14 allowlist).
+    findings = gate.protected_violations(fdir, job, paths, view, "push")
+    if findings:
+        raise p0.PushRefused(findings)
+    if expect is not None and expect != sha:
+        raise p0.StageFails(f"push_head_not_stage_head {sha[:12]} {str(expect)[:12]}")
+    main = paths.main
+    url = origin_push_url(fdir, main)
+    if url is None:
+        raise p0.StageFails("push_failed the main checkout has no remote.origin.url")
+    ref = f"refs/heads/{branch}"
+    rc, out, err = git(fdir, list(ORIGIN_CREDENTIAL) + ["ls-remote", "--", url, ref], main)
+    if rc != 0:
+        if _no_answer(rc, err):
+            raise p0.Refused("push_failed no_answer")
+        raise p0.StageFails(f"push_failed {p0.first_text(err or '') or p0.exit_text(rc)}")
+    if not any(line.split("\t") == [sha, ref] for line in (out or "").splitlines()):
+        jobs.append_event(paths, n, {"type": "push_started", "job": job.get("key"), "sha": sha})
+        _push_fields(paths, job, new, {"push_pending": sha})
+        # "push" is the git subcommand here (E-14 allowlist).
+        rc, out, err = git(fdir, list(ORIGIN_CREDENTIAL) + list(PUSH_CONFIG)
+                           + ["push", "--porcelain", "--no-recurse-submodules", url, f"{sha}:{ref}"], main)
+        if rc != 0:
+            if _no_answer(rc, err):
+                raise p0.Refused("push_failed no_answer")
+            rejected = _push_rejected(out, ref)
+            if rejected is not None:
+                _push_fields(paths, job, new, {"push_pending": None})
+                raise p0.StageFails(f"push_rejected {rejected}")
+            raise p0.StageFails(f"push_failed {p0.first_text(err or '') or p0.exit_text(rc)}")
+    _push_fields(paths, job, new, {"head_sha": sha, "push_pending": None})
+    jobs.append_event(paths, n, {"type": "pushed", "job": job.get("key"), "sha": sha})
