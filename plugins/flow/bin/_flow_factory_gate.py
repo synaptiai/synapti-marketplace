@@ -124,7 +124,7 @@ def _link_target(link, target):
     be re-rooted inside the clone)."""
     if not target or target.startswith("/"):
         return None
-    comps = [c for c in posixpath.dirname(link).split("/") + target.split("/") if c not in ("", ".")]
+    comps = [c for c in posixpath.dirname(link).split("/") + target.split("/") if c and c != "."]
     if not comps or ".." in comps:
         return None
     return "/".join(comps)
@@ -162,7 +162,7 @@ def _word_parts(word):
         return None
     if word.startswith("./"):
         word = word[2:]
-    comps = [c for c in word.split("/") if c not in ("", ".")]
+    comps = [c for c in word.split("/") if c and c != "."]
     if not comps or ".." in comps:
         return None
     return comps
