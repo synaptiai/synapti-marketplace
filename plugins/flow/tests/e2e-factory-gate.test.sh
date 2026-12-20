@@ -2277,7 +2277,7 @@ echo REASON=the diff changes many files' gn_setup ga-n4-approval gate
 fe_seed_spec "$GA_C" issue-7-j1
 GR_H=$(gr_cgit rev-parse HEAD)
 fe_mask_text "$GR_H" "<H>"
-e2e_describe "job 7 in gate at H (b.txt and the seeded journal); the risk stand-in prints RISK=high; next launches the gate; next decides it; a stored approve-spec with the spec hash's and H's first 12 hex; next; the second gate; next"
+e2e_describe "job 7 in gate at H (b.txt and the seeded journal); the risk stand-in prints RISK=high; next launches the gate; next decides it; a stored approve-spec with the spec hash's and H's first 12 hex; next (row 15); next launches the second gate; next"
 gn_next
 GN_D1=$(gn_jq .directive)
 e2e_expect_equal "issue-7-j1-gate-1" "$GN_D1" "pass 1: the gate directive"
@@ -2296,8 +2296,12 @@ jq -n --arg h "${FE_SPEC_HASH:0:12}" --arg hd "${GR_H:0:12}" '{event: "person_ap
   facts: {unvouched_session_action: false}, raised_at: "2026-11-16T00:00:00Z"}' > "$GA_J/pending/$(printf '%020d' 5)-person_approve_spec.json"
 gn_next
 e2e_expect_equal "$GR_H" "$(gn_jq .spec_approval.head)" "pass 3: spec_approval.head is the full H"
+e2e_expect_equal "gate" "$(gn_jq .state)" "pass 3: row 15 back to gate"
+# Row 23b's park freed the slot, and a pass takes a free slot before it
+# applies events, so the gate launches again in the pass after row 15.
+gn_next
 GN_D2=$(gn_jq .directive)
-e2e_expect_equal "gate issue-7-j1-gate-2" "$(gn_jq .state) $GN_D2" "pass 3: row 15 back to gate and a new gate directive"
+e2e_expect_equal "gate issue-7-j1-gate-2" "$(gn_jq .state) $GN_D2" "pass 4: a new gate directive"
 gn_wait_result "$GN_D2"
 e2e_expect_equal "pass null true" "$(jq -r '"\(.gate.result) \(.gate.reused_from) \(.gate.commands[0].run)"' "$GA_J/results/$GN_D2.json" 2>/dev/null)" "gate 2 ran in full"
 gn_next
@@ -2458,9 +2462,11 @@ _flow_test_begin "factory next: the gate directive's run limit is 7200 unset, n 
 # Source: E-09 (GATE_RUN_SECONDS 7,200 when gate.timeoutSeconds is unset;
 # n x gate.timeoutSeconds + 600 when it is set, no cap; user answer
 # q-20261215T144122Z-7e045c). 3 x 40 + 600 = 720; 2 x 4000 + 600 = 8600.
+# The commands differ from each other, since gate_settings drops a later
+# duplicate (design-step E-03), so n counts the commands that run.
 for GN_CASE in "unset|$(gr_settings true)|7200" \
-    "three|$(jq -cn '{flow: {factory: {gate: {commands: ["true", "true", "true"], timeoutSeconds: 40}}}}')|720" \
-    "two|$(jq -cn '{flow: {factory: {gate: {commands: ["true", "true"], timeoutSeconds: 4000}}}}')|8600"; do
+    "three|$(jq -cn '{flow: {factory: {gate: {commands: ["true", ":", "exit 0"], timeoutSeconds: 40}}}}')|720" \
+    "two|$(jq -cn '{flow: {factory: {gate: {commands: ["true", ":"], timeoutSeconds: 4000}}}}')|8600"; do
   IFS='|' read -r GN_N GN_S GN_W <<< "$GN_CASE"
   gn_setup "ga-n11-$GN_N" gate "$GN_S"
   e2e_describe "B's settings $GN_S; job 7 in gate, no directive; no timeouts.gate_run_seconds seam value; one next pass"
