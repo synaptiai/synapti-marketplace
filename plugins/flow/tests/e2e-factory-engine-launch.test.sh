@@ -3299,7 +3299,7 @@ fi
 #           launcher reports worker_config_loading and no clone_config_changed
 #           event line is written
 #   LA-CP1  a post-stage path check still reads the clone's diff, which a
-#           forged loose object of HEAD can empty
+#           forged loose tree object of the start commit can empty
 #   LA-HD1  a worker stage_succeeded result without head; head read before
 #           finalize or before the verdict commit; head written for some
 #           stages only; a commit made after the checks, between the H0 read
@@ -3469,14 +3469,24 @@ la_wt_git() { _fe_in_scratch git -C "$LA_WT" "$@"; }
 # la_res <jq> [id] — one value of the stage result.
 la_res() { la_jq "$LA_J/results/${2:-$LA_SID}.json" "$1"; }
 
+# The forgery: git hash-checks a commit it reads through a revision range
+# that names a commit id (`git diff <start>..HEAD` with a forged loose commit
+# object fails "hash mismatch", git 2.56.1, tried while building W4-1), so a
+# forged HEAD commit fails the clone read closed whatever the build. A tree
+# object a diff reads is not hash-checked: the worker replaces the loose
+# object file of the start commit's tree with the bytes of HEAD's tree (which
+# holds src/x.py), so a diff read in the clone lists nothing, while the copy
+# of HEAD into the main checkout fails (the clone then sends a pack that
+# lacks the blob), and the main checkout's own start tree is untouched.
 if la_run LA-CP1; then
 fe_new la-cp1-forged-head-object
-e2e_describe "a spec worker commits src/x.py (outside spec's allowed paths), then overwrites the loose object file of that commit (HEAD) with the bytes of Y, a commit whose tree is HEAD^'s (no src/x.py), so a diff read in the clone does not list the path"
+e2e_describe "a spec worker commits src/x.py (outside spec's allowed paths), then replaces the loose object file of the start commit's tree (HEAD~1^{tree}) with the bytes of HEAD's tree, so a diff of start..HEAD read in the clone does not list the path"
 la_stage_seed spec
 fe_worker_says "worker-result=$LA_SUCCESS" "worker-script=printf 'x\n' > src/x.py && git add src/x.py && git -c commit.gpgsign=false commit -q -m x || exit 3
-H=\$(git rev-parse HEAD) && Y=\$(git commit-tree \"\$(git rev-parse 'HEAD~1^{tree}')\" -p HEAD~1 -m y) || exit 3
-chmod u+w \".git/objects/\${H:0:2}/\${H:2}\" && cp \".git/objects/\${Y:0:2}/\${Y:2}\" \".git/objects/\${H:0:2}/\${H:2}\" || exit 3
-printf 'forged %s with %s\n' \"\$H\" \"\$Y\" > $(printf '%q' "$E2E_DIR/forged.txt")"
+TS=\$(git rev-parse 'HEAD~1^{tree}') && TH=\$(git rev-parse 'HEAD^{tree}') || exit 3
+[ -f \".git/objects/\${TS:0:2}/\${TS:2}\" ] || exit 3
+rm -f \".git/objects/\${TS:0:2}/\${TS:2}\" && cp \".git/objects/\${TH:0:2}/\${TH:2}\" \".git/objects/\${TS:0:2}/\${TS:2}\" || exit 3
+printf 'forged tree %s with %s\n' \"\$TS\" \"\$TH\" > $(printf '%q' "$E2E_DIR/forged.txt")"
 la_launch "$LA_SID"
 e2e_expect_line "LAUNCHED directive=$LA_SID"
 la_wait "$LA_SID"
