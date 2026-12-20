@@ -5302,7 +5302,7 @@ _flow_test_begin "runner: run --until-idle --scheduled drains two labelled issue
 fe_new ex-rn3-drain
 # Source: plan B19 RN3 and AC5; T:2 (sync_tick, slot free), T:66i (intake
 # judge), T:6 (ACCEPT), T:66 (prepare), T:11, T:66b (spec), T:13, T:66b
-# (build), T:20, T:66b (open_pr), T:21, T:66 (gate body), T:23 (gate_pass,
+# (build), T:20, T:66b (open_pr), T:21, T:66 (the gate directive, run for real), T:23 (gate_pass,
 # valid_review_at_head and ledger_passes true), T:66 (sync body), T:31
 # (base_moved false, marker_agreement, gate_at_head, valid_review_at_head and
 # ledger_passes true); plan B17 case (2) (a record keyed to the scheduled
