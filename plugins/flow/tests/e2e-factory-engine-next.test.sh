@@ -4614,7 +4614,7 @@ _flow_test_begin "next: a committed name that is valid UTF-8 is not parked (NX-N
 # false, exactly as for a clone with no such commit, and no
 # clone_config_changed event is written.
 fe_new nx-nutf3-valid-name
-e2e_describe "job 7 in build with its clone and J/clone-config, a local bare origin; the clone commits caf<0xC3 0xA9>.txt by SG-FEED9's recipe; in one Pass: the clone_config_changed callable, then the real prelaunch fact's callable"
+e2e_describe "job 7 in build with its clone and J/clone-config, a local bare origin; the clone commits caf<0xC3 0xA9>.txt by SG-FEED9's recipe; in one Pass, under the job lock: the clone_config_changed callable, then the real prelaunch fact's callable"
 nx_base build "d['build_started'] = True"
 fe_job_clone 7
 fe_origin_local
@@ -4627,8 +4627,11 @@ p.pass_id = 'nx-nutf3'
 job = jobs.read_job(p.paths, 7)
 jp = nx.JobPass(p, 7, job, holds=0, open_jobs=0)
 b = jp.built()
-print('clone_config_changed %s' % b['clone_config_changed']())
-print('prelaunch %s' % b['prelaunch_protected_failed']())"
+# Under the job lock, as next computes the facts, so a finding could write
+# its clone_config_changed event.
+with jobs.job_lock(p.paths, 7):
+    print('clone_config_changed %s' % b['clone_config_changed']())
+    print('prelaunch %s' % b['prelaunch_protected_failed']())"
 e2e_expect_equal 0 "$E2E_RC" "driver exit status ($E2E_ERR)"
 e2e_expect_line "clone_config_changed False"
 e2e_expect_line "prelaunch False"
