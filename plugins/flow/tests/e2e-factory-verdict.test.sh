@@ -628,7 +628,9 @@ if sg_run_id SG-JUDGE5; then
 for VJ_HALF in goal branch move switch swap; do
 sg_new "sg-judge5-$VJ_HALF"
 # Source: design-step D-28 (e) the re-check, (f)(1) the bytes step (5) read,
-# (f)(6) the branch move with its old value.
+# (f)(6) the branch move with its old value; for the swap half also 1e's
+# design-step E-12 (the head step after the verdict commit; a failed copy
+# fails the stage with today's git-failure detail).
 e2e_describe "the clone changes while the judge runs or the record runs: $VJ_HALF"
 vj_build
 fe_worker_says "worker-result=$SG_OK"
@@ -676,8 +678,25 @@ case "$VJ_HALF" in
     for c in $VJ_V; do VJ_REFS="$VJ_REFS$(sg_git for-each-ref --points-at "$c")"; done
     e2e_expect_equal "" "$VJ_REFS" "refs naming a verdict commit" ;;
   swap)
+    # The record still uses the bytes step (5) read (D-28 (f)(1)), so the
+    # verdict commit holds the job branch and achieved. The head step that
+    # follows (E-12) copies the clone's HEAD into the main checkout with a
+    # fetch; the swapped loose file under the goal blob's name holds bytes
+    # that hash to another id, so the clone's pack lacks the blob the
+    # commit names and the fetch fails (git reports "did not send all
+    # necessary objects"). fgit.copy_head raises that as a cannot_check
+    # copy_failed, launch.copied_head turns it into fgit.GitFailed, and
+    # Launcher.post_stage logs "head step failed: <type>: <text>" and fails
+    # the stage as stage_checks_failed <type>, outcome error, also in the
+    # verdict record; finish takes terminal_reason from the worker's reply,
+    # which has none, and writes head only for stage_succeeded.
     e2e_expect_equal yes "$(grep -q '^  branch: other$' "$E2E_DIR/swap.txt" && echo yes || echo no)" "the swapped blob reads branch other ($(head -c 200 "$E2E_DIR/swap.txt" 2>/dev/null))"
-    sg_expect stage_succeeded
+    sg_expect stage_failed "stage_checks_failed GitFailed"
+    e2e_expect_equal "error null none PASS stage_checks_failed GitFailed" \
+      "$(sg_res '"\(.outcome) \(.terminal_reason) \(.head // "none") \(.verdict.overall) \(.verdict.detail)"')" \
+      "the result's outcome, terminal_reason, head, verdict and verdict detail"
+    e2e_expect_equal 1 "$(grep -c ' head step failed: GitFailed: cannot_check copy_failed ' "$SG_J/results/$SG_ID.launcher.log" 2>/dev/null)" "head step failure lines in the launcher log"
+    e2e_expect_equal "chore(flow): record goal verdict for #7" "$(sg_git log -1 --format=%s)" "HEAD's subject (the verdict commit was made)"
     e2e_expect_equal "$SG_BRANCH achieved" "$(vj_goal_at HEAD "g['scope']['branch'] + ' ' + g['lifecycle']['status']")" "the goal at the verdict commit" ;;
 esac
 done
