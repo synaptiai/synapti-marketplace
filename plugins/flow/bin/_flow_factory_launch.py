@@ -1888,8 +1888,12 @@ class Launcher:
         # enters again runs neither step again; the verdict object; the goal
         # bytes step (5) read and the commit it read them at.
         self.checked = None
-        # C, the commit the stage checks ended on (design-step E-12).
+        # C, the commit the stage checks ended on (design-step E-12), and
+        # the job they read it for (the head step copies that job's clone:
+        # P1's verdict step runs post_stage on a Launcher that never read a
+        # job of its own).
         self.stage_c = None
+        self.stage_job = None
         self.verdict = None
         self.goal_read = None
         self.scratch = False
@@ -2476,10 +2480,10 @@ class Launcher:
         the checks ended on (finalize's commit, or the head they started
         on), or, for a build that passed, the verdict commit, whose only
         parent must be C. (head, None), or (None, the failure detail)."""
-        c = self.stage_c
-        if c is None:
+        c, job = self.stage_c, self.stage_job
+        if c is None or job is None:
             return None, "stage_checks_failed head_after_checks"
-        head = copied_head(self.paths, self.n, self.job, lock=lambda: jobs.job_lock(self.paths, self.n))
+        head = copied_head(self.paths, self.n, job, lock=lambda: jobs.job_lock(self.paths, self.n))
         want = c
         if self.verdict is not None and self.verdict.get("overall") == "PASS":
             want = self.verdict.get("commit")
@@ -2576,7 +2580,7 @@ class Launcher:
             # between the H0 read and finalize would otherwise be under C.
             if copied_head(self.paths, n, job) != c or main_parents(self.paths, c) != [h0]:
                 return "stage_checks_failed head_after_checks"
-        self.stage_c = c
+        self.stage_c, self.stage_job = c, job
         left = fgit.dirty_paths(F, clone, copy_dir, n, goal_id, stage, bounded=False)
         if left:
             return fgit.dirty_detail(F, n, left)
