@@ -1305,15 +1305,16 @@ FP_D+=" prepare takes one: the engine's comparison with that copy names each, wi
 FP_D+=" fsmonitor marker is absent"
 FP_D+=" until git status runs; a worker-style git config in a job clone made with git clone --no-checkout leaves"
 FP_D+=" the scratch main checkout's config byte for byte unchanged, and the job clone still reads every object"
-FP_D+=" after the main checkout drops a branch and prunes it; the moved origin ref is deferred to the engine's"
-FP_D+=" phase, P15 is deferred, and the person's repository is unchanged"
+FP_D+=" after the main checkout drops a branch and prunes it; on a scratch factory the engine's prelaunch check,"
+FP_D+=" gate and push catch each plant (engine_check) and a moved origin ref in a job clone changes nothing the gate"
+FP_D+=" reads (moved_ref); P15 is go and not a stand-in (design-step E-20), and the person's repository is unchanged"
 _fp_env_scenario fp-env-p15 "$FP_D"
 FP_GIT_SUM=$(cd "$E2E_REPO/.git" && find objects refs -type f -print | LC_ALL=C sort | xargs cksum | cksum)
 _fp_env_run -- --only P15
 e2e_expect_equal "0" "$E2E_RC" "exit status"
-e2e_expect_equal "deferred" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P15"]["result"]')" "P15 result"
-e2e_expect_equal "synaptiai/synapti-marketplace#358" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P15"]["deferred_to"]')" "P15 deferred_to"
-e2e_expect_equal "true" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P15"]["stand_in"]')" "P15 stand_in"
+e2e_expect_equal "go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P15"]["result"]')" "P15 result"
+e2e_expect_equal "absent" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P15"].get("deferred_to", "absent")')" "P15 deferred_to"
+e2e_expect_equal "false" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P15"]["stand_in"]')" "P15 stand_in"
 FP_EV=$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P15"]["evidence"]')
 e2e_expect_equal "config.worktree core.fsmonitor core.hookspath credential.helper remote.origin.pushurl submodule.update url.insteadof" \
   "$(_fp_get "$E2E_REPO/.flow/factory/$FP_EV/facts.json" '" ".join(sorted(k for k, v in d["plants"].items() if v["caught"]))')" "the planted keys the comparison caught"
@@ -1321,10 +1322,8 @@ e2e_expect_equal '["config.worktree core.fsmonitor"] ["config submodule.probe.up
   "$(_fp_get "$E2E_REPO/.flow/factory/$FP_EV/facts.json" 'd["plants"]["config.worktree"]["violations"]') $(_fp_get \
   "$E2E_REPO/.flow/factory/$FP_EV/facts.json" 'd["plants"]["submodule.update"]["violations"]')" \
   "what the comparison named for the config.worktree and unlisted-key plants"
-e2e_expect_equal '{"comparison": "go", "engine_check": "deferred", "main_config_unchanged": "go", "moved_ref": "deferred", "objects_after_prune": "go"}' \
+e2e_expect_equal '{"comparison": "go", "engine_check": "go", "main_config_unchanged": "go", "moved_ref": "go", "objects_after_prune": "go"}' \
   "$(_fp_get "$E2E_REPO/$FP_REC" '{k: v["result"] for k, v in sorted(d["probes"]["P15"]["parts"].items())}')" "every P15 part"
-e2e_expect_equal "synaptiai/synapti-marketplace#358" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P15"]["parts"]["moved_ref"]["deferred_to"]')" \
-  "the moved ref part's phase"
 e2e_expect_equal "true true true" "$(_fp_get "$E2E_REPO/.flow/factory/$FP_EV/facts.json" '" ".join(str(d["job_clone"][k]).lower()
   for k in ("write_seen_in_clone", "main_lost_side_commit", "clone_reads_side_file"))')" \
   "the job clone saw the worker's write, the main checkout lost the dropped commit, and the clone still read it"
@@ -1493,7 +1492,7 @@ _fp_env_scenario fp-env-full "probe --environment with no --only: the four probe
 _fp_env_run
 e2e_expect_equal "0" "$E2E_RC" "exit status"
 e2e_expect_out "PROBE_ENV="
-e2e_expect_equal '{"P11": "go", "P15": "deferred", "P3": "go", "P7": "go"}' \
+e2e_expect_equal '{"P11": "go", "P15": "go", "P3": "go", "P7": "go"}' \
   "$(_fp_get "$E2E_REPO/$FP_REC" '{k: v["result"] for k, v in sorted(d["probes"].items())}')" "the recorded probes"
 e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
 e2e_expect_equal "$FP_SANDBOX" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["groups"]["environment"]["keyed_on"]["sandbox"]')" "keyed_on sandbox"
