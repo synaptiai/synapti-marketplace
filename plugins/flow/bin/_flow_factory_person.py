@@ -1117,9 +1117,7 @@ def _engine_lines(paths, table, found, state):
                 if c.get("nested_repository"):
                     groups["clone"].append(f"NESTED_REPOSITORY job={key} path={c['nested_repository']}")
                 elif c.get("checkout_unwritable"):
-                    # Cleaned here too, so --json's status_lines, which are
-                    # not shown through _show, hold no control character.
-                    groups["clone"].append(f"CHECKOUT_UNWRITABLE job={key} path={_show(str(c['checkout_unwritable']))}")
+                    groups["clone"].append(f"CHECKOUT_UNWRITABLE job={key} path={c['checkout_unwritable']}")
                 elif c.get("git_failed"):
                     msg = c["git_failed"]
                     if msg.startswith("nested_repository_scan_limit"):
@@ -1340,6 +1338,12 @@ def cmd_status(argv):
     groups, orphans, outbox = _engine_lines(paths, table, found, state)
     for g in ("usage", "budget", "orphan", "blocked", "clone", "outbox", "sync"):
         lines += groups[g]
+    # The status lines carry text the engine read from a worker's clone (a
+    # nested repository's path, a name that is not valid UTF-8, a git
+    # message); they are shown by the rule status --intent uses, in both
+    # forms: json.dumps escapes a control character, but a program that
+    # parses --json and prints a line would get it back raw.
+    lines = [_show(line) for line in lines]
     if mode == "--json":
         until = state.get("paused_until")
         out = {"jobs": [_json_job(j) for j in readable],
@@ -1348,13 +1352,10 @@ def cmd_status(argv):
                "paused_until": until if isinstance(until, str) and until > ff.utc_now() else None}
         print(json.dumps(out, sort_keys=True))
         return 0
-    # The status lines carry text the engine read from a worker's clone (a
-    # nested repository's path); they are shown by the rule status --intent
-    # uses.
     for job in readable:
         print(_job_line(job))
     for line in lines:
-        print(_show(line))
+        print(line)
     return 0
 
 
