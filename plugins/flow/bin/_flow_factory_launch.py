@@ -66,7 +66,9 @@ not a host name (sandbox_unchecked allowed_host), worker.mcpConfig is set
 (worker_mcp_unchecked), the fetch failed (fetch_failed), the sandbox
 runner's self-test fails (sandbox_unavailable), or, after the main
 checkout's origin refs are fetched into the clone, the clone holds a
-config-loading file (worker_config_loading, prelaunch_config_loading). The
+config-loading file (worker_config_loading, prelaunch_config_loading), or
+the gate or bootstrap settings at the base cannot be read, so the worker's
+protected-path deny rules cannot be built (gate_settings_unreadable). The
 launcher writes J/sandbox-settings.json before every run and passes it with
 --settings. A claude that exits before any event saying the sandbox could
 not start, or a stream holding Claude Code's "Sandbox is required but failed
@@ -129,6 +131,9 @@ import _flow_factory_schema as schema
 import _flow_factory_sandbox as fsandbox
 import _flow_factory_prepare as fprepare
 import _flow_factory_gate as fgate
+import _flow_factory_tiers as ftiers
+import _flow_factory_pr_text as fprtext
+import _flow_attribution
 import _flow_factory_questions as fquestions
 import _flow_factory_spec as fspec
 import _flow_factory_text as ftext
@@ -153,8 +158,10 @@ NEVER_PASSED = ("CLAUDECODE", "FLOW_TIER_DIR", "FLOW_TIER_CALL", "CLAUDE_HOOK_GO
                 "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
                 "GITHUB_ENTERPRISE_TOKEN", "SSH_AUTH_SOCK", "GIT_ASKPASS", "GIT_SSH", "GIT_SSH_COMMAND")
 ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]*\Z")
-# --disallowedTools: the Bash prefixes of design execution_model L78. The
-# protected-path Edit and Write rules come in phase 1e.
+# --disallowedTools: the Bash prefixes of design execution_model L78, then
+# one Edit(<path>) rule per protected pattern and per script the base's gate
+# and bootstrap commands name (deny_rules, design-step E-17). No Write( rule:
+# an Edit rule covers Write (decision B8).
 DISALLOWED_BASH = ("git push", "gh api", "gh issue create", "gh issue comment", "gh issue edit", "gh issue close",
                    "gh pr create", "gh pr comment", "gh pr review", "gh pr edit", "gh pr ready", "gh pr close",
                    "gh pr merge", "gh pr checkout")
@@ -454,10 +461,11 @@ def judge_env(base, *, record_interpreter):
     return env
 
 
-def worker_command(claude, *, install, job, directive, model, settings):
+def worker_command(claude, *, install, job, directive, model, settings, deny=()):
     """The worker's claude -p argv (plan 2.10; no --max-turns, amendments
-    A.6), with --settings naming the sandbox settings file (plan B8). The
-    prompt goes on stdin."""
+    A.6), with --settings naming the sandbox settings file (plan B8) and,
+    after the Bash rules of --disallowedTools, the Edit rules deny names
+    (deny_rules, design-step E-17). The prompt goes on stdin."""
     mcp = jobs.setting("flow.factory.worker.mcpConfig")
     cmd = [claude, "-p", "--plugin-dir", install, "--add-dir", job["io_dir"],
            "--setting-sources", "project,local", "--settings", settings, "--strict-mcp-config",
@@ -465,7 +473,7 @@ def worker_command(claude, *, install, job, directive, model, settings):
            "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits",
            "--allowedTools", ",".join(directive.get("allowed_tools") or []),
            "--permission-prompts", "none",
-           "--disallowedTools", *DISALLOWED_TOOLS,
+           "--disallowedTools", *DISALLOWED_TOOLS, *deny,
            "--max-budget-usd", jobs.usd_arg(directive["max_budget_usd"]),
            "--model", model]
     if directive["start_mode"] == "resume":
@@ -538,11 +546,74 @@ def launch_settings(paths, job, record, tmp=None):
 
 def config_loading(rel):
     """Whether a path relative to the clone is in the config-loading set
-    (design gate_and_commit_binding L18)."""
+    (design gate_and_commit_binding L18): a pattern of
+    ff.CONFIG_LOADING_PATTERNS matches it with the engine's matcher
+    (design-step E-05), which folds case and Unicode form, as APFS does."""
     rel = rel.replace(os.sep, "/")
-    base = rel.rsplit("/", 1)[-1]
-    return bool(ff.CONFIG_LOADING_CLAUDE.match(rel)) or rel == ".mcp.json" \
-        or base in ("CLAUDE.md", "CLAUDE.local.md") or rel.startswith((".flow/workflows/", ".flow/triggers/"))
+    return any(fgate.path_matches(p, rel) for p in ff.CONFIG_LOADING_PATTERNS)
+
+
+# The next step a gate_settings_unreadable refusal names.
+GATE_SETTINGS_NEXT = ("fix flow.factory.gate, flow.factory.bootstrap or flow.factory.protectedPaths in "
+                      ".claude/settings.flow.json on the base branch or in the user settings file")
+# A character that cannot go into one argument of the variadic
+# --disallowedTools: a comma, white space, a parenthesis, or a leading -
+# (design-step E-03, E-17).
+_RULE_UNSAFE = re.compile(r"[,\s()]|^-")
+
+
+def deny_rules(paths, job, base_sha, stage):
+    """The worker's protected-path Edit rules (design-step E-17), read at
+    the base commit base_sha in the main checkout: one Edit(<pattern>) for
+    each pattern of the plugin's default protected set (the goals pattern
+    left out in build, which writes its own goal file), the base's and the
+    user's protectedPaths, and each pattern of the protected and
+    config-loading sets re-rooted under a folder that is a symlink at B
+    (E-05); then one Edit(<path>) for each word of gate.commands and
+    bootstrap.commands (split as E-05 splits them, so the value part of a
+    --name=value word is a word too) that names a regular blob in the tree
+    at B, matched with E-05's folded comparison and written as B's tree
+    spells the path. A pattern or path holding a comma, white space, a
+    parenthesis or a leading - gets no rule; the protected check still
+    covers it. Raises CannotCheck (cause settings) when the gate or
+    bootstrap settings at B cannot be read, so a worker never starts with a
+    smaller deny set; cause git when B's tree cannot be read."""
+    F = paths.fdir
+    tree = fgate._tree(F, paths.main, base_sha)
+    sets = fgate.protected_sets(F, job, paths, base_sha, base_sha, trees=(tree, tree))
+    default = fgate.protected_default(F)
+    goals = default[-1]
+    patterns = [p for p in sets["patterns"]["protected"] if not (stage == "build" and p == goals)]
+    patterns += [p for p in sets["patterns"]["config_loading"] if p not in ff.CONFIG_LOADING_PATTERNS]
+    blobs = {}
+    for raw, (mode, _) in tree.items():
+        if mode in ("100644", "100755"):
+            rel = os.fsdecode(raw)
+            blobs.setdefault(fgate.fold(rel), []).append(rel)
+    gs = ftiers.gate_settings(paths, base_sha)
+    boot = ftiers.bootstrap_settings(paths, job.get("base"), at=base_sha)
+    scripts = []
+    for command in list(gs["commands"]) + list(boot["commands"]):
+        for word in fgate._words(command):
+            comps = fgate._word_parts(word)
+            if comps is None:
+                continue
+            scripts += sorted(blobs.get(fgate.fold("/".join(comps)), []))
+    rules = []
+    for p in patterns + scripts:
+        rule = f"Edit({p})"
+        if not _RULE_UNSAFE.search(p) and rule not in rules:
+            rules.append(rule)
+    return rules
+
+
+def _deny_at(paths, job, base_sha, stage):
+    """deny_rules, with a settings file at B that cannot be read raised as
+    CannotCheck cause settings whatever reader found it."""
+    try:
+        return deny_rules(paths, job, base_sha, stage)
+    except ftiers.BootstrapUnreadable as e:
+        raise ff.CannotCheck(f"bootstrap_settings unreadable {e}", "settings")
 
 
 def _sha256_of(path):
@@ -619,64 +690,102 @@ def _scope_problem(data, clone, hooks_sandboxed):
     return None
 
 
-def prelaunch_config_loading(paths, n, job, record):
+def prelaunch_config_loading(paths, n, job, record, base_sha=None):
     """The config-loading paths found in the clone, as (relative path, key or
-    None), by the two halves of design gate_and_commit_binding L23-L24: every
-    tracked change under the set in `git diff --name-status <merge-base of
-    HEAD and origin/<base>>` whose content differs from origin/<base>, and
-    every untracked or ignored file under the set in `git status --porcelain
-    -z --ignored --untracked-files=all`, less an ignored path that
-    J/bootstrap-config-loading.json lists with its current sha256 (decisions
-    O8). Then the clone's .claude/settings.json and settings.local.json,
-    whatever their tracked state: one that does not parse, one that widens the
-    file tools (permissions.additionalDirectories, or an Edit or Write allow
-    rule outside the clone), and, while the record's P16 facts do not hold
-    hooks_sandboxed true, one holding a key that runs a command, enabling a
-    plugin (enabledPlugins) or setting an env block. Runs git
-    through fgit with the clone-config compare (CloneConfigChanged)."""
+    None), right before a launch (design gate_and_commit_binding L23-L24,
+    design-step E-08), in four parts:
+      - fgit.main_view: B (base_sha when given, else origin/<base> after a
+        fetch into the main checkout) and H, the clone's HEAD copied into
+        the main checkout as refs/flow-factory/issue-<n>/head;
+      - the committed half: the protected check of the gate module with
+        when=launch over the config-loading set only, read in the main
+        checkout (a path whose blob at H equals its blob at B is let
+        through);
+      - the working-tree, untracked and ignored halves, read in the clone
+        under an index the engine builds from H's tree in the main checkout
+        (`git diff --name-status` of that index against the working tree,
+        naming no commit, and `git status --porcelain -z --ignored
+        --untracked-files=all`): a changed config-loading path whose content
+        differs from its blob at B read in the main checkout, and every
+        untracked or ignored one, less an ignored path that
+        J/bootstrap-config-loading.json lists with its current sha256
+        (decisions O8);
+      - the scope half: the clone's .claude/settings.json and
+        settings.local.json, whatever their tracked state, that do not
+        parse, widen the file tools, or, while the record's P16 facts do not
+        hold hooks_sandboxed true, run a command, enable a plugin or set an
+        env block.
+    A clone config difference is raised as fgit.CloneConfigChanged (file,
+    key), as the fgit calls inside raise it. A check that cannot run raises
+    ff.CannotCheck (its text starts with cannot_check, its cause is fetch,
+    settings or git); each caller maps it, and it is never read as "no
+    change"."""
     clone = job["worktree"]
     copy_dir = os.path.join(_job_dir(paths, n), "clone-config")
     base = job.get("base") or ""
-    ref = f"refs/remotes/origin/{base}"
+    F = paths.fdir
+    # P16's hook-check part passes a job naming only worktree and base; the
+    # view reads the clone-config copy of issue n.
+    vjob = job if job.get("issue") == n else dict(job, issue=n)
+    view = fgit.main_view(F, vjob, paths, base_sha=base_sha, head_ref=f"refs/flow-factory/issue-{n}/head")
     found = []
-
-    def run(args, env=None):
-        return fgit._must(paths.fdir, args, clone, copy_dir, env)
-
-    mb = run(["merge-base", "HEAD", ref]).strip()
-    # The diff and the status read an index the engine builds (read-tree
-    # HEAD), never the clone's own, whose stat data a worker can forge
-    # (design-step D-14).
-    env, tmp = _built_index_env(paths.fdir, clone, copy_dir)
+    for f in fgate.protected_violations(F, vjob, paths, view, "launch", sets=("config_loading",)):
+        if f["set"] == "clone_config":
+            raise fgit.CloneConfigChanged(f["path"], f["change"])
+        found.append((f["path"], None))
+    b, h = view["base_sha"], view["head_sha"]
+    env, tmp = _main_index_env(F, paths.main, h)
     try:
-        names = run(["-c", "core.untrackedCache=false", "diff", "--name-status", "-z", "--no-renames", mb, "--"],
-                    env).split("\0")
-        found += _tracked_config_loading(paths, clone, copy_dir, ref, names)
+        names = fgit._must(F, ["-c", "core.untrackedCache=false", "diff", "--name-status", "-z", "--no-renames",
+                               "--"], clone, copy_dir, env).split("\0")
+        found += _tracked_config_loading(paths, clone, b, names)
         found += [(rel, None) for rel in ignored_config_loading(paths, n, clone, copy_dir, env)]
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     found += _scope_files(clone, record)
-    return found
+    out = []
+    for item in found:
+        if item not in out:
+            out.append(item)
+    return out
 
 
-def _tracked_config_loading(paths, clone, copy_dir, ref, names):
-    """The tracked half of prelaunch_config_loading: each config-loading path
-    of the `diff --name-status -z` fields whose content differs from
-    origin/<base> (a deletion of a path the base holds included)."""
+def _main_index_env(fdir, main, head):
+    """(env, folder): GIT_INDEX_FILE naming an index made by `read-tree
+    <head>` in the main checkout, in a temporary folder under the factory's
+    git folder (design-step E-08), so the clone's working-tree halves never
+    read the clone's own index or its object store's idea of HEAD. The
+    caller removes the folder."""
+    tmp = tempfile.mkdtemp(prefix="index-", dir=fgit._git_dir(fdir))
+    env = {"GIT_INDEX_FILE": os.path.join(tmp, "index")}
+    try:
+        rc, _, err = fgit.git(fdir, ["read-tree", head], main, extra_env=env)
+        if rc != 0:
+            raise ff.CannotCheck(f"read_tree_failed {head[:12]} {ff.exit_text(rc, ff.first_text(err))}", "git")
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    return env, tmp
+
+
+def _tracked_config_loading(paths, clone, base_sha, names):
+    """The working-tree half of prelaunch_config_loading: each config-loading
+    path of the `diff --name-status -z` fields whose content differs from its
+    blob at B, read in the main checkout (a deletion of a path B holds
+    included)."""
     found = []
     for i in range(0, len(names) - 1, 2):
         rel = names[i + 1]
         if not rel or not config_loading(rel):
             continue
-        rc, at_base, _ = fgit.git(paths.fdir, ["cat-file", "blob", f"{ref}:{rel}"], clone, clone=clone,
-                                  copy_dir=copy_dir)
+        rc, at_base, _ = fgit.git_bytes(paths.fdir, ["cat-file", "blob", f"{base_sha}:{rel}"], paths.main)
         path = os.path.join(clone, rel)
         if names[i].startswith("D"):
             if rc != 0:
                 continue
         elif rc == 0 and os.path.isfile(path) and not os.path.islink(path):
             sha = _sha256_of(path)
-            if sha is not None and sha == hashlib.sha256(at_base.encode("utf-8", "surrogateescape")).hexdigest():
+            if sha is not None and sha == hashlib.sha256(at_base).hexdigest():
                 continue
         found.append((rel, None))
     return found
@@ -869,6 +978,83 @@ def _feedback_item(text):
     return text if len(text) <= FEEDBACK_ITEM_CAP else text[:FEEDBACK_ITEM_CAP] + " (cut here)"
 
 
+# GitHub's pull request body limit (inferred from GitHub's documentation, not
+# checked; its unit is not known), and the characters the engine keeps for
+# its marker line, blank lines and fixed sentence around the worker's body
+# (design-step E-15).
+PR_BODY_MAX = 65536
+PR_BODY_RESERVE = 512
+
+
+def pr_copy_path(paths, n, did):
+    """J/pr/<directive id>.md, the engine's copy of out/pr.md."""
+    return os.path.join(_job_dir(paths, n), "pr", did + ".md")
+
+
+def check_pr_md(paths, job, directive_id, pr_path):
+    """The open_pr stage's out/pr.md (design-step E-15): read once, its bytes
+    written to a temporary file in J/pr/ and checked there with
+    fspec.read_pr_md (the job key), then with the engine's attribution rule
+    over the title and the body (pr_md_invalid attribution), the title's
+    length after cleaning with the job's issue number against PR_TITLE_MAX
+    (pr_md_invalid title), and the body's length after the same cleaning
+    plus PR_BODY_RESERVE against PR_BODY_MAX (pr_md_invalid too_large). The
+    cleaning is _flow_factory_pr_text.clean_pr_text with no repository, so
+    every owner/repo#K counts as another issue's, as the PR_FACTORY_OUT
+    writer counts it. On success the checked bytes become
+    J/pr/<directive id>.md, the only copy the engine reads later, so a later
+    write to out/pr.md changes nothing. Returns (title, body); raises
+    Refused(pr_md_invalid <why>) or read_pr_md's refusals."""
+    n = int(job["issue"])
+    data = fspec._worker_bytes(pr_path, fspec.TEXT_OUT_CAP, "pr_md")
+    folder = os.path.dirname(pr_copy_path(paths, n, directive_id))
+    _real_dir(folder)
+    fd, tmp = tempfile.mkstemp(prefix=".pr-", dir=folder)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        title, body = fspec.read_pr_md(tmp, job["key"])
+        if _flow_attribution.attribution_lines(title.encode("utf-8")) or \
+                _flow_attribution.attribution_lines(body.encode("utf-8")):
+            raise Refused("pr_md_invalid attribution")
+        if len(fprtext.clean_pr_text(title, n, None)) > fspec.PR_TITLE_MAX:
+            raise Refused("pr_md_invalid title")
+        if len(fprtext.clean_pr_text(body, n, None)) + PR_BODY_RESERVE > PR_BODY_MAX:
+            raise Refused("pr_md_invalid too_large")
+        os.replace(tmp, pr_copy_path(paths, n, directive_id))
+    except BaseException:
+        _unlink_quiet(tmp)
+        raise
+    return title, body
+
+
+def copied_head(paths, n, job, lock=None):
+    """The clone's HEAD copied into the main checkout as
+    refs/flow-factory/issue-<n>/head (fgit.copy_head, design-step E-02),
+    for the post-stage checks that read the job's commits there. A clone
+    config difference is raised as fgit.CloneConfigChanged, as a git call in
+    the clone raises it; a copy that fails is raised as fgit.GitFailed, so
+    the stage fails with today's git-failure detail."""
+    vjob = job if job.get("issue") == n else dict(job, issue=n)
+    try:
+        head = fgit.copy_head(paths.fdir, vjob, paths, head_ref=f"refs/flow-factory/issue-{n}/head", lock=lock)
+    except ff.CannotCheck as e:
+        raise fgit.GitFailed(str(e))
+    if isinstance(head, dict):
+        raise fgit.CloneConfigChanged(*head["clone_config"])
+    return head
+
+
+def main_parents(paths, commit):
+    """The parents of commit, read in the main checkout, or raises
+    fgit.GitFailed."""
+    rc, out, err = fgit.git(paths.fdir, ["rev-list", "--parents", "-n", "1", commit, "--"], paths.main)
+    words = (out or "").split()
+    if rc != 0 or not words or words[0] != commit:
+        raise fgit.GitFailed(f"git rev-list {ff.exit_text(rc, ff.first_text(err))}")
+    return words[1:]
+
+
 def stage_feedback_text(paths, n, job, stage, start, exclude):
     """The text of in/stage-feedback.md, or None when the stage's commits
     since start (less the exclude commits) carry no attribution line and,
@@ -885,7 +1071,8 @@ def stage_feedback_text(paths, n, job, stage, start, exclude):
     bad, allowed = [], []
     if stage in ("spec", "open_pr"):
         allowed = fgit.allowed_paths(F, n, job.get("goal_id"), stage)
-        bad = [_feedback_safe(p) for p in fgit.committed_paths(F, clone, copy_dir, start)
+        head = copied_head(paths, n, job)
+        bad = [_feedback_safe(p) for p in fgit.committed_paths(F, paths.main, start, head)
                if not fgit.is_allowed(p, allowed)]
     if not flagged and not bad:
         return None
@@ -1360,6 +1547,20 @@ def _sandbox_checks(paths, n, job_key, did, directive, job, record, fetch):
         return _not_started(paths, n, job_key, directive, "fetch_failed",
                             f"FACTORY_REFUSED=fetch_failed directive={did}\n"
                             f"BASE_FETCH_FAILED job={job_key} ref=origin/{base} {why}")
+    # B: the base the fetch above brought into the main checkout. The worker
+    # starts only when its protected-path deny rules can be built from the
+    # gate and bootstrap settings at B (design-step E-17); the launcher
+    # process reads them again before claude starts (Launcher.run).
+    base_sha = fgit._commit_in(paths.fdir, paths.main, f"refs/remotes/origin/{job.get('base')}")
+    if base_sha is None:
+        raise Refused(f"git_failed directive={did} cannot_check base_unresolved refs/remotes/origin/{job.get('base')}")
+    try:
+        _deny_at(paths, job, base_sha, directive.get("stage"))
+    except ff.CannotCheck as e:
+        if e.cause != "settings":
+            raise Refused(f"git_failed directive={did} {e}")
+        return _not_started(paths, n, job_key, directive, "gate_settings_unreadable",
+                            f"FACTORY_REFUSED=gate_settings_unreadable directive={did} {e} next: {GATE_SETTINGS_NEXT}")
     runner = fsandbox.find_runner(os.environ.get("PATH", ""))
     result = fsandbox.self_test(settings, runner)
     if result != "ok":
@@ -1368,11 +1569,20 @@ def _sandbox_checks(paths, n, job_key, did, directive, job, record, fetch):
     copy_dir = os.path.join(_job_dir(paths, n), "clone-config")
     try:
         fgit.fetch_into_clone(job["worktree"], paths.main, copy_dir, fdir=paths.fdir)
-        found = prelaunch_config_loading(paths, n, job, record)
+        found = prelaunch_config_loading(paths, n, job, record, base_sha=base_sha)
     except fgit.CloneConfigChanged as e:
         jobs.append_event(paths, n, {"type": "clone_config_changed", "job": job_key, "directive": did,
                                      "file": e.file, "key": e.key})
         raise Refused(f"clone_config_changed directive={did} file={e.file} key={e.key}")
+    except ff.CannotCheck as e:
+        # The launch passes its own B, so no base fetch runs in the check:
+        # the cause is settings (gate or bootstrap settings at B unreadable)
+        # or git (design-step E-08).
+        if e.cause == "settings":
+            return _not_started(paths, n, job_key, directive, "gate_settings_unreadable",
+                                f"FACTORY_REFUSED=gate_settings_unreadable directive={did} {e} "
+                                f"next: {GATE_SETTINGS_NEXT}")
+        raise Refused(f"git_failed directive={did} {e}")
     except fgit.GitFailed as e:
         raise Refused(f"git_failed directive={did} {e}")
     if found:
@@ -1678,6 +1888,8 @@ class Launcher:
         # enters again runs neither step again; the verdict object; the goal
         # bytes step (5) read and the commit it read them at.
         self.checked = None
+        # C, the commit the stage checks ended on (design-step E-12).
+        self.stage_c = None
         self.verdict = None
         self.goal_read = None
         self.scratch = False
@@ -1813,12 +2025,28 @@ class Launcher:
     def run_worker(self, directive, job, record, plugin, env, stage, heartbeat, timeout, claude, tmp):
         """Write the sandbox settings and the prompt, start claude, watch it
         and finish the run (plan 2.10, B8)."""
+        # The deny rules are built here, in this process, from the settings at
+        # the B the main checkout's origin/<base> names now (no fetch): the
+        # claim's read ran in another process (design-step E-17). Settings
+        # that cannot be read end the run not started, never a worker with a
+        # smaller deny set.
+        base = job.get("base")
+        base_sha = fgit._commit_in(self.paths.fdir, self.paths.main, f"refs/remotes/origin/{base}")
+        if base_sha is None:
+            raise Refused(f"git_failed directive={self.did} cannot_check base_unresolved refs/remotes/origin/{base}")
+        try:
+            deny = _deny_at(self.paths, job, base_sha, stage)
+        except ff.CannotCheck as e:
+            if e.cause != "settings":
+                raise Refused(f"git_failed directive={self.did} {e}")
+            self.token_not_started("gate_settings_unreadable", str(e), GATE_SETTINGS_NEXT)
+            return
         # The sandbox settings are written anew before every run (plan B8
         # step 2), so a worker's edit of the file never reaches the next one.
         sandbox_file = settings_path(self.paths, self.n)
         _atomic_write(sandbox_file, json.dumps(launch_settings(self.paths, job, record, tmp), indent=1) + "\n")
         cmd = worker_command(claude, install=plugin, job=job, directive=directive, model=directive["model"],
-                             settings=sandbox_file)
+                             settings=sandbox_file, deny=deny)
         _real_dir(self.rdir)
         prompt_path = os.path.join(self.rdir, self.did + ".prompt.md")
         question_line = ""
@@ -2225,10 +2453,41 @@ class Launcher:
                 if self.verdict is not None:
                     self.verdict["detail"] = d
             detail = d or detail
+        head = None
+        if event == "stage_succeeded" and not self.scratch:
+            try:
+                head, d = self.head_step()
+            except Exception as e:  # noqa: BLE001 - any failure fails the check closed
+                self.log(f"head step failed: {type(e).__name__}: {e}")
+                head, d = None, f"stage_checks_failed {type(e).__name__}"
+            if d:
+                outcome, event, detail = "error", "stage_failed", d
+                if self.verdict is not None:
+                    self.verdict["detail"] = d
         if event == "stage_succeeded":
             _unlink_quiet(stage_feedback_path(self.paths, self.n))
-        self.checked = {"outcome": outcome, "event": event, "detail": detail}
+        self.checked = {"outcome": outcome, "event": event, "detail": detail, "head": head}
         return outcome, event, detail
+
+    def head_step(self):
+        """The stage result's head (design-step E-12): the clone's HEAD,
+        copied into the main checkout under the job lock after the stage
+        checks and, for a build, the verdict step. It must be C, the commit
+        the checks ended on (finalize's commit, or the head they started
+        on), or, for a build that passed, the verdict commit, whose only
+        parent must be C. (head, None), or (None, the failure detail)."""
+        c = self.stage_c
+        if c is None:
+            return None, "stage_checks_failed head_after_checks"
+        head = copied_head(self.paths, self.n, self.job, lock=lambda: jobs.job_lock(self.paths, self.n))
+        want = c
+        if self.verdict is not None and self.verdict.get("overall") == "PASS":
+            want = self.verdict.get("commit")
+            if not want or main_parents(self.paths, want) != [c]:
+                return None, "stage_checks_failed head_after_checks"
+        if head != want:
+            return None, "stage_checks_failed head_after_checks"
+        return head, None
 
     def stage_checks(self, outcome, event):
         """Steps (0)-(5) of design-step D-13, under the job lock: (0) the
@@ -2274,15 +2533,20 @@ class Launcher:
         clone, copy_dir = self._clone(job)
         goal_id = job.get("goal_id")
         self.scratch = job.get("probe_scratch") is True and self.did == ff.SCRATCH_DIRECTIVE
+        self.stage_c = None
         moved = self._branch_problem(job, clone, copy_dir)
         if moved:
             return f"branch_moved {moved}"
+        # H0: the clone's HEAD copied into the main checkout, for every stage
+        # (design-step E-02, E-12). The job lock is held here and is not
+        # re-entrant, so the copy takes none of its own.
+        h0 = copied_head(self.paths, n, job)
         if stage in ("spec", "open_pr"):
             start = read_stage_start(self.paths, n, stage)
             if start is None:
                 return "stage_start_head_missing"
             allowed = fgit.allowed_paths(F, n, goal_id, stage)
-            bad = [p for p in fgit.committed_paths(F, clone, copy_dir, start) if not fgit.is_allowed(p, allowed)]
+            bad = [p for p in fgit.committed_paths(F, self.paths.main, start, h0) if not fgit.is_allowed(p, allowed)]
             if bad:
                 return "stage_committed " + " ".join(bad)
         # The worker's commits in this stage (from the stage's start head to
@@ -2306,6 +2570,13 @@ class Launcher:
             return done[2]
         if done[0] == "failed":
             return f"finalize_failed {done[1]}"
+        c = done[1] or h0
+        if done[1]:
+            # The commit finalize made must sit right on H0: a commit made
+            # between the H0 read and finalize would otherwise be under C.
+            if copied_head(self.paths, n, job) != c or main_parents(self.paths, c) != [h0]:
+                return "stage_checks_failed head_after_checks"
+        self.stage_c = c
         left = fgit.dirty_paths(F, clone, copy_dir, n, goal_id, stage, bounded=False)
         if left:
             return fgit.dirty_detail(F, n, left)
@@ -2399,7 +2670,7 @@ class Launcher:
         if stage == "build":
             return self._build_outputs(job, clone, copy_dir, out)
         if stage == "open_pr":
-            fspec.read_pr_md(os.path.join(out, "pr.md"), key)
+            check_pr_md(self.paths, job, self.did, os.path.join(out, "pr.md"))
             if not job.get("spec_hash"):
                 return "spec_hash_unrecorded"
             _, text, _ = self._journal_at(job, clone, copy_dir, "HEAD")
@@ -2426,7 +2697,9 @@ class Launcher:
             if start is None:
                 return "stage_start_head_missing"
             allowed = fgit.allowed_paths(F, n, goal_id, "build")
-            if not [p for p in fgit.committed_paths(F, clone, copy_dir, start) if not fgit.is_allowed(p, allowed)]:
+            head = copied_head(self.paths, n, job)
+            if not [p for p in fgit.committed_paths(F, self.paths.main, start, head)
+                    if not fgit.is_allowed(p, allowed)]:
                 return "build_no_commits"
         gpath = fgit.goal_path(F, goal_id)
         if not gpath:
@@ -2937,6 +3210,12 @@ class Launcher:
             record["parked_qid"] = self.park_qid
         if self.verdict is not None:
             record["verdict"] = dict(self.verdict)
+        # The commit the stage-end checks ended on (design-step E-12), for
+        # the push's expect: every worker stage_succeeded result but the
+        # probe scratch directive's.
+        head = (self.checked or {}).get("head")
+        if event == "stage_succeeded" and head:
+            record["head"] = head
         if not (os.path.isfile(self.interpreter) and os.access(self.interpreter, os.X_OK)):
             self.shell_report(record)
             return

@@ -259,6 +259,9 @@ FP_HOOKS_SUM_BEFORE=$(cd "$REPO_ROOT/plugins/flow/hooks" && find . -type f -prin
 _fp_platform_scenario() {
   _fp_runner_scenario "$1" "$2"
   cp "$FP_FIXTURES/platform/claude" "$FP_FIXTURES/platform/claude_platform.py" "$E2E_BIN/"
+  # The stand-in matches --disallowedTools file rules with the engine's
+  # matcher, loaded from a copy beside it (design-step E-17).
+  cp "${E2E_ACTIVE_PLUGIN:-$E2E_PLUGIN_DIR}/bin/_flow_factory_match.py" "$E2E_BIN/_flow_factory_match.py"
   printf 'factory-probe-\n' > "$E2E_BIN/claude-hooks-only"
   printf 'FLOW_FACTORY_PROBE_BANG\n' > "$E2E_BIN/claude-bang-match"
 }

@@ -374,7 +374,12 @@ never by prefix.
   `config_path_written <paths>`. Files prepare's bootstrap left, listed with their sha256 in
   `J/bootstrap-config-loading.json`, do not count while unchanged. The pre-launch config-loading check
   uses the same function on an engine-built index and refuses a launch
-  `FACTORY_REFUSED=worker_config_loading ... path=<p>`.
+  `FACTORY_REFUSED=worker_config_loading ... path=<p>`. A worker launch whose gate or bootstrap
+  settings at the base (`flow.factory.gate`, `flow.factory.bootstrap`, `flow.factory.protectedPaths`
+  in the base's `.claude/settings.flow.json`, or the user settings file) cannot be read is refused
+  `FACTORY_REFUSED=gate_settings_unreadable` (`not_started_reason` `gate_settings_unreadable`), at the
+  launch and again in the launcher process right before claude starts, since the worker's
+  protected-path `Edit` deny rules are built from them and are never built from a smaller set.
 - Any other dirty path fails the stage `tree_dirty <paths>`; the stage is then snapshotted, reset and
   relaunched fresh.
 
@@ -453,7 +458,10 @@ key`).
 The probe's P1 (on commits and on
 `out/pr.md`) and the pr command's `pr.md` writer (`bin/flow-attribution-lines.sh --check`) use the same
 rule; the writer refuses a body with such a line (`PR_FACTORY_OUT_REFUSED=attribution_line`, each
-line printed) instead of taking the line out.
+line printed) instead of taking the line out. `PR_FACTORY_OUT` also checks the cleaned lengths with
+`bin/flow-pr-text-length.sh` (the cleaning of `bin/_flow_factory_pr_text.py`, the job's issue
+number, no repository) and refuses `PR_FACTORY_OUT_REFUSED=length_filter` when that helper does not
+run or prints anything but its two lines.
 The check runs before the finalize commit, so the engine's own commits (finalize and verdict) are never the ones it fails on.
 
 ## What the worker is told after a failed commit check

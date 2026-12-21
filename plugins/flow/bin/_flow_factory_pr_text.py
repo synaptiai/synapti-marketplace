@@ -19,6 +19,13 @@ API:
                                    function)
   clean_pr_text(text, issue, repo) -> text
                                    all of the above and the mention fences
+
+Command line (bin/flow-pr-text-length.sh runs it for the PR_FACTORY_OUT
+writer): --issue <N> --title-file <path>, the body on standard input; prints
+title=<n> and body=<n>, the lengths in characters of the title and the body
+after clean_pr_text(text, N, None), and exits 0; exits 2 on a usage error (a
+missing or repeated option, an issue that is not a positive number, a title
+file or body that cannot be read as UTF-8).
 """
 
 # The guard below must stay verbatim (tests/syspath-guard.test.sh matches it)
@@ -238,3 +245,39 @@ def clean_pr_text(text, issue, repo):
     t = fence_commands(t)
     t = break_closing(t, issue, repo)
     return _mentions(t)
+
+
+def _usage(why):
+    sys.stderr.write(f"flow-pr-text-length.sh: {why}\n"
+                     "usage: flow-pr-text-length.sh --issue <N> --title-file <path> < body\n")
+    return 2
+
+
+def main(argv):
+    """The command-line entry (see the module doc)."""
+    opts = {}
+    i = 0
+    while i < len(argv):
+        name = argv[i]
+        if name not in ("--issue", "--title-file") or name in opts or i + 1 >= len(argv):
+            return _usage(f"unexpected argument {name!r}")
+        opts[name] = argv[i + 1]
+        i += 2
+    if set(opts) != {"--issue", "--title-file"}:
+        return _usage("--issue and --title-file are both required")
+    if not re.fullmatch(r"[1-9][0-9]{0,9}", opts["--issue"]):
+        return _usage(f"--issue {opts['--issue']!r} is not a positive number")
+    issue = int(opts["--issue"])
+    try:
+        with open(opts["--title-file"], "rb") as f:
+            title = f.read().decode("utf-8")
+        body = sys.stdin.buffer.read().decode("utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        return _usage(f"cannot read the text: {type(e).__name__}")
+    sys.stdout.write(f"title={len(clean_pr_text(title, issue, None))}\n"
+                     f"body={len(clean_pr_text(body, issue, None))}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -64,7 +64,7 @@ API:
   is_allowed(path, allowed) -> bool
   dirty_paths(fdir, clone, copy_dir, n, goal_id, stage, keep_allowed=False) -> [path, ...]
   tree_dirty(fdir, clone, copy_dir, n, goal_id, stage) -> bool
-  committed_paths(fdir, clone, copy_dir, start, head="HEAD") -> [path, ...]
+  committed_paths(fdir, main, start, head) -> [path, ...]   read in the main checkout
   index_flagged(fdir, clone, copy_dir) -> [path, ...]
   commit_identity(fdir, clone, copy_dir, gitconfig) -> {GIT_AUTHOR_*, GIT_COMMITTER_*}
   commit_only(fdir, clone, copy_dir, paths, gitconfig, empty_hooks, message) -> sha
@@ -588,10 +588,20 @@ def tree_dirty(fdir, clone, copy_dir, n, goal_id, stage):
     return bool(dirty_paths(fdir, clone, copy_dir, n, goal_id, stage))
 
 
-def committed_paths(fdir, clone, copy_dir, start, head="HEAD"):
+def committed_paths(fdir, main, start, head):
     """The paths `git diff --name-status -z <start>..<head>` names, both
-    paths of a rename or copy, in byte order (design-step D-14)."""
-    out = _must(fdir, ["diff", "--name-status", "-z", f"{start}..{head}", "--"], clone, copy_dir)
+    paths of a rename or copy, in byte order (design-step D-14), read in the
+    main checkout (design-step E-02): head is the commit copy_head copied
+    there, and nothing of the job clone's object store or refs is read.
+    Raises GitFailed when start or head names no commit in the main checkout
+    (a check that cannot run, never "no change") or the diff fails."""
+    for name in (start, head):
+        if not _hex_sha(name) or _commit_in(fdir, main, name) != name:
+            raise GitFailed(f"git diff cannot_check {str(name)[:80]!r} names no commit in the main checkout")
+    rc, out, err = git(fdir, ["diff", "--name-status", "-z", f"{start}..{head}", "--"], main)
+    if rc != 0:
+        cls = GitTimedOut if rc is None and str(err).startswith(p0.TIMED_OUT) else GitFailed
+        raise cls(f"git diff {p0.exit_text(rc, p0.first_text(err))}")
     return byte_sorted(set(_record_paths(out, True)))
 
 

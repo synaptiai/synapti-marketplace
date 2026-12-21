@@ -586,7 +586,13 @@ def _bootstrap(paths, n, job, record, settings, timeout, reused, copy_dir, on_ch
         check_copy(paths, n, clone, copy_dir, entry)
     if settings["commands"]:
         if reused:
-            found = flaunch.prelaunch_config_loading(paths, n, job, record)
+            # The rebuilt check (design-step E-08) raises CannotCheck when it
+            # cannot run; prepare records it as git_failed, whatever its
+            # cause, never its first word.
+            try:
+                found = flaunch.prelaunch_config_loading(paths, n, job, record)
+            except ff.CannotCheck as e:
+                raise PrepareFailed("git_failed", str(e))
             if found:
                 rel, key = found[0]
                 raise PrepareFailed("tree_dirty", f"path={rel}" + (f" key={key}" if key else ""))
@@ -697,7 +703,9 @@ def rebootstrap(paths, job, record):
     repository-relative path), run the bootstrap commands again as prepare
     does, after the pre-launch config-loading check, and rewrite
     J/bootstrap-config-loading.json. Returns "ran" or "skipped". Raises
-    Refused(bootstrap_failed ...) or Refused(tree_dirty ...)."""
+    Refused(bootstrap_failed ...), Refused(tree_dirty ...), or
+    Refused(git_failed <detail>) when the pre-launch check cannot run (its
+    CannotCheck, design-step E-08)."""
     n = int(job["issue"])
     clone = job.get("worktree")
     if not isinstance(clone, str) or not os.path.isdir(clone):
@@ -712,7 +720,10 @@ def rebootstrap(paths, job, record):
         changed = [p for p in out.split("\0") if p]
         if not any(fnmatch.fnmatchcase(p, g) for p in changed for g in globs):
             return "skipped"
-        found = flaunch.prelaunch_config_loading(paths, n, job, record)
+        try:
+            found = flaunch.prelaunch_config_loading(paths, n, job, record)
+        except ff.CannotCheck as e:
+            raise PrepareFailed("git_failed", str(e))
         if found:
             raise PrepareFailed("tree_dirty", f"path={found[0][0]}")
         before = _ignored_config_loading(paths, clone, copy_dir)

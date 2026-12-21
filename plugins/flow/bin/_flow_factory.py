@@ -8419,12 +8419,25 @@ def p16_hook_check(git, area, text):
     """prelaunch_config_loading (B8) called directly, as P7 calls worker_env,
     on a scratch clone of a scratch factory holding the same untracked
     .claude/settings.local.json, for a record whose P16 facts hold no
-    hooks_sandboxed: [(relative path, key)] it found."""
+    hooks_sandboxed: [(relative path, key)] it found. The scratch main
+    checkout is a clone of the bare origin the job clone was made from, with
+    remote.origin.url set, since the check reads the base and the job's HEAD
+    in the main checkout (design-step E-08)."""
+    import _flow_factory_jobs as fjobs
     import _flow_factory_launch as flaunch
     work = os.path.join(area, "hook-check")
     os.makedirs(work)
-    paths = p7_scratch_factory(git, work)
     clone = scratch_worktree(git, os.path.join(work, "clone"))
+    main = os.path.join(work, "main")
+    cmd = [git, "clone", "-q", clone + "-origin.git", main]
+    rc, _, err = run_cmd(cmd, work, isolated_git_env())
+    if rc != 0:
+        raise scratch_failed(cmd, rc, err)
+    fdir = os.path.join(main, factory_rel(main))
+    os.makedirs(fdir)
+    with open(os.path.join(fdir, ".gitignore"), "w", encoding="utf-8") as f:
+        f.write("*\n")
+    paths = fjobs.Paths(main, fdir, PLUGIN_ROOT)
     os.makedirs(os.path.join(clone, ".claude"))
     with open(os.path.join(clone, ".claude", "settings.local.json"), "w", encoding="utf-8") as f:
         f.write(text)
