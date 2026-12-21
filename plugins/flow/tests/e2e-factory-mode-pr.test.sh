@@ -175,6 +175,18 @@ mp_beat() {
   jq --arg at "$(mp_at 0)" '.heartbeat_at = $at' "$f" > "$f.t" && mv -f "$f.t" "$f"
 }
 mp_out_block() { mp_beat; mp_in "$MP_WT" e2e_run_block "${MP_ENV[@]}" "$@" "$MP_PR_MD" PR_FACTORY_OUT; }
+# It is defined here, not in MP-OUT1, so MP-OUT5, MP-OUT6 and MP-OUT7 run
+# alone (MP_ONLY) still have it.
+# mp_refused <label> <title> <body file> <reason> — the block refuses with
+# that reason, exit 1, and an earlier out/pr.md is gone.
+mp_refused() {
+  printf 'earlier\n' > "$MP_IO/out/pr.md"
+  mp_out_block PR_TITLE="$2" PR_BODY_FILE="$3"
+  e2e_expect_equal 1 "$E2E_RC" "($1) exit status"
+  e2e_expect_equal "FACTORY_MODE=on
+PR_FACTORY_OUT_REFUSED=$4" "$E2E_OUT" "($1) stdout"
+  e2e_expect_equal no "$([ -e "$MP_IO/out/pr.md" ] && echo yes || echo no)" "($1) out/pr.md exists after the refusal"
+}
 
 # ---------------------------------------------------------------- MP-P1
 if mp_run MP-P1; then
@@ -321,17 +333,8 @@ Closes #7" "$MP_READ" "fspec.read_pr_md's answer (title, then body)"
 e2e_expect_equal "" "$MP_LOG" "gh calls (no pr create, no other)"
 e2e_expect_equal "$MP_BEFORE" "$(mp_state "$MP_WT")" "the clone's HEAD and status (no churn commit, nothing written)"
 
-# Refusals: each leaves no out/pr.md, the earlier one included.
-# mp_refused <label> <title> <body file> <reason> — the block refuses with
-# that reason, exit 1, and an earlier out/pr.md is gone.
-mp_refused() {
-  printf 'earlier\n' > "$MP_IO/out/pr.md"
-  mp_out_block PR_TITLE="$2" PR_BODY_FILE="$3"
-  e2e_expect_equal 1 "$E2E_RC" "($1) exit status"
-  e2e_expect_equal "FACTORY_MODE=on
-PR_FACTORY_OUT_REFUSED=$4" "$E2E_OUT" "($1) stdout"
-  e2e_expect_equal no "$([ -e "$MP_IO/out/pr.md" ] && echo yes || echo no)" "($1) out/pr.md exists after the refusal"
-}
+# Refusals: each leaves no out/pr.md, the earlier one included (mp_refused,
+# defined above with mp_out_block).
 printf '## Summary\n\nAdds the x switch.\n' > "$E2E_DIR/body2.md"
 printf '## Summary\n\nAdds the x switch.\n\nCloses #70\n' > "$E2E_DIR/body3.md"
 mp_refused title-newline "$(printf 'Add\nx')" "$MP_BODY" title
