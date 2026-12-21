@@ -93,9 +93,12 @@
 #        whose list is not empty
 #   PS-NUTF status prints no line for a job parked by a committed name that
 #        is not valid UTF-8, or prints the name from the event raw (a control
-#        character in the line, here or in --json's status_lines)
+#        character in the line, here or in --json's status_lines); or
+#        cleans the CHECKOUT_UNWRITABLE line only, leaving the other clone
+#        lines raw in --json's status_lines (PS-NUTF2)
 #
-# PS_ONLY=<id> or "<id> <id> ..." (PS1 ... PS19, PS-GW1 ... PS-GW5, PS-NUTF1)
+# PS_ONLY=<id> or "<id> <id> ..." (PS1 ... PS19, PS-GW1 ... PS-GW5, PS-NUTF1,
+# PS-NUTF2)
 # runs only those scenarios.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
@@ -2247,6 +2250,36 @@ e2e_expect_equal 0 "$E2E_RC" "--json exit status ($E2E_ERR)"
 printf '%s' "$E2E_OUT" > "$E2E_DIR/status.json"
 e2e_expect_equal "CHECKOUT_UNWRITABLE job=issue-13-j1 path=bad\\x1b[2K${PS_FFFD}.txt" \
   "$(ps_jq "$E2E_DIR/status.json" '.status_lines[] | select(startswith("CHECKOUT_UNWRITABLE "))')" "--json status_lines: the CHECKOUT_UNWRITABLE line"
+fi
+
+# ---------------------------------------------------------------- PS-NUTF2
+if ps_run PS-NUTF2; then
+_flow_test_begin "status --json: the other clone lines (NESTED_REPOSITORY, GIT_FAILED) are cleaned as the text form cleans them (PS-NUTF2)"
+fe_new ps-nutf2-clone-lines-json
+# Source: the text form prints every status line through _show (the rule
+# status --intent uses: a control character other than tab as \xNN), and
+# --json's status_lines are the same lines for a program to print; a program
+# that parses the JSON gets back the raw ESC that json.dumps escaped. Every
+# clone line carries text read from a worker's clone, so each is checked.
+e2e_describe "job 13 with a clone_config_changed event whose nested_repository holds sub<ESC>[2Kx, job 14 with one whose git_failed holds a message with an ESC; status, then status --json"
+ps_seed
+fe_job 13 needs_human "d['reason'] = 'protected'; d['blocked_stage'] = 'build'"
+fe_job 14 needs_human "d['reason'] = 'protected'; d['blocked_stage'] = 'build'"
+ps_ev '{"type":"clone_config_changed","job":"issue-13-j1","time":"2026-11-16T00:20:00Z","pass":"p4","nested_repository":"sub\u001b[2Kx"}' 13
+ps_ev "$(ps_trans p4 launch_due build 43p needs_human '[]' '[]' 13)" 13
+ps_ev '{"type":"clone_config_changed","job":"issue-14-j1","time":"2026-11-16T00:20:00Z","pass":"p4","git_failed":"git ls-files exited 1: bad\u001b[2Kname"}' 14
+ps_ev "$(ps_trans p4 launch_due build 43p needs_human '[]' '[]' 14)" 14
+e2e_run_bin bin/flow-factory.sh status
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_line "NESTED_REPOSITORY job=issue-13-j1 path=sub\\x1b[2Kx"
+e2e_expect_line "GIT_FAILED job=issue-14-j1 git ls-files exited 1: bad\\x1b[2Kname"
+e2e_run_bin bin/flow-factory.sh status --json
+e2e_expect_equal 0 "$E2E_RC" "--json exit status ($E2E_ERR)"
+printf '%s' "$E2E_OUT" > "$E2E_DIR/status.json"
+e2e_expect_equal "NESTED_REPOSITORY job=issue-13-j1 path=sub\\x1b[2Kx" \
+  "$(ps_jq "$E2E_DIR/status.json" '.status_lines[] | select(startswith("NESTED_REPOSITORY "))')" "--json status_lines: the NESTED_REPOSITORY line"
+e2e_expect_equal "GIT_FAILED job=issue-14-j1 git ls-files exited 1: bad\\x1b[2Kname" \
+  "$(ps_jq "$E2E_DIR/status.json" '.status_lines[] | select(startswith("GIT_FAILED "))')" "--json status_lines: the GIT_FAILED line"
 fi
 
 # An id that names no scenario is reported in a scenario of its own, so the
