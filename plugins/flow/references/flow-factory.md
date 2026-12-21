@@ -365,7 +365,11 @@ never by prefix.
   a `checkout_unwritable` event names the path. In both, each byte that is not UTF-8 is shown as
   U+FFFD, each control character other than tab as `\xNN`, and each format character as
   `\u{xxxx}`. The check is the same on every platform, so a job is refused even where the file system
-  could write the name. A resume launch does not reset and is not checked. A person resolves it by
+  could write the name. A resume launch does not reset and is not checked. `next` parks such a job
+  as it parks one holding a nested repository: after a stage by rows 43x and 43y, and at the next
+  launch by row 43p (the prelaunch fact counts the name), each with reason `protected`, a
+  `CHECKOUT_UNWRITABLE job=<key> path=<p>` line and a `clone_config_changed` event whose
+  `checkout_unwritable` field holds the path; `status` prints the same line. A person resolves it by
   removing the commit that adds the name.
 - **Index flags.** An entry of the clone's index that carries skip-worktree or assume-unchanged fails
   the stage `index_flags <paths>`.

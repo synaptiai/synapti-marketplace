@@ -46,8 +46,9 @@ before any GitHub call or launch (decisions O5; plan 1c B18).
 
 The facts 1a computes come from this module (Context.built): probes_stale,
 clone_config_changed and tree_dirty (in that order: tree_dirty is not run
-and reads false when the clone's config changed or it holds a nested
-repository), attempts_exhausted, slot_free, slot_available,
+and reads false when the clone's config changed, it holds a nested
+repository, or HEAD's tree names a path that is not valid UTF-8),
+attempts_exhausted, slot_free, slot_available,
 orphan_group_alive, group_gone, unvouched_session_action and the sync's
 pr_* facts. A pr_* fact other than pr_exists reads true while its name is in
 job.json pending_changes, so a pass whose gh call failed reads the last
@@ -1431,7 +1432,9 @@ class JobPass:
     def clone_facts(self):
         """(clone_config_changed, tree_dirty), computed once per pass (and
         again after the tree changed): the config comparison first, then the
-        nested repositories, then tree_dirty only when neither found one."""
+        nested repositories, then the names of HEAD's tree that are not
+        valid UTF-8 (checkout_unwritable), then tree_dirty only when none
+        found one."""
         if self._clone is not None:
             return self._clone
         wt = self.job.get("worktree")
@@ -1448,6 +1451,14 @@ class JobPass:
                 nested = fgit.nested_repositories(self.paths.fdir, wt)
                 if nested:
                     found = ("nested", nested[0])
+                else:
+                    # Before tree_dirty, so a dirty tree cannot hide it: a
+                    # committed name the launcher's fresh reset could not
+                    # write (checkout_unwritable) parks the job as a nested
+                    # repository does. A failed listing parks below.
+                    name = self.unwritable_name(wt, copy_dir)
+                    if name is not None:
+                        found = ("unwritable", name)
         except fgit.CloneConfigChanged as e:
             found = ("config", e.file, e.key)
         except fgit.GitTimedOut as e:
@@ -1476,6 +1487,21 @@ class JobPass:
         self._clone = (found is not None, dirty)
         return self._clone
 
+    def unwritable_name(self, wt, copy_dir):
+        """The first path of HEAD's tree in the clone, in git's order, that
+        is not valid UTF-8, shown as the launcher's checkout_unwritable
+        refusal shows it (each byte that is not UTF-8 as U+FFFD, then the
+        status cleaning of control and format characters); None when every
+        name is valid UTF-8. The names come from HEAD's tree, never the
+        working tree or the clone's index. Raises GitFailed."""
+        for name in fgit.tree_names(self.paths.fdir, wt, copy_dir):
+            try:
+                name.decode("utf-8")
+            except UnicodeDecodeError:
+                import _flow_factory_person as fperson
+                return fperson._show(name.decode("utf-8", "replace"))
+        return None
+
     def clone_changed_line(self, wt, found):
         if found[0] == "config":
             _, f, k = found
@@ -1484,6 +1510,9 @@ class JobPass:
         elif found[0] == "nested":
             self.p.status("clone", f"NESTED_REPOSITORY job={self.key} path={found[1]}")
             ev = {"nested_repository": found[1]}
+        elif found[0] == "unwritable":
+            self.p.status("clone", f"CHECKOUT_UNWRITABLE job={self.key} path={found[1]}")
+            ev = {"checkout_unwritable": found[1]}
         else:
             msg = found[1]
             if msg.startswith("nested_repository_scan_limit"):
@@ -1763,6 +1792,16 @@ class JobPass:
             return False
         import _flow_factory_gate as fgate
         found = fgate.prelaunch_check(self.paths.fdir, self.job, self.paths, base_sha=self.base_sha())
+        if not found:
+            # The finding clone_facts parks on after a stage: a committed
+            # name the launcher would refuse checkout_unwritable. Counted
+            # here so row 43p holds the launch instead of starting one the
+            # launcher refuses on every pass. A failed listing raises, so
+            # the event waits (spec_fact); it is never read as no finding.
+            name = self.unwritable_name(wt, copy_dir)
+            if name is not None:
+                self.clone_changed_line(wt, ("unwritable", name))
+                found = True
         self._prelaunch = bool(found)
         return self._prelaunch
 

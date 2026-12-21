@@ -1116,6 +1116,10 @@ def _engine_lines(paths, table, found, state):
                 c = clone[-1]
                 if c.get("nested_repository"):
                     groups["clone"].append(f"NESTED_REPOSITORY job={key} path={c['nested_repository']}")
+                elif c.get("checkout_unwritable"):
+                    # Cleaned here too, so --json's status_lines, which are
+                    # not shown through _show, hold no control character.
+                    groups["clone"].append(f"CHECKOUT_UNWRITABLE job={key} path={_show(str(c['checkout_unwritable']))}")
                 elif c.get("git_failed"):
                     msg = c["git_failed"]
                     if msg.startswith("nested_repository_scan_limit"):

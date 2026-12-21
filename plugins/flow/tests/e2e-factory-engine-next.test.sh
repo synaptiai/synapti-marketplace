@@ -105,12 +105,19 @@
 #        resolver's result
 #   NX-BR1 a launch refused gate_settings_unreadable gets a new directive
 #        every pass instead of waiting out syncIntervalSeconds
+#   NX-NUTF a committed path name that is not valid UTF-8 (the launcher's
+#        checkout_unwritable refusal) is not parked: the check placed after
+#        tree_dirty, so a dirty tree hides it; the working tree read instead
+#        of HEAD's tree, so a name committed with skip-worktree is missed; the
+#        raw name in the line or the event; a valid UTF-8 name parked; the
+#        park only after a stage, so each launch is started and refused
+#        again; a failed listing read as no finding
 #
 # Amounts are compared in whole cents through jq. Elapsed times go to stdout,
 # not to the artifacts, so the artifacts stay the same from run to run.
 #
-# NX_ONLY=<id> or "<id> <id> ..." (NX1 ... NX68, NXAC7, NXAC8, NX12b) runs only
-# those scenarios.
+# NX_ONLY=<id> or "<id> <id> ..." (NX1 ... NX68, NXAC7, NXAC8, NX12b, NX-T1,
+# NX-T2, NX-BR1, NX-NUTF1, NX-NUTF2, NX-NUTF3) runs only those scenarios.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -4496,6 +4503,136 @@ nx_next
 e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
 e2e_expect_equal 1 "$(nx_line_count 'PAUSED gate_settings_unreadable job=issue-7-j1 stage=build')" "the PAUSED gate_settings_unreadable line"
 e2e_expect_equal "1 $D1" "$(nx_directives) $(nx_jq "$NX_J/job.json" .directive)" "no new directive"
+fe_art_state 7
+fi
+
+# nx_unwritable_commit <printf format of the name> — commit, in job 7's
+# clone, a file whose name is that format's output, the way SG-FEED9 does it
+# (e2e-factory-stages.test.sh): the blob is added to the index by name
+# (update-index --cacheinfo) and marked skip-worktree, so no file of that name
+# is written to the working tree and the tree reads clean. The clone's
+# .git/config is not touched, so it still matches J/clone-config.
+nx_unwritable_commit() {
+  _fe_in_scratch sh -c 'cd "$1" && P=$(printf "$2") && B=$(printf "x\n" | git hash-object -w --stdin) \
+    && git update-index --add --cacheinfo "100644,$B,$P" && git update-index --skip-worktree -- "$P" \
+    && git -c commit.gpgsign=false commit -q -m "add a name"' _ "$(nx_jq "$NX_J/job.json" .worktree)" "$1" \
+    || _e2e_result fail "the commit of the name $1 in the clone"
+}
+# nx_stage_failed <state> — job 7's current directive in <state>, an error
+# result for it and a pending stage_failed from the launcher, as
+# nx_stage_result does for stage_succeeded.
+nx_stage_failed() {
+  local did="issue-7-j1-$1-1"
+  fe_directive "$did" "d['max_budget_usd'] = 0.5"
+  fe_job 7 "$1" "d['vouch_at'] = '2026-11-16T00:00:00Z'; d['directive'] = '$did'; d['holds_slot'] = True; ${2:-}"
+  mkdir -p "$NX_J/results" "$NX_J/pending"
+  jq -n --arg d "$did" '{directive: $d, outcome: "error", written_at: "2026-11-16T00:00:00Z",
+    event: "stage_failed", session_id: null, num_turns: null, api_error_status: null, is_error: null,
+    permission_denials: null, terminal_reason: null, charged_usd: null, charge_basis: null,
+    total_cost_usd: null, since_last_usd: null}' > "$NX_J/results/$did.json"
+  jq -n --arg d "$did" '{event: "stage_failed", args: {directive: $d}, channel: "launcher",
+    caller: {pid: 4242, start: "Mon Nov 16 00:00:00 2026", ancestry: [4242, 1]}, facts: {},
+    raised_at: "2026-11-16T00:00:00Z"}' > "$NX_J/pending/00000000000000000001-stage_failed.json"
+}
+# nx_statuses — the status texts of the pass's JSON lines, one per line.
+nx_statuses() { printf '%s\n' "$E2E_OUT" | sed '$d' | jq -r '.status' 2>/dev/null; }
+# nx_clone_events — the clone_config_changed events of job 7, each as its
+# fields other than type, job, time and pass, compact and sorted.
+nx_clone_events() { jq -cS 'select(.type == "clone_config_changed") | del(.type, .job, .time, .pass)' "$NX_J/events.jsonl" 2>/dev/null; }
+
+# The expected path text, for every NX-NUTF scenario, comes from W2-5's
+# refusal (plan W2-5 Approach, the LA-NUTF scenarios; flow-factory.md "A
+# committed name the file system cannot write"): each byte that is not UTF-8
+# is shown as U+FFFD, written here as its UTF-8 bytes \357\277\275, and each
+# control character other than tab as \xNN.
+NX_FFFD=$(printf '\357\277\275')
+
+# ---------------------------------------------------------------- NX-NUTF1
+if nx_run NX-NUTF1; then
+_flow_test_begin "next: a committed name that is not valid UTF-8 parks the job after a stage, by row 43x, even with a dirty tree (NX-NUTF1)"
+# Source: plan W4-3 (user answer q-20261216T195940Z-9a8527: checkout_unwritable
+# parks the job the way a nested repository does); T rows 43x (stage_failed,
+# clone_config_changed true, to needs_human, reason protected). The check
+# comes before tree_dirty, so the untracked file planted here cannot hide it.
+fe_new nx-nutf1-stage-failed
+e2e_describe "job 7 in build with its clone and J/clone-config; the clone commits bad<0xFF>.txt by SG-FEED9's recipe and holds an untracked notes.txt; a pending stage_failed for its directive; one pass"
+nx_base build "d['build_started'] = True"
+fe_job_clone 7
+nx_unwritable_commit 'bad\377.txt'
+printf 'notes\n' > "$(nx_jq "$NX_J/job.json" .worktree)/notes.txt"
+nx_stage_failed build "d['build_started'] = True"
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_equal "43x needs_human protected" "$(nx_rows) $(nx_jq "$NX_J/job.json" '"\(.state) \(.reason)"')" "row, state and reason"
+e2e_expect_equal 1 "$(nx_statuses | grep -cxF "CHECKOUT_UNWRITABLE job=issue-7-j1 path=bad${NX_FFFD}.txt")" "the CHECKOUT_UNWRITABLE line"
+e2e_expect_equal "{\"checkout_unwritable\":\"bad${NX_FFFD}.txt\"}" "$(nx_clone_events)" "the clone_config_changed event"
+fe_art_state 7
+fe_new nx-nutf1-escape
+# Source: as above, and W2-5's cleaning (an ESC byte shown as \x1b), so the
+# line and the event hold no control byte.
+e2e_describe "the same, with the committed name bad<0x1B>[2K<0xFF>.txt and no untracked file"
+nx_base build "d['build_started'] = True"
+fe_job_clone 7
+nx_unwritable_commit 'bad\033[2K\377.txt'
+nx_stage_failed build "d['build_started'] = True"
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_equal "43x needs_human protected" "$(nx_rows) $(nx_jq "$NX_J/job.json" '"\(.state) \(.reason)"')" "row, state and reason"
+e2e_expect_equal 1 "$(nx_statuses | grep -cxF "CHECKOUT_UNWRITABLE job=issue-7-j1 path=bad\\x1b[2K${NX_FFFD}.txt")" "the CHECKOUT_UNWRITABLE line, the ESC shown as \\x1b"
+e2e_expect_equal "{\"checkout_unwritable\":\"bad\\\\x1b[2K${NX_FFFD}.txt\"}" "$(nx_clone_events)" "the clone_config_changed event, the ESC shown as \\x1b"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- NX-NUTF2
+if nx_run NX-NUTF2; then
+_flow_test_begin "next: a committed name that is not valid UTF-8 holds the next launch by row 43p (NX-NUTF2)"
+# Source: plan W4-3 (the prelaunch fact counts the same finding, so row 43p
+# holds the job at the next launch instead of a launch the launcher refuses
+# checkout_unwritable on every pass); T row 43p (launch_due,
+# prelaunch_protected_failed true, to needs_human, reason protected).
+fe_new nx-nutf2-launch-held
+e2e_describe "job 7 due in build with its clone and J/clone-config, a local bare origin; the clone commits bad<0xFF>.txt by SG-FEED9's recipe; a seam with no prelaunch_protected_failed value, so the real fact runs; one pass"
+nx_base build "d['build_started'] = True"
+fe_job_clone 7
+fe_origin_local
+nx_unwritable_commit 'bad\377.txt'
+printf '%s\n' '{"default_unbuilt": false, "derived_inputs": {"prepush_fails": false}}' > "$E2E_DIR/real-prelaunch.json"
+nx_next "$E2E_DIR/real-prelaunch.json"
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_equal "43p needs_human protected" "$(nx_rows) $(nx_jq "$NX_J/job.json" '"\(.state) \(.reason)"')" "row, state and reason"
+e2e_expect_equal "0 0" "$(nx_directives) $(nx_launches)" "directives, claude launches"
+e2e_expect_equal 1 "$(nx_statuses | grep -cxF "CHECKOUT_UNWRITABLE job=issue-7-j1 path=bad${NX_FFFD}.txt")" "the CHECKOUT_UNWRITABLE line"
+e2e_expect_equal "{\"checkout_unwritable\":\"bad${NX_FFFD}.txt\"}" "$(nx_clone_events)" "the clone_config_changed event"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- NX-NUTF3
+if nx_run NX-NUTF3; then
+_flow_test_begin "next: a committed name that is valid UTF-8 is not parked (NX-NUTF3)"
+# Source: plan W4-3 failure modes (a valid UTF-8 name parked) and W2-5's
+# LA-NUTF3 twin: caf\303\251.txt is valid UTF-8 (NFC), so both facts read
+# false, exactly as for a clone with no such commit, and no
+# clone_config_changed event is written.
+fe_new nx-nutf3-valid-name
+e2e_describe "job 7 in build with its clone and J/clone-config, a local bare origin; the clone commits caf<0xC3 0xA9>.txt by SG-FEED9's recipe; in one Pass: the clone_config_changed callable, then the real prelaunch fact's callable"
+nx_base build "d['build_started'] = True"
+fe_job_clone 7
+fe_origin_local
+nx_unwritable_commit 'caf\303\251.txt'
+fe_py "import time
+import _flow_factory_jobs as jobs
+import _flow_factory_next as nx
+p = nx.Pass(jobs.resolve(create=False), 'headless', time.time())
+p.pass_id = 'nx-nutf3'
+job = jobs.read_job(p.paths, 7)
+jp = nx.JobPass(p, 7, job, holds=0, open_jobs=0)
+b = jp.built()
+print('clone_config_changed %s' % b['clone_config_changed']())
+print('prelaunch %s' % b['prelaunch_protected_failed']())"
+e2e_expect_equal 0 "$E2E_RC" "driver exit status ($E2E_ERR)"
+e2e_expect_line "clone_config_changed False"
+e2e_expect_line "prelaunch False"
+e2e_expect_equal "" "$(nx_clone_events)" "clone_config_changed events"
 fe_art_state 7
 fi
 

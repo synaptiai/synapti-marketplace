@@ -91,9 +91,12 @@
 #        so with no job the default branch is never checked; or prints a
 #        line for the default branch when that ref is absent, or for a base
 #        whose list is not empty
+#   PS-NUTF status prints no line for a job parked by a committed name that
+#        is not valid UTF-8, or prints the name from the event raw (a control
+#        character in the line, here or in --json's status_lines)
 #
-# PS_ONLY=<id> or "<id> <id> ..." (PS1 ... PS19, PS-GW1 ... PS-GW5) runs only
-# those scenarios.
+# PS_ONLY=<id> or "<id> <id> ..." (PS1 ... PS19, PS-GW1 ... PS-GW5, PS-NUTF1)
+# runs only those scenarios.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -2216,6 +2219,34 @@ fe_person_terminal issue-8-j1 "$PS_W" answer "$QB" --choice 1
 e2e_expect_equal 3 "$E2E_RC" "not blocked: exit status"
 e2e_expect_line "ANSWER_REFUSED=question_not_waiting job=issue-8-j1 qid=$QB state=needs_human waiting=none"
 e2e_expect_equal 0 "$(ps_pending_count 8)" "not blocked: pending files of job 8"
+fi
+
+# ---------------------------------------------------------------- PS-NUTF1
+if ps_run PS-NUTF1; then
+_flow_test_begin "status: a job parked by a committed name that is not valid UTF-8 shows CHECKOUT_UNWRITABLE, its name cleaned in both forms (PS-NUTF1)"
+fe_new ps-nutf1-checkout-unwritable
+# Source: plan W4-3 (status prints CHECKOUT_UNWRITABLE job=<key> path=<name>
+# from the clone_config_changed event's checkout_unwritable field, as it
+# prints NESTED_REPOSITORY from nested_repository); W2-5's cleaning rule
+# (flow-factory.md "A committed name the file system cannot write": a control
+# character other than tab as \xNN). The event here holds a raw ESC, as an
+# event written by hand or by an older engine could, so the status line's
+# own cleaning is what the check reads; --json's status_lines carry the same
+# cleaned text, since json.dumps would keep the ESC as a character.
+e2e_describe "job 13 parked protected by row 43p after a clone_config_changed event whose checkout_unwritable holds bad<ESC>[2K<U+FFFD>.txt; status, then status --json"
+ps_seed
+fe_job 13 needs_human "d['reason'] = 'protected'; d['blocked_stage'] = 'build'"
+ps_ev '{"type":"clone_config_changed","job":"issue-13-j1","time":"2026-11-16T00:20:00Z","pass":"p4","checkout_unwritable":"bad\u001b[2K\ufffd.txt"}' 13
+ps_ev "$(ps_trans p4 launch_due build 43p needs_human '[]' '[]' 13)" 13
+PS_FFFD=$(printf '\357\277\275')
+e2e_run_bin bin/flow-factory.sh status
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_line "CHECKOUT_UNWRITABLE job=issue-13-j1 path=bad\\x1b[2K${PS_FFFD}.txt"
+e2e_run_bin bin/flow-factory.sh status --json
+e2e_expect_equal 0 "$E2E_RC" "--json exit status ($E2E_ERR)"
+printf '%s' "$E2E_OUT" > "$E2E_DIR/status.json"
+e2e_expect_equal "CHECKOUT_UNWRITABLE job=issue-13-j1 path=bad\\x1b[2K${PS_FFFD}.txt" \
+  "$(ps_jq "$E2E_DIR/status.json" '.status_lines[] | select(startswith("CHECKOUT_UNWRITABLE "))')" "--json status_lines: the CHECKOUT_UNWRITABLE line"
 fi
 
 # An id that names no scenario is reported in a scenario of its own, so the
