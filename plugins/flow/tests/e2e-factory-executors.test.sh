@@ -592,6 +592,11 @@ ex_rows() { jq -r 'select(.type == "transition") | .row' "$EX_F/jobs/issue-$1/ev
 # ex_last <n> <event> — the row of the job's last transition line for event.
 ex_last() { jq -r --arg e "$2" 'select(.type == "transition" and .event == $e) | .row' "$EX_F/jobs/issue-$1/events.jsonl" 2>/dev/null | tail -n 1; }
 ex_job() { jq -r "$2" "$EX_F/jobs/issue-$1/job.json" 2>/dev/null; }
+# ex_items — the person item lines of the last next (plan 1c B15): its stdout
+# without the {"status": ...} lines and without the final word.
+ex_items() { printf '%s\n' "$E2E_OUT" | grep -v '^{"status":' | sed '$d'; }
+# ex_item_check <what> <want> — the person item lines equal want (empty: none).
+ex_item_check() { e2e_expect_equal "$2" "$(ex_items)" "$1: the person item lines"; }
 # ex_wait_worker <directive> — wait for job 7's worker result and launcher.
 # Both waits end when the file appears or the process ends; the limits only
 # stop a run that never does (a launch and its run took over 60 s at load
@@ -1916,11 +1921,6 @@ ex_l7() {
 }
 # ex_lnext — a headless pass of E with the ordinary seam (launches run).
 ex_lnext() { fe_e ordinary.json next --executor headless; }
-# ex_items — the person item lines of the last next (plan 1c B15): its stdout
-# without the {"status": ...} lines and without the final word.
-ex_items() { printf '%s\n' "$E2E_OUT" | grep -v '^{"status":' | sed '$d'; }
-# ex_item_check <what> <want> — the person item lines equal want (empty: none).
-ex_item_check() { e2e_expect_equal "$2" "$(ex_items)" "$1: the person item lines"; }
 # ex_await_log — the stand-in's await lines, joined by spaces.
 ex_await_log() { tr '\n' ' ' < "$E2E_BIN/await.log" 2>/dev/null | sed 's/ $//'; }
 # ex_result <directive> <jq filter> — of job 7's result record, or "none".
