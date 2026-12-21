@@ -743,6 +743,15 @@ def seed_1e(row, state, event, a, job, seed, w):
         if a["gate_at_head"]:
             seed["gate_at_head"] = True
             seed["clone"] = True
+            # The fact compares the PR head the sync read this pass, so the
+            # job has a PR and the gh stand-in answers for it (the test sets
+            # its head to the clone's HEAD).
+            job["pr"] = PR
+            job["head_sha"] = HEAD
+            if seed.get("pr_fixture") is None:
+                seed["pr_fixture"] = {"key": "api_repos_flow-e2e_scratch_pulls_%d" % PR,
+                                      "json": {"number": PR, "state": "open", "merged": False, "merged_at": None,
+                                               "head": {"sha": HEAD}}}
         else:
             job["gate"] = None
     if "prelaunch_protected_failed" in a:
