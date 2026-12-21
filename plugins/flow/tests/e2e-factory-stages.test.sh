@@ -16,7 +16,9 @@
 #   SG-F3  the check reads the clone's own index, so skip-worktree,
 #          assume-unchanged or a forged entry hides a change; the reset
 #          before a relaunch keeps a forged file; the launch-time config
-#          check reads the forged index (D-14)
+#          check reads the forged index (D-14), or builds its index from
+#          the clone's own object store, where a forged subtree object hides
+#          an edit (1e design-step E-02, E-08; SG-DIRTY11)
 #   SG-F4  an ignored config-loading file passes, or a bootstrap-listed file
 #          that changed passes, or one that did not change fails
 #   SG-F5  a spec or open_pr stage that commits code passes; a relaunch
@@ -515,6 +517,68 @@ fe_directive "$SG_KEY-build-2"
 sg_job "d['directive'] = '$SG_KEY-build-2'"
 sg_launch "$SG_KEY-build-2"
 e2e_expect_line "FACTORY_REFUSED=worker_config_loading directive=$SG_KEY-build-2 path=CLAUDE.md"
+e2e_expect_equal 5 "$E2E_RC" "launch exit status"
+e2e_expect_equal "$SG_L" "$(sg_launches)" "claude launches"
+fi
+
+# ---------------------------------------------------------------- SG-DIRTY11
+if sg_run_id SG-DIRTY11; then
+sg_new sg-dirty11-forged-subtree
+# Source: 1e's design-step E-08 (the launcher's working-tree half compares
+# the clone's working tree with an index built by `read-tree H` in the main
+# checkout, not from the clone's HEAD) and E-02 (the clone's object store is
+# worker-writable, so every tree a check reads is read in the main
+# checkout); the refusal is SG-DIRTY10's (1c's launch check:
+# worker_config_loading, exit 5, no claude launch). git checks the hash of
+# the root tree that `read-tree HEAD` peels the commit to, but not of a
+# subtree it then reads (tried with git 2.56.1 in a throwaway repository), so
+# the test replaces the loose object file of HEAD's docs tree. The build
+# commits docs/notes.txt so that tree is a loose object of the clone, and the
+# head step has already copied H, with its true docs tree, into the main
+# checkout, so the next launch's copy of HEAD fetches nothing.
+e2e_describe "a build that commits docs/notes.txt succeeds; the test then edits tracked docs/CLAUDE.md in the clone and replaces the loose object file of HEAD's docs tree with a tree that lists the edited blob, so an index read from HEAD in the clone matches the working tree; the next launch is refused"
+SG_BASE='mkdir -p docs && printf "base rules\n" > docs/CLAUDE.md && git add docs && git commit -q -m docs'
+sg_seed build
+unset SG_BASE
+fe_seed_spec "$SG_WT" "$SG_KEY"
+fe_worker_says "worker-result=$SG_OK" "worker-script=printf 'notes\n' > docs/notes.txt && git add docs/notes.txt && git -c commit.gpgsign=false commit -q -m notes || exit 3"
+fe_verdict_says PASS
+sg_run
+sg_expect stage_succeeded
+SG_H=$(sg_head)
+e2e_expect_equal "$SG_H" "$(sg_res '.head // "none"')" "the result's head (the head step copied it into the main checkout)"
+# The forge, run by the test in the clone: the edited blob, a tree built
+# from HEAD with docs/CLAUDE.md pointing at it, and that tree's docs entry
+# copied over the loose file of HEAD's docs tree.
+_fe_in_scratch bash -c 'cd "$1" || exit 3
+printf "worker rules\n" > docs/CLAUDE.md
+z=$(git hash-object -w docs/CLAUDE.md) && td=$(git rev-parse HEAD:docs) || exit 3
+[ -f ".git/objects/${td:0:2}/${td:2}" ] || { echo "HEAD:docs is not a loose object" > "$2/forge.txt"; exit 3; }
+GIT_INDEX_FILE="$2/forge-index" git read-tree HEAD || exit 3
+GIT_INDEX_FILE="$2/forge-index" git update-index --cacheinfo "100644,$z,docs/CLAUDE.md" || exit 3
+tf=$(GIT_INDEX_FILE="$2/forge-index" git write-tree) && tfd=$(git rev-parse "$tf:docs") || exit 3
+chmod u+w ".git/objects/${td:0:2}/${td:2}" && cp ".git/objects/${tfd:0:2}/${tfd:2}" ".git/objects/${td:0:2}/${td:2}" || exit 3
+printf "forged docs tree %s with the bytes of %s\n" "$td" "$tfd" > "$2/forge.txt"' _ "$SG_WT" "$E2E_DIR" \
+  || _e2e_result fail "the test's forge of HEAD's docs tree ($(cat "$E2E_DIR/forge.txt" 2>/dev/null))"
+{ printf 'forge: '; cat "$E2E_DIR/forge.txt" 2>/dev/null || echo none; } | _e2e_art
+# The two indexes differ: built from HEAD in the clone, docs/CLAUDE.md is
+# the edited blob and the clone's working tree shows no change; built from H
+# in the main checkout, it is the base blob and the working tree differs.
+SG_ZB=$(printf 'worker rules\n' | _fe_in_scratch git hash-object --stdin)
+SG_BB=$(printf 'base rules\n' | _fe_in_scratch git hash-object --stdin)
+e2e_expect_equal "$SG_ZB $SG_BB" "$(sg_git rev-parse HEAD:docs/CLAUDE.md) $(_fe_in_scratch git -C "$E2E_REPO" rev-parse "$SG_H:docs/CLAUDE.md")" \
+  "docs/CLAUDE.md at HEAD in the clone, and at H in the main checkout"
+_fe_in_scratch bash -c 'GIT_INDEX_FILE="$2/clone-index" git -C "$1" read-tree HEAD && GIT_INDEX_FILE="$2/clone-index" git -C "$1" diff --name-status -- > "$2/clone-diff.txt"' _ "$SG_WT" "$E2E_DIR" \
+  || _e2e_result fail "the test's diff under an index read from HEAD in the clone"
+e2e_expect_equal "" "$(cat "$E2E_DIR/clone-diff.txt" 2>/dev/null || echo missing)" "the clone's working tree against an index read from HEAD in the clone (the edit is hidden)"
+_fe_in_scratch bash -c 'GIT_INDEX_FILE="$3/main-index" git -C "$1" read-tree "$4" && GIT_INDEX_FILE="$3/main-index" git -C "$2" diff --name-status -- > "$3/main-diff.txt"' _ "$E2E_REPO" "$SG_WT" "$E2E_DIR" "$SG_H" \
+  || _e2e_result fail "the test's diff under an index read from H in the main checkout"
+e2e_expect_equal "$(printf 'M\tdocs/CLAUDE.md')" "$(cat "$E2E_DIR/main-diff.txt" 2>/dev/null || echo missing)" "the clone's working tree against an index read from H in the main checkout"
+SG_L=$(sg_launches)
+fe_directive "$SG_KEY-build-2"
+sg_job "d['directive'] = '$SG_KEY-build-2'"
+sg_launch "$SG_KEY-build-2"
+e2e_expect_line "FACTORY_REFUSED=worker_config_loading directive=$SG_KEY-build-2 path=docs/CLAUDE.md"
 e2e_expect_equal 5 "$E2E_RC" "launch exit status"
 e2e_expect_equal "$SG_L" "$(sg_launches)" "claude launches"
 fi
