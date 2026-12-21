@@ -3419,7 +3419,7 @@ la_launch
 e2e_expect_out "FACTORY_REFUSED=git_failed directive=$LA_ID cannot_check "
 e2e_expect_equal 5 "$E2E_RC" "launch exit status"
 e2e_expect_equal 0 "$(la_launches)" "claude launches"
-e2e_expect_equal "git_failed yes" "$(jq -r 'select(.type == "launch_not_started") | "\(.reason) \(.detail | test("cannot_check"))"' "$LA_J/events.jsonl" 2>&1 | head -n 1)" "the launch_not_started event's reason, and its detail holds cannot_check"
+e2e_expect_equal "git_failed yes" "$(jq -r 'select(.type == "launch_not_started") | "\(.reason) \(if (.detail | test("cannot_check")) then "yes" else "no" end)"' "$LA_J/events.jsonl" 2>&1 | head -n 1)" "the launch_not_started event's reason, and its detail holds cannot_check"
 fi
 
 if la_run LA-CC2; then
@@ -3508,9 +3508,10 @@ la_before() {
   printf 'git-before-once: the %s-th call matching %s runs:\n%s\n' "$2" "$1" "$3" | fe_art
 }
 # la_before_log <regex> — the calls of the git log that match the regex,
-# numbered, and whether the script ran.
+# numbered, each with the folder it ran in, and whether the script ran.
 la_before_log() {
-  jq -r '.argv | join(" ")' "$E2E_DIR/git-log.jsonl" 2>/dev/null | grep -E -- "$1" | awk '{ print "matching call " NR ": " $0 }' | fe_art
+  jq -r --arg re "$1" '(.argv | join(" ")) as $a | select($a | test($re)) | "\($a)  (in \(.cwd))"' \
+    "$E2E_DIR/git-log.jsonl" 2>/dev/null | awk '{ print "matching call " NR ": " $0 }' | fe_art
   printf 'the script ran: %s\n' "$([ -e "$E2E_BIN/git-before-once.done" ] && echo yes || echo no)" | fe_art
 }
 
@@ -3598,16 +3599,19 @@ e2e_expect_equal yes "$([ -e "$E2E_BIN/git-before-once.done" ] && echo yes || ec
 e2e_expect_equal "stage_failed|stage_checks_failed head_after_checks|none" "$(la_res '"\(.event)|\(.detail)|\(.head // "none")"')" "event, detail and head"
 
 # (f) a build: a commit made after finalize, right before the HEAD read of
-# _build_outputs (the second rev-parse --verify -q HEAD^{commit} after the
-# launch: finalize's commit_only reads its new HEAD first), so the verdict
-# commit's parent is that commit, not C.
+# _build_outputs (the third rev-parse --verify -q HEAD^{commit} of the
+# launch: write_stage_start reads the start head at the claim, finalize's
+# commit_only reads its new HEAD, then _build_outputs; a git log of this
+# scenario with the knob at the second call showed the script running before
+# commit_only's read, where the finalize check catches it instead), so the
+# verdict commit's parent is that commit, not C.
 fe_new la-hd1f-commit-before-build-head
 e2e_describe "a build as (a2); right before the HEAD read of _build_outputs, a script commits src/y.py in the clone"
 la_seed
 la_build_ok
 la_plugin 'RUN: true'
 LA_WT=$(la_jq "$LA_J/job.json" .worktree)
-la_before 'rev-parse --verify -q HEAD\^\{commit\}$' 2 "cd $(printf '%q' "$LA_WT") && mkdir -p src && printf 'y\n' > src/y.py && git add src/y.py && git -c commit.gpgsign=false commit -q -m y -- src/y.py"
+la_before 'rev-parse --verify -q HEAD\^\{commit\}$' 3 "cd $(printf '%q' "$LA_WT") && mkdir -p src && printf 'y\n' > src/y.py && git add src/y.py && git -c commit.gpgsign=false commit -q -m y -- src/y.py"
 fe_worker_says "worker-result=$LA_SUCCESS" "worker-script=printf 'a build note\n' >> .decisions/issue-7.md"
 la_launch
 la_wait

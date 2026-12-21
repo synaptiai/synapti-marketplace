@@ -1826,7 +1826,7 @@ cl_took "$CL_PD"
 _fe_in_scratch git update-ref refs/flow-factory/issue-7/head/x HEAD || _e2e_result fail "the clashing ref"
 cl_new_prepare 2
 cl_launch issue-7-j1-prepare-2
-e2e_expect_equal "error git_failed yes" "$(cl_res issue-7-j1-prepare-2 '"\(.outcome) \(.terminal_reason) \(.detail | test("cannot_check"))"')" "the second prepare's outcome, terminal_reason and a detail holding cannot_check"
+e2e_expect_equal "error git_failed yes" "$(cl_res issue-7-j1-prepare-2 '"\(.outcome) \(.terminal_reason) \(if (.detail | test("cannot_check")) then "yes" else "no" end)"')" "the second prepare's outcome, terminal_reason and a detail holding cannot_check"
 cl_prep_art issue-7-j1-prepare-2
 fi
 
@@ -1849,9 +1849,13 @@ _fe_in_scratch git update-ref refs/flow-factory/issue-7/head/x HEAD || _e2e_resu
 cl_fix '.unbuilt["*"].base_moved = true | .unbuilt["*"].merge_conflict = false | .bodies = {"directive:sync": "succeeded"} | .derived_inputs = {"prepush_fails": false}'
 fe_e "$E2E_DIR/fix.json" next --executor headless
 fe_e "$E2E_DIR/fix.json" next --executor headless
-CL_EF=$(printf '%s\n' "$E2E_OUT" | grep '^EFFECT_FAILED job=issue-7-j1 row=32 ' | head -n 1)
+# The engine under test prints each pass line as {"status": "<line>"}.
+CL_EF=$(printf '%s\n' "$E2E_OUT" | grep -o '"status":"EFFECT_FAILED job=issue-7-j1 row=32 [^"]*"' | head -n 1 \
+  | sed 's/^"status":"//; s/"$//')
 printf 'effect line: %s\n' "$CL_EF" | fe_art
-e2e_expect_equal "yes yes" "$(case "$CL_EF" in "EFFECT_FAILED job=issue-7-j1 row=32 git_failed "*) printf yes ;; *) printf no ;; esac) $(case "$CL_EF" in *cannot_check*) printf yes ;; *) printf no ;; esac)" "row 32's effect failed with a detail starting git_failed, holding cannot_check"
+case "$CL_EF" in "EFFECT_FAILED job=issue-7-j1 row=32 git_failed "*) CL_A=yes ;; *) CL_A=no ;; esac
+case "$CL_EF" in *cannot_check*) CL_B=yes ;; *) CL_B=no ;; esac
+e2e_expect_equal "yes yes" "$CL_A $CL_B" "row 32's effect failed with a detail starting git_failed, holding cannot_check"
 e2e_expect_equal absent "$([ -e "$(cl_cache)/r" ] && echo present || echo absent)" "the command's marker (no command ran)"
 fi
 
