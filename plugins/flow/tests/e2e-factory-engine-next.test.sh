@@ -4379,9 +4379,11 @@ fe_new nx-t1-one-fetch
 # per job per pass and records the result; the prelaunch callable and
 # Context.prepush read it, so a pass makes one base fetch per job); plan 3.1
 # (a failed fetch reads the project source as confirm: row 40 holds again).
-# Pass 2 releases row 40 by row 41k and replays row 11 into spec, whose
-# launch_due then reads the prelaunch fact on the job's clone: one base fetch
-# for the whole pass.
+# Pass 2 releases row 40 by row 41k and replays row 11 into spec: one base
+# fetch for the whole pass. That pass launches nothing (row 40 freed the
+# slot), so the third case runs the prelaunch fact itself: a pass whose
+# launch_due reads the real fact (no seam value for it) still fetches the
+# base once, since the fact takes B from tiers()'s fetch.
 e2e_describe "job 7 in prepare with its clone and a completed stage result, a local bare origin; tiers.issueAssign confirm parks by row 40; then journal; pass 2 with every git call logged; then a twin whose origin is gone"
 nx_base prepare
 fe_job_clone 7
@@ -4414,6 +4416,22 @@ e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
 e2e_expect_equal 1 "$(nx_line_count '"BASE_FETCH_FAILED job=issue-7-j1 ref=origin/main ')" "pass 2: the BASE_FETCH_FAILED line"
 e2e_expect_equal "40 waiting_operator" "$(nx_rows) $(nx_jq "$NX_J/job.json" .state)" "pass 2: the project source reads confirm, so row 41k does not release"
 e2e_expect_equal 1 "$(nx_base_fetches)" "pass 2: base fetches tried"
+fe_art_state 7
+fe_new nx-t1-prelaunch
+e2e_describe "job 7 due in build with its clone and J/clone-config, a local bare origin; the clone commits .github/workflows/x.yml; a seam with no prelaunch_protected_failed value, so the real fact runs; one pass with every git call logged"
+nx_base build "d['build_started'] = True"
+fe_job_clone 7
+fe_origin_local
+_fe_in_scratch sh -c 'cd "$1" && mkdir -p .github/workflows && printf "on: push\n" > .github/workflows/x.yml && git add -A && git commit -q -m wf' _ "$(nx_jq "$NX_J/job.json" .worktree)" \
+  || _e2e_result fail "NX-T1: the workflow commit"
+printf '%s\n' '{"default_unbuilt": false, "derived_inputs": {"prepush_fails": false}}' > "$E2E_DIR/real-prelaunch.json"
+nx_git_log
+nx_next "$E2E_DIR/real-prelaunch.json"
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+# Design-step E-08 and T row 43p: the fact finds the protected file, so the
+# launch is held and the job parks with reason protected.
+e2e_expect_equal "43p needs_human protected" "$(nx_rows) $(nx_jq "$NX_J/job.json" '"\(.state) \(.reason)"')" "the real prelaunch fact parks the job by row 43p"
+e2e_expect_equal 1 "$(nx_base_fetches)" "base fetches into the main checkout"
 fe_art_state 7
 fi
 
