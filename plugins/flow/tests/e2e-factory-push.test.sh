@@ -1150,7 +1150,8 @@ pn_pr_md() {
 # stored result event as <digits, default 1>-<event>.json, and for an
 # open_pr directive the engine copy J/pr/<did>.md unless PN_NO_COPY is set.
 pn_stored() {
-  local did="$1" ev="${3:-stage_succeeded}" dead head
+  local did="$1" ev="${3:-stage_succeeded}" dead head x="${2:-}"
+  [ -n "$x" ] || x='{}'
   fe_directive "$did" "d['kind'] = 'directive' if d['stage'] in ('gate', 'prepare', 'sync') else d['kind']
 if d['kind'] == 'directive':
     d['session_id'] = None; d['prompt_template'] = None; d['allowed_tools'] = None; d['timeout_seconds'] = 7200
@@ -1158,7 +1159,7 @@ d['started_at'] = '2026-11-16T00:00:00Z'"
   pn_job ".directive = \"$did\" | .holds_slot = true | .slot = 0"
   mkdir -p "$PN_J/results" "$PN_J/pending" "$PN_J/round-1"
   head=$(pn_cgit rev-parse HEAD)
-  jq -n --arg d "$did" --arg h "$head" --argjson x "${2:-{\}}" '{directive: $d, outcome: "completed",
+  jq -n --arg d "$did" --arg h "$head" --argjson x "$x" '{directive: $d, outcome: "completed",
     written_at: "2026-11-16T00:00:00Z", event: "stage_succeeded", session_id: null, num_turns: null,
     api_error_status: null, is_error: null, permission_denials: null, terminal_reason: null,
     charged_usd: null, charge_basis: null, total_cost_usd: null, since_last_usd: null, head: $h} + $x
