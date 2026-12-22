@@ -53,7 +53,10 @@
 # terminal_reason; plan 1c B12), the 1e inputs (the gate record in a gate
 # stage result; job.gate, with a local bare origin whose job branch and the
 # PR head are the clone's HEAD for gate_at_head; the seam's built_inputs for
-# prelaunch_protected_failed; design-step E-19), and the seam for the
+# prelaunch_protected_failed; design-step E-19), for the rows with the push
+# effect (21, 30, 34) a local bare origin, the stage result's head at the
+# clone's HEAD and, for row 21, the engine copy J/pr/<did>.md and a gh world
+# (design-step E-12, E-15; plan W5-1), and the seam for the
 # unbuilt ones. Each
 # row's fixture names every unbuilt fact the pair reads
 # and sets no default_unbuilt, so a fact the engine reads that the table does
@@ -275,7 +278,22 @@ en_seed() {
   if [ -n "$EN_PRJ" ]; then
     fe_gh "$(jq -r .seed.pr_fixture.key <<<"$w")" "$EN_PRJ"
   fi
+  # Plan W5-1 (witness.py seed_1e): a row with the push effect pushes the
+  # clone's HEAD to a local bare origin, and its stage result's head is that
+  # commit (design-step E-12: else push_head_not_stage_head).
+  EN_HEAD=""
+  if [ "$(jq -r '.seed.push // false' <<<"$w")" = true ]; then
+    fe_origin_local
+    EN_HEAD=$(_fe_in_scratch git -C "$(en_job "$n" .worktree)" rev-parse HEAD)
+    printf 'push seed: a local bare origin, and the stage result head at the clone HEAD\n' | _e2e_art
+  fi
   did=$(jq -r '.seed.directive.id // empty' <<<"$w")
+  # Row 21 reads the PR text from the engine copy J/pr/<did>.md (design-step
+  # E-15 Copy), which the launcher writes beside a real open_pr result.
+  if [ "$(jq -r '.seed.pr_copy // false' <<<"$w")" = true ]; then
+    mkdir -p "$j/pr"
+    printf '<!-- factory-pr job=issue-%s-j1 -->\n# Add a port setting\n\nAdd the port setting.\n\nCloses #%s\n' "$n" "$n" > "$j/pr/$did.md"
+  fi
   if [ -n "$did" ]; then
     fe_directive "$did" "$(jq -r '.seed.directive | "d[\"kind\"] = \"\(.kind)\"; d[\"max_budget_usd\"] = \(.max_budget_usd)" + (if .kind == "worker" then "" else "; d[\"session_id\"] = None; d[\"prompt_template\"] = None; d[\"timeout_seconds\"] = None; d[\"allowed_tools\"] = None" end)' <<<"$w")"
   fi
@@ -288,7 +306,8 @@ en_seed() {
       + (if $r.judge then {judge: $r.judge} else {} end)
       + (if $r.parked_qid then {parked_qid: $r.parked_qid} else {} end)
       + (if $r.gate then {gate: $r.gate} else {} end)
-      + (if $v != null then {verdict: $v} else {} end)' --argjson v "$EN_VERDICT" > "$j/results/$did.json"
+      + (if $v != null then {verdict: $v} else {} end)
+      + (if $hd != "" then {head: $hd} else {} end)' --argjson v "$EN_VERDICT" --arg hd "$EN_HEAD" > "$j/results/$did.json"
   fi
   if [ "$(jq -r .seed.lease <<<"$w")" = true ]; then
     pid=$(en_dead_pid)
@@ -390,7 +409,7 @@ en_expect_witness() {
 # handler's effect: the outbox item, the field in the line's fields, or the
 # answer). Only a row that applied is checked.
 en_expect_effects() {
-  local w="$1" p="$2" n id e line effects j item
+  local w="$1" p="$2" n id e line effects j item hd
   n=$(jq -r .issue <<<"$w"); id=$(jq -r .id <<<"$w"); e=$(jq -r .event <<<"$w")
   j="$EN_F/jobs/issue-$n"
   line=$(en_line "$n" "$p" "$e")
@@ -441,6 +460,17 @@ en_expect_effects() {
   case "$id" in 41|41e|41k)
     e2e_expect_equal sent "$(jq -r .status "$j/outbox/issue-$n-j1-40-1.json" 2>/dev/null)" "row $id: the pending intent's item is sent" ;;
   esac
+  # Source: design-step E-12 and E-15 (plan W5-1): a row with the push effect
+  # (T:21, 30, 34) pushes the clone's HEAD to the bare origin's job branch and
+  # records it as head_sha; row 21 also writes the draft PR and records it
+  # (one pr_recorded line, job.pr set).
+  if jq -e 'any(.[]; . == "push")' <<<"$effects" >/dev/null && [ "$e" = stage_succeeded ]; then
+    hd=$(_fe_in_scratch git -C "$(en_job "$n" .worktree)" rev-parse HEAD)
+    e2e_expect_equal "$hd $hd" "$(_fe_in_scratch git --git-dir="$E2E_DIR/origin.git" rev-parse -q --verify "refs/heads/$(en_job "$n" .branch)") $(en_job "$n" .head_sha)" "row $id: the bare origin's job branch and head_sha are the clone HEAD"
+    if [ "$id" = 21 ]; then
+      e2e_expect_equal "1 true" "$(jq -c 'select(.type == "pr_recorded")' "$j/events.jsonl" | grep -c .) $(jq -r '.pr != null' "$j/job.json")" "row 21: one pr_recorded line and job.pr set"
+    fi
+  fi
   # Source: plan B14 step 8: on entry to needs_human, one needs-human notice
   # recorded for the row; plan 1c B14: with reason question (rows 43, 43qr)
   # also one question notice, posted alongside it.

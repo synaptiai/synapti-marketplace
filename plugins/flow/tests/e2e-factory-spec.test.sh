@@ -820,10 +820,14 @@ sp_built "d['state'] = 'rework'"
 SP_C2="$SP_CRIT
 - [ ] beta works"
 sp_spec_commit "$SP_SPEC" "$SP_C2" "$SP_DES"
-sp_event rework
+# Row 30 pushes for real (plan W5-1, design-step E-12): a local bare origin,
+# and the result's head is the clone's HEAD, as the launcher writes it.
+fe_origin_local
+sp_event rework "{\"head\": \"$(sp_head)\"}"
 sp_next
 e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
 e2e_expect_equal 1 "$(sp_rows | wc -w | tr -d ' ')" "one transition"
+e2e_expect_equal "$(sp_head)" "$(_fe_in_scratch git --git-dir="$E2E_DIR/origin.git" rev-parse -q --verify refs/heads/feature/issue-7-x-2)" "the clone's HEAD pushed to the bare origin's job branch"
 e2e_expect_equal no "$(sp_rows | tr ' ' '\n' | grep -qx 20b && echo yes || echo no)" "not row 20b"
 e2e_expect_equal "$(sp_hash "$SP_SPEC" "$SP_C2" "$SP_DES") $(sp_head) true" "$(sp_jq '"\(.spec_hash) \(.spec_commit) \(.spec_changed_unapproved)"')" "the new hash recorded, spec_changed_unapproved"
 fe_art_state 7
@@ -855,9 +859,9 @@ _flow_test_begin "a rework that an outranking row parks keeps the approved hash 
 sp_new sp-40-prepush
 # Source: T:21f (prepush_protected_failed, precedence 44 outranks 20b's 53);
 # D-29 (the approved hash is kept; spec_changed_unapproved set). Row 40 (a
-# confirm-tier push) cannot apply from rework in 1d: its hold handler records
-# no push intent until 1e (intent_kind_not_built), so the outranking row here
-# is 21f, which D-29 names beside it.
+# confirm-tier push) would now hold the push (design-step E-16), but the
+# pre-push failure (21f, precedence 44) outranks it as it outranks 20b, and
+# D-29 names 21f beside it, so the outranking row here is 21f.
 e2e_describe "approved high-risk job in rework; the rework changes ## Factory criteria; the pre-push check fails (seam)"
 sp_built "d['state'] = 'rework'
 $SP_APPROVED"

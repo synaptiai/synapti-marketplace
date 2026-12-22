@@ -1994,17 +1994,17 @@ fi
 
 # ---------------------------------------------------------------- NX30
 if nx_run NX30; then
-_flow_test_begin "next: outside a seam the push rows wait on a pre-push check that cannot run, and under a seam list their push texts as 1e (NX30, B14 step 0)"
+_flow_test_begin "next: outside a seam the push rows wait on a pre-push check that cannot run, and under a seam push for real (NX30, B14 step 0)"
 fe_new nx30-push-rows
 # Source: design-step E-13 (with no seam, choose runs the pre-push check
 # for a winner whose writes include push; a check that cannot run, here
 # with no origin to fetch the base from, prints FACT_UNAVAILABLE ...
 # fact=prepush_protected_failed and the event waits, so the job stays);
 # plan B14 test plan "the push rows through next" (under the ordinary seam,
-# prepush_fails false, and journal tier keys row 21 applies and its line
-# lists the push, PR create and PR record texts in effects_deferred with
-# phase 1e; the same for rows 30 and 34); plan B13 table (the three texts
-# moved to 1e, Q11).
+# prepush_fails false, and journal tier keys row 21 applies); plan W5-1 and
+# design-step E-12: the push text is now handled, so its line lists it in
+# effects_applied and the push lands on the bare origin's job branch; the
+# same for rows 30 and 34.
 e2e_describe "job 7 in open_pr with a completed stage result and no origin, through the shipped wrapper (no seam); then the same under the ordinary seam; then rework and resolve under the seam"
 nx_base open_pr
 nx_stage_result open_pr
@@ -2015,13 +2015,27 @@ e2e_expect_equal 0 "$(nx_line_count 'BLOCKED_UNBUILT')" "no seam: no BLOCKED_UNB
 e2e_expect_equal open_pr "$(nx_jq "$NX_J/job.json" .state)" "no seam: the job stays in open_pr"
 for NX_S in open_pr:21 rework:30 resolve:34; do
   fe_new "nx30-row-${NX_S#*:}"
-  e2e_describe "job 7 in ${NX_S%%:*} with a completed stage result; the ordinary seam (no prepush_fails); plugin default tiers"
+  e2e_describe "job 7 in ${NX_S%%:*} with a completed stage result whose head is the clone's HEAD, a local bare origin, and for open_pr the engine copy J/pr/<did>.md; the ordinary seam (no prepush_fails); plugin default tiers"
   nx_base "${NX_S%%:*}"
   nx_stage_result "${NX_S%%:*}"
+  # Plan W5-1 (design-step E-12, E-15): the push runs for real, so the job
+  # has a clone, the scratch repository a local bare origin, and the result
+  # names the clone's HEAD as its head; row 21 reads the engine copy.
+  fe_origin_local
+  fe_job_clone 7
+  NX_HEAD=$(_fe_in_scratch git -C "$(nx_jq "$NX_J/job.json" .worktree)" rev-parse HEAD)
+  jq --arg h "$NX_HEAD" '.head = $h' "$NX_J/results/issue-7-j1-${NX_S%%:*}-1.json" > "$NX_J/results/r.t" \
+    && mv "$NX_J/results/r.t" "$NX_J/results/issue-7-j1-${NX_S%%:*}-1.json"
+  if [ "${NX_S%%:*}" = open_pr ]; then
+    mkdir -p "$NX_J/pr"
+    printf '<!-- factory-pr job=issue-7-j1 -->\n# Add a port setting\n\nAdd the port setting.\n\nCloses #7\n' > "$NX_J/pr/issue-7-j1-open_pr-1.md"
+  fi
   nx_next
   e2e_expect_equal 0 "$E2E_RC" "${NX_S%%:*}: exit status ($E2E_ERR)"
   e2e_expect_equal "${NX_S#*:} gate" "$(jq -r 'select(.type == "transition") | "\(.row) \(.to)"' "$NX_J/events.jsonl")" "${NX_S%%:*}: row and target"
-  e2e_expect_equal 1e "$(jq -r 'select(.type == "transition") | [.effects_deferred[] | select(.effect == "push") | .phase] | join(",")' "$NX_J/events.jsonl")" "${NX_S%%:*}: the push text deferred to 1e"
+  e2e_expect_equal "" "$(jq -r 'select(.type == "transition") | [.effects_deferred[] | select(.effect == "push") | .phase] | join(",")' "$NX_J/events.jsonl")" "${NX_S%%:*}: the push text not deferred"
+  e2e_expect_equal 1 "$(jq -r 'select(.type == "transition") | [.effects_applied[] | select(. == "push")] | length' "$NX_J/events.jsonl")" "${NX_S%%:*}: the push text applied"
+  e2e_expect_equal "$NX_HEAD $NX_HEAD" "$(_fe_in_scratch git --git-dir="$E2E_DIR/origin.git" rev-parse -q --verify refs/heads/feature/issue-7-x-2) $(nx_jq "$NX_J/job.json" .head_sha)" "${NX_S%%:*}: the bare origin's job branch and head_sha are the clone HEAD"
 done
 fi
 

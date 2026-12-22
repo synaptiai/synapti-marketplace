@@ -756,6 +756,22 @@ def seed_1e(row, state, event, a, job, seed, w):
             job["gate"] = None
     if "prelaunch_protected_failed" in a:
         w["built_inputs"]["prelaunch_protected_failed"] = a["prelaunch_protected_failed"]
+    # Plan W5-1 (design-step E-12, E-15): a row with the push effect (21, 30,
+    # 34) pushes for real, so its stage result needs a clone, a local bare
+    # origin for the push, and the result's head at the clone's HEAD (else
+    # push_head_not_stage_head); row 21 also writes the PR from the engine
+    # copy J/pr/<did>.md into a gh world.
+    effects = row.get("effects", []) if row is not None else []
+    if event == "stage_succeeded" and "push" in effects:
+        seed["push"] = True
+        seed["clone"] = True
+        if any(e.startswith("create the draft PR") for e in effects):
+            seed["pr_copy"] = True
+            if seed.get("world") is None:
+                seed["world"] = {"untrusted_edit": False, "trusted_reply": False, "untrusted_reply": False,
+                                 "cancel": False, "untrusted_close": False, "blocker_open": False,
+                                 "observed": False}
+                job["vouch_at"] = VOUCH_AT
     if rid == "23b" and seed.get("world") is None:
         seed["world"] = {"untrusted_edit": False, "trusted_reply": False, "untrusted_reply": False, "cancel": False,
                          "untrusted_close": False, "blocker_open": False, "observed": False}

@@ -39,8 +39,8 @@
 #        (R12, R29, design-step E-19)
 #   TB16 blocking_write_confirm is taken from the seam or guessed instead of
 #        asked of ctx.confirm_writes with the winner's writes
-#   TB17 the push rows lose the pre-push order, skip ctx.prepush, or the 1e
-#        push texts are run
+#   TB17 the push rows lose the pre-push order, skip ctx.prepush, or the push
+#        texts go to no handler or the wrong one (W5-1)
 #   TB18 a 1b job handler ignores ctx.sync, acts in rebuild, or leaves a value
 #        out of the transition line's fields (R94, R36)
 #   TB19 a 1b text is left deferred or given the wrong handler; the review
@@ -369,7 +369,7 @@ e2e_expect_line "registry size=233 not in table=0"
 e2e_expect_line "kinds=deferred,handled"
 # No text is left in phase 1b (plan B13 step 2), nor in 1c (plan 1c B15:
 # the person item texts were its last), nor in 1d (plan W3-2 step 1).
-e2e_expect_line "phases=1e,1f,1g,2"
+e2e_expect_line "phases=1f,1g,2"
 e2e_expect_line "launching rows=66,66b,66bp,66i,66m,66p"
 e2e_expect_line "teleport: FACTORY_REFUSED=table_unreadable"
 e2e_expect_line "problem: row 21 effect not classified: teleport the job"
@@ -824,10 +824,10 @@ for TB_S in "no seam" "seam"; do
   e2e_expect_line "$TB_S absent: FactUnavailable asked=[]"
 done
 
-_flow_test_begin "factory table: the push rows keep the 1e push texts deferred and ask confirm_writes after the pre-push check (TB17)"
+_flow_test_begin "factory table: the push rows hand the push texts to their handlers and ask confirm_writes after the pre-push check (TB17)"
 fe_new tb17-push-rows
 e2e_repo main
-e2e_describe "rows 21 (open_pr), 30 (rework) and 34 (resolve) on stage_succeeded with a callable that gives spec_change_needs_approval false (built in 1d), a seam with no unbuilt value and no prepush_fails, a ctx.prepush returning false (design-step E-13) and confirm_writes returning none: each row wins, confirm_writes is asked with the row's writes (T:21, T:30, T:34), and apply lists push, the PR create or edit and the PR record in effects_deferred with phase 1e (plan B13 table, Q11); with no seam and a ctx.prepush returning true open_pr takes row 21f and confirm_writes is not asked"
+e2e_describe "rows 21 (open_pr), 30 (rework) and 34 (resolve) on stage_succeeded with a callable that gives spec_change_needs_approval false (built in 1d), a seam with no unbuilt value and no prepush_fails, a ctx.prepush returning false (design-step E-13) and confirm_writes returning none: each row wins, confirm_writes is asked with the row's writes (T:21, T:30, T:34), and apply hands push to the push handler, the PR create or edit to pr_write and the PR record to pr_record, with none of them in effects_deferred (design-step E-12, E-15; plan W5-1); with no seam and a ctx.prepush returning true open_pr takes row 21f and confirm_writes is not asked"
 read -r -d '' TB_CODE <<'PY' || true
 TEXTS = ('push', 'create the draft PR (prCreate) or edit its body (issueUpdate)', 'record the PR number and head')
 for row, state in (('21', 'open_pr'), ('30', 'rework'), ('34', 'resolve')):
@@ -840,6 +840,7 @@ for row, state in (('21', 'open_pr'), ('30', 'rework'), ('34', 'resolve')):
     new, line, run, deferred = T.apply(TAB, job(state), d, ctx)
     print('%s: %s asked=%s' % (row, show(d), json.dumps(asked)))
     print('%s deferred=%s' % (row, json.dumps([[x['effect'][:30], x['phase']] for x in line['effects_deferred'] if x['effect'] in TEXTS])))
+    print('%s handled=%s' % (row, json.dumps([[e[:30], h] for h, e in run if e in TEXTS])))
 T.set_seam(None)
 asked = []
 print('open_pr no seam: ' + show(T.choose(TAB, job('open_pr'), 'stage_succeeded',
@@ -848,11 +849,14 @@ print('open_pr no seam: ' + show(T.choose(TAB, job('open_pr'), 'stage_succeeded'
 PY
 tb_py "$TB_CODE"
 e2e_expect_line '21: Winner row=21 to=gate stay=False asked=[["push", "PR create or edit"]]'
-e2e_expect_line '21 deferred=[["push", "1e"], ["create the draft PR (prCreate)", "1e"], ["record the PR number and head", "1e"]]'
+e2e_expect_line '21 deferred=[]'
+e2e_expect_line '21 handled=[["push", "push"], ["create the draft PR (prCreate)", "pr_write"], ["record the PR number and head", "pr_record"]]'
 e2e_expect_line '30: Winner row=30 to=gate stay=False asked=[["push", "resolution marker", "replies"]]'
-e2e_expect_line '30 deferred=[["push", "1e"]]'
+e2e_expect_line '30 deferred=[]'
+e2e_expect_line '30 handled=[["push", "push"]]'
 e2e_expect_line '34: Winner row=34 to=gate stay=False asked=[["push"]]'
-e2e_expect_line '34 deferred=[["push", "1e"]]'
+e2e_expect_line '34 deferred=[]'
+e2e_expect_line '34 handled=[["push", "push"]]'
 e2e_expect_line "open_pr no seam: Winner row=21f to=needs_human stay=False asked=0"
 
 _flow_test_begin "factory table: the 1b job handlers set their fields from ctx.sync and write them into the line's fields (TB18, R94, R36)"
@@ -957,7 +961,7 @@ e2e_expect_line "rebuild-shaped calls: 11 texts, 11 unchanged"
 _flow_test_begin "factory table: every text of phase 1b is disposed of as plan B13's table says (TB19)"
 fe_new tb19-effect-disposition
 e2e_repo main
-e2e_describe "the 41 texts of the old ('deferred', '1b') group: 38 handled by the named handler and 3 moved to phase 1e (plan B13 table, Q11); the two review carry-over texts deferred to 1g (user answer q-20261215T115823Z-86fc61, design-step E-19); the four job handlers are in JOB_HANDLERS and the nine caller handlers in CALLER_HANDLERS; no ('deferred', '1b') group is left in the module source (a grep, no jq)"
+e2e_describe "the 41 texts of the old ('deferred', '1b') group: 38 handled by the named handler and 3 moved to phase 1e, where W5-1 hands them to the push, pr_write and pr_record handlers (plan B13 table, Q11; design-step E-12, E-15); the two review carry-over texts deferred to 1g (user answer q-20261215T115823Z-86fc61, design-step E-19); the four job handlers are in JOB_HANDLERS and the nine caller handlers in CALLER_HANDLERS; no ('deferred', '1b') group is left in the module source (a grep, no jq)"
 read -r -d '' TB_CODE <<'PY' || true
 WANT = {
     'pr_close': ['close a factory PR through the outbox', 'close any PR through the outbox'],
@@ -985,11 +989,12 @@ WANT = {
               'record the observed effect', 'the engine runs the write'],
     'replay': ['replay the held stage result or event'],
 }
-MOVED = ['push', 'create the draft PR (prCreate) or edit its body (issueUpdate)', 'record the PR number and head']
+MOVED = [('push', 'push'), ('create the draft PR (prCreate) or edit its body (issueUpdate)', 'pr_write'),
+         ('record the PR number and head', 'pr_record')]
 n = sum(len(v) for v in WANT.values())
 ok = sum(T.EFFECTS.get(t) == ('handled', h) for h, ts in WANT.items() for t in ts)
 print('handled as planned: %d of %d' % (ok, n))
-print('moved to 1e: %d of %d' % (sum(T.EFFECTS.get(t) == ('deferred', '1e') for t in MOVED), len(MOVED)))
+print('moved to 1e and handled: %d of %d' % (sum(T.EFFECTS.get(t) == ('handled', h) for t, h in MOVED), len(MOVED)))
 CARRY = ['no review carry-over', 'carry the review when the carry-over rule holds']
 print('carry-over: ' + ','.join('%s %s' % T.EFFECTS.get(t, ('none', '-')) for t in CARRY))
 print('job handlers: %s' % all(h in T.JOB_HANDLERS for h in ('intent_clear', 'baseline', 'revouch', 'pending_keys')))
@@ -999,7 +1004,7 @@ print('deferred 1b texts=%d' % sum(1 for v in T.EFFECTS.values() if v == ('defer
 PY
 tb_py "$TB_CODE"
 e2e_expect_line "handled as planned: 38 of 38"
-e2e_expect_line "moved to 1e: 3 of 3"
+e2e_expect_line "moved to 1e and handled: 3 of 3"
 e2e_expect_line "carry-over: deferred 1g,deferred 1g"
 e2e_expect_line "job handlers: True"
 e2e_expect_line "caller handlers: True"
