@@ -2019,7 +2019,6 @@ _flow_test_begin "factory next: rebuild keeps the gate field, and row 52h's null
 # null and absent alike).
 pn_setup pu-r2-gate gate
 e2e_describe "case pass: job 7 in gate, a stored gate stage_succeeded whose record is a pass at H (diff risk normal); the seam gives valid_review_at_head and ledger_passes true -> row 23, job.gate set; rebuild -> the rebuilt job equals the live one"
-pn_created gate
 pn_seam '.unbuilt = {"*": {"valid_review_at_head": true, "ledger_passes": true}}'
 PN_REC=$(jq -cn --arg h "$PN_H" --arg b "$PN_B" --arg rec "$PN_J/round-1/gate-$PN_H.json" '{head_sha: $h, base_sha: $b,
   merge_base: $b, gate_def_ref: ("refs/remotes/origin/main@" + $b + " none"), interpreter: "/usr/bin/python3",
@@ -2027,11 +2026,18 @@ PN_REC=$(jq -cn --arg h "$PN_H" --arg b "$PN_B" --arg rec "$PN_J/round-1/gate-$P
   diff_risk: {level: "normal", high: false, reason: null, files: ["b.txt"]}, timeout_seconds: null, round: 1,
   ran_at: "2026-11-16T00:00:00Z", reused_from: null, definition_sha256: ("0" * 64), result: "pass"}')
 pn_stored issue-7-j1-gate-1 "{\"gate\": $PN_REC}"
+# The created line after the directive, as the launch records it: the slot
+# taken and the stage launched once, so the job the rebuild starts from is
+# the job the pass decides on.
+pn_job '.stage_launches = {"gate": 1}'
+pn_created gate
 pn_next
 pn_py "j = job(); print('live', rows(), j['state'], (j.get('gate') or {}).get('result'))"
 e2e_expect_line "live 23 sync pass"
 pn_rebuild
-PN_NORM='del(.updated_at, .head_sha, .holds_slot, .slot, .stage_launches, .issue_digest, .priority_high, .sync_seen) | with_entries(select(.value != null))'
+# The three fields the sync writes from its issue reads, which no event line
+# carries, are left out, as is what PS13 leaves out.
+PN_NORM='del(.updated_at, .head_sha, .issue_digest, .priority_high, .sync_seen) | with_entries(select(.value != null))'
 e2e_expect_equal "" "$(diff <(jq -S "$PN_NORM" "$E2E_DIR/live.json") <(jq -S "$PN_NORM" "$PN_J/job.json" 2>/dev/null) | grep '^[<>]' | tr '\n' ';')" "pass: fields that differ between the live and the rebuilt job"
 fe_art_state 7
 

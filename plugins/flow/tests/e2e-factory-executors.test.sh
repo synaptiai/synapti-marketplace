@@ -5246,17 +5246,33 @@ ex_drain() {
     e2e_expect_equal 0 "$E2E_RC" "$1: run --until-idle --scheduled exit status ($E2E_ERR)"
   fi
 }
-# ex_rs_same <set a> <set b> — same when the two result sets are equal JSON.
-ex_rs_same() { if [ "$(printf '%s' "$1" | jq -cS . 2>&1)" = "$(printf '%s' "$2" | jq -cS . 2>&1)" ]; then printf same; else printf differ; fi; }
+# ex_rs_same <set a> <set b> — same when the two result sets are equal JSON,
+# a PR number read as "a PR": since phase 1e row 21 opens a draft PR
+# (design-step E-15), and the gh world numbers each new PR one above the
+# last, so the number depends on which job reached open_pr first, which the
+# two executors do not share (EX9h parks job 7 while job 8 goes on).
+ex_rs_same() {
+  local norm='if type == "object" and (.pr | type) == "number" and .pr > 0 then .pr = "a PR" else . end'
+  if [ "$(printf '%s' "$1" | jq -cS "$norm" 2>&1)" = "$(printf '%s' "$2" | jq -cS "$norm" 2>&1)" ]; then printf same; else printf differ; fi
+}
+# ex_push_pr <what> <n> — plan W5-1 (design-step E-12, E-15): a job the drain
+# took to ready pushed once (one push_started line), the bare origin's job
+# branch is its head_sha, and job.pr names one draft PR in the gh world.
+ex_push_pr() {
+  local br head pr
+  br=$(ex_job "$2" .branch); head=$(ex_job "$2" .head_sha); pr=$(ex_job "$2" .pr)
+  e2e_expect_equal "1 yes 1" "$(ex_ev_count "$2" '.type == "push_started"') $([ -n "$head" ] && [ "$(git --git-dir="$E2E_DIR/origin.git" rev-parse -q --verify "refs/heads/$br" 2>/dev/null)" = "$head" ] && echo yes || echo no) $(jq --arg p "$pr" '[.pulls[]? | select((.number | tostring) == $p and .draft == true)] | length' "$FE_WORLD" 2>&1)" \
+    "$1: job $2 pushed once, the bare origin's job branch is head_sha, and job.pr is one draft PR"
+}
 # ex_rs_check <what> <set> <n> — the set is not vacuous: in ready, a branch,
 # a head other than the base (a chain of at least one commit from the base;
 # fe_result_set's "unreadable: ..." string is not one), at least one worker
 # commit's tree (40 hex each), a list of at least one label (the
-# "unreadable: world" string is not one), and a pr null (no 1c code writes
-# one).
+# "unreadable: world" string is not one), and a PR number (row 21 opens the
+# draft PR since phase 1e, design-step E-15).
 ex_rs_check() {
-  e2e_expect_equal "ready yes yes yes yes null" \
-    "$(printf '%s' "$2" | jq -r '"\(.state) \(.branch | type == "string" and length > 0 | if . then "yes" else "no" end) \(.chain | type == "array" and length > 0 | if . then "yes" else "no" end) \(.worker_trees | type == "array" and length > 0 and all(.[]; test("^[0-9a-f]{40}$")) | if . then "yes" else "no" end) \(.labels | type == "array" and length > 0 | if . then "yes" else "no" end) \(.pr)"' 2>&1)" \
+  e2e_expect_equal "ready yes yes yes yes a PR" \
+    "$(printf '%s' "$2" | jq -r '"\(.state) \(.branch | type == "string" and length > 0 | if . then "yes" else "no" end) \(.chain | type == "array" and length > 0 | if . then "yes" else "no" end) \(.worker_trees | type == "array" and length > 0 and all(.[]; test("^[0-9a-f]{40}$")) | if . then "yes" else "no" end) \(.labels | type == "array" and length > 0 | if . then "yes" else "no" end) \(.pr | if type == "number" and . > 0 then "a PR" else tostring end)"' 2>&1)" \
     "$1: job $3's result set: state, a branch, a head other than the base, worker trees, labels, then pr"
 }
 # ex_drain_art <n> — a short record of job n into the artifact: its job.json
@@ -5316,6 +5332,7 @@ e2e_expect_equal "ready ready" "$(ex_job 7 .state) $(ex_job 8 .state)" "both job
 for EX_N in 7 8; do
   e2e_expect_equal "2 66i 6 66 11 66b 13 66b 20 66b 21 66 23 66 31" "$(ex_rows "$EX_N" | tr ' ' '\n' | grep -vx 66w | tr '\n' ' ' | sed 's/ $//')" "job $EX_N's rows, without the slot waits"
   e2e_expect_equal 0 "$(ex_ev_count "$EX_N" '(.event // "") | startswith("person_")')" "job $EX_N's person events"
+  ex_push_pr RN3 "$EX_N"
 done
 # runner.log without its PASS lines, whose number depends on timing.
 ex_rlog | sed 's/^[^ ]* //' | grep -vE '^PASS p[0-9]+ ' | fe_art
@@ -5329,7 +5346,8 @@ fe_new ex-9h-headless
 # Source: plan B19 EX9 and AC8; design interactive_executor L32 (the result
 # set), L33 (what is removed before comparing), L34 (headless history 43
 # then 44, interactive neither); decisions "AC8's result set" (the fields
-# that exist in 1c; the PR number (1e) is null on both sides; the gate record
+# that exist in 1c; the PR number (1e) is a PR on both sides, compared as
+# "a PR" by ex_rs_same; the gate record
 # (1e), ledger (1f), spec_hash (1d) and decisions on a recommendation have no
 # key in the job schema yet, so they are not in the set); T:67b, T:43 (no
 # presence: await parks), T:44 (a trusted comment answer), T:67, T:67c (held,
@@ -5354,6 +5372,8 @@ EX_RS7H=$(fe_result_set 7 "$EX_BASE_SHA"); EX_RS8H=$(fe_result_set 8 "$EX_BASE_S
 printf 'headless result sets:\n7 %s\n8 %s\n' "$EX_RS7H" "$EX_RS8H" | fe_art
 ex_rs_check headless "$EX_RS7H" 7
 ex_rs_check headless "$EX_RS8H" 8
+ex_push_pr EX9h 7
+ex_push_pr EX9h 8
 e2e_expect_equal "[{\"answer\":\"5110\",\"id\":\"$EX_QA\",\"status\":\"answered\"}] []" \
   "$(printf '%s' "$EX_RS7H" | jq -c .answered) $(printf '%s' "$EX_RS8H" | jq -c .answered)" "headless: the answered questions of jobs 7 and 8"
 ex_clone_log 7
@@ -5406,6 +5426,8 @@ EX_RS7I=$(fe_result_set 7 "$EX_BASE_SHA"); EX_RS8I=$(fe_result_set 8 "$EX_BASE_S
 printf 'interactive result sets:\n7 %s\n8 %s\n' "$EX_RS7I" "$EX_RS8I" | fe_art
 ex_rs_check interactive "$EX_RS7I" 7
 ex_rs_check interactive "$EX_RS8I" 8
+ex_push_pr EX9i 7
+ex_push_pr EX9i 8
 e2e_expect_equal same "$(ex_rs_same "$EX_RS7H" "$EX_RS7I")" "job 7's result set, headless against interactive (headless $EX_RS7H, interactive $EX_RS7I)"
 e2e_expect_equal same "$(ex_rs_same "$EX_RS8H" "$EX_RS8I")" "job 8's result set, headless against interactive (headless $EX_RS8H, interactive $EX_RS8I)"
 e2e_describe "EX9-M: after the interactive run, issue 7 gets one more label in the world; job 7's result set read again compares different"
