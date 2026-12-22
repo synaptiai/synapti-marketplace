@@ -422,6 +422,17 @@ SEAM_KEYS = ("unbuilt", "default_unbuilt", "derived_inputs", "built_inputs", "bo
 #   gate_reuse        row 27g: job.gate is kept, so the next gate directive
 #                     reuses the record it names (E-09 step 2)
 #   gate_notice       row 23b: the approval notice with the diff summary
+#   push              rows 21, 30, 34: push H to the job branch
+#                     (push_job_branch, design-step E-12), expecting the
+#                     stage result's head
+#   pr_write          row 21: the draft PR create or the body edit from the
+#                     engine copy J/pr/<did>.md (design-step E-15)
+#   pr_record         row 21: job.pr and the pr_recorded {pr, head} line;
+#                     pr_write does it after the write, so the name runs
+#                     nothing of its own
+#   push_check        rows 21 and 41/41k: the protected and config-loading
+#                     check; choose runs it (ctx.prepush) and the push runs
+#                     it again, so the name runs nothing of its own
 JOB_HANDLERS = ("reason", "build_started", "counter", "round_limit", "attempt_add", "attempt_reset",
                 "paused_reason", "relaunch_fresh", "relaunch_resume", "records", "noop",
                 "intent_clear", "baseline", "revouch", "pending_keys")
@@ -433,7 +444,8 @@ CALLER_HANDLERS = ("kill", "terminal", "snapshot", "reset", "launch", "no_launch
                    "blocked_questions", "question_ask", "confirm_item", "confirm_at_write",
                    "spec_record", "spec_rehash", "spec_unapproved", "goal_freeze", "criteria_unjudged",
                    "spec_notice", "spec_approval", "spec_refuse", "spec_redraft",
-                   "gate_record", "gate_invalidate", "gate_rerun", "gate_reuse", "gate_notice")
+                   "gate_record", "gate_invalidate", "gate_rerun", "gate_reuse", "gate_notice",
+                   "push", "pr_write", "pr_record", "push_check")
 
 _EFFECT_GROUPS = {
     ('handled', 'kill'): [
@@ -727,10 +739,16 @@ _EFFECT_GROUPS = {
     ('handled', 'gate_notice'): [
         'post the approval notice with the diff summary',
     ],
-    ('deferred', '1e'): [
+    ('handled', 'push'): [
         'push',
+    ],
+    ('handled', 'pr_write'): [
         'create the draft PR (prCreate) or edit its body (issueUpdate)',
+    ],
+    ('handled', 'pr_record'): [
         'record the PR number and head',
+    ],
+    ('handled', 'push_check'): [
         'before the push: the protected and config-loading check (rules.push_check); on a violation row 21f applies instead and nothing is pushed',
         'a held push runs only after the protected and config-loading check passes (rules.push_check); on a violation the held push is not run, the job resumes into the recorded stage, and the replayed stage result meets row 21f',
     ],

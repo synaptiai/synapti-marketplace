@@ -179,6 +179,13 @@ SPEC_REHASH_ROWS = ("20b", "20c")
 CALLER_1E = ("gate_record", "gate_invalidate", "gate_rerun", "gate_reuse", "gate_notice")
 # The gate record results a gate stage_succeeded carries (design-step E-09).
 GATE_RESULTS = ("pass", "fail", "protected", "gate_commands_missing")
+# The 1e push and PR handlers (design-step E-12, E-15), run last, after the
+# handlers that only record outbox items, since a push cannot be undone.
+CALLER_1E_PUSH = ("push", "pr_write", "pr_record", "push_check")
+# The first words of the StageFails details (design-step E-12, E-15): the
+# only stage_failed records whose args.replaces the pending reader honours.
+STAGE_FAILS_DETAILS = ("push_rejected", "push_failed", "push_head_not_stage_head", "pr_adopt_refused",
+                       "pr_head_mismatch", "pr_md_invalid", "pr_write_refused")
 # The pending events that carry a run's result: the stage events, the
 # judges' (judge_*) and a park the launcher decided (plan 1c B13 step 3).
 RESULT_EVENTS = STAGE_EVENTS + ("worker_parked",)
@@ -418,6 +425,10 @@ class Pass:
         # The PR head SHA the sync read this pass, per job (E-10's
         # gate_at_head); a job whose PR was not read has none.
         self.pr_heads = {}
+        # The PR heads the sync read that equal the job's push_pending: the
+        # engine's own push, adopted under the job lock in phase B
+        # (design-step E-12), never read as a foreign change.
+        self.adopted = {}
         # The interactive executor's reads for the 1c facts (plan 1c B12),
         # each read once per pass: the heartbeat while present, the
         # caller's own mode record and whether the interactive group is
@@ -612,6 +623,11 @@ class Pass:
             if isinstance(head, str):
                 self.pr_heads[n] = head
             foreign = isinstance(head, str) and isinstance(known, str) and head != known
+            if isinstance(head, str) and head == job.get("push_pending"):
+                # The engine's own push whose job write was lost (design-step
+                # E-12): adopted in phase B, not a foreign change.
+                self.adopted[n] = head
+                foreign = False
             self.fresh_changes[n] = [f for f, v in (("pr_merged_by_person", merged), ("pr_closed_by_person", closed),
                                                     ("foreign_head_change", foreign)) if v]
         # The 1b issue reads (plan 3.2 items 4 and 5): read only, kept in
@@ -1427,6 +1443,13 @@ class JobPass:
         # H as Context.prepush read it in the main checkout, kept for the
         # rest of the decision (design-step E-13, E-16).
         self.push_head = None
+        # The stored pending event being decided (its file name and record),
+        # so a StageFails can replace it (design-step E-12).
+        self.pending_name = None
+        self.pending_rec = None
+        # The id of the intent whose held result replay() is deciding now
+        # (design-step E-16), else None.
+        self.replaying = None
 
     # facts -------------------------------------------------------------
     def clone_facts(self):
@@ -1599,9 +1622,22 @@ class JobPass:
     def confirm_writes(self, writes):
         """Context.confirm_writes: B7's confirm keys of the winner's writes,
         through the job's tier memo. A confirmed intent behind a linked
-        J/outbox covers no write kind."""
+        J/outbox covers no write kind. The push credit (design-step E-16)
+        compares with the commit this decision would push: the H
+        Context.prepush kept, or, when it did not run (a seam gave
+        prepush_fails), main_view's H read here only when push is among the
+        writes and its key resolves to confirm; an H that cannot be read
+        leaves push not covered."""
         job = dict(self.job, confirmed_intent=None) if self.outbox_linked() else self.job
-        return ftiers.confirm_writes(list(writes), job, self.tiers(), fdir=self.paths.fdir)
+        push_sha = None
+        if "push" in writes:
+            push_sha = self.push_head
+            if push_sha is None and self.tiers()("push") == "confirm":
+                try:
+                    push_sha = self.push_sha()
+                except (fgit.GitFailed, fgit.CloneConfigChanged, Refused, OSError, ValueError):
+                    push_sha = None
+        return ftiers.confirm_writes(list(writes), job, self.tiers(), fdir=self.paths.fdir, push_sha=push_sha)
 
     def issue_facts(self):
         entry = self.p.issue_sync.get(self.n)
@@ -1682,6 +1718,10 @@ class JobPass:
             pi = self.job.get("pending_intent")
             if not isinstance(pi, dict):
                 return False
+            if pi.get("kind") == "push":
+                # A held push is no outbox item: observed when the PR head
+                # the sync read this pass is its commit (design-step E-16).
+                return isinstance(pi.get("sha"), str) and self.p.pr_heads.get(self.n) == pi["sha"]
             # An item that is not found, or is not the one recorded, has no
             # effect of its own to observe (T:facts.intent_effect_observed:
             # the pending intent's effect). It is false, with a status line
@@ -1998,6 +2038,11 @@ class JobPass:
         "blocked" and "failed" self.failed is set, so the job is not launched
         in this pass while the event still waits."""
         state = self.job["state"]
+        # H is kept for one decision only (design-step E-16).
+        self.push_head = None
+        # Rows 41 and 41k hand two effect texts to the write handler; the
+        # held write runs once per decision.
+        self.wrote = False
         if facts is None:
             # An engine event: no stored record, so no comment facts and no
             # event time.
@@ -2045,7 +2090,7 @@ class JobPass:
         before = self.outbox_ids()
         try:
             if "kill" in handlers or leaving:
-                self.kill_current(new)
+                self.kill_current(new, d, ctx.args)
                 killed = True
             for h, e in to_run:
                 if h == "snapshot":
@@ -2055,6 +2100,15 @@ class JobPass:
             # Carry item 2: the handled caller effects run inside the same
             # try, after kill_current, so a failure keeps what the kill did.
             self.caller_effects(d, ctx, new, line, to_run)
+        except ff.StageFails as e:
+            # The stage result being decided must become a failed one
+            # (design-step E-12, E-16): no row applies, what the kill and a
+            # landed push did is kept, and nothing this decision recorded
+            # may be sent.
+            detail = " ".join(str(e).split())
+            self.drop_recorded(before)
+            self.keep_kill(new, True)
+            return self.stage_fails(d, ctx, detail)
         except (fgit.GitFailed, fgit.CloneConfigChanged, Refused, QuestionRefused, ValueError, OSError,
                 subprocess.SubprocessError) as e:
             # No write of a decision that did not apply may be sent: every
@@ -2099,11 +2153,14 @@ class JobPass:
     def keep_kill(self, new, kept_any):
         """After a decision that did not apply: write job.json with the
         fields kill_current and the snapshot set (cost, last_session_total,
-        sessions, orphan_groups, snapshots), not the move (B14 step 9)."""
-        if not kept_any:
+        sessions, orphan_groups, snapshots), and the fields a push and a PR
+        write that landed set (head_sha, push_pending, pr: design-step E-12,
+        E-15), not the move (B14 step 9)."""
+        pushed = ("head_sha", "push_pending", "pr")
+        if not kept_any and all(new.get(f) == self.job.get(f) for f in pushed):
             return
         kept = dict(self.job)
-        for f in ("cost", "last_session_total", "sessions", "orphan_groups", "snapshots"):
+        for f in ("cost", "last_session_total", "sessions", "orphan_groups", "snapshots") + pushed:
             if f in new:
                 kept[f] = new[f]
         kept["updated_at"] = ff.utc_now()
@@ -2257,6 +2314,7 @@ class JobPass:
                 self.effect_blocked_questions(ctx, new, fields)
         self.spec_effects(d, ctx, new, fields, names)
         self.gate_effects(d, ctx, new, fields, names)
+        self.push_effects(d, ctx, new, fields, names)
         if "confirm_item" in names:
             # After the handlers: row 40's hold_intent records the intent.
             pi = new.get("pending_intent")
@@ -2706,22 +2764,88 @@ class JobPass:
         return fgithub.literal_assign_label(self.repo(), self.n, self.login(), label_name("inProgress"))
 
     def effect_hold(self, d, ctx, new, fields):
-        """Row 40: the blocking write of the row that would have applied,
-        as one pending intent, and the held event (plan 2.2). In 1b the only
-        such write is prepare's assignment and in-progress label."""
+        """Row 40: one blocking write of the row that would have applied, as
+        the pending intent, and the held event (plan 2.2, design-step E-16).
+        When that row has the push effect (rows 21, 30 and 34) and the push
+        credit does not cover H, the push is held, whatever tiers.push
+        resolves to, after H is compared with the head of the stage result
+        being decided (push_head_not_stage_head). Otherwise the first
+        confirm-tier write not covered: prepare's assignment and in-progress
+        label, or row 21's PR create or edit. Any other write kind (a push
+        a row lists in writes without the push effect, a review or
+        resolution marker, replies) keeps intent_kind_not_built."""
         facts = dict(d.facts, **{ftable.BWC: False})
         under = ftable._decide(self.p.table, d.state, d.event, facts)
         writes = list(under.writes) if isinstance(under, ftable.Winner) else []
-        if not set(writes) & {"assignment", "in-progress label"}:
-            raise Refused(f"intent_kind_not_built writes={','.join(writes) or 'none'}")
-        iid = self.record(new, "40", "assign_label", self.assign_literal(), None, ASSIGN_KEY, True,
-                          state=new["state"])
-        pi = {"id": iid, "kind": "assign_label", "key": list(ASSIGN_KEY)}
+        effects = list(under.effects) if isinstance(under, ftable.Winner) else []
         held = {"event": d.event, "args": dict(ctx.args or {}), "channel": ctx.channel, "caller": ctx.caller,
                 "facts": dict(ctx.facts or {})}
+        refused = Refused(f"intent_kind_not_built writes={','.join(writes) or 'none'}")
+        h = None
+        if "push" in effects:
+            # H is needed for the held push's sha; one that cannot be read
+            # fails the decision as an effect failure.
+            h = self.push_sha()
+            stage_head = self.result_head(ctx.result)
+            if stage_head != h:
+                raise ff.StageFails(f"push_head_not_stage_head {h[:12]} {stage_head[:12]}")
+        job = dict(self.job, confirmed_intent=None) if self.outbox_linked() else self.job
+        covered = ftiers._covered(job, self.paths.fdir, push_sha=h)
+        if h is not None and "push" not in covered:
+            pi = self.hold_push(new, h)
+        else:
+            tiers = self.tiers()
+            pick = None
+            for w in writes:
+                if w in covered or w not in ftiers.WRITE_KINDS:
+                    continue
+                if tiers(ftiers.WRITE_KINDS[w] or ("issueUpdate" if self.job.get("pr") else "prCreate")) == "confirm":
+                    pick = w
+                    break
+            if pick is None and set(writes) & {"assignment", "in-progress label"}:
+                pick = "assignment"
+            if pick in ("assignment", "in-progress label"):
+                iid = self.record(new, "40", "assign_label", self.assign_literal(), None, ASSIGN_KEY, True,
+                                  state=new["state"])
+                pi = {"id": iid, "kind": "assign_label", "key": list(ASSIGN_KEY)}
+            elif pick == "PR create or edit" and "push" in effects:
+                title, body = self.pr_copy(ctx)
+                kind, argv, key = self.pr_literal(new, title)
+                iid = self.record(new, "40", kind, argv, body, key, True, state=new["state"])
+                pi = {"id": iid, "kind": kind, "key": list(key)}
+            else:
+                raise refused
         for f, v in (("pending_intent", pi), ("held_result", held)):
             new[f] = v
             fields[f] = v
+
+    def hold_push(self, new, h):
+        """A held push (design-step E-16): not an outbox item. Its id
+        <job key>-40-<k> takes k from write_seq as record_job_intent does;
+        one push_held {id, sha} line and one status line, which says when
+        it is released with no confirmation (its key does not resolve to
+        confirm, so row 41k releases it at the next pass)."""
+        seq = new.get("write_seq")
+        seq = seq if isinstance(seq, int) and not isinstance(seq, bool) and seq > 0 else 0
+        name = re.compile("^" + re.escape(self.key) + r"-[0-9a-z]+-([0-9]+)\.json$")
+        found = []
+        if not self.outbox_linked():
+            try:
+                found = [int(m.group(1)) for m in (name.match(x) for x in os.listdir(os.path.join(self.jdir, "outbox")))
+                         if m]
+            except OSError:
+                found = []
+        k = 1 + max([seq] + found)
+        iid = f"{self.key}-40-{k}"
+        new["write_seq"] = k
+        branch = self.job.get("branch")
+        pi = {"id": iid, "kind": "push", "key": ["push"], "sha": h, "branch": branch}
+        jobs.append_event(self.paths, self.n, {"type": "push_held", "job": self.key, "pass": self.p.pass_id,
+                                               "id": iid, "sha": h})
+        when = f"waits for confirm {iid}" if self.tiers()("push") == "confirm" \
+            else "released at the next pass with no confirmation"
+        self.p.status("other", f"PUSH_HELD job={self.key} intent={iid} sha={h[:12]} branch={branch} {when}")
+        return pi
 
     def effect_write(self, d, new, fields):
         gh_real = ff.which_real("gh")
@@ -2736,8 +2860,14 @@ class JobPass:
             return
         if d.row not in ("41", "41e", "41k"):
             raise Refused(f"write_row_not_built row={d.row}")
+        if self.wrote:
+            return
+        self.wrote = True
         pi = self.job.get("pending_intent")
         iid = (self.ctx_args.get("intent") if d.row == "41" else (pi or {}).get("id"))
+        if isinstance(pi, dict) and pi.get("kind") == "push":
+            self.release_push(d, new, fields, pi, iid)
+            return
         lines = []
         if d.row == "41e":
             # T:41e records the observed effect; it never runs the write,
@@ -2751,13 +2881,110 @@ class JobPass:
                     (self.outbox_linked() or fgithub._valid(os.path.join(self.jdir, "outbox", f"{iid}.json"),
                                                             iid, self.key) is None):
                 raise IntentUnknown(iid)
-            fgithub.run_literal(self.paths, dict(self.job, write_seq=new.get("write_seq")), iid, gh_real,
-                                self.login(), tiers=lambda k: self.tiers()(k), lines=lines)
+            try:
+                effect = fgithub.run_literal(self.paths, dict(self.job, write_seq=new.get("write_seq")), iid,
+                                             gh_real, self.login(), tiers=lambda k: self.tiers()(k), lines=lines)
+                if isinstance(pi, dict) and pi.get("kind") in fgithub.PR_KINDS:
+                    # A released PR write takes E-15's "After the write"
+                    # steps (design-step E-16).
+                    self.after_pr_write(new, effect, self.job.get("head_sha"))
+            except ff.StageFails as e:
+                for line in lines:
+                    self.p.status("other", line)
+                self.held_failure(new, fields, iid, " ".join(str(e).split()))
+                return
         for line in lines:
             self.p.status("other", line)
         for f, v in (("confirmed_intent", iid), ("pending_intent", None), ("pending_keys", None)):
             new[f] = v
             fields[f] = v
+
+    def release_push(self, d, new, fields, pi, iid):
+        """Rows 41, 41e and 41k for a held push (design-step E-16). Row 41's
+        id must be the pending one (IntentNotPending otherwise). 41e records
+        the push the person made (the PR head is its sha) and runs no git.
+        41 and 41k: a clone HEAD that is no longer sha is refused
+        (push_head_moved) and the push stays held; otherwise push_job_branch
+        runs with expect the head of the held stage result's file (none when
+        the file or the field is missing). A PushRefused appends push_refused
+        and runs no git, and the row applies, so the replayed result meets
+        row 21f; a StageFails takes E-16's steps; a pushed line naming the
+        intent marks it sent, the push credit _covered reads."""
+        if iid != pi.get("id"):
+            raise fgithub.IntentNotPending(iid, pi.get("id"))
+        sha = pi.get("sha")
+        if d.row == "41e":
+            jobs.append_event(self.paths, self.n, {"type": "pushed", "job": self.key, "pass": self.p.pass_id,
+                                                   "sha": sha, "intent": iid, "observed": True})
+            new["head_sha"] = sha
+            new["push_pending"] = None
+        else:
+            h = self.push_sha()
+            if h != sha:
+                raise Refused(f"push_head_moved intent={iid} sha={str(sha)[:12]} head={h[:12]}")
+            try:
+                fgit.push_job_branch(self.paths.fdir, self.job, self.paths, sha, new, base_sha=self.base_sha(),
+                                     expect=self.held_head())
+            except ff.PushRefused as e:
+                jobs.append_event(self.paths, self.n, {"type": "push_refused", "job": self.key,
+                                                       "pass": self.p.pass_id, "id": iid,
+                                                       "detail": " ".join(str(e).split())})
+                self.p.status("other", f"PUSH_REFUSED job={self.key} intent={iid} {' '.join(str(e).split())}")
+            except ff.StageFails as e:
+                self.held_failure(new, fields, iid, " ".join(str(e).split()))
+                return
+            else:
+                jobs.append_event(self.paths, self.n, {"type": "pushed", "job": self.key, "pass": self.p.pass_id,
+                                                       "sha": sha, "intent": iid})
+        for f, v in (("confirmed_intent", iid), ("pending_intent", None), ("pending_keys", None)):
+            new[f] = v
+            fields[f] = v
+
+    def held_head(self):
+        """The head of the result file held_result.args.directive names, read
+        as replay() reads it, or "none" when the file or the field is missing
+        (held_result is the parked event and holds no head)."""
+        held = self.job.get("held_result")
+        did = (held.get("args") or {}).get("directive") if isinstance(held, dict) else None
+        if not isinstance(did, str) or not did or not _result_present(self.paths, self.n, did):
+            return "none"
+        return self.result_head(_read_json(_result_path(self.paths, self.n, did)))
+
+    def held_failure(self, new, fields, iid, detail):
+        """A StageFails raised while a held write is released (design-step
+        E-16), whose stored result row 40 already consumed: the release row
+        applies, and (ii) a pending stage_failed for held_result's directive
+        with args.held = iid is written unless one is there already, (iii)
+        stage_result_replaced {directive, from: "held <iid>", detail}, (iv)
+        pending_intent, held_result and confirmed_intent cleared on new, so
+        the row's replay has nothing to replay."""
+        held = self.job.get("held_result") if isinstance(self.job.get("held_result"), dict) else {}
+        did = (held.get("args") or {}).get("directive")
+        self.held_stage_failed(held, did, iid, detail)
+        for f in ("pending_intent", "held_result", "confirmed_intent", "pending_keys"):
+            new[f] = None
+            fields[f] = None
+
+    def held_stage_failed(self, held, did, iid, detail):
+        """Steps (ii) and (iii) of E-16's held case."""
+        exists = False
+        for name, rec in jobs.pending_events(self.paths, self.n):
+            if isinstance(rec, dict) and rec.get("event") == "stage_failed" \
+                    and (rec.get("args") or {}).get("held") == iid:
+                exists = True
+        if not exists:
+            self.write_held_failure(held, did, iid, detail)
+        jobs.append_event(self.paths, self.n, {"type": "stage_result_replaced", "job": self.key,
+                                               "pass": self.p.pass_id, "directive": did, "from": f"held {iid}",
+                                               "detail": detail})
+        self.p.status("other", f"STAGE_RESULT_REPLACED job={self.key} directive={did} from=held {detail}")
+
+    def write_held_failure(self, held, did, iid, detail):
+        """Step (ii) of E-16's held case: the new pending stage_failed."""
+        caller = held.get("caller") if isinstance(held.get("caller"), dict) else _me()
+        channel = held.get("channel") if isinstance(held.get("channel"), str) else "engine"
+        return jobs.store_pending(self.paths, self.n, "stage_failed", {"directive": did, "detail": detail,
+                                                                       "held": iid}, channel, caller, {})
 
     def observe_intent(self, iid, gh_real, lines):
         """Row 41e: record the pending intent's effect as found on GitHub,
@@ -2876,9 +3103,21 @@ class JobPass:
         # by the row that released the park (the replay inside apply), or by
         # the replayed decision itself.
         moved_before, self.moved = self.moved, False
-        outcome = self.decide(held["event"], held.get("channel"), held.get("caller"), args=args, facts=facts,
-                              result=result if isinstance(result, dict) else None)
-        if outcome in ("applied", "nomove", "refused"):
+        self.replaying = intent
+        try:
+            outcome = self.decide(held["event"], held.get("channel"), held.get("caller"), args=args, facts=facts,
+                                  result=result if isinstance(result, dict) else None)
+        finally:
+            self.replaying = None
+        parked = outcome == "applied" and self.job.get("state") == "waiting_operator" \
+            and isinstance(self.job.get("held_result"), dict) and isinstance(self.job.get("pending_intent"), dict)
+        if parked:
+            # The replayed decision parked again by row 40 (design-step
+            # E-16): its new held result and pending intent stay.
+            jobs.append_event(self.paths, self.n, {
+                "type": "replayed", "job": self.key, "time": ff.utc_now(), "intent": intent, "event": held["event"],
+                "args": args, "outcome": "parked", "fields": {}})
+        elif outcome in ("applied", "nomove", "refused"):
             new = dict(self.job, held_result=None, confirmed_intent=None, updated_at=ff.utc_now())
             jobs.write_job(self.paths, new)
             jobs.append_event(self.paths, self.n, {
@@ -2887,6 +3126,159 @@ class JobPass:
             self.job = new
         self.moved = moved_before or self.moved
         return outcome
+
+    # 1e push and PR handlers (design-step E-12, E-15, E-16) ------------------
+    def push_effects(self, d, ctx, new, fields, names):
+        """The push of rows 21, 30 and 34, then row 21's PR write, last of
+        the decision's handlers. Row 21 reads the engine copy J/pr/<did>.md
+        first (pr_md_invalid missing_copy before any git push or gh call).
+        The push takes its sha from main_view at the effect (design-step
+        E-12: the check inside the push and the push use one commit), with
+        expect = the head of the stage result being decided."""
+        if not any(h in names for h in CALLER_1E_PUSH):
+            return
+        copy = self.pr_copy(ctx) if "pr_write" in names else None
+        sha = None
+        if "push" in names:
+            sha = self.push_sha(fresh=True)
+            fgit.push_job_branch(self.paths.fdir, self.job, self.paths, sha, new, base_sha=self.base_sha(),
+                                 expect=self.result_head(ctx.result))
+        if "pr_write" in names:
+            self.pr_write(d, new, sha or new.get("head_sha"), copy)
+
+    def push_sha(self, fresh=False):
+        """H for this decision: the commit Context.prepush read, else (or
+        with fresh) main_view's H at this pass's B. A clone config difference
+        or a check that cannot run raises Refused (an effect failure)."""
+        if not fresh and fgit._hex_sha(self.push_head):
+            return self.push_head
+        view = fgit.main_view(self.paths.fdir, self.job, self.paths, base_sha=self.base_sha())
+        if "clone_config" in view:
+            raise Refused(f"push_head_unreadable clone_config {' '.join(str(x) for x in view['clone_config'])}")
+        self.push_head = view["head_sha"]
+        return self.push_head
+
+    @staticmethod
+    def result_head(result):
+        """The head a stage result records (the commit its stage-end checks
+        ran on, design-step E-12), or "none" when it has none."""
+        h = result.get("head") if isinstance(result, dict) else None
+        return h if fgit._hex_sha(h) else "none"
+
+    def pr_copy(self, ctx):
+        """(title, body) of the engine copy J/pr/<directive id>.md of the
+        result being decided, read with read_pr_md's checks (design-step
+        E-15 Copy). A copy that is missing, not a regular file or invalid
+        raises StageFails("pr_md_invalid missing_copy"); out/pr.md is never
+        read."""
+        import stat
+        did = (ctx.args or {}).get("directive")
+        missing = ff.StageFails("pr_md_invalid missing_copy")
+        if not isinstance(did, str) or not re.fullmatch(r"[0-9a-z_-]+", did):
+            raise missing
+        path = os.path.join(self.jdir, "pr", did + ".md")
+        try:
+            if not stat.S_ISREG(os.lstat(path).st_mode) or _linked_dir(os.path.join(self.jdir, "pr")):
+                raise missing
+            return fspec.read_pr_md(path, self.key)
+        except (Refused, OSError, ValueError) as e:
+            raise missing from e
+
+    def pr_literal(self, new, title):
+        """(kind, argv, tier key) of row 21's PR write: pr_edit of job.pr
+        (issueUpdate) when the job has a PR, else a draft pr_create
+        (prCreate) whose title is cleaned as the body is (design-step E-15)."""
+        repo = self.repo()
+        pr = new.get("pr")
+        if isinstance(pr, int) and not isinstance(pr, bool) and pr >= 1:
+            return "pr_edit", fgithub.literal_pr_edit(repo, pr), ["issueUpdate"]
+        cleaned = fgithub.clean_pr_text(title, self.n, repo)
+        return "pr_create", fgithub.literal_pr_create(repo, new.get("branch"), new.get("base"), cleaned), \
+            ["prCreate"]
+
+    def pr_write(self, d, new, h, copy):
+        """Row 21's PR create or edit (design-step E-15 "When the write
+        runs"): recorded blocking and run at once with run_recorded, then
+        "After the write". When confirmed_intent names a sent pr_create or
+        pr_edit of this job whose effect head is H, the released write was
+        this write, and nothing is recorded or run (E-16)."""
+        ci = self.job.get("confirmed_intent")
+        if isinstance(ci, str) and ci and not self.outbox_linked():
+            item = fgithub.sent_item(self.jdir, ci, self.key)
+            if isinstance(item, dict) and item.get("kind") in fgithub.PR_KINDS:
+                _changed, _body, hist = fgithub._checked(os.path.join(self.jdir, "events.jsonl"), item)
+                effect = hist.get("effect") if isinstance(hist, dict) else None
+                if isinstance(effect, dict) and effect.get("head") == h:
+                    return
+        title, body = copy
+        kind, argv, key = self.pr_literal(new, title)
+        iid = self.record(new, d.row, kind, argv, body, key, True)
+        lines = []
+        effect = fgithub.run_recorded(self.paths, new, iid, ff.which_real("gh"), self.login(),
+                                      tiers=lambda k: self.tiers()(k), lines=lines)
+        for line in lines:
+            self.p.status("other", line)
+        self.after_pr_write(new, effect, h)
+
+    def after_pr_write(self, new, effect, h):
+        """E-15 "After the write": job.pr set on new and a pr_recorded {pr,
+        head} line, both before the head check, so keep_kill keeps the PR
+        and a retried open_pr edits it; the PR head GitHub answered must be
+        the pushed commit, else StageFails("pr_head_mismatch")."""
+        pr = effect.get("pr") if isinstance(effect, dict) else None
+        head = effect.get("head") if isinstance(effect, dict) else None
+        if not isinstance(pr, int) or isinstance(pr, bool) or pr < 1:
+            raise Refused(f"pr_effect_invalid {str(effect)[:120]}")
+        new["pr"] = pr
+        jobs.append_event(self.paths, self.n, {"type": "pr_recorded", "job": self.key, "pass": self.p.pass_id,
+                                               "pr": pr, "head": head})
+        if not isinstance(h, str) or head != h:
+            raise ff.StageFails("pr_head_mismatch")
+
+    def stage_fails(self, d, ctx, detail):
+        """apply's StageFails branch, after drop_recorded and keep_kill
+        (design-step E-12, E-16). Inside replay(): E-16's held case for the
+        intent just released, and outcome nomove. For a stored stage result:
+        (i) stage_result_replaced {directive, from, detail}, (ii) a pending
+        <same 20 digits>-stage_failed.json with args.replaces, (iii) the old
+        file dropped; outcome "replaced". Anything else is an effect
+        failure."""
+        did = (ctx.args or {}).get("directive")
+        if self.replaying:
+            held = self.job.get("held_result") if isinstance(self.job.get("held_result"), dict) else {}
+            self.held_stage_failed(held, did, self.replaying, detail)
+            return "nomove"
+        name, rec = self.pending_name, self.pending_rec
+        if isinstance(name, str) and isinstance(rec, dict) and d.event == "stage_succeeded" \
+                and isinstance(did, str) and did:
+            jobs.append_event(self.paths, self.n, {"type": "stage_result_replaced", "job": self.key,
+                                                   "pass": self.p.pass_id, "directive": did, "from": name,
+                                                   "detail": detail})
+            new_rec = dict(rec, event="stage_failed",
+                           args=dict(rec.get("args") or {}, detail=detail, replaces=name))
+            try:
+                self.write_replacement(name[:20] + "-stage_failed.json", new_rec)
+            except Refused as e:
+                # The replacement cannot be written (one is there already,
+                # from a stop after step (ii)): the old file stays, and the
+                # next pass's reader drops it if the replacement names it.
+                self.p.status("other", f"EFFECT_FAILED job={self.key} row={d.row} {detail} {e}")
+                self.failed = True
+                return "failed"
+            jobs.drop_pending(self.paths, self.n, name)
+            self.p.status("other", f"STAGE_RESULT_REPLACED job={self.key} directive={did} from={name} {detail}")
+            self.failed = True
+            return "replaced"
+        self.p.status("other", f"EFFECT_FAILED job={self.key} row={d.row} {detail}")
+        self.failed = True
+        return "failed"
+
+    def write_replacement(self, name, rec):
+        """Step (ii) of E-12's replacement: the new pending file, written
+        exclusively under the name given."""
+        return jobs.store_pending(self.paths, self.n, rec["event"], rec.get("args") or {}, rec.get("channel"),
+                                  rec.get("caller"), rec.get("facts") if isinstance(rec.get("facts"), dict) else {},
+                                  comment=rec.get("comment"), name=name)
 
     def row_status_lines(self, job, row):
         if row == "43g":
@@ -2933,24 +3325,47 @@ class JobPass:
         except (fgit.GitFailed, fgit.CloneConfigChanged) as e:
             self.p.status("other", f"TERMINAL_CLEANUP_FAILED job={self.key} {e}")
 
-    def kill_current(self, new):
+    def kill_current(self, new, d=None, args=None):
         """Revoke the current directive's live lease, SIGKILL its launcher and
         kill claude's group; charge the run the launcher can no longer
         charge; record a group not confirmed gone in orphan_groups. Nothing
-        for a lease already revoked (liveness did it) or no lease."""
+        is killed for a lease already revoked (liveness did it) or no lease.
+
+        The result-in-hand rule (design-step E-12): when the decision holds
+        the current directive's result (its event is a result event whose
+        args.directive is that directive, and the result file is present),
+        the revocation writes revoked_holding_result, the state in which a
+        kept or replacement record of that result is next decided: the
+        resume_state row 40 records, else the job's state before the
+        decision. A lease already revoked that carries the marker loses it
+        when the decision does not hold the result and moves the job to
+        another state than the marker names."""
         did = self.job.get("directive")
         if not did:
             return
         lease = _read_json(_lease_path(self.paths, self.n, did))
-        if not isinstance(lease, dict) or lease.get("revoked_at") is not None:
+        if not isinstance(lease, dict):
             return
-        gone = self.revoke_and_kill(did, lease, new)
+        holds = d is not None and (d.event in RESULT_EVENTS or d.event.startswith("judge_")) \
+            and isinstance(args, dict) and args.get("directive") == did and _result_present(self.paths, self.n, did)
+        if lease.get("revoked_at") is not None:
+            mark = lease.get("revoked_holding_result")
+            if mark is not None and not holds and mark != new.get("state"):
+                lease.pop("revoked_holding_result", None)
+                _write_json(_lease_path(self.paths, self.n, did), lease, "lease")
+            return
+        marker = None
+        if holds:
+            marker = new.get("resume_state") if new.get("state") == "waiting_operator" else self.job["state"]
+        gone = self.revoke_and_kill(did, lease, new, marker)
         self.charge_lost_run(did, lease, new)
         self.group_gone = gone
         self._clone = None
 
-    def revoke_and_kill(self, did, lease, new):
+    def revoke_and_kill(self, did, lease, new, marker=None):
         lease["revoked_at"] = ff.utc_now()
+        if isinstance(marker, str):
+            lease["revoked_holding_result"] = marker
         _write_json(_lease_path(self.paths, self.n, did), lease, "lease")
         lp, ls = lease.get("launcher_pid"), lease.get("launcher_start")
         if isinstance(lp, int) and not isinstance(lp, bool) and lp > 1 and fcaller.lstart(lp) == ls:
@@ -3148,6 +3563,14 @@ class JobPass:
     # the events ----------------------------------------------------------
     def events(self):
         p = self.p
+        adopted = p.adopted.get(self.n)
+        if isinstance(adopted, str) and adopted == self.job.get("push_pending"):
+            # The PR head the sync read is the engine's own push whose job
+            # write was lost (design-step E-12).
+            self.job = dict(self.job, head_sha=adopted, push_pending=None, updated_at=ff.utc_now())
+            jobs.write_job(self.paths, self.job)
+            jobs.append_event(self.paths, self.n, {"type": "push_adopted", "job": self.key, "pass": p.pass_id,
+                                                   "sha": adopted})
         # A release whose replay did not finish (the process died between
         # the release and the replayed line, or the replay failed or was
         # blocked): replay first, then the events of event_order unless the
@@ -3287,6 +3710,26 @@ class JobPass:
                 jobs.drop_pending(self.paths, self.n, name)
                 continue
             out.setdefault(event, []).append((name, rec))
+        # A stage result a StageFails replaced (design-step E-12 Recovery):
+        # the file a stage_failed record names in args.replaces is dropped
+        # before anything is decided, but only for a record whose name has
+        # the same 20 digits and whose detail starts with a StageFails
+        # detail; any other record's args.replaces is ignored.
+        drop = set()
+        for name, rec in out.get("stage_failed", []):
+            a = rec.get("args") if isinstance(rec.get("args"), dict) else {}
+            old, detail = a.get("replaces"), a.get("detail")
+            if isinstance(old, str) and old != name and old[:20] == name[:20] and isinstance(detail, str) \
+                    and detail.split(" ", 1)[0] in STAGE_FAILS_DETAILS:
+                drop.add(old)
+        for event in list(out):
+            kept = []
+            for name, rec in out[event]:
+                if name in drop:
+                    jobs.drop_pending(self.paths, self.n, name)
+                else:
+                    kept.append((name, rec))
+            out[event] = kept
         return out
 
     def report_refused(self, did, reason, source):
@@ -3301,6 +3744,12 @@ class JobPass:
             return "not_current"
         lease = _read_json(_lease_path(self.paths, self.n, did))
         if isinstance(lease, dict) and lease.get("revoked_at") is not None:
+            # The result-in-hand rule (design-step E-12): a lease revoked by
+            # the decision that held this result passes in the state its
+            # marker names, while the result file is present.
+            if lease.get("revoked_holding_result") == self.job.get("state") \
+                    and _result_present(self.paths, self.n, did):
+                return None
             return "lease_revoked"
         return None
 
@@ -3327,8 +3776,12 @@ class JobPass:
         result = _read_json(_result_path(self.paths, self.n, args.get("directive"))) if is_result else None
         if is_result:
             self.result_lines(args.get("directive"), result)
-        outcome = self.decide(event, rec.get("channel"), rec.get("caller"), args=args, facts=facts,
-                              result=result if isinstance(result, dict) else None)
+        self.pending_name, self.pending_rec = name, rec
+        try:
+            outcome = self.decide(event, rec.get("channel"), rec.get("caller"), args=args, facts=facts,
+                                  result=result if isinstance(result, dict) else None)
+        finally:
+            self.pending_name, self.pending_rec = None, None
         if outcome in ("applied", "nomove", "refused"):
             jobs.drop_pending(self.paths, self.n, name)
 

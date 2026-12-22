@@ -797,7 +797,7 @@ REPLAYED_FIELDS = ("vouch_at", "vouch_event_id", "base", "revouched_replies", "b
                    "intake_inputs", "intake", "needs_info", "pending_keys", "pending_intent", "held_result",
                    "confirmed_intent", "branch", "goal_id", "worktree", "io_dir", "blocked_questions",
                    "spec_hash", "spec_commit", "spec_file", "spec_risk", "spec_approval", "spec_changed_unapproved",
-                   "goal_freeze", "criteria_unjudged")
+                   "goal_freeze", "criteria_unjudged", "gate")
 
 
 def _apply_fields(job, line):
@@ -858,8 +858,15 @@ def rebuild_job(paths, table, n, lines, now):
       and a replayed line clears held_result and confirmed_intent;
       commands_seen and labels_set are LOGGED_LISTS too.
     - write_seq is the largest k of the job's intent ids (_write_seq).
-    - head_sha is the last pushed line's sha or pr_recorded line's head
-      (with its pr), else null; never the clone's HEAD (carry item 1)."""
+    - head_sha is the last pushed line's sha, pr_recorded line's head
+      (with its pr) or push_adopted line's sha, else null; never the clone's
+      HEAD (carry item 1).
+    - push_pending (design-step E-12) comes from event lines only: the sha
+      of the last push_started line, cleared by a later pushed line, a later
+      stage_result_replaced line whose detail starts push_rejected, or a
+      later push_adopted line; a push_failed replacement keeps it.
+    - write_seq also counts the k of each held push id (push_held lines,
+      <key>-40-<k>), which no intent_recorded line names."""
     job, first = _start(n, lines)
     key = job["key"]
     setting_ctx = ftable.Context(setting=jobs.setting)
@@ -869,8 +876,18 @@ def rebuild_job(paths, table, n, lines, now):
     totals = dict(job.get("last_session_total") or {})
     sessions = dict(job.get("sessions") or {})
     head = None
+    push_pending = None
+    held_seq = None
+    held_id = re.compile(re.escape(key) + r"-40-([0-9]+)")
     for line in lines[first:]:
         kind = line.get("type")
+        if kind == "push_started" and isinstance(line.get("sha"), str) and SHA.match(line["sha"]):
+            push_pending = line["sha"]
+        elif kind == "stage_result_replaced" and isinstance(line.get("detail"), str) \
+                and line["detail"].split(" ", 1)[0] == "push_rejected":
+            push_pending = None
+        elif kind == "push_held" and isinstance(line.get("id"), str) and held_id.fullmatch(line["id"]):
+            held_seq = max(held_seq or 0, int(held_id.fullmatch(line["id"]).group(1)))
         if kind == "transition":
             frm, to, stay = line.get("from"), line.get("to"), bool(line.get("stay"))
             ftable.check_move(table, frm, None if stay else to, line.get("event"))
@@ -898,6 +915,10 @@ def rebuild_job(paths, table, n, lines, now):
             _apply_fields(job, line)
         elif kind == "pushed" and isinstance(line.get("sha"), str) and SHA.match(line["sha"]):
             head = line["sha"]
+            push_pending = None
+        elif kind == "push_adopted" and isinstance(line.get("sha"), str) and SHA.match(line["sha"]):
+            head = line["sha"]
+            push_pending = None
         elif kind == "pr_recorded" and isinstance(line.get("head"), str) and SHA.match(line["head"]):
             head = line["head"]
             if isinstance(line.get("pr"), int) and not isinstance(line["pr"], bool) and line["pr"] > 0:
@@ -949,7 +970,10 @@ def rebuild_job(paths, table, n, lines, now):
     # recorded with the PR, never the clone's HEAD, which may hold a commit
     # nobody pushed.
     job["head_sha"] = head
+    job["push_pending"] = push_pending
     seq = _write_seq(jdir, key, lines)
+    if held_seq is not None:
+        seq = max(seq or 0, held_seq)
     if seq is not None:
         job["write_seq"] = seq
     job["updated_at"] = now

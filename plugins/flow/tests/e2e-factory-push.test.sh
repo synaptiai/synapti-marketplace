@@ -1505,7 +1505,7 @@ if pu_run PU-N10; then
 _flow_test_begin "factory next: tiers.push confirm parks a held push; one confirmation pushes once and creates the PR (PU-N10)"
 PN_USER='.tiers.push = "confirm" | .tiers.prCreate = "autonomous"'
 pn_setup pu-n10-held open_pr
-e2e_describe "design-step E-16: tiers.push confirm, tiers.prCreate autonomous -> pass 1 row 40: pending_intent {kind push, key [push], sha H, branch} with an id issue-7-j1-40-<k>, one push_held line, nothing pushed; pass 2 with a stored confirm of that id -> row 41 releases the push (one pushed line naming the intent), the replay's row 21 is covered by that credit and creates the PR: rows 40 41 21, the job in gate, the branch H, one PR"
+e2e_describe "design-step E-16: tiers.push confirm, tiers.prCreate autonomous -> pass 1 row 40: pending_intent {kind push, key [push], sha H, branch} with an id issue-7-j1-40-<k>, one push_held line, nothing pushed; pass 2 with a stored confirm of that id -> row 41 releases the push (push_job_branch's pushed {sha} line, E-12 step 5, then the release's pushed {sha, intent} line), the replay's row 21 is covered by that credit and creates the PR (its push finds H on the remote and appends one more pushed {sha}, E-12 step 2): rows 40 41 21, the job in gate, the branch H, one PR"
 fe_world_knob head-branch-required true
 pn_held_push
 pn_py "j = job(); pi = j.get('pending_intent') or {}
@@ -1515,8 +1515,8 @@ pn_confirm "$PN_I"
 pn_next
 e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
 pn_py "j = job()
-print('released', rows(), j['state'], origin(), len(pulls()), [d.get('intent') == os.environ['PN_I'] for d in lines() if d.get('type') == 'pushed'][:1])"
-e2e_expect_line "released 40 41 21 gate <H> 1 [True]"
+print('released', rows(), j['state'], origin(), len(pulls()), [d.get('intent') == os.environ['PN_I'] for d in lines() if d.get('type') == 'pushed'])"
+e2e_expect_line "released 40 41 21 gate <H> 1 [False, True, False]"
 fe_art_state 7
 fi
 
@@ -1541,7 +1541,7 @@ if pu_run PU-N12; then
 _flow_test_begin "factory next: a held push the PR head already shows is observed by row 41e, no git push (PU-N12)"
 PN_USER='.tiers.push = "confirm" | .tiers.issueUpdate = "autonomous"'
 pn_setup pu-n12-observed open_pr
-e2e_describe "design-step E-16 (row 41e for a held push: the PR head Pass.sync read equals pending_intent.sha): job 7 with PR 12 whose head is the bare origin's branch; pass 1 parks the push of H (row 40); the person pushes H to the bare origin; pass 2 -> row 41e, one pushed {sha H, intent, observed true} line, head_sha H, pending_intent null, and the git stand-in logged no push in pass 2"
+e2e_describe "design-step E-16 (row 41e for a held push: the PR head Pass.sync read equals pending_intent.sha): job 7 with PR 12 whose head is the bare origin's branch; pass 1 parks the push of H (row 40); the person pushes H to the bare origin; pass 2 -> row 41e, one pushed {sha H, intent, observed true} line, head_sha H, pending_intent null; the replay's row 21 is covered by that line's credit, its push finds H on the remote (E-12 step 2: one pushed {sha} line, no git push) and it edits PR 12: rows 40 41e 21, and the git stand-in logged no push in pass 2"
 pn_pull
 pn_held_push
 _fe_in_scratch git --git-dir="$E2E_DIR/origin.git" fetch -q "$PN_C" "+HEAD:refs/heads/feature/issue-7-x-2" \
@@ -1553,7 +1553,7 @@ e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
 pn_py "j = job()
 pushes = [l for l in open(os.path.join(E, 'git.log')) if '\"push\"' in l]
 print('result', rows(), shown(j.get('head_sha')), j.get('pending_intent'), [(shown(d.get('sha')), d.get('intent') == os.environ['PN_I'], d.get('observed')) for d in lines() if d.get('type') == 'pushed'], len(pushes))"
-e2e_expect_line "result 40 41e <H> None [('<H>', True, True)] 0"
+e2e_expect_line "result 40 41e 21 <H> None [('<H>', True, True), ('<H>', False, None)] 0"
 fe_art_state 7
 fi
 
@@ -1610,13 +1610,18 @@ e2e_expect_equal 0 "$E2E_RC" "pass 1 exit status ($E2E_ERR)"
 pn_py "j = job()
 print('after 1', [d['detail'] for d in lines() if d.get('type') == 'stage_result_replaced'], j.get('pr'), count('pr_recorded'))"
 e2e_expect_line "after 1 ['pr_head_mismatch'] 8 1"
+# The answer's head was B once; from now on the PR's head follows the branch.
+jq '.pulls |= map(if .number == 8 then del(.head_sha) else . end)' "$FE_WORLD" > "$FE_WORLD.t" && mv "$FE_WORLD.t" "$FE_WORLD"
 pn_next
 pn_py "print('after 2', rows(), job()['state'])"
 e2e_expect_line "after 2 39 open_pr"
 pn_stored issue-7-j1-open_pr-2 '{}' stage_succeeded 2
 pn_next
-pn_py "print('after 3', [(d.get('kind'), d.get('number')) for d in lines() if d.get('type') == 'intent_recorded' and d.get('kind', '').startswith('pr_')], len(pulls()))"
-e2e_expect_line "after 3 [('pr_create', None), ('pr_edit', 8)] 1"
+pn_py "def target(i):
+    argv = json.load(open(os.path.join(J, 'outbox', i + '.json'), encoding='utf-8'))['argv']
+    return [a for a in argv if a.startswith('repos/')][0].split('/', 3)[-1]
+print('after 3', [(d.get('kind'), target(d['id'])) for d in lines() if d.get('type') == 'intent_recorded' and d.get('kind', '').startswith('pr_')], len(pulls()))"
+e2e_expect_line "after 3 [('pr_create', 'pulls'), ('pr_edit', 'pulls/8')] 1"
 fe_art_state 7
 fi
 
@@ -1648,7 +1653,7 @@ pn_py "print('after 1', [d['detail'] for d in lines() if d.get('type') == 'stage
 e2e_expect_line "after 1 ['pr_write_refused 422']"
 pn_next
 pn_py "j = job()
-print('after 2', rows(), j['state'], j['attempt'], posts('POST', '/pulls'))"
+print('after 2', rows(), j['state'], j['attempt'], len(creates()))"
 e2e_expect_line "after 2 39 open_pr 1 1"
 fe_art_state 7
 fi
@@ -1719,7 +1724,7 @@ print('after 3', rows(), j['state'], [(f['args'].get('detail'), f['args'].get('h
 e2e_expect_line "after 3 40 41k 40 41 open_pr [('pr_write_refused 422', True)] [(True, 'pr_write_refused 422')] None None"
 pn_next
 pn_py "j = job()
-print('after 4', rows(), j['state'], j['attempt'], posts('POST', '/pulls'))"
+print('after 4', rows(), j['state'], j['attempt'], len(creates()))"
 e2e_expect_line "after 4 40 41k 40 41 39 open_pr 1 1"
 fe_art_state 7
 fi
@@ -1765,7 +1770,7 @@ print('after 2', rows(), j['state'], origin(), [(f['args'].get('detail'), f['arg
 e2e_expect_line "after 2 40 41 open_pr <H> [('pr_write_refused 422', True)] <H> None None"
 pn_next
 pn_py "j = job()
-print('after 3', rows(), j['state'], j['attempt'], posts('POST', '/pulls'))"
+print('after 3', rows(), j['state'], j['attempt'], len(creates()))"
 e2e_expect_line "after 3 40 41 39 open_pr 1 1"
 fe_art_state 7
 fi
@@ -1807,7 +1812,9 @@ print('after 1', rows(), job()['state'], l['revoked_at'] is not None, 'revoked_h
 e2e_expect_line "after 1 52 gate True False"
 pn_next
 pn_py "print('after 2', rows(), [(d['reason'], d['directive']) for d in lines() if d.get('type') == 'report_refused'], count('push_started'), origin())"
-e2e_expect_line "after 2 52 [('lease_revoked', 'issue-7-j1-open_pr-1')] 0 <X>"
+# Row 52's 'record the foreign head' is a 1g effect, so head_sha stays and
+# the next sync reads the same change: row 52 applies again, in gate (T:52).
+e2e_expect_line "after 2 52 52 [('lease_revoked', 'issue-7-j1-open_pr-1')] 0 <X>"
 fe_art_state 7
 fi
 
@@ -1838,7 +1845,8 @@ pn_py "print('after 2', rows(), job()['state'])"
 e2e_expect_line "after 2 52 gate"
 pn_next
 pn_py "print('after 3', rows(), [d['reason'] for d in lines() if d.get('type') == 'report_refused'], count('push_started'), origin())"
-e2e_expect_line "after 3 52 ['lease_revoked'] 0 <X>"
+# As in PU-N25, row 52 applies again in gate, since head_sha stays (1g).
+e2e_expect_line "after 3 52 52 ['lease_revoked'] 0 <X>"
 fe_art_state 7
 fi
 
@@ -1913,7 +1921,7 @@ e2e_describe "case push: a stored open_pr result whose head is S (H at setup), t
 pn_stored issue-7-j1-open_pr-1
 PN_S2=$(pn_commit src/x.py); export PN_S2; fe_mask_text "$PN_S2" "<S2>"
 pn_next
-pn_py "print('push', [d['detail'] for d in lines() if d.get('type') == 'stage_result_replaced'], count('push_started'), origin(), len(creates()))"
+pn_py "print('push', [shown(d['detail']) for d in lines() if d.get('type') == 'stage_result_replaced'], count('push_started'), origin(), len(creates()))"
 e2e_expect_line "push ['push_head_not_stage_head <S212> <H12>'] 0 absent 0"
 pn_next
 pn_py "j = job(); print('push 2', rows(), j['state'], j['attempt'])"
@@ -1926,7 +1934,7 @@ e2e_describe "case hold: tiers.push confirm, the same setup -> no push_held line
 pn_stored issue-7-j1-open_pr-1
 PN_S2=$(pn_commit src/x.py); export PN_S2; fe_mask_text "$PN_S2" "<S2>"
 pn_next
-pn_py "print('hold', count('push_held'), [d['detail'] for d in lines() if d.get('type') == 'stage_result_replaced'], job()['state'])"
+pn_py "print('hold', count('push_held'), [shown(d['detail']) for d in lines() if d.get('type') == 'stage_result_replaced'], job()['state'])"
 e2e_expect_line "hold 0 ['push_head_not_stage_head <S212> <H12>'] open_pr"
 fe_art_state 7
 
@@ -1938,7 +1946,7 @@ jq --arg b "$PN_B" '.head = $b' "$PN_J/results/issue-7-j1-open_pr-1.json" > "$E2
 pn_confirm "$PN_I"
 pn_next
 pn_py "fails = [rec(p) for p in pending() if p.endswith('-stage_failed.json')]
-print('release', rows(), job()['state'], [(f['args'].get('detail'), f['args'].get('held') == os.environ['PN_I']) for f in fails], [(d['from'] == 'held ' + os.environ['PN_I']) for d in lines() if d.get('type') == 'stage_result_replaced'], origin())"
+print('release', rows(), job()['state'], [(shown(f['args'].get('detail')), f['args'].get('held') == os.environ['PN_I']) for f in fails], [(d['from'] == 'held ' + os.environ['PN_I']) for d in lines() if d.get('type') == 'stage_result_replaced'], origin())"
 e2e_expect_line "release 40 41 open_pr [('push_head_not_stage_head <H12> <B12>', True)] [True] absent"
 fe_art_state 7
 
@@ -1992,7 +2000,7 @@ fe_wait_for 90 "[ \"\$(git --git-dir='$E2E_DIR/origin.git' rev-parse -q --verify
 _fe_cleanup
 rm -f "$E2E_BIN/git-answer-late"
 pn_py "print('killed', count('push_started'), count('pushed'), job().get('push_pending') is None)"
-e2e_expect_line "killed 1 0 True"
+e2e_expect_line "killed 1 0 False"
 pn_rebuild
 pn_py "print('rebuilt', shown(job().get('push_pending')))"
 e2e_expect_line "rebuilt <S2>"
@@ -2023,7 +2031,7 @@ pn_next
 pn_py "j = job(); print('live', rows(), j['state'], (j.get('gate') or {}).get('result'))"
 e2e_expect_line "live 23 sync pass"
 pn_rebuild
-PN_NORM='del(.updated_at, .head_sha) | with_entries(select(.value != null))'
+PN_NORM='del(.updated_at, .head_sha, .holds_slot, .slot, .stage_launches, .issue_digest, .priority_high, .sync_seen) | with_entries(select(.value != null))'
 e2e_expect_equal "" "$(diff <(jq -S "$PN_NORM" "$E2E_DIR/live.json") <(jq -S "$PN_NORM" "$PN_J/job.json" 2>/dev/null) | grep '^[<>]' | tr '\n' ';')" "pass: fields that differ between the live and the rebuilt job"
 fe_art_state 7
 

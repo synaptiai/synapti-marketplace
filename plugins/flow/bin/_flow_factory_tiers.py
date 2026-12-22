@@ -669,54 +669,96 @@ def intent_key_not_confirm(main, base_ref, job, tiers=None, fdir=None):
     return all(tiers(k) != "confirm" for k in keys)
 
 
-def _covered(job, fdir):
+def _covered(job, fdir, push_sha=None):
     """The write kinds the sent outbox item named by job.confirmed_intent
     covers: assign_label the assignment and the in-progress label; label_add
-    of labels.inProgress the in-progress label. Nothing when there is no such
-    item, it belongs to another job, it cannot be read, no write_recorded
-    line names it, or it is not the item its intent_recorded line records
-    (an edited kind or argv): sent, kind and argv are read through the
-    GitHub writes module's sent_item, never from the editable item alone."""
-    iid = job.get("confirmed_intent")
-    if not iid or not isinstance(job.get("issue"), int):
-        return set()
-    if not re.fullmatch(r"issue-[0-9]+-j[0-9]+-[0-9a-z]+-[0-9]+", str(iid)):
-        return set()
+    of labels.inProgress the in-progress label; pr_create and pr_edit the PR
+    create or edit. Nothing when there is no such item, it belongs to another
+    job, it cannot be read, no write_recorded line names it, or it is not the
+    item its intent_recorded line records (an edited kind or argv): sent,
+    kind and argv are read through the GitHub writes module's sent_item,
+    never from the editable item alone.
+
+    The push credit (design-step E-16) does not read confirmed_intent: push
+    is covered when push_sha is the commit this decision would push and the
+    job's events.jsonl holds a pushed line whose sha is push_sha and whose
+    intent is a held push of this job (<job key>-40-<k>). push_sha None
+    covers no push."""
+    out = set()
+    if not isinstance(job.get("issue"), int):
+        return out
     try:
         # The default is the main checkout's factory directory, found from
         # the working directory; when it cannot be found nothing is covered.
         if fdir is None:
             fdir = _fdir(ff.main_checkout(), None)
     except ff.Refused:
-        return set()
+        return out
+    jdir = os.path.join(fdir, "jobs", f"issue-{job['issue']}")
+    if isinstance(push_sha, str) and push_sha and _pushed_held(jdir, job.get("key"), push_sha):
+        out.add("push")
+    iid = job.get("confirmed_intent")
+    if not iid:
+        return out
+    if not re.fullmatch(r"issue-[0-9]+-j[0-9]+-[0-9a-z]+-[0-9]+", str(iid)):
+        return out
     # Imported here, as jobs is below: no import cycle (the GitHub writes
     # module does not import this one), and only this reader needs it.
     import _flow_factory_github as github
-    item = github.sent_item(os.path.join(fdir, "jobs", f"issue-{job['issue']}"), iid, job.get("key"))
+    item = github.sent_item(jdir, iid, job.get("key"))
     if item is None:
-        return set()
+        return out
     kind = item.get("kind")
     if kind == "assign_label":
-        return {"assignment", "in-progress label"}
+        return out | {"assignment", "in-progress label"}
+    if kind in github.PR_KINDS:
+        return out | {"PR create or edit"}
     if kind == "label_add":
         import _flow_factory_jobs as jobs
         label = jobs.setting("flow.factory.labels.inProgress")
         argv = item.get("argv") if isinstance(item.get("argv"), list) else []
         if isinstance(label, str) and label and any(a == label or (isinstance(a, str) and a.endswith("=" + label))
                                                     for a in argv):
-            return {"in-progress label"}
-    return set()
+            return out | {"in-progress label"}
+    return out
 
 
-def confirm_writes(writes, job, tiers, fdir=None):
+def _pushed_held(jdir, key, sha):
+    """True when J/events.jsonl holds a pushed line for sha whose intent is a
+    held push of the job key (<key>-40-<k>). A file that cannot be read, or
+    a linked job folder or events file, gives False."""
+    if not isinstance(key, str) or not key:
+        return False
+    held = re.compile(re.escape(key) + r"-40-[0-9]+")
+    path = os.path.join(jdir, "events.jsonl")
+    try:
+        if os.path.islink(path) or os.path.islink(jdir):
+            return False
+        with open(path, encoding="utf-8") as f:
+            for raw in f:
+                try:
+                    line = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(line, dict) and line.get("type") == "pushed" and line.get("sha") == sha \
+                        and isinstance(line.get("intent"), str) and held.fullmatch(line["intent"]):
+                    return True
+    except (OSError, UnicodeDecodeError):
+        return False
+    return False
+
+
+def confirm_writes(writes, job, tiers, fdir=None, push_sha=None):
     """The keys of the given write kinds that resolve to confirm, each once,
     in the order of first use; the kinds the job's confirmed intent covers
-    are left out. ValueError for a kind the map does not hold. fdir None
-    reads the confirmed intent from the main checkout's factory directory."""
+    are left out, and push when push_sha is a commit a confirmed held push
+    already sent (design-step E-16). ValueError for a kind the map does not
+    hold. fdir None reads the confirmed intent from the main checkout's
+    factory directory."""
     for w in writes:
         if w not in WRITE_KINDS:
             raise ValueError(f"no tier key for write kind {w!r}")
-    covered = _covered(job, fdir) if writes else set()
+    covered = _covered(job, fdir, push_sha=push_sha) if writes else set()
     out = []
     for w in writes:
         if w in covered:
