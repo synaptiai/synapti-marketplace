@@ -31,6 +31,19 @@ The fixture is a JSON object with at most these keys (plan 2.11):
                    them into the directives it creates (plan 1c B7); and the
                    runner's sleep between passes, PASS_SLEEP_SECONDS of
                    _flow_factory_run, where run's loop runs (plan 1c B17)
+  hooks            {"before_effect": "<shell command>",
+                   "stop_after_replace_write": true}: test hooks the
+                   entry point installs by wrapping engine methods, so
+                   nothing under bin/ knows of them. before_effect runs the
+                   command with /bin/sh once, at the first decision of the
+                   process that decides a stage result, after choose and
+                   kill_current and before the effect handlers (the caller
+                   effects); stop_after_replace_write raises SystemExit right
+                   after JobPass.write_replacement (step (ii) of design-step
+                   E-12's replacement: the new pending stage_failed file
+                   written, the old one not yet dropped) and right after
+                   JobPass.write_held_failure (step (ii) of E-16's held case).
+                   A hook whose engine method is missing exits 2.
 Any other key, a name under timeouts other than those three, a fact
 under unbuilt or built_inputs that the seam may not give (the 1c facts
 interactive_presence, held_question, executor_can_confirm and
@@ -62,7 +75,9 @@ import argparse
 import json
 
 PROG = "engine_under_test.py"
-SEAM_KEYS = ("unbuilt", "default_unbuilt", "derived_inputs", "built_inputs", "bodies", "timeouts")
+SEAM_KEYS = ("unbuilt", "default_unbuilt", "derived_inputs", "built_inputs", "bodies", "timeouts", "hooks")
+# The test hooks (design-step W5-1): the engine methods they wrap.
+HOOK_NAMES = ("before_effect", "stop_after_replace_write")
 # The timeouts E may shorten (plan 1c B7, B17; design-step E-09).
 TIMEOUT_NAMES = ("bootstrap_seconds", "gate_run_seconds", "pass_seconds")
 
@@ -152,6 +167,18 @@ def run(argv):
         if isinstance(v, bool) or not isinstance(v, int) or v < 1:
             return _usage_error("the fixture %s: timeouts.%s is not a whole number of at least 1" % (a.fixtures, name))
 
+    hooks = fixture.pop("hooks", {})
+    if not isinstance(hooks, dict):
+        return _usage_error("the fixture %s: hooks is not an object" % a.fixtures)
+    for name in sorted(hooks):
+        if name not in HOOK_NAMES:
+            print("SEAM_REFUSED=hooks.%s provider=unknown_key" % name)
+            return 2
+    if "before_effect" in hooks and not (isinstance(hooks["before_effect"], str) and hooks["before_effect"]):
+        return _usage_error("the fixture %s: hooks.before_effect is not a command" % a.fixtures)
+    if "stop_after_replace_write" in hooks and hooks["stop_after_replace_write"] is not True:
+        return _usage_error("the fixture %s: hooks.stop_after_replace_write is not true" % a.fixtures)
+
     import _flow_factory
     import _flow_factory_table
     for m in (_flow_factory, _flow_factory_table):
@@ -179,7 +206,44 @@ def run(argv):
         import _flow_factory_run
         _flow_factory_run.PASS_SLEEP_SECONDS = timeouts["pass_seconds"]
 
+    if hooks:
+        why = _install_hooks(hooks)
+        if why:
+            return _usage_error("the fixture %s: %s" % (a.fixtures, why))
+
     return _flow_factory.main(list(a.rest))
+
+
+def _install_hooks(hooks):
+    """Wrap the engine methods the hooks name; a string saying why when a
+    method is missing, so a hook never passes silently."""
+    import subprocess
+    import _flow_factory_next as nxt
+    jp = nxt.JobPass
+    if "before_effect" in hooks:
+        if not hasattr(jp, "caller_effects"):
+            return "hooks.before_effect: JobPass.caller_effects is missing"
+        effects, fired = jp.caller_effects, []
+
+        def caller_effects(self, d, *rest, **kw):
+            if not fired and (d.event in nxt.RESULT_EVENTS or d.event.startswith("judge_")):
+                fired.append(True)
+                subprocess.run(["/bin/sh", "-c", hooks["before_effect"]], stdin=subprocess.DEVNULL, check=False)
+            return effects(self, d, *rest, **kw)
+        jp.caller_effects = caller_effects
+    if "stop_after_replace_write" in hooks:
+        for name in ("write_replacement", "write_held_failure"):
+            if not hasattr(jp, name):
+                return "hooks.stop_after_replace_write: JobPass.%s is missing" % name
+            jp_method = getattr(jp, name)
+
+            def stopping(self, *args, _m=jp_method, _name=name, **kw):
+                _m(self, *args, **kw)
+                sys.stderr.write("HOOK_STOP after %s\n" % _name)
+                sys.stderr.flush()
+                raise SystemExit(9)
+            setattr(jp, name, stopping)
+    return None
 
 
 if __name__ == "__main__":

@@ -6,7 +6,8 @@
 # (bin/_flow_factory_pr_text.py), the outbox kinds pr_create and pr_edit,
 # run_recorded and the look-first of both kinds, run in isolation through
 # fe_py against the stateful gh stand-in, whose bare origin sits beside the
-# world file. Later tasks add the push and the rows that make these writes.
+# world file. The last part runs `next` for the rows that push and write the
+# PR (PU-N, PU-R); its own list of ways it can be wrong comes with it.
 #
 # Ways it can be wrong, written down before the code:
 #   PU1  the 60,000-character cut of clean_post is applied to the PR body,
@@ -998,6 +999,1046 @@ e2e_expect_line "same returned"
 e2e_expect_line "origin after same H"
 e2e_expect_line "protected PushRefused push_refused protected CODEOWNERS"
 e2e_expect_line "origin after protected H"
+fi
+
+# ---------------------------------------------------------------- the push and PR effects in next
+
+# Rows 21, 30, 34, 40, 41, 41e and 41k with the push and the PR write
+# (design-step E-12 failures and the result-in-hand rule, E-13, E-15 "When
+# the write runs" and "After the write", E-16; spec.md risk-map rows "the job
+# write around a push", "the pre-push check in seamed tests", "a held push
+# and its confirmation credit", "which commit the push credit covers", "which
+# write row 40 holds when only the PR write is confirm", "which rows row 40
+# may hold a push for", "the lease of a result kept or replaced by a leaving
+# row", "a stage failure raised while a held write is released", "a confirm
+# that names another intent", "adoption of an existing PR", "a PR write
+# GitHub refused", "rebuild after a push", "where row 21 reads the PR text",
+# "the commit pushed after a stage" and "the pr_edit look-first"). Every
+# scenario runs `next` through the test entry point E with a seam that gives
+# only the 1f and 1g facts, so the 1e facts and the pre-push check are
+# computed for real, against the local bare origin and the gh world.
+#
+# Ways it can be wrong, written down before the code:
+#   PN1  a leaving row (21, 30, 34, 40) revokes the lease of the result it
+#        applies, so a kept or replaced result is dropped as lease_revoked
+#        next pass and the stage is launched again with no attempt counted
+#   PN2  the result-in-hand marker is written for a decision that does not
+#        hold the result (row 52, a cancel), or names no state, or names the
+#        row's to state, or stays after a later leaving row, so a stale
+#        result is decided in the state a head change moved the job to
+#   PN3  a StageFails is an ordinary effect failure (the same result decided
+#        every pass), or is decided twice after a crash between the new
+#        pending file and the old one's removal, or args.replaces is honoured
+#        on any record and drops an unrelated file
+#   PN4  apply's final write or keep_kill puts the old head_sha back after a
+#        push landed, so the next sync reads the engine's own push as foreign
+#   PN5  a push with no answer is counted as a stage failure
+#   PN6  the push credit is read from confirmed_intent (lost at the next
+#        confirmation) or compared with job.head_sha (covers a later commit)
+#   PN7  row 40 holds a push for a row with no push effect, or holds the PR
+#        write first when only prCreate is confirm, so its release names a
+#        branch the remote lacks
+#   PN8  the replay clears the second park's held result, or sends a second
+#        PR write after a released one
+#   PN9  a StageFails during a release is lost, left parked in
+#        waiting_operator, or decided twice
+#   PN10 a confirm naming another intent releases the held push
+#   PN11 a missing engine copy J/pr/<did>.md is answered by reading out/pr.md
+#   PN12 the push takes the clone's HEAD with nothing binding it to the stage
+#        result's head; a held push's release reads head from held_result
+#   PN13 rebuild drops push_pending or the gate field
+#   PN14 the 4xx StageFails rule reaches the assign_label release
+#
+# Every expected row, field and count below is written from the design-step
+# or spec.md entry named in each scenario's description; none comes from the
+# engine's output.
+
+export PN_SENTENCE="The only check this branch could not change is the base-branch gate command list (\`gate.commands\`); every other check, including this job's acceptance evidence, was written by the job's own worker."
+
+# pn_setup <name> <state> [job edits] — a main checkout whose base commit B
+# holds a.txt and .claude/settings.flow.json with gate command `true`; its
+# local bare origin; a probe record; a world with issue 7 (gh answers from
+# the world, engine login flow-e2e-engine); the factory enabled with a sync
+# every pass and PN_USER (a jq expression) applied to the user settings; a
+# state.json whose usage pause runs to 2099, so phase C launches nothing
+# (decisions and the drain still run); job issue-7-j1 in <state> (vouched,
+# intake risk low, round 1, then the edits) with its clone one commit (b.txt)
+# ahead of B, H. Sets PN_F, PN_J, PN_C, PN_MAIN, PN_B, PN_H, PN_FIX (a seam
+# with only default_unbuilt false).
+pn_setup() {
+  fe_new "$1"
+  e2e_repo main
+  mkdir -p "$E2E_REPO/.claude"
+  printf '%s\n' '{"flow": {"factory": {"gate": {"commands": ["true"]}}}}' > "$E2E_REPO/.claude/settings.flow.json"
+  _fe_in_scratch sh -c 'printf "one\n" > a.txt && git add -A && git commit -q -m base' \
+    || _e2e_result fail "pn_setup: the base commit"
+  PN_F=$(fe_factory_dir)
+  mkdir -p "$PN_F" && printf '*\n' > "$PN_F/.gitignore"
+  fe_origin_local
+  fe_record
+  fe_world_new flow-e2e-engine flow-e2e/scratch
+  fe_gh --version 'gh version 2.101.0 (2026-09-15)'
+  fe_world_issue 7 "Add a port setting" "The service needs a port setting."
+  fe_enable
+  pn_user '.flow.factory.syncIntervalSeconds = 0'
+  # PN_USER applies to this scenario only.
+  [ -n "${PN_USER:-}" ] && pn_user "$PN_USER"
+  PN_USER=""
+  fe_job 7 "$2" "d['vouch_at'] = '2026-11-16T00:00:00Z'
+d['intake'] = {'risk': 'low', 'surfaces': [], 'scope': 's'}
+d['round'] = 1; d['build_started'] = True
+${3:-}"
+  fe_job_clone 7
+  PN_MAIN=$(cd "$E2E_REPO" && pwd -P)
+  PN_J="$PN_F/jobs/issue-7"
+  PN_C=$(jq -r .worktree "$PN_J/job.json")
+  _fe_in_scratch sh -c 'cd "$1" && printf "two\n" > b.txt && git add b.txt && git commit -q -m work' _ "$PN_C" \
+    || _e2e_result fail "pn_setup: the clone's commit"
+  PN_B=$(_fe_in_scratch git rev-parse refs/remotes/origin/main)
+  PN_H=$(pn_cgit rev-parse HEAD)
+  fe_mask_text "$PN_B" "<B>"
+  fe_mask_text "$PN_H" "<H>"
+  printf '%s\n' '{"apiVersion": "flow.synapti.ai/v1", "kind": "FlowFactoryState", "last_sync_at": null, "env_recheck_at": null, "env_failed_check": null, "paused_until": "2099-01-01T00:00:00Z", "pass_seq": 0}' > "$PN_F/state.json"
+  printf '%s\n' '{"default_unbuilt": false}' > "$E2E_DIR/seam.json"
+  PN_FIX="$E2E_DIR/seam.json"
+  export PN_F PN_C PN_B PN_H
+}
+
+# pn_user <jq expression> — apply it to the scratch user settings file.
+pn_user() {
+  local f="$E2E_HOME/.claude/settings.flow.json" cur='{}'
+  [ -f "$f" ] && cur=$(cat "$f")
+  e2e_user_settings "$(printf '%s' "$cur" | jq -c "$1")"
+}
+
+# pn_cgit <git arguments> — git in the job clone, in the scratch environment.
+pn_cgit() { _fe_in_scratch git -C "$PN_C" "$@"; }
+
+# pn_commit <path> [text] [message] — a commit in the clone adding the file;
+# prints the new HEAD.
+pn_commit() {
+  mkdir -p "$PN_C/$(dirname "$1")"
+  printf '%s\n' "${2:-x}" > "$PN_C/$1"
+  pn_cgit add -f -- "$1" >/dev/null && pn_cgit commit -q -m "${3:-more}" >/dev/null \
+    || _e2e_result fail "pn_commit: $1 in the clone"
+  pn_cgit rev-parse HEAD
+}
+
+# pn_seam <jq expression> — edit the scenario's seam fixture.
+pn_seam() { jq -c "$1" "$PN_FIX" > "$PN_FIX.t" && mv "$PN_FIX.t" "$PN_FIX"; }
+
+# pn_next — one headless next pass through E.
+pn_next() { fe_e "$PN_FIX" next --executor headless; }
+
+# pn_job <jq expression> — edit job.json.
+pn_job() { jq "$1" "$PN_J/job.json" > "$PN_J/job.json.t" && mv "$PN_J/job.json.t" "$PN_J/job.json"; }
+
+# pn_pr_md — the engine's copy of out/pr.md a finished launcher's open_pr
+# check leaves (E-15 Copy): the marker, the title, a blank line, the body
+# with `Closes #7`.
+pn_pr_md() {
+  printf '<!-- factory-pr job=issue-7-j1 -->\n# Add a port setting\n\nAdd the port setting.\n\nCloses #7\n'
+}
+
+# pn_stored <directive id> [result fields JSON] [event] [digits] — the
+# directive as the job's current one (a worker directive, or an engine
+# directive for prepare and gate), its result as the launcher writes it
+# (outcome completed and event stage_succeeded unless the fields say
+# otherwise; head = the clone's HEAD now unless the fields give one), the
+# lease a finished launcher leaves (revoked_at null, a launcher and child
+# that have exited, a heartbeat in the past: the fixture form of NX25), the
+# stored result event as <digits, default 1>-<event>.json, and for an
+# open_pr directive the engine copy J/pr/<did>.md unless PN_NO_COPY is set.
+pn_stored() {
+  local did="$1" ev="${3:-stage_succeeded}" dead head
+  fe_directive "$did" "d['kind'] = 'directive' if d['stage'] in ('gate', 'prepare', 'sync') else d['kind']
+if d['kind'] == 'directive':
+    d['session_id'] = None; d['prompt_template'] = None; d['allowed_tools'] = None; d['timeout_seconds'] = 7200
+d['started_at'] = '2026-11-16T00:00:00Z'"
+  pn_job ".directive = \"$did\" | .holds_slot = true | .slot = 0"
+  mkdir -p "$PN_J/results" "$PN_J/pending" "$PN_J/round-1"
+  head=$(pn_cgit rev-parse HEAD)
+  jq -n --arg d "$did" --arg h "$head" --argjson x "${2:-{\}}" '{directive: $d, outcome: "completed",
+    written_at: "2026-11-16T00:00:00Z", event: "stage_succeeded", session_id: null, num_turns: null,
+    api_error_status: null, is_error: null, permission_denials: null, terminal_reason: null,
+    charged_usd: null, charge_basis: null, total_cost_usd: null, since_last_usd: null, head: $h} + $x
+    | with_entries(select(.value != "@absent"))' > "$PN_J/results/$did.json"
+  if [ "$(jq -r '.gate | type' "$PN_J/results/$did.json")" = object ]; then
+    jq '.gate' "$PN_J/results/$did.json" > "$PN_J/round-1/gate-$(jq -r .gate.head_sha "$PN_J/results/$did.json").json"
+  fi
+  dead=$(_fe_in_scratch sh -c 'echo $$')
+  jq -n --arg d "$did" --argjson p "$dead" '{directive: $d, kind: "worker", host: "h", launcher_pid: $p,
+    launcher_start: "Mon Nov 16 00:00:00 2026", started_at: "2026-11-16T00:00:00Z",
+    heartbeat_at: "2026-11-16T00:00:00Z", child_pid: $p, child_pgid: $p, child_start: null, revoked_at: null}' \
+    > "$PN_J/directives/$did.lease.json"
+  case "$did" in *-gate-*|*-prepare-*|*-sync-*)
+    jq '.kind = "directive"' "$PN_J/directives/$did.lease.json" > "$PN_J/directives/$did.lease.json.t" \
+      && mv "$PN_J/directives/$did.lease.json.t" "$PN_J/directives/$did.lease.json" ;;
+  esac
+  jq -n --arg e "$ev" --arg d "$did" '{event: $e, args: {directive: $d}, channel: "launcher",
+    caller: {pid: 4242, start: "Mon Nov 16 00:00:00 2026", ancestry: [4242, 1]}, facts: {},
+    raised_at: "2026-11-16T00:00:00Z"}' > "$PN_J/pending/$(printf '%020d' "${4:-1}")-$ev.json"
+  case "$did" in *-open_pr-*)
+    if [ -z "${PN_NO_COPY:-}" ]; then mkdir -p "$PN_J/pr" && pn_pr_md > "$PN_J/pr/$did.md"; fi ;;
+  esac
+}
+
+# pn_confirm <intent id> [digits] — a stored person_confirm naming it, as
+# the confirm subcommand stores one from a terminal.
+pn_confirm() {
+  jq -n --arg i "$1" '{event: "person_confirm", args: {intent: $i}, channel: "terminal",
+    caller: {pid: 4242, start: "Mon Nov 16 00:00:00 2026", ancestry: [4242, 1]},
+    facts: {unvouched_session_action: false}, raised_at: "2026-11-16T00:00:00Z"}' \
+    > "$PN_J/pending/$(printf '%020d' "${2:-9}")-person_confirm.json"
+}
+
+# pn_foreign — a commit on B that the job lacks, pushed with plain git onto
+# the bare origin's job branch; its SHA in PN_X, masked as <X>.
+pn_foreign() {
+  _fe_in_scratch sh -c 'git checkout -q -b side && printf "f\n" > foreign.txt && git add foreign.txt \
+    && git commit -q -m foreign && git push -q origin side:refs/heads/feature/issue-7-x-2 && git checkout -q main' \
+    || _e2e_result fail "pn_foreign: the foreign commit on the bare origin's job branch"
+  PN_X=$(_fe_in_scratch git rev-parse side)
+  fe_mask_text "$PN_X" "<X>"
+  export PN_X
+}
+
+# pn_pull — PR 12 on the job branch in the world (its head the bare origin's
+# branch), and job.pr 12.
+pn_pull() {
+  fe_world_pull 12 feature/issue-7-x-2 flow-e2e-engine write "the PR"
+  pn_job '.pr = 12'
+}
+
+# The inspector every next scenario reads its outcome with; it prints, never
+# decides. SHAs show as <B>, <H>, <X> and <S2>, their first 12 hex as <B12>
+# and so on.
+read -r -d '' PN_PRE <<'PY' || true
+import sys
+sys.dont_write_bytecode = True
+import json, os, subprocess
+F, C, E = os.environ['PN_F'], os.environ['PN_C'], os.environ['E2E_DIR']
+J = os.path.join(F, 'jobs', 'issue-7')
+ORIGIN = os.path.join(E, 'origin.git')
+BRANCH = 'feature/issue-7-x-2'
+NAMES = {}
+for k in ('PN_B', 'PN_H', 'PN_X', 'PN_S2'):
+    v = os.environ.get(k)
+    if v:
+        NAMES[v] = '<%s>' % k[3:]
+def shown(t):
+    t = str(t)
+    for sha, label in NAMES.items():
+        t = t.replace(sha, label).replace(sha[:12], label[:-1] + '12>')
+    return t
+def lines():
+    path = os.path.join(J, 'events.jsonl')
+    if not os.path.exists(path):
+        return []
+    return [json.loads(x) for x in open(path, encoding='utf-8').read().splitlines() if x.strip()]
+def ev(*types):
+    out = []
+    for d in lines():
+        if d.get('type') in types:
+            out.append(shown(json.dumps({k: d[k] for k in sorted(d) if k not in ('time', 'pass', 'job')},
+                                        sort_keys=True)))
+    return out
+def count(t):
+    return sum(1 for d in lines() if d.get('type') == t)
+def rows():
+    return ' '.join(d.get('row') for d in lines() if d.get('type') == 'transition'
+                    and not str(d.get('row')).startswith('66'))
+def job():
+    return json.load(open(os.path.join(J, 'job.json'), encoding='utf-8'))
+def origin():
+    r = subprocess.run(['/usr/bin/env', 'git', '--git-dir', ORIGIN, 'rev-parse', '-q', '--verify',
+                        'refs/heads/' + BRANCH], capture_output=True, text=True)
+    return shown(r.stdout.strip()) if r.returncode == 0 else 'absent'
+def world():
+    return json.load(open(os.environ['FE_WORLD'], encoding='utf-8'))
+def pulls():
+    return world().get('pulls') or []
+def posts(method, path_part):
+    return sum(1 for p in world().get('posts') or [] if p.get('method') == method and path_part in p.get('path', ''))
+def creates():
+    path = os.path.join(os.path.dirname(os.environ['FE_WORLD']), 'pulls-create.jsonl')
+    return [json.loads(x) for x in open(path, encoding='utf-8')] if os.path.exists(path) else []
+def pending():
+    d = os.path.join(J, 'pending')
+    return sorted(os.listdir(d)) if os.path.isdir(d) else []
+def lease(did):
+    return json.load(open(os.path.join(J, 'directives', did + '.lease.json'), encoding='utf-8'))
+def rec(name):
+    return json.load(open(os.path.join(J, 'pending', name), encoding='utf-8'))
+PY
+
+# pn_py <statements> — fe_py with PN_PRE first.
+pn_py() { fe_py "$PN_PRE
+$1"; }
+
+# pn_hook_commit <path> — a script that commits the file in the clone, for
+# the seam's hooks.before_effect.
+pn_hook_commit() {
+  printf '#!/bin/sh\ncd "%s" || exit 1\nmkdir -p "$(dirname "%s")"\nprintf "x\\n" > "%s"\ngit add -f -- "%s" && git -c user.name=w -c user.email=w@example.invalid commit -q -m hook\n' \
+    "$PN_C" "$1" "$1" "$1" > "$E2E_DIR/hook.sh"
+  chmod +x "$E2E_DIR/hook.sh"
+  printf '%s' "$E2E_DIR/hook.sh"
+}
+
+if pu_run PU-N1; then
+_flow_test_begin "factory next: row 21 pushes H once and creates one draft PR from J/pr/<did>.md (PU-N1)"
+pn_setup pu-n1-push open_pr
+e2e_describe "design-step E-12, E-15: job 7 in open_pr, a stored open_pr stage_succeeded (head H) with its finished-launcher lease and the engine copy J/pr/<did>.md; no seam value for prepush_fails; the world's head-branch-required knob set; one next pass -> row 21: the bare origin's job branch is H, one draft PR 8 (one above issue 7) whose body is the marker naming the recorded pr_create intent, a blank line, the copy's body (lines 4 on), a blank line and the fixed sentence; job.pr 8, head_sha H, push_pending null, one pr_recorded {pr: 8, head: H} line"
+fe_world_knob head-branch-required true
+pn_stored issue-7-j1-open_pr-1
+pn_next
+e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
+pn_py "j = job()
+print('rows', rows(), 'state', j['state'])
+print('origin', origin())
+ids = [d['id'] for d in lines() if d.get('type') == 'intent_recorded' and d.get('kind') == 'pr_create']
+print('pr_create intents', len(ids))
+want = '<!-- FLOW_FACTORY job=issue-7-j1 event=%s -->\n\nAdd the port setting.\n\nCloses #7\n\n\n' % (ids[0] if ids else '?') + os.environ['PN_SENTENCE']
+ps = pulls()
+print('pulls', [(p['number'], p.get('draft'), p.get('title'), p.get('body') == want) for p in ps])
+print('job', j.get('pr'), shown(j.get('head_sha')), j.get('push_pending'))
+print('pr_recorded', ev('pr_recorded'))
+print('creates', [c.get('head_present') for c in creates()])"
+e2e_expect_line "rows 21 state gate"
+e2e_expect_line "origin <H>"
+e2e_expect_line "pr_create intents 1"
+e2e_expect_line "pulls [(8, True, 'Add a port setting', True)]"
+e2e_expect_line "job 8 <H> None"
+e2e_expect_line "pr_recorded ['{\"head\": \"<H>\", \"pr\": 8, \"type\": \"pr_recorded\"}']"
+e2e_expect_line "creates [True]"
+fe_art_state 7
+fi
+
+if pu_run PU-N2; then
+_flow_test_begin "factory next: a committed workflow file takes row 21f, nothing pushed, no PR (PU-N2)"
+pn_setup pu-n2-protected open_pr
+e2e_describe "design-step E-13, T row 21f: as PU-N1, the clone's HEAD adds .github/workflows/x.yml (the stored result's head) -> row 21f, needs_human, reason protected, the bare origin's job branch absent, no PR"
+pn_commit .github/workflows/x.yml "on: push" >/dev/null
+pn_stored issue-7-j1-open_pr-1
+pn_next
+e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
+pn_py "j = job()
+print('rows', rows(), j['state'], j.get('reason'))
+print('origin', origin(), 'pulls', len(pulls()))"
+e2e_expect_line "rows 21f needs_human protected"
+e2e_expect_line "origin absent pulls 0"
+fe_art_state 7
+fi
+
+if pu_run PU-N3; then
+_flow_test_begin "factory next: a protected commit landing between choose and the push is refused inside the push; the next pass takes 21f (PU-N3)"
+pn_setup pu-n3-between open_pr
+e2e_describe "design-step E-13 (the second check right before git) and E-12 'PushRefused is an ordinary effect failure': as PU-N1, the seam's hooks.before_effect commits CODEOWNERS in the clone after choose and before the effects -> EFFECT_FAILED for row 21 naming push_refused, nothing pushed, the stored result kept; pass 2 with no hook -> row 21f"
+pn_stored issue-7-j1-open_pr-1
+pn_seam ".hooks.before_effect = \"$(pn_hook_commit CODEOWNERS)\""
+pn_next
+e2e_expect_equal 0 "$E2E_RC" "pass 1 exit status ($E2E_ERR)"
+e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -c 'EFFECT_FAILED job=issue-7-j1 row=21 push_refused protected CODEOWNERS')" "the EFFECT_FAILED line"
+pn_py "print('after 1', repr(rows()), job()['state'], origin(), pending())"
+e2e_expect_line "after 1 '' open_pr absent ['00000000000000000001-stage_succeeded.json']"
+pn_seam 'del(.hooks)'
+pn_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+pn_py "print('after 2', rows(), job()['state'], origin())"
+e2e_expect_line "after 2 21f needs_human absent"
+fe_art_state 7
+fi
+
+if pu_run PU-N4; then
+_flow_test_begin "factory next: a non-fast-forward push replaces the stored result with a stage_failed, decided once next pass (PU-N4)"
+pn_setup pu-n4-rejected open_pr
+e2e_describe "design-step E-12 'Failures': the bare origin's job branch holds a commit X the job lacks; a stored open_pr stage_succeeded -> pass 1: one stage_result_replaced line {directive, from: 00000000000000000001-stage_succeeded.json, detail push_rejected ...}, J/pending holds only 00000000000000000001-stage_failed.json whose args.replaces names the old file and whose args.detail starts push_rejected, the branch still X; pass 2: row 39, attempt 1, in open_pr"
+pn_foreign
+pn_stored issue-7-j1-open_pr-1
+pn_next
+e2e_expect_equal 0 "$E2E_RC" "pass 1 exit status ($E2E_ERR)"
+pn_py "print('replaced', [(d['directive'], d['from'], d['detail'].split(' ')[0]) for d in lines() if d.get('type') == 'stage_result_replaced'])
+print('pending', pending())
+r = rec('00000000000000000001-stage_failed.json') if '00000000000000000001-stage_failed.json' in pending() else {}
+a = r.get('args') or {}
+print('record', r.get('event'), a.get('directive'), a.get('replaces'), str(a.get('detail')).split(' ')[0])
+print('origin', origin(), 'rows', repr(rows()))"
+e2e_expect_line "replaced [('issue-7-j1-open_pr-1', '00000000000000000001-stage_succeeded.json', 'push_rejected')]"
+e2e_expect_line "pending ['00000000000000000001-stage_failed.json']"
+e2e_expect_line "record stage_failed issue-7-j1-open_pr-1 00000000000000000001-stage_succeeded.json push_rejected"
+e2e_expect_line "origin <X> rows ''"
+pn_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+pn_py "j = job()
+print('after 2', rows(), j['state'], j['attempt'], pending())"
+e2e_expect_line "after 2 39 open_pr 1 []"
+fe_art_state 7
+fi
+
+if pu_run PU-N5; then
+_flow_test_begin "factory next: a stop between the new stage_failed file and the old file's removal decides it once (PU-N5)"
+pn_setup pu-n5-stop open_pr
+e2e_describe "design-step E-12 'Recovery': as PU-N4 with the seam's hooks.stop_after_replace_write, which ends the pass right after step (ii) -> both pending files present; pass 2 with no hook drops the old file (named by the new one's args.replaces) before deciding, and decides the stage_failed once: row 39, attempt 1, one stage_result_replaced line in all"
+pn_foreign
+pn_stored issue-7-j1-open_pr-1
+pn_seam '.hooks.stop_after_replace_write = true'
+pn_next
+pn_py "print('stopped', pending())"
+e2e_expect_line "stopped ['00000000000000000001-stage_failed.json', '00000000000000000001-stage_succeeded.json']"
+pn_seam 'del(.hooks)'
+pn_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+pn_py "j = job()
+print('after 2', rows(), j['state'], j['attempt'], pending(), count('stage_result_replaced'))"
+e2e_expect_line "after 2 39 open_pr 1 [] 1"
+fe_art_state 7
+fi
+
+if pu_run PU-N5b; then
+_flow_test_begin "factory next: args.replaces is honoured only on a StageFails stage_failed of the same digits (PU-N5b)"
+# Source: design-step E-12 'Recovery' (the reader honours args.replaces only
+# on a stage_failed record whose file name has the same 20 digits as the named
+# file and whose detail starts with a StageFails detail).
+for PN_CASE in "digits|2|push_rejected x" "detail|1|worker_error x"; do
+  IFS='|' read -r PN_N PN_D PN_DETAIL <<< "$PN_CASE"
+  pn_setup "pu-n5b-$PN_N" open_pr
+  e2e_describe "a stored open_pr stage_succeeded A (00000000000000000001-stage_succeeded.json); a pending stage_failed at digits $PN_D whose args.replaces names A and whose detail is '$PN_DETAIL' -> A is kept and decided: row 21 applies"
+  fe_world_knob head-branch-required true
+  pn_stored issue-7-j1-open_pr-1
+  jq -n --arg d "$PN_DETAIL" '{event: "stage_failed", args: {directive: "issue-7-j1-open_pr-1", detail: $d,
+    replaces: "00000000000000000001-stage_succeeded.json"}, channel: "launcher",
+    caller: {pid: 4242, start: "Mon Nov 16 00:00:00 2026", ancestry: [4242, 1]}, facts: {},
+    raised_at: "2026-11-16T00:00:00Z"}' > "$PN_J/pending/$(printf '%020d' "$PN_D")-stage_failed.json"
+  pn_next
+  e2e_expect_equal 0 "$E2E_RC" "$PN_N: next exit status ($E2E_ERR)"
+  pn_py "print('$PN_N', rows(), job()['state'], origin())"
+  e2e_expect_line "$PN_N 21 gate <H>"
+  fe_art_state 7
+done
+fi
+
+if pu_run PU-N6; then
+_flow_test_begin "factory next: a PR write that fails after the push keeps head_sha on disk, and the next pass records no foreign change (PU-N6)"
+pn_setup pu-n6-keep open_pr
+e2e_describe "design-step E-12 (keep_kill keeps head_sha, push_pending and pr): the world's answer-status-once 502 on the create -> pass 1: EFFECT_FAILED write_failed, the push landed (branch H), job.json head_sha H and push_pending null on disk, the result kept; pass 2 -> row 21 with no git push of its own (ls-remote finds H), one PR, no row 52"
+fe_world_knob head-branch-required true
+fe_world_knob answer-status-once 502
+pn_stored issue-7-j1-open_pr-1
+pn_next
+e2e_expect_equal 0 "$E2E_RC" "pass 1 exit status ($E2E_ERR)"
+e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -c 'EFFECT_FAILED job=issue-7-j1 row=21 write_failed')" "the EFFECT_FAILED line"
+pn_py "j = job()
+print('after 1', j['state'], origin(), shown(j.get('head_sha')), j.get('push_pending'), len(pulls()))"
+e2e_expect_line "after 1 open_pr <H> <H> None 0"
+pn_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+pn_py "j = job()
+print('after 2', rows(), j['state'], j.get('pr'), len(pulls()), count('push_started'))"
+e2e_expect_line "after 2 21 gate 8 1 1"
+fe_art_state 7
+fi
+
+if pu_run PU-N7; then
+_flow_test_begin "factory next: a sync reading the PR head equal to push_pending adopts it, no row 52 (PU-N7)"
+pn_setup pu-n7-adopt gate
+e2e_describe "design-step E-12 (Pass.sync treats a PR head equal to push_pending as the engine's own push): job 7 in gate with PR 12, head_sha B, push_pending H (a crash after the push), the bare origin's job branch H -> one pass: no row 52, head_sha H, push_pending null, one push_adopted {sha: H} line"
+pn_pull
+_fe_in_scratch git --git-dir="$E2E_DIR/origin.git" fetch -q "$PN_C" "+HEAD:refs/heads/feature/issue-7-x-2" \
+  || _e2e_result fail "the clone's HEAD on the bare origin"
+pn_job ".head_sha = \"$PN_B\" | .push_pending = \"$PN_H\""
+pn_next
+e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
+pn_py "j = job()
+print('result', repr(rows()), shown(j.get('head_sha')), j.get('push_pending'), ev('push_adopted'))"
+e2e_expect_line "result '' <H> None ['{\"sha\": \"<H>\", \"type\": \"push_adopted\"}']"
+fe_art_state 7
+fi
+
+if pu_run PU-N8; then
+_flow_test_begin "factory next: a create whose answer was lost is adopted by the replay; one PR (PU-N8)"
+pn_setup pu-n8-lost open_pr
+e2e_describe "design-step E-15 'Look first for pr_create': the world's drop-answer-once on the create -> pass 1 EFFECT_FAILED write_failed (the PR exists in the world); pass 2 -> row 21, the PR adopted: one PR, one POST to pulls, job.pr 8"
+fe_world_knob head-branch-required true
+fe_world_knob drop-answer-once true
+pn_stored issue-7-j1-open_pr-1
+pn_next
+e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -c 'EFFECT_FAILED job=issue-7-j1 row=21 write_failed')" "the EFFECT_FAILED line"
+pn_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+pn_py "j = job()
+print('result', rows(), j['state'], j.get('pr'), len(pulls()), posts('POST', '/pulls'))"
+e2e_expect_line "result 21 gate 8 1 1"
+fe_art_state 7
+fi
+
+if pu_run PU-N9; then
+_flow_test_begin "factory next: a pr_edit whose answer was lost is not sent twice (PU-N9)"
+pn_setup pu-n9-edit open_pr
+e2e_describe "design-step E-15 'Look first for pr_edit': job 7 with PR 12 (head the bare origin's branch); the world's drop-answer-once on the PATCH -> pass 1 EFFECT_FAILED write_failed; pass 2 -> row 21, the edit counted sent: exactly one PATCH of pulls/12 in the world, and the PR body's line 1 marker names the first pr_edit intent"
+pn_pull
+fe_world_knob drop-answer-once true
+pn_stored issue-7-j1-open_pr-1
+pn_next
+e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -c 'EFFECT_FAILED job=issue-7-j1 row=21 write_failed')" "the EFFECT_FAILED line"
+pn_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+pn_py "ids = [d['id'] for d in lines() if d.get('type') == 'intent_recorded' and d.get('kind') == 'pr_edit']
+body = [p for p in pulls() if p['number'] == 12][0]['body']
+print('result', rows(), job()['state'], posts('PATCH', '/pulls/12'), len(ids), body.split(chr(10))[0] == '<!-- FLOW_FACTORY job=issue-7-j1 event=%s -->' % ids[0])"
+e2e_expect_line "result 21 gate 1 2 True"
+fe_art_state 7
+fi
+
+# pn_held_push — pass 1 of a held push: tiers.push confirm in PN_USER is the
+# caller's; a stored open_pr result; one pass -> row 40. Prints nothing;
+# sets PN_I to the held intent's id.
+pn_held_push() {
+  pn_stored issue-7-j1-open_pr-1
+  pn_next
+  e2e_expect_equal 0 "$E2E_RC" "the parking pass's exit status ($E2E_ERR)"
+  PN_I=$(jq -r '.pending_intent.id // empty' "$PN_J/job.json")
+  export PN_I
+}
+
+if pu_run PU-N10; then
+_flow_test_begin "factory next: tiers.push confirm parks a held push; one confirmation pushes once and creates the PR (PU-N10)"
+PN_USER='.tiers.push = "confirm" | .tiers.prCreate = "autonomous"'
+pn_setup pu-n10-held open_pr
+e2e_describe "design-step E-16: tiers.push confirm, tiers.prCreate autonomous -> pass 1 row 40: pending_intent {kind push, key [push], sha H, branch} with an id issue-7-j1-40-<k>, one push_held line, nothing pushed; pass 2 with a stored confirm of that id -> row 41 releases the push (one pushed line naming the intent), the replay's row 21 is covered by that credit and creates the PR: rows 40 41 21, the job in gate, the branch H, one PR"
+fe_world_knob head-branch-required true
+pn_held_push
+pn_py "j = job(); pi = j.get('pending_intent') or {}
+print('parked', rows(), j['state'], pi.get('kind'), pi.get('key'), shown(pi.get('sha')), pi.get('branch'), origin(), count('push_held'))"
+e2e_expect_line "parked 40 waiting_operator push ['push'] <H> feature/issue-7-x-2 absent 1"
+pn_confirm "$PN_I"
+pn_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+pn_py "j = job()
+print('released', rows(), j['state'], origin(), len(pulls()), [d.get('intent') == os.environ['PN_I'] for d in lines() if d.get('type') == 'pushed'][:1])"
+e2e_expect_line "released 40 41 21 gate <H> 1 [True]"
+fe_art_state 7
+fi
+
+if pu_run PU-N11; then
+_flow_test_begin "factory next: a held push released with a protected commit runs no git and the replay meets row 21f (PU-N11)"
+PN_USER='.tiers.push = "confirm" | .tiers.prCreate = "autonomous"'
+pn_setup pu-n11-protected open_pr
+e2e_describe "design-step E-13, E-16 and spec.md 'the pre-push check in seamed tests': H adds CODEOWNERS; pass 1 under a seam giving prepush_fails false parks the push (row 40); pass 2, the seam with no prepush_fails and a stored confirm -> the release's own check refuses (one push_refused line), row 41 applies and the replay's real pre-push check gives row 21f: rows 40 41 21f, needs_human, nothing pushed"
+pn_commit CODEOWNERS '* @x' >/dev/null
+pn_seam '.derived_inputs.prepush_fails = false'
+pn_held_push
+pn_seam 'del(.derived_inputs)'
+pn_confirm "$PN_I"
+pn_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+pn_py "print('result', rows(), job()['state'], origin(), count('push_refused'))"
+e2e_expect_line "result 40 41 21f needs_human absent 1"
+fe_art_state 7
+fi
+
+if pu_run PU-N12; then
+_flow_test_begin "factory next: a held push the PR head already shows is observed by row 41e, no git push (PU-N12)"
+PN_USER='.tiers.push = "confirm" | .tiers.issueUpdate = "autonomous"'
+pn_setup pu-n12-observed open_pr
+e2e_describe "design-step E-16 (row 41e for a held push: the PR head Pass.sync read equals pending_intent.sha): job 7 with PR 12 whose head is the bare origin's branch; pass 1 parks the push of H (row 40); the person pushes H to the bare origin; pass 2 -> row 41e, one pushed {sha H, intent, observed true} line, head_sha H, pending_intent null, and the git stand-in logged no push in pass 2"
+pn_pull
+pn_held_push
+_fe_in_scratch git --git-dir="$E2E_DIR/origin.git" fetch -q "$PN_C" "+HEAD:refs/heads/feature/issue-7-x-2" \
+  || _e2e_result fail "the person's push of H"
+cp "$FE_FIXTURES/bin/git" "$E2E_BIN/git"
+printf '%s\n' "$E2E_DIR/git.log" > "$E2E_BIN/git-log"
+pn_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+pn_py "j = job()
+pushes = [l for l in open(os.path.join(E, 'git.log')) if '\"push\"' in l]
+print('result', rows(), shown(j.get('head_sha')), j.get('pending_intent'), [(shown(d.get('sha')), d.get('intent') == os.environ['PN_I'], d.get('observed')) for d in lines() if d.get('type') == 'pushed'], len(pushes))"
+e2e_expect_line "result 40 41e <H> None [('<H>', True, True)] 0"
+fe_art_state 7
+fi
+
+if pu_run PU-N13; then
+_flow_test_begin "factory next: a confirmation after the clone HEAD moved pushes nothing and stays held (PU-N13)"
+PN_USER='.tiers.push = "confirm"'
+pn_setup pu-n13-moved open_pr
+e2e_describe "design-step E-16 (a confirm whose clone HEAD is no longer sha is refused push_head_moved): pass 1 parks the push of H; a new commit in the clone; pass 2 with a stored confirm -> a line naming push_head_moved, the job still waiting_operator holding the push of H, the bare origin's branch absent"
+pn_held_push
+pn_commit src/z.py >/dev/null
+pn_confirm "$PN_I"
+pn_next
+e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -c 'push_head_moved')" "the push_head_moved line"
+pn_py "j = job()
+print('result', rows(), j['state'], j['pending_intent']['kind'], shown(j['pending_intent']['sha']), origin())"
+e2e_expect_line "result 40 waiting_operator push <H> absent"
+fe_art_state 7
+fi
+
+if pu_run PU-N14; then
+_flow_test_begin "factory next: push and prCreate both confirm ask twice, once per write, and end with one push and one PR (PU-N14)"
+PN_USER='.tiers.push = "confirm" | .tiers.prCreate = "confirm"'
+pn_setup pu-n14-twice open_pr
+e2e_describe "design-step E-16: pass 1 parks the push (row 40); pass 2 confirms it -> row 41, the replay's row 21 is covered for the push by the pushed line's credit and parks again for the PR create (row 40, pending_intent kind pr_create, held_result kept); pass 3 confirms the create -> row 41 runs it, the replay's row 21 records no second PR write: rows 40 41 40 41 21, the job in gate, one git push on the stand-in's log, one PR, no PATCH, job.pr 8, one pr_recorded line, held_result null"
+fe_world_knob head-branch-required true
+cp "$FE_FIXTURES/bin/git" "$E2E_BIN/git"
+printf '%s\n' "$E2E_DIR/git.log" > "$E2E_BIN/git-log"
+pn_held_push
+pn_confirm "$PN_I"
+pn_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+pn_py "j = job(); pi = j.get('pending_intent') or {}
+print('second park', rows(), j['state'], pi.get('kind'), isinstance(j.get('held_result'), dict))"
+e2e_expect_line "second park 40 41 40 waiting_operator pr_create True"
+pn_confirm "$(jq -r .pending_intent.id "$PN_J/job.json")" 10
+pn_next
+e2e_expect_equal 0 "$E2E_RC" "pass 3 exit status ($E2E_ERR)"
+pn_py "j = job()
+pushes = [l for l in open(os.path.join(E, 'git.log')) if '\"push\", \"--porcelain\"' in l]
+print('result', rows(), j['state'], len(pushes), len(pulls()), posts('PATCH', '/pulls'), j.get('pr'), count('pr_recorded'), j.get('held_result'))"
+e2e_expect_line "result 40 41 40 41 21 gate 1 1 0 8 1 None"
+fe_art_state 7
+fi
+
+if pu_run PU-N15; then
+_flow_test_begin "factory next: a PR whose head is not the pushed commit fails the stage and keeps job.pr; the retry edits that PR (PU-N15)"
+pn_setup pu-n15-mismatch open_pr
+e2e_describe "design-step E-15 'After the write': the world's create-head-once set to B -> pass 1: StageFails pr_head_mismatch replaces the result (one stage_result_replaced line), job.pr 8 kept on disk with one pr_recorded line; pass 2 -> row 39; a new stored open_pr result (open_pr-2) -> pass 3 records a pr_edit of PR 8, and the world holds one PR"
+fe_world_knob head-branch-required true
+fe_world_knob create-head-once "\"$PN_B\""
+pn_stored issue-7-j1-open_pr-1
+pn_next
+e2e_expect_equal 0 "$E2E_RC" "pass 1 exit status ($E2E_ERR)"
+pn_py "j = job()
+print('after 1', [d['detail'] for d in lines() if d.get('type') == 'stage_result_replaced'], j.get('pr'), count('pr_recorded'))"
+e2e_expect_line "after 1 ['pr_head_mismatch'] 8 1"
+pn_next
+pn_py "print('after 2', rows(), job()['state'])"
+e2e_expect_line "after 2 39 open_pr"
+pn_stored issue-7-j1-open_pr-2 '{}' stage_succeeded 2
+pn_next
+pn_py "print('after 3', [(d.get('kind'), d.get('number')) for d in lines() if d.get('type') == 'intent_recorded' and d.get('kind', '').startswith('pr_')], len(pulls()))"
+e2e_expect_line "after 3 [('pr_create', None), ('pr_edit', 8)] 1"
+fe_art_state 7
+fi
+
+if pu_run PU-N16; then
+_flow_test_begin "factory next: a confirm naming another intent releases nothing and leaves the push held (PU-N16)"
+PN_USER='.tiers.push = "confirm"'
+pn_setup pu-n16-other open_pr
+e2e_describe "design-step E-16 (row 41's id must equal pending_intent.id, else IntentNotPending, refused and dropped as for a held outbox write; NX28's refusal line): pass 1 parks the push; pass 2 with a stored confirm of issue-7-j1-40-99 -> exit 3, INTENT_NOT_PENDING=issue-7-j1-40-99 pending=<the held id>, the confirm dropped, still held, nothing pushed"
+pn_held_push
+pn_confirm issue-7-j1-40-99
+pn_next
+e2e_expect_equal 3 "$E2E_RC" "pass 2 exit status (a refusal)"
+e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -c "INTENT_NOT_PENDING=issue-7-j1-40-99 pending=$PN_I")" "the refusal line"
+pn_py "j = job()
+print('result', rows(), j['state'], j['pending_intent']['kind'], origin(), [p for p in pending() if 'person_confirm' in p])"
+e2e_expect_line "result 40 waiting_operator push absent []"
+fe_art_state 7
+fi
+
+if pu_run PU-N18; then
+_flow_test_begin "factory next: a create GitHub refuses with 422 fails the stage once, no POST every pass (PU-N18)"
+pn_setup pu-n18-refused open_pr
+e2e_describe "design-step E-15 'When the write runs': the world's answer-status-once 422 on the create -> pass 1: one stage_result_replaced line with detail pr_write_refused 422; pass 2 -> row 39, attempt 1; the world saw one POST to pulls"
+fe_world_knob head-branch-required true
+fe_world_knob answer-status-once 422
+pn_stored issue-7-j1-open_pr-1
+pn_next
+pn_py "print('after 1', [d['detail'] for d in lines() if d.get('type') == 'stage_result_replaced'])"
+e2e_expect_line "after 1 ['pr_write_refused 422']"
+pn_next
+pn_py "j = job()
+print('after 2', rows(), j['state'], j['attempt'], posts('POST', '/pulls'))"
+e2e_expect_line "after 2 39 open_pr 1 1"
+fe_art_state 7
+fi
+
+if pu_run PU-N19; then
+_flow_test_begin "factory next: the push credit covers only the commit confirmed; a rework commit parks again (PU-N19)"
+PN_USER='.tiers.push = "confirm" | .tiers.prCreate = "autonomous"'
+pn_setup pu-n19-credit open_pr
+e2e_describe "design-step E-16 (the credit is a pushed line naming a row-40 intent whose sha is the commit this decision would push, never job.head_sha): pass 1 and 2 as PU-N10 (the job in gate, the branch H); the job then in rework with a stored rework stage_succeeded at a new commit S2 -> row 40 parks again with a held push of S2, the branch still H"
+fe_world_knob head-branch-required true
+pn_held_push
+pn_confirm "$PN_I"
+pn_next
+pn_py "print('confirmed', rows(), job()['state'])"
+e2e_expect_line "confirmed 40 41 21 gate"
+PN_S2=$(pn_commit src/rework.py)
+export PN_S2
+fe_mask_text "$PN_S2" "<S2>"
+pn_job '.state = "rework"'
+pn_stored issue-7-j1-rework-1 '{}' stage_succeeded 11
+pn_next
+e2e_expect_equal 0 "$E2E_RC" "pass 3 exit status ($E2E_ERR)"
+pn_py "j = job(); pi = j.get('pending_intent') or {}
+print('result', rows(), j['state'], pi.get('kind'), shown(pi.get('sha')), origin())"
+e2e_expect_line "result 40 41 21 40 waiting_operator push <S2> <H>"
+fe_art_state 7
+fi
+
+if pu_run PU-N20; then
+_flow_test_begin "factory next: with only prCreate confirm the push is held first and released by 41k, then the PR asks once (PU-N20)"
+PN_USER='.tiers.push = "journal" | .tiers.prCreate = "confirm"'
+pn_setup pu-n20-order open_pr
+e2e_describe "design-step E-16: tiers.push journal, tiers.prCreate confirm -> pass 1 row 40 holds the push, and its line says it is released at the next pass with no confirmation; pass 2 -> row 41k releases it with no confirm and the replay parks for the PR create (row 40); pass 3 confirms it -> row 41: one push, made before the PR (pulls-create.jsonl holds one line, head_present true), one PR, no PATCH, the job in gate"
+fe_world_knob head-branch-required true
+pn_held_push
+e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -c "PUSH_HELD job=issue-7-j1 intent=$PN_I .*released at the next pass with no confirmation")" "the hold's line"
+pn_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+pn_py "j = job(); pi = j.get('pending_intent') or {}
+print('after 2', rows(), j['state'], pi.get('kind'), origin())"
+e2e_expect_line "after 2 40 41k 40 waiting_operator pr_create <H>"
+pn_confirm "$(jq -r .pending_intent.id "$PN_J/job.json")" 10
+pn_next
+e2e_expect_equal 0 "$E2E_RC" "pass 3 exit status ($E2E_ERR)"
+pn_py "j = job()
+print('result', rows(), j['state'], [c.get('head_present') for c in creates()], len(pulls()), posts('PATCH', '/pulls'))"
+e2e_expect_line "result 40 41k 40 41 21 gate [True] 1 0"
+fe_art_state 7
+fi
+
+if pu_run PU-N21; then
+_flow_test_begin "factory next: a held create GitHub refuses fails the stage through the release, decided once (PU-N21)"
+PN_USER='.tiers.push = "autonomous" | .tiers.prCreate = "confirm"'
+pn_setup pu-n21-release open_pr
+e2e_describe "design-step E-16 (a StageFails raised while a held write is released): as PU-N20 to the second park; the world's answer-status-once 422; pass 3 confirms the create -> row 41 applies (the job in open_pr), one pending stage_failed with detail pr_write_refused 422 and args.held naming the create's intent, one stage_result_replaced line from 'held <id>', pending_intent and held_result null; pass 4 decides it once -> row 39, attempt 1; the world saw one POST to pulls"
+fe_world_knob head-branch-required true
+pn_held_push
+pn_next
+PN_I2=$(jq -r .pending_intent.id "$PN_J/job.json")
+export PN_I2
+fe_world_knob answer-status-once 422
+pn_confirm "$PN_I2" 10
+pn_next
+e2e_expect_equal 0 "$E2E_RC" "pass 3 exit status ($E2E_ERR)"
+pn_py "j = job()
+fails = [rec(p) for p in pending() if p.endswith('-stage_failed.json')]
+print('after 3', rows(), j['state'], [(f['args'].get('detail'), f['args'].get('held') == os.environ['PN_I2']) for f in fails], [(d['from'] == 'held ' + os.environ['PN_I2'], d['detail']) for d in lines() if d.get('type') == 'stage_result_replaced'], j.get('pending_intent'), j.get('held_result'))"
+e2e_expect_line "after 3 40 41k 40 41 open_pr [('pr_write_refused 422', True)] [(True, 'pr_write_refused 422')] None None"
+pn_next
+pn_py "j = job()
+print('after 4', rows(), j['state'], j['attempt'], posts('POST', '/pulls'))"
+e2e_expect_line "after 4 40 41k 40 41 39 open_pr 1 1"
+fe_art_state 7
+fi
+
+if pu_run PU-N22; then
+_flow_test_begin "factory next: a held push rejected at its release, the pass stopped and run again, gives one stage_failed (PU-N22)"
+PN_USER='.tiers.push = "confirm"'
+pn_setup pu-n22-rejected open_pr
+e2e_describe "design-step E-16 steps (ii) and the args.held check: pass 1 parks the push; a foreign commit X on the bare origin's job branch; pass 2 confirms it under hooks.stop_after_replace_write (the pass ends right after the new pending file); the pass run again -> the release row applies, exactly one pending stage_failed with detail push_rejected; pass 4 decides it once -> row 39, attempt 1; the branch still X"
+pn_held_push
+pn_foreign
+pn_confirm "$PN_I"
+pn_seam '.hooks.stop_after_replace_write = true'
+pn_next
+pn_seam 'del(.hooks)'
+pn_next
+e2e_expect_equal 0 "$E2E_RC" "the run again's exit status ($E2E_ERR)"
+pn_py "j = job()
+fails = [rec(p) for p in pending() if p.endswith('-stage_failed.json')]
+print('after rerun', rows(), j['state'], [str(f['args'].get('detail')).split(' ')[0] for f in fails], origin())"
+e2e_expect_line "after rerun 40 41 open_pr ['push_rejected'] <X>"
+pn_next
+pn_py "j = job()
+print('after 4', rows(), j['state'], j['attempt'], origin())"
+e2e_expect_line "after 4 40 41 39 open_pr 1 <X>"
+fe_art_state 7
+fi
+
+if pu_run PU-N23; then
+_flow_test_begin "factory next: the replay's create refused after a released push gives one stage_failed and keeps head_sha (PU-N23)"
+PN_USER='.tiers.push = "confirm" | .tiers.prCreate = "autonomous"'
+pn_setup pu-n23-replay open_pr
+e2e_describe "design-step E-16 (a StageFails inside replay()): pass 1 parks the push; the world's answer-status-once 422; pass 2 confirms -> the push lands, row 41 applies, the replayed row 21's create is refused: one pending stage_failed with detail pr_write_refused 422 and args.held naming the released intent, head_sha H on disk, held_result and confirmed_intent null; pass 3 decides it once in open_pr -> row 39, attempt 1; one POST"
+fe_world_knob head-branch-required true
+pn_held_push
+fe_world_knob answer-status-once 422
+pn_confirm "$PN_I"
+pn_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+pn_py "j = job()
+fails = [rec(p) for p in pending() if p.endswith('-stage_failed.json')]
+print('after 2', rows(), j['state'], origin(), [(f['args'].get('detail'), f['args'].get('held') == os.environ['PN_I']) for f in fails], shown(j.get('head_sha')), j.get('held_result'), j.get('confirmed_intent'))"
+e2e_expect_line "after 2 40 41 open_pr <H> [('pr_write_refused 422', True)] <H> None None"
+pn_next
+pn_py "j = job()
+print('after 3', rows(), j['state'], j['attempt'], posts('POST', '/pulls'))"
+e2e_expect_line "after 3 40 41 39 open_pr 1 1"
+fe_art_state 7
+fi
+
+if pu_run PU-N24; then
+_flow_test_begin "factory next: a push with no answer keeps the result and its marked lease, and lands once git answers (PU-N24)"
+PN_USER='.flow.factory.nextBudgetSeconds = 150'
+pn_setup pu-n24-no-answer open_pr
+e2e_describe "design-step E-12 (no answer is an ordinary effect failure, the result kept; the result-in-hand marker): the git stand-in's git-no-answer lists push (fgit.git's default 60 s limit); pass 1 and pass 2 -> EFFECT_FAILED ... push_failed no_answer, the stored stage_succeeded kept, no stage_result_replaced line, no report_refused line, the lease's revoked_holding_result open_pr; the knob removed, pass 3 -> row 21, the branch H"
+fe_world_knob head-branch-required true
+cp "$FE_FIXTURES/bin/git" "$E2E_BIN/git"
+printf 'push\n' > "$E2E_BIN/git-no-answer"
+pn_stored issue-7-j1-open_pr-1
+for PN_K in 1 2; do
+  pn_next
+  e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -c 'EFFECT_FAILED job=issue-7-j1 row=21 push_failed no_answer')" "pass $PN_K: the EFFECT_FAILED line"
+  pn_py "print('after $PN_K', repr(rows()), pending(), count('stage_result_replaced'), count('report_refused'), lease('issue-7-j1-open_pr-1').get('revoked_holding_result'))"
+  e2e_expect_line "after $PN_K '' ['00000000000000000001-stage_succeeded.json'] 0 0 open_pr"
+done
+rm -f "$E2E_BIN/git-no-answer"
+pn_next
+e2e_expect_equal 0 "$E2E_RC" "pass 3 exit status ($E2E_ERR)"
+pn_py "print('after 3', rows(), job()['state'], origin())"
+e2e_expect_line "after 3 21 gate <H>"
+fe_art_state 7
+fi
+
+if pu_run PU-N25; then
+_flow_test_begin "factory next: a head change applied before the result revokes the lease without the marker; the result is dropped (PU-N25)"
+pn_setup pu-n25-stale open_pr
+e2e_describe "design-step E-12 (the result-in-hand rule is limited to the decision that holds the result): job 7 in open_pr with PR 12 and head_sha H; a stored open_pr stage_succeeded; a foreign commit X on the bare origin's job branch, which the PR follows -> pass 1: row 52 (github_change comes first), the lease revoked with no revoked_holding_result; pass 2: the result dropped as report_refused lease_revoked, never decided in gate, nothing pushed"
+pn_pull
+pn_job ".head_sha = \"$PN_H\""
+pn_stored issue-7-j1-open_pr-1
+pn_foreign
+pn_next
+pn_py "l = lease('issue-7-j1-open_pr-1')
+print('after 1', rows(), job()['state'], l['revoked_at'] is not None, 'revoked_holding_result' in l)"
+e2e_expect_line "after 1 52 gate True False"
+pn_next
+pn_py "print('after 2', rows(), [(d['reason'], d['directive']) for d in lines() if d.get('type') == 'report_refused'], count('push_started'), origin())"
+e2e_expect_line "after 2 52 [('lease_revoked', 'issue-7-j1-open_pr-1')] 0 <X>"
+fe_art_state 7
+fi
+
+# pn_marked <name> — PU-N25b and PU-N25c's first two passes: job 7 in
+# open_pr with PR 12 and head_sha H, a stored open_pr result; pass 1 under
+# hooks.before_effect committing CODEOWNERS (row 21's push refused, the
+# result kept); a foreign commit X on the job branch; pass 2.
+pn_marked() {
+  pn_setup "$1" open_pr
+  pn_pull
+  pn_job ".head_sha = \"$PN_H\""
+  pn_stored issue-7-j1-open_pr-1
+  pn_seam ".hooks.before_effect = \"$(pn_hook_commit CODEOWNERS)\""
+  pn_next
+  pn_seam 'del(.hooks)'
+  pn_py "l = lease('issue-7-j1-open_pr-1')
+print('after 1', repr(rows()), l['revoked_at'] is not None, l.get('revoked_holding_result'))"
+  e2e_expect_line "after 1 '' True open_pr"
+  pn_foreign
+  pn_next
+}
+
+if pu_run PU-N25b; then
+_flow_test_begin "factory next: a marked lease loses its marker at row 52, so the kept result is not decided in gate (PU-N25b)"
+e2e_describe "design-step E-12 (the marker names a state; a later leaving row that does not hold the result removes it): pass 1 as PU-N3 keeps the result with the lease marked open_pr; a foreign commit; pass 2 -> row 52; pass 3 -> the result dropped as report_refused lease_revoked, no push_started line, the branch still X"
+pn_marked pu-n25b-marked
+pn_py "print('after 2', rows(), job()['state'])"
+e2e_expect_line "after 2 52 gate"
+pn_next
+pn_py "print('after 3', rows(), [d['reason'] for d in lines() if d.get('type') == 'report_refused'], count('push_started'), origin())"
+e2e_expect_line "after 3 52 ['lease_revoked'] 0 <X>"
+fe_art_state 7
+fi
+
+if pu_run PU-N25c; then
+_flow_test_begin "factory next: row 52 removes revoked_holding_result from an already revoked lease (PU-N25c)"
+e2e_describe "design-step E-12: PU-N25b to its pass 2 -> the lease file has no revoked_holding_result key"
+pn_marked pu-n25c-unmarked
+pn_py "l = lease('issue-7-j1-open_pr-1')
+print('after 2', rows(), l['revoked_at'] is not None, 'revoked_holding_result' in l)"
+e2e_expect_line "after 2 52 True False"
+fe_art_state 7
+fi
+
+if pu_run PU-N26; then
+_flow_test_begin "factory next: row 40 holds no push for row 27, which lists push in writes without the push effect (PU-N26)"
+PN_USER='.tiers.push = "confirm"'
+pn_setup pu-n26-no-effect review
+e2e_describe "design-step E-16 (a row that lists push in writes without the push effect keeps today's refusal): the seam gives the 1f facts (ledger_passes true, every other unbuilt fact false); a stored review stage_succeeded that row 27 decides -> EFFECT_FAILED ... intent_kind_not_built, no push_held line, nothing pushed, the result kept"
+pn_seam '.unbuilt = {"*": {"ledger_passes": true}}'
+pn_stored issue-7-j1-review-1
+pn_next
+e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -c 'EFFECT_FAILED job=issue-7-j1 row=40 intent_kind_not_built')" "the EFFECT_FAILED line"
+pn_py "print('result', repr(rows()), job()['state'], count('push_held'), origin(), pending())"
+e2e_expect_line "result '' review 0 absent ['00000000000000000001-stage_succeeded.json']"
+fe_art_state 7
+fi
+
+if pu_run PU-N27; then
+_flow_test_begin "factory next: a 422 on a released assign_label stays an effect failure (PU-N27)"
+PN_USER='.tiers.issueAssign = "confirm"'
+pn_setup pu-n27-assign prepare
+e2e_describe "design-step E-15 (the 4xx rule of run_recorded is for pr_create and pr_edit only): a stored prepare stage_succeeded parks by row 40 with a held assign_label; the world's answer-status-once 422; one confirmation -> EFFECT_FAILED ... write_failed, the job still waiting_operator with pending_intent unchanged, no stage_failed pending file, no stage_result_replaced line"
+pn_stored issue-7-j1-prepare-1
+pn_next
+PN_I=$(jq -r '.pending_intent.id // empty' "$PN_J/job.json")
+pn_py "print('parked', rows(), job()['state'], (job().get('pending_intent') or {}).get('kind'))"
+e2e_expect_line "parked 40 waiting_operator assign_label"
+fe_world_knob answer-status-once 422
+pn_confirm "$PN_I"
+pn_next
+e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -c 'EFFECT_FAILED job=issue-7-j1 row=41 write_failed')" "the EFFECT_FAILED line"
+pn_py "j = job()
+print('result', rows(), j['state'], j['pending_intent']['id'] == '$PN_I', [p for p in pending() if 'stage_failed' in p], count('stage_result_replaced'))"
+e2e_expect_line "result 40 waiting_operator True [] 0"
+fe_art_state 7
+fi
+
+if pu_run PU-N28; then
+_flow_test_begin "factory next: a missing engine copy fails the stage before any push; out/pr.md is never read (PU-N28)"
+pn_setup pu-n28-copy open_pr
+e2e_describe "design-step E-15 Copy and spec.md 'where row 21 reads the PR text': a stored open_pr stage_succeeded with no J/pr/<did>.md and a valid out/pr.md in the job's io folder -> one stage_result_replaced line with detail pr_md_invalid missing_copy, no push_started line, the branch absent, no create in the world; pass 2 -> row 39, attempt 1"
+fe_world_knob head-branch-required true
+PN_NO_COPY=1 pn_stored issue-7-j1-open_pr-1
+pn_pr_md > "$(jq -r .io_dir "$PN_J/job.json")/out/pr.md"
+pn_next
+pn_py "print('after 1', [d['detail'] for d in lines() if d.get('type') == 'stage_result_replaced'], count('push_started'), origin(), len(creates()))"
+e2e_expect_line "after 1 ['pr_md_invalid missing_copy'] 0 absent 0"
+pn_next
+pn_py "j = job()
+print('after 2', rows(), j['state'], j['attempt'])"
+e2e_expect_line "after 2 39 open_pr 1"
+fe_art_state 7
+fi
+
+if pu_run PU-N29; then
+_flow_test_begin "factory next: the pushed commit must be the stage result's head, at the push, the hold and the release (PU-N29)"
+# Source: design-step E-12 step 1 (expect) and E-16 (effect_hold compares H
+# with the result's head before it holds; the release reads head from the
+# result file held_result names); spec.md 'the commit pushed after a stage'.
+pn_setup pu-n29-push open_pr
+e2e_describe "case push: a stored open_pr result whose head is S (H at setup), then a plain commit S2 adding src/x.py -> one stage_result_replaced with detail push_head_not_stage_head <S212> <H12>, no push_started, the branch absent, no create; pass 2 -> row 39, attempt 1"
+pn_stored issue-7-j1-open_pr-1
+PN_S2=$(pn_commit src/x.py); export PN_S2; fe_mask_text "$PN_S2" "<S2>"
+pn_next
+pn_py "print('push', [d['detail'] for d in lines() if d.get('type') == 'stage_result_replaced'], count('push_started'), origin(), len(creates()))"
+e2e_expect_line "push ['push_head_not_stage_head <S212> <H12>'] 0 absent 0"
+pn_next
+pn_py "j = job(); print('push 2', rows(), j['state'], j['attempt'])"
+e2e_expect_line "push 2 39 open_pr 1"
+fe_art_state 7
+
+PN_USER='.tiers.push = "confirm"'
+pn_setup pu-n29-hold open_pr
+e2e_describe "case hold: tiers.push confirm, the same setup -> no push_held line, the same stage_result_replaced (the comparison runs before the hold)"
+pn_stored issue-7-j1-open_pr-1
+PN_S2=$(pn_commit src/x.py); export PN_S2; fe_mask_text "$PN_S2" "<S2>"
+pn_next
+pn_py "print('hold', count('push_held'), [d['detail'] for d in lines() if d.get('type') == 'stage_result_replaced'], job()['state'])"
+e2e_expect_line "hold 0 ['push_head_not_stage_head <S212> <H12>'] open_pr"
+fe_art_state 7
+
+PN_USER='.tiers.push = "confirm"'
+pn_setup pu-n29-release open_pr
+e2e_describe "case release: tiers.push confirm, a result whose head is H -> row 40 holds the push; the result file's head rewritten to B (H's parent); one confirmation -> the release fails push_head_not_stage_head <H12> <B12>: one pending stage_failed with args.held, one stage_result_replaced from 'held <id>', the branch absent"
+pn_held_push
+jq --arg b "$PN_B" '.head = $b' "$PN_J/results/issue-7-j1-open_pr-1.json" > "$E2E_DIR/r.t" && mv "$E2E_DIR/r.t" "$PN_J/results/issue-7-j1-open_pr-1.json"
+pn_confirm "$PN_I"
+pn_next
+pn_py "fails = [rec(p) for p in pending() if p.endswith('-stage_failed.json')]
+print('release', rows(), job()['state'], [(f['args'].get('detail'), f['args'].get('held') == os.environ['PN_I']) for f in fails], [(d['from'] == 'held ' + os.environ['PN_I']) for d in lines() if d.get('type') == 'stage_result_replaced'], origin())"
+e2e_expect_line "release 40 41 open_pr [('push_head_not_stage_head <H12> <B12>', True)] [True] absent"
+fe_art_state 7
+
+pn_setup pu-n29-stop open_pr
+e2e_describe "case stop: the push case's setup, pass 1 under hooks.stop_after_replace_write, then run again -> the old stage_succeeded dropped, exactly one stage_failed with detail push_head_not_stage_head <S212> <H12> decided (row 39, attempt 1), no push_started"
+pn_stored issue-7-j1-open_pr-1
+PN_S2=$(pn_commit src/x.py); export PN_S2; fe_mask_text "$PN_S2" "<S2>"
+pn_seam '.hooks.stop_after_replace_write = true'
+pn_next
+pn_seam 'del(.hooks)'
+pn_next
+pn_py "j = job(); print('stop', rows(), j['state'], j['attempt'], pending(), count('push_started'), count('stage_result_replaced'))"
+e2e_expect_line "stop 39 open_pr 1 [] 0 1"
+fe_art_state 7
+fi
+
+# pn_created — a created line for the job as it is now, so rebuild starts
+# from it (the person suite's ps_created form).
+pn_created() {
+  jq -c --arg to "$1" '{type: "created", job: .key, time: "2026-11-16T00:00:00Z", pass: "p1", row: "1",
+    event: "issue_labelled", from: null, to: $to, stay: false, effects_applied: [], effects_deferred: [],
+    attempt: 0, channel: "engine", caller: {pid: 4242, start: "Mon Nov 16 00:00:00 2026", ancestry: [4242, 1]},
+    record: .}' "$PN_J/job.json" >> "$PN_J/events.jsonl"
+}
+
+# pn_rebuild — job.json saved as live.json, replaced by '{', and rebuilt in a
+# terminal as PS13 runs it.
+pn_rebuild() {
+  cp "$PN_J/job.json" "$E2E_DIR/live.json"
+  printf '{' > "$PN_J/job.json"
+  fe_person_terminal issue-7-j1 "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" rebuild 7
+  e2e_expect_equal 0 "$E2E_RC" "rebuild exit status"
+}
+
+if pu_run PU-R1; then
+_flow_test_begin "factory next: rebuild after a push whose job write was lost keeps push_pending, so the sync adopts it (PU-R1)"
+pn_setup pu-r1-rebuild open_pr
+e2e_describe "design-step E-12 step 5 (rebuild derives push_pending from push_started, pushed, push_rejected replacements and push_adopted): job 7 in open_pr with PR 12 (head the bare origin's branch) and head_sha H on the branch; a later commit S2 and a stored open_pr result at S2; the git stand-in's git-answer-late lists push and the pass is killed once the bare origin's branch is S2; rebuild; a pass whose sync reads the PR head -> no row 52, head_sha S2, push_pending null"
+pn_pull
+_fe_in_scratch git --git-dir="$E2E_DIR/origin.git" fetch -q "$PN_C" "+HEAD:refs/heads/feature/issue-7-x-2" \
+  || _e2e_result fail "H on the bare origin"
+pn_job ".head_sha = \"$PN_H\""
+pn_created open_pr
+PN_S2=$(pn_commit src/later.py); export PN_S2; fe_mask_text "$PN_S2" "<S2>"
+pn_stored issue-7-j1-open_pr-1
+cp "$FE_FIXTURES/bin/git" "$E2E_BIN/git"
+printf 'push\n' > "$E2E_BIN/git-answer-late"
+fe_bg r1 fe_e "$PN_FIX" next --executor headless
+fe_wait_for 90 "[ \"\$(git --git-dir='$E2E_DIR/origin.git' rev-parse -q --verify refs/heads/feature/issue-7-x-2)\" = '$PN_S2' ]" \
+  || _e2e_result fail "the bare origin's branch names S2 within 90 s"
+_fe_cleanup
+rm -f "$E2E_BIN/git-answer-late"
+pn_py "print('killed', count('push_started'), count('pushed'), job().get('push_pending') is None)"
+e2e_expect_line "killed 1 0 True"
+pn_rebuild
+pn_py "print('rebuilt', shown(job().get('push_pending')))"
+e2e_expect_line "rebuilt <S2>"
+pn_next
+pn_py "j = job()
+print('result', ' '.join(r for r in rows().split() if r == '52') or 'no-52', shown(j.get('head_sha')), j.get('push_pending'))"
+e2e_expect_line "result no-52 <S2> None"
+fe_art_state 7
+fi
+
+if pu_run PU-R2; then
+_flow_test_begin "factory next: rebuild keeps the gate field, and row 52h's null (PU-R2)"
+# Source: design-step E-10 (gate joins REPLAYED_FIELDS; rows that set or
+# clear job.gate carry fields.gate) and E-12 step 5; the live job.json is
+# the expected value, compared as PS13 compares (every field but updated_at,
+# null and absent alike).
+pn_setup pu-r2-gate gate
+e2e_describe "case pass: job 7 in gate, a stored gate stage_succeeded whose record is a pass at H (diff risk normal); the seam gives valid_review_at_head and ledger_passes true -> row 23, job.gate set; rebuild -> the rebuilt job equals the live one"
+pn_created gate
+pn_seam '.unbuilt = {"*": {"valid_review_at_head": true, "ledger_passes": true}}'
+PN_REC=$(jq -cn --arg h "$PN_H" --arg b "$PN_B" --arg rec "$PN_J/round-1/gate-$PN_H.json" '{head_sha: $h, base_sha: $b,
+  merge_base: $b, gate_def_ref: ("refs/remotes/origin/main@" + $b + " none"), interpreter: "/usr/bin/python3",
+  commands: [], advisory_checks: [], protected_violations: [], goal_status: null, goal_hash_ok: null,
+  diff_risk: {level: "normal", high: false, reason: null, files: ["b.txt"]}, timeout_seconds: null, round: 1,
+  ran_at: "2026-11-16T00:00:00Z", reused_from: null, definition_sha256: ("0" * 64), result: "pass"}')
+pn_stored issue-7-j1-gate-1 "{\"gate\": $PN_REC}"
+pn_next
+pn_py "j = job(); print('live', rows(), j['state'], (j.get('gate') or {}).get('result'))"
+e2e_expect_line "live 23 sync pass"
+pn_rebuild
+PN_NORM='del(.updated_at, .head_sha) | with_entries(select(.value != null))'
+e2e_expect_equal "" "$(diff <(jq -S "$PN_NORM" "$E2E_DIR/live.json") <(jq -S "$PN_NORM" "$PN_J/job.json" 2>/dev/null) | grep '^[<>]' | tr '\n' ';')" "pass: fields that differ between the live and the rebuilt job"
+fe_art_state 7
+
+pn_setup pu-r2-52h needs_human "d['reason'] = 'protected'; d['blocked_stage'] = 'gate'; d['pr'] = 12"
+e2e_describe "case 52h: job 7 in needs_human holding a pass gate record (as after row 23 and a later park), PR 12 and head_sha H; a foreign commit X on the job branch -> row 52h, the live gate null and the row 52h transition line carrying fields.gate null; rebuild -> the rebuilt job equals the live one"
+fe_world_pull 12 feature/issue-7-x-2 flow-e2e-engine write "the PR"
+pn_job ".head_sha = \"$PN_H\" | .gate = {head_sha: \"$PN_H\", base_sha: \"$PN_B\", round: 1, result: \"pass\", record: \"$PN_J/round-1/gate-$PN_H.json\"}"
+pn_created needs_human
+pn_foreign
+pn_next
+pn_py "j = job()
+print('live', rows(), j['state'], j.get('gate'), [('gate' in (d.get('fields') or {}), (d.get('fields') or {}).get('gate')) for d in lines() if d.get('type') == 'transition' and d.get('row') == '52h'])"
+e2e_expect_line "live 52h gate None [(True, None)]"
+pn_rebuild
+e2e_expect_equal "" "$(diff <(jq -S "$PN_NORM" "$E2E_DIR/live.json") <(jq -S "$PN_NORM" "$PN_J/job.json" 2>/dev/null) | grep '^[<>]' | tr '\n' ';')" "52h: fields that differ between the live and the rebuilt job"
+fe_art_state 7
 fi
 
 # An id that names no scenario is reported in a scenario of its own, so the
