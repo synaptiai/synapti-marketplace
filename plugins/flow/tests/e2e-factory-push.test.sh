@@ -1773,6 +1773,20 @@ pn_py "j = job()
 print('after 3', rows(), j['state'], j['attempt'], len(creates()))"
 e2e_expect_line "after 3 40 41 39 open_pr 1 1"
 fe_art_state 7
+PN_USER='.tiers.push = "confirm" | .tiers.prCreate = "autonomous"'
+pn_setup pu-n23-mismatch open_pr
+e2e_describe "design-step E-15 'After the write' inside replay() (E-16: the nested StageFails keeps what landed, as keep_kill does outside a replay): pass 1 parks the push; the world's create-head-once set to B; pass 2 confirms -> the push lands, row 41 applies, the replayed row 21's create answers PR 8 with head B: one pending stage_failed with detail pr_head_mismatch and args.held naming the released intent, job.pr 8 on disk with one pr_recorded line, head_sha H"
+fe_world_knob head-branch-required true
+pn_held_push
+fe_world_knob create-head-once "\"$PN_B\""
+pn_confirm "$PN_I"
+pn_next
+e2e_expect_equal 0 "$E2E_RC" "case mismatch: pass 2 exit status ($E2E_ERR)"
+pn_py "j = job()
+fails = [rec(p) for p in pending() if p.endswith('-stage_failed.json')]
+print('mismatch', rows(), j['state'], [(f['args'].get('detail', '').split(' ')[0], f['args'].get('held') == os.environ['PN_I']) for f in fails], j.get('pr'), count('pr_recorded'), shown(j.get('head_sha')))"
+e2e_expect_line "mismatch 40 41 open_pr [('pr_head_mismatch', True)] 8 1 <H>"
+fe_art_state 7
 fi
 
 if pu_run PU-N24; then
