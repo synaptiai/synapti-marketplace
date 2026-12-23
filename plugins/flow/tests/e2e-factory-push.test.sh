@@ -3129,7 +3129,7 @@ _flow_test_begin "factory push pin: a script push behind git or gh options, extr
 # the line, and a backslash-continued line is reported at its first line
 # with its parts joined by one space (a hand join of the two lines). The
 # last case is the must-pass side: subcommands that are not a push.
-pu_pin_new pu-pin14-script-options "lines appended to bin/flow-goal-record.sh: (a) git -C \"\$d\" push origin HEAD, (b) git -c credential.helper= push origin HEAD, (c) git --git-dir .git --no-pager -P push origin HEAD, (d) git with two spaces before push, (e) x=\$(git -C \"\$d\" push origin HEAD), (f) gh -R o/r pr merge 5, (g) gh with two spaces between pr and merge, (h) git -C \"\$d\" with a backslash and push origin HEAD on the next line -> each a SCRIPT finding naming the line; (i) git -C \"\$d\" stash push, git commit -m push and git -C \"\$d\" status -> the scan passes"
+pu_pin_new pu-pin14-script-options "lines appended to bin/flow-goal-record.sh: (a) git -C \"\$d\" push origin HEAD, (b) git -c credential.helper= push origin HEAD, (c) git --git-dir .git --no-pager -P push origin HEAD, (d) git with two spaces before push, (e) x=\$(git -C \"\$d\" push origin HEAD), (f) gh -R o/r pr merge 5, (g) gh with two spaces between pr and merge, (g2) gh pr -R o/r merge 5, (h) git -C \"\$d\" with a backslash and push origin HEAD on the next line -> each a SCRIPT finding naming the line; (i) git -C \"\$d\" stash push, git commit -m push and git -C \"\$d\" status -> the scan passes"
 pu_pin_copy
 _pu_n=$(($(wc -l < "$E2E_PLUGIN_DIR/bin/flow-goal-record.sh") + 1))
 for _pu_case in \
@@ -3139,7 +3139,8 @@ for _pu_case in \
   'git  push origin HEAD' \
   'x=$(git -C "$d" push origin HEAD)' \
   'gh -R o/r pr merge 5' \
-  'gh pr  merge 5'; do
+  'gh pr  merge 5' \
+  'gh pr -R o/r merge 5'; do
   pu_pin_restore bin/flow-goal-record.sh
   printf '%s\n' "$_pu_case" >> "$E2E_ACTIVE_PLUGIN/bin/flow-goal-record.sh"
   printf 'plugin for this case: bin/flow-goal-record.sh with this line appended at line %s: %s\n' "$_pu_n" "$_pu_case" | _e2e_art
@@ -3166,12 +3167,13 @@ _flow_test_begin "factory push pin: a push argv in one string, or a push carried
 # value {"sub": "push"} in JobPass.hold_push, a per-use function) and the
 # per-use rule in this block's header (a stated use passes, every other
 # place fails). Each expected line names the line the code was put on.
-pu_pin_new pu-pin15-carriers "(a) fgit.git(F, \"push origin HEAD\".split(), main), (b) the same with \"-c x=y push origin HEAD\", (c) subprocess.run(\"git -C d push origin HEAD\", shell=True), each first in cmd_next -> not an allowed place; first in JobPass.hold_push: (d) str(\"push\") in a git argv -> a call other than the stated forms, (e) _a = {\"sub\": \"push\"} then _a[\"sub\"] in a git argv -> a dict value under another key, (f) \"push origin HEAD\".split() -> a flagged text other than the push kind, (g) self.sub = \"push\" -> a place other than a stated use"
+pu_pin_new pu-pin15-carriers "(a) fgit.git(F, \"push origin HEAD\".split(), main), (b) the same with \"-c x=y push origin HEAD\", (c) subprocess.run(\"git -C d push origin HEAD\", shell=True), (c2) fgit.git(F, \"receive-pack /srv/x.git\".split(), main), each first in cmd_next -> not an allowed place; first in JobPass.hold_push: (d) str(\"push\") in a git argv -> a call other than the stated forms, (e) _a = {\"sub\": \"push\"} then _a[\"sub\"] in a git argv -> a dict value under another key, (f) \"push origin HEAD\".split() -> a flagged text other than the push kind, (g) self.sub = \"push\" -> a place other than a stated use"
 pu_pin_copy
 for _pu_case in \
   "fgit.git(F, \"push origin HEAD\".split(), main)|'push origin HEAD'" \
   "fgit.git(F, \"-c x=y push origin HEAD\".split(), main)|'-c x=y push origin HEAD'" \
-  "subprocess.run(\"git -C d push origin HEAD\", shell=True)|'git -C d push origin HEAD'"; do
+  "subprocess.run(\"git -C d push origin HEAD\", shell=True)|'git -C d push origin HEAD'" \
+  "fgit.git(F, \"receive-pack /srv/x.git\".split(), main)|'receive-pack /srv/x.git'"; do
   pu_pin_insert _flow_factory_next.py cmd_next "${_pu_case%%|*}"
   pu_pin_scan
   pu_pin_fails "FINDING bin/_flow_factory_next.py:$PU_LINE cmd_next ${_pu_case#*|}: not an allowed place"
