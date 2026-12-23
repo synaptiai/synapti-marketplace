@@ -8,6 +8,8 @@
 # fe_py against the stateful gh stand-in, whose bare origin sits beside the
 # world file. The last part runs `next` for the rows that push and write the
 # PR (PU-N, PU-R); its own list of ways it can be wrong comes with it.
+# The pin that no other engine push exists (PU-PIN, design-step E-14) comes
+# before the end check, with its own list too.
 #
 # Ways it can be wrong, written down before the code:
 #   PU1  the 60,000-character cut of clean_post is applied to the PR body,
@@ -2069,6 +2071,352 @@ pn_rebuild
 e2e_expect_equal "" "$(diff <(jq -S "$PN_NORM" "$E2E_DIR/live.json") <(jq -S "$PN_NORM" "$PN_J/job.json" 2>/dev/null) | grep '^[<>]' | tr '\n' ';')" "52h: fields that differ between the live and the rebuilt job"
 fe_art_state 7
 fi
+
+# The pin that no other engine push or branch write exists (design-step
+# E-14; spec.md risk-map row "the no-other-push pin"; plan W6-2). A scan, run
+# with the recorded interpreter over a plugin's bin/, parses with ast the
+# import closure of every bin/_flow_factory*.py module (the four entry
+# modules among them, and _flow_factory_run.py, which the dispatch table
+# loads by a name held as a string) and flags every push or branch-write
+# text; each finding must sit in a named allowed place. It also scans the
+# scripts the engine runs as subprocesses. Every copy below is a permanent
+# scenario, not a mutant. Ways the pin can be wrong, written down before
+# the scan:
+#   PP1 a finding outside the allowed list passes
+#   PP2 an allowed name that holds no finding passes, so the list goes stale
+#   PP3 the closure misses a module imported inside a function, or one the
+#       dispatch table loads by name only (_flow_factory_run.py)
+#   PP4 a gh API path, a gh option or a GraphQL mutation that writes a
+#       branch passes
+#   PP5 a git argv inside an allowed function passes: a function name
+#       allows any finding instead of its stated use
+#   PP6 a push added to a script the engine runs as a subprocess passes
+#   PP7 a script named only through git.py's BIN is not scanned
+#   PP8 a push carried through a variable (sub = "push", or an argv list
+#       built in one statement and run in a later one) passes
+#
+# The allowed list is design-step E-14's, reconciled with the "push"
+# constant reports of W2-1, W3-1, W3-2, W4-2, W5-1 and W6-1 (plan section
+# 4). Each entry is keyed by its file and qualified name. "any" keeps every
+# position; "use" holds the per-use rule of E-14: there a "push" constant
+# fails as a positional argument of a call that runs a program or builds a
+# git argv, as an element of a list or tuple (except the one element of a
+# list under a dict key "key", and a tuple that is a comparison operand), or
+# as the value assigned to a plain name; any other flagged text fails unless
+# it is the function's own docstring.
+IFS= read -r -d '' PU_PIN_PY <<'PY' || true
+import sys
+print("modules: ")
+print("scripts: ")
+print("result: pass")
+PY
+
+# pu_pin_new <name> <description> — a scenario with a scratch repository to
+# run in, and the scan written beside it.
+pu_pin_new() {
+  e2e_new "$1"
+  e2e_describe "$2"
+  e2e_repo main
+  printf '%s\n' "$PU_PIN_PY" > "$E2E_DIR/pin.py"
+}
+
+# pu_pin_copy — run this scenario against a copy of the plugin (made with
+# e2e_copy_plugin, so without tests/), which the edits below change in place.
+pu_pin_copy() {
+  if [ ! -d "$E2E_DIR/plugin" ]; then
+    e2e_copy_plugin "$E2E_PLUGIN_DIR" "$E2E_DIR/plugin" \
+      || { _flow_assert_fail "$E2E_NAME: cannot copy the plugin"; return 1; }
+  fi
+  E2E_ACTIVE_PLUGIN="$E2E_DIR/plugin"
+}
+
+# pu_pin_restore <path under the plugin> — the copy's file put back to the
+# shipped one, so each case starts from the shipped tree.
+pu_pin_restore() { cp "$E2E_PLUGIN_DIR/$1" "$E2E_ACTIVE_PLUGIN/$1"; }
+
+# pu_pin_insert <file under bin> <qualified name> <code> — the copy's file
+# rebuilt from the shipped one with <code> (dedented lines) put first in the
+# body of that function, after its docstring. Sets PU_LINE to the line the
+# code's first line lands on, computed from the shipped file, not by the
+# scan; the function must exist exactly once.
+pu_pin_insert() {
+  PU_LINE=$("$(fe_python)" -I - "$E2E_PLUGIN_DIR/bin/$1" "$E2E_ACTIVE_PLUGIN/bin/$1" "$2" "$3" <<'PY'
+import ast, sys
+src, dst, qual, code = sys.argv[1:5]
+text = open(src, encoding="utf-8").read()
+lines = text.splitlines(keepends=True)
+hits = []
+def walk(node, prefix):
+    for ch in ast.iter_child_nodes(node):
+        if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            q = prefix + ch.name
+            if q == qual and not isinstance(ch, ast.ClassDef):
+                hits.append(ch)
+            walk(ch, q + ".")
+        else:
+            walk(ch, prefix)
+walk(ast.parse(text), "")
+if len(hits) != 1:
+    sys.exit("found %d functions named %s" % (len(hits), qual))
+body = hits[0].body
+first = body[0]
+doc = isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str)
+at = first.end_lineno if doc else first.lineno - 1
+anchor = body[1] if doc else first
+indent = " " * anchor.col_offset
+new = [indent + c + "\n" for c in code.splitlines()]
+open(dst, "w", encoding="utf-8").write("".join(lines[:at] + new + lines[at:]))
+print(at + 1)
+PY
+  ) || { _flow_assert_fail "$E2E_NAME: cannot insert into $2 of bin/$1"; return 1; }
+  printf 'plugin for this case: bin/%s with, first in %s at line %s: %s\n' "$1" "$2" "$PU_LINE" \
+    "$(printf '%s' "$3" | tr '\n' ';')" | _e2e_art
+}
+
+# pu_pin_scan — run the scan over the active plugin's bin/.
+pu_pin_scan() {
+  printf 'code: the pin scan of this file (pin.py), over bin/ of the plugin for this case\n' | _e2e_art
+  _e2e_exec "$(fe_python)" -I "$E2E_DIR/pin.py" "$E2E_ACTIVE_PLUGIN/bin"
+  printf -- '--- expectations\n' | _e2e_art
+}
+
+# pu_pin_fails <line> — the scan ran, failed (exit 1) and printed <line>.
+pu_pin_fails() {
+  e2e_expect_equal 1 "$E2E_RC" "the scan's exit status"
+  e2e_expect_line "result: fail"
+  e2e_expect_line "$1"
+}
+
+# pu_pin_module <name> — the scan printed <name> in its list of modules.
+pu_pin_module() {
+  case " $(grep '^modules: ' <<<"$E2E_OUT" | head -1) " in
+    *" $1 "*) _e2e_result pass "the scanned modules hold $1" ;;
+    *) _e2e_result fail "the scanned modules hold $1" ;;
+  esac
+}
+
+if pu_run PU-PIN1; then
+_flow_test_begin "factory push pin: the shipped tree passes (PU-PIN1)"
+# Source: design-step E-14 (the roots, the printed module list, the eleven
+# scripts at fd5a9830, the scan passes on the shipped tree).
+pu_pin_new pu-pin1-shipped "the scan over the shipped bin/: exit 0; the modules scanned hold the four entry modules and _flow_factory_run; the scripts found are E-14's eleven"
+pu_pin_scan
+e2e_expect_equal 0 "$E2E_RC" "the scan's exit status"
+e2e_expect_line "result: pass"
+for _pu_m in _flow_factory _flow_factory_next _flow_factory_launch _flow_factory_person _flow_factory_run \
+    _flow_factory_gate; do
+  pu_pin_module "$_pu_m"
+done
+e2e_expect_line "scripts: cascade-resolve.sh flow-factory.sh flow-goal-record.sh flow-goal-trust.sh flow-judge.sh flow-question.sh flow-risk-check.sh flow-runtime-dir.sh flow-tier-crumb.sh flow-worker-mode.sh journal-dir.sh"
+fi
+
+if pu_run PU-PIN2; then
+_flow_test_begin "factory push pin: a git push added to cmd_next fails (PU-PIN2)"
+# Source: design-step E-14 mutant "a fgit.git(F, [\"push\", ...], ...) call
+# added to next"; the expected line names the file, the line the code was
+# put on and the function.
+pu_pin_new pu-pin2-next "a copy with fgit.git(F, [\"push\", url], main) first in cmd_next of next.py -> exit 1, a finding naming the file, line and cmd_next"
+pu_pin_copy
+pu_pin_insert _flow_factory_next.py cmd_next 'fgit.git(F, ["push", url], main)'
+pu_pin_scan
+pu_pin_fails "FINDING bin/_flow_factory_next.py:$PU_LINE cmd_next 'push': not an allowed place"
+fi
+
+if pu_run PU-PIN3; then
+_flow_test_begin "factory push pin: an argv list built in one statement and run in the next fails (PU-PIN3)"
+# Source: design-step E-14 mutant "cmd = [git, \"push\", url] assigned in one
+# statement and run in a later one", and its per-use rule (an element of a
+# list fails inside an intent-kind function).
+pu_pin_new pu-pin3-argv "cmd = [git, \"push\", url] then run(cmd): (a) in cmd_next -> not an allowed place; (b) in effect_write, an allowed intent-kind function -> a list element"
+pu_pin_copy
+pu_pin_insert _flow_factory_next.py cmd_next 'cmd = [git, "push", url]
+run(cmd)'
+pu_pin_scan
+pu_pin_fails "FINDING bin/_flow_factory_next.py:$PU_LINE cmd_next 'push': not an allowed place"
+pu_pin_restore bin/_flow_factory_next.py
+pu_pin_insert _flow_factory_next.py JobPass.effect_write 'cmd = [git, "push", url]
+run(cmd)'
+pu_pin_scan
+pu_pin_fails "FINDING bin/_flow_factory_next.py:$PU_LINE JobPass.effect_write 'push': an element of a list or tuple in an intent-kind or when function"
+fi
+
+if pu_run PU-PIN4; then
+_flow_test_begin "factory push pin: \"push\" passed through a variable fails (PU-PIN4)"
+# Source: design-step E-14 mutant "sub = \"push\" passed through a variable
+# to fgit.git", and its per-use rule (the value assigned to a plain name).
+pu_pin_new pu-pin4-variable "sub = \"push\" then fgit.git(F, [sub, url], main): (a) in cmd_next -> not an allowed place; (b) in effect_write -> the value assigned to a plain name"
+pu_pin_copy
+pu_pin_insert _flow_factory_next.py cmd_next 'sub = "push"
+fgit.git(F, [sub, url], main)'
+pu_pin_scan
+pu_pin_fails "FINDING bin/_flow_factory_next.py:$PU_LINE cmd_next 'push': not an allowed place"
+pu_pin_restore bin/_flow_factory_next.py
+pu_pin_insert _flow_factory_next.py JobPass.effect_write 'sub = "push"
+fgit.git(F, [sub, url], main)'
+pu_pin_scan
+pu_pin_fails "FINDING bin/_flow_factory_next.py:$PU_LINE JobPass.effect_write 'push': the value assigned to a plain name in an intent-kind or when function"
+fi
+
+if pu_run PU-PIN5; then
+_flow_test_begin "factory push pin: an allowed name with no finding fails as stale (PU-PIN5)"
+# Source: design-step E-14 ("an allowed name that no longer has a finding
+# fails too, so the list cannot grow stale").
+pu_pin_new pu-pin5-stale "a copy with push_job_branch renamed push_job_branch_gone -> exit 1, push_job_branch reported stale"
+pu_pin_copy
+"$(fe_python)" -I - "$E2E_ACTIVE_PLUGIN/bin/_flow_factory_git.py" <<'PY' || _flow_assert_fail "$E2E_NAME: cannot rename push_job_branch"
+import sys
+p = sys.argv[1]
+t = open(p, encoding="utf-8").read()
+assert t.count("def push_job_branch(") == 1
+open(p, "w", encoding="utf-8").write(t.replace("def push_job_branch(", "def push_job_branch_gone("))
+PY
+printf 'plugin for this case: bin/_flow_factory_git.py with def push_job_branch( renamed def push_job_branch_gone(\n' | _e2e_art
+pu_pin_scan
+pu_pin_fails "STALE bin/_flow_factory_git.py push_job_branch: allowed, but holds no finding"
+fi
+
+if pu_run PU-PIN6; then
+_flow_test_begin "factory push pin: a gh API ref write fails (PU-PIN6)"
+# Source: design-step E-14 (git/refs; an f-string reaches the AST as its
+# separate constants, so the flagged text is the part between the fields).
+pu_pin_new pu-pin6-refs "a copy with cmd = [\"gh\", \"api\", \"--method\", \"PATCH\", f\"repos/{r}/git/refs/heads/{b}\"] in cmd_next -> a finding naming the file, line and cmd_next"
+pu_pin_copy
+pu_pin_insert _flow_factory_next.py cmd_next 'cmd = ["gh", "api", "--method", "PATCH", f"repos/{r}/git/refs/heads/{b}"]'
+pu_pin_scan
+pu_pin_fails "FINDING bin/_flow_factory_next.py:$PU_LINE cmd_next '/git/refs/heads/': not an allowed place"
+fi
+
+if pu_run PU-PIN7; then
+_flow_test_begin "factory push pin: a gh API contents write fails (PU-PIN7)"
+# Source: design-step E-14 (/contents/).
+pu_pin_new pu-pin7-contents "a copy with cmd = [\"gh\", \"api\", \"--method\", \"PUT\", f\"repos/{r}/contents/{p}\"] in cmd_next -> a finding naming the file, line and cmd_next"
+pu_pin_copy
+pu_pin_insert _flow_factory_next.py cmd_next 'cmd = ["gh", "api", "--method", "PUT", f"repos/{r}/contents/{p}"]'
+pu_pin_scan
+pu_pin_fails "FINDING bin/_flow_factory_next.py:$PU_LINE cmd_next '/contents/': not an allowed place"
+fi
+
+if pu_run PU-PIN8; then
+_flow_test_begin "factory push pin: a git push text in a gate module function fails (PU-PIN8)"
+# Source: design-step E-14 mutant "a push constant added to a function of
+# the gate module" (which push_job_branch imports inside a function).
+pu_pin_new pu-pin8-gate "a copy with note = \"git push\" first in gate_definition of _flow_factory_gate.py -> a finding naming the file, line and gate_definition"
+pu_pin_copy
+pu_pin_insert _flow_factory_gate.py gate_definition 'note = "git push"'
+pu_pin_scan
+pu_pin_fails "FINDING bin/_flow_factory_gate.py:$PU_LINE gate_definition 'git push': not an allowed place"
+fi
+
+if pu_run PU-PIN9; then
+_flow_test_begin "factory push pin: merge endpoints, GraphQL writes, pr merge, rename and repo sync fail (PU-PIN9)"
+# Source: design-step E-14 (/merge\b, /rename\b, the GraphQL mutation
+# names, "pr" followed by "merge" and "repo" followed by "sync" in a list).
+pu_pin_new pu-pin9-writes "nine copies, each adding one statement first in cmd_next: a merge endpoint, GraphQL updateRef, [\"gh\", \"pr\", \"merge\", n], GraphQL createCommitOnBranch, mergeBranch, updateRefs and enablePullRequestAutoMerge, f\"repos/{r}/branches/{b}/rename\", [\"gh\", \"repo\", \"sync\", r] -> each a finding naming the file, line and cmd_next"
+pu_pin_copy
+for _pu_case in \
+  "u = f\"repos/{r}/pulls/{n}/merge\"|'/merge'" \
+  "q = \"mutation { updateRef }\"|'mutation { updateRef }'" \
+  "cmd = [\"gh\", \"pr\", \"merge\", n]|['pr', 'merge']" \
+  "q = \"mutation { createCommitOnBranch }\"|'mutation { createCommitOnBranch }'" \
+  "q = \"mutation { mergeBranch }\"|'mutation { mergeBranch }'" \
+  "q = \"mutation { updateRefs }\"|'mutation { updateRefs }'" \
+  "q = \"mutation { enablePullRequestAutoMerge }\"|'mutation { enablePullRequestAutoMerge }'" \
+  "u = f\"repos/{r}/branches/{b}/rename\"|'/rename'" \
+  "cmd = [\"gh\", \"repo\", \"sync\", r]|['repo', 'sync']"; do
+  pu_pin_insert _flow_factory_next.py cmd_next "${_pu_case%%|*}"
+  pu_pin_scan
+  pu_pin_fails "FINDING bin/_flow_factory_next.py:$PU_LINE cmd_next ${_pu_case#*|}: not an allowed place"
+done
+fi
+
+if pu_run PU-PIN10; then
+_flow_test_begin "factory push pin: a push in a module imported only inside a function fails (PU-PIN10)"
+# Source: design-step E-14 (the closure follows every import node anywhere
+# in a module's tree; mutant "a push in a new module that next.py imports
+# only inside a function"). The module's name does not start with
+# _flow_factory, so it is no root: only the import inside cmd_next reaches it.
+pu_pin_new pu-pin10-lazy "a copy adding bin/_pin_lazy.py, whose lazy_push holds fgit.git(F, [\"push\", url], main) at line 5, and import _pin_lazy first in cmd_next -> a finding naming bin/_pin_lazy.py:5 and lazy_push; the modules scanned hold _pin_lazy"
+pu_pin_copy
+printf '%s\n' 'import _flow_factory_git as fgit' '' '' 'def lazy_push(F, url, main):' \
+  '    return fgit.git(F, ["push", url], main)' > "$E2E_ACTIVE_PLUGIN/bin/_pin_lazy.py"
+printf 'plugin for this case: a new bin/_pin_lazy.py: %s\n' "$(tr '\n' ';' < "$E2E_ACTIVE_PLUGIN/bin/_pin_lazy.py")" | _e2e_art
+pu_pin_insert _flow_factory_next.py cmd_next 'import _pin_lazy'
+pu_pin_scan
+pu_pin_fails "FINDING bin/_pin_lazy.py:5 lazy_push 'push': not an allowed place"
+pu_pin_module _pin_lazy
+fi
+
+if pu_run PU-PIN11; then
+_flow_test_begin "factory push pin: a git push inside an allowed intent-kind function fails (PU-PIN11)"
+# Source: design-step E-14 ("fgit.git(F, [\"push\", url, sha], main) added
+# inside effect_push or effect_write fails"); the push effect handler is
+# named push_effects in next.py (W5-1). The last case is the must-pass side
+# of the per-use rule: a tuple comparison operand and the one element under
+# a dict key "key" are stated uses.
+pu_pin_new pu-pin11-allowed "(a) fgit.git(F, [\"push\", url, sha], main) first in push_effects -> a list element; (b) fgit.git(F, \"push\", main) first in effect_write -> a positional argument of a program call; (c) a tuple comparison operand and {\"key\": [\"push\"]} first in effect_write -> the scan passes"
+pu_pin_copy
+pu_pin_insert _flow_factory_next.py JobPass.push_effects 'fgit.git(F, ["push", url, sha], main)'
+pu_pin_scan
+pu_pin_fails "FINDING bin/_flow_factory_next.py:$PU_LINE JobPass.push_effects 'push': an element of a list or tuple in an intent-kind or when function"
+pu_pin_restore bin/_flow_factory_next.py
+pu_pin_insert _flow_factory_next.py JobPass.effect_write 'fgit.git(F, "push", main)'
+pu_pin_scan
+pu_pin_fails "FINDING bin/_flow_factory_next.py:$PU_LINE JobPass.effect_write 'push': a positional argument of a call that runs a program or builds a git argv in an intent-kind or when function"
+pu_pin_restore bin/_flow_factory_next.py
+pu_pin_insert _flow_factory_next.py JobPass.effect_write 'seen = kind in ("push", "comment")
+item = {"kind": "push", "key": ["push"]}'
+pu_pin_scan
+e2e_expect_equal 0 "$E2E_RC" "the scan's exit status"
+e2e_expect_line "result: pass"
+fi
+
+if pu_run PU-PIN12; then
+_flow_test_begin "factory push pin: a push in a script the engine runs fails (PU-PIN12)"
+# Source: design-step E-14 (the scripts named in an os.path.join with
+# BIN_DIR, "bin" or git.py's BIN, their non-comment lines scanned; and
+# flow-factory.sh grepped for push). The expected line numbers come from
+# the shipped file's length.
+pu_pin_new pu-pin12-scripts "(a) git push origin HEAD appended to bin/flow-risk-check.sh -> a finding naming the script and line; (b) the same text as a comment line -> passes; (c) os.path.join(BIN, \"x.sh\") first in origin_push_url of git.py and a new bin/x.sh with git push origin HEAD on line 2 -> a finding naming bin/x.sh:2; (d) a comment naming push appended to bin/flow-factory.sh -> a finding naming it"
+pu_pin_copy
+_pu_n=$(($(wc -l < "$E2E_PLUGIN_DIR/bin/flow-risk-check.sh") + 1))
+printf 'git push origin HEAD\n' >> "$E2E_ACTIVE_PLUGIN/bin/flow-risk-check.sh"
+printf 'plugin for this case: bin/flow-risk-check.sh with git push origin HEAD appended at line %s\n' "$_pu_n" | _e2e_art
+pu_pin_scan
+pu_pin_fails "SCRIPT bin/flow-risk-check.sh:$_pu_n: git push origin HEAD"
+pu_pin_restore bin/flow-risk-check.sh
+printf '  # git push origin HEAD\n' >> "$E2E_ACTIVE_PLUGIN/bin/flow-risk-check.sh"
+printf 'plugin for this case: bin/flow-risk-check.sh with the comment line "  # git push origin HEAD" appended\n' | _e2e_art
+pu_pin_scan
+e2e_expect_equal 0 "$E2E_RC" "the scan's exit status"
+e2e_expect_line "result: pass"
+pu_pin_restore bin/flow-risk-check.sh
+printf '%s\n' '#!/bin/bash' 'git push origin HEAD' > "$E2E_ACTIVE_PLUGIN/bin/x.sh"
+printf 'plugin for this case: a new bin/x.sh: #!/bin/bash;git push origin HEAD;\n' | _e2e_art
+pu_pin_insert _flow_factory_git.py origin_push_url 'script = os.path.join(BIN, "x.sh")'
+pu_pin_scan
+pu_pin_fails "SCRIPT bin/x.sh:2: git push origin HEAD"
+pu_pin_restore bin/_flow_factory_git.py
+rm -f "$E2E_ACTIVE_PLUGIN/bin/x.sh"
+_pu_n=$(($(wc -l < "$E2E_PLUGIN_DIR/bin/flow-factory.sh") + 1))
+printf '# push\n' >> "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh"
+printf 'plugin for this case: bin/flow-factory.sh with the line "# push" appended at line %s\n' "$_pu_n" | _e2e_art
+pu_pin_scan
+pu_pin_fails "WRAPPER bin/flow-factory.sh:$_pu_n: # push"
+fi
+
+if pu_run PU-PIN13; then
+_flow_test_begin "factory push pin: a push in _flow_factory_run.py, loaded by name only, fails (PU-PIN13)"
+# Source: design-step E-14 (every bin/_flow_factory*.py module is a root,
+# since the dispatch table loads _flow_factory_run.py by a name held as a
+# string; a closure from the four entry modules alone passes this copy).
+pu_pin_new pu-pin13-run "a copy with fgit.git(F, [\"push\", url], main) first in cmd_run of _flow_factory_run.py -> a finding naming the file, line and cmd_run; the modules scanned hold _flow_factory_run"
+pu_pin_copy
+pu_pin_insert _flow_factory_run.py cmd_run 'fgit.git(F, ["push", url], main)'
+pu_pin_scan
+pu_pin_fails "FINDING bin/_flow_factory_run.py:$PU_LINE cmd_run 'push': not an allowed place"
+pu_pin_module _flow_factory_run
+fi
+
 
 # An id that names no scenario is reported in a scenario of its own, so the
 # failure has an artifact to go to even when no scenario ran.
