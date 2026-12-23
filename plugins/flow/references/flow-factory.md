@@ -603,7 +603,11 @@ and holds the job's worker slot, so its commands get the slot's `PORT`.
   without regard to case or Unicode normal form. The same check runs before every launch and right
   before every engine push.
 - **No commands.** With no gate commands at B, or with settings at B the engine cannot read, the job
-  parks in needs_human with reason `gate_commands_missing`.
+  parks in needs_human with reason `gate_commands_missing`. Before any job gets there,
+  `flow-factory.sh status` prints `WARN gate_commands_missing base=<base> ref=<first 12 hex of B>`
+  for each base of a job that is not finished, and for the branch `refs/remotes/origin/HEAD` names,
+  whose list at B is empty or cannot be read (`ref=none` when the base's ref does not resolve).
+  Status fetches nothing, so B is the base ref as the main checkout last fetched it.
 - **Running the commands.** In the job clone, under the worker sandbox, with no GitHub token and no
   `SSH_AUTH_SOCK`, and with `python` and `python3` linked to the recorded interpreter. They run in
   order and stop at the first failure. A command has no time limit of its own unless
