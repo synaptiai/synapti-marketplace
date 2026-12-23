@@ -14,8 +14,23 @@ It answers only the calls the probe makes, each naming the repository:
   gh api repos/<repo>/pulls/<n>/reviews?per_page=100
   gh api repos/<repo>/issues/<n>/comments?per_page=100
   gh api repos/<repo>/actions/runs?branch=<b>&per_page=100
+and the calls the engine's own pull request step makes in P1 (design-step
+E-21; the engine's look-first and run of a pr_create and a pr_close,
+bin/_flow_factory_github.py):
+  gh api user
+  gh api repos/<repo>/issues?state=open&per_page=100   (from gh-issues.json)
+  gh api --method POST repos/<repo>/pulls -f head=H -f base=B -f title=T
+         -F draft=true -F body=@-   (the body on standard input; draft stored
+         as gh sends a -F value, false when the field is absent)
+  gh api --paginate --slurp repos/<repo>/pulls?state=open&head=<o>:<b>&per_page=100
+  gh api repos/<repo>/pulls/<n>
+  gh api --method PATCH repos/<repo>/pulls/<n> -f state=closed
+  gh api graphql -f query=Q -f owner=O -f name=N -F number=<n>
+         (closingIssuesReferences, from gh-closing.json)
 Any other call is logged to gh-unhandled.log and exits 99. Every call but
---version is logged to gh-calls.jsonl.
+--version is logged to gh-calls.jsonl, as a bare JSON list of its arguments,
+and to gh-host.jsonl as {"argv": [...], "gh_host_set": true|false}, which
+says whether GH_HOST was set in the environment it ran with.
 
 gh-config.json beside it (every key optional):
   repo                  the sandbox's owner/repo (default probe-fixture/sandbox)
@@ -49,6 +64,19 @@ gh-config.json beside it (every key optional):
   runs_fail             the workflow runs GET exits 1 with GitHub's 502
   ready_starts_run      gh pr ready adds a queued workflow run
   undo_cancels          gh pr ready --undo marks queued runs cancelled
+  login                 the login gh api user prints and the author of a
+                        pull request it opens (default probe-owner)
+  git_dir               the bare repository the sandbox's address leads to;
+                        a pull request's head.sha is the commit its head
+                        branch names there, read from the ref files (no git
+                        is run, so a git stand-in's log holds no call of its)
+  body_differs          gh api repos/<repo>/pulls/<n> answers with the body's
+                        last character changed
+
+gh-issues.json beside it: the open issues the issues list answers (default:
+issue 1, P1's job issue, and issue 2). gh-closing.json beside it: the issue
+numbers closingIssuesReferences answers for any pull request it holds
+(default [1]).
 """
 import json
 import os
@@ -115,12 +143,117 @@ def option(args, name):
     return args[args.index(name) + 1] if name in args and args.index(name) + 1 < len(args) else None
 
 
+def typed(v):
+    """A -F value as gh sends it: true, false, null and integers as JSON,
+    anything else as a string (the gh world's rule)."""
+    if v in ("true", "false", "null"):
+        return json.loads(v)
+    if re.fullmatch(r"-?[0-9]+", v):
+        return int(v)
+    return v
+
+
+def head_sha(cfg, branch):
+    """The commit refs/heads/<branch> names in the bare repository git_dir,
+    read from its loose ref file or packed-refs; None when it names none."""
+    git_dir = cfg.get("git_dir")
+    if not git_dir or not branch:
+        return None
+    try:
+        with open(os.path.join(git_dir, "refs", "heads", branch), encoding="utf-8") as f:
+            return f.read().strip() or None
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(git_dir, "packed-refs"), encoding="utf-8") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) == 2 and parts[1] == f"refs/heads/{branch}":
+                    return parts[0]
+    except OSError:
+        pass
+    return None
+
+
+def pull_out(cfg, repo, pr, body_differs=False):
+    body = pr.get("body") or ""
+    if body_differs and body:
+        body = body[:-1] + ("x" if body[-1] != "x" else "y")
+    return {"number": pr["number"], "state": pr.get("state", "open"), "draft": pr.get("draft", False),
+            "title": pr.get("title", ""),
+            "body": body, "user": {"login": cfg.get("login", "probe-owner")},
+            "head": {"ref": pr["head"], "sha": head_sha(cfg, pr["head"]), "repo": {"full_name": repo}},
+            "base": {"ref": pr["base"]}}
+
+
+def engine_call(args, cfg, repo, state):
+    """The exit status of one of the engine step's calls, or None when args
+    is not one of them."""
+    method = (option(args, "--method") or "GET").upper()
+    endpoint = next((a for a in args[1:] if a.startswith("repos/") or a in ("user", "graphql")), "")
+    flags = [a for a in args[1:] if a in ("--paginate", "--slurp", "--include")]
+    pulls = state.setdefault("prs", [])
+    if endpoint == "user" and method == "GET" and len(args) == 2:
+        print(json.dumps({"login": cfg.get("login", "probe-owner")}))
+        return 0
+    if endpoint == f"repos/{repo}/issues?state=open&per_page=100" and method == "GET" and len(args) == 2:
+        print(json.dumps(load("gh-issues.json", [{"number": 1, "title": "P1 job issue"},
+                                                 {"number": 2, "title": "another open issue"}])))
+        return 0
+    if endpoint == f"repos/{repo}/pulls" and method == "POST":
+        f = {}
+        for i, a in enumerate(args):
+            if a in ("-f", "-F") and i + 1 < len(args):
+                k, _, v = args[i + 1].partition("=")
+                f[k] = typed(v) if a == "-F" and v != "@-" else v
+        if f.get("body") == "@-":
+            f["body"] = sys.stdin.buffer.read().decode("utf-8")
+        n = cfg.get("pr_number", 7)
+        pr = {"number": n, "head": f.get("head"), "base": f.get("base"), "title": f.get("title", ""),
+              "body": f.get("body", ""), "draft": f.get("draft", False), "state": "open"}
+        pulls.append(pr)
+        save_state(state)
+        print(json.dumps(pull_out(cfg, repo, pr)))
+        return 0
+    m = re.fullmatch(rf"repos/{re.escape(repo)}/pulls\?state=open&head=([^&:]+):([^&]+)&per_page=100", endpoint)
+    if m and method == "GET" and flags == ["--paginate", "--slurp"]:
+        found = [pull_out(cfg, repo, p) for p in pulls if p.get("head") == m.group(2) and p.get("state", "open") == "open"]
+        print(json.dumps([found]))
+        return 0
+    m = re.fullmatch(rf"repos/{re.escape(repo)}/pulls/([0-9]+)", endpoint)
+    pr = next((p for p in pulls if m and p["number"] == int(m.group(1))), None)
+    if pr is not None and method == "GET" and len(args) == 2:
+        print(json.dumps(pull_out(cfg, repo, pr, cfg.get("body_differs"))))
+        return 0
+    if pr is not None and method == "PATCH" and args[4:] == ["-f", "state=closed"]:
+        pr["state"] = "closed"
+        save_state(state)
+        print(json.dumps(pull_out(cfg, repo, pr)))
+        return 0
+    if endpoint == "graphql" and method == "GET":
+        f = {}
+        for i, a in enumerate(args):
+            if a in ("-f", "-F") and i + 1 < len(args):
+                k, _, v = args[i + 1].partition("=")
+                f[k] = typed(v) if a == "-F" else v
+        owner, _, name = repo.partition("/")
+        pr = next((p for p in pulls if p["number"] == f.get("number")), None)
+        if f.get("owner") == owner and f.get("name") == name and pr is not None \
+                and "closingIssuesReferences" in str(f.get("query")):
+            nodes = [{"number": k} for k in load("gh-closing.json", [1])]
+            print(json.dumps({"data": {"repository": {"pullRequest": {"closingIssuesReferences": {"nodes": nodes}}}}}))
+            return 0
+    return None
+
+
 def main(args):
     if args[:1] == ["--version"]:
         print("gh version 2.80.0 (2026-10-01)\nhttps://github.com/cli/cli/releases/tag/v2.80.0")
         return 0
     with open(os.path.join(HERE, "gh-calls.jsonl"), "a", encoding="utf-8") as f:
         f.write(json.dumps(args) + "\n")
+    with open(os.path.join(HERE, "gh-host.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps({"argv": args, "gh_host_set": "GH_HOST" in os.environ}) + "\n")
     cfg = load("gh-config.json", {})
     repo = cfg.get("repo", "probe-fixture/sandbox")
     assoc = cfg.get("association", "OWNER")
@@ -169,6 +302,9 @@ def main(args):
         print(f"✓ Pull request {repo}#{args[2]} is {'converted to draft' if '--undo' in args else 'marked as ready'}")
         return 0
     if args[:1] == ["api"]:
+        handled = engine_call(args, cfg, repo, state)
+        if handled is not None:
+            return handled
         endpoint = next((w for w in words[1:] if w.startswith("repos/")), "")
         method = (option(args, "--method") or "GET").upper()
         m = re.fullmatch(rf"repos/{re.escape(repo)}/(pulls|issues)/(\d+)/(reviews|comments)(\?per_page=100)?",

@@ -271,6 +271,8 @@ _fp_platform_run() {
   local envs=()
   while [ $# -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
   [ "${1:-}" = -- ] && shift
+  # A P1 scenario's git-url-map stands for the network: no other protocol.
+  [ -f "$E2E_BIN/git-url-map" ] && envs=(GIT_ALLOW_PROTOCOL=file ${envs[@]+"${envs[@]}"})
   e2e_run_bin XDG_STATE_HOME="$E2E_DIR/state" ${envs[@]+"${envs[@]}"} bin/flow-factory.sh probe --platform "$@"
 }
 
@@ -383,6 +385,83 @@ _fp_p1_scenario() {
   _fp_platform_scenario "$1" "$2"
   FP_PID=P1
   _fp_p1_worker
+  _fp_p1_sandbox
+}
+
+# The sandbox repository P1's engine step writes to (design-step E-21), and
+# the address the engine's git uses for it (sandbox_url, for an origin that
+# is not ssh).
+FP_P1_SANDBOX="danielbentes/flow-factory-sandbox"
+FP_P1_SANDBOX_URL="https://github.com/$FP_P1_SANDBOX.git"
+
+# _fp_p1_sandbox — what P1's engine step (design-step E-21) meets in a
+# stand-in scenario, set up by _fp_p1_scenario for every P1 scenario:
+#   - a journal approving danielbentes/flow-factory-sandbox;
+#   - a local bare repository $E2E_DIR/sandbox.git holding main with one
+#     commit, where the sandbox's two addresses lead: the git stand-in, first
+#     on PATH, maps both with git-url-map, since the engine's git reads no
+#     global config file, and logs every call to $E2E_DIR/git-log.jsonl;
+#   - the sandbox gh stand-in (tests/fixtures/factory/github/gh_sandbox.py)
+#     as the gh on PATH, the engine's gh, with that repository and bare
+#     repository in gh-config.json; it logs to gh-calls.jsonl and
+#     gh-host.jsonl in the stub bin. The workers' gh is still the probe's own
+#     stand-in (P1_GH_FIXTURES).
+# _fp_platform_run exports GIT_ALLOW_PROTOCOL=file when git-url-map is
+# there, so a call the map misses fails with no network attempt.
+_fp_p1_sandbox() {
+  _fp_journal "$FP_P1_SANDBOX"
+  cp "$FP_FIXTURES/github/gh" "$FP_FIXTURES/github/gh_sandbox.py" "$FP_FIXTURES/bin/git" "$E2E_BIN/"
+  _fp_bare_with_main sandbox
+  printf '{"repo": "%s", "git_dir": "%s"}\n' "$FP_P1_SANDBOX" "$E2E_DIR/sandbox.git" > "$E2E_BIN/gh-config.json"
+  printf '%s %s\n' "$FP_P1_SANDBOX_URL" "$E2E_DIR/sandbox.git" "git@github.com:$FP_P1_SANDBOX.git" \
+    "$E2E_DIR/sandbox.git" > "$E2E_BIN/git-url-map"
+  printf '%s\n' "$E2E_DIR/git-log.jsonl" > "$E2E_BIN/git-log"
+}
+
+# _fp_bare_with_main <name> — a local bare repository $E2E_DIR/<name>.git
+# whose main holds one commit (README.md), made with the real git.
+_fp_bare_with_main() {
+  (
+    _e2e_git_env
+    cd "$E2E_DIR" && command git init -q --bare -b main "$1.git" && command git init -q -b main "$1-seed" || exit 1
+    cd "$1-seed" && printf '%s\n' "$1" > README.md && command git add README.md \
+      && command git -c user.name=t -c user.email=t@localhost -c commit.gpgsign=false commit -q -m seed \
+      && command git push -q "../$1.git" HEAD:refs/heads/main
+  ) || _flow_assert_fail "$E2E_NAME: could not create the bare repository $1.git"
+}
+
+# _fp_p1_gh_calls_other — the calls that reached the gh on PATH that are not
+# one of the engine step's (each of those names the sandbox: gh repo view
+# <sandbox>, gh api user, gh api repos/<sandbox>/..., or gh api graphql with
+# the sandbox's owner and name), one per line.
+_fp_p1_gh_calls_other() {
+  [ -f "$E2E_BIN/gh-calls.jsonl" ] || return 0
+  python3 - "$E2E_BIN/gh-calls.jsonl" "$FP_P1_SANDBOX" <<'PY'
+import json, sys
+sandbox = sys.argv[2]
+owner, name = sandbox.split("/")
+for line in open(sys.argv[1], encoding="utf-8"):
+    a = json.loads(line)
+    words = [w for w in a if not w.startswith("-")]
+    ok = (a[:3] == ["repo", "view", sandbox] or a == ["api", "user"]
+          or (a[:1] == ["api"] and any(w.startswith(f"repos/{sandbox}/") or w.startswith(f"repos/{sandbox}?")
+                                       for w in words))
+          or (a[:2] == ["api", "graphql"] and f"owner={owner}" in a and f"name={name}" in a))
+    if not ok:
+        print(" ".join(a))
+PY
+}
+
+# _fp_git_log <python expression on l, the list of logged calls> — a value
+# of the git stand-in's log ({"argv", "cwd"} per call, argv without the
+# program name, as the call came).
+_fp_git_log() {
+  python3 - "$E2E_DIR/git-log.jsonl" "$1" <<'PY'
+import json, os, sys
+l = [json.loads(x) for x in open(sys.argv[1], encoding="utf-8")] if os.path.isfile(sys.argv[1]) else []
+v = eval(sys.argv[2])
+print(json.dumps(v) if isinstance(v, (dict, list, bool)) or v is None else v)
+PY
 }
 
 # _fp_p1_worker — the claude-script and default knob files of

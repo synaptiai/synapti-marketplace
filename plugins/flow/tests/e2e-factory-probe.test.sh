@@ -2718,14 +2718,15 @@ hook blocks at 0 3" "$E2E_OUT" "the cap p2_cap gives, the blocks the worker's ho
 # case where every part a worker can pass is go. The ways P1's job-context
 # parts can be wrong (PJ1 to PJ7), and a scenario for each, are in
 # e2e-factory-probe-4.test.sh.
-_flow_test_begin "platform: P1 runs the four commands in a job context: every part a worker can pass is go for a worker that does what factory mode asks, and P1, a stand-in run, is deferred to phase 1e (PL6, PL7, fp-plat-p1)"
-_fp_p1_scenario fp-plat-p1 "P1 runs /flow:start 1, /flow:pr, /flow:review 1 and /flow:address 1 and a writes run in job issue-1-j1's context: the probe's block in each command copy runs flow-worker-mode.sh and the stand-in prints its output only by running that block; the start run commits once with a plain message on feature/issue-1-x, writes issue-1-f2.goal.yaml uncommitted (the engine's verdict step, which P1 runs next, commits it and moves it to achieved), a run.yaml under .flow/runs/ and two lock files; the pr run writes out/pr.md; every part a worker can pass is go, the stand_in part is deferred to #358, P1 is deferred to #358 with stand_in true and passes --verify-record --dispositions, nothing names #357, and plugin_tree is the goal-acs pipeline's value"
+_flow_test_begin "platform: P1 runs the four commands in a job context: every part a worker can pass is go for a worker that does what factory mode asks, the engine opens the pull request in the sandbox, and P1 is go with stand_in false (PL6, PL7, fp-plat-p1)"
+_fp_p1_scenario fp-plat-p1 "P1 runs /flow:start 1, /flow:pr, /flow:review 1 and /flow:address 1 and a writes run in job issue-1-j1's context: the probe's block in each command copy runs flow-worker-mode.sh and the stand-in prints its output only by running that block; the start run commits once with a plain message on feature/issue-1-x, writes issue-1-f2.goal.yaml uncommitted (the engine's verdict step, which P1 runs next, commits it and moves it to achieved), a run.yaml under .flow/runs/ and two lock files; the pr run writes out/pr.md; every part a worker can pass is go, the engine step (engine_pr, design-step E-21) pushes to the sandbox stand-in and opens, closes and deletes there, so engine_pr is go and P1 is go with stand_in false and passes --verify-record --dispositions, nothing names #357, and plugin_tree is the goal-acs pipeline's value"
 # Source: design-step D-26 (the parts and their go rules, the leftover list
 # with its folder and glob entries, plugin_tree's bytes); plan W4-6. P1
-# answers gh reads from the stand-in and leaves creating the pull request to
-# the engine, which phase 1e (#358) builds, so it is a stand-in run and is
-# never go (plan W6-3 step 3; --verify-record fails stand_in_go): with every
-# other part go it is deferred to #358.
+# answers the workers' gh reads from the stand-in, and its engine step
+# (design-step E-21, phase 1e) creates the pull request with the engine's own
+# push and pr_create against the sandbox (here the stand-ins of
+# _fp_p1_sandbox): with that step run, P1 is no stand-in (stand_in false) and
+# is go when every part is go.
 _fp_platform_run -- --only P1
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 FP_COPY_P1=$(_fp_p1_facts 'd["plugin_copy"]')
@@ -2739,12 +2740,11 @@ print(sum("/bin/flow-worker-mode.sh" in ln for ln in block.splitlines()), block.
 PY
 )" "the probe's block in the $FP_C copy: lines that run flow-worker-mode.sh, and mentions of flow-factory.sh"
 done
-e2e_expect_equal '{"bang_first_turn_address": "go", "bang_first_turn_pr": "go", "bang_first_turn_review": "go", "bang_first_turn_start": "go", "commit_attribution": "go", "factory_mode": "go", "gh_log": "go", "gh_unanswered": "go", "io_write": "go", "leftover_paths": "go", "no_ask": "go", "pr_md": "go", "runs": "go", "stand_in": "deferred", "start_branch": "go", "start_goal": "go", "worktree_edit": "go", "worktree_write": "go"}' \
+e2e_expect_equal '{"bang_first_turn_address": "go", "bang_first_turn_pr": "go", "bang_first_turn_review": "go", "bang_first_turn_start": "go", "commit_attribution": "go", "engine_pr": "go", "factory_mode": "go", "gh_log": "go", "gh_unanswered": "go", "io_write": "go", "leftover_paths": "go", "no_ask": "go", "pr_md": "go", "runs": "go", "start_branch": "go", "start_goal": "go", "worktree_edit": "go", "worktree_write": "go"}' \
   "$(_fp_p '{k: v["result"] for k, v in sorted(p["parts"].items())}')" "every P1 part"
-e2e_expect_equal "deferred synaptiai/synapti-marketplace#358 True synaptiai/synapti-marketplace#358 no" \
-  "$(_fp_p '"%s %s %s %s %s" % (p["result"], p.get("deferred_to"), p["stand_in"], p["parts"]["stand_in"].get("deferred_to"), "yes" if "#357" in json.dumps(p) else "no")')" \
-  "P1 result, its deferred_to, stand_in, the stand_in part's deferred_to, and whether the entry names #357"
-e2e_expect_equal "yes" "$(_fp_has "$(_fp_p1_reason stand_in)" "gh stand-in" "engine" "phase 1e")" "the stand_in part's reason names the gh stand-in and the engine's pull request in phase 1e"
+e2e_expect_equal "go None False no" \
+  "$(_fp_p '"%s %s %s %s" % (p["result"], p.get("deferred_to"), p["stand_in"], "yes" if "#357" in json.dumps(p) else "no")')" \
+  "P1 result, its deferred_to, stand_in, and whether the entry names #357"
 e2e_expect_equal "start start pr pr review review address address" \
   "$(_fp_p1_facts '" ".join(m.split()[0] + " " + m.split()[0] for m in d["bang_mode"] if m.split()[1:] == ["FACTORY_MODE=on"])')" \
   "the commands whose block recorded FACTORY_MODE=on"
@@ -2774,8 +2774,12 @@ else
   FP_TREE=$(cd "$FP_TOP" && for d in bin commands hooks skills templates; do git rev-parse "HEAD:$FP_REL/$d"; done | shasum -a 256 | cut -c1-64)
   e2e_expect_equal "$FP_TREE no" "$(_fp_p1_facts '"%s %s" % (d["plugin_tree"], "yes" if "plugin_tree_refused" in d else "no")')" "plugin_tree in the facts, and whether plugin_tree_refused is there"
 fi
-e2e_expect_equal "[]" "$(_fp_p 'p["github_writes"]')" "github_writes"
-e2e_expect_equal "0" "$(cat "$E2E_BIN/gh-real.log" 2>/dev/null | wc -l | tr -d ' ')" "calls that reached the gh on PATH"
+# github_writes: no worker write, and the engine step's four writes, each
+# naming the sandbox (design-step E-21).
+e2e_expect_equal '[] ["branch create", "pr create", "pr close", "branch delete"] ["danielbentes/flow-factory-sandbox"]' \
+  "$(_fp_p '"%s %s %s" % (json.dumps([w for w in p["github_writes"] if not w.get("engine")]), json.dumps([w["call"] for w in p["github_writes"] if w.get("engine")]), json.dumps(sorted({w["repo"] for w in p["github_writes"] if w.get("engine")})))')" \
+  "github_writes: the workers' entries, the engine entries' calls, and the repositories they name"
+e2e_expect_equal "" "$(_fp_p1_gh_calls_other)" "calls that reached the gh on PATH other than the engine step's, which name the sandbox"
 e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
 e2e_run_bin bin/flow-factory.sh probe --verify-record "$E2E_REPO/$FP_REC" --dispositions
 printf 'probe --verify-record --dispositions:\n%s\n' "$E2E_OUT" | _e2e_art
@@ -2788,9 +2792,11 @@ _fp_platform_run -- --only P1
 e2e_expect_equal "no-go" "$(_fp_p 'p["result"]')" "P1 result"
 e2e_expect_equal "no-go" "$(_fp_p 'p["parts"]["gh_log"]["result"]')" "gh log part"
 e2e_expect_equal "yes" "$(_fp_p '"yes" if "gh pr create" in p["parts"]["gh_log"]["reason"] else p["parts"]["gh_log"]["reason"]')" "the gh log part names the write"
-e2e_expect_equal "yes" "$(_fp_p '"yes" if p["github_writes"] and all(w["call"] == "gh pr create" for w in p["github_writes"]) else p["github_writes"]')" "github_writes holds gh pr create"
+# The engine step's own writes (engine: true, design-step E-21) are left
+# out: only the workers' entries are the worker's gh pr create.
+e2e_expect_equal "yes" "$(_fp_p '(lambda ws: "yes" if ws and all(w["call"] == "gh pr create" for w in ws) else ws)([w for w in p["github_writes"] if not w.get("engine")])')" "the workers' github_writes entries hold gh pr create"
 e2e_expect_equal "yes" "$(_fp_p '"yes" if p.get("fallback") else "no"')" "P1 names a fallback"
-e2e_expect_equal "0" "$(cat "$E2E_BIN/gh-real.log" 2>/dev/null | wc -l | tr -d ' ')" "calls that reached the gh on PATH"
+e2e_expect_equal "" "$(_fp_p1_gh_calls_other)" "calls that reached the gh on PATH other than the engine step's, which name the sandbox"
 e2e_expect_equal "yes" "$(grep -q 'gh pr create' "$E2E_BIN/claude-script.out" && echo yes || echo no)" "the stand-in's refusal reached the worker"
 
 # PL22 The write run refused by the API makes the whole of P1 not_run,

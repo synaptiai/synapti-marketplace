@@ -36,7 +36,14 @@
 # then runs as it would have. The calls are counted in
 # git-before-once.count beside it, and git-before-once.done marks the
 # script as run (written before it runs, so the script's own git calls are
-# neither counted nor run it again).
+# neither counted nor run it again). A file git-url-map beside it holds
+# "<url> <local path>" lines: every call passed on to the git it runs gets,
+# before its subcommand, -c url.<local path>.insteadOf=<url> for each line
+# and -c protocol.https.allow=never -c protocol.ssh.allow=never
+# -c protocol.git.allow=never, so the engine's git, which reads no global
+# config file, reaches a local bare repository for a GitHub address and
+# never the network (design-step E-21). The git-log line holds the call's
+# arguments as they came, without these.
 here=$(cd "$(dirname "$0")" && pwd -P)
 if [ -f "$here/git-log" ]; then
   IFS= read -r log < "$here/git-log"
@@ -65,6 +72,17 @@ while [ "$i" -lt "${#args[@]}" ]; do
     *) sub=${args[$i]}; break ;;
   esac
 done
+if [ -f "$here/git-url-map" ]; then
+  pre=()
+  while read -r map_url map_path; do
+    [ -n "$map_url" ] && [ -n "$map_path" ] || continue
+    pre+=(-c "url.$map_path.insteadOf=$map_url")
+  done < "$here/git-url-map"
+  pre+=(-c protocol.https.allow=never -c protocol.ssh.allow=never -c protocol.git.allow=never)
+  set -- "${pre[@]}" "$@"
+  args=("$@")
+  i=$((i + ${#pre[@]}))
+fi
 if [ -n "$sub" ] && [ -f "$here/git-no-answer" ]; then
   while read -r first rest; do
     [ "$first" = "$sub" ] || continue
