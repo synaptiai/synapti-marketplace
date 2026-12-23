@@ -1799,10 +1799,10 @@ if pu_run PU-N24; then
 _flow_test_begin "factory next: a push with no answer keeps the result and its marked lease, and lands once git answers (PU-N24)"
 PN_USER='.flow.factory.nextBudgetSeconds = 150'
 pn_setup pu-n24-no-answer open_pr
-e2e_describe "design-step E-12 (no answer is an ordinary effect failure, the result kept; the result-in-hand marker): the git stand-in's git-no-answer lists push (fgit.git's default 60 s limit); pass 1 and pass 2 -> EFFECT_FAILED ... push_failed no_answer, the stored stage_succeeded kept, no stage_result_replaced line, no report_refused line, the lease's revoked_holding_result open_pr; the knob removed, pass 3 -> row 21, the branch H"
+e2e_describe "design-step E-12 (no answer is an ordinary effect failure, the result kept; the result-in-hand marker): the git stand-in's git-no-answer lists the ls-remote of the job branch that push_job_branch runs before the push call (its 60 s limit; the push call itself has 1800 s, and PU-P7 covers its no answer with a shorter driver limit) -> the same Refused push_failed no_answer; pass 1 and pass 2 -> EFFECT_FAILED ... push_failed no_answer, the stored stage_succeeded kept, no stage_result_replaced line, no report_refused line, the lease's revoked_holding_result open_pr; the knob removed, pass 3 -> row 21, the branch H"
 fe_world_knob head-branch-required true
 cp "$FE_FIXTURES/bin/git" "$E2E_BIN/git"
-printf 'push\n' > "$E2E_BIN/git-no-answer"
+printf 'ls-remote refs/heads/feature/issue-7-x-2\n' > "$E2E_BIN/git-no-answer"
 pn_stored issue-7-j1-open_pr-1
 for PN_K in 1 2; do
   pn_next
