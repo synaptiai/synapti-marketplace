@@ -87,6 +87,9 @@
 #   S14 a closing reference to another issue survives the cleaning and is
 #      not caught, an empty closingIssuesReferences list counts as a passed
 #      check, or a sandbox with no other open issue is no-go (P5-1i)
+#   S15 an engine entry of github_writes names the approved sandbox, not the
+#      repository the push went to, so a push elsewhere would be reported as
+#      the sandbox's (P5-1k)
 #
 # P5_ONLY="<id> <id> ..." runs only those scenarios; an id that names no
 # scenario fails the file.
@@ -921,6 +924,27 @@ e2e_expect_equal "[]" "$(_fp_git_log '[c["argv"] for c in l if "push" in c["argv
 e2e_expect_equal "$P5_J_BRANCH $P5_J_OTHER |$P5_J_BRANCH $P5_J_OTHER |main" \
   "$(_p5_p1_branches "$E2E_DIR/sandbox.git")|$(_p5_p1_branches "$E2E_DIR/other.git")|$(_p5_git --git-dir="$E2E_DIR/sandbox.git" for-each-ref --format='%(refname:short)' refs/heads/main)" \
   "the branches of the sandbox and the other repository, and the sandbox's main"
+fi
+
+if p5_run P5-1k; then
+_flow_test_begin "P1 engine_pr: the branch create entry of github_writes names the repository the push went to, not the sandbox (P5-1k)"
+FP_D="a plugin copy whose P1 engine scratch builder sets the scratch main checkout's remote.origin.url to"
+FP_D+=" https://github.com/other/repo.git and skips the origin guard; the git stand-in's git-url-map sends that"
+FP_D+=" address to a second local bare repository: the push lands there, and the engine's branch create entry"
+FP_D+=" in github_writes names other/repo"
+_fp_p1_scenario p5-1k-entry-names-push-repo "$FP_D"
+_fp_bare_with_main other
+printf '%s %s\n' "https://github.com/other/repo.git" "$E2E_DIR/other.git" >> "$E2E_BIN/git-url-map"
+_p5_copy_edit bin/_flow_factory.py '[git, "remote", "add", "origin", url]):' \
+  '[git, "remote", "add", "origin", "https://github.com/other/repo.git"]):'
+_p5_copy_edit bin/_flow_factory.py '    if origin != url:' '    if False:'
+_fp_platform_run -- --only P1
+P5_BRANCH=$(_p5_engine 'e.get("branch")')
+e2e_expect_equal "$P5_BRANCH " "$(_p5_p1_branches "$E2E_DIR/other.git")" \
+  "the pushed branch is in the other repository (the push went there)"
+e2e_expect_equal '[{"call": "branch create", "engine": true, "repo": "other/repo"}]' \
+  "$(_fp_p '[e for e in '"$P5_ENGINE_WRITES"' if e["call"] == "branch create"]')" \
+  "the engine's branch create entry of github_writes"
 fi
 
 # An id that names no scenario is reported in a scenario of its own, so the
