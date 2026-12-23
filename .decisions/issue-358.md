@@ -761,6 +761,21 @@ artifacts:
   escalation_field: options
   outcome: Use 17 macOS parts
   question_id: q-20261223T155852Z-e227b7
+- type: escalation-asked
+  captured_at: '2026-12-23T19:40:01Z'
+  question_id: q-20261223T194001Z-2b3706
+  blocking: 'yes'
+  class: permission
+  command: /flow:start 358 W7-2 step 4
+  situation:
+  - 'Branch feature/issue-358-factory-gate is pushed at acb34476. The PR title is
+    ''feat(flow): factory phase 1e'
+  - a gate the branch cannot change and the engine push (#358)' and the body is ~/flow-s1-work/1
+- type: escalation-resolved
+  captured_at: '2026-12-23T19:41:47Z'
+  escalation_field: options
+  outcome: Open the PR with this title and body exactly as shown
+  question_id: q-20261223T194001Z-2b3706
 ---
 
 ## Design
