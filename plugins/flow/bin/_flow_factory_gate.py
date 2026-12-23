@@ -129,6 +129,17 @@ def _tree(fdir, main, commit):
     return entries
 
 
+def _link_texts(fdir, main, tree):
+    """{folded path: (path, target text)} of the symlinks of a _tree
+    result, each target read from its blob."""
+    out = {}
+    for raw, (mode, oid) in sorted(tree.items()):
+        if mode == _LINK:
+            rel = os.fsdecode(raw)
+            out[fold(rel)] = (rel, os.fsdecode(_blob(fdir, main, oid)))
+    return out
+
+
 def _folded_index(tree):
     """{folded path: [path, ...]} of a _tree result, paths decoded."""
     out = {}
@@ -145,17 +156,138 @@ def _blob(fdir, main, oid):
     return out
 
 
-def _link_target(link, target):
-    """The path a symlink at link (relative to the repository) points to,
-    read relative to the link's folder with empty and . components dropped,
-    or None when the target is absolute or holds a .. component (it cannot
-    be re-rooted inside the clone)."""
+# The most links one path is re-rooted through, as a path walk's ELOOP
+# bound: past it the check cannot run.
+MAX_LINK_HOPS = 40
+
+
+def _link_target(link, target, link_keys):
+    """The components of the path a symlink at link (relative to the
+    repository) points to, read relative to the link's folder: empty and .
+    components dropped, and each .. removing the component before it. []
+    names the repository root. None when the target is absolute or empty,
+    when a .. would leave the root, or when the component a .. removes is
+    itself a link (its folded path in link_keys), since the folder a path
+    walk reaches through it depends on that link's own target."""
     if not target or target.startswith("/"):
         return None
-    comps = [c for c in posixpath.dirname(link).split("/") + target.split("/") if c and c != "."]
-    if not comps or ".." in comps:
-        return None
-    return "/".join(comps)
+    out = []
+    for c in [c for c in posixpath.dirname(link).split("/") if c] + target.split("/"):
+        if c in ("", "."):
+            continue
+        if c == "..":
+            if not out or fold("/".join(out)) in link_keys:
+                return None
+            out.pop()
+            continue
+        out.append(c)
+    return out
+
+
+def _hop(path, hops):
+    """hops + 1, or CannotCheck (cause git) past MAX_LINK_HOPS."""
+    if hops + 1 > MAX_LINK_HOPS:
+        raise _cannot(f"link_hops_exceeded {path[:120]!r}")
+    return hops + 1
+
+
+def _pattern_split(pattern):
+    """(literal, rest): the pattern's components before its first one
+    holding *, ? or [, at most all but the last, and the components after
+    them. The proper prefixes of literal are the pattern's parent folders
+    (design-step E-05)."""
+    comps = pattern.split("/")
+    k = 0
+    while k < len(comps) - 1 and not _WILD.search(comps[k]):
+        k += 1
+    return comps[:k], comps[k:]
+
+
+def _reroot_patterns(patterns, links):
+    """patterns followed by each pattern re-rooted through the links B holds
+    (design-step E-05), to a fixed point: a pattern whose literal leading
+    part has a link at one of its folders gets that link's target in place
+    of the folder, and a pattern a link's own path matches gets the target
+    (and, for a pattern ending /**, everything below the target). Each new
+    pattern is re-rooted again, so a chain of links, or a link under a
+    folder that is a link, is followed to its end, and each step's pattern
+    stays in the set, so its folders count as parent folders. links is
+    {folded path: (path, target components or None)}. Raises CannotCheck
+    past MAX_LINK_HOPS links on one chain. Returns (patterns, literal
+    parts), the literal part of each pattern for its parent folders."""
+    out = list(patterns)
+    literal = {p: _pattern_split(p)[0] for p in patterns}
+    work = [(p, literal[p], _pattern_split(p)[1], 0) for p in patterns]
+    while work:
+        pattern, lit, rest, hops = work.pop(0)
+        news = []
+        for key, (link, target) in links.items():
+            if target is None:
+                continue
+            at = next((i for i in range(len(lit)) if fold("/".join(lit[:i + 1])) == key), None)
+            if at is not None:
+                news.append((target + lit[at + 1:], rest))
+            elif path_matches(pattern, link):
+                if target and pattern.endswith("/**"):
+                    news.append((target, ["**"]))
+                    news.append((target[:-1], [glob.escape(target[-1])]))
+                elif not target and pattern.endswith("/**"):
+                    news.append(([], ["**"]))
+                elif target:
+                    news.append((target[:-1], [glob.escape(target[-1])]))
+        for new_lit, new_rest in news:
+            new = "/".join([glob.escape(c) for c in new_lit] + new_rest)
+            if new in literal:
+                continue
+            n = _hop(new, hops)
+            literal[new] = new_lit
+            out.append(new)
+            work.append((new, new_lit, new_rest, n))
+    return out, literal
+
+
+def _reroot_path(comps, links):
+    """comps, a literal path, and the path re-rooted through each link B
+    holds at it or at a folder above it, to a fixed point, every step kept:
+    [components, ...]. links as in _reroot_patterns; raises CannotCheck past
+    MAX_LINK_HOPS links on one chain."""
+    seen = {fold("/".join(comps))}
+    out = [comps]
+    work = [(comps, 0)]
+    while work:
+        path, hops = work.pop(0)
+        for i in range(len(path)):
+            entry = links.get(fold("/".join(path[:i + 1])))
+            if entry is None or entry[1] is None:
+                continue
+            new = entry[1] + path[i + 1:]
+            if not new or fold("/".join(new)) in seen:
+                continue
+            n = _hop("/".join(new), hops)
+            seen.add(fold("/".join(new)))
+            out.append(new)
+            work.append((new, n))
+    return out
+
+
+def _leaves_repo(link, target, links):
+    """Whether a symlink at link with this target, read with the links of
+    the same tree ({folded path: (path, target text)}), reaches a path
+    outside the repository: an absolute target, a .. leaving the root, a
+    .. after a link, a link on the way that does, or more than
+    MAX_LINK_HOPS links."""
+    keys = set(links)
+    comps = _link_target(link, target, keys)
+    for _ in range(MAX_LINK_HOPS):
+        if comps is None:
+            return True
+        at = next((i for i in range(len(comps)) if fold("/".join(comps[:i + 1])) in keys), None)
+        if at is None:
+            return False
+        inner, text = links[fold("/".join(comps[:at + 1]))]
+        nxt = _link_target(inner, text, keys)
+        comps = None if nxt is None else nxt + comps[at + 1:]
+    return True
 
 
 def _words(command):
@@ -196,19 +328,6 @@ def _word_parts(word):
     return comps
 
 
-def _parent_folders(pattern):
-    """The parent folders of a pattern (design-step E-05): each proper
-    prefix, ending just before a /, of the pattern's part before its first
-    component holding *, ? or [."""
-    comps = pattern.split("/")
-    out = []
-    for i, c in enumerate(comps[:-1]):
-        if _WILD.search(c):
-            break
-        out.append("/".join(comps[:i + 1]))
-    return out
-
-
 def _allow_patterns(fdir):
     """The allowlist (design-step E-05): the lock-file lines of
     fgit.ignore_lines, a folder line as <folder>/**, with ignore_lines'
@@ -232,12 +351,17 @@ def protected_sets(fdir, job, paths, base_sha, head_sha, trees=None):
                                                   above them, and their paths
                                                   through links B holds
        "parents": {folded path: {set, ...}},      parent folders of patterns
+       "anywhere": {set, ...},                    the sets holding a pattern
+                                                  whose first component has a
+                                                  wildcard (**/CLAUDE.md), so
+                                                  any folder can be above it
        "allow": [...], "goal_area": pattern, "goal_file": path or None}
     The protected patterns are PROTECTED_DEFAULT and the base and user
     protectedPaths (gate_settings at B); the scripts come from gate.commands
-    and bootstrap.commands (bootstrap_settings at B). Each pattern is also
-    re-rooted under the target at B of a symlink B holds at a parent folder
-    of it or at a path it matches. Raises CannotCheck with cause settings
+    and bootstrap.commands (bootstrap_settings at B). Each pattern and each
+    script path is also re-rooted under the target at B of a symlink B holds
+    at a parent folder of it or at a path it matches, again and again until
+    no link is left on the way (CannotCheck past MAX_LINK_HOPS). Raises CannotCheck with cause settings
     when the settings at B cannot be read: an unreadable file never gives a
     smaller set. trees is (tree at B, tree at H) when the caller read them."""
     tb, th = trees if trees is not None else (_tree(fdir, paths.main, base_sha), _tree(fdir, paths.main, head_sha))
@@ -253,42 +377,23 @@ def protected_sets(fdir, job, paths, base_sha, head_sha, trees=None):
                 "config_loading": list(CONFIG_LOADING)}
 
     # Symlinks B holds, with their targets at B.
-    links = []
-    for raw, (mode, oid) in sorted(tb.items()):
-        if mode == _LINK:
-            rel = os.fsdecode(raw)
-            links.append((rel, _link_target(rel, os.fsdecode(_blob(fdir, paths.main, oid)))))
+    texts = _link_texts(fdir, paths.main, tb)
+    keys = set(texts)
+    links = {k: (link, _link_target(link, text, keys)) for k, (link, text) in texts.items()}
 
-    # Each pattern re-rooted under the target of a link B holds.
-    for name in ("protected", "config_loading"):
-        added = []
-        for pattern in patterns[name]:
-            parents = {fold(p): p for p in _parent_folders(pattern)}
-            for link, target in links:
-                if target is None:
-                    continue
-                if fold(link) in parents:
-                    rest = pattern.split("/")[len(parents[fold(link)].split("/")):]
-                    new = "/".join([glob.escape(target)] + rest)
-                elif path_matches(pattern, link):
-                    new = glob.escape(target) + "/**" if pattern.endswith("/**") else glob.escape(target)
-                else:
-                    continue
-                if new not in patterns[name] and new not in added:
-                    added.append(new)
-        patterns[name] += added
-
+    # Each pattern re-rooted through the links B holds, to a fixed point.
     parents = {}
     for name in ("protected", "config_loading"):
+        patterns[name], literal = _reroot_patterns(patterns[name], links)
         for pattern in patterns[name]:
-            for p in _parent_folders(pattern):
-                parents.setdefault(fold(p), set()).add(name)
+            lit = literal[pattern]
+            for i in range(len(lit)):
+                parents.setdefault(fold("/".join(lit[:i + 1])), set()).add(name)
 
     # The scripts the commands name (E-05): a word, or a folder above it,
-    # that names an entry other than a tree at B or at H.
+    # that names an entry other than a tree at B or at H, and each path it
+    # reaches through links B holds, with the folders above that path.
     fb, fh = _folded_index(tb), _folded_index(th)
-    link_at_b = {fold(os.fsdecode(raw)): os.fsdecode(raw) for raw, (mode, _) in tb.items() if mode == _LINK}
-    targets = dict(links)
     exact = {}
     for command in list(gs["commands"]) + list(boot["commands"]):
         for word in _words(command):
@@ -298,20 +403,19 @@ def protected_sets(fdir, job, paths, base_sha, head_sha, trees=None):
             prefixes = ["/".join(comps[:i + 1]) for i in range(len(comps))]
             if not any(fold(p) in fb or fold(p) in fh for p in prefixes):
                 continue
-            for p in prefixes:
-                exact[fold(p)] = "protected"
-            for i, p in enumerate(prefixes):
-                link = link_at_b.get(fold(p))
-                target = targets.get(link) if link is not None else None
-                if target:
-                    exact[fold("/".join([target] + comps[i + 1:]))] = "protected"
+            for path in _reroot_path(comps, links):
+                for i in range(len(path)):
+                    exact[fold("/".join(path[:i + 1]))] = "protected"
 
     try:
         _, runtime = fgit._flow_dirs(fdir)
         goal_file = fgit.goal_path(fdir, job.get("goal_id"))
     except fgit.GitFailed as e:
         raise _cannot(f"runtime_dir {e}")
-    return {"patterns": patterns, "exact": exact, "parents": parents, "allow": _allow_patterns(fdir),
+    anywhere = {name for name in ("protected", "config_loading")
+                if any(len(p.split("/")) > 1 and _WILD.search(p.split("/")[0]) for p in patterns[name])}
+    return {"patterns": patterns, "exact": exact, "parents": parents, "anywhere": anywhere,
+            "allow": _allow_patterns(fdir),
             "goal_area": f"{glob.escape(runtime)}/goals/**", "goal_file": goal_file}
 
 
@@ -352,8 +456,11 @@ def protected_violations(fdir, job, paths, view, when, sets=ALL_SETS):
     path then set order. change is diff-tree's status letter (A, M, D or
     T); for a clone_config finding, path is the config file and change the
     key. sets names which of protected, config_loading and goal the
-    committed half reports. Raises CannotCheck when the check cannot run:
-    never read as "no change"."""
+    committed half reports. A submodule added or changed, or a symlink added
+    or changed whose target at H is absolute or leaves the repository
+    (through H's links, or by a .. after a link), is a finding in each set
+    of protected_sets' "anywhere". Raises CannotCheck when the check cannot
+    run: never read as "no change"."""
     # The three moments the check runs at (design-step E-06). The tuple is a
     # comparison operand, the one form E-14's no-other-push pin allows here.
     if when not in ("launch", "gate", "push"):
@@ -374,6 +481,13 @@ def protected_violations(fdir, job, paths, view, when, sets=ALL_SETS):
     freeze = job.get("goal_freeze") if isinstance(job.get("goal_freeze"), dict) else None
     goal_file = ps["goal_file"]
     found = {}
+    cache = []
+
+    def links_h():
+        if not cache:
+            cache.append(_link_texts(fdir, main, th))
+        return cache[0]
+
     for old_mode, new_mode, status, raw in changes:
         rel = os.fsdecode(raw)
         if tb.get(raw) == th.get(raw):
@@ -399,6 +513,13 @@ def protected_violations(fdir, job, paths, view, when, sets=ALL_SETS):
             hits.add(ps["exact"][folded])
         if (old_mode in (_LINK, _GITLINK) or new_mode in (_LINK, _GITLINK)) and folded in ps["parents"]:
             hits |= ps["parents"][folded]
+        if new_mode == _GITLINK or new_mode == _LINK and _leaves_repo(
+                rel, os.fsdecode(_blob(fdir, main, th[raw][1])), links_h()):
+            # A folder whose content comes from outside the repository: a
+            # submodule, or a symlink reaching outside it. Claude Code loads
+            # each set's patterns that can match below any folder (such as
+            # **/CLAUDE.md) through it.
+            hits |= ps["anywhere"]
         for s in hits:
             if s in sets:
                 found[(raw, s)] = status

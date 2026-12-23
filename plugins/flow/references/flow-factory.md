@@ -596,7 +596,10 @@ and holds the job's worker slot, so its commands get the slot's `PORT`.
 - **Protected check.** A committed change under a protected or config-loading path, under a script
   a base gate or bootstrap command names, or to the job's goal file after build sends the job to
   needs_human with reason `protected`, and no command runs. So does a symlink or submodule committed
-  at such a path or at a folder above one. The plugin's protected set is `.claude/**`, `.mcp.json`,
+  at such a path or at a folder above one, a submodule added or changed anywhere, and a symlink added or
+  changed anywhere whose target is absolute or leaves the repository, since Claude Code would load a
+  `CLAUDE.md` through it from outside. Links the base holds are followed, link after link, to the files
+  they reach. The plugin's protected set is `.claude/**`, `.mcp.json`,
   `**/CLAUDE.md`, `**/CLAUDE.local.md`, `AGENTS.md`, `.flow/workflows/**`, `.flow/triggers/**`,
   `.github/workflows/**`, `.github/actions/**`, `CODEOWNERS`, `.github/CODEOWNERS`,
   `docs/CODEOWNERS` and `<runtime dir>/goals/**`, plus the `protectedPaths` lists. Paths are compared
