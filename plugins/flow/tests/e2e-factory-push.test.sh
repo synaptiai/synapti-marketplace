@@ -2393,18 +2393,41 @@ fi
 #   PP7 a script named only through git.py's BIN is not scanned
 #   PP8 a push carried through a variable (sub = "push", or an argv list
 #       built in one statement and run in a later one) passes
+#   PP9 a script line passes when git's global options stand between git
+#       and push (git -C <dir> push, git -c <k=v> push, git --git-dir <x>
+#       push), when gh's -R <repo> stands before pr merge, when the words
+#       are apart by more than one space, when the push sits inside $(...),
+#       or when it is split over a backslash-continued line
+#   PP10 a script line fails on a near miss whose subcommand is not a push
+#       (git stash push, git commit -m push), so the scan cannot be kept
+#   PP11 a push argv held in one Python string ("push origin HEAD".split(),
+#       "-c x=y push origin HEAD".split(), "git -C d push" run by a shell)
+#       passes in any function
+#   PP12 inside a per-use function, a "push" constant carried by a call
+#       other than the stated forms (str("push")), by a dict value under a
+#       key other than kind or key, or by an attribute passes
 #
 # The allowed list is design-step E-14's, reconciled with the "push"
 # constant reports of W2-1, W3-1, W3-2, W4-2, W5-1 and W6-1 (plan section
 # 4). Each entry is keyed by its file and qualified name. "any" keeps every
 # position; "use" holds the per-use rule of E-14: there a "push" constant
-# fails as a positional argument of a call that runs a program or builds a
-# git argv, as an element of a list or tuple (except the one element of a
-# list under a dict key "key", and a tuple that is a comparison operand), or
-# as the value assigned to a plain name; any other flagged text fails unless
-# it is the function's own docstring.
+# passes only in a stated use: a comparison operand (or an element of a
+# tuple that is one), the value under a dict key "kind", the one element of
+# a list under a dict key "key", the tier lookup tiers()("push"), the
+# protected check's moment (the last argument of protected_violations) and
+# a covered-set add (x.add("push")). Every other place fails, and any other
+# flagged text fails unless it is the function's own docstring.
+#
+# A text is flagged in Python as in the scripts: a push or receive-pack
+# word first; a git word followed, after git's global options, by push,
+# send-pack or http-push; a gh word followed, after -R/--repo, by pr merge
+# or repo sync; pr then merge or repo then sync side by side; send-pack or
+# http-push anywhere. A Python string is read as though git and gh came
+# before its first word, since a caller may hand it to either. Words come
+# from shlex, or a whitespace split when a line does not parse, split again
+# at the shell's separators.
 IFS= read -r -d '' PU_PIN_PY <<'PY' || true
-import ast, os, re, sys
+import ast, os, re, shlex, sys
 
 BIN = sys.argv[1]
 
@@ -2462,10 +2485,82 @@ SCRIPT_TEXT = ("git push", "send-pack", "http-push", "pr merge", "repo sync")
 PAIRS = (("pr", "merge"), ("repo", "sync"))
 PROGRAM_ATTRS = {"git", "_must", "git_argv", "run_cmd", "_run"}
 PROGRAM_NAMES = PROGRAM_ATTRS | {"run", "call", "Popen", "check_call", "check_output"}
+GIT_SUBS = {"push", "send-pack", "http-push"}
+# git's global options that take the next word as their value (git(1)); any
+# other word starting with "-" before the subcommand is an option alone.
+GIT_OPTION_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env",
+                  "--attr-source", "--list-cmds"}
+GH_OPTION_ARG = {"-R", "--repo"}
+SHELL_BREAK = re.compile(r"[\s;&|()`{}<>]+")
+
+
+def words(text):
+    """The words of a command line: shlex's, or a whitespace split when the
+    line does not parse, each split again at whitespace and at the shell's
+    separators, so a quoted command, $(...), `...` and ${...} give up the
+    words inside them."""
+    try:
+        raw = shlex.split(text)
+    except ValueError:
+        raw = text.split()
+    out = []
+    for w in raw:
+        for piece in SHELL_BREAK.split(w):
+            piece = piece.strip("$\"'")
+            if piece:
+                out.append(piece)
+    return out
+
+
+def program(word, name):
+    """True when <word> names the program <name>: the name, a path ending
+    in /<name>, or a variable named for it, such as GIT or GIT_BIN."""
+    base = word.rsplit("/", 1)[-1].lower()
+    return base == name or base.startswith(name + "_") or base.endswith("_" + name)
+
+
+def skip_options(ws, i, takes):
+    """The index of the first word from i on that is not an option; an
+    option in <takes> takes the word after it as its value."""
+    while i < len(ws) and ws[i].startswith("-"):
+        i += 2 if ws[i] in takes else 1
+    return i
+
+
+def command_write(ws, bare=False):
+    """True when the words run git push, send-pack or http-push after git's
+    global options, or gh's pr merge or repo sync after gh's options (-R or
+    --repo with its value), or hold pr then merge, or repo then sync, side by
+    side, or name send-pack or http-push. A bare argv (a Python string, which
+    a caller may hand to git or gh) is read as though git and gh came before
+    its first word."""
+    gits = [i + 1 for i, w in enumerate(ws) if program(w, "git")]
+    ghs = [i + 1 for i, w in enumerate(ws) if program(w, "gh")]
+    if bare:
+        gits.append(0)
+        ghs.append(0)
+    for i in gits:
+        j = skip_options(ws, i, GIT_OPTION_ARG)
+        if j < len(ws) and ws[j] in GIT_SUBS:
+            return True
+    for i in ghs:
+        j = skip_options(ws, i, GH_OPTION_ARG)
+        k = skip_options(ws, j + 1, GH_OPTION_ARG)
+        if k < len(ws) and (ws[j], ws[k]) in PAIRS:
+            return True
+    return any(p in PAIRS for p in zip(ws, ws[1:])) or any(t in w for w in ws for t in ("send-pack", "http-push"))
+
+
+def script_hit(body):
+    """True when a script line (its continued lines joined) writes."""
+    return (any(t in body for t in SCRIPT_TEXT) or command_write(words(body))
+            or GH_WRITE.search(body) is not None or GRAPHQL.search(body) is not None)
 
 
 def flagged(text):
-    return (text in EXACT or any(c in text for c in CONTAINS)
+    first = text.split()[:1]
+    return (text in EXACT or any(c in text for c in CONTAINS) or bool(first and first[0] in EXACT)
+            or command_write(words(text), bare=True)
             or GH_WRITE.search(text) is not None or GRAPHQL.search(text) is not None)
 
 
@@ -2566,7 +2661,40 @@ def use_fault(node, fn):
         return "the value assigned to a plain name"
     if isinstance(p, (ast.AnnAssign, ast.NamedExpr)) and p.value is node and isinstance(p.target, ast.Name):
         return "the value assigned to a plain name"
-    return None
+    if isinstance(p, ast.Call):
+        if stated_call(p, node):
+            return None
+        return "an argument of a call other than a tier lookup, the protected check's moment or a covered-set add"
+    if isinstance(p, ast.Dict):
+        for k, v in zip(p.keys, p.values):
+            if v is node:
+                if isinstance(k, ast.Constant) and k.value in ("kind", "key"):
+                    return None
+                return "a dict value under a key other than kind or key"
+        return "a dict key"
+    if isinstance(p, ast.Compare):
+        return None
+    # Every other place carries the text on (an attribute, a keyword, a
+    # return, a set, a subscript store): none is a stated use.
+    return "a place other than a stated use"
+
+
+def stated_call(call, node):
+    """True for the three call forms of the per-use rule, each with the
+    constant as its one positional argument (the last for the protected
+    check) and no keywords: the tier lookup <x>.tiers()("push"), the
+    protected check's moment protected_violations(..., "push") and a
+    covered-set add <name>.add("push")."""
+    if call.keywords or not call.args or call.args[-1] is not node:
+        return False
+    f = call.func
+    if isinstance(f, ast.Call) and len(call.args) == 1 and not f.args and not f.keywords:
+        g = f.func
+        return (isinstance(g, ast.Attribute) and g.attr == "tiers") or (isinstance(g, ast.Name) and g.id == "tiers")
+    name = f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else None
+    if name == "protected_violations":
+        return True
+    return name == "add" and len(call.args) == 1 and isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name)
 
 
 def findings(trees):
@@ -2644,12 +2772,26 @@ def main():
             bad.append(f"MISSING bin/{s}: named by the engine, not found")
             continue
         with open(path, encoding="utf-8", errors="replace") as fh:
+            # A line ending in a backslash goes on in the next one: the
+            # parts are joined by one space and reported at the first line.
+            parts, start = [], 0
             for n, text in enumerate(fh, 1):
                 body = text.strip()
-                if not body or body.startswith("#"):
+                if not parts and (not body or body.startswith("#")):
                     continue
-                if any(t in body for t in SCRIPT_TEXT) or GH_WRITE.search(body) or GRAPHQL.search(body):
-                    bad.append(f"SCRIPT bin/{s}:{n}: {body}")
+                if not parts:
+                    start = n
+                if body.endswith("\\"):
+                    parts.append(body[:-1].rstrip())
+                    continue
+                body = " ".join(parts + [body]).strip()
+                parts = []
+                if script_hit(body):
+                    bad.append(f"SCRIPT bin/{s}:{start}: {body}")
+            if parts:
+                body = " ".join(parts).strip()
+                if script_hit(body):
+                    bad.append(f"SCRIPT bin/{s}:{start}: {body}")
     with open(os.path.join(BIN, "flow-factory.sh"), encoding="utf-8", errors="replace") as fh:
         for n, text in enumerate(fh, 1):
             if "push" in text:
@@ -2974,6 +3116,77 @@ pu_pin_insert _flow_factory_run.py cmd_run 'fgit.git(F, ["push", url], main)'
 pu_pin_scan
 pu_pin_fails "FINDING bin/_flow_factory_run.py:$PU_LINE cmd_run 'push': not an allowed place"
 pu_pin_module _flow_factory_run
+fi
+
+if pu_run PU-PIN14; then
+_flow_test_begin "factory push pin: a script push behind git or gh options, extra spaces or a line break fails (PU-PIN14)"
+# Source: review finding F3 on PR #389 (the failing inputs git -C "$d" push
+# and git -c credential.helper= push in flow-goal-record.sh, a script the
+# engine runs; gh -R before pr merge; extra spaces) and git's global options
+# (git(1): -C <path>, -c <name>=<value>, --git-dir <path>, --no-pager, -P).
+# Each case is one line appended to the shipped bin/flow-goal-record.sh, so
+# its line number is the shipped file's length plus one; the finding repeats
+# the line, and a backslash-continued line is reported at its first line
+# with its parts joined by one space (a hand join of the two lines). The
+# last case is the must-pass side: subcommands that are not a push.
+pu_pin_new pu-pin14-script-options "lines appended to bin/flow-goal-record.sh: (a) git -C \"\$d\" push origin HEAD, (b) git -c credential.helper= push origin HEAD, (c) git --git-dir .git --no-pager -P push origin HEAD, (d) git with two spaces before push, (e) x=\$(git -C \"\$d\" push origin HEAD), (f) gh -R o/r pr merge 5, (g) gh with two spaces between pr and merge, (h) git -C \"\$d\" with a backslash and push origin HEAD on the next line -> each a SCRIPT finding naming the line; (i) git -C \"\$d\" stash push, git commit -m push and git -C \"\$d\" status -> the scan passes"
+pu_pin_copy
+_pu_n=$(($(wc -l < "$E2E_PLUGIN_DIR/bin/flow-goal-record.sh") + 1))
+for _pu_case in \
+  'git -C "$d" push origin HEAD' \
+  'git -c credential.helper= push origin HEAD' \
+  'git --git-dir .git --no-pager -P push origin HEAD' \
+  'git  push origin HEAD' \
+  'x=$(git -C "$d" push origin HEAD)' \
+  'gh -R o/r pr merge 5' \
+  'gh pr  merge 5'; do
+  pu_pin_restore bin/flow-goal-record.sh
+  printf '%s\n' "$_pu_case" >> "$E2E_ACTIVE_PLUGIN/bin/flow-goal-record.sh"
+  printf 'plugin for this case: bin/flow-goal-record.sh with this line appended at line %s: %s\n' "$_pu_n" "$_pu_case" | _e2e_art
+  pu_pin_scan
+  pu_pin_fails "SCRIPT bin/flow-goal-record.sh:$_pu_n: $_pu_case"
+done
+pu_pin_restore bin/flow-goal-record.sh
+printf '%s\n' 'git -C "$d" \' '  push origin HEAD' >> "$E2E_ACTIVE_PLUGIN/bin/flow-goal-record.sh"
+printf 'plugin for this case: bin/flow-goal-record.sh with git -C "$d" and a backslash appended at line %s, and "  push origin HEAD" after it\n' "$_pu_n" | _e2e_art
+pu_pin_scan
+pu_pin_fails "SCRIPT bin/flow-goal-record.sh:$_pu_n: git -C \"\$d\" push origin HEAD"
+pu_pin_restore bin/flow-goal-record.sh
+printf '%s\n' 'git -C "$d" stash push' 'git commit -m push' 'git -C "$d" status' >> "$E2E_ACTIVE_PLUGIN/bin/flow-goal-record.sh"
+printf 'plugin for this case: bin/flow-goal-record.sh with git -C "$d" stash push, git commit -m push and git -C "$d" status appended\n' | _e2e_art
+pu_pin_scan
+e2e_expect_equal 0 "$E2E_RC" "the scan's exit status"
+e2e_expect_line "result: pass"
+fi
+
+if pu_run PU-PIN15; then
+_flow_test_begin "factory push pin: a push argv in one string, or a push carried by a call or a dict, fails (PU-PIN15)"
+# Source: review finding F4 on PR #389 (the failing inputs
+# "push origin HEAD".split() in any function, and str("push") and a dict
+# value {"sub": "push"} in JobPass.hold_push, a per-use function) and the
+# per-use rule in this block's header (a stated use passes, every other
+# place fails). Each expected line names the line the code was put on.
+pu_pin_new pu-pin15-carriers "(a) fgit.git(F, \"push origin HEAD\".split(), main), (b) the same with \"-c x=y push origin HEAD\", (c) subprocess.run(\"git -C d push origin HEAD\", shell=True), each first in cmd_next -> not an allowed place; first in JobPass.hold_push: (d) str(\"push\") in a git argv -> a call other than the stated forms, (e) _a = {\"sub\": \"push\"} then _a[\"sub\"] in a git argv -> a dict value under another key, (f) \"push origin HEAD\".split() -> a flagged text other than the push kind, (g) self.sub = \"push\" -> a place other than a stated use"
+pu_pin_copy
+for _pu_case in \
+  "fgit.git(F, \"push origin HEAD\".split(), main)|'push origin HEAD'" \
+  "fgit.git(F, \"-c x=y push origin HEAD\".split(), main)|'-c x=y push origin HEAD'" \
+  "subprocess.run(\"git -C d push origin HEAD\", shell=True)|'git -C d push origin HEAD'"; do
+  pu_pin_insert _flow_factory_next.py cmd_next "${_pu_case%%|*}"
+  pu_pin_scan
+  pu_pin_fails "FINDING bin/_flow_factory_next.py:$PU_LINE cmd_next ${_pu_case#*|}: not an allowed place"
+done
+_pu_in="in an intent-kind or when function"
+for _pu_case in \
+  "fgit.git(self.paths.fdir, [\"-c\", \"x=y\", str(\"push\"), \"origin\", \"HEAD\"], self.paths.main)|'push': an argument of a call other than a tier lookup, the protected check's moment or a covered-set add" \
+  "_a = {\"sub\": \"push\"}
+fgit.git(self.paths.fdir, [_a[\"sub\"], \"origin\", \"HEAD\"], self.paths.main)|'push': a dict value under a key other than kind or key" \
+  "fgit.git(self.paths.fdir, \"push origin HEAD\".split(), self.paths.main)|'push origin HEAD': a flagged text other than the push kind or moment" \
+  "self.sub = \"push\"|'push': a place other than a stated use"; do
+  pu_pin_insert _flow_factory_next.py JobPass.hold_push "${_pu_case%%|*}"
+  pu_pin_scan
+  pu_pin_fails "FINDING bin/_flow_factory_next.py:$PU_LINE JobPass.hold_push ${_pu_case#*|} $_pu_in"
+done
 fi
 
 
