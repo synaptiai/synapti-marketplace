@@ -2226,7 +2226,7 @@ e2e_run_hook hooks/scripts/tier-gate.sh "$(jq -cn --arg cwd "$E2E_REPO" --arg c 
   '{session_id: "s-1", cwd: $cwd, permission_mode: "default", hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: {command: $c}}')"
 e2e_expect_equal "0 deny" "$E2E_RC $(printf '%s' "$E2E_OUT" | jq -r '.hookSpecificOutput.permissionDecision // "unparsed"' 2>/dev/null)" "(a) the hook denies a confirm whose held push cannot be shown"
 fe_e "$PN_FIX" next --executor interactive
-e2e_expect_equal 0 "$(printf '%s\n' "$E2E_OUT" | grep -c "^run in a terminal: flow-factory.sh confirm $PN_I\$")" "(a) the interactive pass lists no confirm item for the changed push"
+e2e_expect_equal 0 "$(printf '%s\n' "$E2E_OUT" | grep -cE "^(run in a terminal: flow-factory.sh )?confirm $PN_I\$")" "(a) the interactive pass lists no confirm item for the changed push (neither confirm <id> nor its run in a terminal line)"
 pn_job ".pending_intent.sha = \"$PN_H\" | .pending_intent.id = \"issue-7-j1-40-98\""
 ph_confirm "$PN_I"
 e2e_expect_equal 3 "$E2E_RC" "(b) exit status"
