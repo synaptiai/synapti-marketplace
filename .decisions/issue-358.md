@@ -524,6 +524,210 @@ artifacts:
   - '4'
   - 9 edited and scope note posted (comment 7753024050).
   question_id: q-20261223T140210Z-941f82
+- type: design-decision
+  captured_at: '2026-12-23T14:05:04Z'
+  id: E-01
+  decision: Where the code goes
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-23T14:05:04Z'
+  id: E-02
+  decision:
+  - The protected check
+  - the gate
+  - the push and the post-stage path checks read the base and the job's commits in
+    the main checkout
+  - passed in by SHA
+  category: architecture
+  by: design step; q-20261215T220833Z-fcab31
+- type: design-decision
+  captured_at: '2026-12-23T14:05:05Z'
+  id: E-03
+  decision: Gate settings in view B through a new reader
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-23T14:05:05Z'
+  id: E-04
+  decision: '`gate_commands_missing` and the status warning'
+  category: architecture
+  by: design step; q-20261215T102839Z-3abbda
+- type: design-decision
+  captured_at: '2026-12-23T14:05:06Z'
+  id: E-05
+  decision: The sets and the matcher
+  category: architecture
+  by:
+  - design step; q-20261215T220834Z-85dd2c
+  - q-20261215T220835Z-dbd70f
+- type: design-decision
+  captured_at: '2026-12-23T14:05:06Z'
+  id: E-06
+  decision:
+  - One protected check
+  - over committed content only
+  category: architecture
+  by: design step; q-20261215T195939Z-664840
+- type: design-decision
+  captured_at: '2026-12-23T14:05:06Z'
+  id: E-07
+  decision: The goal file
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-23T14:05:07Z'
+  id: E-08
+  decision: The prelaunch check
+  category: architecture
+  by: design step; q-20261215T220833Z-518627
+- type: design-decision
+  captured_at: '2026-12-23T14:05:07Z'
+  id: E-09
+  decision: The gate directive
+  category: architecture
+  by:
+  - design step; q-20261215T115826Z-dad495
+  - q-20261215T144122Z-7e045c
+- type: design-decision
+  captured_at: '2026-12-23T14:05:08Z'
+  id: E-10
+  decision: The gate facts and the `gate` job field
+  category: architecture
+  by: design step; q-20261215T115825Z-f12d38
+- type: design-decision
+  captured_at: '2026-12-23T14:05:08Z'
+  id: E-11
+  decision: Row 23b's notice and the approval
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-23T14:05:09Z'
+  id: E-12
+  decision: One engine push function
+  category: architecture
+  by:
+  - design step; q-20261215T195940Z-745da3
+  - q-20261215T220833Z-fcab31
+- type: design-decision
+  captured_at: '2026-12-23T14:05:09Z'
+  id: E-13
+  decision:
+  - '`prepush_protected_failed` is computed'
+  - and checked twice
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-23T14:05:10Z'
+  id: E-14
+  decision: A test pins that no other engine push or branch write exists
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-23T14:05:10Z'
+  id: E-15
+  decision: PR create and edit from out/pr.md
+  category: architecture
+  by:
+  - design step; q-20261215T115825Z-3574d6
+  - q-20261215T220835Z-f818c3
+- type: design-decision
+  captured_at: '2026-12-23T14:05:10Z'
+  id: E-16
+  decision: Confirm-tier holds for the push and the PR write
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-23T14:05:11Z'
+  id: E-17
+  decision: Protected-path Edit deny rules in `--disallowedTools`
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-23T14:05:11Z'
+  id: E-18
+  decision: '`bootstrap.copy` refuses protected paths'
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-23T14:05:12Z'
+  id: E-19
+  decision:
+  - Table
+  - seam and witness
+  category: architecture
+  by: design step; q-20261215T115823Z-86fc61
+- type: design-decision
+  captured_at: '2026-12-23T14:05:12Z'
+  id: E-20
+  decision: P15 `engine_check` and `moved_ref`
+  category: architecture
+  by:
+  - design step; q-20261215T115823Z-b90909
+  - q-20261215T144120Z-521819
+- type: design-decision
+  captured_at: '2026-12-23T14:05:13Z'
+  id: E-21
+  decision: P1 `engine_pr`
+  category: architecture
+  by: design step; q-20261215T115822Z-bac2b3
+- type: design-decision
+  captured_at: '2026-12-23T14:05:13Z'
+  id: E-22
+  decision: When the paid and approved runs happen
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-23T14:05:14Z'
+  id: E-23
+  decision: Design and reference text
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-23T14:05:14Z'
+  id: E-24
+  decision: Tests and CI
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-23T14:05:15Z'
+  id: E-25
+  decision: 'The three open P3s from #357'
+  category: architecture
+  by: design step
+- type: design-decision
+  captured_at: '2026-12-23T14:05:15Z'
+  id: E-26
+  decision: Criterion amendments
+  category: architecture
+  by:
+  - design step; q-20261215T102839Z-3abbda
+  - q-20261215T115822Z-1b9a67
+  - q-20261215T220833Z-518627
+- type: design-decision
+  captured_at: '2026-12-23T14:05:15Z'
+  id: B1
+  decision: W6-2's push pin keys its allowlist by file and function; effect_push and
+    observe_intent left out (no such finding); module-level handler tables and a per-use
+    function's own docstring pass
+  category: test
+  by: lead; plan W6-2 reconciliation
+- type: design-decision
+  captured_at: '2026-12-23T14:05:16Z'
+  id: B2
+  decision:
+  - A released push writes pushed {sha} from git.py and then pushed {sha
+  - intent} from next.py; a crash between the two leaves no push credit
+  - so the person confirms again
+  category: architecture
+  by: lead; W5-1 deviation 1
+- type: design-decision
+  captured_at: '2026-12-23T14:05:16Z'
+  id: B3
+  decision: A held push is released only through the test seam in 1e; the person CLI
+    confirm of a push intent comes with phase 1g (plan 1.3)
+  category: scope
+  by: lead; plan section 1.3
 ---
 
 ## Design
