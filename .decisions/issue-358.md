@@ -502,6 +502,28 @@ artifacts:
   outcome: Keep the default set in check_copy and say in the docs that the gate checks
     the rest
   question_id: q-20261216T195941Z-2394fa
+- type: escalation-asked
+  captured_at: '2026-12-23T14:02:10Z'
+  question_id: q-20261223T140210Z-941f82
+  blocking: 'yes'
+  class: permission
+  command: /flow:start 358 W7-1 step 1
+  situation:
+  - Phase 1e is built and verified on the branch. Before the PR
+  - 'the plan posts a scope note as a comment on #358 and edits three acceptance-criteria
+    lines in the issue body (criteria 2'
+  - '4'
+  - 9)
+  - as in ~/.c
+- type: escalation-resolved
+  captured_at: '2026-12-23T14:02:27Z'
+  escalation_field: situation
+  outcome:
+  - 'withdrawn: Already done on 2026-12-16 under q-20261215T224014Z-5e30a8: criteria
+    2'
+  - '4'
+  - 9 edited and scope note posted (comment 7753024050).
+  question_id: q-20261223T140210Z-941f82
 ---
 
 ## Design
