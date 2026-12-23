@@ -6,16 +6,21 @@ include_hidden=True, seps="/"), so `*` and `?` do not cross `/`, `**/`
 matches zero or more folders (so `**/CLAUDE.md` matches a top-level
 CLAUDE.md), a trailing `/**` matches everything below, and a name starting
 with `.` is matched like any other. Python's fnmatch is not used: its `*`
-crosses `/`. Both sides are compared after NFC normalisation and casefold(),
-on every platform, since APFS, the default macOS file system, treats names
-that differ only in case or in Unicode normalisation as one file.
+crosses `/`. Both sides are compared in one folded form on every platform,
+since APFS, the default macOS file system, treats names that differ only in
+case or in Unicode normalisation as one file: Unicode's canonical caseless
+match (NFD, casefold(), NFD again), written in NFC, so `?` still matches one
+accented letter. Two names fold equal exactly when that match equates them;
+NFC before casefold() alone is not enough, since casefold() can give text
+that is not normalised (the long s with a combining acute folds to s with
+the acute apart, while s with an acute folds to its precomposed form).
 
 Standard library only, with no engine import: the claude stand-in of the
 tests loads a copy of this file alone, by its path (design-step E-01, E-17).
 
 API:
   path_matches(pattern, rel) -> bool      rel is relative, with / separators
-  fold(text) -> text                      NFC normalisation, then casefold()
+  fold(text) -> text                      NFC(casefold(NFD(text)))
 """
 
 # The guard below must stay verbatim (tests/syspath-guard.test.sh matches it)
@@ -38,8 +43,10 @@ import unicodedata
 
 
 def fold(text):
-    """text in NFC, then case-folded: the form both sides of a match take."""
-    return unicodedata.normalize("NFC", text).casefold()
+    """The form both sides of a match take: text decomposed, case-folded,
+    then composed again, so names a canonical caseless match equates fold to
+    one string."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFD", text).casefold())
 
 
 @functools.lru_cache(maxsize=1024)
