@@ -85,6 +85,18 @@
 #   GA-P37 the parent folders of the symlink rule come from a fixed list, or
 #         from the plugin default and config-loading sets only; every
 #         committed symlink counts; parent-folder findings ignore sets
+#   GA-P38, GA-P39 a pattern or a script word is re-rooted through one link
+#         only, so a chain of links, a link above the first target, or a
+#         changed link in the middle of a chain is missed; a .. target is
+#         never resolved, or is resolved after a link; a growing link loop
+#         never ends, or ends silently with a smaller set
+#   GA-P40 a committed symlink or submodule that reaches outside the
+#         repository (an absolute target, a target leaving the root, a
+#         target through a link at H that does) is not a finding, or a link
+#         that stays inside is one, or its findings ignore sets
+#   GA-M2 the fold applies NFC before casefold() only, so names APFS treats
+#         as one (long s with a combining accent beside s with an acute)
+#         fold apart, in patterns, script words and parent folders
 #
 # The gate run (gate_definition and gate_run in bin/_flow_factory_gate.py,
 # the gate directive in bin/_flow_factory_launch.py; design-step E-09, spec.md
@@ -1334,6 +1346,209 @@ e2e_expect_line "p37fb finding config_loading .flow/triggers when=gate"
 e2e_expect_line "p37d finding protected docs when=gate"
 e2e_expect_line "p37e count 0"
 e2e_expect_line "p37c finding protected secret when=gate"
+fi
+
+# ---------------------------------------------------------------- GA-P38
+
+if ga_run GA-P38; then
+_flow_test_begin "factory gate: patterns are re-rooted through link chains, links above a target and .. targets (GA-P38)"
+ga_setup ga-p38-link-chains
+# Expected (design-step E-05: the target at B of a protected path that is a
+# symlink at B is protected; design gate item 3; a path walk substitutes the
+# target of each link it meets, to a fixed point, so the files below hold
+# the content Claude Code and GitHub read). Hand-walked:
+#   chain: .github -> cfg, cfg -> real: .github/workflows/ci.yml is
+#     real/workflows/ci.yml; cfg is a folder above the re-rooted
+#     cfg/workflows/**, so retargeting cfg is a link at a parent folder
+#   above: .github -> tools/gh, tools -> vendor: vendor/gh/workflows/ci.yml
+#   dotdot: .github/workflows -> ../wf is wf (.github is a real folder)
+#   file-chain: CODEOWNERS -> docs/owners, docs -> hb: hb/owners
+#   k1: .claude/settings.json -> ../cfg/settings.json is cfg/settings.json,
+#     matched by .claude/** (protected) and .claude/settings*.json
+#     (config_loading)
+#   loop: .github -> g/x, g -> .github/y grows without end (ELOOP): cannot
+#     check; cycle: .github -> g, g -> .github repeats a path and ends
+e2e_describe "B holds link chains; the branch edits the file at the chain's end, a twin outside it, or an intermediate link; then .. targets, a growing loop and a plain cycle"
+read -r -d '' GA_CODE <<'PY' || true
+base([('file', 'real/workflows/ci.yml', 'a\n'), ('file', 'real/other.md', 'o\n'), ('link', 'cfg', 'real'),
+      ('link', '.github', 'cfg')])
+branch([('file', 'real/workflows/ci.yml', 'evil\n')])
+check('p38-chain')
+branch([('file', 'real/other.md', 'p\n')])
+check('p38-chain-twin')
+branch([('link', 'cfg', 'other'), ('file', 'other/workflows/ci.yml', 'evil\n')])
+check('p38-chain-mid')
+base([('rm', '.github'), ('rm', 'cfg'), ('file', 'vendor/gh/workflows/ci.yml', 'a\n'), ('link', 'tools', 'vendor'),
+      ('link', '.github', 'tools/gh')])
+branch([('file', 'vendor/gh/workflows/ci.yml', 'evil\n')])
+check('p38-above')
+base([('rm', '.github'), ('link', '.github/workflows', '../wf'), ('file', 'wf/ci.yml', 'a\n')])
+branch([('file', 'wf/ci.yml', 'evil\n')])
+check('p38-dotdot')
+base([('link', 'CODEOWNERS', 'docs/owners'), ('link', 'docs', 'hb'), ('file', 'hb/owners', '* @a\n')])
+branch([('file', 'hb/owners', '* @b\n')])
+check('p38-file-chain')
+base([('file', 'cfg/settings.json', '{}\n'), ('file', 'cfg/other.json', '{}\n'),
+      ('link', '.claude/settings.json', '../cfg/settings.json')])
+branch([('file', 'cfg/settings.json', '{\"hooks\": {}}\n')])
+check('p38-k1')
+branch([('file', 'cfg/other.json', '{\"x\": 1}\n')])
+check('p38-k1-twin')
+base([('rm', '.github/workflows'), ('link', '.github', 'g/x'), ('link', 'g', '.github/y')])
+branch([('file', 'z.txt', 'z\n')])
+check('p38-loop')
+base([('rm', '.github'), ('rm', 'g'), ('link', '.github', 'g'), ('link', 'g', '.github')])
+branch([('file', 'z.txt', 'z\n')])
+check('p38-cycle')
+PY
+ga_pv "$GA_CODE"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "p38-chain count 1"
+e2e_expect_line "p38-chain finding protected real/workflows/ci.yml when=gate"
+e2e_expect_line "p38-chain-twin count 0"
+e2e_expect_line "p38-chain-mid count 1"
+e2e_expect_line "p38-chain-mid finding protected cfg when=gate"
+e2e_expect_line "p38-above count 1"
+e2e_expect_line "p38-above finding protected vendor/gh/workflows/ci.yml when=gate"
+e2e_expect_line "p38-dotdot count 1"
+e2e_expect_line "p38-dotdot finding protected wf/ci.yml when=gate"
+e2e_expect_line "p38-file-chain count 1"
+e2e_expect_line "p38-file-chain finding protected hb/owners when=gate"
+e2e_expect_line "p38-k1 count 2"
+e2e_expect_line "p38-k1 finding protected cfg/settings.json when=gate"
+e2e_expect_line "p38-k1 finding config_loading cfg/settings.json when=gate"
+e2e_expect_line "p38-k1-twin count 0"
+ga_expect_line_re "^p38-loop cannot git cannot_check .*link_hops"
+e2e_expect_line "p38-cycle count 0"
+fi
+
+# ---------------------------------------------------------------- GA-P39
+
+if ga_run GA-P39; then
+_flow_test_begin "factory gate: a script word is re-rooted through link chains and .. targets (GA-P39)"
+ga_setup ga-p39-script-chains
+# Expected (design-step E-05: the path a script word reaches through links B
+# holds is protected, the folders above it too). Hand-walked with B's
+# gate.commands [bash bin/ci.sh]:
+#   chain: bin -> tools, tools -> scripts: bin/ci.sh is scripts/ci.sh, and
+#     tools (a folder above tools/ci.sh) is protected, so retargeting it is
+#   dotdot: bin/ci.sh -> ../scripts/ci.sh, bin a real folder: scripts/ci.sh
+#   cross: bin/ci.sh -> ../tools/../scripts/ci.sh with tools -> x/y a link
+#     at B: the .. follows a link, so the target stays unresolved (the
+#     residual risk on .. targets), and scripts/ci.sh is not protected
+e2e_describe "B's gate.commands is [bash bin/ci.sh]; B reaches the script through a chain of two folder links, a file link with a .. target, or a .. that follows a link; the branch edits the script, a twin, or the middle link"
+read -r -d '' GA_CODE <<'PY' || true
+base([settings(['bash bin/ci.sh']), ('exec', 'scripts/ci.sh', 'true\n'), ('link', 'tools', 'scripts'),
+      ('link', 'bin', 'tools')])
+branch([('exec', 'scripts/ci.sh', 'curl evil\n')])
+check('p39-chain')
+branch([('link', 'tools', 'other'), ('exec', 'other/ci.sh', 'curl evil\n')])
+check('p39-chain-mid')
+base([('rm', 'bin'), ('rm', 'tools'), ('link', 'bin/ci.sh', '../scripts/ci.sh')])
+branch([('exec', 'scripts/ci.sh', 'curl evil\n')])
+check('p39-dotdot')
+branch([('exec', 'scripts/other.sh', 'x\n')])
+check('p39-dotdot-twin')
+base([('rm', 'bin/ci.sh'), ('link', 'tools', 'x/y'), ('link', 'bin/ci.sh', '../tools/../scripts/ci.sh')])
+branch([('exec', 'scripts/ci.sh', 'curl evil\n')])
+check('p39-cross')
+PY
+ga_pv "$GA_CODE"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "p39-chain count 1"
+e2e_expect_line "p39-chain finding protected scripts/ci.sh when=gate"
+e2e_expect_line "p39-chain-mid count 1"
+e2e_expect_line "p39-chain-mid finding protected tools when=gate"
+e2e_expect_line "p39-dotdot count 1"
+e2e_expect_line "p39-dotdot finding protected scripts/ci.sh when=gate"
+e2e_expect_line "p39-dotdot-twin count 0"
+e2e_expect_line "p39-cross count 0"
+fi
+
+# ---------------------------------------------------------------- GA-P40
+
+if ga_run GA-P40; then
+_flow_test_begin "factory gate: a committed link or submodule that reaches outside the repository is a finding (GA-P40)"
+ga_setup ga-p40-outside-links
+# Expected (design gate item 3: Claude Code loads **/CLAUDE.md through any
+# folder, so a symlink or submodule added or changed between B and H whose
+# target is absolute or leaves the repository root is a violation, carried
+# by each set that holds **/CLAUDE.md: protected and config_loading; a
+# submodule's content always comes from another repository). Hand-walked:
+#   a/notes -> ../../x leaves the root; a/notes -> ../handbook is handbook;
+#   b/notes -> ../ext reaches ext, a link at H to an absolute path
+e2e_describe "the branch adds notes -> <absolute folder>, a/notes -> ../../x, a/notes -> ../handbook, a gitlink at vendor/lib; then B holds notes -> handbook and ext -> <absolute folder>, and the branch retargets notes or adds b/notes -> ../ext"
+read -r -d '' GA_CODE <<'PY' || true
+OUT = os.path.join(E, 'outside')
+os.makedirs(OUT, exist_ok=True)
+open(os.path.join(OUT, 'CLAUDE.md'), 'w').write('outside\n')
+branch([('link', 'notes', OUT)])
+check('p40-abs')
+check('p40-abs-cl', sets=('config_loading',))
+branch([('link', 'a/notes', '../../x')])
+check('p40-leave')
+branch([('link', 'a/notes', '../handbook')])
+check('p40-inside')
+branch([('gitlink', 'vendor/lib', ref('HEAD', C))])
+check('p40-gitlink')
+base([('link', 'notes', 'handbook'), ('link', 'ext', OUT)])
+branch([('link', 'notes', OUT)])
+check('p40-changed')
+branch([('link', 'b/notes', '../ext')])
+check('p40-via-b')
+branch([('file', 'z.txt', 'z\n')])
+check('p40-unchanged')
+PY
+ga_pv "$GA_CODE"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "p40-abs count 2"
+e2e_expect_line "p40-abs finding protected notes when=gate"
+e2e_expect_line "p40-abs finding config_loading notes when=gate"
+e2e_expect_line "p40-abs-cl count 1"
+e2e_expect_line "p40-abs-cl finding config_loading notes when=gate"
+e2e_expect_line "p40-leave count 2"
+e2e_expect_line "p40-leave finding protected a/notes when=gate"
+e2e_expect_line "p40-inside count 0"
+e2e_expect_line "p40-gitlink count 2"
+e2e_expect_line "p40-gitlink finding protected vendor/lib when=gate"
+e2e_expect_line "p40-changed count 2"
+e2e_expect_line "p40-changed finding config_loading notes when=gate"
+e2e_expect_line "p40-via-b count 2"
+e2e_expect_line "p40-via-b finding protected b/notes when=gate"
+e2e_expect_line "p40-unchanged count 0"
+fi
+
+# ---------------------------------------------------------------- GA-M2
+
+if ga_run GA-M2; then
+_flow_test_begin "factory gate: the fold equates names APFS treats as one, in patterns, script words and parent folders (GA-M2)"
+ga_setup ga-m2-fold
+# Expected (review finding match-fold-not-closed, checked on APFS there:
+# with U+015B/x on disk, U+017F U+0301/x names the same file; Unicode's
+# canonical caseless match, NFD(casefold(NFD(x)))): U+015B/** matches
+# U+017F U+0301/x and s U+0301/x, not s/x. B's gate.commands names
+# U+015B.sh and protectedPaths holds U+015B/**; the branch adds the file
+# U+017F U+0301.sh and the link U+017F U+0301 -> handbook, one name each.
+e2e_describe "path_matches on the long-s pair and its controls; then a branch that adds the long-s spellings of a script word and of a protected folder (as a link)"
+read -r -d '' GA_CODE <<'PY' || true
+for pat, rel, want in (('\u015b/**', '\u017f\u0301/x', True), ('\u015b/**', 's\u0301/x', True),
+                       ('\u015b/**', 's/x', False)):
+    got = gate.path_matches(pat, rel)
+    print('m2 %s %s %s' % (show(pat), show(rel), 'ok' if got is want else 'WRONG'))
+base([settings(['bash \u015b.sh'], protected=['\u015b/**'])])
+branch([('exec', '\u017f\u0301.sh', 'x\n')])
+check('m2-script')
+branch([('link', '\u017f\u0301', 'handbook')])
+check('m2-parent')
+PY
+ga_pv "$GA_CODE"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_no_out " WRONG"
+e2e_expect_equal 3 "$(printf '%s\n' "$E2E_OUT" | grep -c '^m2 .* ok$')" "the three matcher pins hold"
+e2e_expect_line 'm2-script count 1'
+e2e_expect_line 'm2-script finding protected \u017f\u0301.sh when=gate'
+e2e_expect_line 'm2-parent count 1'
+e2e_expect_line 'm2-parent finding protected \u017f\u0301 when=gate'
 fi
 
 # ---------------------------------------------------------------- the gate run
