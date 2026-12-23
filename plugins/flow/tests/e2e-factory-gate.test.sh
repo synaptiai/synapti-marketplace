@@ -1,4 +1,6 @@
 # shellcheck shell=bash
+# flow-test: alone
+# flow-test: own-part
 # The factory gate (phase 1e, #358): the path matcher of the protected and
 # config-loading sets (bin/_flow_factory_match.py, re-exported by
 # bin/_flow_factory_gate.py), and the main-checkout view every launch check,

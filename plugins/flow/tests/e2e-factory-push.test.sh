@@ -1,4 +1,6 @@
 # shellcheck shell=bash
+# flow-test: alone
+# flow-test: own-part
 # The engine's pull request write (design-step E-15; spec.md "PR body bytes",
 # "Outbox kinds" and the risk-map rows "the PR body", "adoption of an
 # existing PR", "the body pair of the pr_create literal" and "the pr_edit
