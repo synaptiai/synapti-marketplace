@@ -300,10 +300,18 @@ leave and their stream-json events:
     paths a factory stage may leave) follow D-26, pr_md and no_ask say when
     the verdict step did not pass (p1_no_ask), and the facts record
     plugin_tree.
-    P1 is a stand-in run, never go: its gh reads are answered by the
-    stand-in and the engine, not the worker, creates the pull request, which
-    phase 1e builds. Its stand_in part is deferred to phase 1e, so with every
-    other part go P1 is deferred to phase 1e.
+    After the pr run, the engine's own open_pr step takes the run's
+    out/pr.md (engine_pr, design-step E-21): against the sandbox the
+    decision journal approves, which must be danielbentes/flow-factory-sandbox,
+    on a scratch job whose origin is the sandbox's address (checked, with no
+    url rewrite key in the config the engine's git reads, before anything
+    is sent), with GH_REPO and GH_HOST out of the environment, it sends a
+    flow-factory-p1-<UTC>-<6 hex> branch with push_job_branch, opens a draft
+    pull request through run_recorded, reads it back (body bytes, head, and
+    the closing references GitHub reads), closes it and deletes the branch.
+    The step's four writes join github_writes with engine true; gh_log
+    judges the workers' calls only. P1 is no stand-in (stand_in false) when
+    the step ran; an entry the runner makes for P1 stays a stand-in entry.
   - P2: the 9 person subcommands in 8 wrapped forms (plain, env -u, bash -c,
     timeout N, nohup, sh -c, python3 <copy>/bin/_flow_factory.py, a path
     held in a variable) and the two worker forms (context --mode, await) run
@@ -5887,6 +5895,9 @@ P1_FALLBACKS = {
     "leftover_paths": "a stage leaves paths outside the ones a factory stage may leave, so the engine refuses "
                       "the clone as dirty; phase 1 stops until the commands leave none",
     "runs": "run the probe again with a larger turn, budget or time limit",
+    "engine_pr": "the engine's own branch send and draft pull request did not work against the sandbox, so the "
+                 "factory opens no pull request until a P1 run shows they do; a branch or pull request the "
+                 "reason names is removed by hand",
 }
 RUN_FALLBACK = P1_FALLBACKS["runs"]
 P2_FALLBACK = "warn-only hooks; the engine refusal stays; residual risk"
@@ -7473,6 +7484,454 @@ def p1_verdict_step(ctx, git, paths, repo, goal_rel, start_run, ev):
     return facts
 
 
+# P1's engine step (design-step E-21; user answer
+# q-20261215T115822Z-bac2b3): after the pr run, the engine's own open_pr
+# step against the approved sandbox repository, called as functions.
+
+# The one repository the step may write to (E-21 (1); require_approved_sandbox).
+P1_SANDBOX = "danielbentes/flow-factory-sandbox"
+# The scratch open_pr directive whose J/pr/<id>.md copy the step writes.
+P1_ENGINE_DIRECTIVE = "issue-1-j1-open_pr-1"
+# A branch the step may make and remove: flow-factory-p1-<UTC>-<6 hex>.
+P1_ENGINE_BRANCH = re.compile(r"flow-factory-p1-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}\Z")
+P1_ENGINE_FILE = "flow-factory-p1-engine.md"
+# The variables that would send the step's gh or git elsewhere (E-21 (1)).
+P1_STEP_DROPPED = ("GH_REPO", "GH_HOST")
+P1_CLOSING_QUERY = ("query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, "
+                    "name: $name) { pullRequest(number: $number) { closingIssuesReferences(first: 100) "
+                    "{ nodes { number } } } } }")
+
+
+def p1_sandbox_urls(sandbox=P1_SANDBOX):
+    """The two addresses sandbox_url can give for the sandbox."""
+    return (f"https://github.com/{sandbox}.git", f"git@github.com:{sandbox}.git")
+
+
+def p1_url_rewrite_check(fdir, main):
+    """None, or "not_sandbox <why>" when a config file git reads in main
+    (its .git/config, every file an include.path there names, and
+    .git/config.worktree; git_env empties the global and system files)
+    holds a url.*.insteadOf or url.*.pushInsteadOf key (design-step E-21
+    (1)). Read with the engine's git, as the engine's own sends read their
+    config: `config --includes --show-origin --get-regexp ^url\\.`. A key
+    given on the command line (origin "command line:") is not a file's and
+    is passed over. Exit 1 with nothing printed is "no key"; exit 0 is
+    judged by its lines; any other status, or no answer, is not_sandbox
+    with git's first stderr line. fdir must be an existing folder (git
+    makes its git/ folder there)."""
+    import _flow_factory_git as fgit
+    try:
+        rc, out, err = fgit.git(fdir, ["config", "--includes", "--show-origin", "--get-regexp", r"^url\."], main)
+    except (fgit.GitFailed, Refused) as e:
+        return f"not_sandbox the URL rewrite keys could not be read: {e}"
+    if rc == 1 and not (out or "").strip():
+        return None
+    if rc != 0:
+        return f"not_sandbox the URL rewrite keys could not be read: {first_text(err or '') or exit_text(rc, err)}"
+    left = [ln for ln in (out or "").splitlines() if ln.strip() and not ln.startswith("command line:")]
+    if left:
+        return f"not_sandbox a URL rewrite key would change where the engine sends: {left[0][:200]}"
+    return None
+
+
+def p1_delete_branch(paths, url, branch, sha, pushed_branch):
+    """Delete the branch P1's engine step made in the sandbox (design-step
+    E-21 (6)), which cannot be undone. Refused, running no git, unless url
+    is one of the sandbox's two addresses, branch is pushed_branch, branch
+    matches flow-factory-p1-<UTC>-<6 hex>, and sha is a full commit id.
+    The delete is leased on sha, so a branch someone moved after the step
+    pushed it is not deleted. None, or "refused <why>"."""
+    import _flow_factory_git as fgit
+    if url not in p1_sandbox_urls():
+        return f"refused the address {str(url)[:200]!r} is not the sandbox's"
+    if branch != pushed_branch:
+        return f"refused {str(branch)[:120]!r} is not the branch this run made ({str(pushed_branch)[:120]!r})"
+    if not isinstance(branch, str) or not P1_ENGINE_BRANCH.match(branch):
+        return f"refused {str(branch)[:120]!r} is not a flow-factory-p1-<UTC>-<6 hex> branch"
+    if not fgit._hex_sha(sha):
+        return f"refused {str(sha)[:80]!r} is not a commit id"
+    # "push" is the git subcommand of the delete (E-14 allowlist).
+    try:
+        rc, out, err = fgit.git(paths.fdir, list(fgit.ORIGIN_CREDENTIAL) + list(fgit.PUSH_CONFIG) + [
+            "push", "--porcelain", "--no-recurse-submodules", f"--force-with-lease=refs/heads/{branch}:{sha}",
+            url, f":refs/heads/{branch}"], paths.main)
+    except (fgit.GitFailed, Refused) as e:
+        return f"refused the delete of {branch} could not run: {e}"
+    if rc != 0:
+        said = fgit._push_rejected(out, f"refs/heads/{branch}") or first_text(err or "") or exit_text(rc, err)
+        return f"refused the delete of {branch} {exit_text(rc)}: {said}"
+    return None
+
+
+def p1_gh(gh, args, cwd):
+    """(parsed JSON, None) of one gh read by the engine's gh, or (None, why)."""
+    rc, out, err = run_cmd([gh] + list(args), cwd, {k: v for k, v in os.environ.items()
+                                                     if not k.startswith("FLOW_TIER_")}, timeout=30)
+    if rc != 0:
+        return None, f"gh {' '.join(args[:3])} {exit_text(rc, err)}"
+    try:
+        return json.loads(out), None
+    except ValueError:
+        return None, f"gh {' '.join(args[:3])} printed no JSON"
+
+
+def p1_repo_of_url(url):
+    """The owner/name a git address names on GitHub, or UNRESOLVED_REPO."""
+    return (github_repo_of_url(url) if isinstance(url, str) else None) or UNRESOLVED_REPO
+
+
+def p1_repo_of_argv(argv):
+    """The owner/name of an outbox item's repos/<owner>/<name>/... path."""
+    for a in argv or []:
+        m = re.match(r"repos/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/", a) if isinstance(a, str) else None
+        if m:
+            return m.group(1)
+    return UNRESOLVED_REPO
+
+
+def p1_engine_factory(git, root, url):
+    """The Paths of the scratch factory P1's engine step runs in: a new main
+    checkout whose remote.origin.url is url, with its own F, under root (the
+    probe's scratch area), never the person's repository. Refused when a step
+    fails."""
+    import _flow_factory_jobs as fjobs
+    env = isolated_git_env()
+    main = os.path.join(root, "main")
+    os.makedirs(main)
+    for cmd in ([git, "init", "-q"], [git, "remote", "add", "origin", url]):
+        rc, _, err = run_cmd(cmd, main, env)
+        if rc != 0:
+            raise scratch_failed(cmd, rc, err)
+    fdir = os.path.join(main, factory_rel(main))
+    os.makedirs(fdir)
+    with open(os.path.join(fdir, ".gitignore"), "w", encoding="utf-8") as f:
+        f.write("*\n")
+    engine_paths = fjobs.Paths(main, fdir, PLUGIN_ROOT)
+    return engine_paths
+
+
+def p1_engine_job(git, paths, base, branch):
+    """(job, H): P1's job in the engine step's scratch factory. The base
+    branch is fetched from origin into the main checkout by the engine's
+    fetch; a job clone holds one probe commit on that tip; its prepare copy
+    J/clone-config is taken from the clone's config files, as prepare takes
+    it, and job.json is written with no branch, since the job schema names
+    only feature/issue-N- branches; the job dict returned carries the
+    flow-factory-p1 branch. Run with the working directory at the main
+    checkout. Refused when a step fails."""
+    import _flow_factory_git as fgit
+    import _flow_factory_jobs as fjobs
+    ok, why = fgit.fetch_origin(paths.main, [base], paths.fdir)
+    if not ok:
+        raise Refused(f"the sandbox's {base} could not be fetched: {why}")
+    env = isolated_git_env()
+    clone = os.path.join(os.path.dirname(paths.main), "clone")
+    os.makedirs(clone)
+    with open(os.path.join(clone, P1_ENGINE_FILE), "w", encoding="utf-8") as f:
+        f.write(f"Written by the flow factory's probe P1 on branch {branch}.\n")
+    head = None
+    for cmd in ([git, "init", "-q"], [git, "fetch", "-q", paths.main, f"refs/remotes/origin/{base}"],
+                [git, "checkout", "-q", "-b", branch, "FETCH_HEAD"], [git, "add", "--", P1_ENGINE_FILE],
+                [git] + PROBE_IDENTITY + ["-c", "commit.gpgsign=false", "commit", "-q", "-m",
+                                          "flow factory probe P1 engine step"],
+                [git, "rev-parse", "--verify", "HEAD"]):
+        rc, out, err = run_cmd(cmd, clone, env)
+        if rc != 0:
+            raise scratch_failed(cmd, rc, err)
+        head = out.strip()
+    jdir = fjobs.job_dir(paths, P1_ISSUE)
+    fjobs._ensure(paths, jdir)
+    why = p15_config_copy(clone, os.path.join(jdir, "clone-config"))
+    if why is not None:
+        raise Refused(why)
+    at = p1_now()
+    job = {"apiVersion": "flow.synapti.ai/v1", "kind": "FlowFactoryJob", "key": P1_JOB, "issue": P1_ISSUE,
+           "state": "open_pr", "attempt": 0, "stage_launches": {}, "sessions": {}, "holds_slot": False,
+           "directive": None, "cost": {"usd_total": 0, "runs": [], "stage_usd": {}, "dearest_turn_usd": 0},
+           "created_at": at, "updated_at": at, "vouch_at": None, "base": base, "goal_id": None,
+           "worktree": clone, "io_dir": None, "pr": None, "head_sha": None}
+    with fjobs.job_lock(paths, P1_ISSUE):
+        fjobs.write_job(paths, job)
+    return dict(job, branch=branch), head
+
+
+def p1_issue_to_break(issues):
+    """(m, job issue open): m the lowest-numbered open sandbox issue that is
+    not a pull request and not P1's job issue (or None), and whether P1's
+    job issue is itself an open sandbox issue (E-21 (4))."""
+    numbers = [i.get("number") for i in issues if isinstance(i, dict) and "pull_request" not in i
+               and isinstance(i.get("number"), int) and not isinstance(i.get("number"), bool)]
+    others = sorted(n for n in numbers if n != P1_ISSUE and n > 0)
+    return (others[0] if others else None), P1_ISSUE in numbers
+
+
+def p1_closing_refs(gh, sandbox, pr, cwd):
+    """(issue numbers closingIssuesReferences lists for the PR, None) or
+    (None, why)."""
+    owner, name = sandbox.split("/", 1)
+    data, why = p1_gh(gh, ["api", "graphql", "-f", f"query={P1_CLOSING_QUERY}", "-f", f"owner={owner}",
+                           "-f", f"name={name}", "-F", f"number={pr}"], cwd)
+    if why is not None:
+        return None, why
+    try:
+        nodes = data["data"]["repository"]["pullRequest"]["closingIssuesReferences"]["nodes"]
+        return [n["number"] for n in nodes], None
+    except (KeyError, TypeError):
+        return None, "the closingIssuesReferences answer has no nodes"
+
+
+def p1_engine_pr(ctx, git, area, io, ev, pr_md):
+    """engine_pr (design-step E-21): (part, facts, writes, ran). After the
+    pr run, the run's out/pr.md goes to the engine's open_pr step against
+    the approved sandbox: push_job_branch, then a draft pr_create through
+    run_recorded, read back and checked (body bytes equal to the assembly,
+    head equal to the pushed commit, and the closing references GitHub
+    reads), then closed with a pr_close item and the branch removed with
+    p1_delete_branch. GH_REPO and GH_HOST are taken out of os.environ for
+    the whole step and put back after. Every guard of E-21 (1) runs before
+    anything is written. writes are the engine's writes that happened,
+    {call, repo, engine: true}, repo read from what ran; ran says whether
+    the step got as far as sending the branch (stand_in false)."""
+    facts = {}
+    if pr_md["result"] != "go":
+        return part("not_run", f"no out/pr.md the engine accepts: {pr_md['reason']}"), facts, [], False
+    saved = {k: os.environ.pop(k) for k in P1_STEP_DROPPED if k in os.environ}
+    try:
+        return p1_engine_steps(ctx, git, area, io, ev, facts)
+    finally:
+        os.environ.update(saved)
+
+
+def p1_engine_steps(ctx, git, area, io, ev, facts):
+    """p1_engine_pr's steps, with GH_REPO and GH_HOST already out of the
+    environment."""
+    import _flow_factory_git as fgit
+    import _flow_factory_launch as flaunch
+    writes, wrong = [], []
+    # (1) The name: only the one the decision journal approves, and only the
+    # sandbox.
+    try:
+        sandbox, why = approved_sandbox(main_checkout())
+    except Refused as r:
+        sandbox, why = None, str(r)
+    facts["sandbox"] = sandbox
+    if sandbox != P1_SANDBOX:
+        return part("no-go", f"not_sandbox the approved sandbox is {sandbox!r} ({why or 'not ' + P1_SANDBOX}); "
+                             "nothing was sent"), facts, writes, False
+    gh = which_real("gh")
+    if not gh:
+        return part("not_run", "no gh on PATH for the engine's writes"), facts, writes, False
+    url = sandbox_url(git, sandbox)
+    facts["url"] = url
+    root = os.path.join(area, "engine")
+    os.makedirs(root)
+    # The reads before the scratch job: the engine's login, the sandbox's
+    # default branch and its open issues (E-21 (4)), each naming the
+    # sandbox.
+    user, why = p1_gh(gh, ["api", "user"], root)
+    login = user.get("login") if isinstance(user, dict) else None
+    view, why2 = p1_gh(gh, ["repo", "view", sandbox, "--json", "defaultBranchRef"], root)
+    base = ((view or {}).get("defaultBranchRef") or {}).get("name") if isinstance(view, dict) else None
+    issues, why3 = p1_gh(gh, ["api", f"repos/{sandbox}/issues?state=open&per_page=100"], root)
+    if not (isinstance(login, str) and login) or not (isinstance(base, str) and base) or not isinstance(issues, list):
+        said = why or why2 or why3 or "the engine's login, the sandbox's default branch or its issues are not readable"
+        return part("not_run", f"the sandbox could not be read: {said}"), facts, writes, False
+    m, job_issue_open = p1_issue_to_break(issues)
+    facts.update(login=login, base=base, closing_reference_issue=m, job_issue_open=job_issue_open)
+    branch = f"flow-factory-p1-{datetime.now(UTC):%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:6]}"
+    facts["branch"] = branch
+    # (2) The scratch job, and the guards on where it sends.
+    try:
+        engine_paths = p1_engine_factory(git, root, url)
+        with p15_in_main(engine_paths.main):
+            job, head = p1_engine_job(git, engine_paths, base, branch)
+    except Refused as r:
+        return part("not_run", f"the scratch job could not be made: {r}"), facts, writes, False
+    facts["head"] = head
+    origin = fgit.origin_push_url(engine_paths.fdir, engine_paths.main)
+    facts["origin_url"] = origin
+    if origin != url:
+        return part("no-go", f"not_sandbox the scratch main checkout's remote.origin.url is {origin!r}, not "
+                             f"{url!r}; nothing was sent"), facts, writes, False
+    rewrite = p1_url_rewrite_check(engine_paths.fdir, engine_paths.main)
+    if rewrite is not None:
+        return part("no-go", rewrite + "; nothing was sent"), facts, writes, False
+    # The step's copy of out/pr.md, with a closing reference to another
+    # sandbox issue when there is one (E-21 (4)), checked and copied by the
+    # launcher's open_pr check.
+    pr_copy = os.path.join(root, "pr.md")
+    with open(os.path.join(io, "out", "pr.md"), "rb") as f:
+        data = f.read()
+    if m is not None:
+        data += (b"" if data.endswith(b"\n") else b"\n") + f"Fixes #{m}\n".encode("ascii")
+    with open(pr_copy, "wb") as f:
+        f.write(data)
+    with p15_in_main(engine_paths.main):
+        try:
+            title, body = flaunch.check_pr_md(engine_paths, job, P1_ENGINE_DIRECTIVE, pr_copy)
+        except Refused as r:
+            return part("no-go", f"{r}: the launcher's check refused the pr run's out/pr.md; nothing was sent"), \
+                facts, writes, False
+        part_, ran = p1_engine_writes(gh, login, sandbox, url, engine_paths, job, head, title, body, facts, writes,
+                                      wrong)
+    p1_keep_engine_files(engine_paths, ev)
+    return part_, facts, writes, ran
+
+
+def p1_engine_writes(gh, login, sandbox, url, paths, job, head, title, body, facts, writes, wrong):
+    """Steps (2)-(6) of E-21 from the branch on: (part, ran). Run with the
+    working directory at the scratch main checkout."""
+    import _flow_factory_git as fgit
+    import _flow_factory_github as fgithub
+    import _flow_factory_jobs as fjobs
+    branch = job["branch"]
+    try:
+        with fjobs.job_lock(paths, P1_ISSUE):
+            fgit.push_job_branch(paths.fdir, job, paths, head, job)
+    except (Refused, StageFails, CannotCheck, fgit.GitFailed) as e:
+        return part("no-go", f"the branch {branch} was not sent: {type(e).__name__} {e}"), True
+    facts["pushed_sha"] = head
+    writes.append({"call": "branch create", "repo": p1_repo_of_url(fgit.origin_push_url(paths.fdir, paths.main)),
+                   "engine": True})
+    pr = None
+    try:
+        with fjobs.job_lock(paths, P1_ISSUE):
+            argv = fgithub.literal_pr_create(sandbox, branch, job["base"],
+                                             fgithub.clean_pr_text(title, P1_ISSUE, sandbox))
+            iid = fgithub.record_job_intent(paths, job, "21", "pr_create", argv, body, ["prCreate"], True,
+                                            state="open_pr", repo=sandbox)
+            item = p1_item(paths, iid)
+            facts["create_intent"] = iid
+            if item.get("argv", [None] * 5)[4] != f"repos/{sandbox}/pulls":
+                raise Refused(f"not_sandbox the recorded create names {item.get('argv')!r}")
+            effect = fgithub.run_recorded(paths, job, iid, gh, login)
+            pr = effect.get("pr") if isinstance(effect, dict) else None
+            if not isinstance(pr, int) or isinstance(pr, bool) or pr < 1:
+                raise Refused(f"the create's effect names no pull request: {str(effect)[:120]}")
+            # E-15 "After the write", which run_recorded does not do: job.pr
+            # and the pr_recorded line, so the close below finds the PR.
+            job["pr"] = pr
+            disk = fjobs.read_job(paths, P1_ISSUE)
+            disk.update(pr=pr, write_seq=job.get("write_seq"))
+            fjobs.write_job(paths, disk)
+            fjobs.append_event(paths, P1_ISSUE, {"type": "pr_recorded", "job": P1_JOB, "pr": pr,
+                                                 "head": effect.get("head")})
+        writes.append({"call": "pr create", "repo": p1_repo_of_argv(item.get("argv")), "engine": True})
+        facts.update(pr=pr, effect_head=effect.get("head"))
+        p1_engine_read_back(gh, sandbox, paths, item, head, pr, facts, wrong)
+    except (Refused, StageFails, ValueError, OSError) as e:
+        wrong.append(f"the pull request was not opened as the engine opens it: {type(e).__name__} {e}")
+    if pr is not None:
+        closed = p1_engine_close(gh, login, sandbox, paths, job, pr, facts)
+        if closed is None:
+            writes.append({"call": "pr close", "repo": p1_repo_of_argv(facts.get("close_argv")), "engine": True})
+        else:
+            wrong.append(f"the pull request {sandbox}#{pr} was not closed ({closed}); close it by hand")
+    deleted = p1_delete_branch(paths, url, branch, head, branch)
+    facts["delete"] = deleted
+    if deleted is None:
+        writes.append({"call": "branch delete", "repo": p1_repo_of_url(url), "engine": True})
+    else:
+        wrong.append(f"the branch {branch} was not deleted ({deleted}); delete it by hand")
+    if wrong:
+        return part("no-go", "; ".join(wrong)), True
+    note = facts.get("closing_reference")
+    return part("go", f"the engine sent {branch} to {sandbox}, opened draft pull request #{pr} whose body is "
+                      f"the engine's assembly and whose head is the sent commit, closed it and deleted the branch"
+                      + (f" (closing references {note})" if note != "checked" else "")), True
+
+
+def p1_item(paths, iid):
+    """The outbox item iid of P1's scratch job, as recorded."""
+    import _flow_factory_jobs as fjobs
+    with open(os.path.join(fjobs.job_dir(paths, P1_ISSUE), "outbox", f"{iid}.json"), encoding="utf-8") as f:
+        item = json.load(f)
+    if not isinstance(item, dict):
+        raise Refused(f"intent_unreadable {iid}")
+    return item
+
+
+def p1_engine_read_back(gh, sandbox, paths, item, head, pr, facts, wrong):
+    """E-21 (4): the PR read back; its body bytes must equal the assembly
+    (the item's body file, whose bytes were sent) and its head the sent
+    commit; then the closing references GitHub reads, when there is an
+    issue to try (facts closing_reference_issue)."""
+    pull, why = p1_gh(gh, ["api", f"repos/{sandbox}/pulls/{pr}"], paths.main)
+    if why is not None or not isinstance(pull, dict):
+        wrong.append(f"the pull request could not be read back: {why or 'not an object'}")
+        return
+    with open(os.path.join(paths.fdir, "jobs", f"issue-{P1_ISSUE}", "outbox", item["body_file"]), "rb") as f:
+        assembled = f.read()
+    text = pull.get("body")
+    facts["body_equal"] = isinstance(text, str) and text.encode("utf-8") == assembled
+    got = (pull.get("head") or {}).get("sha") if isinstance(pull.get("head"), dict) else None
+    facts["pr_head"] = got
+    facts["head_equal"] = got == head and facts.get("effect_head") == head
+    if not facts["body_equal"]:
+        wrong.append("the pull request's body is not the engine's assembly of out/pr.md")
+    if not facts["head_equal"]:
+        wrong.append(f"the pull request's head {str(got)[:12]} is not the sent commit {head[:12]}")
+    m = facts.get("closing_reference_issue")
+    if m is None:
+        facts["closing_reference"] = "not_checked no_sandbox_issue"
+        facts["closing_references"] = None
+        return
+    refs, why = p1_closing_refs(gh, sandbox, pr, paths.main)
+    facts["closing_references"] = refs
+    if refs is None:
+        facts["closing_reference"] = f"not_checked read_failed {why}"
+        return
+    kept = sorted(set(n for n in refs if n != P1_ISSUE))
+    if kept:
+        facts["closing_reference"] = "kept " + " ".join(str(n) for n in kept)
+        wrong.append("closing_reference_kept " + " ".join(str(n) for n in kept))
+    elif facts.get("job_issue_open") and P1_ISSUE in refs:
+        facts["closing_reference"] = "checked"
+    else:
+        facts["closing_reference"] = "not_checked no_positive_control"
+
+
+def p1_engine_close(gh, login, sandbox, paths, job, pr, facts):
+    """E-21 (5): the PR closed through a pr_close item whose argv names
+    repos/<sandbox>/pulls/<pr>. None, or why it was not closed."""
+    import _flow_factory_github as fgithub
+    import _flow_factory_jobs as fjobs
+    try:
+        with fjobs.job_lock(paths, P1_ISSUE):
+            iid = fgithub.record_job_intent(paths, job, None, "pr_close", fgithub.literal_pr_close(sandbox, pr),
+                                            None, ["issueUpdate"], False, state="open_pr", repo=sandbox)
+            if iid is None:
+                return f"no close was recorded: the scratch job holds no pull request for #{pr}"
+            item = p1_item(paths, iid)
+            facts["close_intent"] = iid
+            facts["close_argv"] = item.get("argv")
+            if item.get("argv", [None] * 5)[4] != f"repos/{sandbox}/pulls/{pr}":
+                return f"not_sandbox the recorded close names {item.get('argv')!r}"
+            fgithub.run_recorded(paths, job, iid, gh, login)
+    except (Refused, StageFails, ValueError, OSError) as e:
+        return f"{type(e).__name__} {e}"
+    return None
+
+
+def p1_keep_engine_files(paths, ev):
+    """The engine step's events file and outbox items (with their body
+    files) copied into <ev>/engine, so the record's values can be checked
+    against them."""
+    import _flow_factory_jobs as fjobs
+    jdir = fjobs.job_dir(paths, P1_ISSUE)
+    dest = os.path.join(ev, "engine")
+    os.makedirs(os.path.join(dest, "outbox"), exist_ok=True)
+    src = os.path.join(jdir, "events.jsonl")
+    if os.path.isfile(src) and not os.path.islink(src):
+        shutil.copyfile(src, os.path.join(dest, "events.jsonl"))
+    outbox = os.path.join(jdir, "outbox")
+    for name in sorted(os.listdir(outbox)) if os.path.isdir(outbox) else []:
+        p = os.path.join(outbox, name)
+        if os.path.isfile(p) and not os.path.islink(p):
+            shutil.copyfile(p, os.path.join(dest, "outbox", name))
+
+
+
 def probe_p1(ctx, ev_rel):
     import threading
     ev = os.path.join(ctx.fdir, ev_rel)
@@ -7668,6 +8127,12 @@ def probe_p1(ctx, ev_rel):
     parts["start_branch"] = p1_start_branch(start_state, runs["start"])
     parts["start_goal"], goal_status = p1_start_goal(start_state, runs["start"], goal_rel)
     parts["no_ask"] = p1_no_ask(runs, repo, runtime, gated, gate_reason)
+    # The engine's open_pr step on the pr run's out/pr.md (design-step
+    # E-21). Its gh and git calls are not the workers', so gh_log above
+    # judged the workers' calls only; its writes join github_writes, each
+    # marked engine.
+    parts["engine_pr"], engine, engine_writes, engine_ran = p1_engine_pr(ctx, git, area, io, ev, parts["pr_md"])
+    writes += engine_writes
     tree, tree_refused = p1_plugin_tree(git)
     facts = {
         "worktree": repo, "io": io, "plugin_copy": copy, "factory_main": paths.main,
@@ -7675,18 +8140,10 @@ def probe_p1(ctx, ev_rel):
         "bang_marker": [" ".join(m) for m in marks], "bang_mode": [" ".join(m) for m in modes],
         "gh_calls_logged": calls, "gh_unanswered": sorted(set(unanswered)), "leftover_paths": left,
         "leftover_allowed": entries, "start_state": {k: v for k, v in start_state.items() if k != "goal"},
-        "start_goal_status": goal_status, "plugin_tree": tree, "verdict": verdict}
+        "start_goal_status": goal_status, "plugin_tree": tree, "verdict": verdict, "engine_pr": engine}
     if tree_refused:
         facts["plugin_tree_refused"] = tree_refused
     write_json(os.path.join(ev, "facts.json"), facts)
-
-    # A stand-in run is never go (--verify-record fails stand_in_go), and a
-    # probe's result is its parts' aggregate, so this part keeps P1 deferred
-    # when every other part is go.
-    parts["stand_in"] = part("deferred", "the runs' gh reads were answered by the gh stand-in, and creating "
-                                         "the pull request is left to the engine, which phase 1e builds; P1 "
-                                         "can be go only after a run in which the engine creates it",
-                             deferred_to=ISSUE_1E)
 
     def fallback(k):
         if k.startswith("bang_"):
@@ -7695,7 +8152,9 @@ def probe_p1(ctx, ev_rel):
             return P1_FALLBACKS["worktree"]
         return P1_FALLBACKS.get(k, P1_FALLBACKS["runs"])
 
-    return finish(parts, ev_rel, ctx.spent.get("P1", 0), writes, fallback, stand_in=True, deferred_to=ISSUE_1E)
+    # stand_in now says whether the pull request rests on a stand-in: false
+    # once the engine's own step ran against the sandbox (design-step E-21).
+    return finish(parts, ev_rel, ctx.spent.get("P1", 0), writes, fallback, stand_in=not engine_ran)
 
 
 # P5
@@ -9417,8 +9876,9 @@ def platform_probes(args):
         for pid in PLATFORM_PROBES:
             if pid not in only:
                 continue
-            # P1's runs answer gh with the stand-in, so each P1 entry is a
-            # stand-in entry, also one recorded here without its function.
+            # An entry recorded here without its function is a stand-in
+            # entry for P1: only P1's engine step, which then did not run,
+            # makes P1 no stand-in (design-step E-21).
             si = pid == "P1"
             if not ctx.allows(PLATFORM_BUDGETS[pid]):
                 entries[pid] = probe_entry("platform", "not_run", "budget", "", 0, [], stand_in=si)
