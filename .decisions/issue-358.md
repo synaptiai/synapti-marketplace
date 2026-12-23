@@ -728,6 +728,23 @@ artifacts:
     confirm of a push intent comes with phase 1g (plan 1.3)
   category: scope
   by: lead; plan section 1.3
+- type: escalation-asked
+  captured_at: '2026-12-23T14:08:39Z'
+  question_id: q-20261223T140839Z-c007e0
+  blocking: 'yes'
+  class: decision
+  command: /flow:start 358 W7-2 step 1
+  situation:
+  - 'No macOS part count from 10 to 14 meets the 50-minute bound. e2e-factory-engine-launch.test.sh
+    grew to 2912 s locally (main: 2015 s macOS CI)'
+  - about 56 macOS minutes with setup in any part; on Linux i
+- type: escalation-resolved
+  captured_at: '2026-12-23T14:16:54Z'
+  escalation_field: options
+  outcome:
+  - Split engine-launch into two files (the 1e LA scenarios move to a new file)
+  - then recompute N
+  question_id: q-20261223T140839Z-c007e0
 ---
 
 ## Design
