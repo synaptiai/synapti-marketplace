@@ -996,7 +996,7 @@ printf '%s\n' "PR_DECISION_COUNT=$PD_N"
 # PR_DECISIONS_END
 ```
 
-`PR_FACTORY_OUT` is step 9 in factory mode: it writes the pull request text for the factory, which opens the pull request itself. Set `PR_TITLE` to the title and `PR_BODY_FILE` to the body file step 8 wrote and checked. With no factory job it prints `PR_FACTORY_OUT: not_factory_mode` and does nothing. It refuses a body that holds an attribution line (`PR_FACTORY_OUT_REFUSED=attribution_line`, each such line printed after `PR_FACTORY_OUT_ATTRIBUTION_LINE=`): a `Co-Authored-By:` trailer that names Claude or an `anthropic.com` address, a `Claude-Session:` trailer, the Claude Code `Generated with` footer as a whole line, or a line that is only a Claude session URL. A human `Co-authored-by:` trailer is not one. Write the body again without those lines and run the step again. The factory posts the title and body after cleaning them (each backtick escaped, each @mention put in a code span, each closing reference to another issue broken, so `Fixes #9` becomes `Fixes &#35;9`), and the block checks the cleaned lengths with `bin/flow-pr-text-length.sh`: it refuses a title longer than 256 characters after cleaning (`PR_FACTORY_OUT_REFUSED=title`), a body whose cleaned length plus 512 characters (kept for the factory's own lines) passes 65,536 (`PR_FACTORY_OUT_REFUSED=too_large`), and stops with `PR_FACTORY_OUT_REFUSED=length_filter` when the length check does not run or prints something else. Shorten the title or the body and run the step again.
+`PR_FACTORY_OUT` is step 9 in factory mode: it writes the pull request text for the factory, which opens the pull request itself. Set `PR_TITLE` to the title and `PR_BODY_FILE` to the body file step 8 wrote and checked. With no factory job it prints `PR_FACTORY_OUT: not_factory_mode` and does nothing. It refuses a title that is an attribution line, or a body that holds one (`PR_FACTORY_OUT_REFUSED=attribution_line`, each such line printed after `PR_FACTORY_OUT_ATTRIBUTION_LINE=`): a `Co-Authored-By:` trailer that names Claude or an `anthropic.com` address, a `Claude-Session:` trailer, the Claude Code `Generated with` footer as a whole line, or a line that is only a Claude session URL. A human `Co-authored-by:` trailer is not one. Write the title or the body again without those lines and run the step again. The factory posts the title and body after cleaning them (each backtick escaped, each @mention put in a code span, each block opener such as `<details>` or a `~~~` fence broken, each closing reference to another issue broken, so `Fixes #9` becomes `Fixes &#35;9`), and the block checks the cleaned lengths with `bin/flow-pr-text-length.sh`: it refuses a title longer than 256 characters after cleaning (`PR_FACTORY_OUT_REFUSED=title`), a body whose cleaned length plus 512 characters (kept for the factory's own lines) passes 65,536 (`PR_FACTORY_OUT_REFUSED=too_large`), and stops with `PR_FACTORY_OUT_REFUSED=length_filter` when the length check does not run or prints something else. Shorten the title or the body and run the step again.
 
 ```bash
 # PR_FACTORY_OUT_BEGIN
@@ -1006,8 +1006,8 @@ printf '%s\n' "PR_DECISION_COUNT=$PD_N"
 # without trailing blank lines. Refuses, with PR_FACTORY_OUT_REFUSED=<what>
 # and exit 1, a title that is blank, not UTF-8, longer than 256 characters
 # or holds a control character; a body file that is missing, a link or not
-# UTF-8; a body that holds a line the factory engine's attribution rule
-# names (attribution_line, each such line printed first as
+# UTF-8; a title, or a line of the body, that the factory engine's
+# attribution rule names (attribution_line, each such line printed first as
 # PR_FACTORY_OUT_ATTRIBUTION_LINE=<line>; the rule is
 # bin/flow-attribution-lines.sh: a Co-Authored-By trailer that names Claude
 # or an anthropic.com address, a Claude-Session trailer, the Claude Code
@@ -1055,12 +1055,13 @@ if [ -z "$PF_WHY" ]; then
 fi
 if [ -z "$PF_WHY" ]; then
   # Each CR LF and each lone CR becomes an LF first, so the checker sees the
-  # lines the engine's check sees. The checker's own exit status: 0 none,
-  # 1 the lines it printed, anything else a checker that did not run.
+  # lines the engine's check sees. The checker reads the title, then the
+  # body, as the launcher checks both. Its own exit status: 0 none, 1 the
+  # lines it printed, anything else a checker that did not run.
   PF_BODY=$(LC_ALL=C awk '{ sub(/\r$/, ""); gsub(/\r/, "\n"); print }' < "$PR_BODY_FILE") || PF_WHY=body_file
 fi
 if [ -z "$PF_WHY" ]; then
-  PF_FOUND=$(printf '%s\n' "$PF_BODY" | "$FLOW_ROOT/bin/flow-attribution-lines.sh" --check)
+  PF_FOUND=$({ printf '%s\n' "$PR_TITLE"; printf '%s\n' "$PF_BODY"; } | "$FLOW_ROOT/bin/flow-attribution-lines.sh" --check)
   case $? in
     0) ;;
     1) if [ -n "$PF_FOUND" ]; then

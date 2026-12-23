@@ -46,6 +46,11 @@
 #          does not run, or prints something else, is read as "within the
 #          limit"; the launcher's attribution check is not the writer's rule
 #          (MP-OUT3, MP-OUT5, MP-OUT6, MP-OUT7; design-step E-15, E-25)
+#   MP-F10 the writer checks the body for attribution lines and not the
+#          title, so a title the launcher refuses (pr_md_invalid
+#          attribution) is written and the stage fails with no refusal the
+#          worker could act on; or a title that only names Claude Code in a
+#          sentence is refused (MP-OUT8; review finding PR-4)
 #
 # MP_ONLY="<id> <id> ..." runs only those scenarios; an id that names no
 # scenario fails the file.
@@ -808,6 +813,53 @@ mp_refused helper-127 "Add the x switch" "$MP_BODY" length_filter
 e2e_plugin_copy bin/flow-pr-text-length.sh '#!/bin/sh
 echo title=1'
 mp_refused helper-one-line "Add the x switch" "$MP_BODY" length_filter
+fi
+
+if mp_run MP-OUT8; then
+_flow_test_begin "PR_FACTORY_OUT refuses a title that is an attribution line, as the launcher does, and writes one that names Claude Code in a sentence (MP-OUT8)"
+fe_new mp-out8-title-attribution
+# Source: review finding PR-4 (check_pr_md runs the attribution rule over
+# the title as well as the body, bin/_flow_factory_launch.py) and the rule
+# of bin/_flow_attribution.py: the Claude Code footer as the whole line and
+# a line that is only a session URL are attribution lines; a sentence that
+# names Claude Code is not (MP-OUT3's MP_PLAIN holds such sentences). The
+# expected stdout is written by hand: the title printed after
+# PR_FACTORY_OUT_ATTRIBUTION_LINE=, then the refusal attribution_line.
+e2e_describe "job 7's clone in a valid worker context, an ordinary body that closes the issue; titles (a) 'Generated with Claude Code', (b) 'https://claude.ai/code/session_x', each refused with no out/pr.md; (c) 'Make the Claude Code footer optional' written; the launcher's check_pr_md on the same three titles refuses (a) and (b) as attribution and accepts (c)"
+mp_seed
+MP_BODY="$E2E_DIR/body.md"
+printf '## Summary\n\nAdds the x switch.\n\nCloses #7\n' > "$MP_BODY"
+MP_TITLES=('Generated with Claude Code' 'https://claude.ai/code/session_x' 'Make the Claude Code footer optional')
+for MP_I in 0 1; do
+  printf 'earlier\n' > "$MP_IO/out/pr.md"
+  mp_out_block PR_TITLE="${MP_TITLES[$MP_I]}" PR_BODY_FILE="$MP_BODY"
+  e2e_expect_equal "1|FACTORY_MODE=on
+PR_FACTORY_OUT_ATTRIBUTION_LINE=${MP_TITLES[$MP_I]}
+PR_FACTORY_OUT_REFUSED=attribution_line" "$E2E_RC|$E2E_OUT" "(title ${MP_TITLES[$MP_I]}) exit status and stdout"
+  e2e_expect_equal no "$([ -e "$MP_IO/out/pr.md" ] && echo yes || echo no)" "(title ${MP_TITLES[$MP_I]}) out/pr.md exists after the refusal"
+done
+mp_out_block PR_TITLE="${MP_TITLES[2]}" PR_BODY_FILE="$MP_BODY"
+e2e_expect_equal "0|FACTORY_MODE=on
+PR_FACTORY_OUT=out/pr.md" "$E2E_RC|$E2E_OUT" "(title ${MP_TITLES[2]}) exit status and stdout"
+fe_py "import json, os
+import _flow_factory as p0
+import _flow_factory_jobs as jobs
+import _flow_factory_launch as fl
+F = '$MP_F'
+P = jobs.Paths('$(mp_phys "$E2E_REPO")', F, '$E2E_ACTIVE_PLUGIN')
+job = json.load(open(os.path.join(F, 'jobs', 'issue-7', 'job.json'), encoding='utf-8'))
+out = []
+for t in ('${MP_TITLES[0]}', '${MP_TITLES[1]}', '${MP_TITLES[2]}'):
+    path = os.path.join('$E2E_DIR', 'pr-title.md')
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write('<!-- factory-pr job=issue-7-j1 -->\n# ' + t + '\n\nCloses #7\n')
+    try:
+        fl.check_pr_md(P, job, 'issue-7-j1-open_pr-1', path)
+        out.append('ok')
+    except p0.Refused as e:
+        out.append(str(e))
+print('|'.join(out))"
+e2e_expect_equal "pr_md_invalid attribution|pr_md_invalid attribution|ok" "$E2E_OUT" "the launcher's check_pr_md on the three titles ($E2E_ERR)"
 fi
 
 # ---------------------------------------------------------------- MP-SCAN1
