@@ -12,6 +12,8 @@ same function.
 API:
   escape_ticks(text) -> text       every backtick escaped (see the function)
   break_markers(text) -> text      every '<!--' broken up
+  break_openers(text) -> text      the other block openers and every '~~~'
+                                   fence line broken (see the function)
   fence_commands(text) -> text     every line whose stripped form starts with
                                    /flow-factory put in a code span
   break_closing(text, issue, repo) -> text
@@ -52,6 +54,14 @@ _MENTION_BODY = r"@[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:/[A-Za-z0-9_.-]+)?(?![A-Z
 _MENTION = re.compile(r"(?<![A-Za-z0-9_])" + _MENTION_BODY)
 _MENTION_AT = re.compile(_MENTION_BODY)
 _TICKS = re.compile(r"`+")
+# The '<' of an opener of a CommonMark HTML block that can run to the end of
+# the document, or leave its element open past a blank line, when the worker
+# does not close it: '<?', '<!' (comments, declarations, CDATA), and the tag
+# names pre, details, script, style and textarea (in any case, followed by
+# anything that cannot continue a tag name).
+_OPENER = re.compile(r"(?i)<(?=[?!]|(?:pre|details|script|style|textarea)(?![A-Za-z0-9-]))")
+# The start of a line, its indent included, that a '~~~' fence follows.
+_TILDE_FENCE = re.compile(r"(?m)^([ \t]*)(?=~~~)")
 
 # GitHub's closing keywords with an optional colon and whitespace after them
 # (a line break included), as issue.py CLOSING has them, followed by one of
@@ -182,6 +192,20 @@ def break_markers(text):
     return text
 
 
+def break_openers(text):
+    """text with every block opener that can hide what follows it broken,
+    so a body the worker leaves inside an open block cannot carry the
+    engine's sentence after it into that block: each '<?', '<!', '<pre',
+    '<details', '<script', '<style' and '<textarea' (any case) gets a space
+    after its '<', wherever it stands and whether or not the worker closes
+    it, as break_markers breaks '<!--'; and each line that starts with
+    '~~~' after spaces or tabs gets a backslash before its first tilde, so
+    no tilde fence opens. A backtick fence never opens either: escape_ticks
+    escapes every backtick first. Cleaning cleaned text changes nothing."""
+    text = _OPENER.sub("< ", text)
+    return _TILDE_FENCE.sub(lambda m: m.group(1) + "\\", text)
+
+
 def fence_commands(text):
     """text with every line whose stripped form starts with /flow-factory
     put in a code span, its indentation kept."""
@@ -235,13 +259,14 @@ def clean_pr_text(text, issue, repo):
     """A pull request title or body cleaned as clean_post cleans a comment,
     with no length cut, plus the closing-reference rule (break_closing):
     every backtick escaped, CRLF and CR made LF, every '<!--' broken up,
-    every /flow-factory line put in a code span, closing references to other
-    issues broken, and every @mention put in a code span last, so its fence
-    is chosen against the final text. issue is the job's issue number and
-    repo its repository (owner/name), or None."""
+    the other block openers broken (break_openers), every /flow-factory
+    line put in a code span, closing references to other issues broken,
+    and every @mention put in a code span last, so its fence is chosen
+    against the final text. issue is the job's issue number and repo its
+    repository (owner/name), or None."""
     t = escape_ticks(text)
     t = t.replace("\r\n", "\n").replace("\r", "\n")
-    t = break_markers(t)
+    t = break_openers(break_markers(t))
     t = fence_commands(t)
     t = break_closing(t, issue, repo)
     return _mentions(t)

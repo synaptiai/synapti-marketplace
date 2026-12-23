@@ -27,7 +27,12 @@
 #        and issue URL is broken, the job's own included
 #   PU4  a forged engine marker in the worker text is left intact, a mention
 #        is left unfenced, a backtick is left unescaped, or the mention fence
-#        is one backtick long beside an escaped code span
+#        is one backtick long beside an escaped code span; or worker text
+#        that ends inside a block it opened ('<?', '<!' of any kind,
+#        '<![CDATA[', '<pre', '<details', '<script', '<style', '<textarea'
+#        in any case, or a '~~~' or '```' fence never closed) keeps that
+#        opener, so the engine's sentence after it renders as code, collapsed
+#        or not at all
 #   PU5  an assembled body over 65,536 characters reaches gh
 #   PU6  the body reaches gh as the file rather than as the hashed bytes on
 #        standard input, or the body pair sits before `-F draft=true`, so
@@ -339,6 +344,45 @@ e2e_expect_line "items 0"
 e2e_expect_line "records 0"
 e2e_expect_line "posts 0"
 e2e_expect_line "at limit issue-7-j1-21-1 65536"
+fi
+
+if pu_run PU-B5; then
+_flow_test_begin "factory push: block openers in the worker body are broken, so the sentence after them is a paragraph (PU-B5)"
+pu_start pu-b5-openers "review finding PR-2 and CommonMark's block rules: an HTML block of types 1-5 ('<pre', '<script', '<style', '<textarea', '<!--', '<?', '<!' and a letter, '<![CDATA[') runs to the end of the document when it is not closed, a '<details' block leaves its element open, and a fenced code block ('~~~' or three or more backticks at the start of a line, up to three spaces in) runs to the end when it is not closed. Each opener is broken the way '<!--' is (a space after its '<'), in any case and wherever it stands; a '~~~' fence line (any indent) gets a backslash before its first tilde, so it is plain text; a line-leading backtick fence is already broken, since every backtick is escaped. Expected values written here by hand: for each worker body 'Closes #7' + blank line + <opener>, pr_body ends with the cleaned opener, a blank line and the sentence, with no opener left before it. Cleaning cleaned text changes nothing. Control: a '<' before another tag name ('<preview>', '<b>', '<p>') and a '~~' line are left as they are"
+read -r -d '' PU_CODE <<'PY' || true
+cases = [
+    ('<details><summary>Notes</summary>', '< details><summary>Notes</summary>'),
+    ('<DETAILS open>', '< DETAILS open>'),
+    ('<pre>', '< pre>'), ('<PRE', '< PRE'), ('<script>', '< script>'), ('<style>', '< style>'),
+    ('<textarea>', '< textarea>'), ('<?php', '< ?php'), ('<?', '< ?'), ('<!x', '< !x'),
+    ('<!DOCTYPE html>', '< !DOCTYPE html>'), ('<![CDATA[', '< ![CDATA['), ('<!--', '< !--'),
+    ('text <details> inline', 'text < details> inline'),
+    ('~~~', '\\~~~'), ('~~~~ python', '\\~~~~ python'), ('   ~~~', '   \\~~~'), ('\t~~~', '\t\\~~~'),
+    ('```', '\\`\\`\\`'), ('   ```js', '   \\`\\`\\`js'),
+    ('<preview>', '<preview>'), ('<b>bold', '<b>bold'), ('<p>', '<p>'), ('~~', '~~'), ('a ~~~ b', 'a ~~~ b'),
+]
+job = J()
+for raw, cleaned in cases:
+    got = G.pr_body(job, 'issue-7-j1-21-1', 'Closes #7\n\n' + raw, repo=REPO)
+    want_tail = 'Closes #7\n\n' + cleaned + '\n\n' + SENTENCE
+    print('opener %s %s' % (json.dumps(raw), 'ok' if got.endswith(want_tail) else 'got ' + json.dumps(got[-len(want_tail) - 20:])))
+    once = T.clean_pr_text(raw, 7, REPO)
+    print('again %s %s' % (json.dumps(raw), T.clean_pr_text(once, 7, REPO) == once))
+# A fence closed by the worker and then reopened is broken too: every
+# '~~~' line is, whether or not a later one closes it.
+body = 'Closes #7\n\n~~~\ncode\n~~~\n\n~~~\nopen'
+got = G.pr_body(job, 'issue-7-j1-21-1', body, repo=REPO)
+print('reopened %s' % ('ok' if got.endswith('Closes #7\n\n\\~~~\ncode\n\\~~~\n\n\\~~~\nopen\n\n' + SENTENCE) else json.dumps(got)))
+PY
+pu_py "$PU_CODE"
+for PU_X in '"<details><summary>Notes</summary>"' '"<DETAILS open>"' '"<pre>"' '"<PRE"' '"<script>"' '"<style>"' \
+    '"<textarea>"' '"<?php"' '"<?"' '"<!x"' '"<!DOCTYPE html>"' '"<![CDATA["' '"<!--"' '"text <details> inline"' \
+    '"~~~"' '"~~~~ python"' '"   ~~~"' '"\t~~~"' '"```"' '"   ```js"' \
+    '"<preview>"' '"<b>bold"' '"<p>"' '"~~"' '"a ~~~ b"'; do
+  e2e_expect_line "opener $PU_X ok"
+  e2e_expect_line "again $PU_X True"
+done
+e2e_expect_line "reopened ok"
 fi
 
 if pu_run PU-K1; then
