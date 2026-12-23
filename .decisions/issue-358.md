@@ -745,6 +745,22 @@ artifacts:
   - Split engine-launch into two files (the 1e LA scenarios move to a new file)
   - then recompute N
   question_id: q-20261223T140839Z-c007e0
+- type: escalation-asked
+  captured_at: '2026-12-23T15:58:53Z'
+  question_id: q-20261223T155852Z-e227b7
+  blocking: 'yes'
+  class: decision
+  command: /flow:start 358 W7-2 step 1
+  situation:
+  - After the engine-launch split
+  - 'no macOS part count from 10 to 14 meets the bound: at N=14 every part is under
+    50 minutes except the executors part'
+  - 64.2 minutes (executors 52.7 plus 11.4 minutes of ot
+- type: escalation-resolved
+  captured_at: '2026-12-23T19:37:06Z'
+  escalation_field: options
+  outcome: Use 17 macOS parts
+  question_id: q-20261223T155852Z-e227b7
 ---
 
 ## Design
