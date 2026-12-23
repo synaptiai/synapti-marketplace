@@ -28,7 +28,11 @@ state (plan 2.3): it releases a waiting_operator park on its pending intent
 for a confirm outside waiting_operator, appends the intent_confirmed line and
 only then saves the item confirmed (Q16). A probe-p9-<n> id is looked up only
 in the P9 probe folder the interactive state names, and confirm refuses it
-with INTENT_PROBE before the session check.
+with INTENT_PROBE before the session check. An id no J/outbox item holds
+is looked up as a held push (design-step E-16: <job key>-40-<k>, named by
+a push_held line of that job's events file): status --intent and confirm
+show its commit, branch and refspec in place of a literal, and confirm
+releases it as it releases an outbox intent.
 
 The worker refusal (PERSON_ONLY_REFUSED, exit 4) has already run in
 _flow_factory.py's early check before any of these, and main has applied the
@@ -107,6 +111,10 @@ ITEM_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
 HEX = re.compile(r"^[0-9a-f]{12,64}\Z")
 PASS_ID = re.compile(r"^p([0-9]+)\Z")
 PROBE_ID = re.compile(r"^probe-p9-([0-9]+)\Z")
+# A held push's id, <job key>-40-<k> (design-step E-16), and the events line
+# that records it: a held push is no outbox item.
+HELD_ID = re.compile(r"^(issue-[1-9][0-9]*-j[1-9][0-9]*)-40-[1-9][0-9]*\Z")
+HELD_LINE = "push_held"
 NI_ID = re.compile(r"^NI-[0-9]+\Z")
 SPEC_ID = re.compile(r"^SPEC-[0-9]+-[0-9]+\Z")
 # The states whose person_answer rows take a needs-info answer (qid NI-<k>
@@ -254,12 +262,12 @@ class _Ambiguous(Exception):
 
 
 class _Intent(object):
-    """Where an outbox intent lives: its item file, the events file that
-    records it, and its job (n and the job dict), or n None for the probe
-    intent."""
+    """Where an intent lives: its item file, the events file that records
+    it, and its job (n and the job dict), or n None for the probe intent.
+    For a held push, path is None and held is its push_held events line."""
 
-    def __init__(self, iid, path, events, n=None, job=None):
-        self.iid, self.path, self.events, self.n, self.job = iid, path, events, n, job
+    def __init__(self, iid, path, events, n=None, job=None, held=None):
+        self.iid, self.path, self.events, self.n, self.job, self.held = iid, path, events, n, job, held
 
     @property
     def label(self):
@@ -299,9 +307,74 @@ def _find_intent(paths, iid):
         if path is None or not os.path.lexists(path):
             raise unknown
         return _Intent(iid, path, os.path.join(folder, "events.jsonl"))
-    n, job = _lookup_item(paths, "outbox", iid, str(unknown))
+    try:
+        n, job = _lookup_item(paths, "outbox", iid, str(unknown))
+    except Refused as r:
+        if str(r) != str(unknown):
+            raise
+        where = _held_push(paths, iid)
+        if where is None:
+            raise
+        return where
     jdir = jobs.job_dir(paths, n)
     return _Intent(iid, os.path.join(jdir, "outbox", iid + ".json"), os.path.join(jdir, "events.jsonl"), n, job)
+
+
+def _held_push(paths, iid):
+    """The _Intent of a held push (design-step E-16), or None: the id has
+    the form <job key>-40-<k>, that job exists, and its events file holds a
+    push_held line naming the id and the job (the last such line is used).
+    Row 40 writes no outbox item for a held push, only that line and
+    pending_intent {id, kind, key, sha, branch}."""
+    m = HELD_ID.match(iid)
+    if not m:
+        return None
+    try:
+        n, job = _lookup_job(paths, m.group(1))
+    except Refused as r:
+        if str(r).startswith("job_unknown"):
+            return None
+        raise
+    events = os.path.join(jobs.job_dir(paths, n), "events.jsonl")
+    line = None
+    for d in fgh._lines(events):
+        if d.get("type") == HELD_LINE and d["id"] == iid and d.get("job") == job["key"]:
+            line = d
+    return None if line is None else _Intent(iid, None, events, n, job, held=line)
+
+
+def held_changed(where, job):
+    """The INTENT_CHANGED line when the job's pending intent is this held
+    push but its sha is not the one the push_held line recorded (the person
+    would approve one commit and row 41 would send another), else None."""
+    pi = job.get("pending_intent")
+    recorded = where.held.get("sha")
+    if isinstance(pi, dict) and pi.get("id") == where.iid and pi.get("sha") != recorded:
+        return fgh.IntentChanged(where.iid, recorded, pi.get("sha"), field="sha").line
+    return None
+
+
+def held_case(job, iid):
+    """What confirm <iid> does for a held push: "release" while the job
+    waits in waiting_operator on this intent, "not_pending" while it waits
+    on another (R68), else None (refused by the job's state)."""
+    pending = job.get("pending_intent")
+    if job.get("state") == "waiting_operator" and isinstance(pending, dict) and pending.get("id"):
+        return "release" if pending["id"] == iid else "not_pending"
+    return None
+
+
+def held_block(where, job):
+    """The INTENT line of a held push, then its commit, branch and refspec
+    inside the <<<UNTRUSTED_INTENT>>> fences, each shown line starting
+    "> ". The sha is the push_held line's; the branch is the pending
+    intent's while the job waits on it, else the job's."""
+    pi = job.get("pending_intent")
+    branch = pi.get("branch") if isinstance(pi, dict) and pi.get("id") == where.iid else job.get("branch")
+    sha, branch = str(where.held.get("sha")), str(branch)
+    return [f"INTENT id={where.iid} job={where.label} kind={HELD_LINE} sha={_show(sha)}", FENCE,
+            "> commit " + _show(sha), "> branch " + _show(branch),
+            "> refspec " + _show(f"{sha}:refs/heads/{branch}"), END_FENCE]
 
 
 def _check_intent(where):
@@ -630,8 +703,10 @@ def _cmd_confirm(argv, iid, paths, table):
     state (_confirm_case) before the prompt, then show the literal, the body
     and both hashes on the terminal with the prompt and act once the job key
     is typed back. Every check runs again under the job lock before anything
-    is written."""
+    is written. A held push is confirmed by _confirm_held."""
     where = _find_intent(paths, iid)
+    if where.held is not None:
+        return _confirm_held(argv, where, paths)
     changed, item, recorded, body, h = _check_intent(where)
     if changed is not None:
         print(changed.line)
@@ -683,6 +758,55 @@ def _cmd_confirm(argv, iid, paths, table):
             jobs.store_pending(paths, n, "person_confirm", {"intent": iid}, channel, caller,
                                {"unvouched_session_action": False})
     print(f"CONFIRMED intent={iid} job={job['key']}" if case == "notice" else f"RAISED person_confirm job={job['key']}")
+    return 0
+
+
+def _confirm_held(argv, where, paths):
+    """confirm <id> for a held push (design-step E-16; T:41): refuse
+    INTENT_CHANGED when the pending sha is not the push_held line's, then by
+    the job's state (held_case), before the prompt; show the commit, the
+    branch and the refspec with the prompt, and once the job key is typed
+    back store person_confirm {intent}. Under the job lock the push_held
+    line and the job are read again, and what they show must be what was
+    shown."""
+    iid, n, job = where.iid, where.n, where.job
+    changed = held_changed(where, job)
+    if changed is not None:
+        print(changed)
+        return 3
+    case = held_case(job, iid)
+    if case != "release":
+        print(_confirm_refusal(case, iid, job))
+        return 3
+    shown = held_block(where, job)
+    channel = confirm("confirm", argv, job, shown=shown, paths=paths)
+    if channel is None:
+        return 4
+    caller = _caller()
+    with jobs.job_lock(paths, n):
+        again = jobs.read_job(paths, n)
+        if isinstance(again, jobs.Unreadable):
+            raise Refused(f"job_unreadable job={again.folder}")
+        if not isinstance(again, dict) or again.get("key") != job["key"]:
+            raise Refused(f"job_unknown job={job['key']}")
+        now_where = _held_push(paths, iid)
+        if now_where is None:
+            raise Refused(f"intent_unknown intent={iid}")
+        changed = held_changed(now_where, again)
+        if changed is not None:
+            print(changed)
+            return 3
+        now = held_case(again, iid)
+        if now != case:
+            print(_confirm_refusal(now, iid, again))
+            return 3
+        if held_block(now_where, again) != shown:
+            print(fgh.IntentChanged(iid, where.held.get("sha"), now_where.held.get("sha"),
+                                    field="pending_intent").line)
+            return 3
+        jobs.store_pending(paths, n, "person_confirm", {"intent": iid}, channel, caller,
+                           {"unvouched_session_action": False})
+    print(f"RAISED person_confirm job={job['key']}")
     return 0
 
 
@@ -1269,6 +1393,14 @@ def cmd_status_intent(argv):
             raise
         print(f"INTENT_UNKNOWN={iid}")
         return 3
+    if where.held is not None:
+        changed = held_changed(where, where.job)
+        if changed is not None:
+            print(changed)
+            return 3
+        for line in held_block(where, where.job):
+            print(line)
+        return 0
     changed, item, recorded, body, _h = _check_intent(where)
     if changed is not None:
         print(changed.line)

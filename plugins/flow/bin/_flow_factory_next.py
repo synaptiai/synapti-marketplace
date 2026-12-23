@@ -1206,17 +1206,26 @@ class Pass:
         sha256), when this pass's executor can confirm (T:40,
         executor_can_confirm); otherwise one `run in a terminal:` line
         (design interactive_executor L5, L45). An intent that no longer
-        matches its recorded hash gives no item."""
+        matches its recorded hash gives no item. A held push, which is no
+        outbox item (design-step E-16), is shown by the person module's
+        held_block (its commit, branch and refspec, as status --intent
+        prints them) while the job waits on it with the recorded sha."""
         import _flow_factory_person as fperson
         where = fperson._find_intent(self.paths, iid)
         if where.n is None or where.job.get("key") != job.get("key"):
             return None
-        changed, item, recorded, body, h = fperson._check_intent(where)
-        if changed is not None or fperson._confirm_case(self.table, job, iid, item, h) not in ("release", "notice"):
-            return None
+        if where.held is not None:
+            if fperson.held_changed(where, job) is not None or fperson.held_case(job, iid) != "release":
+                return None
+            lines = fperson.held_block(where, job)
+        else:
+            changed, item, recorded, body, h = fperson._check_intent(where)
+            if changed is not None or fperson._confirm_case(self.table, job, iid, item, h) not in ("release", "notice"):
+                return None
+            lines = fperson.intent_block(where, item, recorded, body)
         if not self.executor_can_confirm(job.get("state")):
             return [f"run in a terminal: flow-factory.sh confirm {iid}"]
-        block = "\n".join(fperson.intent_block(where, item, recorded, body))
+        block = "\n".join(lines)
         values = {"intent": block, "id": iid, "job": job["key"]}
         text = fintake._PLACEHOLDER.sub(lambda m: values.get(m.group(1), m.group(0)),
                                         fintake._load_template("confirm-notice"))

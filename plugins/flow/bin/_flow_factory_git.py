@@ -143,6 +143,11 @@ ORIGIN_CREDENTIAL = ("-c", "credential.helper=", "-c", "credential.helper=!gh au
 # action), sign it, or send push options. An empty push.pushOption clears
 # the list.
 PUSH_CONFIG = ("-c", "push.followTags=false", "-c", "push.gpgSign=false", "-c", "push.pushOption=")
+# The engine push's own time limit, in seconds: the call uploads the job's
+# new objects, which can take far longer than git()'s 60 s for a metadata
+# call (a large first pack, a slow uplink). A push stopped at this limit is
+# no_answer and is tried again at the next pass.
+PUSH_TIMEOUT = 1800
 # The bounds of nested_repositories' walk of one untracked folder: levels
 # (the folder itself is level 1) and directory entries read in all.
 NESTED_SCAN_MAX_DEPTH = 20
@@ -1220,9 +1225,11 @@ def push_job_branch(fdir, job, paths, sha, new, base_sha=None, expect=None):
        disk and on new, before git runs.
     4. git ORIGIN_CREDENTIAL PUSH_CONFIG push --porcelain
        --no-recurse-submodules <url> <sha>:refs/heads/<branch>, in the main
-       checkout, url being remote.origin.url there (never pushurl). Never
-       forced. No answer raises Refused("push_failed no_answer"); the ref
-       rejected in the porcelain output ("!") clears push_pending on disk
+       checkout, url being remote.origin.url there (never pushurl), with
+       PUSH_TIMEOUT (1800 s) as its time limit; ls-remote and the config
+       read keep git()'s 60 s. Never forced. No answer raises
+       Refused("push_failed no_answer"); the ref rejected in the porcelain
+       output ("!") clears push_pending on disk
        and on new and raises StageFails("push_rejected <reason>"); any other
        failure keeps push_pending (a dropped connection may have landed the
        push) and raises StageFails("push_failed <first line>").
@@ -1264,7 +1271,8 @@ def push_job_branch(fdir, job, paths, sha, new, base_sha=None, expect=None):
         _push_fields(paths, job, new, {"push_pending": sha})
         # "push" is the git subcommand here (E-14 allowlist).
         rc, out, err = git(fdir, list(ORIGIN_CREDENTIAL) + list(PUSH_CONFIG)
-                           + ["push", "--porcelain", "--no-recurse-submodules", url, f"{sha}:{ref}"], main)
+                           + ["push", "--porcelain", "--no-recurse-submodules", url, f"{sha}:{ref}"], main,
+                           timeout=PUSH_TIMEOUT)
         if rc != 0:
             if _no_answer(rc, err):
                 raise p0.Refused("push_failed no_answer")

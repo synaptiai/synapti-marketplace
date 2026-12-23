@@ -631,7 +631,11 @@ and holds the job's worker slot, so its commands get the slot's `PORT`.
 ## The pull request
 
 The engine pushes the job branch itself, with one push function that runs the clone config comparison
-and the protected check on the exact commit right before git, and never forces. It then creates a
+and the protected check on the exact commit right before git, and never forces. The push call has a
+time limit of 1800 seconds, so a large first upload or a slow link has time to finish; the
+`ls-remote` before it, which looks for the commit on origin, keeps the 60-second limit of the
+engine's other short git calls. A push stopped at its limit is tried again at the next pass. After
+the push the engine creates a
 draft pull request, or edits the body of the job's pull request, from the launcher's copy of
 `out/pr.md`, never from `out/pr.md` itself.
 
