@@ -2105,10 +2105,270 @@ fi
 # as the value assigned to a plain name; any other flagged text fails unless
 # it is the function's own docstring.
 IFS= read -r -d '' PU_PIN_PY <<'PY' || true
-import sys
-print("modules: ")
-print("scripts: ")
-print("result: pass")
+import ast, os, re, sys
+
+BIN = sys.argv[1]
+
+ALLOWED = [
+    # file, qualified name, kind, reason
+    ("_flow_factory.py", "<module docstring>", "any", "the module docstring names pushes in text (E-14)"),
+    ("_flow_factory.py", "GH_REPO_WRITES", "any", "guard table: names gh writes to refuse them (E-14)"),
+    ("_flow_factory.py", "GIT_PUSH_OPTIONS", "any", "guard table: push options, to refuse pushes (E-14)"),
+    ("_flow_factory.py", "GIT_PUSH_PROGRAM_OPTS", "any", "guard table (E-14)"),
+    ("_flow_factory.py", "GIT_PUSHES", "any", "guard table (E-14)"),
+    ("_flow_factory.py", "GIT_SUB_PUSHES", "any", "guard table (E-14)"),
+    ("_flow_factory.py", "GIT_STASH_SUBCOMMANDS", "any", "guard table: stash push is a local write (E-14)"),
+    ("_flow_factory.py", "git_push_destination", "any", "guard: reads a push's destination to refuse it (E-14)"),
+    ("_flow_factory.py", "token_write_checks", "any", "probe: tests a token's write access (E-14)"),
+    ("_flow_factory.py", "signing_in", "any", "probe: message text (E-14)"),
+    ("_flow_factory.py", "origin_parts", "any", "probe: dry-run push to origin (E-14)"),
+    ("_flow_factory.py", "probe_p3", "any", "probe: push to a local bare remote (E-14)"),
+    ("_flow_factory.py", "is_sandbox_write", "any", "probe: classifies a sandbox write (E-14)"),
+    ("_flow_factory.py", "context_scratch_factory", "any", "probe: push to a scratch bare origin (E-14)"),
+    ("_flow_factory.py", "scratch_worktree", "any", "probe: push to a scratch bare origin (E-14)"),
+    ("_flow_factory.py", "p1_setup_repo", "any", "probe: push to the approved sandbox (E-14)"),
+    ("_flow_factory.py", "p1_delete_branch", "any", "P1 engine step's leased branch delete (E-21 (6), W6-1)"),
+    ("_flow_factory.py", "sandbox_pull_request", "any", "probe: push to the approved sandbox (E-14)"),
+    ("_flow_factory_gate.py", "protected_violations", "use", "the protected check's moment when (E-06, W2-1)"),
+    ("_flow_factory_git.py", "<module docstring>", "any", "the module docstring names the push in text (E-14)"),
+    ("_flow_factory_git.py", "push_job_branch", "any", "the engine's one push, and its check's moment (E-12, W3-2)"),
+    ("_flow_factory_github.py", "TIER_KEYS", "any", "tier names: push is a write kind (E-14)"),
+    ("_flow_factory_launch.py", "DISALLOWED_BASH", "any", "guard table: names pushes to refuse them (E-14)"),
+    ("_flow_factory_next.py", "CALLER_1E_PUSH", "any", "handler group names: push is a handler name (W5-1)"),
+    ("_flow_factory_next.py", "JobPass.confirm_writes", "use", "write kind and tier key (W5-1)"),
+    ("_flow_factory_next.py", "JobPass.built_1b.intent_effect_observed", "use", "intent kind (W5-1)"),
+    ("_flow_factory_next.py", "JobPass.prepush_failed", "use", "the protected check's moment when (W4-2)"),
+    ("_flow_factory_next.py", "JobPass.effect_hold", "use", "effect handler name and covered write kind (E-16, W5-1)"),
+    ("_flow_factory_next.py", "JobPass.hold_push", "use", "intent kind, intent key and tier key (E-16, W5-1)"),
+    ("_flow_factory_next.py", "JobPass.effect_write", "use", "intent kind (E-16, W5-1)"),
+    ("_flow_factory_next.py", "JobPass.push_effects", "use", "the push effect handler: handler name (E-16, W5-1)"),
+    ("_flow_factory_table.py", "HEAD_BOUND_KINDS", "any", "table names: push is a write kind (E-14)"),
+    ("_flow_factory_table.py", "CALLER_HANDLERS", "any", "handler names: push is a handler name (E-14, W5-1)"),
+    ("_flow_factory_table.py", "_EFFECT_GROUPS", "any", "table names (E-14)"),
+    ("_flow_factory_table.py", "TIER_KEYS", "any", "tier names (E-14)"),
+    ("_flow_factory_tiers.py", "_FROM_PREPARE", "any", "write kinds (E-14)"),
+    ("_flow_factory_tiers.py", "_FROM_OPEN_PR", "any", "write kinds (E-14)"),
+    ("_flow_factory_tiers.py", "_FROM_REVIEW", "any", "write kinds (E-14)"),
+    ("_flow_factory_tiers.py", "WRITE_KINDS", "any", "write kinds and tier keys (E-14)"),
+    ("_flow_factory_tiers.py", "_covered", "use", "covered write kind (E-16, W5-1)"),
+]
+KIND = {(f, n): k for f, n, k, _ in ALLOWED}
+
+EXACT = {"push", "send-pack", "http-push", "receive-pack"}
+CONTAINS = ("git push", "send-pack", "http-push")
+GH_WRITE = re.compile(r"git/refs|/merges\b|/merge\b|merge-upstream|update-branch|/contents/|--delete-branch|/rename\b")
+GRAPHQL = re.compile(r"\b(updateRef|updateRefs|createRef|deleteRef|mergePullRequest|updatePullRequestBranch"
+                     r"|createCommitOnBranch|mergeBranch|enablePullRequestAutoMerge)\b")
+SCRIPT_TEXT = ("git push", "send-pack", "http-push", "pr merge", "repo sync")
+PAIRS = (("pr", "merge"), ("repo", "sync"))
+PROGRAM_ATTRS = {"git", "_must", "git_argv", "run_cmd", "_run"}
+PROGRAM_NAMES = PROGRAM_ATTRS | {"run", "call", "Popen", "check_call", "check_output"}
+
+
+def flagged(text):
+    return (text in EXACT or any(c in text for c in CONTAINS)
+            or GH_WRITE.search(text) is not None or GRAPHQL.search(text) is not None)
+
+
+def parse(path):
+    with open(path, encoding="utf-8") as fh:
+        tree = ast.parse(fh.read(), path)
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            child.pu_parent = node
+    return tree
+
+
+def closure():
+    roots = sorted(f[:-3] for f in os.listdir(BIN) if f.startswith("_flow_factory") and f.endswith(".py"))
+    trees, todo = {}, list(roots)
+    while todo:
+        name = todo.pop()
+        path = os.path.join(BIN, name + ".py")
+        if name in trees or not os.path.isfile(path):
+            continue
+        trees[name] = parse(path)
+        # Every import node anywhere in the tree, inside functions included.
+        for node in ast.walk(trees[name]):
+            if isinstance(node, ast.Import):
+                todo += [a.name.split(".")[0] for a in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                if node.module:
+                    todo.append(node.module.split(".")[0])
+                else:
+                    todo += [a.name for a in node.names]
+    return trees
+
+
+def owner(node):
+    """The qualified name of the place a node sits in, and its innermost
+    function (None at module or class level)."""
+    names, fn, top = [], None, node
+    p = getattr(node, "pu_parent", None)
+    while p is not None:
+        if isinstance(p, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.append(p.name)
+            if fn is None and not isinstance(p, ast.ClassDef):
+                fn = p
+        if isinstance(p, ast.Module):
+            break
+        top = p
+        p = getattr(p, "pu_parent", None)
+    if names:
+        return ".".join(reversed(names)), fn
+    mod = p
+    if mod is not None and mod.body and top is mod.body[0] and isinstance(top, ast.Expr) \
+            and isinstance(top.value, ast.Constant) and isinstance(top.value.value, str):
+        return "<module docstring>", None
+    if isinstance(top, ast.Assign):
+        got = [t.id for t in top.targets if isinstance(t, ast.Name)]
+        if got:
+            return ",".join(got), None
+    if isinstance(top, ast.AnnAssign) and isinstance(top.target, ast.Name):
+        return top.target.id, None
+    return "<module>", None
+
+
+def runs_program(call):
+    f = call.func
+    if isinstance(f, ast.Attribute):
+        if isinstance(f.value, ast.Name) and f.value.id == "subprocess":
+            return True
+        if isinstance(f.value, ast.Name) and f.value.id == "os" \
+                and f.attr.startswith(("exec", "spawn", "system", "popen")):
+            return True
+        return f.attr in PROGRAM_ATTRS
+    return isinstance(f, ast.Name) and f.id in PROGRAM_NAMES
+
+
+def use_fault(node, fn):
+    """None when a flagged node inside a per-use function is a stated use;
+    otherwise why it fails."""
+    p = node.pu_parent
+    if isinstance(p, ast.Expr) and fn.body and fn.body[0] is p:
+        return None  # the function's own docstring: text, no argv
+    if not (isinstance(node, ast.Constant) and node.value == "push"):
+        return "a flagged text other than the push kind or moment"
+    if isinstance(p, ast.Starred):
+        p = p.pu_parent
+        if isinstance(p, ast.Call) and runs_program(p):
+            return "a starred argument of a call that runs a program or builds a git argv"
+    if isinstance(p, ast.Call) and node in p.args and runs_program(p):
+        return "a positional argument of a call that runs a program or builds a git argv"
+    if isinstance(p, (ast.List, ast.Tuple)):
+        g = p.pu_parent
+        if isinstance(p, ast.List) and len(p.elts) == 1 and isinstance(g, ast.Dict) and any(
+                v is p and isinstance(k, ast.Constant) and k.value == "key" for k, v in zip(g.keys, g.values)):
+            return None
+        if isinstance(p, ast.Tuple) and isinstance(g, ast.Compare):
+            return None
+        return "an element of a list or tuple"
+    if isinstance(p, ast.Assign) and p.value is node and all(isinstance(t, ast.Name) for t in p.targets):
+        return "the value assigned to a plain name"
+    if isinstance(p, (ast.AnnAssign, ast.NamedExpr)) and p.value is node and isinstance(p.target, ast.Name):
+        return "the value assigned to a plain name"
+    return None
+
+
+def findings(trees):
+    out = []
+    for mod in sorted(trees):
+        for node in ast.walk(trees[mod]):
+            shown = None
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and flagged(node.value):
+                shown = repr(node.value)
+            elif isinstance(node, (ast.List, ast.Tuple)):
+                words = [e.value if isinstance(e, ast.Constant) and isinstance(e.value, str) else None
+                         for e in node.elts]
+                for a, b in PAIRS:
+                    if a in words and b in words[words.index(a) + 1:]:
+                        shown = repr([a, b])
+            if shown is not None:
+                out.append((mod + ".py", node.lineno, node, shown))
+    return out
+
+
+def scripts(trees):
+    """The .sh names a closure module joins with BIN_DIR, "bin", or a
+    module-level name bound to the folder of the module's own file."""
+    binish = {"BIN_DIR"}
+    for tree in trees.values():
+        for st in tree.body:
+            if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name):
+                v = st.value
+                if isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute) and v.func.attr == "dirname" \
+                        and len(v.args) == 1 and isinstance(v.args[0], ast.Call) \
+                        and isinstance(v.args[0].func, ast.Attribute) \
+                        and v.args[0].func.attr in ("abspath", "realpath") \
+                        and len(v.args[0].args) == 1 and isinstance(v.args[0].args[0], ast.Name) \
+                        and v.args[0].args[0].id == "__file__":
+                    binish.add(st.targets[0].id)
+
+    def is_bin(a):
+        return (isinstance(a, ast.Name) and a.id in binish) or (isinstance(a, ast.Attribute) and a.attr in binish) \
+            or (isinstance(a, ast.Constant) and a.value == "bin")
+
+    names = set()
+    for tree in trees.values():
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "join" \
+                    and len(node.args) >= 2 and any(is_bin(a) for a in node.args):
+                for a in node.args:
+                    if isinstance(a, ast.Constant) and isinstance(a.value, str) and a.value.endswith(".sh"):
+                        names.add(a.value)
+    return sorted(names)
+
+
+def main():
+    trees = closure()
+    print("modules: " + " ".join(sorted(trees)))
+    named = scripts(trees)
+    print("scripts: " + " ".join(named))
+    bad, used = [], set()
+    for f, line, node, shown in findings(trees):
+        name, fn = owner(node)
+        kind = KIND.get((f, name))
+        if kind is None:
+            bad.append(f"FINDING bin/{f}:{line} {name} {shown}: not an allowed place")
+            continue
+        used.add((f, name))
+        if kind == "use":
+            why = use_fault(node, fn)
+            if why:
+                bad.append(f"FINDING bin/{f}:{line} {name} {shown}: {why} in an intent-kind or when function")
+    for f, name, _, _ in ALLOWED:
+        if (f, name) not in used:
+            bad.append(f"STALE bin/{f} {name}: allowed, but holds no finding")
+    for s in named:
+        path = os.path.join(BIN, s)
+        if not os.path.isfile(path):
+            bad.append(f"MISSING bin/{s}: named by the engine, not found")
+            continue
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for n, text in enumerate(fh, 1):
+                body = text.strip()
+                if not body or body.startswith("#"):
+                    continue
+                if any(t in body for t in SCRIPT_TEXT) or GH_WRITE.search(body) or GRAPHQL.search(body):
+                    bad.append(f"SCRIPT bin/{s}:{n}: {body}")
+    with open(os.path.join(BIN, "flow-factory.sh"), encoding="utf-8", errors="replace") as fh:
+        for n, text in enumerate(fh, 1):
+            if "push" in text:
+                bad.append(f"WRAPPER bin/flow-factory.sh:{n}: {text.strip()}")
+    for b in bad:
+        print(b)
+    print("result: " + ("fail" if bad else "pass"))
+    return 1 if bad else 0
+
+
+try:
+    sys.exit(main())
+except SystemExit:
+    raise
+except BaseException as e:
+    # A scan that cannot run is neither a pass nor a finding.
+    print(f"scan error: {type(e).__name__}: {e}")
+    sys.exit(3)
 PY
 
 # pu_pin_new <name> <description> — a scenario with a scratch repository to
