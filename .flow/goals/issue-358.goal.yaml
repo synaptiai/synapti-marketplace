@@ -45,7 +45,7 @@ objective:
       GA-P10b GA-P11 GA-P16 GA-P17 GA-P18 GA-P19 GA-P20 GA-P22 GA-P23 GA-P25 GA-P26
       GA-P28 GA-P29 GA-P29b GA-P30 GA-P31 GA-P32 GA-P35 GA-P36 GA-P37 GA-G6 GA-G20
       GA-G23 GA-N2" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-gate.test.sh
-      && LA_ONLY=LA-CP1 plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch.test.sh
+      && LA_ONLY=LA-CP1 plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch-2.test.sh
     must_pass: true
     status: pending
     evidence_ref: null
@@ -169,7 +169,7 @@ objective:
       PU-N22 PU-N24 PU-N25 PU-N25b PU-N25c PU-N26 PU-N29 PU-R1 PU-PIN1 PU-PIN2 PU-PIN3
       PU-PIN4 PU-PIN5 PU-PIN6 PU-PIN7 PU-PIN8 PU-PIN9 PU-PIN10 PU-PIN11 PU-PIN12 PU-PIN13
       PU-P19" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-push.test.sh
-      && LA_ONLY=LA-HD1 plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch.test.sh
+      && LA_ONLY=LA-HD1 plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch-2.test.sh
     must_pass: true
     status: pending
     evidence_ref: null
@@ -180,7 +180,7 @@ objective:
     verification_command: PU_ONLY="PU-B1 PU-B2 PU-B3 PU-B4 PU-K1 PU-K2 PU-K3 PU-A1
       PU-A2 PU-A3 PU-N1 PU-N8 PU-N9 PU-N10 PU-N12 PU-N13 PU-N14 PU-N15 PU-N18 PU-N19
       PU-N20 PU-N21 PU-N23 PU-N27 PU-N28" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-push.test.sh
-      && LA_ONLY="LA-PR1 LA-PR2 LA-PR3 LA-PR3b LA-PR4" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch.test.sh
+      && LA_ONLY="LA-PR1 LA-PR2 LA-PR3 LA-PR3b LA-PR4" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch-2.test.sh
       && MP_ONLY="MP-OUT5 MP-OUT6 MP-OUT7" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-mode-pr.test.sh
     must_pass: true
     status: pending
@@ -190,7 +190,7 @@ objective:
       launch, waits when it cannot check, and row 43p parks the job on a violation.
     verification_command: GA_ONLY="GA-V3 GA-P21 GA-P21b GA-P22 GA-P24 GA-P34 GA-N1
       GA-N10" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-gate.test.sh
-      && LA_ONLY="LA-CL1 LA-CL2 LA-CL3 LA-CC1 LA-CC2" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch.test.sh
+      && LA_ONLY="LA-CL1 LA-CL2 LA-CL3 LA-CC1 LA-CC2" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch-2.test.sh
       && CL_ONLY="CL-CC1 CL-CC2" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-clones.test.sh
     must_pass: true
     status: pending
@@ -199,7 +199,8 @@ objective:
     text: Workers get an Edit deny rule for every protected pattern and gate script,
       no Write rule, and the build stage may still write its goal file.
     verification_command: LA_ONLY="LA-DENY1 LA-DENY2 LA-DENY3 LA-DENY4 LA-DENY4b LA-DENY4c
-      LA-DENY5 SB-L1" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch.test.sh
+      LA-DENY5" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch-2.test.sh
+      && LA_ONLY=SB-L1 plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch.test.sh
     must_pass: true
     status: pending
     evidence_ref: null
@@ -274,8 +275,8 @@ objective:
       makes a fresh relaunch stop with the named refusal checkout_unwritable instead of
       git_failed, and a stopped test run prints its scratch folder.'
     verification_command: MP_ONLY=MP-OUT3 plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-mode-pr.test.sh
-      && LA_ONLY=LA-PR3 plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch.test.sh
-      && LA_ONLY="LA-NUTF1 LA-NUTF2 LA-NUTF3 LA-NUTF4" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch.test.sh
+      && LA_ONLY=LA-PR3 plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch-2.test.sh
+      && LA_ONLY="LA-NUTF1 LA-NUTF2 LA-NUTF3 LA-NUTF4" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch-2.test.sh
       && plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-git.test.sh
       && plugins/flow/tests/run.sh plugins/flow/tests/e2e-harness-scratch.test.sh
     must_pass: true

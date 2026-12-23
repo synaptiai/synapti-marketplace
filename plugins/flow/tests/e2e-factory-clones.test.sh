@@ -1811,7 +1811,7 @@ fi
 # its effect with a detail starting git_failed. Ways it can be wrong: the
 # CannotCheck left unmapped at one of the two calls, so the reason recorded
 # is its first word, cannot_check. Both scenarios make the copy fail as
-# engine-launch's LA-CC1 does: the main checkout holds a ref
+# engine-launch-2's LA-CC1 does: the main checkout holds a ref
 # refs/flow-factory/issue-7/head/x, which clashes with the copy's
 # refs/flow-factory/issue-7/head.
 if cl_run CL-CC1; then

@@ -756,7 +756,7 @@ fi
 # a body whose cleaned length plus 512 passes 65,536 (too_large), and a
 # helper that does not run or prints anything but its two lines
 # (length_filter). The expected lengths are the hand computations of
-# engine-launch's LA-PR2 and LA-PR4, repeated here.
+# engine-launch-2's LA-PR2 and LA-PR4, repeated here.
 if mp_run MP-OUT5; then
 _flow_test_begin "PR_FACTORY_OUT refuses a body whose cleaned length plus 512 passes 65,536, at the launcher's bound (MP-OUT5, E-15)"
 fe_new mp-out5-cleaned-body
@@ -778,7 +778,7 @@ fi
 if mp_run MP-OUT6; then
 _flow_test_begin "PR_FACTORY_OUT refuses a title whose cleaned length passes 256, and accepts one that cleans to 254 (MP-OUT6, E-15)"
 fe_new mp-out6-cleaned-title
-# Hand computation (engine-launch LA-PR4): 227 a's and " @alice @bob \`
+# Hand computation (engine-launch-2 LA-PR4): 227 a's and " @alice @bob \`
 # Fixes #9" (250 characters) clean to 250 + 1 (the backtick escaped) + 8 (two
 # mentions in two-backtick fences) + 4 (#9 as &#35;9) = 263; 238 a's and
 # " @alice @bob" (250) clean to 254 (one-backtick fences).
