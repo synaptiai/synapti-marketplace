@@ -9,7 +9,9 @@
 # run_recorded and the look-first of both kinds, run in isolation through
 # fe_py against the stateful gh stand-in, whose bare origin sits beside the
 # world file. The last part runs `next` for the rows that push and write the
-# PR (PU-N, PU-R); its own list of ways it can be wrong comes with it.
+# PR (PU-N, PU-R); its own list of ways it can be wrong comes with it. Then
+# the person's confirm of a held push and the push call's time limit (PU-H,
+# PU-T), with their own list.
 # The pin that no other engine push exists (PU-PIN, design-step E-14) comes
 # before the end check, with its own list too.
 #
@@ -2072,6 +2074,208 @@ e2e_expect_line "live 52h gate None [(True, None)]"
 pn_rebuild
 e2e_expect_equal "" "$(diff <(jq -S "$PN_NORM" "$E2E_DIR/live.json") <(jq -S "$PN_NORM" "$PN_J/job.json" 2>/dev/null) | grep '^[<>]' | tr '\n' ';')" "52h: fields that differ between the live and the rebuilt job"
 fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- the confirm of a held push, and the push's time limit
+
+# A held push (design-step E-16) is no outbox item: row 40 records it as
+# pending_intent {id <job key>-40-<k>, kind push, key [push], sha, branch}
+# and one push_held {id, sha} events line, and its PUSH_HELD line tells the
+# person to run `flow-factory.sh confirm <id>`. The person's commands look it
+# up by that id: confirm (T:41 person_confirm, plan 2.3), status --intent
+# (plan 2.3, read by the hook's confirm ask, references/three-tier-safety.md
+# "For confirm it also shows the stored command") and the interactive
+# executor's confirm item (design interactive_executor). The engine push's
+# own call gets a time limit sized for an upload (design-step E-12 step 4,
+# references/flow-factory.md "The pull request").
+#
+# Ways it can be wrong, written down before the code:
+#   PH1  confirm, status --intent or the interactive item looks a held push
+#        up in J/outbox alone, so its id is intent_unknown and row 41 is
+#        never raised: the job waits until the person pushes by hand
+#   PH2  the held push is shown without its commit or branch, or with a
+#        first line the hook does not read (INTENT id=<id> ...), so the ask
+#        is denied
+#   PH3  confirm stores person_confirm for a held push whose pending sha is
+#        not the one its push_held line recorded, so the person approves one
+#        commit and row 41 pushes another
+#   PH4  a held push id is released while the job waits on another intent,
+#        or after it was pushed, or an id no push_held line names is found
+#   PH5  the held PR write after the push (pr_create, pr_edit) stops
+#        resolving once the push lookup is added
+#   PH6  the push call keeps git()'s 60 s limit for metadata calls, so a
+#        push that needs longer is killed every pass (no_answer) and the job
+#        never moves; or ls-remote gets the long limit too
+#
+# Every expected value is written from the design-step or plan line named
+# in each scenario; none comes from the engine's output.
+
+# ph_confirm <intent id> [typed word] — the real confirm subcommand in a
+# terminal with no claude ancestor (fe_person_terminal), the job key (or
+# the word) typed at the prompt.
+ph_confirm() {
+  fe_person_terminal "${2:-issue-7-j1}" "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" confirm "$1"
+}
+
+# ph_confirms — the stored person_confirm files' intent ids, in name order.
+ph_confirms() {
+  local f out=""
+  for f in "$PN_J"/pending/*-person_confirm.json; do
+    [ -f "$f" ] || continue
+    out="$out$(jq -r '"\(.args.intent) \(.channel)"' "$f");"
+  done
+  printf '%s' "$out"
+}
+
+if pu_run PU-H1; then
+_flow_test_begin "factory confirm: the real confirm releases a held push, then the held PR create (PU-H1)"
+PN_USER='.tiers.push = "confirm" | .tiers.prCreate = "confirm"'
+pn_setup pu-h1-confirm open_pr
+e2e_describe "design-step E-16 and plan 2.3 (confirm <id> in a terminal stores person_confirm {intent: id} on channel terminal; T:41): tiers.push and tiers.prCreate confirm; pass 1 parks the push (row 40); flow-factory.sh confirm <held id>, the job key typed -> exit 0, RAISED person_confirm job=issue-7-j1, the terminal shows the INTENT line with the sha and the commit and branch lines; pass 2 -> row 41 pushes H and the replay parks the PR create (rows 40 41 40); confirm <held id> again -> INTENT_NOT_PENDING naming the create's id; confirm <create id> -> RAISED; pass 3 -> row 41 creates the PR (rows 40 41 40 41 21, gate, one PR); confirm <held id> once more -> EVENT_REFUSED=person_confirm state=gate"
+fe_world_knob head-branch-required true
+pn_held_push
+pn_py "j = job(); pi = j.get('pending_intent') or {}
+print('parked', rows(), j['state'], pi.get('kind'), origin())"
+e2e_expect_line "parked 40 waiting_operator push absent"
+ph_confirm "$PN_I"
+e2e_expect_equal 0 "$E2E_RC" "confirm <held id> exit status"
+e2e_expect_line "RAISED person_confirm job=issue-7-j1"
+e2e_expect_out "INTENT id=$PN_I job=issue-7-j1 kind=push_held sha=$PN_H"
+e2e_expect_out "> commit $PN_H"
+e2e_expect_out "> branch feature/issue-7-x-2"
+e2e_expect_out "type the job key to confirm:"
+e2e_expect_equal "$PN_I terminal;" "$(ph_confirms)" "the stored person_confirm (intent, channel)"
+pn_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+PN_I2=$(jq -r '.pending_intent.id // empty' "$PN_J/job.json")
+pn_py "j = job(); pi = j.get('pending_intent') or {}
+print('second park', rows(), j['state'], pi.get('kind'), origin())"
+e2e_expect_line "second park 40 41 40 waiting_operator pr_create <H>"
+ph_confirm "$PN_I"
+e2e_expect_equal 3 "$E2E_RC" "confirm <held id> after its push: exit status"
+e2e_expect_line "INTENT_NOT_PENDING=$PN_I pending=$PN_I2"
+e2e_expect_no_out "type the job key"
+ph_confirm "$PN_I2"
+e2e_expect_equal 0 "$E2E_RC" "confirm <create id> exit status"
+e2e_expect_line "RAISED person_confirm job=issue-7-j1"
+pn_next
+e2e_expect_equal 0 "$E2E_RC" "pass 3 exit status ($E2E_ERR)"
+pn_py "j = job()
+print('result', rows(), j['state'], origin(), len(pulls()), j.get('pr'))"
+e2e_expect_line "result 40 41 40 41 21 gate <H> 1 8"
+ph_confirm "$PN_I"
+e2e_expect_equal 3 "$E2E_RC" "confirm <held id> in gate: exit status"
+e2e_expect_line "EVENT_REFUSED=person_confirm state=gate"
+fe_art_state 7
+fi
+
+if pu_run PU-H2; then
+_flow_test_begin "factory status --intent: a held push is shown, and the hook's confirm ask carries it (PU-H2)"
+PN_USER='.tiers.push = "confirm"'
+pn_setup pu-h2-status open_pr
+e2e_describe "plan 2.3 (status --intent <id>: 0 with the INTENT line and the fenced lines, every shown line starting '> ') and references/three-tier-safety.md (the hook's confirm ask shows what status --intent prints, and needs its first line to be INTENT id=<id> ...): pass 1 parks the push of H; status --intent <held id> -> exit 0 and exactly the INTENT line naming kind push_held and sha H, then the fence with the commit, the branch and the refspec H:refs/heads/feature/issue-7-x-2; tier-gate on the Bash call flow-factory.sh confirm <held id> in default mode -> ask, its reason holding that output; status --intent of an id no push_held line names -> INTENT_UNKNOWN"
+pn_held_push
+e2e_run_bin bin/flow-factory.sh status --intent "$PN_I"
+e2e_expect_equal 0 "$E2E_RC" "status --intent exit status ($E2E_ERR)"
+PH_WANT="INTENT id=$PN_I job=issue-7-j1 kind=push_held sha=$PN_H
+<<<UNTRUSTED_INTENT>>>
+> commit $PN_H
+> branch feature/issue-7-x-2
+> refspec $PN_H:refs/heads/feature/issue-7-x-2
+<<<END_UNTRUSTED_INTENT>>>"
+e2e_expect_equal "$PH_WANT" "$E2E_OUT" "status --intent's lines for the held push"
+e2e_run_hook hooks/scripts/tier-gate.sh "$(jq -cn --arg cwd "$E2E_REPO" --arg c "flow-factory.sh confirm $PN_I" \
+  '{session_id: "s-1", cwd: $cwd, permission_mode: "default", hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: {command: $c}}')"
+e2e_expect_equal "0 ask" "$E2E_RC $(printf '%s' "$E2E_OUT" | jq -r '.hookSpecificOutput.permissionDecision // "unparsed"' 2>/dev/null)" "the hook's decision on confirm <held id>"
+case "$(printf '%s' "$E2E_OUT" | jq -r '.hookSpecificOutput.permissionDecisionReason // empty' 2>/dev/null)" in
+  *"$PH_WANT"*) _e2e_result pass "the ask's reason holds status --intent's lines" ;;
+  *) _e2e_result fail "the ask's reason holds status --intent's lines" ;;
+esac
+e2e_run_bin bin/flow-factory.sh status --intent issue-7-j1-40-99
+e2e_expect_equal 3 "$E2E_RC" "status --intent of an unknown id: exit status"
+e2e_expect_line "INTENT_UNKNOWN=issue-7-j1-40-99"
+fe_art_state 7
+fi
+
+if pu_run PU-H3; then
+_flow_test_begin "factory confirm: a held push whose sha or id changed is refused before the prompt (PU-H3)"
+# Source: plan 2.3 (confirm refuses INTENT_CHANGED before anything is shown
+# or asked, and INTENT_NOT_PENDING=<id> pending=<id> when the job waits on
+# another intent, R68; exit 3, nothing stored); design-step E-16 (the held
+# push's sha is recorded in its push_held line).
+PN_USER='.tiers.push = "confirm"'
+pn_setup pu-h3-changed open_pr
+e2e_describe "pass 1 parks the push of H; (a) job.json's pending_intent.sha edited to B -> confirm <held id>: exit 3, INTENT_CHANGED=<id> recorded=H current=B field=sha, no prompt, nothing stored; (b) the sha back, pending_intent.id edited to issue-7-j1-40-98 -> confirm <held id>: exit 3, INTENT_NOT_PENDING=<held id> pending=issue-7-j1-40-98; (c) confirm issue-7-j1-40-97, which no push_held line or outbox item names: exit 5, FACTORY_REFUSED=intent_unknown intent=issue-7-j1-40-97 (plan 2.6, a refusal)"
+pn_held_push
+pn_job ".pending_intent.sha = \"$PN_B\""
+ph_confirm "$PN_I"
+e2e_expect_equal 3 "$E2E_RC" "(a) exit status"
+e2e_expect_line "INTENT_CHANGED=$PN_I recorded=$PN_H current=$PN_B field=sha"
+e2e_expect_no_out "type the job key"
+e2e_expect_equal "" "$(ph_confirms)" "(a) stored person_confirm files"
+pn_job ".pending_intent.sha = \"$PN_H\" | .pending_intent.id = \"issue-7-j1-40-98\""
+ph_confirm "$PN_I"
+e2e_expect_equal 3 "$E2E_RC" "(b) exit status"
+e2e_expect_line "INTENT_NOT_PENDING=$PN_I pending=issue-7-j1-40-98"
+e2e_expect_equal "" "$(ph_confirms)" "(b) stored person_confirm files"
+ph_confirm issue-7-j1-40-97
+e2e_expect_equal 5 "$E2E_RC" "(c) exit status"
+e2e_expect_line "FACTORY_REFUSED=intent_unknown intent=issue-7-j1-40-97"
+e2e_expect_equal "" "$(ph_confirms)" "(c) stored person_confirm files"
+fe_art_state 7
+fi
+
+if pu_run PU-H4; then
+_flow_test_begin "factory next: the interactive executor lists the held push's confirm (PU-H4)"
+# Source: design interactive_executor (each waiting_operator job's pending
+# intent is a person item; with no session that can confirm it is one
+# `run in a terminal: flow-factory.sh confirm <id>` line).
+PN_USER='.tiers.push = "confirm"'
+pn_setup pu-h4-item open_pr
+e2e_describe "pass 1 (headless) parks the push of H; a next pass with --executor interactive and no session heartbeat -> one line run in a terminal: flow-factory.sh confirm <held id>"
+pn_held_push
+fe_e "$PN_FIX" next --executor interactive
+e2e_expect_line "run in a terminal: flow-factory.sh confirm $PN_I"
+fe_art_state 7
+fi
+
+if pu_run PU-H5; then
+_flow_test_begin "factory status --intent: a held PR edit after the push still resolves from J/outbox (PU-H5)"
+# Source: design-step E-15 and E-16 (a held pr_edit is an outbox item, plan
+# 2.3 status --intent prints its INTENT line).
+PN_USER='.tiers.push = "journal" | .tiers.issueUpdate = "confirm"'
+pn_setup pu-h5-edit open_pr
+e2e_describe "job 7 with PR 12; tiers.push journal, tiers.issueUpdate confirm: pass 1 holds the push, pass 2 releases it by row 41k and parks the PR edit (pending_intent kind pr_edit); status --intent <edit id> -> exit 0, first line INTENT id=<edit id> job=issue-7-j1 "
+pn_pull
+pn_held_push
+pn_next
+PN_I2=$(jq -r '.pending_intent.id // empty' "$PN_J/job.json")
+pn_py "j = job(); pi = j.get('pending_intent') or {}
+print('second park', rows(), j['state'], pi.get('kind'))"
+e2e_expect_line "second park 40 41k 40 waiting_operator pr_edit"
+e2e_run_bin bin/flow-factory.sh status --intent "$PN_I2"
+e2e_expect_equal 0 "$E2E_RC" "status --intent <edit id> exit status ($E2E_ERR)"
+e2e_expect_equal "INTENT id=$PN_I2 job=issue-7-j1 " "$(printf '%s\n' "$E2E_OUT" | head -n 1 | cut -c1-$((${#PN_I2} + 26)))" "the first line's start"
+fe_art_state 7
+fi
+
+if pu_run PU-T1; then
+_flow_test_begin "factory push: the push call gets 1800 s, ls-remote keeps 60 s (PU-T1)"
+pup_setup pu-t1-limit
+e2e_describe "references/flow-factory.md 'The pull request' (the push call's time limit is 1800 seconds; metadata calls such as ls-remote keep git()'s 60 s): every git call push_job_branch makes is recorded with the time limit it is given; a clean push of H -> ls-remote with 60 and push with 1800, and H lands"
+pup_py "CALLS = []
+real = g._run
+def recorder(argv, cwd, env, timeout, bounded=False):
+    CALLS.append((sub(argv[1:]), timeout))
+    return real(argv, cwd, env, timeout, bounded)
+g._run = recorder
+H = commit([('file', 'b.txt', 'two\n')]); name(H, 'H')
+push('t1', H)
+print('limits', [c for c in CALLS if c[0] in ('ls-remote', 'push')])
+print('origin', origin_head())"
+e2e_expect_line "t1 returned"
+e2e_expect_line "limits [('ls-remote', 60), ('push', 1800)]"
+e2e_expect_line "origin H"
 fi
 
 # The pin that no other engine push or branch write exists (design-step
