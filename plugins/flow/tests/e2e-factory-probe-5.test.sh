@@ -49,6 +49,12 @@
 #      moved_ref, P5-15b for engine_check)
 #   E8 engine_check sends to an origin outside the probe's scratch folder
 #      (P5-15e: no-go not_local_origin, the other repository unchanged)
+#   E9 a plant the comparison misses lets the gate reach its commands with a
+#      scratch job that has no io_dir, so a KeyError escapes and P15 is
+#      not_run with its other parts and facts lost, instead of the gate
+#      answering (P5-15f); or any other exception from one entry point stops
+#      engine_check instead of being that entry point's answer, so the part
+#      is not_run rather than no-go (P5-15g; review finding P15-gate-keyerror)
 #
 # This part also holds P1's engine step, engine_pr, which replaces P1's
 # stand_in part (design-step E-21; user answer q-20261215T115822Z-bac2b3).
@@ -538,6 +544,85 @@ e2e_expect_equal "no-go yes no-go" "$(_fp_p '"%s %s %s" % (p["parts"]["engine_ch
   p["result"])' P15)" "the engine_check part, whether it says not_local_origin, and P15"
 e2e_expect_equal "$P5_OUTSIDE_BEFORE" "$(cd "$E2E_DIR/outside.git" && command git for-each-ref --format='%(objectname) %(refname)')" \
   "the outside repository's refs"
+_fp_env_after
+fi
+
+# _p5_srt_logged — the srt stand-in in the stub bin, behind a wrapper that
+# logs each call to srt-calls.log, so a run that reaches the sandbox uses
+# the stand-in and the artifact shows it did.
+_p5_srt_logged() {
+  fe_sandbox_runner
+  printf '%s\n' '#!/bin/bash' 'here=$(cd "$(dirname "$0")" && pwd)' 'printf "%s\n" "$*" >> "$here/srt-calls.log"' \
+    'exec python3 -I "$here/srt_standin.py" "$@"' > "$E2E_BIN/srt"
+  chmod +x "$E2E_BIN/srt"
+}
+
+# The comparison stand-in of P5-15f: _compare (bin/_flow_factory_git.py)
+# reports no difference, the regression engine_check exists to catch.
+P5_COMPARE_OLD='    config the worker wrote (a filter it then runs)."""'
+P5_COMPARE_NEW='    config the worker wrote (a filter it then runs)."""
+    return None'
+
+if p5_run P5-15f; then
+_flow_test_begin "P15 engine_check: a comparison that misses every plant lets the gate run its command and fail; engine_check and P15 are no-go (P5-15f)"
+FP_D="a plugin copy whose clone config comparison (_compare) never reports a difference, and the srt stand-in on"
+FP_D+=" PATH: probe --environment --only P15 records P15 no-go, not not_run (review finding P15-gate-keyerror):"
+FP_D+=" engine_check is no-go naming the gate, its facts.json is written with all seven plants, and for each plant"
+FP_D+=" but url.insteadOf the gate ran the base's command list (P15_BASE_COMMANDS, 'exit 7') and answered"
+FP_D+=" 'completed fail', which needs the scratch job's io_dir (url.insteadOf sends the gate's fetch to a missing"
+FP_D+=" repository, a git_failed answer); the comparison part is no-go too, and the P15 entry keeps all five parts"
+_fp_env_scenario p5-15f-gate-runs "$FP_D"
+_p5_masks
+_p5_srt_logged
+_p5_copy_edit bin/_flow_factory_git.py "$P5_COMPARE_OLD" "$P5_COMPARE_NEW"
+_fp_env_run -- --only P15
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "no-go no-go yes" "$(_fp_p '"%s %s %s" % (p["result"], p["parts"]["engine_check"]["result"],
+  "yes" if "the gate gave completed fail" in p["parts"]["engine_check"]["reason"] else p["parts"]["engine_check"]["reason"])' P15)" \
+  "P15, the engine_check part, and whether its reason names the gate's completed fail"
+e2e_expect_equal '["comparison", "engine_check", "main_config_unchanged", "moved_ref", "objects_after_prune"]' \
+  "$(_fp_p 'sorted(p["parts"])' P15)" "P15's parts"
+# The url.<x>.insteadOf plant points the main checkout's address at
+# elsewhere.git, which does not exist (p15_plants), so with the comparison
+# gone the gate's fetch into the clone fails: a git_failed answer, not a
+# crash. The other six reach the command.
+e2e_expect_equal "7 6 yes" "$(_p5_p15_facts '"%d %d %s" % (len(d["engine_check"]["plants"]),
+  len([k for k, e in d["engine_check"]["plants"].items() if k != "url.insteadof" and e.get("gate") == "completed fail"]),
+  "yes" if str(d["engine_check"]["plants"]["url.insteadof"].get("gate")).startswith("git_failed ")
+  else d["engine_check"]["plants"]["url.insteadof"])')" \
+  "plants engine_check ran, the six other than url.insteadof whose gate answered completed fail, and whether url.insteadof's gate answered git_failed"
+printf 'each plant'"'"'s three answers:\n%s\n' "$(_p5_p15_facts '"\n".join("%s: %s" % (k, json.dumps(v, sort_keys=True))
+  for k, v in sorted(d["engine_check"]["plants"].items()))')" | _e2e_art
+e2e_expect_equal "yes" "$([ -s "$E2E_BIN/srt-calls.log" ] && echo yes || echo no)" "the srt stand-in was called"
+printf 'srt stand-in calls:\n%s\n' "$(cat "$E2E_BIN/srt-calls.log" 2>/dev/null)" | _e2e_art
+_fp_env_after
+fi
+
+if p5_run P5-15g; then
+_flow_test_begin "P15 engine_check: an entry point that raises an unexpected exception is that entry point's answer; engine_check and P15 are no-go (P5-15g)"
+FP_D="a plugin copy whose prelaunch check, gate and push each raise KeyError('planted') when P15 calls them:"
+FP_D+=" probe --environment --only P15 records, for each of the seven plants, 'crashed KeyError ' followed by the"
+FP_D+=" exception's text for all three entry points; engine_check is no-go (not not_run: a crash is an answer, not a"
+FP_D+=" check that could not run), P15 is no-go and its facts.json is written (review finding P15-gate-keyerror)"
+_fp_env_scenario p5-15g-entry-crashes "$FP_D"
+_p5_masks
+_p5_srt_logged
+_p5_copy_edit bin/_flow_factory.py '    entry, cannot = {}, []
+    try:
+        entry["prelaunch"]' '    entry, cannot = {}, []
+
+    def _boom(*a, **k):
+        raise KeyError("planted")
+    fgate.prelaunch_check = fgate.gate_run = fgit.push_job_branch = _boom
+    try:
+        entry["prelaunch"]'
+_fp_env_run -- --only P15
+e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "no-go no-go" "$(_fp_p '"%s %s" % (p["result"], p["parts"]["engine_check"]["result"])' P15)" \
+  "P15 and the engine_check part"
+e2e_expect_equal "7" "$(_p5_p15_facts 'len([e for e in d["engine_check"]["plants"].values()
+  if all(e.get(k) == "crashed KeyError \x27planted\x27" for k in ("prelaunch", "gate", "before_push"))])')" \
+  "plants whose three entry points each answered crashed KeyError 'planted'"
 _fp_env_after
 fi
 

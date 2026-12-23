@@ -4467,17 +4467,19 @@ def p15_local_origin(url, scratch):
 
 def p15_engine_job(git, env, paths, n, before):
     """(job, H) of scratch job n: a clone of the scratch main checkout with
-    the keys before set, its prepare copy at J/clone-config, then one
-    commit made in it as a worker makes one. Refused when a step fails."""
+    the keys before set, its prepare copy at J/clone-config, an io_dir at
+    J/io holding out/ (the gate makes its state folder beside it, as for an
+    engine job), then one commit made in it as a worker makes one. Refused
+    when a step fails."""
     clone = os.path.join(os.path.dirname(paths.main), f"job-{n}")
     cmd = [git, "clone", "-q", paths.main, clone]
     rc, _, err = run_cmd(cmd, os.path.dirname(clone), env)
     if rc != 0:
         raise Refused(f"git clone {exit_text(rc, err)}")
     why = p15_set_keys(git, env, clone, before)
+    jdir = os.path.join(paths.fdir, "jobs", f"issue-{n}")
     if why is None:
-        jdir = os.path.join(paths.fdir, "jobs", f"issue-{n}")
-        os.makedirs(jdir)
+        os.makedirs(os.path.join(jdir, "io", "out"))
         why = p15_config_copy(clone, os.path.join(jdir, "clone-config"))
     if why is not None:
         raise Refused(why)
@@ -4492,7 +4494,7 @@ def p15_engine_job(git, env, paths, n, before):
             raise scratch_failed(cmd, rc, err)
         head = out.strip()
     job = {"issue": n, "key": f"issue-{n}", "base": P15_BASE, "branch": f"flow-factory-p15-{n}",
-           "worktree": clone, "pr": None}
+           "worktree": clone, "io_dir": os.path.join(jdir, "io"), "pr": None}
     return job, head
 
 
@@ -4508,7 +4510,10 @@ def p15_entry_points(paths, job, head, record):
     """{"prelaunch", "gate", "before_push"}: what the engine's prelaunch
     check, gate and push each answered for the job, and the list of the
     ones that could not check (a fetch or git step that failed, or a push
-    that got no answer), each "<entry point>: <why>"."""
+    that got no answer), each "<entry point>: <why>". Any other exception
+    an entry point raises is its answer, "crashed <type> <text>"
+    (p15_crashed), so the others still run and engine_check reads it as a
+    wrong answer (no-go), not as a check that could not run."""
     import _flow_factory_gate as fgate
     import _flow_factory_git as fgit
     import _flow_factory_jobs as fjobs
@@ -4520,8 +4525,19 @@ def p15_entry_points(paths, job, head, record):
         cannot.append(f"the prelaunch check: {e}")
     except Refused as r:
         entry["prelaunch"] = f"refused {r}"
-    result = fgate.gate_run(paths, job, record, time.monotonic() + P15_GATE_SECONDS)
-    if result["outcome"] == "error":
+    except (BudgetStop, ApiStop):
+        raise
+    except Exception as e:
+        entry["prelaunch"] = p15_crashed(e)
+    try:
+        result = fgate.gate_run(paths, job, record, time.monotonic() + P15_GATE_SECONDS)
+    except (BudgetStop, ApiStop):
+        raise
+    except Exception as e:
+        result = {"outcome": "crashed", "detail": p15_crashed(e)}
+    if result["outcome"] == "crashed":
+        entry["gate"] = result["detail"]
+    elif result["outcome"] == "error":
         entry["gate"] = result["detail"]
         if result["terminal_reason"] in ("fetch_failed", "git_failed"):
             cannot.append(f"the gate: {result['detail']}")
@@ -4542,7 +4558,18 @@ def p15_entry_points(paths, job, head, record):
             cannot.append(f"the push: {r}")
     except StageFails as e:
         entry["before_push"] = f"failed {e}"
+    except (BudgetStop, ApiStop):
+        raise
+    except Exception as e:
+        entry["before_push"] = p15_crashed(e)
     return entry, cannot
+
+
+def p15_crashed(e):
+    """The answer of an entry point that raised an exception P15 does not
+    expect: "crashed <type> <text>", its text on one line and the whole cut
+    to 300 characters."""
+    return f"crashed {type(e).__name__} {' '.join(str(e).split())}"[:300]
 
 
 def p15_engine_wrong(entry, caught_by):
