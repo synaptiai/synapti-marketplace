@@ -646,11 +646,18 @@ draft pull request, or edits the body of the job's pull request, from the launch
   (`gate.commands`); every other check, including this job's acceptance evidence, was written by the
   job's own worker."
 - **Cleaning.** The rules of the engine's comments, without their cut: every backtick is escaped,
-  `<!--` is broken, a line starting `/flow-factory` and every @mention are put in a code span. A
-  closing keyword (close, closes, closed, fix, fixes, fixed, resolve, resolves, resolved) followed by
-  another issue's reference has the `#` written as `&#35;`, or the `/` before the number of an issue
-  link as `&#47;`, so the pull request closes no other issue. `Closes #<N>` for the job's own issue
-  is kept.
+  `<!--` is broken, a line starting `/flow-factory` and every @mention are put in a code span. So
+  that worker text cannot leave a block open around the sentence after it, every `<?`, `<!`, `<pre`,
+  `<details`, `<script`, `<style` and `<textarea` (in any case) gets a space after its `<`, closed
+  or not, and a line starting with `~~~` gets a backslash before it; a backtick fence never opens,
+  since its backticks are escaped. A closing keyword (close, closes, closed, fix, fixes, fixed,
+  resolve, resolves, resolved) followed directly by another issue's `#M`, `owner/repo#K` or
+  `https://github.com/<o>/<r>/issues/<n>` has the `#` written as `&#35;`, or the `/` before the
+  number as `&#47;`, so none of those three forms closes another issue. Other forms are left as
+  written: a reference wrapped in markdown or HTML (`[#9](...)`, `**#9**`, `<https://...>`), one
+  right after the colon with no space, `http://`, `www.`, a link with no scheme and `GH-<n>`. If
+  GitHub honours one of them, it can close another issue at merge, a residual risk the design
+  records. `Closes #<N>` for the job's own issue is kept.
 - **Size.** The body is never cut. An assembled body over 65,536 characters fails the stage
   `pr_md_invalid too_large` before any GitHub call.
 
