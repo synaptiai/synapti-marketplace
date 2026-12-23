@@ -270,10 +270,12 @@ objective:
     evidence_ref: null
   - id: AC24
     text: 'The three open P3s from #357 are closed: the engine-side attribution check
-      has its own pinned scenario, a non-UTF-8 path name does not fail a fresh relaunch
-      reset, and a stopped test run prints its scratch folder.'
+      has its own pinned scenario, a commit holding a path name that is not valid UTF-8
+      makes a fresh relaunch stop with the named refusal checkout_unwritable instead of
+      git_failed, and a stopped test run prints its scratch folder.'
     verification_command: MP_ONLY=MP-OUT3 plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-mode-pr.test.sh
       && LA_ONLY=LA-PR3 plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch.test.sh
+      && LA_ONLY="LA-NUTF1 LA-NUTF2 LA-NUTF3 LA-NUTF4" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch.test.sh
       && plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-git.test.sh
       && plugins/flow/tests/run.sh plugins/flow/tests/e2e-harness-scratch.test.sh
     must_pass: true
