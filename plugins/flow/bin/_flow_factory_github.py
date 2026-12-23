@@ -513,7 +513,9 @@ def record_job_intent(paths, job, row, kind, argv, body, key, blocking, ref=None
     edited). The literal must act on the job's issue, or for a pr_close on
     the job's pr, in repo (the pass's repository, owner/name, compared
     ignoring case as GitHub does), else ValueError. A pr_close on a job with
-    no PR records nothing and returns None. Raises Refused("outbox_unwritable ...") for
+    no PR records nothing and returns None. A pr_create or pr_edit first
+    drops the job's earlier PR writes that never ran (_drop_pr_leftovers).
+    Raises Refused("outbox_unwritable ...") for
     any failure to write, the job lock not held included."""
     _check_fields(kind, key, blocking, ref)
     # A ref lookup returns a dropped item too, which run_literal then refuses
@@ -562,10 +564,35 @@ def record_job_intent(paths, job, row, kind, argv, body, key, blocking, ref=None
     if kind in PR_KINDS:
         # Raises StageFails("pr_md_invalid too_large") before anything is written.
         body = pr_body(job, iid, body, repo=repo)
+        _drop_pr_leftovers(paths, job, events_path, found)
     _write_intent(outbox, events_path, iid, marker(job_key, iid), fields, argv, body,
                   lambda line: jobs.append_event(paths, n, line), number=number, repo=repo, pr=pr_fields)
     job["write_seq"] = k
     return iid
+
+
+def _drop_pr_leftovers(paths, job, events_path, found):
+    """Before a new pull request write of the job is recorded: drop each
+    pr_create or pr_edit item in J/outbox (found, _job_items' list) that
+    neither ran nor was dropped, except the job's pending intent (row 41
+    releases it). Such an item is one a process left when it died between
+    the record and the run; the drain never runs it, so without this it
+    would stay recorded for ever. Its kind is read from its intent_recorded
+    line, not from the editable item. A dropped pr_create still counts for
+    the adoption of its PR (_look_pr reads dropped ids too)."""
+    pending = job.get("pending_intent")
+    keep = pending.get("id") if isinstance(pending, dict) else None
+    recs = _records(events_path)
+    for _, path, _ in found:
+        iid = os.path.basename(path)[:-len(".json")]
+        d = recs.get(iid)
+        if iid == keep or not isinstance(d, dict) or d.get("job") != job.get("key") \
+                or d.get("kind") not in PR_KINDS:
+            continue
+        try:
+            drop_intent(paths, job, iid)
+        except (Refused, OSError) as e:
+            raise _unwritable(events_path, e)
 
 
 def record_probe_intent(folder, n, argv, body):
@@ -1051,7 +1078,9 @@ def drain(paths, job, gh_real, tiers, login, enough=None):
     and an item that says sent with no such line is refused. On a
     terminal job only the items of that state run and every other unsent
     item is dropped; a notice waiting for a confirm whose job has left its
-    state is dropped (B6 step 7). Then the effect is looked for, and a write
+    state is dropped (B6 step 7). A pr_create or pr_edit is never run or
+    looked up here (it runs inline, design-step E-15; record_job_intent
+    drops one left behind). Then the effect is looked for, and a write
     found is recorded with no run and no breadcrumb (design
     github_writes_and_tiers L50: the breadcrumb goes with the run). Then the
     keys decide: all autonomous or journal runs it (one breadcrumb per
@@ -1116,6 +1145,13 @@ def drain(paths, job, gh_real, tiers, login, enough=None):
         if (state in TERMINAL and at != state) or (parked and at != state):
             _drop(paths, n, job_key, iid, path, item)
             lines.append(f"WRITE_DROPPED job={job_key} intent={iid} state_at_write={at} state={state}")
+            continue
+        if item["kind"] in PR_KINDS:
+            # A pull request write runs only where it is recorded (pr_write)
+            # or released (row 41), whose "After the write" steps set
+            # job.pr and check the head. One left here by a process that
+            # died is dropped when the job's next PR write is recorded
+            # (record_job_intent); the drain never runs or looks it up.
             continue
         deferred = f"WRITE_DEFERRED job={job_key} intent={iid} reason=budget"
         if enough is not None and not enough():
