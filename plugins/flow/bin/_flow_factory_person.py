@@ -323,7 +323,8 @@ def _find_intent(paths, iid):
 def _held_push(paths, iid):
     """The _Intent of a held push (design-step E-16), or None: the id has
     the form <job key>-40-<k>, that job exists, and its events file holds a
-    push_held line naming the id and the job (the last such line is used).
+    push_held line naming the id (the last such line is used; the id holds
+    the job key, so a line of an earlier job of the issue cannot match).
     Row 40 writes no outbox item for a held push, only that line and
     pending_intent {id, kind, key, sha, branch}."""
     m = HELD_ID.match(iid)
@@ -338,7 +339,7 @@ def _held_push(paths, iid):
     events = os.path.join(jobs.job_dir(paths, n), "events.jsonl")
     line = None
     for d in fgh._lines(events):
-        if d.get("type") == HELD_LINE and d["id"] == iid and d.get("job") == job["key"]:
+        if d.get("type") == HELD_LINE and d["id"] == iid:
             line = d
     return None if line is None else _Intent(iid, None, events, n, job, held=line)
 

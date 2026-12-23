@@ -2105,7 +2105,13 @@ fi
 #        resolving once the push lookup is added
 #   PH6  the push call keeps git()'s 60 s limit for metadata calls, so a
 #        push that needs longer is killed every pass (no_answer) and the job
-#        never moves; or ls-remote gets the long limit too
+#        never moves; or ls-remote gets the long limit too; or a push call
+#        stopped at its own limit is counted as a stage failure, or loses
+#        push_pending or the stored result
+#   PH7  confirm checks the held push only before its prompt, so a sha, an
+#        id or a branch changed while the prompt waits is stored as
+#        approved; or status --intent and the interactive item show a held
+#        push whose pending sha is not the recorded one
 #
 # Every expected value is written from the design-step or plan line named
 # in each scenario; none comes from the engine's output.
@@ -2205,7 +2211,7 @@ _flow_test_begin "factory confirm: a held push whose sha or id changed is refuse
 # push's sha is recorded in its push_held line).
 PN_USER='.tiers.push = "confirm"'
 pn_setup pu-h3-changed open_pr
-e2e_describe "pass 1 parks the push of H; (a) job.json's pending_intent.sha edited to B -> confirm <held id>: exit 3, INTENT_CHANGED=<id> recorded=H current=B field=sha, no prompt, nothing stored; (b) the sha back, pending_intent.id edited to issue-7-j1-40-98 -> confirm <held id>: exit 3, INTENT_NOT_PENDING=<held id> pending=issue-7-j1-40-98; (c) confirm issue-7-j1-40-97, which no push_held line or outbox item names: exit 5, FACTORY_REFUSED=intent_unknown intent=issue-7-j1-40-97 (plan 2.6, a refusal)"
+e2e_describe "pass 1 parks the push of H; (a) job.json's pending_intent.sha edited to B -> confirm <held id>: exit 3, INTENT_CHANGED=<id> recorded=H current=B field=sha, no prompt, nothing stored; status --intent <held id> gives the same line with exit 3, so the hook denies the confirm (a confirm whose stored command cannot be read is denied); an interactive pass lists no confirm item for it; (b) the sha back, pending_intent.id edited to issue-7-j1-40-98 -> confirm <held id>: exit 3, INTENT_NOT_PENDING=<held id> pending=issue-7-j1-40-98; (c) confirm issue-7-j1-40-97, which no push_held line or outbox item names: exit 5, FACTORY_REFUSED=intent_unknown intent=issue-7-j1-40-97 (the refusal F1's finding names; a Refused exits 5, as in PS17c)"
 pn_held_push
 pn_job ".pending_intent.sha = \"$PN_B\""
 ph_confirm "$PN_I"
@@ -2213,6 +2219,14 @@ e2e_expect_equal 3 "$E2E_RC" "(a) exit status"
 e2e_expect_line "INTENT_CHANGED=$PN_I recorded=$PN_H current=$PN_B field=sha"
 e2e_expect_no_out "type the job key"
 e2e_expect_equal "" "$(ph_confirms)" "(a) stored person_confirm files"
+e2e_run_bin bin/flow-factory.sh status --intent "$PN_I"
+e2e_expect_equal 3 "$E2E_RC" "(a) status --intent exit status"
+e2e_expect_line "INTENT_CHANGED=$PN_I recorded=$PN_H current=$PN_B field=sha"
+e2e_run_hook hooks/scripts/tier-gate.sh "$(jq -cn --arg cwd "$E2E_REPO" --arg c "flow-factory.sh confirm $PN_I" \
+  '{session_id: "s-1", cwd: $cwd, permission_mode: "default", hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: {command: $c}}')"
+e2e_expect_equal "0 deny" "$E2E_RC $(printf '%s' "$E2E_OUT" | jq -r '.hookSpecificOutput.permissionDecision // "unparsed"' 2>/dev/null)" "(a) the hook denies a confirm whose held push cannot be shown"
+fe_e "$PN_FIX" next --executor interactive
+e2e_expect_equal 0 "$(printf '%s\n' "$E2E_OUT" | grep -c "^run in a terminal: flow-factory.sh confirm $PN_I\$")" "(a) the interactive pass lists no confirm item for the changed push"
 pn_job ".pending_intent.sha = \"$PN_H\" | .pending_intent.id = \"issue-7-j1-40-98\""
 ph_confirm "$PN_I"
 e2e_expect_equal 3 "$E2E_RC" "(b) exit status"
@@ -2256,6 +2270,85 @@ e2e_expect_line "second park 40 41k 40 waiting_operator pr_edit"
 e2e_run_bin bin/flow-factory.sh status --intent "$PN_I2"
 e2e_expect_equal 0 "$E2E_RC" "status --intent <edit id> exit status ($E2E_ERR)"
 e2e_expect_equal "INTENT id=$PN_I2 job=issue-7-j1 " "$(printf '%s\n' "$E2E_OUT" | head -n 1 | cut -c1-$((${#PN_I2} + 26)))" "the first line's start"
+fe_art_state 7
+fi
+
+# ph_while_prompt <jq expression> — confirm <held id> in a terminal in the
+# background; once its prompt shows, apply the expression to job.json, then
+# type the job key (fe_person_terminal --delay 4). E2E_OUT and E2E_RC hold
+# its output and exit status; PH_EARLY is yes when confirm had ended before
+# the edit.
+ph_while_prompt() {
+  local bg
+  ( fe_person_terminal --delay 4 issue-7-j1 "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" confirm "$PN_I" >/dev/null 2>&1 ) &
+  bg=$!
+  fe_wait_for 10 "grep -q 'type the job key' '$E2E_DIR/terminal-1.out' 2>/dev/null"
+  pn_job "$1"
+  PH_EARLY=$([ -f "$E2E_DIR/terminal-1.rc" ] && echo yes || echo no)
+  wait "$bg"
+  E2E_RC=$(cat "$E2E_DIR/terminal-1.rc" 2>/dev/null || printf none)
+  E2E_OUT=$(tr -d '\r' < "$E2E_DIR/terminal-1.out")
+}
+
+if pu_run PU-H6; then
+_flow_test_begin "factory confirm: a held push changed while the prompt waits is refused under the job lock (PU-H6)"
+# Source: plan 2.3 (every check runs again under the job lock before
+# anything is written; R68) and design-step E-16 (the push_held line
+# records the sha; row 41 sends pending_intent's sha to pending_intent's
+# branch, so what was shown must still be what is pending).
+for PH_CASE in sha id branch; do
+  PN_USER='.tiers.push = "confirm"'
+  pn_setup "pu-h6-$PH_CASE" open_pr
+  pn_held_push
+  case "$PH_CASE" in
+    sha)
+      e2e_describe "pass 1 parks the push of H; confirm <held id> in a terminal; while the prompt waits pending_intent.sha becomes B; the key typed -> exit 3, INTENT_CHANGED=<id> recorded=H current=B field=sha, nothing stored"
+      ph_while_prompt ".pending_intent.sha = \"$PN_B\""
+      PH_WANT="INTENT_CHANGED=$PN_I recorded=$PN_H current=$PN_B field=sha" ;;
+    id)
+      e2e_describe "as case sha, but pending_intent.id becomes issue-7-j1-40-98 -> exit 3, INTENT_NOT_PENDING=<held id> pending=issue-7-j1-40-98, nothing stored"
+      ph_while_prompt '.pending_intent.id = "issue-7-j1-40-98"'
+      PH_WANT="INTENT_NOT_PENDING=$PN_I pending=issue-7-j1-40-98" ;;
+    branch)
+      e2e_describe "as case sha, but pending_intent.branch becomes feature/issue-7-other, a branch other than the one shown -> exit 3, INTENT_CHANGED=<id> recorded=H current=H field=pending_intent, nothing stored"
+      ph_while_prompt '.pending_intent.branch = "feature/issue-7-other"'
+      PH_WANT="INTENT_CHANGED=$PN_I recorded=$PN_H current=$PN_H field=pending_intent" ;;
+  esac
+  e2e_expect_equal no "$PH_EARLY" "$PH_CASE: confirm had ended before the edit"
+  e2e_expect_equal 3 "$E2E_RC" "$PH_CASE: confirm exit status"
+  e2e_expect_line "$PH_WANT"
+  e2e_expect_no_out "RAISED person_confirm"
+  e2e_expect_equal "" "$(ph_confirms)" "$PH_CASE: stored person_confirm files"
+  fe_art_state 7
+done
+fi
+
+if pu_run PU-T2; then
+_flow_test_begin "factory next: a push call with no answer at its own limit keeps the result, push_pending and the lease, and lands once git answers (PU-T2)"
+# Source: design-step E-12 (no answer is an ordinary effect failure: the
+# result kept, push_started written before git so push_pending stays) and
+# the push call's own limit (references/flow-factory.md "The pull
+# request"). The plugin copy shortens PUSH_TIMEOUT to 5 s so the scenario
+# does not wait 1800 s; nothing else in it changes.
+pn_setup pu-t2-push-no-answer open_pr
+e2e_describe "a plugin copy whose _flow_factory_git.py has PUSH_TIMEOUT = 5; the git stand-in's git-no-answer lists push; pass 1 -> EFFECT_FAILED ... push_failed no_answer, the stored stage_succeeded kept, no stage_result_replaced line, push_pending H on job.json, the lease's revoked_holding_result open_pr; the knob removed, pass 2 -> row 21, the branch H, push_pending null"
+e2e_plugin_copy bin/_flow_factory_git.py "$(sed 's/^PUSH_TIMEOUT = 1800$/PUSH_TIMEOUT = 5/' "$E2E_PLUGIN_DIR/bin/_flow_factory_git.py")"
+e2e_expect_equal 1 "$(grep -c '^PUSH_TIMEOUT = 5$' "$E2E_ACTIVE_PLUGIN/bin/_flow_factory_git.py")" "the copy's PUSH_TIMEOUT line"
+fe_world_knob head-branch-required true
+cp "$FE_FIXTURES/bin/git" "$E2E_BIN/git"
+printf 'push\n' > "$E2E_BIN/git-no-answer"
+pn_stored issue-7-j1-open_pr-1
+pn_next
+e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -c 'EFFECT_FAILED job=issue-7-j1 row=21 push_failed no_answer')" "pass 1: the EFFECT_FAILED line"
+pn_py "j = job()
+print('after 1', repr(rows()), pending(), count('stage_result_replaced'), shown(j.get('push_pending')), lease('issue-7-j1-open_pr-1').get('revoked_holding_result'))"
+e2e_expect_line "after 1 '' ['00000000000000000001-stage_succeeded.json'] 0 <H> open_pr"
+rm -f "$E2E_BIN/git-no-answer"
+pn_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+pn_py "j = job()
+print('after 2', rows(), j['state'], origin(), j.get('push_pending'))"
+e2e_expect_line "after 2 21 gate <H> None"
 fe_art_state 7
 fi
 
