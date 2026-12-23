@@ -7691,9 +7691,7 @@ def p1_engine_pr(ctx, git, area, io, ev, pr_md):
     the whole step and put back after. Every guard of E-21 (1) runs before
     anything is written. writes are the engine's writes that happened,
     {call, repo, engine: true}, repo read from what ran; ran says whether
-    the step got as far as sending the branch (stand_in false); a check or
-    push that got no answer makes the part not_run and ran false, as for
-    an entry the runner makes."""
+    the step got as far as sending the branch (stand_in false)."""
     facts = {}
     if pr_md["result"] != "go":
         return part("not_run", f"no out/pr.md the engine accepts: {pr_md['reason']}"), facts, [], False
@@ -7717,6 +7715,10 @@ def p1_engine_steps(ctx, git, area, io, ev, facts):
     except Refused as r:
         sandbox, why = None, str(r)
     facts["sandbox"] = sandbox
+    if sandbox is None:
+        # No sandbox approved: the step has nowhere it may write, which is
+        # not a finding about the engine (an approved other name is).
+        return part("not_run", f"no sandbox is approved for the engine's writes: {why}"), facts, writes, False
     if sandbox != P1_SANDBOX:
         return part("no-go", f"not_sandbox the approved sandbox is {sandbox!r} ({why or 'not ' + P1_SANDBOX}); "
                              "nothing was sent"), facts, writes, False
@@ -7790,20 +7792,7 @@ def p1_engine_writes(gh, login, sandbox, url, paths, job, head, title, body, fac
     try:
         with fjobs.job_lock(paths, P1_ISSUE):
             fgit.push_job_branch(paths.fdir, job, paths, head, job)
-    except (CannotCheck, fgit.GitTimedOut) as e:
-        # A check or git call that got no answer, as P15 reads its push: not
-        # a finding, so the step did not run (stand_in stays true).
-        return part("not_run", f"the branch {branch} could not be checked or sent: {type(e).__name__} {e}"), False
-    except Refused as r:
-        if str(r) != "push_failed no_answer":
-            return part("no-go", f"the branch {branch} was not sent: Refused {r}"), True
-        # The push got no answer, so it may have landed: the leased delete
-        # removes the branch only if it holds the commit sent.
-        deleted = p1_delete_branch(paths, url, branch, head, branch)
-        facts["delete"] = deleted
-        return part("not_run", f"the push of {branch} got no answer"
-                    + ("" if deleted is None else f"; {deleted}; delete it by hand if it is there")), False
-    except (StageFails, fgit.GitFailed) as e:
+    except (Refused, StageFails, CannotCheck, fgit.GitFailed) as e:
         return part("no-go", f"the branch {branch} was not sent: {type(e).__name__} {e}"), True
     facts["pushed_sha"] = head
     writes.append({"call": "branch create", "repo": p1_repo_of_url(fgit.origin_push_url(paths.fdir, paths.main)),
