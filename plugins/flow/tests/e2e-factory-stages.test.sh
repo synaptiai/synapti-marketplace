@@ -96,7 +96,8 @@ sg_run_id() {
 
 # ---------------------------------------------------------------- helpers
 # The launch helpers of e2e-factory-engine-launch.test.sh (la_seed,
-# la_launch, la_wait), copied and widened to every worker stage.
+# la_launch, la_wait; now shared in tests/lib/factory-engine-launch-e2e.sh),
+# copied and widened to every worker stage.
 
 SG_OK='{"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0.05}'
 SG_FAILED='{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":1,"total_cost_usd":0.05}'
