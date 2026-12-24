@@ -348,7 +348,7 @@ fi
 
 if pu_run PU-B5; then
 _flow_test_begin "factory push: block openers in the worker body are broken, so the sentence after them is a paragraph (PU-B5)"
-pu_start pu-b5-openers "review finding PR-2 and CommonMark's block rules: an HTML block of types 1-5 ('<pre', '<script', '<style', '<textarea', '<!--', '<?', '<!' and a letter, '<![CDATA[') runs to the end of the document when it is not closed, a '<details' block leaves its element open, and a fenced code block ('~~~' or three or more backticks at the start of a line, up to three spaces in) runs to the end when it is not closed. Each opener is broken the way '<!--' is (a space after its '<'), in any case and wherever it stands; a '~~~' fence line (any indent) gets a backslash before its first tilde, so it is plain text; a line-leading backtick fence is already broken, since every backtick is escaped. Expected values written here by hand: for each worker body 'Closes #7' + blank line + <opener>, pr_body ends with the cleaned opener, a blank line and the sentence, with no opener left before it. Cleaning cleaned text changes nothing. Control: a '<' before another tag name ('<preview>', '<b>', '<p>') and a '~~' line are left as they are"
+pu_start pu-b5-openers "review finding PR-2 and CommonMark's block rules: an HTML block of types 1-5 ('<pre', '<script', '<style', '<textarea', '<!--', '<?', '<!' and a letter, '<![CDATA[') runs to the end of the document when it is not closed, a '<details' block leaves its element open, and a fenced code block ('~~~' or three or more backticks at the start of a line, up to three spaces in) runs to the end when it is not closed. Each '<?' and '<!' is broken the way '<!--' is (a space after its '<'), wherever it stands; each '<pre', '<details', '<script', '<style' and '<textarea' (any case) is broken the same way when that tag is left open (its openers, read in order, outnumber the closers after them), every opener of that tag then; a closed block (templates/pr-body.md writes a closed '<details>') is kept; a '~~~' fence line (any indent) gets a backslash before its first tilde, so it is plain text; a line-leading backtick fence is already broken, since every backtick is escaped. Expected values written here by hand: for each worker body 'Closes #7' + blank line + <opener>, pr_body ends with the cleaned opener, a blank line and the sentence, with no opener left before it. Cleaning cleaned text changes nothing. Control: a '<' before another tag name ('<preview>', '<b>', '<p>') and a '~~' line are left as they are"
 read -r -d '' PU_CODE <<'PY' || true
 cases = [
     ('<details><summary>Notes</summary>', '< details><summary>Notes</summary>'),
@@ -360,6 +360,11 @@ cases = [
     ('~~~', '\\~~~'), ('~~~~ python', '\\~~~~ python'), ('   ~~~', '   \\~~~'), ('\t~~~', '\t\\~~~'),
     ('```', '\\`\\`\\`'), ('   ```js', '   \\`\\`\\`js'),
     ('<preview>', '<preview>'), ('<b>bold', '<b>bold'), ('<p>', '<p>'), ('~~', '~~'), ('a ~~~ b', 'a ~~~ b'),
+    ('<details>\n<summary>Notes</summary>\n\nx\n\n</details>', '<details>\n<summary>Notes</summary>\n\nx\n\n</details>'),
+    ('<pre>x</PRE>', '<pre>x</PRE>'),
+    ('<details>a</details>\n<details>b', '< details>a</details>\n< details>b'),
+    ('</details><details>', '</details>< details>'),
+    ('<details>a</details><pre>', '<details>a</details>< pre>'),
 ]
 job = J()
 for raw, cleaned in cases:
@@ -378,7 +383,9 @@ pu_py "$PU_CODE"
 for PU_X in '"<details><summary>Notes</summary>"' '"<DETAILS open>"' '"<pre>"' '"<PRE"' '"<script>"' '"<style>"' \
     '"<textarea>"' '"<?php"' '"<?"' '"<!x"' '"<!DOCTYPE html>"' '"<![CDATA["' '"<!--"' '"text <details> inline"' \
     '"~~~"' '"~~~~ python"' '"   ~~~"' '"\t~~~"' '"```"' '"   ```js"' \
-    '"<preview>"' '"<b>bold"' '"<p>"' '"~~"' '"a ~~~ b"'; do
+    '"<preview>"' '"<b>bold"' '"<p>"' '"~~"' '"a ~~~ b"' \
+    '"<details>\n<summary>Notes</summary>\n\nx\n\n</details>"' '"<pre>x</PRE>"' \
+    '"<details>a</details>\n<details>b"' '"</details><details>"' '"<details>a</details><pre>"'; do
   e2e_expect_line "opener $PU_X ok"
   e2e_expect_line "again $PU_X True"
 done

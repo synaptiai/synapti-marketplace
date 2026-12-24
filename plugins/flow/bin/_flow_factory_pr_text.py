@@ -59,7 +59,10 @@ _TICKS = re.compile(r"`+")
 # does not close it: '<?', '<!' (comments, declarations, CDATA), and the tag
 # names pre, details, script, style and textarea (in any case, followed by
 # anything that cannot continue a tag name).
-_OPENER = re.compile(r"(?i)<(?=[?!]|(?:pre|details|script|style|textarea)(?![A-Za-z0-9-]))")
+_OPENER = re.compile(r"(?i)<(?=[?!])")
+# The paired tags whose block can stay open past the worker's text: an
+# opener or a closer of one of them, its tag name in group 2.
+_PAIRED = re.compile(r"(?i)<(/?)(pre|details|script|style|textarea)(?![A-Za-z0-9-])")
 # The start of a line, its indent included, that a '~~~' fence follows.
 _TILDE_FENCE = re.compile(r"(?m)^([ \t]*)(?=~~~)")
 
@@ -195,16 +198,29 @@ def break_markers(text):
 def break_openers(text):
     """text with these block openers broken, so a body the worker leaves
     inside one of these blocks does not carry the engine's sentence after
-    it into that block: each '<?', '<!', '<pre',
-    '<details', '<script', '<style' and '<textarea' (any case) gets a space
-    after its '<', wherever it stands and whether or not the worker closes
-    it, as break_markers breaks '<!--'; and each line that starts with
+    it into that block: each '<?' and '<!' gets a space after its '<',
+    wherever it stands, as break_markers breaks '<!--'; each '<pre',
+    '<details', '<script', '<style' and '<textarea' (any case) gets one too
+    when that tag is left open, that is when, read in order, its openers
+    outnumber the closers that follow them (a closed '<details>' block, as
+    templates/pr-body.md writes one, is kept); and each line that starts with
     '~~~' after spaces or tabs gets a backslash before its first tilde, so
     no tilde fence opens. A backtick fence never opens either: escape_ticks
     escapes every backtick first. Other tags left open (such as '<s>' or
     '<table>') are left as written, a residual risk. Cleaning cleaned text
     changes nothing."""
     text = _OPENER.sub("< ", text)
+    depth = {}
+    for m in _PAIRED.finditer(text):
+        name = m.group(2).lower()
+        if m.group(1):
+            depth[name] = max(0, depth.get(name, 0) - 1)
+        else:
+            depth[name] = depth.get(name, 0) + 1
+    open_tags = {name for name, n in depth.items() if n > 0}
+    if open_tags:
+        text = _PAIRED.sub(lambda m: m.group(0) if m.group(1) or m.group(2).lower() not in open_tags
+                           else "< " + m.group(0)[1:], text)
     return _TILDE_FENCE.sub(lambda m: m.group(1) + "\\", text)
 
 

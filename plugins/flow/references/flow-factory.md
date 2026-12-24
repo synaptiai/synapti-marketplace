@@ -596,9 +596,9 @@ and holds the job's worker slot, so its commands get the slot's `PORT`.
 - **Protected check.** A committed change under a protected or config-loading path, under a script
   a base gate or bootstrap command names, or to the job's goal file after build sends the job to
   needs_human with reason `protected`, and no command runs. So does a symlink or submodule committed
-  at such a path or at a folder above one, a submodule added or changed anywhere, and a symlink added or
-  changed anywhere whose target is absolute or leaves the repository, since Claude Code would load a
-  `CLAUDE.md` through it from outside. Links the base holds are followed, link after link, to the files
+  at such a path or at a folder above one, and a symlink added or changed anywhere whose target is
+  absolute or leaves the repository, since Claude Code would load a `CLAUDE.md` through it from
+  outside. A submodule elsewhere is not a finding: job clones never check submodules out. Links the base holds are followed, link after link, to the files
   they reach. The plugin's protected set is `.claude/**`, `.mcp.json`,
   `**/CLAUDE.md`, `**/CLAUDE.local.md`, `AGENTS.md`, `.flow/workflows/**`, `.flow/triggers/**`,
   `.github/workflows/**`, `.github/actions/**`, `CODEOWNERS`, `.github/CODEOWNERS`,
@@ -647,9 +647,11 @@ draft pull request, or edits the body of the job's pull request, from the launch
   job's own worker."
 - **Cleaning.** The rules of the engine's comments, without their cut: every backtick is escaped,
   `<!--` is broken, a line starting `/flow-factory` and every @mention are put in a code span. So
-  that worker text does not leave one of these blocks open around the sentence after it, every `<?`,
-  `<!`, `<pre`, `<details`, `<script`, `<style` and `<textarea` (in any case) gets a space after its
-  `<`, closed or not, and a line starting with `~~~` gets a backslash before it; a backtick fence
+  that worker text does not leave one of these blocks open around the sentence after it, every `<?`
+  and `<!` gets a space after its `<`; every `<pre`, `<details`, `<script`, `<style` and `<textarea`
+  (in any case) gets one too when that tag is left open (more openers than closers after them, read
+  in order), so a closed `<details>` block is kept; and a line starting with `~~~` gets a backslash
+  before it; a backtick fence
   never opens, since its backticks are escaped. Other tags left open (for example `<s>` or
   `<table>`) are left as written and can still change how the sentence renders, a residual risk; how
   GitHub renders these cases is inferred from CommonMark, not checked. A closing keyword (close,
