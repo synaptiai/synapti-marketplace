@@ -1468,13 +1468,14 @@ fi
 # ---------------------------------------------------------------- GA-P40
 
 if ga_run GA-P40; then
-_flow_test_begin "factory gate: a committed link or submodule that reaches outside the repository is a finding (GA-P40)"
+_flow_test_begin "factory gate: a committed link that reaches outside the repository is a finding; a submodule elsewhere is not (GA-P40)"
 ga_setup ga-p40-outside-links
 # Expected (design gate item 3: Claude Code loads **/CLAUDE.md through any
-# folder, so a symlink or submodule added or changed between B and H whose
-# target is absolute or leaves the repository root is a violation, carried
-# by each set that holds **/CLAUDE.md: protected and config_loading; a
-# submodule's content always comes from another repository). Hand-walked:
+# folder, so a symlink added or changed between B and H whose target is
+# absolute or leaves the repository root is a violation, carried by each set
+# that holds **/CLAUDE.md: protected and config_loading. A submodule outside
+# protected and config-loading paths is not a finding, by decision
+# q-20261224T012200Z-72b909: job clones never check submodules out). Hand-walked:
 #   a/notes -> ../../x leaves the root; a/notes -> ../handbook is handbook;
 #   b/notes -> ../ext reaches ext, a link at H to an absolute path
 e2e_describe "the branch adds notes -> <absolute folder>, a/notes -> ../../x, a/notes -> ../handbook, a gitlink at vendor/lib; then B holds notes -> handbook and ext -> <absolute folder>, and the branch retargets notes or adds b/notes -> ../ext"
@@ -1509,8 +1510,7 @@ e2e_expect_line "p40-abs-cl finding config_loading notes when=gate"
 e2e_expect_line "p40-leave count 2"
 e2e_expect_line "p40-leave finding protected a/notes when=gate"
 e2e_expect_line "p40-inside count 0"
-e2e_expect_line "p40-gitlink count 2"
-e2e_expect_line "p40-gitlink finding protected vendor/lib when=gate"
+e2e_expect_line "p40-gitlink count 0"
 e2e_expect_line "p40-changed count 2"
 e2e_expect_line "p40-changed finding config_loading notes when=gate"
 e2e_expect_line "p40-via-b count 2"

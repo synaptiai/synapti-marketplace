@@ -776,6 +776,25 @@ artifacts:
   escalation_field: options
   outcome: Open the PR with this title and body exactly as shown
   question_id: q-20261223T194001Z-2b3706
+- type: escalation-asked
+  captured_at: '2026-12-24T01:22:00Z'
+  question_id: q-20261224T012200Z-72b909
+  blocking: soft
+  class: decision
+  command: 'PR #389 review round 1 fix'
+  situation:
+  - The round-1 gate fix makes every added or changed submodule pointer anywhere in
+    the branch a protected-check finding
+  - so a branch that bumps a submodule stops for a person (needs_human). Symlinks
+    that
+- type: escalation-resolved
+  captured_at: '2026-12-24T07:19:11Z'
+  escalation_field: options
+  outcome:
+  - 'Only at protected paths: a submodule change stops the job only at or above a
+    protected or config-loading path'
+  - as before; a submodule's own CLAUDE.md is named as a residual risk
+  question_id: q-20261224T012200Z-72b909
 ---
 
 ## Design

@@ -513,12 +513,12 @@ def protected_violations(fdir, job, paths, view, when, sets=ALL_SETS):
             hits.add(ps["exact"][folded])
         if (old_mode in (_LINK, _GITLINK) or new_mode in (_LINK, _GITLINK)) and folded in ps["parents"]:
             hits |= ps["parents"][folded]
-        if new_mode == _GITLINK or new_mode == _LINK and _leaves_repo(
+        if new_mode == _LINK and _leaves_repo(
                 rel, os.fsdecode(_blob(fdir, main, th[raw][1])), links_h()):
-            # A folder whose content comes from outside the repository: a
-            # submodule, or a symlink reaching outside it. Claude Code loads
+            # A symlink reaching outside the repository. Claude Code loads
             # each set's patterns that can match below any folder (such as
-            # **/CLAUDE.md) through it.
+            # **/CLAUDE.md) through it. A submodule elsewhere is not a
+            # finding: job clones never check submodules out (residual risk).
             hits |= ps["anywhere"]
         for s in hits:
             if s in sets:
