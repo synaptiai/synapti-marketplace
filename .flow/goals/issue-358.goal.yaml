@@ -44,7 +44,7 @@ objective:
     verification_command: GA_ONLY="GA-M1 GA-V2 GA-V2b GA-P1 GA-P2 GA-P4 GA-P6 GA-P10
       GA-P10b GA-P11 GA-P16 GA-P17 GA-P18 GA-P19 GA-P20 GA-P22 GA-P23 GA-P25 GA-P26
       GA-P28 GA-P29 GA-P29b GA-P30 GA-P31 GA-P32 GA-P35 GA-P36 GA-P37 GA-G6 GA-G20
-      GA-G23 GA-N2" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-gate.test.sh
+      GA-P38 GA-P39 GA-P40 GA-M2 GA-G23 GA-N2" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-gate.test.sh
       && LA_ONLY=LA-CP1 plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch-2.test.sh
     must_pass: true
     status: pending
@@ -168,7 +168,7 @@ objective:
       PU-P11 PU-P12 PU-P13 PU-P15 PU-P16 PU-P17 PU-P18 PU-N3 PU-N4 PU-N5 PU-N5b PU-N6
       PU-N22 PU-N24 PU-N25 PU-N25b PU-N25c PU-N26 PU-N29 PU-R1 PU-PIN1 PU-PIN2 PU-PIN3
       PU-PIN4 PU-PIN5 PU-PIN6 PU-PIN7 PU-PIN8 PU-PIN9 PU-PIN10 PU-PIN11 PU-PIN12 PU-PIN13
-      PU-P19" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-push.test.sh
+      PU-PIN14 PU-PIN15 PU-P19" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-push.test.sh
       && LA_ONLY=LA-HD1 plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch-2.test.sh
     must_pass: true
     status: pending
