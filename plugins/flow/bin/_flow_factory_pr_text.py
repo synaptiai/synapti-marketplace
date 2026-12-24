@@ -193,15 +193,17 @@ def break_markers(text):
 
 
 def break_openers(text):
-    """text with every block opener that can hide what follows it broken,
-    so a body the worker leaves inside an open block cannot carry the
-    engine's sentence after it into that block: each '<?', '<!', '<pre',
+    """text with these block openers broken, so a body the worker leaves
+    inside one of these blocks does not carry the engine's sentence after
+    it into that block: each '<?', '<!', '<pre',
     '<details', '<script', '<style' and '<textarea' (any case) gets a space
     after its '<', wherever it stands and whether or not the worker closes
     it, as break_markers breaks '<!--'; and each line that starts with
     '~~~' after spaces or tabs gets a backslash before its first tilde, so
     no tilde fence opens. A backtick fence never opens either: escape_ticks
-    escapes every backtick first. Cleaning cleaned text changes nothing."""
+    escapes every backtick first. Other tags left open (such as '<s>' or
+    '<table>') are left as written, a residual risk. Cleaning cleaned text
+    changes nothing."""
     text = _OPENER.sub("< ", text)
     return _TILDE_FENCE.sub(lambda m: m.group(1) + "\\", text)
 
