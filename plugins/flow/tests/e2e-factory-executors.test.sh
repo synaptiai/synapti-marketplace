@@ -185,7 +185,7 @@ e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
 ex_anc s1
 e2e_expect_equal "$EX_PID|$EX_START|s1|default" "$(ex_hb "$EX_HBF")" "the heartbeat's session"
 e2e_expect_equal "go|go" "$(ex_hb '"\(.p9)|\(.p14)"')" "P9 and P14 as the probe record holds them (fe_record: go)"
-e2e_expect_equal yes "$(ex_hb .heartbeat_at | grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' && echo yes || echo no)" "heartbeat_at is a UTC time"
+e2e_expect_equal yes "$(ex_hb .heartbeat_at | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' >/dev/null && echo yes || echo no)" "heartbeat_at is a UTC time"
 ex_art_records
 fe_session_stub_end s1
 fi
@@ -460,7 +460,7 @@ ex_anc s1
 EX_REC=$(ex_rec_file s1)
 ex_hook s1 default "flow-factory.sh confirm $EX_ID"
 e2e_expect_equal ask "$(ex_decision)" "confirm in default mode"
-e2e_expect_equal yes "$(printf '%s' "$E2E_OUT" | grep -qF "INTENT id=$EX_ID job=issue-7-j1 key=issueUpdate sha256=$EX_SHA" && echo yes || echo no)" "the ask shows the intent with the sha256 computed here"
+e2e_expect_equal yes "$(printf '%s' "$E2E_OUT" | grep -F "INTENT id=$EX_ID job=issue-7-j1 key=issueUpdate sha256=$EX_SHA" >/dev/null && echo yes || echo no)" "the ask shows the intent with the sha256 computed here"
 e2e_expect_equal "default|confirm $EX_ID" "$(jq -r '"\(.permission_mode)|\(.command // "no command")"' "$EX_REC" 2>&1)" "the record of the asked call"
 sleep 15
 e2e_expect_equal "$EX_PID|s1|default|confirm $EX_ID" "$(ex_own s1 "confirm $EX_ID")" "own_session for the asked command, 15 s later"

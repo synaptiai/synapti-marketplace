@@ -81,7 +81,7 @@ la_has_arg() { grep -qxF -- "$2" "$E2E_BIN/claude-argv-$1.txt" 2>/dev/null && ec
 # la_rules <n> — the rules after --disallowedTools in start n's argv, one per
 # line, up to the next -- flag.
 la_rules() { awk '$0 == "--disallowedTools" { p = 1; next } p && /^--/ { exit } p' "$E2E_BIN/claude-argv-$1.txt" 2>/dev/null; }
-la_rule() { la_rules "$1" | grep -qxF -- "$2" && echo yes || echo no; }
+la_rule() { la_rules "$1" | grep -xF -- "$2" >/dev/null && echo yes || echo no; }
 # la_runtime — the runtime folder relative to the main checkout (F is
 # <main>/<runtime folder>/factory).
 la_runtime() { "$(fe_python)" -I -c 'import os, sys; print(os.path.relpath(os.path.dirname(os.path.realpath(sys.argv[1])), os.path.realpath(sys.argv[2])))' "$LA_F" "$E2E_REPO"; }

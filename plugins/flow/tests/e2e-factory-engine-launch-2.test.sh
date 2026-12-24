@@ -328,7 +328,7 @@ la_plugin 'RUN: true'
 fe_worker_says "worker-result=$LA_SUCCESS"
 la_launch
 e2e_expect_out "FACTORY_REFUSED=gate_settings_unreadable directive=$LA_ID"
-e2e_expect_equal yes "$(printf '%s\n' "$E2E_OUT" | grep '^FACTORY_REFUSED=gate_settings_unreadable' | grep -q bootstrap && echo yes || echo no)" "the refusal names bootstrap"
+e2e_expect_equal yes "$(printf '%s\n' "$E2E_OUT" | grep '^FACTORY_REFUSED=gate_settings_unreadable' | grep bootstrap >/dev/null && echo yes || echo no)" "the refusal names bootstrap"
 sb_refused gate_settings_unreadable
 
 # The deny-rule read of the launcher process on its own (cmd_launch's
@@ -353,7 +353,7 @@ _e2e_exec "$(fe_python)" -E "$E2E_ACTIVE_PLUGIN/bin/_flow_factory_launch.py" --f
 la_wait
 e2e_expect_equal gate_settings_unreadable "$(la_jq "$LA_J/directives/$LA_ID.json" .not_started_reason)" "not_started_reason"
 e2e_expect_equal 0 "$(la_launches)" "claude launches"
-e2e_expect_equal yes "$(jq -r 'select(.type == "launch_not_started" and .reason == "gate_settings_unreadable") | .detail' "$LA_J/events.jsonl" 2>/dev/null | grep -q bootstrap && echo yes || echo no)" "the launch_not_started event names bootstrap"
+e2e_expect_equal yes "$(jq -r 'select(.type == "launch_not_started" and .reason == "gate_settings_unreadable") | .detail' "$LA_J/events.jsonl" 2>/dev/null | grep bootstrap >/dev/null && echo yes || echo no)" "the launch_not_started event names bootstrap"
 fi
 
 if la_run LA-DENY4b; then
@@ -599,7 +599,7 @@ la_wait "$LA_SID"
 { printf 'forge: '; cat "$E2E_DIR/forged.txt" 2>/dev/null || echo none; } | fe_art
 e2e_expect_equal yes "$([ -s "$E2E_DIR/forged.txt" ] && echo yes || echo no)" "the worker forged the object"
 e2e_expect_equal stage_failed "$(la_res .event)" "result event (never stage_succeeded)"
-e2e_expect_equal yes "$(la_res '.detail // ""' | grep -qE '^(stage_committed src/x\.py$|stage_checks_failed )' && echo yes || echo no)" "the detail names src/x.py or a check that could not run ($(la_res '.detail // ""'))"
+e2e_expect_equal yes "$(la_res '.detail // ""' | grep -E '^(stage_committed src/x\.py$|stage_checks_failed )' >/dev/null && echo yes || echo no)" "the detail names src/x.py or a check that could not run ($(la_res '.detail // ""'))"
 fi
 
 # la_before <regex> <k> <script lines> — the git stand-in first on PATH, its

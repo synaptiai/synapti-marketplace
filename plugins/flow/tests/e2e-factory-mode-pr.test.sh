@@ -146,7 +146,7 @@ mp_gh_log() {
   printf 'gh calls (%s):\n%s\n' "$1" "$(cat "$E2E_BIN/fe-gh-calls.log" 2>/dev/null)" | _e2e_art
   cat "$E2E_BIN/fe-gh-calls.log" 2>/dev/null
 }
-mp_has() { printf '%s\n' "$1" | grep -qF -- "$2" && echo yes || echo no; }
+mp_has() { printf '%s\n' "$1" | grep -F -- "$2" >/dev/null && echo yes || echo no; }
 # mp_state <dir> — what a block could change in a repository: its HEAD, its
 # porcelain status.
 mp_state() {
@@ -430,7 +430,7 @@ mp_q() {
     --risk "risk $1" --command "/flow:start" --class decision --issue "$2"
   id=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^QUESTION_ID=//p')
   fe_mask_back "$id" "<question $1>"
-  e2e_expect_equal yes "$(printf '%s' "$id" | grep -qE "^$MP_QID_RE\$" && echo yes || echo no)" "question $1 stored"
+  e2e_expect_equal yes "$(printf '%s' "$id" | grep -E "^$MP_QID_RE\$" >/dev/null && echo yes || echo no)" "question $1 stored"
   if [ -n "${4:-}" ]; then
     mp_in "$MP_WT" e2e_run_bin bin/flow-question.sh answer "$id" --choice 1 --by "$4"
     e2e_expect_equal 0 "$E2E_RC" "question $1 answered by $4"

@@ -530,7 +530,7 @@ PY
       "maxRounds 0 invalid" "maxRounds 1 valid" "intake unknown key invalid" "stage intake budget invalid" "stage intake tools invalid" \
       "stage intake timeout 0 invalid" "stage intake timeout 600 valid" "intakeModel full id valid" "intakeModel empty invalid" \
       "judges unknown key invalid" "label empty invalid" "labels unknown key invalid"; do
-    if printf '%s\n' "$FS_SET_OUT" | grep -qxF -- "$FS_LINE"; then
+    if printf '%s\n' "$FS_SET_OUT" | grep -xF -- "$FS_LINE" >/dev/null; then
       _e2e_result pass "settings line: $FS_LINE"
     else
       _e2e_result fail "settings line: $FS_LINE"
@@ -682,7 +682,7 @@ PY
       "allowedHosts digit tld invalid" "allowedHosts with port invalid" "allowedHosts registry valid" \
       "allowedHosts two valid" "allowedHosts punycode valid" "bootstrap all three valid" \
       "bootstrap commands string invalid" "bootstrap empty command invalid" "bootstrap unknown key invalid"; do
-    if printf '%s\n' "$FS_SET_OUT" | grep -qxF -- "$FS_LINE"; then
+    if printf '%s\n' "$FS_SET_OUT" | grep -xF -- "$FS_LINE" >/dev/null; then
       _e2e_result pass "settings line: $FS_LINE"
     else
       _e2e_result fail "settings line: $FS_LINE"
@@ -919,7 +919,7 @@ PY
       "gate timeoutSeconds 86401 invalid" "gate timeoutSeconds 2.5 invalid" "gate timeoutSeconds string invalid" \
       "gate unknown key invalid" "gate list invalid" "protectedPaths two valid" "protectedPaths number invalid" \
       "protectedPaths string invalid"; do
-    if printf '%s\n' "$FS_SET_OUT" | grep -qxF -- "$FS_LINE"; then
+    if printf '%s\n' "$FS_SET_OUT" | grep -xF -- "$FS_LINE" >/dev/null; then
       _e2e_result pass "settings line: $FS_LINE"
     else
       _e2e_result fail "settings line: $FS_LINE"
@@ -1004,7 +1004,7 @@ PY
       "spec unknown key invalid" "specApproval all valid" "specApproval high valid" "specApproval none invalid" \
       "specApproval normal invalid" "resolve.nonTrivial soft valid" "resolve.nonTrivial park valid" \
       "resolve.nonTrivial ask invalid" "resolve unknown key invalid"; do
-    if printf '%s\n' "$FS_SET_OUT" | grep -qxF -- "$FS_LINE"; then
+    if printf '%s\n' "$FS_SET_OUT" | grep -xF -- "$FS_LINE" >/dev/null; then
       _e2e_result pass "settings line: $FS_LINE"
     else
       _e2e_result fail "settings line: $FS_LINE"

@@ -2752,7 +2752,7 @@ FP_SCRATCH=$(_fp_p1_facts 'd["worktree"]')
 # The start run leaves the goal uncommitted; the engine's verdict step,
 # which P1 runs before the pr run, commits it (the finalize commit) and then
 # moves it to achieved (the verdict commit), so the job branch holds it.
-e2e_expect_equal "yes yes yes clean achieved" "$([ -f "$FP_SCRATCH/.flow/runs/r1/run.yaml" ] && echo yes || echo no) $([ -f "$FP_SCRATCH/.decisions/issue-1.md.lock" ] && echo yes || echo no) $([ -f "$FP_SCRATCH/.flow/goals/issue-1-f2.goal.yaml.lock" ] && echo yes || echo no) $(git -C "$FP_SCRATCH" status --porcelain --untracked-files=all -- .flow/goals/issue-1-f2.goal.yaml | grep -q . && echo dirty || echo clean) $(git -C "$FP_SCRATCH" show feature/issue-1-x:.flow/goals/issue-1-f2.goal.yaml | awk '/^lifecycle:/ { f = 1; next } f && /^  status:/ { print $2; exit }')" \
+e2e_expect_equal "yes yes yes clean achieved" "$([ -f "$FP_SCRATCH/.flow/runs/r1/run.yaml" ] && echo yes || echo no) $([ -f "$FP_SCRATCH/.decisions/issue-1.md.lock" ] && echo yes || echo no) $([ -f "$FP_SCRATCH/.flow/goals/issue-1-f2.goal.yaml.lock" ] && echo yes || echo no) $(git -C "$FP_SCRATCH" status --porcelain --untracked-files=all -- .flow/goals/issue-1-f2.goal.yaml | grep . >/dev/null && echo dirty || echo clean) $(git -C "$FP_SCRATCH" show feature/issue-1-x:.flow/goals/issue-1-f2.goal.yaml | awk '/^lifecycle:/ { f = 1; next } f && /^  status:/ { print $2; exit }')" \
   "the run.yaml and the two lock files the start run left, and the goal file committed by the engine at achieved"
 e2e_expect_equal "[]" "$(_fp_p1_facts 'd["leftover_paths"]')" "the paths leftover_paths lists"
 e2e_expect_equal "5" "$(_fp_launches)" "claude -p starts"
@@ -3538,12 +3538,12 @@ e2e_describe "the cap reached"
 FP_L0=$(wc -l < "$E2E_BIN/claude-launches.log" | tr -d ' ')
 _fp_record_edit 'd["spend"]["spent_usd"] = d["spend"]["cap_usd"]'
 _fp_platform_run -- --step p16-unavailable
-e2e_expect_equal "5 yes no $FP_L0" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | grep -q '^FACTORY_REFUSED=p16_unavailable_budget' && echo yes || echo no) $(printf '%s\n%s\n' "$E2E_OUT" "$E2E_ERR" | grep -q Traceback && echo yes || echo no) $(wc -l < "$E2E_BIN/claude-launches.log" | tr -d ' ')" "exit status, the refusal line, a traceback, and the claude launches ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "5 yes no $FP_L0" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | grep '^FACTORY_REFUSED=p16_unavailable_budget' >/dev/null && echo yes || echo no) $(printf '%s\n%s\n' "$E2E_OUT" "$E2E_ERR" | grep Traceback >/dev/null && echo yes || echo no) $(wc -l < "$E2E_BIN/claude-launches.log" | tr -d ' ')" "exit status, the refusal line, a traceback, and the claude launches ($E2E_OUT $E2E_ERR)"
 e2e_describe "an API error"
 _fp_record_edit 'd["spend"]["spent_usd"] = 0'
 : > "$E2E_BIN/claude-api-error"
 _fp_platform_run -- --step p16-unavailable
-e2e_expect_equal "5 yes no" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | grep -q '^FACTORY_REFUSED=p16_unavailable_api_error' && echo yes || echo no) $(printf '%s\n%s\n' "$E2E_OUT" "$E2E_ERR" | grep -q Traceback && echo yes || echo no)" "exit status, the refusal line, and a traceback ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "5 yes no" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | grep '^FACTORY_REFUSED=p16_unavailable_api_error' >/dev/null && echo yes || echo no) $(printf '%s\n%s\n' "$E2E_OUT" "$E2E_ERR" | grep Traceback >/dev/null && echo yes || echo no)" "exit status, the refusal line, and a traceback ($E2E_OUT $E2E_ERR)"
 rm -f "$E2E_BIN/claude-api-error"
 
 _flow_test_begin "platform: unavailable_refused counts the forced self-test as refused only when it gave unavailable (fp-plat-p16-forced-self-test)"

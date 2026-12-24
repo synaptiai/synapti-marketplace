@@ -373,7 +373,7 @@ while :; do
   VJ_I=$((VJ_I + 1))
 done
 sg_commit_base cr.txt "cr $VJ_I"
-e2e_expect_equal yes "$(sg_git cat-file tree 'HEAD^{tree}' | od -An -tx1 | grep -q ' 0d' && echo yes || echo no)" "HEAD's tree object holds a 0x0d byte"
+e2e_expect_equal yes "$(sg_git cat-file tree 'HEAD^{tree}' | od -An -tx1 | grep ' 0d' >/dev/null && echo yes || echo no)" "HEAD's tree object holds a 0x0d byte"
 fe_seed_spec "$SG_WT" "$SG_KEY"
 printf '[user]\n\tname = Person One\n\temail = p1@example.invalid\n' >> "$E2E_HOME/.gitconfig"
 mkdir -p "$E2E_REPO/.claude"
@@ -904,7 +904,7 @@ fe_verdict_says PASS
 sg_next
 e2e_expect_equal 39 "$(sg_rows | cut -d' ' -f1)" "the first row next applies"
 sg_wait "$SG_KEY-build-2"
-e2e_expect_equal yes "$(awk '/^<<<UNTRUSTED/ { p = 1; next } /^<<<END_UNTRUSTED/ { p = 0 } p' "$SG_IO/out/precheck.txt" 2>/dev/null | grep -q 'criterion 1: no test output' && echo yes || echo no)" "in/verdict-feedback.md holds the reply inside an untrusted fence"
+e2e_expect_equal yes "$(awk '/^<<<UNTRUSTED/ { p = 1; next } /^<<<END_UNTRUSTED/ { p = 0 } p' "$SG_IO/out/precheck.txt" 2>/dev/null | grep 'criterion 1: no test output' >/dev/null && echo yes || echo no)" "in/verdict-feedback.md holds the reply inside an untrusted fence"
 e2e_expect_equal 1 "$(grep -c 'in/verdict-feedback.md' "$SG_J/results/$SG_KEY-build-2.prompt.md" 2>/dev/null)" "the resume prompt's verdict line"
 sg_expect stage_succeeded "" "$SG_KEY-build-2"
 e2e_expect_equal absent "$([ -e "$SG_J/in-copies/verdict-feedback.md" ] && echo present || echo absent)" "J/in-copies/verdict-feedback.md after the PASS"

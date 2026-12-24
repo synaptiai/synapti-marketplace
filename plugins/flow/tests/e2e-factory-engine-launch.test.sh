@@ -2062,7 +2062,7 @@ sb_goal_repo() {
     # expected to name the ledger's value, which is masked.
     SB_TRUST=$(jq -r '.commands_sha256 // empty' "$E2E_DIR/state/goal-trust.jsonl" 2>/dev/null | tail -n 1 | cut -c1-12)
     fe_mask_back "$SB_TRUST" "<commands sha256>"
-    e2e_expect_equal yes "$([ -n "$SB_TRUST" ] && printf '%s' "$E2E_ERR" | grep -qF "recorded issue-7 ($SB_TRUST" && echo yes || echo no)" "the record's line names the ledger's commands_sha256"
+    e2e_expect_equal yes "$([ -n "$SB_TRUST" ] && printf '%s' "$E2E_ERR" | grep -F "recorded issue-7 ($SB_TRUST" >/dev/null && echo yes || echo no)" "the record's line names the ledger's commands_sha256"
     e2e_expect_equal 0 "$E2E_RC" "trust record exit status ($E2E_ERR)"
   fi
 }
