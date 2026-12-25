@@ -160,7 +160,7 @@ if command -v jq >/dev/null 2>&1 && command -v git >/dev/null 2>&1; then
       '{session_id:"smoke", cwd:$cwd, tool_name:"Bash", tool_input:{command:"git push origin HEAD"}}')
     if [ -f "$HOOKS/tier-gate.sh" ]; then
       _feed "$HOOKS/tier-gate.sh" "$PUSH_PAYLOAD" 0 "tier-gate answers a push payload"
-      if cat "$SMOKE_REPO/.decisions/auto-log/"issue-1.*.md 2>/dev/null | grep -q 'tiers.push (journal) "git push origin HEAD"'; then
+      if cat "$SMOKE_REPO/.decisions/auto-log/"issue-1.*.md 2>/dev/null | grep 'tiers.push (journal) "git push origin HEAD"' >/dev/null; then
         _ok "tier-gate wrote the push to the payload cwd's auto-log trail"
       else
         _bad "tier-gate wrote no breadcrumb to $SMOKE_REPO/.decisions/auto-log/"

@@ -141,7 +141,7 @@ assert_contains "staged-emphasis" "$OUT" "mid-sentence, lowercase"
 # "problem" and "issue" are not in the noun list, because "the real problem is
 # solved" is a statement of fact and no pattern tells it from the tic.
 _rs_run "$P" "$(_rs_transcript "The real problem is the ordering.")"; OUT="$RS_OUT"
-if printf '%s' "$OUT" | grep -q 'staged-emphasis'; then
+if printf '%s' "$OUT" | grep 'staged-emphasis' >/dev/null; then
   _flow_assert_fail "flagged a noun deliberately left out of the list"
 else
   _flow_assert_pass "the ambiguous nouns are left alone, by design"
@@ -162,13 +162,13 @@ assert_contains "repo-paths" "$OUT" "flagged"
 # is not flagged. Half the value of this check is that it stays quiet.
 _flow_test_begin "a path the reader is asked to open is not flagged"
 _rs_run "$P" "$(_rs_transcript "Open plugins/flow/README.md to see the new requirements.")"; OUT="$RS_OUT"
-if printf '%s' "$OUT" | grep -q 'repo-paths'; then
+if printf '%s' "$OUT" | grep 'repo-paths' >/dev/null; then
   _flow_assert_fail "flagged a path the reader was told to open: $OUT"
 else
   _flow_assert_pass "an instruction to open a file is left alone"
 fi
 _rs_run "$P" "$(_rs_transcript "Run tests/run-all.sh and see what it says.")"; OUT="$RS_OUT"
-if printf '%s' "$OUT" | grep -q 'repo-paths'; then
+if printf '%s' "$OUT" | grep 'repo-paths' >/dev/null; then
   _flow_assert_fail "flagged a path the reader was told to run: $OUT"
 else
   _flow_assert_pass "an instruction to run a script is left alone"
@@ -183,7 +183,7 @@ else
   _flow_assert_fail "scanned inside a code fence: $OUT"
 fi
 _rs_run "$P" "$(_rs_transcript 'The file `plugins/flow/x.sh` is the one.')"; OUT="$RS_OUT"
-if printf '%s' "$OUT" | grep -q 'repo-paths'; then
+if printf '%s' "$OUT" | grep 'repo-paths' >/dev/null; then
   _flow_assert_fail "scanned inside inline code: $OUT"
 else
   _flow_assert_pass "inline code is not scanned"
@@ -199,7 +199,7 @@ fi
 
 _flow_test_begin "a hash that is not an issue number is not flagged"
 _rs_run "$P" "$(_rs_transcript "The colour is ##ff0000 and the anchor is page#42x.")"; OUT="$RS_OUT"
-if printf '%s' "$OUT" | grep -q 'issue-references'; then
+if printf '%s' "$OUT" | grep 'issue-references' >/dev/null; then
   _flow_assert_fail "flagged a hash that is not an issue reference: $OUT"
 else
   _flow_assert_pass "left alone"
@@ -240,7 +240,7 @@ P2=$(_rs_project '{"replyStyle":{"enabled":true,"constructions":["issue-referenc
 T2=$(_rs_transcript "Fixed in #142. The change is not a rewrite but a fix.")
 _rs_run "$P2" "$T2"; OUT="$RS_OUT"
 assert_contains "issue-references" "$OUT" "the selected construction still fires"
-if printf '%s' "$OUT" | grep -q 'not-x-but-y'; then
+if printf '%s' "$OUT" | grep 'not-x-but-y' >/dev/null; then
   _flow_assert_fail "an unselected construction fired: $OUT"
 else
   _flow_assert_pass "unselected constructions stay quiet"
@@ -252,7 +252,7 @@ _rs_run "$P3" "$(_rs_transcript "This creates real synergy across the team.")"; 
 assert_contains "house-tic" "$OUT" "the project pattern fires"
 assert_contains "we do not say this" "$OUT" "and carries its own advice"
 _rs_run "$P3" "$(_rs_transcript "Fixed in #142.")"; OUT="$RS_OUT"
-if printf '%s' "$OUT" | grep -q 'issue-references'; then
+if printf '%s' "$OUT" | grep 'issue-references' >/dev/null; then
   _flow_assert_fail "an empty constructions list still ran the built-ins: $OUT"
 else
   _flow_assert_pass "constructions:[] means only the project patterns apply"
@@ -366,7 +366,7 @@ fi
 _flow_test_begin "line numbers survive a code block"
 NUMBERED=$(printf 'First line.\n\n```\na\nb\nc\n```\n\nFixed in #142.')
 _rs_run "$PQUIET" "$(_rs_transcript "$NUMBERED")"
-if printf '%s' "$RS_OUT" | grep -q 'line 9:'; then
+if printf '%s' "$RS_OUT" | grep 'line 9:' >/dev/null; then
   _flow_assert_pass "the reported line number points at the real line"
 else
   _flow_assert_fail "expected the match on line 9; got: $(printf '%s' "$RS_OUT" | grep -E 'line [0-9]+:' | head -1)"
@@ -389,7 +389,7 @@ _flow_test_begin "a non-list constructions value narrows to nothing, never to ev
 PBAD=$(_rs_project '{"replyStyle":{"enabled":true,"constructions":"issue-references"}}')
 _rs_run "$PBAD" "$(_rs_transcript "Fixed in #142 and the review surface grew.")"
 assert_exit 0 "$RS_RC" "exits 0"
-if printf '%s' "$RS_OUT" | grep -q 'line [0-9]*: '; then
+if printf '%s' "$RS_OUT" | grep 'line [0-9]*: ' >/dev/null; then
   _flow_assert_fail "a malformed config enabled the checks instead of skipping them: $RS_OUT"
 else
   _flow_assert_pass "a malformed config skips rather than falling open"

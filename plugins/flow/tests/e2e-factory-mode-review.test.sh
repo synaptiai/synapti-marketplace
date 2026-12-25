@@ -227,7 +227,7 @@ MARKER_CYCLE=3
 RESOLUTION_CYCLE=4"
   for kv in "$@"; do
     k=${kv%%=*}
-    if printf '%s\n' "$lines" | grep -q "^$k="; then
+    if printf '%s\n' "$lines" | grep "^$k=" >/dev/null; then
       lines=$(printf '%s\n' "$lines" | K="$k" V="$kv" awk 'index($0, ENVIRON["K"] "=") == 1 { print ENVIRON["V"]; next } { print }')
     else
       lines="$lines
@@ -459,7 +459,7 @@ done
 e2e_expect_equal "" "$(grep -E '^api .*(contents|files)|^pr view' "$E2E_GH/calls.log")" "gh contents, files and pr view calls"
 e2e_describe "the goal hunk prose names the git diff from the merge base for factory mode"
 e2e_expect_equal yes "$(awk '/^### When the pull request changes its own goal/ { on = 1 } /^Then get the pull request/ { on = 0 } on' "$E2E_ACTIVE_PLUGIN/$MR_MD" \
-  | grep 'In factory mode (`FACTORY_MODE=on` above)' | grep -F 'git diff' | grep -F 'MERGE_BASE' | grep -qF 'GOAL_PATH' && echo yes || echo no)" "the goal hunk step's factory-mode sentence"
+  | grep 'In factory mode (`FACTORY_MODE=on` above)' | grep -F 'git diff' | grep -F 'MERGE_BASE' | grep -F 'GOAL_PATH' >/dev/null && echo yes || echo no)" "the goal hunk step's factory-mode sentence"
 fi
 
 # ---------------------------------------------------------------- MR-EXC1, MR-EXC1b
@@ -621,7 +621,7 @@ e2e_expect_equal 0 "$(printf '%s\n' "$E2E_OUT" | grep -c '^REVIEW_TREE=')" "no R
 e2e_expect_equal "" "$(grep -E '^pr (view|checkout)|^api user|^issue create' "$E2E_GH/calls.log")" "gh calls after the default-mode runs"
 e2e_describe "the minimal-scope prose names factory mode"
 e2e_expect_equal yes "$(awk '/^   \*\*Minimal-scope mode/ { on = 1 } /^7\. \*\*Post review findings/ { on = 0 } on' "$E2E_ACTIVE_PLUGIN/$MR_MD" \
-  | grep -F 'In factory mode (`FACTORY_MODE=on` above)' | grep -qF 'minimalScope' && echo yes || echo no)" "the minimal-scope paragraph's factory-mode sentence"
+  | grep -F 'In factory mode (`FACTORY_MODE=on` above)' | grep -F 'minimalScope' >/dev/null && echo yes || echo no)" "the minimal-scope paragraph's factory-mode sentence"
 fi
 
 # ---------------------------------------------------------------- MR-PATHB1
@@ -637,8 +637,8 @@ e2e_describe "the text of ### Path B, up to Phase 4"
 MR_PB=$(awk '/^### Path B: Single Session/ { on = 1 } /^## Phase 4: VERIFY/ { on = 0 } on' "$E2E_PLUGIN_DIR/$MR_MD")
 MR_PBL=$(printf '%s\n' "$MR_PB" | grep -F 'In factory mode (`FACTORY_MODE=on` above)')
 printf 'factory-mode lines of Path B:\n%s\n' "$MR_PBL" | _e2e_art
-e2e_expect_equal yes "$(printf '%s' "$MR_PBL" | grep -F '`agentTeamModel`' | grep -F 'PATH_B_MODEL' | grep -qF '`model`' && echo yes || echo no)" "a factory-mode line names agentTeamModel, PATH_B_MODEL and the dispatch's model parameter"
-e2e_expect_equal yes "$(printf '%s' "$MR_PB" | grep -qF 'Path B agents carry no `model` parameter' && echo yes || echo no)" "the ordinary rule stays"
+e2e_expect_equal yes "$(printf '%s' "$MR_PBL" | grep -F '`agentTeamModel`' | grep -F 'PATH_B_MODEL' | grep -F '`model`' >/dev/null && echo yes || echo no)" "a factory-mode line names agentTeamModel, PATH_B_MODEL and the dispatch's model parameter"
+e2e_expect_equal yes "$(printf '%s' "$MR_PB" | grep -F 'Path B agents carry no `model` parameter' >/dev/null && echo yes || echo no)" "the ordinary rule stays"
 fi
 
 # ---------------------------------------------------------------- MR-CYC1
@@ -664,7 +664,7 @@ PR_FEEDBACK=$MR_IO/in/pr-feedback.md" "$E2E_RC|$E2E_OUT" "exit status|stdout ($E
 e2e_expect_equal "" "$(mr_calls)" "gh calls"
 e2e_describe "the prose after the fence says how factory mode sets the cycles"
 e2e_expect_equal yes "$(awk '/# PREVIOUS_CYCLES_BLOCK_END/ { on = 1 } /^### FlowRun/ { on = 0 } on' "$E2E_ACTIVE_PLUGIN/$MR_MD" \
-  | grep -F 'In factory mode (`FACTORY_MODE=on` above)' | grep -F 'MARKER_CYCLE' | grep -qF 'ROUTE_CYCLE' && echo yes || echo no)" "the cycles prose's factory-mode sentence"
+  | grep -F 'In factory mode (`FACTORY_MODE=on` above)' | grep -F 'MARKER_CYCLE' | grep -F 'ROUTE_CYCLE' >/dev/null && echo yes || echo no)" "the cycles prose's factory-mode sentence"
 fi
 
 # ---------------------------------------------------------------- MR-ENV1
@@ -900,7 +900,7 @@ if mr_run MR-GUARD1; then
   e2e_expect_equal "" "$(grep -E '^api |headRefOid|baseRefOid' "$E2E_GH/calls.log")" "(MR-GUARD1) gh calls after the linked issue (files, head, contents, base)"
   e2e_describe "(MR-GUARD1) the prose after the fence says to stop on that line"
   e2e_expect_equal yes "$(awk '/# REVIEW_EXCEPTIONS_BLOCK_END/ { on = 1 } /^### Deriving the risk map/ { on = 0 } on' "$E2E_ACTIVE_PLUGIN/$MR_MD" \
-    | grep -F 'factory job ' | grep -qi 'stop' && echo yes || echo no)" "(MR-GUARD1) the stop rule under the context fence"
+    | grep -F 'factory job ' | grep -i 'stop' >/dev/null && echo yes || echo no)" "(MR-GUARD1) the stop rule under the context fence"
 fi
 fi
 

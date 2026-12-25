@@ -76,7 +76,7 @@ assert_contains "FLOW_RUN_STATE=create" "$OUT" "default runtime → create"
 assert_contains "WORKFLOW=address-pr" "$OUT" "workflow id emitted"
 RUN_ID=$(printf '%s\n' "$OUT" | grep '^RUN_ID=' | cut -d= -f2-)
 SCHEMA_PAT=$(jq -r '.properties.metadata.properties.id.pattern' "$PLUGIN_DIR/schemas/v1/run.schema.json")
-if printf '%s' "$RUN_ID" | grep -qE "$SCHEMA_PAT"; then _flow_assert_pass "RUN_ID '$RUN_ID' conforms to run.schema"; else _flow_assert_fail "RUN_ID '$RUN_ID' violates /$SCHEMA_PAT/"; fi
+if printf '%s' "$RUN_ID" | grep -E "$SCHEMA_PAT" >/dev/null; then _flow_assert_pass "RUN_ID '$RUN_ID' conforms to run.schema"; else _flow_assert_fail "RUN_ID '$RUN_ID' violates /$SCHEMA_PAT/"; fi
 assert_contains "address" "$RUN_ID" "RUN_ID carries the address slug"
 
 _flow_test_begin "entry block emits FLOW_RUN_STATE=skip when runtime disabled (v2 mode)"
@@ -738,7 +738,7 @@ chmod +x "$WORKK/stub/gh"
 _extract_disputed_block "$WORKK/disputed.sh"
 OUT_DER=$(cd "$WORKK" && env -u ISSUE PATH="$WORKK/stub:$PATH" \
   CLAUDE_PLUGIN_ROOT="$PLUGIN_DIR" HOME="$WORKK" PR_NUM=234 bash disputed.sh 2>&1)
-if printf '%s' "$OUT_DER" | grep -q 'DISPUTED=\[F5\]'; then
+if printf '%s' "$OUT_DER" | grep 'DISPUTED=\[F5\]' >/dev/null; then
   _flow_assert_pass "the array is built from the issue the block resolved itself"
 else
   _flow_assert_fail "the derived-issue path did not reach the journal: $(printf '%s' "$OUT_DER" | tr '\n' ' ')"

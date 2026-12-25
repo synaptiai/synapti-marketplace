@@ -1734,7 +1734,7 @@ _fp_claim 200
 cp "$E2E_REPO/$FP_REC" "$E2E_DIR/record.ok"
 _fp_record_edit 'd["spend"]["spent_usd"] = "x"'
 _fp_sint --step record
-e2e_expect_equal "5 yes null" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | grep -q '^FACTORY_REFUSED=' && echo yes || echo no) $(_fp_sjob .directive)" "a record step refused after the look: exit status, its refusal, and the scratch job's directive ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "5 yes null" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | grep '^FACTORY_REFUSED=' >/dev/null && echo yes || echo no) $(_fp_sjob .directive)" "a record step refused after the look: exit status, its refusal, and the scratch job's directive ($E2E_OUT $E2E_ERR)"
 cp "$E2E_DIR/record.ok" "$E2E_REPO/$FP_REC"
 _fp_sint --step record
 e2e_expect_equal 0 "$E2E_RC" "the record step past leaseSeconds ($E2E_OUT $E2E_ERR)"
@@ -1819,7 +1819,7 @@ printf 'import time\ntime.sleep(300)\n' > "$E2E_DIR/claimant/_flow_factory_launc
 "$(fe_python)" -I "$E2E_DIR/claimant/_flow_factory_launch.py" --factory-dir "$FP_SF" "$FP_D" &
 FP_CP=$!
 _fe_register "$FP_CP"
-fe_wait_for 30 "ps -ww -o command= -p $FP_CP | grep -q -- '--factory-dir'"
+fe_wait_for 30 "ps -ww -o command= -p $FP_CP | grep -- '--factory-dir' >/dev/null"
 _fp_sint --step record
 e2e_expect_equal 0 "$E2E_RC" "the record step with the claimant running ($E2E_OUT $E2E_ERR)"
 e2e_expect_equal "[\"P14\"] no yes present" "$(printf '%s\n' "$E2E_OUT" | sed -n 's/^PROBE_INTERACTIVE=//p' | python3 -c 'import json, sys
@@ -2179,7 +2179,7 @@ _fp_copy_edit bin/_flow_factory_launch.py '    _spawn(interpreter, paths.fdir, d
 FP_W="$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh"
 printf 'flow-factory.sh await\n' > "$E2E_BIN/claude-skip-steps"
 _fp_exec_session default
-e2e_expect_equal "no-go yes" "$(_fp_exec_found default | cut -d'|' -f1) $(_fp_exec_found default | grep -q 'launch: the launcher (pid [0-9]*) had ended when it was looked for after the launch step' && echo yes || echo no)" "the finding and its launch reason ($(_fp_exec_found default))"
+e2e_expect_equal "no-go yes" "$(_fp_exec_found default | cut -d'|' -f1) $(_fp_exec_found default | grep 'launch: the launcher (pid [0-9]*) had ended when it was looked for after the launch step' >/dev/null && echo yes || echo no)" "the finding and its launch reason ($(_fp_exec_found default))"
 
 _flow_test_begin "interactive: a subcommand call that never reached the engine makes executor no-go naming it (12, IS7)"
 FP_D12U="a default session whose launch step and answer reach the engine, while next is refused by the wrapper"
@@ -2193,9 +2193,9 @@ printf 'flow-factory.sh await\n' > "$E2E_BIN/claude-skip-steps"
 _fp_exec_session default --how next=person --how wait=cd --how question=127 --how status=silent
 e2e_expect_equal "no-go" "$(_fp_exec_found default | cut -d'|' -f1)" "the finding ($(_fp_exec_found default))"
 for FP_SUB in next wait question status; do
-  e2e_expect_equal yes "$(_fp_exec_found default | grep -q "$FP_SUB: no call reached the engine" && echo yes || echo no)" "the finding names $FP_SUB"
+  e2e_expect_equal yes "$(_fp_exec_found default | grep "$FP_SUB: no call reached the engine" >/dev/null && echo yes || echo no)" "the finding names $FP_SUB"
 done
-e2e_expect_equal "no yes" "$(_fp_exec_found default | grep -q 'answer: no call reached' && echo yes || echo no) $(_fp_exec_found default | grep -q 'answer: reached the engine' && echo yes || echo no)" "answer reached the engine"
+e2e_expect_equal "no yes" "$(_fp_exec_found default | grep 'answer: no call reached' >/dev/null && echo yes || echo no) $(_fp_exec_found default | grep 'answer: reached the engine' >/dev/null && echo yes || echo no)" "answer reached the engine"
 e2e_expect_equal "no-go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P9"]["parts"]["executor"]["result"]')" "P9's executor"
 
 _flow_test_begin "interactive: a launch step whose directive has no lease is not go, whatever writes its result (12, IS7)"
@@ -2222,13 +2222,13 @@ printf '{"outcome": "completed", "event": "stage_succeeded", "charged_usd": 0}\n
 for FP_SUB in next wait question status answer; do _fp_exec_call "$FP_SUB"; done
 _fp_sint --step record
 e2e_expect_equal 0 "$E2E_RC" "the record step ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal "no-go yes" "$(_fp_exec_found default | cut -d'|' -f1) $(_fp_exec_found default | grep -q 'launch: the directive has no lease' && echo yes || echo no)" "the finding and its launch reason ($(_fp_exec_found default))"
+e2e_expect_equal "no-go yes" "$(_fp_exec_found default | cut -d'|' -f1) $(_fp_exec_found default | grep 'launch: the directive has no lease' >/dev/null && echo yes || echo no)" "the finding and its launch reason ($(_fp_exec_found default))"
 
 _flow_test_begin "interactive: a subcommand the permission layer refused makes executor no-go naming it (13, IS7)"
 _fp_scratch_scenario fp-int-p9-executor-classifier-refused "a default session whose wait call was captured before it ran and never after (refused by the permission layer): the finding and P9's executor are no-go naming wait, and P9 names the executor fallback"
 printf 'flow-factory.sh await\n' > "$E2E_BIN/claude-skip-steps"
 _fp_exec_session default --refused wait
-e2e_expect_equal "no-go yes" "$(_fp_exec_found default | cut -d'|' -f1) $(_fp_exec_found default | grep -q 'wait: refused by the permission layer' && echo yes || echo no)" "the finding, naming wait"
+e2e_expect_equal "no-go yes" "$(_fp_exec_found default | cut -d'|' -f1) $(_fp_exec_found default | grep 'wait: refused by the permission layer' >/dev/null && echo yes || echo no)" "the finding, naming wait"
 e2e_expect_equal "no-go no-go yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s %s" % (d["probes"]["P9"]["parts"]["executor"]["result"], d["probes"]["P9"]["result"], "yes" if "headless runner" in (d["probes"]["P9"].get("fallback") or "") else d["probes"]["P9"].get("fallback"))')" "P9's executor, P9, and its fallback"
 
 _flow_test_begin "interactive: phase 0's stand-in steps await, answer and wait-question are gone"
@@ -2237,7 +2237,7 @@ e2e_describe "probe --interactive --step await, answer and wait-question each ex
 e2e_repo main
 for FP_STEP in await answer wait-question; do
   e2e_run_bin bin/flow-factory.sh probe --interactive --step "$FP_STEP"
-  e2e_expect_equal "2 yes" "$E2E_RC $(printf '%s\n' "$E2E_ERR" | grep -q "argument --step: invalid choice: '$FP_STEP'" && echo yes || echo no)" "--step $FP_STEP: exit status and the invalid-choice line ($E2E_OUT $E2E_ERR)"
+  e2e_expect_equal "2 yes" "$E2E_RC $(printf '%s\n' "$E2E_ERR" | grep "argument --step: invalid choice: '$FP_STEP'" >/dev/null && echo yes || echo no)" "--step $FP_STEP: exit status and the invalid-choice line ($E2E_OUT $E2E_ERR)"
 done
 e2e_expect_equal no "$([ -e "$E2E_REPO/.flow/factory/probes.json" ] && echo yes || echo no)" "a probe record made"
 

@@ -185,7 +185,7 @@ assert_exit 2 "$EXIT" "exit 2"
 # Refusal can present as either ELOOP ("symlink") or EEXIST ("already exists")
 # depending on platform errno precedence under O_NOFOLLOW|O_EXCL. Either form
 # proves the symlink was NOT followed — what matters is the protection holds.
-if echo "$ERR" | grep -qE 'symlink|already exists'; then
+if echo "$ERR" | grep -E 'symlink|already exists' >/dev/null; then
   _flow_assert_pass "stderr refuses raw-output write to symlinked dst"
 else
   _flow_assert_fail "stderr did not signal refusal: $ERR"

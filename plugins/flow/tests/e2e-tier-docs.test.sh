@@ -160,10 +160,10 @@ _flow_test_begin "tier docs: the safety reference says how the factory applies t
 TD_FAC=$(awk '/^### The flow factory/{on=1; print; next} on && /^##/{exit} on' "$TD_SAFETY")
 if [ -n "$TD_FAC" ]; then _flow_assert_pass "the safety reference has a section on the flow factory"; else _flow_assert_fail "no '### The flow factory' section in references/three-tier-safety.md"; fi
 _td_fac_has() {   # <fixed text> <what>
-  if printf '%s\n' "$TD_FAC" | grep -qF -- "$1"; then _flow_assert_pass "$2"; else _flow_assert_fail "$2: '$1' not found in the factory section"; fi
+  if printf '%s\n' "$TD_FAC" | grep -F -- "$1" >/dev/null; then _flow_assert_pass "$2"; else _flow_assert_fail "$2: '$1' not found in the factory section"; fi
 }
 _td_fac_lacks() {   # <fixed text, any case> <what>
-  if printf '%s\n' "$TD_FAC" | grep -qiF -- "$1"; then _flow_assert_fail "$2: '$1' is still in the factory section"; else _flow_assert_pass "$2"; fi
+  if printf '%s\n' "$TD_FAC" | grep -iF -- "$1" >/dev/null; then _flow_assert_fail "$2: '$1' is still in the factory section"; else _flow_assert_pass "$2"; fi
 }
 _td_fac_has "the strictest" "the engine takes the strictest value"
 _td_fac_has "the first source that has a value" "the hook takes the first value"
@@ -220,11 +220,11 @@ _td_fac_lacks "comes with the factory's worker launch" "no promise of when the w
 # lines, so it is read as one line.
 TD_UNREL=$(awk '/^## Unreleased/{on=1; next} on && /^## /{exit} on' "$TD_P/CHANGELOG.md" | tr '\n' ' ' | tr -s ' ')
 _td_unrel_has() {   # <fixed text> <what>
-  if printf '%s\n' "$TD_UNREL" | grep -qF -- "$1"; then _flow_assert_pass "$2"; else _flow_assert_fail "$2: '$1' not found in the CHANGELOG's Unreleased section"; fi
+  if printf '%s\n' "$TD_UNREL" | grep -F -- "$1" >/dev/null; then _flow_assert_pass "$2"; else _flow_assert_fail "$2: '$1' not found in the CHANGELOG's Unreleased section"; fi
 }
 _td_unrel_has "worker's shell commands run in a sandbox that keeps them from that token, and the engine launches no worker until the platform probe has shown that the sandbox holds" "the CHANGELOG says the worker sandbox keeps the token from a worker and no worker launches until the probe shows it holds"
 _td_unrel_has "the sandbox does not cover other programs running as you" "the CHANGELOG says the worker sandbox does not cover other programs running as you"
-if printf '%s\n' "$TD_UNREL" | grep -qiF -- "planned to add a worker sandbox"; then
+if printf '%s\n' "$TD_UNREL" | grep -iF -- "planned to add a worker sandbox" >/dev/null; then
   _flow_assert_fail "the CHANGELOG still says the worker sandbox is planned"
 else
   _flow_assert_pass "the CHANGELOG no longer calls the worker sandbox planned"
@@ -248,7 +248,7 @@ _td_schema_fkeys() {
 TD_SKEYS=$(_td_schema_fkeys)
 if [ -n "$TD_SKEYS" ]; then _flow_assert_pass "schema.json has flow.factory keys"; else _flow_assert_fail "no flow.factory keys read from schema.json"; fi
 for K in $(jq -r '.flow.factory | paths(type != "object") | select(map(type) | all(. == "string")) | join(".")' "$TD_P/settings.json" 2>/dev/null); do
-  if printf '%s\n' "$TD_SKEYS" | grep -qxF -- "$K"; then :; else _flow_assert_fail "settings.json has flow.factory.$K, which the schema key list does not have"; fi
+  if printf '%s\n' "$TD_SKEYS" | grep -xF -- "$K" >/dev/null; then :; else _flow_assert_fail "settings.json has flow.factory.$K, which the schema key list does not have"; fi
 done
 TD_FKEYS=$(printf '%s\n' "$TD_SKEYS" | grep -v '^worker\.')
 for K in $TD_FKEYS; do
@@ -273,7 +273,7 @@ fi
 # worker in this release and why: every launch row still reads the 1g cost
 # cap (_flow_factory_table.py _UNBUILT["1g"]; plan 1.3).
 _td_unrel_has "it has a job engine, a runner and a worker sandbox, and in this release the engine starts no judge or worker, because every launch waits on a cost cap that a later release adds." "the CHANGELOG's opening says what the factory has in one clause and why the engine starts no judge or worker in another"
-if printf '%s\n' "$TD_UNREL" | grep -qF -- "no runner and no worker sandbox"; then
+if printf '%s\n' "$TD_UNREL" | grep -F -- "no runner and no worker sandbox" >/dev/null; then
   _flow_assert_fail "the CHANGELOG's opening still says the factory has no runner and no worker sandbox"
 else
   _flow_assert_pass "the CHANGELOG's opening no longer says the factory has no runner and no worker sandbox"
@@ -286,12 +286,12 @@ _td_unrel_has "adds the \`flow:needs-info\` or \`flow:needs-human\` label" "the 
 # close sends to needs_human (rows 51b and 53u, which plan 1.3 lists among the
 # rows a shipped run can apply) gets the needs-human notice and label. So the
 # opening of the section does not say the factory makes no GitHub writes.
-if printf '%s\n' "$TD_UNREL" | grep -qiF -- "no GitHub writes"; then
+if printf '%s\n' "$TD_UNREL" | grep -iF -- "no GitHub writes" >/dev/null; then
   _flow_assert_fail "the CHANGELOG still says the factory makes no GitHub writes, but next posts comments and labels"
 else
   _flow_assert_pass "the CHANGELOG makes no claim that the factory makes no GitHub writes"
 fi
-if printf '%s\n' "$TD_UNREL" | grep -qF -- "keeps the token from workers comes later"; then
+if printf '%s\n' "$TD_UNREL" | grep -F -- "keeps the token from workers comes later" >/dev/null; then
   _flow_assert_fail "the CHANGELOG still says the worker sandbox comes later, as a promise"
 else
   _flow_assert_pass "the CHANGELOG makes no promise of the worker sandbox"
@@ -310,7 +310,7 @@ if [ -n "$TD_PERSON" ]; then _flow_assert_pass "flow-factory.sh usage prints the
 TD_LIST=$(printf '%s\n' "$TD_FAC" | sed -n 's/.*the person subcommands are \([^.]*\)\..*/\1/p')
 if [ -n "$TD_LIST" ]; then _flow_assert_pass "the factory section has the sentence listing the person subcommands"; else _flow_assert_fail "no sentence with 'the person subcommands are' in the factory section"; fi
 for W in $TD_PERSON; do
-  if printf '%s\n' "$TD_LIST" | grep -qF -- "\`$W\`"; then _flow_assert_pass "the list names the person subcommand $W"; else _flow_assert_fail "the list of person subcommands does not name $W"; fi
+  if printf '%s\n' "$TD_LIST" | grep -F -- "\`$W\`" >/dev/null; then _flow_assert_pass "the list names the person subcommand $W"; else _flow_assert_fail "the list of person subcommands does not name $W"; fi
 done
 
 _flow_test_begin "tier docs: the Actions table lists the forms tiers.issueUpdate covers (D8)"
@@ -323,7 +323,7 @@ if [ -n "$TD_ROW" ]; then _flow_assert_pass "gate configuration has an issueUpda
 # removal uses, and one tier-gate puts under issueUpdate.
 while IFS= read -r T; do
   [ -n "$T" ] || continue
-  if printf '%s\n' "$TD_ROW" | grep -qF -- "$T"; then _flow_assert_pass "the issueUpdate row names $T"; else _flow_assert_fail "the issueUpdate row does not name $T"; fi
+  if printf '%s\n' "$TD_ROW" | grep -F -- "$T" >/dev/null; then _flow_assert_pass "the issueUpdate row names $T"; else _flow_assert_fail "the issueUpdate row does not name $T"; fi
 done <<'EOF'
 `gh issue comment`
 `gh pr comment`
@@ -372,7 +372,7 @@ TD_SUM=$(grep -F '`issueUpdate` covers writes' "$TD_SAFETY")
 if [ -n "$TD_SUM" ]; then _flow_assert_pass "the safety reference has the issueUpdate summary"; else _flow_assert_fail "no paragraph with '\`issueUpdate\` covers writes' in the safety reference"; fi
 while IFS= read -r T; do
   [ -n "$T" ] || continue
-  if printf '%s\n' "$TD_SUM" | grep -qF -- "$T"; then _flow_assert_pass "the issueUpdate summary names $T"; else _flow_assert_fail "the issueUpdate summary does not name $T"; fi
+  if printf '%s\n' "$TD_SUM" | grep -F -- "$T" >/dev/null; then _flow_assert_pass "the issueUpdate summary names $T"; else _flow_assert_fail "the issueUpdate summary does not name $T"; fi
 done <<'EOS'
 `gh issue comment`, `close` and `reopen`
 `gh pr comment`, `review`, `ready` (and `--undo`) and `close`
@@ -404,7 +404,7 @@ _td_key_files() {   # <key>
   case "$1" in
     labels.*)
       { grep -lF -- "label_name(\"${1#labels.}\")" "$TD_BIN/_flow_factory_next.py"
-        if grep -E '^LABELLED_PARKS = \{' "$TD_BIN/_flow_factory_next.py" | grep -qF -- ": \"${1#labels.}\""; then
+        if grep -E '^LABELLED_PARKS = \{' "$TD_BIN/_flow_factory_next.py" | grep -F -- ": \"${1#labels.}\"" >/dev/null; then
           printf '%s\n' "$TD_BIN/_flow_factory_next.py"
         fi
       } ;;
