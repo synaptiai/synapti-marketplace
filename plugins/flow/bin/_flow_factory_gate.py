@@ -156,32 +156,94 @@ def _blob(fdir, main, oid):
     return out
 
 
-# The most links one path is re-rooted through, as a path walk's ELOOP
-# bound: past it the check cannot run.
+# The most links one path walk follows, or one path is re-rooted through,
+# as a path walk's ELOOP bound: past it the check cannot run.
 MAX_LINK_HOPS = 40
 
 
-def _link_target(link, target, link_keys):
-    """The components of the path a symlink at link (relative to the
-    repository) points to, read relative to the link's folder: empty and .
-    components dropped, and each .. removing the component before it. []
-    names the repository root. None when the target is absolute or empty,
-    when a .. would leave the root, or when the component a .. removes is
-    itself a link (its folded path in link_keys), since the folder a path
-    walk reaches through it depends on that link's own target."""
-    if not target or target.startswith("/"):
-        return None
-    out = []
-    for c in [c for c in posixpath.dirname(link).split("/") if c] + target.split("/"):
+class _Loop(Exception):
+    """A path walk met more than MAX_LINK_HOPS links."""
+
+
+def _walk(comps, links):
+    """The walk the operating system does for a path (realpath), read in one
+    tree: comps are the path's components from the repository root, links is
+    {folded path: (path, target text)}, the symlinks of that tree. Empty and
+    . components are dropped; a .. removes the last resolved component;
+    after each other component, a resolved path that is a link is replaced
+    by the link's target, read against the resolved folder the link is in.
+    Returns (resolved, walked): resolved is the components of the path
+    reached, or None when the path leaves the repository (an absolute or
+    empty target, or a .. at the root); walked lists each resolved path the
+    walk tested, the links it followed and the folders a later .. left
+    included. Raises _Loop past MAX_LINK_HOPS links."""
+    resolved, walked, todo, hops = [], [], list(comps), 0
+    while todo:
+        c = todo.pop(0)
         if c in ("", "."):
             continue
         if c == "..":
-            if not out or fold("/".join(out)) in link_keys:
-                return None
-            out.pop()
+            if not resolved:
+                return None, walked
+            resolved.pop()
             continue
-        out.append(c)
-    return out
+        resolved.append(c)
+        path = "/".join(resolved)
+        walked.append(path)
+        entry = links.get(fold(path))
+        if entry is None:
+            continue
+        hops += 1
+        if hops > MAX_LINK_HOPS:
+            raise _Loop(path)
+        text = entry[1]
+        if not text or text.startswith("/"):
+            return None, walked
+        resolved.pop()
+        todo[:0] = text.split("/")
+    return resolved, walked
+
+
+def _link_target(link, target, links):
+    """(components, walked) for a symlink at link (relative to the
+    repository) with this target text, read with the links of the same tree
+    as in _walk. The components name the path the target reaches, read
+    against the link's folder: the part up to the target's last .. is
+    walked as the operating system does (_walk), so each .. applies to the
+    folder the links before it reach; the components after it are kept as
+    written, for the caller to follow link after link. [] names the
+    repository root. components is None when the target is absolute or
+    empty, or when the walk leaves the repository. walked is _walk's list
+    for the part before the last .. ([] without one). Raises CannotCheck
+    (cause git) past MAX_LINK_HOPS links in that walk."""
+    if not target or target.startswith("/"):
+        return None, []
+    comps = [c for c in posixpath.dirname(link).split("/") if c] + target.split("/")
+    last = max((i for i, c in enumerate(comps) if c == ".."), default=-1)
+    if last < 0:
+        return [c for c in comps if c not in ("", ".")], []
+    try:
+        head, walked = _walk(comps[:last + 1], links)
+    except _Loop as e:
+        raise _cannot(f"link_hops_exceeded {str(e)[:120]!r}")
+    if head is None:
+        return None, walked
+    return head + [c for c in comps[last + 1:] if c not in ("", ".")], walked
+
+
+def _targets(links):
+    """A function of a folded link path giving _link_target's result for
+    that link of links ({folded path: (path, target text)}), each computed
+    once and only when asked for, so a link no pattern or script reaches
+    never stops the check."""
+    cache = {}
+
+    def target(key):
+        if key not in cache:
+            link, text = links[key]
+            cache[key] = _link_target(link, text, links)
+        return cache[key]
+    return target
 
 
 def _hop(path, hops):
@@ -203,7 +265,7 @@ def _pattern_split(pattern):
     return comps[:k], comps[k:]
 
 
-def _reroot_patterns(patterns, links):
+def _reroot_patterns(patterns, links, target_of):
     """patterns followed by each pattern re-rooted through the links B holds
     (design-step E-05), to a fixed point: a pattern whose literal leading
     part has a link at one of its folders gets that link's target in place
@@ -212,29 +274,36 @@ def _reroot_patterns(patterns, links):
     pattern is re-rooted again, so a chain of links, or a link under a
     folder that is a link, is followed to its end, and each step's pattern
     stays in the set, so its folders count as parent folders. links is
-    {folded path: (path, target components or None)}. Raises CannotCheck
-    past MAX_LINK_HOPS links on one chain. Returns (patterns, literal
-    parts), the literal part of each pattern for its parent folders."""
+    {folded path: (path, target text)} and target_of is _targets(links), so
+    a .. in a target is read against the folder the links before it reach.
+    Raises CannotCheck past MAX_LINK_HOPS links on one chain. Returns
+    (patterns, literal parts, walked): the literal part of each pattern for
+    its parent folders, and the paths the walks of the targets used tested
+    (_link_target), which count as parent folders too."""
     out = list(patterns)
     literal = {p: _pattern_split(p)[0] for p in patterns}
+    walked = set()
     work = [(p, literal[p], _pattern_split(p)[1], 0) for p in patterns]
     while work:
         pattern, lit, rest, hops = work.pop(0)
         news = []
-        for key, (link, target) in links.items():
+        for key, (link, _) in links.items():
+            at = next((i for i in range(len(lit)) if fold("/".join(lit[:i + 1])) == key), None)
+            if at is None and not path_matches(pattern, link):
+                continue
+            target, seen = target_of(key)
+            walked.update(seen)
             if target is None:
                 continue
-            at = next((i for i in range(len(lit)) if fold("/".join(lit[:i + 1])) == key), None)
             if at is not None:
                 news.append((target + lit[at + 1:], rest))
-            elif path_matches(pattern, link):
-                if target and pattern.endswith("/**"):
-                    news.append((target, ["**"]))
-                    news.append((target[:-1], [glob.escape(target[-1])]))
-                elif not target and pattern.endswith("/**"):
-                    news.append(([], ["**"]))
-                elif target:
-                    news.append((target[:-1], [glob.escape(target[-1])]))
+            elif target and pattern.endswith("/**"):
+                news.append((target, ["**"]))
+                news.append((target[:-1], [glob.escape(target[-1])]))
+            elif not target and pattern.endswith("/**"):
+                news.append(([], ["**"]))
+            elif target:
+                news.append((target[:-1], [glob.escape(target[-1])]))
         for new_lit, new_rest in news:
             new = "/".join([glob.escape(c) for c in new_lit] + new_rest)
             if new in literal:
@@ -243,51 +312,52 @@ def _reroot_patterns(patterns, links):
             literal[new] = new_lit
             out.append(new)
             work.append((new, new_lit, new_rest, n))
-    return out, literal
+    return out, literal, walked
 
 
-def _reroot_path(comps, links):
+def _reroot_path(comps, links, target_of):
     """comps, a literal path, and the path re-rooted through each link B
-    holds at it or at a folder above it, to a fixed point, every step kept:
-    [components, ...]. links as in _reroot_patterns; raises CannotCheck past
-    MAX_LINK_HOPS links on one chain."""
+    holds at it or at a folder above it, to a fixed point, every step kept,
+    then each path the walks of the targets used tested (_link_target):
+    [components, ...]. links and target_of as in _reroot_patterns; raises
+    CannotCheck past MAX_LINK_HOPS links on one chain."""
     seen = {fold("/".join(comps))}
     out = [comps]
+    walked = []
     work = [(comps, 0)]
     while work:
         path, hops = work.pop(0)
         for i in range(len(path)):
-            entry = links.get(fold("/".join(path[:i + 1])))
-            if entry is None or entry[1] is None:
+            key = fold("/".join(path[:i + 1]))
+            if key not in links:
                 continue
-            new = entry[1] + path[i + 1:]
+            target, tested = target_of(key)
+            walked.extend(tested)
+            if target is None:
+                continue
+            new = target + path[i + 1:]
             if not new or fold("/".join(new)) in seen:
                 continue
             n = _hop("/".join(new), hops)
             seen.add(fold("/".join(new)))
             out.append(new)
             work.append((new, n))
-    return out
+    return out + [w.split("/") for w in dict.fromkeys(walked)]
 
 
 def _leaves_repo(link, target, links):
     """Whether a symlink at link with this target, read with the links of
     the same tree ({folded path: (path, target text)}), reaches a path
-    outside the repository: an absolute target, a .. leaving the root, a
-    .. after a link, a link on the way that does, or more than
-    MAX_LINK_HOPS links."""
-    keys = set(links)
-    comps = _link_target(link, target, keys)
-    for _ in range(MAX_LINK_HOPS):
-        if comps is None:
-            return True
-        at = next((i for i in range(len(comps)) if fold("/".join(comps[:i + 1])) in keys), None)
-        if at is None:
-            return False
-        inner, text = links[fold("/".join(comps[:at + 1]))]
-        nxt = _link_target(inner, text, keys)
-        comps = None if nxt is None else nxt + comps[at + 1:]
-    return True
+    outside the repository when the operating system walks it (_walk): an
+    absolute or empty target, a link on the way with one, a .. at the root
+    of the folder the walk has reached, or more than MAX_LINK_HOPS links."""
+    if not target or target.startswith("/"):
+        return True
+    try:
+        resolved, _ = _walk([c for c in posixpath.dirname(link).split("/") if c] + target.split("/"), links)
+    except _Loop:
+        return True
+    return resolved is None
 
 
 def _words(command):
@@ -361,7 +431,10 @@ def protected_sets(fdir, job, paths, base_sha, head_sha, trees=None):
     and bootstrap.commands (bootstrap_settings at B). Each pattern and each
     script path is also re-rooted under the target at B of a symlink B holds
     at a parent folder of it or at a path it matches, again and again until
-    no link is left on the way (CannotCheck past MAX_LINK_HOPS). Raises CannotCheck with cause settings
+    no link is left on the way (CannotCheck past MAX_LINK_HOPS); a .. in a
+    target is read against the folder the links before it reach, and each
+    path that walk tests counts as a parent folder of the pattern, or as a
+    folder above the script path. Raises CannotCheck with cause settings
     when the settings at B cannot be read: an unreadable file never gives a
     smaller set. trees is (tree at B, tree at H) when the caller read them."""
     tb, th = trees if trees is not None else (_tree(fdir, paths.main, base_sha), _tree(fdir, paths.main, head_sha))
@@ -376,17 +449,16 @@ def protected_sets(fdir, job, paths, base_sha, head_sha, trees=None):
     patterns = {"protected": protected_default(fdir) + list(gs["protected_paths"]),
                 "config_loading": list(CONFIG_LOADING)}
 
-    # Symlinks B holds, with their targets at B.
-    texts = _link_texts(fdir, paths.main, tb)
-    keys = set(texts)
-    links = {k: (link, _link_target(link, text, keys)) for k, (link, text) in texts.items()}
+    # Symlinks B holds, with their target texts at B.
+    links = _link_texts(fdir, paths.main, tb)
+    target_of = _targets(links)
 
     # Each pattern re-rooted through the links B holds, to a fixed point.
     parents = {}
     for name in ("protected", "config_loading"):
-        patterns[name], literal = _reroot_patterns(patterns[name], links)
-        for pattern in patterns[name]:
-            lit = literal[pattern]
+        patterns[name], literal, walked = _reroot_patterns(patterns[name], links, target_of)
+        folders = [literal[p] for p in patterns[name]] + [w.split("/") for w in walked]
+        for lit in folders:
             for i in range(len(lit)):
                 parents.setdefault(fold("/".join(lit[:i + 1])), set()).add(name)
 
@@ -403,7 +475,7 @@ def protected_sets(fdir, job, paths, base_sha, head_sha, trees=None):
             prefixes = ["/".join(comps[:i + 1]) for i in range(len(comps))]
             if not any(fold(p) in fb or fold(p) in fh for p in prefixes):
                 continue
-            for path in _reroot_path(comps, links):
+            for path in _reroot_path(comps, links, target_of):
                 for i in range(len(path)):
                     exact[fold("/".join(path[:i + 1]))] = "protected"
 
@@ -456,11 +528,15 @@ def protected_violations(fdir, job, paths, view, when, sets=ALL_SETS):
     path then set order. change is diff-tree's status letter (A, M, D or
     T); for a clone_config finding, path is the config file and change the
     key. sets names which of protected, config_loading and goal the
-    committed half reports. A submodule added or changed, or a symlink added
-    or changed whose target at H is absolute or leaves the repository
-    (through H's links, or by a .. after a link), is a finding in each set
-    of protected_sets' "anywhere". Raises CannotCheck when the check cannot
-    run: never read as "no change"."""
+    committed half reports. A symlink added or changed whose target at H
+    leaves the repository when the operating system walks it through H's
+    links (_leaves_repo) is a finding in each set of protected_sets'
+    "anywhere". So is a symlink H holds whose entry is unchanged, when the
+    commits change a symlink or submodule entry (a folder that becomes a
+    link, or a link that becomes a folder, included) and the link leaves
+    the repository at H but did not at B; its change is M. A submodule
+    counts only at or above protected and config-loading paths. Raises
+    CannotCheck when the check cannot run: never read as "no change"."""
     # The three moments the check runs at (design-step E-06). The tuple is a
     # comparison operand, the one form E-14's no-other-push pin allows here.
     if when not in ("launch", "gate", "push"):
@@ -488,11 +564,15 @@ def protected_violations(fdir, job, paths, view, when, sets=ALL_SETS):
             cache.append(_link_texts(fdir, main, th))
         return cache[0]
 
+    link_changed = False
+    checked = set()
     for old_mode, new_mode, status, raw in changes:
         rel = os.fsdecode(raw)
         if tb.get(raw) == th.get(raw):
             # The content at H equals B's, or both lack the path (E-06 step 3).
             continue
+        if old_mode in (_LINK, _GITLINK) or new_mode in (_LINK, _GITLINK):
+            link_changed = True
         if any(path_matches(a, rel) for a in ps["allow"]):
             continue
         hits = set()
@@ -513,6 +593,8 @@ def protected_violations(fdir, job, paths, view, when, sets=ALL_SETS):
             hits.add(ps["exact"][folded])
         if (old_mode in (_LINK, _GITLINK) or new_mode in (_LINK, _GITLINK)) and folded in ps["parents"]:
             hits |= ps["parents"][folded]
+        if new_mode == _LINK:
+            checked.add(raw)
         if new_mode == _LINK and _leaves_repo(
                 rel, os.fsdecode(_blob(fdir, main, th[raw][1])), links_h()):
             # A symlink reaching outside the repository. Claude Code loads
@@ -523,6 +605,26 @@ def protected_violations(fdir, job, paths, view, when, sets=ALL_SETS):
         for s in hits:
             if s in sets:
                 found[(raw, s)] = status
+    if link_changed:
+        # A changed link or submodule entry changes the path walk of every
+        # other link, so each symlink H holds is walked again: one the
+        # commits leave alone is a finding when it leaves the repository at
+        # H and did not at B (the base's own outside links stay quiet).
+        links_b = []
+        for rel, text in sorted(links_h().values()):
+            raw = os.fsencode(rel)
+            if raw in checked or any(path_matches(a, rel) for a in ps["allow"]):
+                continue
+            if not _leaves_repo(rel, text, links_h()):
+                continue
+            if not links_b:
+                links_b.append(_link_texts(fdir, main, tb))
+            at_b = links_b[0].get(fold(rel))
+            if at_b is not None and _leaves_repo(at_b[0], at_b[1], links_b[0]):
+                continue
+            for s in ps["anywhere"]:
+                if s in sets:
+                    found.setdefault((raw, s), "M")
     if freeze is not None and "goal" in sets and goal_file:
         raw = os.fsencode(goal_file)
         entry = th.get(raw)

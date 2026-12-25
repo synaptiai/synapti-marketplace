@@ -88,12 +88,26 @@
 #   GA-P38, GA-P39 a pattern or a script word is re-rooted through one link
 #         only, so a chain of links, a link above the first target, or a
 #         changed link in the middle of a chain is missed; a .. target is
-#         never resolved, or is resolved after a link; a growing link loop
-#         never ends, or ends silently with a smaller set
+#         never resolved; a growing link loop never ends, or ends silently
+#         with a smaller set
 #   GA-P40 a committed symlink or submodule that reaches outside the
 #         repository (an absolute target, a target leaving the root, a
 #         target through a link at H that does) is not a finding, or a link
 #         that stays inside is one, or its findings ignore sets
+#   GA-P41 links that each stay inside add up to a path outside: a .. is
+#         applied to the written path instead of the folder a path walk has
+#         reached through the links before it; only the links whose own
+#         entry changed are checked, so a link the branch leaves alone that
+#         leaves the repository once a folder on its path becomes a link, or
+#         once a link on its path is replaced by a folder, is missed; or every
+#         link H holds that leaves the repository is reported, also one that
+#         already left at B, or a link cycle B already held
+#   GA-P42 a .. in a target at B after a component that lies under a link is
+#         applied to the written path, so the pattern or script path names a
+#         file nobody reads and the file read through the links is not
+#         protected; a link that the base's path walk passes through, or a
+#         folder there that becomes a link, is not a finding when the branch
+#         changes it
 #   GA-M2 the fold applies NFC before casefold() only, so names APFS treats
 #         as one (long s with a combining accent beside s with an acute)
 #         fold apart, in patterns, script words and parent folders
@@ -1434,9 +1448,10 @@ ga_setup ga-p39-script-chains
 #     tools (a folder above tools/ci.sh) is protected, so retargeting it is
 #   dotdot: bin/ci.sh -> ../scripts/ci.sh, bin a real folder: scripts/ci.sh
 #   cross: bin/ci.sh -> ../tools/../scripts/ci.sh with tools -> x/y a link
-#     at B: the .. follows a link, so the target stays unresolved (the
-#     residual risk on .. targets), and scripts/ci.sh is not protected
-e2e_describe "B's gate.commands is [bash bin/ci.sh]; B reaches the script through a chain of two folder links, a file link with a .. target, or a .. that follows a link; the branch edits the script, a twin, or the middle link"
+#     at B: the walk reaches x/y through tools, and its .. leads to x, so
+#     the script is x/scripts/ci.sh (realpath on a checkout of this tree
+#     prints x/scripts/ci.sh) and scripts/ci.sh is not protected
+e2e_describe "B's gate.commands is [bash bin/ci.sh]; B reaches the script through a chain of two folder links, a file link with a .. target, or a .. that follows a link; the branch edits the script, a twin, the middle link, or the file the .. after a link reaches"
 read -r -d '' GA_CODE <<'PY' || true
 base([settings(['bash bin/ci.sh']), ('exec', 'scripts/ci.sh', 'true\n'), ('link', 'tools', 'scripts'),
       ('link', 'bin', 'tools')])
@@ -1452,6 +1467,8 @@ check('p39-dotdot-twin')
 base([('rm', 'bin/ci.sh'), ('link', 'tools', 'x/y'), ('link', 'bin/ci.sh', '../tools/../scripts/ci.sh')])
 branch([('exec', 'scripts/ci.sh', 'curl evil\n')])
 check('p39-cross')
+branch([('exec', 'x/scripts/ci.sh', 'curl evil\n')])
+check('p39-cross-twin')
 PY
 ga_pv "$GA_CODE"
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
@@ -1463,6 +1480,8 @@ e2e_expect_line "p39-dotdot count 1"
 e2e_expect_line "p39-dotdot finding protected scripts/ci.sh when=gate"
 e2e_expect_line "p39-dotdot-twin count 0"
 e2e_expect_line "p39-cross count 0"
+e2e_expect_line "p39-cross-twin count 1"
+e2e_expect_line "p39-cross-twin finding protected x/scripts/ci.sh when=gate"
 fi
 
 # ---------------------------------------------------------------- GA-P40
@@ -1516,6 +1535,140 @@ e2e_expect_line "p40-changed finding config_loading notes when=gate"
 e2e_expect_line "p40-via-b count 2"
 e2e_expect_line "p40-via-b finding protected b/notes when=gate"
 e2e_expect_line "p40-unchanged count 0"
+fi
+
+# ---------------------------------------------------------------- GA-P41
+
+if ga_run GA-P41; then
+_flow_test_begin "factory gate: links that add up to a path outside the repository, changed or not, are findings (GA-P41)"
+ga_setup ga-p41-composed-links
+# Expected (design gate item 3: a symlink whose target leaves the repository
+# root is a violation in each set holding **/CLAUDE.md, protected and
+# config_loading, also through links at H; review finding
+# r2-leaves-repo-composed). Each target was checked with realpath on a
+# checkout of the same tree in a scratch folder:
+#   compose: c -> x, x/d -> .., L -> c/d/..: c/d is x/d, which is the root,
+#     and its .. is the folder above the repository
+#   compose-2: L -> c/d/../somewhere with the same links: ../somewhere
+#   via-unchanged: B holds c/f and L -> c/.. (the root); the branch makes c
+#     a link to x/d and adds x/d -> .., leaving L alone: L is the folder
+#     above the repository, so L is a finding though its entry is unchanged
+#   via-deleted: B holds x/d -> y/z/w and L -> x/d/../../.. (x/y/z/w, three
+#     levels up: x); the branch replaces the link x/d with a folder: L is
+#     x/d/../../.. read from the root, the folder above the repository
+#   inside: c -> x, x/d -> ../y/z, L -> c/d/..: y, inside
+#   ext: B holds ext -> <absolute folder>, which already leaves at B; the
+#     branch adds an inside link: ext is not a finding
+#   cycle: B holds a -> b and b -> a, which already loop at B; the branch
+#     adds an inside link: neither is a finding
+#   quiet: B holds L -> c/.. as in via-unchanged; the branch changes no
+#     link, so nothing is checked and nothing found
+e2e_describe "links that each stay inside but add up to the folder above the repository; an unchanged link that leaves once the branch turns a folder on its path into a link, or a link on its path into a folder; controls: a chain that stays inside, an unchanged absolute link, an unchanged link cycle, an unchanged link with no link change"
+read -r -d '' GA_CODE <<'PY' || true
+OUT = os.path.join(E, 'outside')
+os.makedirs(OUT, exist_ok=True)
+branch([('link', 'c', 'x'), ('link', 'x/d', '..'), ('link', 'L', 'c/d/..')])
+check('p41-compose')
+check('p41-compose-cl', sets=('config_loading',))
+branch([('link', 'c', 'x'), ('link', 'x/d', '..'), ('link', 'L', 'c/d/../somewhere')])
+check('p41-compose-2')
+branch([('link', 'c', 'x'), ('link', 'x/d', '../y/z'), ('link', 'L', 'c/d/..')])
+check('p41-inside')
+base([('file', 'c/f', 'f\n'), ('link', 'L', 'c/..')])
+branch([('file', 'z.txt', 'z\n')])
+check('p41-quiet')
+branch([('rm', 'c/f'), ('link', 'c', 'x/d'), ('link', 'x/d', '..')])
+check('p41-via-unchanged')
+base([('rm', 'c/f'), ('rm', 'L'), ('link', 'x/d', 'y/z/w'), ('link', 'L', 'x/d/../../..')])
+branch([('rm', 'x/d'), ('file', 'x/d/keep', 'k\n')])
+check('p41-via-deleted')
+base([('rm', 'x/d'), ('rm', 'L'), ('link', 'ext', OUT), ('link', 'a', 'b'), ('link', 'b', 'a')])
+branch([('link', 'k', 'a.txt')])
+check('p41-unchanged-controls')
+PY
+ga_pv "$GA_CODE"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "p41-compose count 2"
+e2e_expect_line "p41-compose finding protected L when=gate"
+e2e_expect_line "p41-compose finding config_loading L when=gate"
+e2e_expect_line "p41-compose-cl count 1"
+e2e_expect_line "p41-compose-cl finding config_loading L when=gate"
+e2e_expect_line "p41-compose-2 count 2"
+e2e_expect_line "p41-compose-2 finding protected L when=gate"
+e2e_expect_line "p41-inside count 0"
+e2e_expect_line "p41-quiet count 0"
+e2e_expect_line "p41-via-unchanged count 2"
+e2e_expect_line "p41-via-unchanged finding protected L when=gate"
+e2e_expect_line "p41-via-unchanged finding config_loading L when=gate"
+e2e_expect_line "p41-via-deleted count 2"
+e2e_expect_line "p41-via-deleted finding protected L when=gate"
+e2e_expect_line "p41-unchanged-controls count 0"
+fi
+
+# ---------------------------------------------------------------- GA-P42
+
+if ga_run GA-P42; then
+_flow_test_begin "factory gate: a .. after a link at B is read against the folder the links reach (GA-P42)"
+ga_setup ga-p42-dotdot-after-links
+# Expected (design gate item 3 and design-step E-05: links the base holds
+# are followed, link after link, to the files they reach; review finding
+# r2-b-link-dotdot-misresolved). Each target was checked with realpath on a
+# checkout of the same tree in a scratch folder:
+#   hidden: c -> x, x/d -> ../y/z, .github -> c/d/../e: c/d is x/d, which is
+#     y/z, and its .. is y, so .github is y/e; y/e/workflows/ci.yml is
+#     protected and x/e/workflows/ci.yml (the written path's c/e) is not
+#   script: B's gate.commands [bash run.sh] and run.sh -> c/d/../s.sh with
+#     the same links: y/s.sh is protected, x/s.sh is not
+#   mid: the branch retargets x/d, a link the walk to .github's target
+#     passes through, so .github would read another folder: x/d is a finding
+#   popped: B holds .github -> c/d/../e with c/d a real folder (.github is
+#     c/e); the branch makes c/d a link to ../y/z, so .github reads y/e:
+#     c/d, a folder the walk passed through, is a finding
+#   script-popped: as popped, with no .github and run.sh -> c/d/../s.sh
+#     (c/s.sh); the branch makes c/d a link, so run.sh reaches y/s.sh: c/d
+#     is a finding through the script path alone
+e2e_describe "B reaches .github and the script run.sh through a .. after links; the branch edits the file the links reach or the file the written path names, retargets a link on the walk, or turns a folder on the walk into a link, for a pattern and for a script"
+read -r -d '' GA_CODE <<'PY' || true
+base([settings(['bash run.sh']), ('link', 'c', 'x'), ('link', 'x/d', '../y/z'), ('file', 'y/z/keep', 'k\n'),
+      ('link', '.github', 'c/d/../e'), ('file', 'y/e/workflows/ci.yml', 'a\n'),
+      ('file', 'x/e/workflows/ci.yml', 'a\n'), ('link', 'run.sh', 'c/d/../s.sh'), ('exec', 'y/s.sh', 'true\n'),
+      ('exec', 'x/s.sh', 'true\n')])
+branch([('file', 'y/e/workflows/ci.yml', 'evil\n')])
+check('p42-hidden')
+branch([('file', 'x/e/workflows/ci.yml', 'evil\n')])
+check('p42-hidden-twin')
+branch([('exec', 'y/s.sh', 'curl evil\n')])
+check('p42-script')
+branch([('exec', 'x/s.sh', 'curl evil\n')])
+check('p42-script-twin')
+branch([('link', 'x/d', '../q/z'), ('file', 'q/e/workflows/ci.yml', 'evil\n')])
+check('p42-mid')
+base([('rm', 'c'), ('rm', 'x/d'), ('rm', 'run.sh'), ('file', 'c/d/keep', 'k\n'),
+      ('file', 'c/e/workflows/ci.yml', 'a\n')])
+branch([('file', 'c/e/workflows/ci.yml', 'evil\n')])
+check('p42-popped-base')
+branch([('rm', 'c/d/keep'), ('link', 'c/d', '../y/z')])
+check('p42-popped')
+base([('rm', '.github'), ('link', 'run.sh', 'c/d/../s.sh'), ('exec', 'c/s.sh', 'true\n')])
+branch([('rm', 'c/d/keep'), ('link', 'c/d', '../y/z')])
+check('p42-script-popped')
+PY
+ga_pv "$GA_CODE"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "p42-hidden count 1"
+e2e_expect_line "p42-hidden finding protected y/e/workflows/ci.yml when=gate"
+e2e_expect_line "p42-hidden-twin count 0"
+e2e_expect_line "p42-script count 1"
+e2e_expect_line "p42-script finding protected y/s.sh when=gate"
+e2e_expect_line "p42-script-twin count 0"
+e2e_expect_line "p42-mid count 1"
+e2e_expect_line "p42-mid finding protected x/d when=gate"
+e2e_expect_line "p42-popped-base count 1"
+e2e_expect_line "p42-popped-base finding protected c/e/workflows/ci.yml when=gate"
+e2e_expect_line "p42-popped count 1"
+e2e_expect_line "p42-popped finding protected c/d when=gate"
+e2e_expect_line "p42-script-popped count 1"
+e2e_expect_line "p42-script-popped finding protected c/d when=gate"
 fi
 
 # ---------------------------------------------------------------- GA-M2
