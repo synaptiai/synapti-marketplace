@@ -13,7 +13,8 @@ API:
   escape_ticks(text) -> text       every backtick escaped (see the function)
   break_markers(text) -> text      every '<!--' broken up
   break_openers(text) -> text      the other block openers and every '~~~'
-                                   fence line broken (see the function)
+                                   fence line broken (see the function and
+                                   _open_tags)
   fence_commands(text) -> text     every line whose stripped form starts with
                                    /flow-factory put in a code span
   break_closing(text, issue, repo) -> text
@@ -61,8 +62,22 @@ _TICKS = re.compile(r"`+")
 # anything that cannot continue a tag name).
 _OPENER = re.compile(r"(?i)<(?=[?!])")
 # The paired tags whose block can stay open past the worker's text: an
-# opener or a closer of one of them, its tag name in group 2.
-_PAIRED = re.compile(r"(?i)<(/?)(pre|details|script|style|textarea)(?![A-Za-z0-9-])")
+# opener of one of them ('<' and the name in any case, followed by anything
+# that cannot continue a tag name), its name in group 1, or a closer, its
+# name in group 2. A closer is only the exact text '</name>' in any case:
+# CommonMark ends a pre, script, style or textarea block only on that text,
+# and other spellings ('</pre >', '</details' with no '>') are not counted.
+_PAIRED = re.compile(r"(?i)<(?:(pre|details|script|style|textarea)(?![A-Za-z0-9-])"
+                     r"|/(pre|details|script|style|textarea)>)")
+# The paired tags whose content is not read as other tags' closers: an HTML
+# parser reads script, style and textarea content as text, and pre is kept
+# with them on the safe side.
+_TEXT_CONTENT = frozenset(("pre", "script", "style", "textarea"))
+# A fenced code block's opening or closing line once its indent (at most
+# three columns) is taken off: three or more backticks, each of them maybe
+# escaped (escape_ticks runs first), or a '~~~' run maybe escaped (so a
+# second cleaning sees the fences the first one saw), and the rest of the line.
+_FENCE = re.compile(r"\\?(?:(?P<ticks>(?:\\?`){3,})|(?P<tildes>~{3,}))(?P<info>.*)")
 # The start of a line, its indent included, that a '~~~' fence follows.
 _TILDE_FENCE = re.compile(r"(?m)^([ \t]*)(?=~~~)")
 
@@ -195,32 +210,117 @@ def break_markers(text):
     return text
 
 
+def _indent(line):
+    """The columns of indent at the start of line, a tab moving to the next
+    multiple of four, as CommonMark counts them."""
+    col = 0
+    for ch in line:
+        if ch == " ":
+            col += 1
+        elif ch == "\t":
+            col += 4 - col % 4
+        else:
+            break
+    return col
+
+
+def _in_tags(text):
+    """One flag for each character of text: True where it stands inside a
+    tag, from a '<' and an ASCII letter to the first '>' after it that is
+    outside a quoted value, or to the end of text when no such '>' follows.
+    Each tag is read from its own '<', whatever other '<' come before it, so
+    breaking one opener does not change where another tag ends. Linear in
+    the length of text."""
+    n = len(text)
+    # end[i]: where a tag read from i ends; after[c]: the next c after i.
+    end = [n] * (n + 1)
+    after = {'"': n, "'": n}
+    for i in range(n - 1, -1, -1):
+        c = text[i]
+        if c == ">":
+            end[i] = i
+        elif c in after:
+            j = after[c]
+            end[i] = end[j + 1] if j < n else n
+            after[c] = i
+        else:
+            end[i] = end[i + 1]
+    cover = [0] * (n + 1)
+    for i in range(n - 1):
+        if text[i] == "<" and text[i + 1].isascii() and text[i + 1].isalpha():
+            cover[i] += 1
+            cover[min(end[i + 1], n - 1) + 1] -= 1
+    flags, run = [], 0
+    for i in range(n):
+        run += cover[i]
+        flags.append(run > 0)
+    return flags
+
+
+def _open_tags(text):
+    """The names (lower case) of the paired tags left open in text: read in
+    order, a tag's openers outnumber the closers after them that count.
+    Every opener counts. A closer counts only when it renders as a real end
+    tag; when that is in doubt it does not count, so its tag is broken (the
+    safe side). It does not count when it is backslash-escaped, when its
+    line is indented four columns or more (indented code), when its line is
+    in a fenced code block or is a fence line, when it stands inside a tag
+    (an attribute value), or while a pre, script, style or textarea other
+    than its own is open (that content is text). A counted closer with no
+    opener before it is ignored."""
+    inside = _in_tags(text)
+    depth = {}
+    fence = None
+    start = 0
+    for line in text.split("\n"):
+        indent = _indent(line)
+        quiet = fence is not None or indent >= 4
+        m = _FENCE.fullmatch(line.lstrip(" ")) if indent < 4 else None
+        if m:
+            if m.group("ticks"):
+                kind, size = "`", m.group("ticks").count("`")
+            else:
+                kind, size = "~", len(m.group("tildes"))
+            if fence is None:
+                fence = (kind, size)
+            elif kind == fence[0] and size >= fence[1] and not m.group("info").strip():
+                fence = None
+            quiet = True
+        for t in _PAIRED.finditer(line):
+            if t.group(1):
+                name = t.group(1).lower()
+                depth[name] = depth.get(name, 0) + 1
+                continue
+            name = t.group(2).lower()
+            if (quiet or inside[start + t.start()] or _odd_backslashes(line, t.start())
+                    or any(depth.get(o, 0) for o in _TEXT_CONTENT if o != name)):
+                continue
+            depth[name] = max(0, depth.get(name, 0) - 1)
+        start += len(line) + 1
+    return {name for name, n in depth.items() if n > 0}
+
+
 def break_openers(text):
     """text with these block openers broken, so a body the worker leaves
     inside one of these blocks does not carry the engine's sentence after
     it into that block: each '<?' and '<!' gets a space after its '<',
     wherever it stands, as break_markers breaks '<!--'; each '<pre',
     '<details', '<script', '<style' and '<textarea' (any case) gets one too
-    when that tag is left open, that is when, read in order, its openers
-    outnumber the closers that follow them (a closed '<details>' block, as
-    templates/pr-body.md writes one, is kept); and each line that starts with
-    '~~~' after spaces or tabs gets a backslash before its first tilde, so
-    no tilde fence opens. A backtick fence never opens either: escape_ticks
-    escapes every backtick first. Other tags left open (such as '<s>' or
-    '<table>') are left as written, a residual risk. Cleaning cleaned text
-    changes nothing."""
+    when that tag is left open (_open_tags: its openers outnumber the
+    closers after them that render as real end tags, each the exact text
+    '</name>'), so a closed '<details>' block, as templates/pr-body.md
+    writes one, is kept; and each line that starts with '~~~' after spaces
+    or tabs gets a backslash before its first tilde, so no tilde fence
+    opens. Whether a tag is left open is read on the text as the worker
+    wrote it, before its tilde fences are broken. A backtick fence never
+    opens either: escape_ticks escapes every backtick first. Other tags
+    left open (such as '<s>' or '<table>') are left as written, a residual
+    risk. Cleaning cleaned text changes nothing."""
     text = _OPENER.sub("< ", text)
-    depth = {}
-    for m in _PAIRED.finditer(text):
-        name = m.group(2).lower()
-        if m.group(1):
-            depth[name] = max(0, depth.get(name, 0) - 1)
-        else:
-            depth[name] = depth.get(name, 0) + 1
-    open_tags = {name for name, n in depth.items() if n > 0}
+    open_tags = _open_tags(text)
     if open_tags:
-        text = _PAIRED.sub(lambda m: m.group(0) if m.group(1) or m.group(2).lower() not in open_tags
-                           else "< " + m.group(0)[1:], text)
+        text = _PAIRED.sub(lambda m: "< " + m.group(0)[1:] if m.group(1) and m.group(1).lower() in open_tags
+                           else m.group(0), text)
     return _TILDE_FENCE.sub(lambda m: m.group(1) + "\\", text)
 
 

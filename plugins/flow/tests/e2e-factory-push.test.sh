@@ -348,7 +348,7 @@ fi
 
 if pu_run PU-B5; then
 _flow_test_begin "factory push: block openers in the worker body are broken, so the sentence after them is a paragraph (PU-B5)"
-pu_start pu-b5-openers "review finding PR-2 and CommonMark's block rules: an HTML block of types 1-5 ('<pre', '<script', '<style', '<textarea', '<!--', '<?', '<!' and a letter, '<![CDATA[') runs to the end of the document when it is not closed, a '<details' block leaves its element open, and a fenced code block ('~~~' or three or more backticks at the start of a line, up to three spaces in) runs to the end when it is not closed. Each '<?' and '<!' is broken the way '<!--' is (a space after its '<'), wherever it stands; each '<pre', '<details', '<script', '<style' and '<textarea' (any case) is broken the same way when that tag is left open (its openers, read in order, outnumber the closers after them), every opener of that tag then; a closed block (templates/pr-body.md writes a closed '<details>') is kept; a '~~~' fence line (any indent) gets a backslash before its first tilde, so it is plain text; a line-leading backtick fence is already broken, since every backtick is escaped. Expected values written here by hand: for each worker body 'Closes #7' + blank line + <opener>, pr_body ends with the cleaned opener, a blank line and the sentence, with no opener left before it. Cleaning cleaned text changes nothing. Control: a '<' before another tag name ('<preview>', '<b>', '<p>') and a '~~' line are left as they are"
+pu_start pu-b5-openers "review finding PR-2 and CommonMark's block rules: an HTML block of types 1-5 ('<pre', '<script', '<style', '<textarea', '<!--', '<?', '<!' and a letter, '<![CDATA[') runs to the end of the document when it is not closed, a '<details' block leaves its element open, and a fenced code block ('~~~' or three or more backticks at the start of a line, up to three spaces in) runs to the end when it is not closed. Each '<?' and '<!' is broken the way '<!--' is (a space after its '<'), wherever it stands; each '<pre', '<details', '<script', '<style' and '<textarea' (any case) is broken the same way when that tag is left open (its openers, read in order, outnumber the closers after them that count, below), every opener of that tag then; a closed block (templates/pr-body.md writes a closed '<details>') is kept; a '~~~' fence line (any indent) gets a backslash before its first tilde, so it is plain text; a line-leading backtick fence is already broken, since every backtick is escaped. Expected values written here by hand: for each worker body 'Closes #7' + blank line + <opener>, pr_body ends with the cleaned opener, a blank line and the sentence, with no opener left before it. Cleaning cleaned text changes nothing. Control: a '<' before another tag name ('<preview>', '<b>', '<p>') and a '~~' line are left as they are. A closer counts only when it renders as a real end tag (CommonMark/GFM HTML-block rules; each rendering checked with pandoc 3.14 -f gfm on the body the code wrote before this rule, not on GitHub): the exact text '</name>' in any case (CommonMark ends a pre, script, style or textarea block only on that text: '<pre>' then '</pre >' or '</pre' with '>' on the next line kept the block open to the end, and the sentence came out as raw text with literal backticks; '</details' with no '>' is not an end tag), not backslash-escaped ('\\</details>' rendered as the text &lt;/details&gt;, and so did 'Notes: <pre>' with '\\</pre>'), not on a line indented four columns or more ('    </details>' and a tab-indented one rendered as an indented code block), not inside a fenced code block (the worker's '~~~' fence; once cleaned the fence line is plain text, so this case is kept on the safe side, not by the rendering), not inside the content of an open textarea, script, style or pre ('</details>' rendered inside the textarea or script), and not inside a tag ('<a title=\"</details>\">' rendered as an attribute value). Every such opener is broken, so the sentence is a paragraph after the closed element. The closed '<details>' block exactly as templates/pr-body.md writes it ('</details>' on the line after a table row) is kept: pandoc renders it closed"
 read -r -d '' PU_CODE <<'PY' || true
 cases = [
     ('<details><summary>Notes</summary>', '< details><summary>Notes</summary>'),
@@ -365,6 +365,19 @@ cases = [
     ('<details>a</details>\n<details>b', '< details>a</details>\n< details>b'),
     ('</details><details>', '</details>< details>'),
     ('<details>a</details><pre>', '<details>a</details>< pre>'),
+    ('<details>\n<summary>more</summary>\n\nx\n\n\\</details>', '< details>\n<summary>more</summary>\n\nx\n\n\\</details>'),
+    ('<details>\n<summary>more</summary>\n\nx\n\n    </details>', '< details>\n<summary>more</summary>\n\nx\n\n    </details>'),
+    ('<details>\n<summary>more</summary>\n\nx\n\n\t</details>', '< details>\n<summary>more</summary>\n\nx\n\n\t</details>'),
+    ('<details>\n\n<textarea>\n</details>\n</textarea>', '< details>\n\n<textarea>\n</details>\n</textarea>'),
+    ('<details>\n\n<script>\n</details>\n</script>', '< details>\n\n<script>\n</details>\n</script>'),
+    ('Notes: <pre>\n\nx\n\n\\</pre>', 'Notes: < pre>\n\nx\n\n\\</pre>'),
+    ('<pre>\nx\n</pre >', '< pre>\nx\n</pre >'),
+    ('<pre>\nx\n</pre\n>', '< pre>\nx\n</pre\n>'),
+    ('<details>\nx\n</details', '< details>\nx\n</details'),
+    ('<details>\n<summary>more</summary>\n\n~~~\n</details>\n~~~', '< details>\n<summary>more</summary>\n\n\\~~~\n</details>\n\\~~~'),
+    ('<details>\n\n<a title="</details>">x</a>', '< details>\n\n<a title="</details>">x</a>'),
+    ('<details>\n<summary>Click to expand passing criteria</summary>\n\n| # | Criterion | Evidence Summary |\n|---|-----------|-----------------|\n| 1 | a | b |\n</details>',
+     '<details>\n<summary>Click to expand passing criteria</summary>\n\n| # | Criterion | Evidence Summary |\n|---|-----------|-----------------|\n| 1 | a | b |\n</details>'),
 ]
 job = J()
 for raw, cleaned in cases:
@@ -385,7 +398,15 @@ for PU_X in '"<details><summary>Notes</summary>"' '"<DETAILS open>"' '"<pre>"' '
     '"~~~"' '"~~~~ python"' '"   ~~~"' '"\t~~~"' '"```"' '"   ```js"' \
     '"<preview>"' '"<b>bold"' '"<p>"' '"~~"' '"a ~~~ b"' \
     '"<details>\n<summary>Notes</summary>\n\nx\n\n</details>"' '"<pre>x</PRE>"' \
-    '"<details>a</details>\n<details>b"' '"</details><details>"' '"<details>a</details><pre>"'; do
+    '"<details>a</details>\n<details>b"' '"</details><details>"' '"<details>a</details><pre>"' \
+    '"<details>\n<summary>more</summary>\n\nx\n\n\\</details>"' \
+    '"<details>\n<summary>more</summary>\n\nx\n\n    </details>"' \
+    '"<details>\n<summary>more</summary>\n\nx\n\n\t</details>"' \
+    '"<details>\n\n<textarea>\n</details>\n</textarea>"' '"<details>\n\n<script>\n</details>\n</script>"' \
+    '"Notes: <pre>\n\nx\n\n\\</pre>"' '"<pre>\nx\n</pre >"' '"<pre>\nx\n</pre\n>"' '"<details>\nx\n</details"' \
+    '"<details>\n<summary>more</summary>\n\n~~~\n</details>\n~~~"' \
+    '"<details>\n\n<a title=\"</details>\">x</a>"' \
+    '"<details>\n<summary>Click to expand passing criteria</summary>\n\n| # | Criterion | Evidence Summary |\n|---|-----------|-----------------|\n| 1 | a | b |\n</details>"'; do
   e2e_expect_line "opener $PU_X ok"
   e2e_expect_line "again $PU_X True"
 done

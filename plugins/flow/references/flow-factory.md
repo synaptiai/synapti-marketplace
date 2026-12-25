@@ -654,10 +654,16 @@ draft pull request, or edits the body of the job's pull request, from the launch
   and `<!` gets a space after its `<`; every `<pre`, `<details`, `<script`, `<style` and `<textarea`
   (in any case) gets one too when that tag is left open (more openers than closers after them, read
   in order), so a closed `<details>` block is kept; and a line starting with `~~~` gets a backslash
-  before it; a backtick fence
-  never opens, since its backticks are escaped. Other tags left open (for example `<s>` or
-  `<table>`) are left as written and can still change how the sentence renders, a residual risk; how
-  GitHub renders these cases is inferred from CommonMark, not checked. A closing keyword (close,
+  before it; a backtick fence never opens, since its backticks are escaped. A closer counts only
+  when it renders as a real end tag: the exact text `</details>`, `</pre>` and so on (any case; so
+  `</pre >` or `</details` with no `>` does not count), not escaped with a backslash, not on a line
+  indented four columns or more, not in a fenced code block of the worker's text, not inside
+  another tag (an attribute value), and not while a `<pre>`, `<script>`, `<style>` or `<textarea>`
+  other than its own is open. When it is in doubt whether a closer is real, it does not count, so
+  the opener is broken. Other tags left open (for example `<s>` or `<table>`) are left as written
+  and can still change how the sentence renders, a residual risk. These rules follow the CommonMark
+  and GFM HTML-block rules and were checked with pandoc's GFM reader, not with GitHub itself. A
+  closing keyword (close,
   closes, closed, fix, fixes, fixed, resolve, resolves, resolved) followed directly by another
   issue's `#M`, `owner/repo#K` or `https://github.com/<o>/<r>/issues/<n>` has the `#` written as
   `&#35;`, or the `/` before the number as `&#47;`, so none of those three forms closes another
