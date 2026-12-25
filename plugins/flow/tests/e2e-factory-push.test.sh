@@ -4156,7 +4156,7 @@ _flow_test_begin "factory push pin: a variable subcommand passes only in an any 
 # pass-through wrapper when it comes from the wrapper's own argv parameter;
 # a name bound in the same function to a constant is read as that constant;
 # any other function that passes a parameter on is a new wrapper and fails).
-pu_pin_new pu-pin18-wrappers "must pass: (a) git(fdir, [sub, url], main) first in push_job_branch, an any place; (b) git(fdir, list(args), cwd or clone) first in _must, a named wrapper; (c) sub = \"status\" then fgit.git(F, [sub], main) first in cmd_next; must fail: (d) git(fdir, [cwd], clone) first in _must -> cwd is not its argv parameter; (e) git(fdir, [start], main) first in committed_paths -> a function that is not a named wrapper; (f) cmd = [git, \"-C\", d] then cmd += [sub] then run_cmd(cmd, d, env) first in cmd_next -> a list the scan cannot read up to its subcommand; (g) sub = \"status\", then sub = url under an if, then fgit.git(F, [sub], main) first in cmd_next -> a name bound more than once"
+pu_pin_new pu-pin18-wrappers "must pass: (a) git(fdir, [sub, url], main) first in push_job_branch, an any place; (b) git(fdir, list(args), cwd or clone) first in _must, a named wrapper; (c) sub = \"status\" then fgit.git(F, [sub], main) first in cmd_next; must fail: (d) git(fdir, [cwd], clone) first in _must -> cwd is not its argv parameter; (e) git(fdir, [start], main) first in committed_paths -> a function that is not a named wrapper; (f) cmd = [git, \"-C\", d] then cmd += [sub] then run_cmd(cmd, d, env) first in cmd_next -> a list the scan cannot read up to its subcommand; (g) sub = \"status\", then sub = url under an if, then fgit.git(F, [sub], main) first in cmd_next, and (g2) the same with the two values swapped -> a name bound more than once"
 pu_pin_copy
 for _pu_case in \
   "_flow_factory_git.py|push_job_branch|git(fdir, [sub, url], main)" \
@@ -4188,6 +4188,13 @@ pu_pin_restore bin/_flow_factory_next.py
 pu_pin_insert _flow_factory_next.py cmd_next 'sub = "status"
 if d:
     sub = url
+fgit.git(F, [sub], main)'
+pu_pin_scan
+pu_pin_fails "FINDING bin/_flow_factory_next.py:$((PU_LINE + 3)) cmd_next sub: $_pu_sub"
+pu_pin_restore bin/_flow_factory_next.py
+pu_pin_insert _flow_factory_next.py cmd_next 'sub = url
+if d:
+    sub = "status"
 fgit.git(F, [sub], main)'
 pu_pin_scan
 pu_pin_fails "FINDING bin/_flow_factory_next.py:$((PU_LINE + 3)) cmd_next sub: $_pu_sub"
