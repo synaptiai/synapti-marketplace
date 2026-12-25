@@ -345,19 +345,26 @@ def _reroot_path(comps, links, target_of):
     return out + [w.split("/") for w in dict.fromkeys(walked)]
 
 
-def _leaves_repo(link, target, links):
-    """Whether a symlink at link with this target, read with the links of
-    the same tree ({folded path: (path, target text)}), reaches a path
-    outside the repository when the operating system walks it (_walk): an
-    absolute or empty target, a link on the way with one, a .. at the root
-    of the folder the walk has reached, or more than MAX_LINK_HOPS links."""
+def _reach(link, target, links):
+    """Where a symlink at link with this target, read with the links of the
+    same tree ({folded path: (path, target text)}), leads when the operating
+    system walks it (_walk): "outside" for an absolute or empty target, a
+    link on the way with one, or a .. at the root of the folder the walk has
+    reached; "loop" past MAX_LINK_HOPS links; "inside" otherwise."""
     if not target or target.startswith("/"):
-        return True
+        return "outside"
     try:
         resolved, _ = _walk([c for c in posixpath.dirname(link).split("/") if c] + target.split("/"), links)
     except _Loop:
-        return True
-    return resolved is None
+        return "loop"
+    return "outside" if resolved is None else "inside"
+
+
+def _leaves_repo(link, target, links):
+    """Whether a symlink at link reaches a path outside the repository
+    (_reach): outside, or past MAX_LINK_HOPS links, which the check cannot
+    follow to its end."""
+    return _reach(link, target, links) != "inside"
 
 
 def _words(command):
@@ -534,9 +541,10 @@ def protected_violations(fdir, job, paths, view, when, sets=ALL_SETS):
     "anywhere". So is a symlink H holds whose entry is unchanged, when the
     commits change a symlink or submodule entry (a folder that becomes a
     link, or a link that becomes a folder, included) and the link leaves
-    the repository at H but did not at B; its change is M. A submodule
-    counts only at or above protected and config-loading paths. Raises
-    CannotCheck when the check cannot run: never read as "no change"."""
+    the repository at H (or loops there) but did not leave it at B and did
+    not loop there too (_reach); its change is M. A submodule counts only
+    at or above protected and config-loading paths. Raises CannotCheck when
+    the check cannot run: never read as "no change"."""
     # The three moments the check runs at (design-step E-06). The tuple is a
     # comparison operand, the one form E-14's no-other-push pin allows here.
     if when not in ("launch", "gate", "push"):
@@ -608,19 +616,22 @@ def protected_violations(fdir, job, paths, view, when, sets=ALL_SETS):
     if link_changed:
         # A changed link or submodule entry changes the path walk of every
         # other link, so each symlink H holds is walked again: one the
-        # commits leave alone is a finding when it leaves the repository at
-        # H and did not at B (the base's own outside links stay quiet).
+        # commits leave alone is a finding when it leaves the repository (or
+        # loops) at H and did not already leave it at B or loop there too:
+        # the base's own outside links and loops stay quiet, while a link
+        # that looped at B and leaves the repository at H is a finding.
         links_b = []
         for rel, text in sorted(links_h().values()):
             raw = os.fsencode(rel)
             if raw in checked or any(path_matches(a, rel) for a in ps["allow"]):
                 continue
-            if not _leaves_repo(rel, text, links_h()):
+            at_h = _reach(rel, text, links_h())
+            if at_h == "inside":
                 continue
             if not links_b:
                 links_b.append(_link_texts(fdir, main, tb))
             at_b = links_b[0].get(fold(rel))
-            if at_b is not None and _leaves_repo(at_b[0], at_b[1], links_b[0]):
+            if at_b is not None and _reach(at_b[0], at_b[1], links_b[0]) in ("outside", at_h):
                 continue
             for s in ps["anywhere"]:
                 if s in sets:

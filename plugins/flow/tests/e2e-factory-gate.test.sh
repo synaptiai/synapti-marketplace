@@ -101,7 +101,9 @@
 #         leaves the repository once a folder on its path becomes a link, or
 #         once a link on its path is replaced by a folder, is missed; or every
 #         link H holds that leaves the repository is reported, also one that
-#         already left at B, or a link cycle B already held
+#         already left at B, or a link cycle B already held; or a link
+#         that looped at B is read as one that already left, so it stays
+#         quiet when the branch makes it leave
 #   GA-P42 a .. in a target at B after a component that lies under a link is
 #         applied to the written path, so the pattern or script path names a
 #         file nobody reads and the file read through the links is not
@@ -1563,7 +1565,11 @@ ga_setup ga-p41-composed-links
 #     adds an inside link: neither is a finding
 #   quiet: B holds L -> c/.. as in via-unchanged; the branch changes no
 #     link, so nothing is checked and nothing found
-e2e_describe "links that each stay inside but add up to the folder above the repository; an unchanged link that leaves once the branch turns a folder on its path into a link, or a link on its path into a folder; controls: a chain that stays inside, an unchanged absolute link, an unchanged link cycle, an unchanged link with no link change"
+#   loop-at-base: B holds a -> b, b -> a and L -> a/d/.., which loops at B
+#     (realpath --strict fails with ELOOP); the branch retargets b -> x and
+#     adds x/d -> ..: a/d is x/d, the root, so L is the folder above the
+#     repository, a finding though it looped at B
+e2e_describe "links that each stay inside but add up to the folder above the repository; an unchanged link that leaves once the branch turns a folder on its path into a link, or a link on its path into a folder; controls: a chain that stays inside, an unchanged absolute link, an unchanged link cycle, an unchanged link with no link change; an unchanged link that looped at B and leaves at H"
 read -r -d '' GA_CODE <<'PY' || true
 OUT = os.path.join(E, 'outside')
 os.makedirs(OUT, exist_ok=True)
@@ -1585,6 +1591,9 @@ check('p41-via-deleted')
 base([('rm', 'x/d'), ('rm', 'L'), ('link', 'ext', OUT), ('link', 'a', 'b'), ('link', 'b', 'a')])
 branch([('link', 'k', 'a.txt')])
 check('p41-unchanged-controls')
+base([('link', 'L', 'a/d/..')])
+branch([('link', 'b', 'x'), ('link', 'x/d', '..')])
+check('p41-loop-at-base')
 PY
 ga_pv "$GA_CODE"
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
@@ -1603,6 +1612,9 @@ e2e_expect_line "p41-via-unchanged finding config_loading L when=gate"
 e2e_expect_line "p41-via-deleted count 2"
 e2e_expect_line "p41-via-deleted finding protected L when=gate"
 e2e_expect_line "p41-unchanged-controls count 0"
+e2e_expect_line "p41-loop-at-base count 2"
+e2e_expect_line "p41-loop-at-base finding protected L when=gate"
+e2e_expect_line "p41-loop-at-base finding config_loading L when=gate"
 fi
 
 # ---------------------------------------------------------------- GA-P42
