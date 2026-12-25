@@ -598,8 +598,11 @@ and holds the job's worker slot, so its commands get the slot's `PORT`.
   needs_human with reason `protected`, and no command runs. So does a symlink or submodule committed
   at such a path or at a folder above one, and a symlink added or changed anywhere whose target is
   absolute or leaves the repository, since Claude Code would load a `CLAUDE.md` through it from
-  outside. A submodule elsewhere is not a finding: job clones never check submodules out. Links the base holds are followed, link after link, to the files
-  they reach. The plugin's protected set is `.claude/**`, `.mcp.json`,
+  outside. Targets are walked as the operating system walks them: each `..` applies to the folder
+  the links before it reach. When the branch changes a symlink or submodule, every symlink it holds
+  is walked again, and one it left alone counts too if it now leaves the repository and did not at
+  the base. A submodule elsewhere is not a finding: job clones never check submodules out. Links
+  the base holds are followed, link after link, to the files they reach. The plugin's protected set is `.claude/**`, `.mcp.json`,
   `**/CLAUDE.md`, `**/CLAUDE.local.md`, `AGENTS.md`, `.flow/workflows/**`, `.flow/triggers/**`,
   `.github/workflows/**`, `.github/actions/**`, `CODEOWNERS`, `.github/CODEOWNERS`,
   `docs/CODEOWNERS` and `<runtime dir>/goals/**`, plus the `protectedPaths` lists. Paths are compared
