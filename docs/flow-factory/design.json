@@ -30,7 +30,7 @@
   "plugins/flow/agents/factory-intake.md",
   "plugins/flow/agents/factory-approver.md (phase 2)",
   "plugins/flow/templates/factory/{spec,build,open_pr,review,rework,resolve,resume}.prompt.md",
-  "plugins/flow/templates/factory/{intake-accept,intake-needs-info,intake-reject,spec-approval,question,confirm-notice,tier-confirm,needs-human,ready,reject}.comment.md: the needs-info, ready and spec-approval templates explain `/flow-factory spec` and `/flow-factory rework`",
+  "plugins/flow/templates/factory/{intake-accept,intake-needs-info,intake-reject,spec-approval,question,confirm-notice,confirm-push-notice,tier-confirm,needs-human,ready,reject}.comment.md: the needs-info, ready and spec-approval templates explain `/flow-factory spec` and `/flow-factory rework`",
   "plugins/flow/templates/factory/launchd.plist.tmpl and cron.tmpl",
   "plugins/flow/schemas/v1/factory-job.schema.json",
   "plugins/flow/schemas/v1/factory-directive.schema.json",

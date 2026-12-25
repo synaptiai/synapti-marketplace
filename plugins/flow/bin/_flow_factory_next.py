@@ -37,7 +37,8 @@ both locks, so a second `next` sees it; the launcher
 
 Output: {"status": ...} JSON lines, then the person items for the
 interactive executor (plan 1c B15: `ask <qid>` and the fenced question,
-`confirm <intent>` and the confirm-notice block, or `run in a terminal:
+`confirm <intent>` and the confirm-notice block, or for a held push the
+confirm-push-notice block, or `run in a terminal:
 flow-factory.sh confirm <intent>`), then one of wait, idle or done. Exit 0,
 or 3 when the table refused a move in the pass. Inside a sandboxed Bash
 (_flow_factory_caller.sandbox_sign) next prints only
@@ -1207,9 +1208,13 @@ class Pass:
         executor_can_confirm); otherwise one `run in a terminal:` line
         (design interactive_executor L5, L45). An intent that no longer
         matches its recorded hash gives no item. A held push, which is no
-        outbox item (design-step E-16), is shown by the person module's
-        held_block (its commit, branch and refspec, as status --intent
-        prints them) while the job waits on it with the recorded sha."""
+        outbox item (design-step E-16) and has no stored command or hash, is
+        shown by the person module's held_block (its commit, branch and
+        refspec, as status --intent prints them) while the job waits on it
+        with the recorded sha, inside the confirm-push-notice template,
+        which names the commit, the branch and the checks release_push and
+        the push make (the clone's HEAD, the job's branch, the protected
+        check), never a stored command."""
         import _flow_factory_person as fperson
         where = fperson._find_intent(self.paths, iid)
         if where.n is None or where.job.get("key") != job.get("key"):
@@ -1218,17 +1223,23 @@ class Pass:
             if fperson.held_changed(where, job) is not None or fperson.held_case(job, iid) != "release":
                 return None
             lines = fperson.held_block(where, job)
+            # held_case "release" means the job waits on this intent, so the
+            # branch held_block shows is the pending intent's.
+            template = "confirm-push-notice"
+            push = {"sha": fperson._show(str(where.held.get("sha"))),
+                    "branch": fperson._show(str(job["pending_intent"].get("branch")))}
         else:
             changed, item, recorded, body, h = fperson._check_intent(where)
             if changed is not None or fperson._confirm_case(self.table, job, iid, item, h) not in ("release", "notice"):
                 return None
             lines = fperson.intent_block(where, item, recorded, body)
+            template, push = "confirm-notice", {}
         if not self.executor_can_confirm(job.get("state")):
             return [f"run in a terminal: flow-factory.sh confirm {iid}"]
         block = "\n".join(lines)
-        values = {"intent": block, "id": iid, "job": job["key"]}
+        values = {"intent": block, "id": iid, "job": job["key"], **push}
         text = fintake._PLACEHOLDER.sub(lambda m: values.get(m.group(1), m.group(0)),
-                                        fintake._load_template("confirm-notice"))
+                                        fintake._load_template(template))
         return [f"confirm {iid}"] + text.rstrip("\n").split("\n")
 
     # output ----------------------------------------------------------------
@@ -2912,9 +2923,11 @@ class JobPass:
         """Rows 41, 41e and 41k for a held push (design-step E-16). Row 41's
         id must be the pending one (IntentNotPending otherwise). 41e records
         the push the person made (the PR head is its sha) and runs no git.
-        41 and 41k: a clone HEAD that is no longer sha is refused
-        (push_head_moved) and the push stays held; otherwise push_job_branch
-        runs with expect the head of the held stage result's file (none when
+        41 and 41k: a job branch that is no longer the pending intent's
+        branch, the one the person was shown, is refused (push_branch_moved),
+        and so is a clone HEAD that is no longer sha (push_head_moved); either
+        way the push stays held. Otherwise push_job_branch pushes sha to that
+        branch with expect the head of the held stage result's file (none when
         the file or the field is missing). A PushRefused appends push_refused
         and runs no git, and the row applies, so the replayed result meets
         row 21f; a StageFails takes E-16's steps; a pushed line naming the
@@ -2928,6 +2941,10 @@ class JobPass:
             new["head_sha"] = sha
             new["push_pending"] = None
         else:
+            if pi.get("branch") != self.job.get("branch"):
+                import _flow_factory_person as fperson
+                raise Refused(f"push_branch_moved intent={iid} branch={fperson._show(str(pi.get('branch')))} "
+                              f"job_branch={fperson._show(str(self.job.get('branch')))}")
             h = self.push_sha()
             if h != sha:
                 raise Refused(f"push_head_moved intent={iid} sha={str(sha)[:12]} head={h[:12]}")

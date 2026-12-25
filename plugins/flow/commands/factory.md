@@ -64,13 +64,13 @@ On that line, show it to the person and end the turn. Do not retry the call in a
 
    A worker's question takes one of its option numbers and no text. If the person's reply is not one of the options, say so and ask again.
 
-3. **A confirmation (`confirm <intent>`).** Show the person the stored command the engine printed under the line. Then run this as one Bash command on its own, with nothing before or after it, where `<FLOW_FACTORY>` is the path step 1 printed and `<intent>` the id from the line:
+3. **A confirmation (`confirm <intent>`).** Show the person what the engine printed under the line: for a GitHub write, the stored command; for a held push, the commit and the branch it goes to. Then run this as one Bash command on its own, with nothing before or after it, where `<FLOW_FACTORY>` is the path step 1 printed and `<intent>` the id from the line:
 
    ```text
    <FLOW_FACTORY> confirm <intent>
    ```
 
-   Pass the intent id only, never the command itself. The tier hook asks the person before this call, showing the stored command and its sha256; that ask is the confirmation, so do not ask a second time. The engine then runs exactly the stored command. When the hook refuses the call (any mode other than default), show its `run it in a terminal outside Claude Code:` line to the person and run nothing.
+   Pass the intent id only, never the command itself. The tier hook asks the person before this call, showing the stored command and its sha256, or for a held push the commit and the branch; that ask is the confirmation, so do not ask a second time. The engine then runs exactly the stored command. A held push has no stored command: the engine pushes that commit to that branch on origin, never forced, and only if at push time the job clone's HEAD is still that commit, the job's branch is still that branch and the protected check passes. When the hook refuses the call (any mode other than default), show its `run it in a terminal outside Claude Code:` line to the person and run nothing.
 
 4. **A spec approval (`spec <job>`).** A job waits until a person approves its spec. Tell the person the job, the spec hash (`spec_hash`), and that the spec it covers is in the spec file (`spec_file`) at the commit `spec_commit` of the job's clone; the spec is also posted on the issue in the factory's spec-approval comment.
 

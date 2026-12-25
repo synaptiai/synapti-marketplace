@@ -2163,6 +2163,14 @@ fi
 #        id or a branch changed while the prompt waits is stored as
 #        approved; or status --intent and the interactive item show a held
 #        push whose pending sha is not the recorded one
+#   PH8  the interactive item of a held push carries the outbox notice, which
+#        promises a stored command, a body, a sha256 and a hash check the push
+#        does not have, instead of saying which commit goes to which branch
+#        and what the engine checks at push time; or an outbox item loses its
+#        own notice
+#   PH9  the release pushes to the job's branch without comparing it with
+#        the pending intent's branch, the one the person was shown, so a
+#        job.json edited after the confirm sends the commit to another branch
 #
 # Every expected value is written from the design-step or plan line named
 # in each scenario; none comes from the engine's output.
@@ -2345,8 +2353,9 @@ if pu_run PU-H6; then
 _flow_test_begin "factory confirm: a held push changed while the prompt waits is refused under the job lock (PU-H6)"
 # Source: plan 2.3 (every check runs again under the job lock before
 # anything is written; R68) and design-step E-16 (the push_held line
-# records the sha; row 41 sends pending_intent's sha to pending_intent's
-# branch, so what was shown must still be what is pending).
+# records the sha; row 41 sends pending_intent's sha to the job's branch and
+# refuses push_branch_moved when that is not pending_intent's branch, PU-H8,
+# so what was shown must still be what is pending).
 for PH_CASE in sha id branch; do
   PN_USER='.tiers.push = "confirm"'
   pn_setup "pu-h6-$PH_CASE" open_pr
@@ -2370,6 +2379,118 @@ for PH_CASE in sha id branch; do
   e2e_expect_line "$PH_WANT"
   e2e_expect_no_out "RAISED person_confirm"
   e2e_expect_equal "" "$(ph_confirms)" "$PH_CASE: stored person_confirm files"
+  fe_art_state 7
+done
+fi
+
+# ph_items — the person item lines of the last next (plan 1c B15): its stdout
+# without the {"status": ...} lines and without the final word.
+ph_items() { printf '%s\n' "$E2E_OUT" | grep -v '^{"status":' | sed '$d'; }
+
+if pu_run PU-H7; then
+_flow_test_begin "factory next: a session that can confirm gets the held push's own notice, an outbox item keeps its own (PU-H7)"
+# Source: design interactive_executor (an executor that can confirm lists
+# `confirm <id>` and the notice); the review finding held-push-notice-text
+# (a held push has no stored command, body or sha256: the engine pushes
+# commit <sha> to refs/heads/<branch> on origin, never forced, only while the
+# clone's HEAD is that commit and the protected check passes at push time;
+# design-step E-12 steps 1 and 4, E-16); PU-H8 (the branch compare at the
+# release); templates/factory/confirm-notice.comment.md for the outbox case.
+for PH_CASE in push outbox; do
+  case "$PH_CASE" in
+    push)
+      PN_USER='.tiers.push = "confirm"'
+      pn_setup pu-h7-push-notice open_pr
+      e2e_describe "pass 1 (headless) parks the push of H; a next pass with --executor interactive below session s1 in default mode -> the item lines are confirm <held id>, then the held push's notice: what will be pushed where, the INTENT block status --intent prints, and the confirm call with the checks the engine makes at push time; no sha256, no stored command, no body"
+      pn_held_push
+      PH_ID="$PN_I" ;;
+    outbox)
+      PN_USER='.tiers.prCreate = "confirm"'
+      pn_setup pu-h7-outbox-notice open_pr
+      e2e_describe "tiers.prCreate confirm: pass 1 holds the push, pass 2 releases it by row 41k and parks the PR create; a next pass with --executor interactive below session s1 in default mode -> the item lines are confirm <create id>, then the outbox notice's first sentence, and nothing of the push notice"
+      pn_held_push
+      pn_next
+      PH_ID=$(jq -r '.pending_intent.id // empty' "$PN_J/job.json")
+      e2e_expect_equal pr_create "$(jq -r '.pending_intent.kind // empty' "$PN_J/job.json")" "outbox: the pending intent's kind" ;;
+  esac
+  _fe_py_cmd fe_e "$PN_FIX" next --executor interactive || _e2e_result fail "$PH_CASE: the interactive next command"
+  fe_session_stub s1 default "${FE_CMD[@]}"
+  e2e_expect_equal 0 "$E2E_RC" "$PH_CASE: interactive pass exit status ($E2E_ERR)"
+  PH_ITEMS=$(ph_items)
+  # A session that cannot confirm gets the run in a terminal line instead,
+  # and the notice checks below would prove nothing.
+  e2e_expect_equal "confirm $PH_ID" "$(printf '%s\n' "$PH_ITEMS" | head -n 1)" "$PH_CASE: the first item line"
+  case "$PH_CASE" in
+    push)
+      PH_WANT="confirm $PN_I
+The factory waits for a confirmation before it pushes for issue-7-j1. The commit and the branch are shown between the fence lines as the engine recorded them.
+
+INTENT id=$PN_I job=issue-7-j1 kind=push_held sha=$PN_H
+<<<UNTRUSTED_INTENT>>>
+> commit $PN_H
+> branch feature/issue-7-x-2
+> refspec $PN_H:refs/heads/feature/issue-7-x-2
+<<<END_UNTRUSTED_INTENT>>>
+
+To confirm it, run \`flow-factory.sh confirm $PN_I\` with the id only. In default permission mode tier-gate asks before that call and shows the same commit and branch; that ask is the confirmation. The engine then pushes commit $PN_H to refs/heads/feature/issue-7-x-2 on origin, never forced. It pushes only if, at push time, the job clone's HEAD is still that commit, the job's branch is still that branch, and the protected check passes."
+      e2e_expect_equal "$PH_WANT" "$PH_ITEMS" "push: the item lines"
+      for PH_NOT in sha256 'stored command' 'its body' 'GitHub write'; do
+        case "$PH_ITEMS" in
+          *"$PH_NOT"*) _e2e_result fail "push: the notice names '$PH_NOT', which a held push does not have" ;;
+          *) _e2e_result pass "push: the notice does not name '$PH_NOT'" ;;
+        esac
+      done ;;
+    outbox)
+      e2e_expect_equal "The factory waits for a confirmation before it runs this GitHub write for issue-7-j1. The command and its body are shown between the fence lines exactly as the engine stored them, with the sha256 it recorded for them." \
+        "$(printf '%s\n' "$PH_ITEMS" | sed -n 2p)" "outbox: the notice's first line"
+      case "$PH_ITEMS" in
+        *"never forced"*) _e2e_result fail "outbox: the notice carries the push notice's text" ;;
+        *) _e2e_result pass "outbox: the notice carries none of the push notice's text" ;;
+      esac ;;
+  esac
+  fe_session_stub_end s1
+  fe_art_state 7
+done
+fi
+
+if pu_run PU-H8; then
+_flow_test_begin "factory next: a confirmed held push whose job branch was edited is refused push_branch_moved and stays held (PU-H8)"
+# Source: the review finding held-branch-shown-not-pushed (the person is
+# shown, and confirm compares, pending_intent.branch; the release must push
+# to that branch and refuse when job.json's branch is another, so the push
+# stays held and the person sees why); design-step E-16 (a release that is
+# refused keeps the push held, as push_head_moved does in PU-N13); PU-N10
+# for the control (rows 40 41 21, the job in gate, the branch H).
+for PH_CASE in moved same; do
+  PN_USER='.tiers.push = "confirm" | .tiers.prCreate = "autonomous"'
+  pn_setup "pu-h8-$PH_CASE" open_pr
+  pn_held_push
+  pn_confirm "$PN_I"
+  case "$PH_CASE" in
+    moved)
+      e2e_describe "pass 1 parks the push of H to feature/issue-7-x-2; a stored confirm of it; job.json's branch then edited to feature/issue-7-other; pass 2 -> EFFECT_FAILED ... row=41 push_branch_moved intent=<held id> branch=feature/issue-7-x-2 job_branch=feature/issue-7-other, the job still waiting_operator holding the push of H to feature/issue-7-x-2, nothing on either branch of the bare origin"
+      pn_job '.branch = "feature/issue-7-other"' ;;
+    same)
+      e2e_describe "control: as case moved with job.json's branch left as it is; pass 2 -> no push_branch_moved line, rows 40 41 21, gate, H on feature/issue-7-x-2, nothing on feature/issue-7-other" ;;
+  esac
+  pn_next
+  e2e_expect_equal 0 "$E2E_RC" "$PH_CASE: pass 2 exit status ($E2E_ERR)"
+  PH_LINE="EFFECT_FAILED job=issue-7-j1 row=41 push_branch_moved intent=$PN_I branch=feature/issue-7-x-2 job_branch=feature/issue-7-other"
+  PH_N=$(printf '%s\n' "$E2E_OUT" | grep -cF "push_branch_moved")
+  case "$PH_CASE" in
+    moved) e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -cF "$PH_LINE")" "moved: the push_branch_moved line" ;;
+    same) e2e_expect_equal 0 "$PH_N" "same: push_branch_moved lines" ;;
+  esac
+  pn_py "def at(b):
+    r = subprocess.run(['/usr/bin/env', 'git', '--git-dir', ORIGIN, 'rev-parse', '-q', '--verify', 'refs/heads/' + b],
+                       capture_output=True, text=True)
+    return shown(r.stdout.strip()) if r.returncode == 0 else 'absent'
+j = job(); pi = j.get('pending_intent') or {}
+print('result', rows(), j['state'], pi.get('kind'), shown(pi.get('sha')), pi.get('branch'), at('feature/issue-7-x-2'), at('feature/issue-7-other'))"
+  case "$PH_CASE" in
+    moved) e2e_expect_line "result 40 waiting_operator push <H> feature/issue-7-x-2 absent absent" ;;
+    same) e2e_expect_line "result 40 41 21 gate None None None <H> absent" ;;
+  esac
   fe_art_state 7
 done
 fi
