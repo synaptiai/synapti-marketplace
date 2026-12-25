@@ -795,6 +795,26 @@ artifacts:
     protected or config-loading path'
   - as before; a submodule's own CLAUDE.md is named as a residual risk
   question_id: q-20261224T012200Z-72b909
+- type: escalation-asked
+  captured_at: '2026-12-24T12:42:23Z'
+  question_id: q-20261224T124220Z-3ac46d
+  blocking: soft
+  class: decision
+  command: /flow:start 358 (CI part 16 failure)
+  situation:
+  - 'Linux CI part 16 failed in S16 of e2e-factory-engine-schema: printf into grep
+    -q'
+  - grep exits at the first match
+  - printf gets a broken pipe
+  - and the runner's pipefail fails the check. Fixed in 11200838
+- type: escalation-resolved
+  captured_at: '2026-12-25T18:02:22Z'
+  escalation_field: options
+  outcome:
+  - Fix all 130 other sites in this PR with the same rewrite
+  - and add a check in an existing lint test that fails on any new pipe into grep
+    -q
+  question_id: q-20261224T124220Z-3ac46d
 ---
 
 ## Design
