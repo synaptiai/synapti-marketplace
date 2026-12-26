@@ -158,16 +158,17 @@ def _link_texts(fdir, main, tree):
 
 
 def _case_collisions(tree, at):
-    """Raises CannotCheck (cause git) when a symlink of a _tree result has
-    a name that folds together with another name the tree holds: another
-    entry, or a folder above an entry (or the reverse: a folder above the
-    link whose name folds onto another entry's). Which of the two a path
-    reaches differs by platform and file system: a case-insensitive
-    checkout keeps one of them, Linux keeps both. Names that fold together
-    with no link among them, such as two plain folders, pass. A tree that
-    holds a symlink and a name longer than MAX_PATH_BYTES, which no
-    checkout can create, raises CannotCheck too, which bounds the work. at
-    names the tree in the detail (B or H)."""
+    """Raises CannotCheck (cause git) when a name a _tree result holds
+    folds together with another of its names and a symlink is involved: a
+    symlink and another entry or a folder above one, or a folder above a
+    symlink and another entry. Which of the two a checkout keeps differs by
+    platform and file system: a case-insensitive checkout keeps one of
+    them, Linux keeps both. Names that fold together with no symlink among
+    them, such as two plain folders, pass, and so do two folders when one
+    of them holds a symlink, since a walk follows a link only by its exact
+    name (_walk). A tree that holds a symlink and a name longer than
+    MAX_PATH_BYTES, which no checkout can create, raises CannotCheck too,
+    which bounds the work. at names the tree in the detail (B or H)."""
     if not any(mode == _LINK for mode, _ in tree.values()):
         return
     names = {}
@@ -175,18 +176,22 @@ def _case_collisions(tree, at):
         if len(raw) > MAX_PATH_BYTES:
             raise _cannot(f"path_too_long at={at} {os.fsdecode(raw)[:120]!r} {len(raw)} bytes")
         rel = os.fsdecode(raw)
-        cut, kind = len(rel), ("link" if mode == _LINK else "entry")
+        link = mode == _LINK
+        cut, kind = len(rel), ("link" if link else "entry")
         while cut > 0:
             name = rel[:cut]
             kinds = names.setdefault(fold(name), {}).setdefault(name, set())
-            if kind == "folder" and kind in kinds:
-                # The folders above it are in names already.
+            if kind in kinds and kind in ("folder", "link_folder"):
+                # The folders above it hold this kind already.
                 break
             kinds.add(kind)
-            cut, kind = rel.rfind("/", 0, cut), "folder"
+            cut, kind = rel.rfind("/", 0, cut), ("link_folder" if link else "folder")
     for spelled in names.values():
-        kinds = set().union(*spelled.values())
-        if "link" in kinds and (len(spelled) > 1 or len(kinds) > 1):
+        leaves = [name for name, kinds in spelled.items() if kinds & {"link", "entry"}]
+        links = [name for name, kinds in spelled.items() if "link" in kinds]
+        holders = [name for name, kinds in spelled.items() if "link_folder" in kinds]
+        if (links and (len(spelled) > 1 or any(len(spelled[name]) > 1 for name in links))) or \
+                (holders and leaves):
             shown = " ".join(f"{name[:120]!r}:{'+'.join(sorted(k))}" for name, k in sorted(spelled.items()))
             raise _cannot(f"link_case_collision at={at} {shown}")
 
@@ -644,9 +649,9 @@ def protected_violations(fdir, job, paths, view, when, sets=ALL_SETS):
     another place outside (_reach); one that left at B and loops at H
     stays quiet. Its change is M. A submodule counts only at or above
     protected and config-loading paths. A symlink whose name folds together
-    with another name at B or at H, or that names a link only once folded
-    on a walk, a target longer than MAX_PATH_BYTES, or a walk that reaches
-    a longer path stop the check (protected_sets, _walk). Raises
+    with another name at B or at H (_case_collisions), a walk that names
+    a link only once folded, a target longer than MAX_PATH_BYTES, or a walk
+    that reaches a longer path stop the check (protected_sets, _walk). Raises
     CannotCheck when the check cannot run: never read as "no change"."""
     # The three moments the check runs at (design-step E-06). The tuple is a
     # comparison operand, the one form E-14's no-other-push pin allows here.
