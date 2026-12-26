@@ -832,6 +832,28 @@ artifacts:
   - Wait for the CI run on 1afa8ac3; if part 3 is over 30.5 minutes again
   - split e2e-factory-executors into two files
   question_id: q-20261226T150724Z-98ca5e
+- type: escalation-asked
+  captured_at: '2026-12-26T17:07:27Z'
+  question_id: q-20261226T170727Z-fdebf2
+  blocking: 'yes'
+  class: permission
+  command: flow:start
+  situation:
+  - 'Review of PR #389 has converged (round 5 found no P1 or P2)'
+  - CI passed within its time limits
+  - and no more plugin changes are planned. Section 6 run R1 is next
+  - bound to C15 = 167a10fe.
+- type: escalation-resolved
+  captured_at: '2026-12-26T17:08:47Z'
+  escalation_field: options
+  outcome:
+  - 'Run both now: flow-factory.sh probe --environment --only P15'
+  - 'and on the expected only_versions_moved refusal a full probe --environment (P3''s
+    origin part: git ls-remote'
+  - a shallow fetch and a git push --dry-run against the main checkout's origin; P7
+  - P11
+  - P15). No model cost.
+  question_id: q-20261226T170727Z-fdebf2
 ---
 
 ## Design
