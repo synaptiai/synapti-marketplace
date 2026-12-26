@@ -1721,7 +1721,8 @@ ga_setup ga-p43-case-collisions
 #   base-collision: B itself holds A -> p/q/r and a/f
 #   Controls, no link among the names: a case-only rename of a regular
 #   file, two plain folders that differ only in case, and with B holding
-#   A -> p/q/r a branch that adds z.txt: no finding.
+#   A -> p/q/r a branch that adds z.txt, or the two plain folders: no
+#   finding.
 e2e_describe "a link and a folder, or two links, whose names differ only in case, at H and at B; a target that names a link in another case; controls with no link among the names"
 read -r -d '' GA_CODE <<'PY' || true
 branch([('link', 'A', 'p/q/r'), ('file', 'a/f', 'hi\n'), ('link', 'l', 'a/../../x')])
@@ -1738,6 +1739,8 @@ check('p43-folders')
 base([('link', 'A', 'p/q/r')])
 branch([('file', 'z.txt', 'z\n')])
 check('p43-link-alone')
+branch([('file', 'Docs/x', 'x\n'), ('file', 'docs/y', 'y\n')])
+check('p43-folders-beside-link')
 branch([('file', 'a/f', 'hi\n')])
 check('p43-added-file')
 base([('file', 'a/f', 'hi\n')])
@@ -1752,6 +1755,7 @@ e2e_expect_out "p43-mismatch cannot git cannot_check link_case_mismatch "
 e2e_expect_line "p43-rename count 0"
 e2e_expect_line "p43-folders count 0"
 e2e_expect_line "p43-link-alone count 0"
+e2e_expect_line "p43-folders-beside-link count 0"
 e2e_expect_out "p43-added-file cannot git cannot_check link_case_collision "
 e2e_expect_out "p43-base-collision cannot git cannot_check link_case_collision "
 fi
