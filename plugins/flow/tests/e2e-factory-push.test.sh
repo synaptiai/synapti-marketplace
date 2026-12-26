@@ -2769,6 +2769,20 @@ fi
 #       another function) runs calls the scan never reads
 #   PP18 an argv with more readings than the scan keeps is cut short, so a
 #       reading past the cut is never checked
+#   PP19 a runner stored as self.<attr>, or handed to a function of another
+#       module (fissue.Permissions(self.gh, ...), fissue.read_issue(self.gh,
+#       ...)), runs calls the scan never reads
+#   PP20 a push defined as a git alias in the argv (-c alias.p=push p)
+#       passes, as a constant or as a value the scan cannot read
+#   PP21 a runner reached another way passes: an import alias (import
+#       subprocess as sp), os.posix_spawn, from os import execvp, getattr on
+#       subprocess or os, __import__, importlib.import_module, or asyncio's
+#       create_subprocess_*
+#   PP22 git run through a carrier program (env, timeout, nice, nohup,
+#       xargs, stdbuf, sudo, tools["timeout"]) or through sh -c passes, its
+#       argv never read
+#   PP23 a program call inside a lambda stops the scan with an error
+#       instead of failing it at the call's line
 #
 # The allowed list is design-step E-14's, reconciled with the "push"
 # constant reports of W2-1, W3-1, W3-2, W4-2, W5-1 and W6-1 (plan section
@@ -2821,8 +2835,38 @@ fi
 # push table (a module-level name of ALLOWED) or of a kind field anywhere in
 # a program argv fails in every place. A named wrapper or argv place that
 # allows nothing is stale, and so is a runner parameter no call hands a
-# wrapper. PU-PIN1, the shipped tree, is the must-pass control for every
-# allowed push site, wrapper, argv place and runner parameter.
+# wrapper.
+#
+# Runners reached in other ways (PP19 to PP23). subprocess and os are read
+# through every name the module imports them as, and through from os
+# import; os.posix_spawn and posix_spawnp take their argv as the second
+# argument. A runner parameter may be a class's __init__ (a runner handed
+# to the class), reached by keyword, through a module alias or from another
+# module; an __init__ that stores a runner parameter as self.<attr> makes
+# every self.<attr>(...) call in its class a program call of that form. An
+# attribute named for a named wrapper's last name, git or gh (self.gh), and
+# a runner parameter, read without being called, handed to a runner
+# parameter or stored that way, are runners held in a value; an attribute of
+# a name bound only to <parser>.parse_args(...) holds a command line's word,
+# not a runner. A lambda whose body runs a program holds a runner in a
+# value, and its parameter is a part the scan cannot read. getattr on
+# subprocess or os with a name that is not a constant or that names a
+# runner, __import__ and importlib.import_module of a module the scan does
+# not hold, and asyncio's create_subprocess_* are runners the scan cannot
+# read: each fails outside an "any" place, and an import also passes in a
+# place named in DYNAMIC_IMPORTS. A carrier program (CARRIERS: env, timeout,
+# nice, nohup, stdbuf, sudo and xargs, by name or by a tool table's key) is
+# skipped with its options and operands, and the argv is read from the
+# program it runs, which a constant, a call or a name must then name; git or
+# gh after xargs with no subcommand in the argv takes it from its input and
+# fails. sh, bash and the like with -c (alone or in a cluster such as -lc)
+# need a constant script, which the text rule reads. A -c or --config-env
+# value needs a constant key, and an alias.<name> value must be a constant;
+# the text rule reads the text after alias.<name>= (in Python and in the
+# scripts) as a command line that git and gh may stand before. A named
+# dynamic import that allows nothing is stale. PU-PIN1, the shipped tree, is
+# the must-pass control for every allowed push site, wrapper, argv place,
+# runner parameter and dynamic import.
 IFS= read -r -d '' PU_PIN_PY <<'PY' || true
 import ast, os, re, shlex, sys
 
@@ -2948,16 +2992,34 @@ def command_write(ws, bare=False):
     return any(p in PAIRS for p in zip(ws, ws[1:])) or any(t in w for w in ws for t in ("send-pack", "http-push"))
 
 
+# A git alias defined in a command line (git -c alias.<name>=<text>, or
+# --config-env): git-config(1) runs <text> as a git command, or as a shell
+# command when it starts with !.
+ALIAS = re.compile(r"(?i)alias\.[^=\s]*=")
+
+
+def alias_write(text):
+    """True when an alias defined in text runs a push: the text after
+    alias.<name>= is read as a command line that git and gh may stand
+    before."""
+    for m in ALIAS.finditer(text):
+        rest = text[m.end():].lstrip("!\"'")
+        ws = words(rest)
+        if ws and (ws[0] in EXACT or command_write(ws, bare=True)):
+            return True
+    return False
+
+
 def script_hit(body):
     """True when a script line (its continued lines joined) writes."""
-    return (any(t in body for t in SCRIPT_TEXT) or command_write(words(body))
+    return (any(t in body for t in SCRIPT_TEXT) or command_write(words(body)) or alias_write(body)
             or GH_WRITE.search(body) is not None or GRAPHQL.search(body) is not None)
 
 
 def flagged(text):
     first = text.split()[:1]
     return (text in EXACT or any(c in text for c in CONTAINS) or bool(first and first[0] in EXACT)
-            or command_write(words(text), bare=True)
+            or command_write(words(text), bare=True) or alias_write(text)
             or GH_WRITE.search(text) is not None or GRAPHQL.search(text) is not None)
 
 
@@ -3022,13 +3084,36 @@ def owner(node):
     return "<module>", None
 
 
+OS_RUNNERS = ("exec", "spawn", "system", "popen", "posix_spawn")
+
+
+def module_name(node):
+    """The module a name stands for through the import statements of the
+    module it sits in (import subprocess as sp: sp is subprocess), or the
+    name itself when no import binds it."""
+    if not isinstance(node, ast.Name):
+        return None
+    p = node
+    while not isinstance(p, ast.Module):
+        p = p.pu_parent
+    got = getattr(p, "pu_modules", None)
+    if got is None:
+        got = {}
+        for n in ast.walk(p):
+            if isinstance(n, ast.Import):
+                for a in n.names:
+                    got[a.asname or a.name.split(".")[0]] = a.name.split(".")[0]
+        p.pu_modules = got
+    return got.get(node.id, node.id)
+
+
 def runs_program(call):
     f = call.func
     if isinstance(f, ast.Attribute):
-        if isinstance(f.value, ast.Name) and f.value.id == "subprocess":
+        mod = module_name(f.value)
+        if mod == "subprocess":
             return True
-        if isinstance(f.value, ast.Name) and f.value.id == "os" \
-                and f.attr.startswith(("exec", "spawn", "system", "popen")):
+        if mod == "os" and f.attr.startswith(OS_RUNNERS):
             return True
         return f.attr in PROGRAM_ATTRS
     return isinstance(f, ast.Name) and f.id in PROGRAM_NAMES
@@ -3161,6 +3246,9 @@ ARGV_PLACES = [
     ("_flow_factory.py", "classify_git_call", "guard: git reads with the global options its parser took from "
      "the inspected call, which end at the first word that is not an option"),
     ("_flow_factory.py", "gh_stub", "the probe's gh stub: runs jq, a parameter, with a filter"),
+    ("_flow_factory.py", "launch_model_run", "runs claude, the command build_command() builds, under timeout"),
+    ("_flow_factory.py", "p16_baselines", "probe P16: runs, under bash -c, the probe's command table "
+     "(p16_commands() and the two built beside it), whose text the text rule reads"),
     ("_flow_factory.py", "p15_job_clone", "probe P15: its literal git steps, SIDE replaced by the side commit"),
     ("_flow_factory_github.py", "_run_answer", "runs a recorded GitHub write literal that check_item checked (E-14)"),
     ("_flow_factory_launch.py", "_spawn", "execs the recorded Python interpreter, a parameter, on the launcher"),
@@ -3175,7 +3263,22 @@ RUNNER_PARAMS = [
     # file, qualified name, parameter, form, reason
     ("_flow_factory_launch.py", "Launcher._read_back", "g", "git",
      "receives Launcher._record_verdict.g, git_bytes() in the job clone"),
+    ("_flow_factory_issue.py", "Permissions.__init__", "gh", "gh",
+     "receives Pass.gh, the next pass's gh read, and stores it as self.gh"),
+    ("_flow_factory_issue.py", "read_issue", "gh", "gh", "receives Pass.gh for one issue's reads"),
+    ("_flow_factory_issue.py", "read_unjobbed", "gh", "gh", "receives Pass.gh for one issue's reads"),
+    ("_flow_factory_issue.py", "_pages", "gh", "gh", "receives read_issue's, read_unjobbed's or self.gh: all pages of one read"),
+    ("_flow_factory_issue.py", "_api", "gh", "gh", "receives read_issue's or read_unjobbed's gh: one API read"),
+    ("_flow_factory_issue.py", "_edits", "gh", "gh", "receives read_issue's gh: the GraphQL edit history reads"),
 ]
+# Calls that import a module by a name the scan cannot read. Each holds
+# such a call, or it is stale.
+DYNAMIC_IMPORTS = [
+    # file, qualified name, reason
+    ("_flow_factory.py", "main", "imports the engine module the dispatch table names; every "
+     "_flow_factory*.py module is a root of the scan"),
+]
+IMPORT_NAMES = {(f, n) for f, n, _ in DYNAMIC_IMPORTS}
 RUNNER_FORMS = {(f, n, p): form for f, n, p, form, _ in RUNNER_PARAMS}
 SUB = "a git or gh subcommand the scan cannot read as a constant"
 WRAPPED = {(f, n, p): form for f, n, p, form, _ in WRAPPERS}
@@ -3191,10 +3294,12 @@ class Unknown:
 
 
 def qualname(fn):
-    names, p = [fn.name], getattr(fn, "pu_parent", None)
+    """The dotted name of a function, class or lambda (<lambda>) and of
+    those around it."""
+    names, p = [getattr(fn, "name", "<lambda>")], getattr(fn, "pu_parent", None)
     while p is not None and not isinstance(p, ast.Module):
-        if isinstance(p, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names.append(p.name)
+        if isinstance(p, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            names.append(getattr(p, "name", "<lambda>"))
         p = getattr(p, "pu_parent", None)
     return ".".join(reversed(names))
 
@@ -3309,8 +3414,7 @@ def scope_index(scope):
                         rec(x.id)[1] = True
         elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             rec(n.name)[1] = True
-            if not isinstance(n, ast.ClassDef):
-                targets.setdefault(n.name, ("def", n))
+            targets.setdefault(n.name, ("class" if isinstance(n, ast.ClassDef) else "def", n))
     # Changes made anywhere below the scope, in a function inside it too (a
     # closure, or one that declares the name nonlocal or global): a method
     # call on the name other than append and extend, which add to its end,
@@ -3484,8 +3588,8 @@ class Argv:
             if name not in scope_index(sc):
                 continue
             t = sc.pu_targets.get(name)
-            if t is not None and t[0] == "def":
-                return ("def", qualname(t[1]))
+            if t is not None and t[0] in ("def", "class"):
+                return (t[0], qualname(t[1]))
             if t is not None:
                 return t
             return ("value", bindings(sc, name)[0])
@@ -3503,6 +3607,11 @@ class Argv:
             return "git", self.positional(call, 1, "args")
         here = self.mod + ".py"
         w = None
+        osfn = None
+        if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id == "self":
+            form = stored_runners(here, f).get(f.attr)
+            if form is not None:
+                return form, self.positional(call, 0, "args")
         if isinstance(f, ast.Name):
             t = self.name_target(call)
             for sc in scopes(f):
@@ -3518,15 +3627,19 @@ class Argv:
             elif t[0] == "import":
                 if t[1] == "subprocess":
                     return "argv", self.positional(call, 0, "args")
+                if t[1] == "os" and t[2].startswith(OS_RUNNERS):
+                    osfn = t[2]
                 if t[1] in self.trees:
                     w = (t[1] + ".py", t[2])
                     if w not in WRAPPER_NAMES:
                         return None
             elif t[0] == "value":
-                if not any(isinstance(v, ast.Attribute) and isinstance(v.value, ast.Name)
-                           and v.value.id in ("subprocess", "os") for v in t[1]):
+                if not any(isinstance(v, ast.Attribute) and module_name(v.value) in ("subprocess", "os")
+                           for v in t[1]):
                     return None
         elif isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name):
+            if module_name(f.value) == "os":
+                osfn = f.attr
             if f.value.id in self.aliases and self.aliases[f.value.id] in self.trees:
                 w = (self.aliases[f.value.id] + ".py", f.attr)
                 if w not in WRAPPER_NAMES:
@@ -3539,9 +3652,14 @@ class Argv:
             for (fq, q, p), form in WRAPPED.items():
                 if (fq, q) == w:
                     return form, self.argument(call, w, p)
-        if not runs_program(call):
+        if osfn is not None and osfn.startswith(OS_RUNNERS):
+            name = osfn
+        elif not runs_program(call):
             return None
-        if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id == "os":
+        if osfn is not None and osfn.startswith(OS_RUNNERS):
+            if name.startswith("posix_spawn"):
+                # posix_spawn(path, argv, env): the argv is the second argument.
+                return "argv", self.positional(call, 1, "argv") or call
             if name.startswith(("execl", "spawnl")):
                 start = 1 if name.startswith("exec") else 2
                 return "argv", ast.List(elts=call.args[start:], ctx=ast.Load())
@@ -3635,30 +3753,180 @@ def program_name(node):
     return None
 
 
-def subcommands(av, form, seq):
+# Programs that run the program named after their own options and operands:
+# per carrier, its options that take the next word as their value, and the
+# operands it reads before the program (timeout's duration). env also skips
+# NAME=VALUE words; xargs adds the words it reads to the command it runs.
+CARRIERS = {
+    "env": ({"-u", "--unset", "-C", "--chdir"}, 0),
+    "timeout": ({"-s", "--signal", "-k", "--kill-after"}, 1),
+    "nice": ({"-n", "--adjustment"}, 0),
+    "nohup": (set(), 0),
+    "stdbuf": ({"-i", "-o", "-e", "--input", "--output", "--error"}, 0),
+    "sudo": ({"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T", "--user", "--group", "--close-from",
+              "--chdir", "--host", "--prompt", "--role", "--type", "--other-user", "--command-timeout"}, 0),
+    "xargs": ({"-I", "-L", "-n", "-P", "-s", "-d", "-E", "-a", "-R", "-S", "--arg-file", "--delimiter", "--eof",
+               "--max-lines", "--max-args", "--max-procs", "--max-chars", "--process-slot-var"}, 0),
+}
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
+ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def lead_text(e):
+    """(text, whole) of an argv element: a str or bytes constant's text and
+    True; the constant start of an f-string or of a + join and False; or
+    (None, False)."""
+    if isinstance(e, ast.Constant) and isinstance(e.value, (str, bytes)):
+        return word(e), True
+    if isinstance(e, ast.JoinedStr) and e.values and isinstance(e.values[0], ast.Constant):
+        return e.values[0].value, False
+    if isinstance(e, ast.BinOp) and isinstance(e.op, ast.Add):
+        text, _ = lead_text(e.left)
+        return text, False
+    return None, False
+
+
+def base_name(n):
+    return n.rsplit("/", 1)[-1].lower() if n is not None else None
+
+
+def read_on(av, item):
+    """An argv element, a name read on to the constant it is bound to once."""
+    node = raw(item)
+    if isinstance(node, ast.Name):
+        got = av.element(item)
+        return got if isinstance(got, ast.Constant) else node
+    return node
+
+
+def skip_carrier(av, seq, k, carrier):
+    """The index of the program a carrier runs, from k on, or (None, the
+    element the scan cannot read past)."""
+    takes, operands = CARRIERS[carrier]
+    while k < len(seq):
+        if isinstance(seq[k], Unknown):
+            return None, seq[k]
+        node = read_on(av, seq[k])
+        text, whole = lead_text(node)
+        if text is None or not text.startswith("-") or text == "-":
+            break
+        k += 1
+        if text == "--":
+            break
+        if whole and text in takes:
+            k += 1
+    while carrier == "env" and k < len(seq) and not isinstance(seq[k], Unknown):
+        node = read_on(av, seq[k])
+        text, _ = lead_text(node)
+        if text is None or not ASSIGN.match(text):
+            break
+        k += 1
+    for _ in range(operands):
+        if k < len(seq) and isinstance(seq[k], Unknown):
+            return None, seq[k]
+        k += 1
+    return k, None
+
+
+def shell_script(av, seq, k):
+    """The script element of sh -c (or a cluster holding c, such as -lc)
+    that the scan cannot read as a constant; a constant script is read by
+    the text rule, and a shell with no -c runs a file."""
+    seen_c = False
+    while k < len(seq):
+        if isinstance(seq[k], Unknown):
+            return [seq[k]]
+        e = av.element(seq[k])
+        text = word(e) if isinstance(e, ast.Constant) else None
+        if text is not None and text.startswith("-") and not text.startswith("--") and len(text) > 1:
+            seen_c = seen_c or "c" in text[1:]
+            k += 1
+            continue
+        if text is not None and text.startswith("--"):
+            k += 1
+            continue
+        if not seen_c:
+            return []
+        return [] if isinstance(e, ast.Constant) else [e]
+    return []
+
+
+def program_at(av, seq, k, whole):
+    """(index of the word after the program, form, findings): the program
+    an argv runs, read past carrier programs. The first program is read as
+    git when nothing names it; one after a carrier must be named."""
+    top, xargs = True, False
+    while True:
+        if k >= len(seq):
+            return k, None, [], xargs
+        if isinstance(seq[k], Unknown):
+            return k, None, [seq[k]], xargs  # the argv cannot be read from here
+        names = [program_name(v) for v in av.program_values(seq[k])]
+        carrier = next((base_name(n) for n in names if base_name(n) in CARRIERS), None)
+        if carrier is not None:
+            xargs = xargs or carrier == "xargs"
+            nxt, bad = skip_carrier(av, seq, k + 1, carrier)
+            if bad is not None:
+                return k, None, [bad], xargs
+            k, top = nxt, False
+            continue
+        if any(base_name(n) in SHELLS for n in names):
+            return k, None, shell_script(av, seq, k + 1), xargs
+        if any(n is not None and program(n, "gh") for n in names):
+            return k + 1, "gh", [], xargs
+        if any(n is not None and program(n, "git") for n in names) or (top and None in names):
+            return k + 1, "git", [], xargs  # git, or a first program the scan cannot name
+        if None in names:
+            return k, None, [Unknown(seq[k][1] if isinstance(seq[k], tuple) else seq[k])], xargs
+        return k, None, [], xargs  # every value names another program
+
+
+def config_values(av, seq, i, j):
+    """The -c and --config-env values between i and j that the scan cannot
+    read: a value whose key is not a constant, or an alias value that is not
+    a constant (git-config(1): alias.<name> names a command). A constant
+    value is read by the text rule."""
+    out = []
+    while i < j:
+        e = raw(seq[i])
+        if isinstance(e, ast.Constant) and isinstance(e.value, (str, bytes)) \
+                and word(e) in ("-c", "--config-env") and i + 1 < len(seq):
+            v = seq[i + 1]
+            got = v if isinstance(v, Unknown) else av.element(v)
+            if isinstance(got, Unknown):
+                node = raw(v) if not isinstance(v, Unknown) else None
+                text, _ = lead_text(node) if node is not None else (None, False)
+                if text is None or "=" not in text or text.split("=", 1)[0].lower().startswith("alias."):
+                    out.append(got)
+            i += 2
+            continue
+        i += 1
+    return out
+
+
+def subcommands(av, form, seq, whole=None):
     """The elements of one argv alternative that must be constants: git's
-    subcommand after its global options, gh's first word after its options
-    (and its second when the first is pr or repo); for an argv form, the
-    program first, read as git unless it is a constant or a call naming
-    another program."""
+    subcommand after its global options (and every -c value it cannot read,
+    config_values), gh's first word after its options (and its second when
+    the first is pr or repo); for an argv form, the program first, read past
+    carrier programs and as git unless something names another program."""
     i = 0
+    xargs = False
     if form == "argv":
         if not seq:
             return []
-        if isinstance(seq[0], Unknown):
-            return seq[:1]  # the argv itself cannot be read
-        names = [program_name(v) for v in av.program_values(seq[0])]
-        if any(n is not None and program(n, "gh") for n in names):
-            form = "gh"
-        elif any(n is None or program(n, "git") for n in names):
-            form = "git"  # git, or a program the scan cannot name
-        else:
-            return []  # every value names another program
-        i = 1
+        i, form, out, xargs = program_at(av, seq, 0, whole)
+        if form is None:
+            return out
     if form == "git":
         j = skip_nodes(seq, i, GIT_OPTION_ARG)
-        return seq[j:j + 1]
+        out = config_values(av, seq, i, j)
+        if xargs and j >= len(seq):
+            return out + [Unknown(whole if whole is not None else raw(seq[0]))]
+        return out + seq[j:j + 1]
     j = skip_nodes(seq, i, GH_OPTION_ARG)
+    if xargs and j >= len(seq):
+        return [Unknown(whole if whole is not None else raw(seq[0]))]
     out = seq[j:j + 1]
     if out and isinstance(raw(out[0]), ast.Constant) and word(raw(out[0])) in ("pr", "repo"):
         k = skip_nodes(seq, j + 1, GH_OPTION_ARG)
@@ -3678,51 +3946,233 @@ def inside(node, call):
 RUNNERS = {"run", "call", "Popen", "check_call", "check_output", "getoutput", "getstatusoutput"}
 
 
-def runner_param(av, node):
-    """The RUNNER_PARAMS key a node is handed to, as a positional argument
-    of a call to that function in the same module, or None."""
-    p = getattr(node, "pu_parent", None)
-    if not isinstance(p, ast.Call) or node not in p.args:
+def callee(av, call):
+    """(file, qualified name, function node, whether its first parameter is
+    self and not passed) of the function a call reaches: a
+    function or class of this module (a class through its __init__), one
+    imported from a scanned module, <alias>.<name> of a scanned module, or
+    self.<method> of the class the call sits in; None otherwise."""
+    f = call.func
+    here = av.mod + ".py"
+    got = None
+    if isinstance(f, ast.Name):
+        t = av.name_target(call)
+        if t[0] in ("def", "class"):
+            got = (here, t[1])
+        elif t[0] == "import" and t[1] in av.trees:
+            got = (t[1] + ".py", t[2])
+    elif isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name):
+        mod = av.aliases.get(f.value.id)
+        if f.value.id != "self" and mod in av.trees:
+            got = (mod + ".py", f.attr)
+        elif f.value.id == "self" and class_of(call) is not None:
+            got = (here, qualname(class_of(call)) + "." + f.attr)
+    if got is None:
         return None
-    name = Argv.callee_name(p)
-    for (fq, q, param) in RUNNER_FORMS:
-        if fq != av.mod + ".py" or q.rsplit(".", 1)[-1] != name:
+    fq, q = got
+    tree = av.trees[fq[:-3]]
+    for n in ast.walk(tree):
+        if not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             continue
-        for n in ast.walk(av.tree):
-            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and qualname(n) == q:
-                names = [a.arg for a in n.args.posonlyargs + n.args.args]
-                if names and names[0] == "self" and isinstance(p.func, ast.Attribute):
-                    names = names[1:]
-                if param in names and p.args.index(node) == names.index(param):
-                    return fq, q, param
+        name = qualname(n)
+        if name == q:
+            if isinstance(n, ast.ClassDef):
+                init = next((b for b in n.body if isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef))
+                             and b.name == "__init__"), None)
+                return (fq, name + ".__init__", init, True) if init is not None else None
+            return fq, name, n, isinstance(f, ast.Attribute) and f.value.id == "self"
     return None
+
+
+def runner_param(av, node):
+    """The RUNNER_PARAMS key a node is handed to, as an argument of a call
+    to that function (or class), or None."""
+    p = getattr(node, "pu_parent", None)
+    if isinstance(p, ast.keyword):
+        kw, p = p.arg, getattr(p, "pu_parent", None)
+        if not isinstance(p, ast.Call):
+            return None
+    elif isinstance(p, ast.Call) and node in p.args:
+        kw = None
+    else:
+        return None
+    got = callee(av, p)
+    if got is None:
+        return None
+    fq, q, fn, drop = got
+    names = [a.arg for a in fn.args.posonlyargs + fn.args.args]
+    if drop and names and names[0] in ("self", "cls"):
+        names = names[1:]
+    param = kw if kw is not None else (names[p.args.index(node)] if p.args.index(node) < len(names) else None)
+    if (fq, q, param) in RUNNER_FORMS:
+        return fq, q, param
+    return None
+
+
+def runner_param_name(av, node):
+    """The RUNNER_PARAMS key of a name that is a runner parameter of the
+    function it is read in, or None."""
+    if not isinstance(node, ast.Name):
+        return None
+    for sc in scopes(node):
+        if isinstance(sc, (ast.Module, ast.Lambda)):
+            continue
+        if node.id in params(sc):
+            key = (av.mod + ".py", qualname(sc), node.id)
+            return key if key in RUNNER_FORMS else None
+    return None
+
+
+def class_of(node):
+    p = getattr(node, "pu_parent", None)
+    while p is not None and not isinstance(p, ast.ClassDef):
+        p = getattr(p, "pu_parent", None)
+    return p
+
+
+def stored_runners(here, node):
+    """{attribute: form} of the runner parameters the __init__ of the class
+    node sits in stores as self.<attribute>; a call self.<attribute>(...)
+    anywhere in the class runs that runner."""
+    cls = class_of(node)
+    if cls is None:
+        return {}
+    got = getattr(cls, "pu_stored", None)
+    if got is not None:
+        return got
+    got = {}
+    init = next((b for b in cls.body if isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef))
+                 and b.name == "__init__"), None)
+    if init is not None:
+        for n in ast.walk(init):
+            for attr, value in stored_pairs(n):
+                if isinstance(value, ast.Name):
+                    form = RUNNER_FORMS.get((here, qualname(init), value.id))
+                    if form is not None:
+                        got[attr] = form
+    cls.pu_stored = got
+    return got
+
+
+def stored_pairs(n):
+    """(attribute, value) for each self.<attribute> an assignment stores,
+    pairing a tuple of targets with a tuple of values of the same length."""
+    if not isinstance(n, ast.Assign):
+        return []
+    out = []
+    for t in n.targets:
+        if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == "self":
+            out.append((t.attr, n.value))
+        elif isinstance(t, ast.Tuple) and isinstance(n.value, ast.Tuple) and len(t.elts) == len(n.value.elts):
+            for a, v in zip(t.elts, n.value.elts):
+                if isinstance(a, ast.Attribute) and isinstance(a.value, ast.Name) and a.value.id == "self":
+                    out.append((a.attr, v))
+    return out
+
+
+def stored_by_init(av, node):
+    """True when node, a runner parameter of an __init__, is stored there
+    as self.<attribute>."""
+    key = runner_param_name(av, node)
+    if key is None or not key[1].endswith(".__init__"):
+        return False
+    p = node.pu_parent
+    a = p.pu_parent if isinstance(p, ast.Tuple) else p
+    return any(v is node for _, v in stored_pairs(a))
 
 
 def runner_reference(av, node):
     """True when node names a program runner without calling it: a named
     wrapper or git_argv, subprocess's runners, os.exec*, os.spawn*,
-    os.system, os.popen and os.posix_spawn*."""
+    os.system, os.popen and os.posix_spawn* (through any name the module
+    imports subprocess or os as), asyncio's create_subprocess_*,
+    importlib.import_module, an attribute whose name is a named wrapper's
+    last name, git or gh (self.gh), and a runner parameter."""
     p = getattr(node, "pu_parent", None)
     if isinstance(p, ast.Call) and p.func is node:
         return False
-    if runner_param(av, node) is not None:
+    if runner_param(av, node) is not None or stored_by_init(av, node):
         return False
-    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-        base, attr = node.value.id, node.attr
-        if base == "subprocess":
-            return attr in RUNNERS
-        if base == "os":
-            return attr.startswith(("exec", "spawn", "system", "popen", "posix_spawn"))
-        mod = av.aliases.get(base)
-        return mod in av.trees and ((mod + ".py", attr) in WRAPPER_NAMES or attr == "git_argv")
+    if isinstance(node, ast.Attribute):
+        if not isinstance(node.ctx, ast.Load):
+            return False
+        attr = node.attr
+        if isinstance(node.value, ast.Name):
+            mod = module_name(node.value)
+            if mod == "subprocess":
+                return attr in RUNNERS
+            if mod == "os":
+                return attr.startswith(OS_RUNNERS)
+            if mod == "asyncio":
+                return attr.startswith("create_subprocess")
+            if mod == "importlib":
+                return attr == "import_module"
+            alias = av.aliases.get(node.value.id)
+            if alias in av.trees:
+                return (alias + ".py", attr) in WRAPPER_NAMES or attr == "git_argv"
+            if parsed_args(av, node.value):
+                return False
+        return attr in RUNNER_ATTRS
     if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+        if runner_param_name(av, node) is not None:
+            return True
         t = av.name_target(node)
         if t[0] == "def":
             return (av.mod + ".py", t[1]) in WRAPPER_NAMES or node.id == "git_argv"
         if t[0] == "import":
             return (t[1] == "subprocess" and t[2] in RUNNERS) \
+                or (t[1] == "os" and t[2].startswith(OS_RUNNERS)) \
+                or (t[1] == "asyncio" and t[2].startswith("create_subprocess")) \
+                or (t[1] == "importlib" and t[2] == "import_module") \
                 or (t[1] in av.trees and ((t[1] + ".py", t[2]) in WRAPPER_NAMES or t[2] == "git_argv"))
+        if t[0] == "free":
+            return node.id == "__import__"
     return False
+
+
+def parsed_args(av, name):
+    """True when a name is bound, every time, to <parser>.parse_args(...):
+    its attributes hold the command line's words, not runners."""
+    got = av.resolve(name)
+    if isinstance(got, Unknown):
+        return False
+    values, tail = got
+    return bool(values) and not tail and all(
+        isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute) and v.func.attr == "parse_args"
+        for v in values)
+
+
+UNREAD = "a program runner the scan cannot read"
+
+
+def dynamic_runner(av, call):
+    """The node to show when a call gives a runner the scan cannot read:
+    getattr on subprocess or os with a name that is not a constant or that
+    names a runner; __import__ or importlib.import_module of a module that
+    is not scanned; asyncio's create_subprocess_*. None otherwise."""
+    f = call.func
+    t = av.name_target(call) if isinstance(f, ast.Name) else None
+    if isinstance(f, ast.Name) and f.id == "getattr" and t == ("free",) and len(call.args) >= 2:
+        mod = module_name(call.args[0])
+        if mod not in ("subprocess", "os"):
+            return None
+        a = call.args[1]
+        if not (isinstance(a, ast.Constant) and isinstance(a.value, str)):
+            return call
+        return call if (mod == "subprocess" and a.value in RUNNERS) or (mod == "os" and a.value.startswith(OS_RUNNERS)) \
+            else None
+    imp = (isinstance(f, ast.Name) and ((f.id == "__import__" and t == ("free",))
+                                        or (t is not None and t[:1] == ("import",) and t[1:] == ("importlib", "import_module")))) \
+        or (isinstance(f, ast.Attribute) and f.attr == "import_module" and module_name(f.value) == "importlib")
+    if imp:
+        a = call.args[0] if call.args else None
+        if isinstance(a, ast.Constant) and isinstance(a.value, str) and a.value in av.trees:
+            return None
+        return call
+    if (isinstance(f, ast.Attribute) and module_name(f.value) == "asyncio" and f.attr.startswith("create_subprocess")) \
+            or (t is not None and t[:2] == ("import", "asyncio") and t[2].startswith("create_subprocess")):
+        return f
+    return None
 
 
 def argv_findings(trees, sources):
@@ -3743,7 +4193,11 @@ def argv_findings(trees, sources):
             if isinstance(call, (ast.Name, ast.Attribute)) and runner_param(av, call) is not None:
                 out.append((f, call.lineno, owner(call)[0], "", "", ("runner",) + runner_param(av, call)))
                 continue
-            if isinstance(call, (ast.Name, ast.Attribute)) and runner_reference(av, call):
+            held = isinstance(call, (ast.Name, ast.Attribute)) and runner_reference(av, call)
+            if isinstance(call, ast.Lambda):
+                held = any(isinstance(c, ast.Call) and (av.program_argv(c) is not None or dynamic_runner(av, c))
+                           for c in ast.walk(call.body))
+            if held:
                 name = owner(call)[0]
                 parts = name.split(".")
                 if not any(KIND.get((f, ".".join(parts[:k]))) == "any" for k in range(1, len(parts) + 1)):
@@ -3751,6 +4205,18 @@ def argv_findings(trees, sources):
                     out.append((f, call.lineno, name, shown, "a program runner held in a value", None))
                 continue
             if not isinstance(call, ast.Call):
+                continue
+            dyn = dynamic_runner(av, call)
+            if dyn is not None:
+                name = owner(call)[0]
+                parts = name.split(".")
+                used = None
+                if any(KIND.get((f, ".".join(parts[:k]))) == "any" for k in range(1, len(parts) + 1)):
+                    used = ("any", f, name)
+                elif (f, name) in IMPORT_NAMES and dyn is call and Argv.callee_name(call) != "getattr":
+                    used = ("import", f, name)
+                shown = ast.get_source_segment(src, dyn) or ast.unparse(dyn)
+                out.append((f, call.lineno, name, shown, UNREAD, used))
                 continue
             got = av.program_argv(call)
             if got is None or got[1] is None:
@@ -3764,7 +4230,7 @@ def argv_findings(trees, sources):
                 bad.append((Unknown(node), SUB))
             else:
                 for alt in av.seq(node):
-                    for e in subcommands(av, form, alt):
+                    for e in subcommands(av, form, alt, node):
                         e = av.element(e)
                         # A constant read through a name is flagged where it
                         # is written, or is a push table read, below.
@@ -3809,6 +4275,9 @@ def argv_findings(trees, sources):
 
 WRAPPER_NAMES = {(f, n) for f, n, _, _, _ in WRAPPERS}
 ARGV_NAMES = {(f, n) for f, n, _ in ARGV_PLACES}
+# An attribute with one of these names, read without being called, holds a
+# runner: a named wrapper's last name (self.gh, self._run), git or gh.
+RUNNER_ATTRS = {n.rsplit(".", 1)[-1] for _, n, _, _, _ in WRAPPERS} | {"git", "gh"}
 
 
 def scripts(trees):
@@ -3879,6 +4348,9 @@ def main():
     for f, name, p, _, _ in RUNNER_PARAMS:
         if ("runner", f, name, p) not in used:
             bad.append(f"STALE bin/{f} {name}: a named runner parameter, but no call hands {p} a wrapper")
+    for f, name, _ in DYNAMIC_IMPORTS:
+        if ("import", f, name) not in used:
+            bad.append(f"STALE bin/{f} {name}: a named dynamic import, but no call in it needs one")
     for s in named:
         path = os.path.join(BIN, s)
         if not os.path.isfile(path):
@@ -4503,6 +4975,222 @@ cmd = [git] + t + c1 + c2 + c3 + c4 + c5 + c6
 ff.run_cmd(cmd, d, env)'
 pu_pin_scan
 pu_pin_fails "FINDING bin/_flow_factory_next.py:$((PU_LINE + 7)) cmd_next [git] + t + c1 + c2 + c3 + c4 + c5 + c6: $_pu_sub"
+fi
+
+# The messages of PU-PIN20 to PU-PIN24, as the header's argv rule states them.
+_pu_runner="a program runner held in a value"
+_pu_unread="a program runner the scan cannot read"
+
+# pu_pin_case <file> <qualified name> <code> <expected line> — the copy's
+# file put back to the shipped one, <code> inserted first in that function,
+# the scan run, and <expected line> (with @L@ replaced by the inserted line,
+# and @L1@ by the line after it) among its findings.
+pu_pin_case() {
+  pu_pin_restore "bin/$1"
+  pu_pin_insert "$1" "$2" "$3" || return 1
+  pu_pin_scan
+  local want=${4//@L1@/$((PU_LINE + 1))}
+  pu_pin_fails "${want//@L@/$PU_LINE}"
+}
+
+# pu_pin_passes <file> <qualified name> <code> — the same, and the scan
+# passes.
+pu_pin_passes() {
+  pu_pin_restore "bin/$1"
+  pu_pin_insert "$1" "$2" "$3" || return 1
+  pu_pin_scan
+  e2e_expect_equal 0 "$E2E_RC" "the scan's exit status"
+  e2e_expect_line "result: pass"
+}
+
+if pu_run PU-PIN20; then
+_flow_test_begin "factory push pin: a runner stored as self.gh or handed to another module's function is read where it is called (PU-PIN20)"
+# Source: review round 3 finding r3-pin-held-self-gh on PR #389 (its failing
+# inputs: self.gh(['pr', 'mer' + 'ge', '1']) first in Permissions._read and
+# gh(['pr', job['verb'], str(n)]) first in read_issue, each a built gh
+# subcommand the scan passed) and the argv rule in this block's header (PP17,
+# PP19): a runner stored by __init__ as self.<attr> is called as that runner,
+# each receiver of a wrapper is a runner parameter, and a runner held in any
+# other value, or handed to a function that is not a runner parameter,
+# fails. The receivers of the shipped tree are fissue.Permissions.__init__,
+# read_issue, read_unjobbed, _pages, _api and _edits, each taking gh.
+pu_pin_new pu-pin20-self-gh "first in the named function: (a) self.gh(['pr', 'mer' + 'ge', '1']) in Permissions._read, (b) gh(['pr', job['verb'], str(n)]) in read_issue, (c) gh(['pr', path, '1']) in _pages, (d) gh(['pr', verb, '1']) in _edits -> the subcommand; (e) h = self.gh in Pass.counts, (f) h = self.gh in Permissions.of, (g) g2 = gh in read_issue, (h) fissue.creation_conditions(self.gh, None) in Pass.counts -> a runner held in a value; (i) def read_unjobbed( renamed def read_unjobbed_gone( -> its runner parameter gh is stale, and the self.gh that _flow_factory_next.py hands to fissue.read_unjobbed is a runner held in a value"
+pu_pin_copy
+pu_pin_case _flow_factory_issue.py Permissions._read "self.gh(['pr', 'mer' + 'ge', '1'])" \
+  "FINDING bin/_flow_factory_issue.py:@L@ Permissions._read 'mer' + 'ge': $_pu_sub"
+pu_pin_case _flow_factory_issue.py read_issue "gh(['pr', job['verb'], str(n)])" \
+  "FINDING bin/_flow_factory_issue.py:@L@ read_issue job['verb']: $_pu_sub"
+pu_pin_case _flow_factory_issue.py _pages "gh(['pr', path, '1'])" \
+  "FINDING bin/_flow_factory_issue.py:@L@ _pages path: $_pu_sub"
+pu_pin_case _flow_factory_issue.py _edits "gh(['pr', verb, '1'])" \
+  "FINDING bin/_flow_factory_issue.py:@L@ _edits verb: $_pu_sub"
+pu_pin_case _flow_factory_next.py Pass.counts "h = self.gh" \
+  "FINDING bin/_flow_factory_next.py:@L@ Pass.counts self.gh: $_pu_runner"
+pu_pin_case _flow_factory_issue.py Permissions.of "h = self.gh" \
+  "FINDING bin/_flow_factory_issue.py:@L@ Permissions.of self.gh: $_pu_runner"
+pu_pin_case _flow_factory_issue.py read_issue "g2 = gh" \
+  "FINDING bin/_flow_factory_issue.py:@L@ read_issue gh: $_pu_runner"
+pu_pin_case _flow_factory_next.py Pass.counts "fissue.creation_conditions(self.gh, None)" \
+  "FINDING bin/_flow_factory_next.py:@L@ Pass.counts self.gh: $_pu_runner"
+pu_pin_restore bin/_flow_factory_next.py
+pu_pin_restore bin/_flow_factory_issue.py
+"$(fe_python)" -I - "$E2E_ACTIVE_PLUGIN/bin/_flow_factory_issue.py" <<'PY' || _flow_assert_fail "$E2E_NAME: cannot rename read_unjobbed"
+import sys
+p = sys.argv[1]
+t = open(p, encoding="utf-8").read()
+assert t.count("def read_unjobbed(") == 1
+open(p, "w", encoding="utf-8").write(t.replace("def read_unjobbed(", "def read_unjobbed_gone("))
+PY
+printf 'plugin for this case: bin/_flow_factory_issue.py with def read_unjobbed( renamed def read_unjobbed_gone(\n' | _e2e_art
+_pu_n=$(/usr/bin/grep -n 'fissue.read_unjobbed(self.gh' "$E2E_PLUGIN_DIR/bin/_flow_factory_next.py" | cut -d: -f1)
+pu_pin_scan
+pu_pin_fails "STALE bin/_flow_factory_issue.py read_unjobbed: a named runner parameter, but no call hands gh a wrapper"
+case "$E2E_OUT" in
+  *"FINDING bin/_flow_factory_next.py:$_pu_n "*" self.gh: $_pu_runner"*)
+    _e2e_result pass "self.gh handed to fissue.read_unjobbed at line $_pu_n is a runner held in a value" ;;
+  *) _e2e_result fail "self.gh handed to fissue.read_unjobbed at line $_pu_n is a runner held in a value" ;;
+esac
+fi
+
+if pu_run PU-PIN21; then
+_flow_test_begin "factory push pin: a push defined as a git alias in the argv fails (PU-PIN21)"
+# Source: review round 3 finding r3-pin-git-alias-option on PR #389 (its
+# failing input git(fdir, ['-c', 'alias.publish=push', 'publish', 'origin',
+# 'HEAD']), which the scan passed) and git-config(1): alias.<name> names a
+# command, and a value starting with ! runs a shell command. The header's
+# text rule reads the text after alias.<name>= as a command line; the argv
+# rule needs each -c or --config-env value to have a constant key, and an
+# alias's value to be a constant. Must-pass: a -c value with a constant key
+# other than alias.
+pu_pin_new pu-pin21-alias "first in committed_paths: (a) git(fdir, ['-c', 'alias.publish=push', 'publish', 'origin', 'HEAD']), (b) git(fdir, ['-c', 'Alias.p=!git push', 'p']), (c) git(fdir, ['--config-env=alias.p=push', 'p']) -> the alias text is not an allowed place; (d) git(fdir, ['-c', 'alias.p=' + sub, 'p']) and (e) git(fdir, ['-c', key + '=x', 'p']) -> a value the scan cannot read; must pass: (f) git(fdir, ['-c', 'core.hooksPath=' + hooks, 'status']) and git(fdir, ['-c', f'user.name={n}', 'status']); (g) git -c alias.p=push p origin appended to bin/flow-goal-record.sh -> a SCRIPT finding"
+pu_pin_copy
+pu_pin_case _flow_factory_git.py committed_paths "git(fdir, ['-c', 'alias.publish=push', 'publish', 'origin', 'HEAD'])" \
+  "FINDING bin/_flow_factory_git.py:@L@ committed_paths 'alias.publish=push': not an allowed place"
+pu_pin_case _flow_factory_git.py committed_paths "git(fdir, ['-c', 'Alias.p=!git push', 'p'])" \
+  "FINDING bin/_flow_factory_git.py:@L@ committed_paths 'Alias.p=!git push': not an allowed place"
+pu_pin_case _flow_factory_git.py committed_paths "git(fdir, ['--config-env=alias.p=push', 'p'])" \
+  "FINDING bin/_flow_factory_git.py:@L@ committed_paths '--config-env=alias.p=push': not an allowed place"
+pu_pin_case _flow_factory_git.py committed_paths "git(fdir, ['-c', 'alias.p=' + sub, 'p'])" \
+  "FINDING bin/_flow_factory_git.py:@L@ committed_paths 'alias.p=' + sub: $_pu_sub"
+pu_pin_case _flow_factory_git.py committed_paths "git(fdir, ['-c', key + '=x', 'p'])" \
+  "FINDING bin/_flow_factory_git.py:@L@ committed_paths key + '=x': $_pu_sub"
+pu_pin_passes _flow_factory_git.py committed_paths "git(fdir, ['-c', 'core.hooksPath=' + hooks, 'status'])
+git(fdir, ['-c', f'user.name={n}', 'status'])"
+pu_pin_restore bin/_flow_factory_git.py
+_pu_n=$(($(wc -l < "$E2E_PLUGIN_DIR/bin/flow-goal-record.sh") + 1))
+printf '%s\n' 'git -c alias.p=push p origin' >> "$E2E_ACTIVE_PLUGIN/bin/flow-goal-record.sh"
+printf 'plugin for this case: bin/flow-goal-record.sh with git -c alias.p=push p origin appended at line %s\n' "$_pu_n" | _e2e_art
+pu_pin_scan
+pu_pin_fails "SCRIPT bin/flow-goal-record.sh:$_pu_n: git -c alias.p=push p origin"
+fi
+
+if pu_run PU-PIN22; then
+_flow_test_begin "factory push pin: a runner reached through an alias, posix_spawn, getattr or a dynamic import fails (PU-PIN22)"
+# Source: review round 3 finding r3-pin-runner-forms-missed on PR #389 (its
+# failing inputs os.posix_spawnp('git', [...'pu' + 'sh'...], os.environ),
+# sp.run after import subprocess as sp, getattr(subprocess, 'run')(...),
+# __import__('subprocess').run(...) and asyncio.create_subprocess_exec, each
+# passed by the scan) and the argv rule in this block's header (PP21):
+# subprocess and os are read through every name the module imports them as
+# (os.posix_spawn's argv is its second argument, Python's os docs); getattr
+# on subprocess or os with a name that is not a constant, or that names a
+# runner, __import__ and importlib.import_module of a module that is not
+# scanned, and asyncio's create_subprocess_* are runners the scan cannot
+# read. Must-pass: getattr(os, 'O_NOFOLLOW', 0), getattr(subprocess,
+# 'DEVNULL') and importlib.import_module of a scanned module.
+pu_pin_new pu-pin22-runner-forms "first in committed_paths: (a) os.posix_spawnp('git', ['git', '-C', fdir, 'pu' + 'sh', 'origin', 'HEAD'], os.environ), (b) os.posix_spawn(g, ['git', verb], {}), (c) import subprocess as sp then sp.run(['git', 'pu' + 'sh']), (d) import os as o2 then o2.execvp('git', ['git', verb]), (e) from os import execvp then execvp('git', ['git', verb]) -> the subcommand; (f) import subprocess as sp then h = sp.run -> a runner held in a value; (g) getattr(subprocess, 'run')(['git', 'pu' + 'sh']), (h) getattr(os, name), (i) __import__('subprocess').run(['git', 'pu' + 'sh']), (j) import importlib then importlib.import_module('subprocess').run(['git', 'pu' + 'sh']), (k) import asyncio then asyncio.create_subprocess_exec('git', 'pu' + 'sh') -> a runner the scan cannot read; must pass: (l) getattr(os, 'O_NOFOLLOW', 0), getattr(subprocess, 'DEVNULL') and importlib.import_module('_flow_factory_jobs')"
+pu_pin_copy
+pu_pin_case _flow_factory_git.py committed_paths "os.posix_spawnp('git', ['git', '-C', fdir, 'pu' + 'sh', 'origin', 'HEAD'], os.environ)" \
+  "FINDING bin/_flow_factory_git.py:@L@ committed_paths 'pu' + 'sh': $_pu_sub"
+pu_pin_case _flow_factory_git.py committed_paths "os.posix_spawn(g, ['git', verb], {})" \
+  "FINDING bin/_flow_factory_git.py:@L@ committed_paths verb: $_pu_sub"
+pu_pin_case _flow_factory_git.py committed_paths "import subprocess as sp
+sp.run(['git', 'pu' + 'sh'])" \
+  "FINDING bin/_flow_factory_git.py:@L1@ committed_paths 'pu' + 'sh': $_pu_sub"
+pu_pin_case _flow_factory_git.py committed_paths "import os as o2
+o2.execvp('git', ['git', verb])" \
+  "FINDING bin/_flow_factory_git.py:@L1@ committed_paths verb: $_pu_sub"
+pu_pin_case _flow_factory_git.py committed_paths "from os import execvp
+execvp('git', ['git', verb])" \
+  "FINDING bin/_flow_factory_git.py:@L1@ committed_paths verb: $_pu_sub"
+pu_pin_case _flow_factory_git.py committed_paths "import subprocess as sp
+h = sp.run" \
+  "FINDING bin/_flow_factory_git.py:@L1@ committed_paths sp.run: $_pu_runner"
+pu_pin_case _flow_factory_git.py committed_paths "getattr(subprocess, 'run')(['git', 'pu' + 'sh'])" \
+  "FINDING bin/_flow_factory_git.py:@L@ committed_paths getattr(subprocess, 'run'): $_pu_unread"
+pu_pin_case _flow_factory_git.py committed_paths "getattr(os, name)" \
+  "FINDING bin/_flow_factory_git.py:@L@ committed_paths getattr(os, name): $_pu_unread"
+pu_pin_case _flow_factory_git.py committed_paths "__import__('subprocess').run(['git', 'pu' + 'sh'])" \
+  "FINDING bin/_flow_factory_git.py:@L@ committed_paths __import__('subprocess'): $_pu_unread"
+pu_pin_case _flow_factory_git.py committed_paths "import importlib
+importlib.import_module('subprocess').run(['git', 'pu' + 'sh'])" \
+  "FINDING bin/_flow_factory_git.py:@L1@ committed_paths importlib.import_module('subprocess'): $_pu_unread"
+pu_pin_case _flow_factory_git.py committed_paths "import asyncio
+asyncio.create_subprocess_exec('git', 'pu' + 'sh')" \
+  "FINDING bin/_flow_factory_git.py:@L1@ committed_paths asyncio.create_subprocess_exec: $_pu_unread"
+pu_pin_passes _flow_factory_git.py committed_paths "x = getattr(os, 'O_NOFOLLOW', 0)
+y = getattr(subprocess, 'DEVNULL')
+import importlib
+z = importlib.import_module('_flow_factory_jobs')"
+fi
+
+if pu_run PU-PIN23; then
+_flow_test_begin "factory push pin: git run through a carrier program or sh -c is read past the carrier (PU-PIN23)"
+# Source: review round 3 finding r3-pin-carrier-programs on PR #389 (its
+# failing inputs subprocess.run(['env', 'git', verb]), (['timeout', '60',
+# 'git', verb]) and (['sh', '-c', 'git ' + verb]), each passed by the scan)
+# and the argv rule in this block's header (PP22): a carrier's options and
+# operands are skipped (env(1): NAME=VALUE and -u NAME; timeout(1): options
+# and a duration; nice(1): -n N; stdbuf(1): -oL; sudo(8): -u USER; xargs(1),
+# which adds the input's words to the command, so git or gh after xargs has
+# no subcommand the scan can read), and the argv is read from the program
+# they run; sh -c or bash -lc needs a constant script. Must-pass: a constant
+# subcommand behind a carrier, a carrier that runs another program, and a
+# constant sh -c script with no push.
+pu_pin_new pu-pin23-carriers "first in committed_paths: subprocess.run(<argv>) with <argv> each of ['env', 'git', verb], ['timeout', '60', 'git', verb], ['env', '-u', 'X', 'A=1', 'nice', '-n', '5', 'git', verb], [tools['timeout'], '--kill-after=5', '60', 'git', verb], ['sudo', '-u', 'u', 'nohup', 'stdbuf', '-oL', 'git', verb] -> verb; ['env', x, 'git', 'status'] -> x; ['sh', '-c', 'git ' + verb] -> 'git ' + verb; ['bash', '-lc', script] -> script; ['xargs', '-0', 'git'] -> the argv; ['timeout', '60', 'sh', '-c', 'git push'] -> 'git push' not an allowed place; must pass: ['timeout', '60', 'git', 'status'], ['nice', '-n', str(n), 'git', 'status'], ['env', 'A=1', 'python3', path] and ['sh', '-c', 'echo hi']"
+pu_pin_copy
+for _pu_argv in "['env', 'git', verb]" "['timeout', '60', 'git', verb]" \
+    "['env', '-u', 'X', 'A=1', 'nice', '-n', '5', 'git', verb]" \
+    "[tools['timeout'], '--kill-after=5', '60', 'git', verb]" \
+    "['sudo', '-u', 'u', 'nohup', 'stdbuf', '-oL', 'git', verb]"; do
+  pu_pin_case _flow_factory_git.py committed_paths "subprocess.run($_pu_argv)" \
+    "FINDING bin/_flow_factory_git.py:@L@ committed_paths verb: $_pu_sub"
+done
+pu_pin_case _flow_factory_git.py committed_paths "subprocess.run(['env', x, 'git', 'status'])" \
+  "FINDING bin/_flow_factory_git.py:@L@ committed_paths x: $_pu_sub"
+pu_pin_case _flow_factory_git.py committed_paths "subprocess.run(['sh', '-c', 'git ' + verb])" \
+  "FINDING bin/_flow_factory_git.py:@L@ committed_paths 'git ' + verb: $_pu_sub"
+pu_pin_case _flow_factory_git.py committed_paths "subprocess.run(['bash', '-lc', script])" \
+  "FINDING bin/_flow_factory_git.py:@L@ committed_paths script: $_pu_sub"
+pu_pin_case _flow_factory_git.py committed_paths "subprocess.run(['xargs', '-0', 'git'])" \
+  "FINDING bin/_flow_factory_git.py:@L@ committed_paths ['xargs', '-0', 'git']: $_pu_sub"
+pu_pin_case _flow_factory_git.py committed_paths "subprocess.run(['timeout', '60', 'sh', '-c', 'git push'])" \
+  "FINDING bin/_flow_factory_git.py:@L@ committed_paths 'git push': not an allowed place"
+pu_pin_passes _flow_factory_git.py committed_paths "subprocess.run(['timeout', '60', 'git', 'status'])
+subprocess.run(['nice', '-n', str(n), 'git', 'status'])
+subprocess.run(['env', 'A=1', 'python3', path])
+subprocess.run(['sh', '-c', 'echo hi'])"
+fi
+
+if pu_run PU-PIN24; then
+_flow_test_begin "factory push pin: a program call in a lambda fails at its line, and a lambda that runs a program is a runner held in a value (PU-PIN24)"
+# Source: review round 3 finding r3-pin-lambda-crash on PR #389 (its failing
+# input r = lambda a: subprocess.run(a) then r(['git', 'pu' + 'sh']), which
+# stopped the scan with exit 3) and the argv rule in this block's header
+# (PP17, PP23): the lambda's parameter is a part the scan cannot read, so the
+# call fails at its line, and the lambda holds a runner in a value.
+pu_pin_new pu-pin24-lambda "first in committed_paths: (a) r = lambda a: subprocess.run(a) then r(['git', 'pu' + 'sh']) -> exit 1, no scan error, the subcommand a and the lambda held in a value; (b) r2 = lambda: git(fdir, ['status'], main) -> the lambda held in a value only"
+pu_pin_copy
+pu_pin_case _flow_factory_git.py committed_paths "r = lambda a: subprocess.run(a)
+r(['git', 'pu' + 'sh'])" \
+  "FINDING bin/_flow_factory_git.py:@L@ committed_paths a: $_pu_sub"
+e2e_expect_line "FINDING bin/_flow_factory_git.py:$PU_LINE committed_paths lambda a: subprocess.run(a): $_pu_runner"
+case "$E2E_OUT" in
+  *"scan error"*) _e2e_result fail "the scan ran to its end, with no scan error" ;;
+  *) _e2e_result pass "the scan ran to its end, with no scan error" ;;
+esac
+pu_pin_case _flow_factory_git.py committed_paths "r2 = lambda: git(fdir, ['status'], main)" \
+  "FINDING bin/_flow_factory_git.py:@L@ committed_paths lambda: git(fdir, ['status'], main): $_pu_runner"
 fi
 
 
