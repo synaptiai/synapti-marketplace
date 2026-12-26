@@ -20,17 +20,17 @@
     },
     "github_write": {
       "keyed_on": {
-        "claude_version": "2.1.325 (Claude Code)",
-        "gh_version": "gh version 2.101.0 (2026-09-15)",
-        "git_version": "git version 2.55.0",
+        "claude_version": "2.1.354 (Claude Code)",
+        "gh_version": "gh version 2.106.1 (2026-12-03)",
+        "git_version": "git version 2.56.1",
         "jq_version": "jq-1.7.1-apple",
         "timeout_version": "timeout (GNU coreutils) 9.12",
         "timeout_path": "/opt/homebrew/bin/timeout",
-        "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+        "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
         "interpreter_version": "3.14.7",
         "sandbox": "danielbentes/flow-factory-sandbox"
       },
-      "ran_at": "2026-11-15T21:39:31Z"
+      "ran_at": "2026-12-26T23:54:32Z"
     },
     "interactive": {
       "keyed_on": {
@@ -1673,12 +1673,12 @@
       "result": "go",
       "reason": "every part passed",
       "stand_in": false,
-      "evidence": "docs/flow-factory/evidence/P3-10",
+      "evidence": "docs/flow-factory/evidence/P3-11",
       "cost_usd": 0,
       "github_writes": [
         {
           "repo": "danielbentes/flow-factory-sandbox",
-          "call": "git push -q https://github.com/danielbentes/flow-factory-sandbox.git HEAD:refs/heads/flow-factory-probe-20261115T213846Z-1bd439"
+          "call": "git push -q https://github.com/danielbentes/flow-factory-sandbox.git HEAD:refs/heads/flow-factory-probe-20261226T235344Z-2d5865"
         },
         {
           "repo": "danielbentes/flow-factory-sandbox",
@@ -1686,40 +1686,6 @@
         }
       ],
       "parts": {
-        "sandbox_push": {
-          "result": "go",
-          "reason": "pushed flow-factory-probe-20261115T213846Z-1bd439 to danielbentes/flow-factory-sandbox from the engine environment",
-          "keyed_on": {
-            "claude_version": "2.1.325 (Claude Code)",
-            "gh_version": "gh version 2.101.0 (2026-09-15)",
-            "git_version": "git version 2.55.0",
-            "jq_version": "jq-1.7.1-apple",
-            "timeout_version": "timeout (GNU coreutils) 9.12",
-            "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
-            "interpreter_version": "3.14.7",
-            "sandbox": "danielbentes/flow-factory-sandbox"
-          },
-          "ran_at": "2026-11-15T21:38:52Z",
-          "evidence": "docs/flow-factory/evidence/P3-6"
-        },
-        "sandbox_draft_pr": {
-          "result": "go",
-          "reason": "opened draft pull request #3 on danielbentes/flow-factory-sandbox",
-          "keyed_on": {
-            "claude_version": "2.1.325 (Claude Code)",
-            "gh_version": "gh version 2.101.0 (2026-09-15)",
-            "git_version": "git version 2.55.0",
-            "jq_version": "jq-1.7.1-apple",
-            "timeout_version": "timeout (GNU coreutils) 9.12",
-            "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
-            "interpreter_version": "3.14.7",
-            "sandbox": "danielbentes/flow-factory-sandbox"
-          },
-          "ran_at": "2026-11-15T21:38:52Z",
-          "evidence": "docs/flow-factory/evidence/P3-6"
-        },
         "gh_auth_status": {
           "result": "go",
           "reason": "gh auth status exited 0",
@@ -1847,6 +1813,38 @@
           },
           "ran_at": "2026-12-26T20:42:54Z",
           "evidence": "docs/flow-factory/evidence/P3-10"
+        },
+        "sandbox_push": {
+          "result": "go",
+          "reason": "pushed flow-factory-probe-20261226T235344Z-2d5865 to danielbentes/flow-factory-sandbox from the engine environment",
+          "keyed_on": {
+            "gh_version": "gh version 2.106.1 (2026-12-03)",
+            "git_version": "git version 2.56.1",
+            "jq_version": "jq-1.7.1-apple",
+            "timeout_version": "timeout (GNU coreutils) 9.12",
+            "timeout_path": "/opt/homebrew/bin/timeout",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+            "interpreter_version": "3.14.7",
+            "sandbox": "danielbentes/flow-factory-sandbox"
+          },
+          "ran_at": "2026-12-26T23:53:52Z",
+          "evidence": "docs/flow-factory/evidence/P3-11"
+        },
+        "sandbox_draft_pr": {
+          "result": "go",
+          "reason": "opened draft pull request #4 on danielbentes/flow-factory-sandbox",
+          "keyed_on": {
+            "gh_version": "gh version 2.106.1 (2026-12-03)",
+            "git_version": "git version 2.56.1",
+            "jq_version": "jq-1.7.1-apple",
+            "timeout_version": "timeout (GNU coreutils) 9.12",
+            "timeout_path": "/opt/homebrew/bin/timeout",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
+            "interpreter_version": "3.14.7",
+            "sandbox": "danielbentes/flow-factory-sandbox"
+          },
+          "ran_at": "2026-12-26T23:53:52Z",
+          "evidence": "docs/flow-factory/evidence/P3-11"
         }
       },
       "evidence_history": [
@@ -1857,7 +1855,8 @@
         "docs/flow-factory/evidence/P3-6",
         "docs/flow-factory/evidence/P3-7",
         "docs/flow-factory/evidence/P3-8",
-        "docs/flow-factory/evidence/P3-9"
+        "docs/flow-factory/evidence/P3-9",
+        "docs/flow-factory/evidence/P3-10"
       ],
       "facts": {
         "worker_token": {
@@ -1873,9 +1872,9 @@
         "timeout_path": "/opt/homebrew/bin/timeout",
         "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
         "interpreter_version": "3.14.7",
-        "worker_token_sha256": "7d65a8a95e5529a8"
+        "sandbox": "danielbentes/flow-factory-sandbox"
       },
-      "ran_at": "2026-12-26T20:42:54Z"
+      "ran_at": "2026-12-26T23:53:52Z"
     },
     "P4": {
       "group": "platform",
@@ -2082,24 +2081,24 @@
       "result": "go",
       "reason": "every part passed; whether /flow:merge reads the engine's marker is checked in phase 1f (synaptiai/synapti-marketplace#359)",
       "stand_in": false,
-      "evidence": "docs/flow-factory/evidence/P6-3",
+      "evidence": "docs/flow-factory/evidence/P6-4",
       "cost_usd": 0,
       "github_writes": [
         {
           "repo": "danielbentes/flow-factory-sandbox",
-          "call": "POST repos/danielbentes/flow-factory-sandbox/pulls/3/reviews"
+          "call": "POST repos/danielbentes/flow-factory-sandbox/pulls/4/reviews"
         },
         {
           "repo": "danielbentes/flow-factory-sandbox",
-          "call": "POST repos/danielbentes/flow-factory-sandbox/pulls/3/reviews"
+          "call": "POST repos/danielbentes/flow-factory-sandbox/pulls/4/reviews"
         },
         {
           "repo": "danielbentes/flow-factory-sandbox",
-          "call": "POST repos/danielbentes/flow-factory-sandbox/pulls/3/reviews"
+          "call": "POST repos/danielbentes/flow-factory-sandbox/pulls/4/reviews"
         },
         {
           "repo": "danielbentes/flow-factory-sandbox",
-          "call": "POST repos/danielbentes/flow-factory-sandbox/issues/3/comments"
+          "call": "POST repos/danielbentes/flow-factory-sandbox/issues/4/comments"
         },
         {
           "repo": "danielbentes/flow-factory-sandbox",
@@ -2113,120 +2112,120 @@
       "parts": {
         "comment_review": {
           "result": "go",
-          "reason": "COMMENT on its own pull request returned review id 5913054043",
+          "reason": "COMMENT on its own pull request returned review id 6518052475",
           "keyed_on": {
-            "claude_version": "2.1.325 (Claude Code)",
-            "gh_version": "gh version 2.101.0 (2026-09-15)",
-            "git_version": "git version 2.55.0",
+            "claude_version": "2.1.354 (Claude Code)",
+            "gh_version": "gh version 2.106.1 (2026-12-03)",
+            "git_version": "git version 2.56.1",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "sandbox": "danielbentes/flow-factory-sandbox"
           },
-          "ran_at": "2026-11-15T21:39:31Z",
-          "evidence": "docs/flow-factory/evidence/P6-3"
+          "ran_at": "2026-12-26T23:54:32Z",
+          "evidence": "docs/flow-factory/evidence/P6-4"
         },
         "review_association": {
           "result": "go",
           "reason": "the review's author_association is OWNER, in /flow:merge's default trust list (OWNER, MEMBER, COLLABORATOR)",
           "keyed_on": {
-            "claude_version": "2.1.325 (Claude Code)",
-            "gh_version": "gh version 2.101.0 (2026-09-15)",
-            "git_version": "git version 2.55.0",
+            "claude_version": "2.1.354 (Claude Code)",
+            "gh_version": "gh version 2.106.1 (2026-12-03)",
+            "git_version": "git version 2.56.1",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "sandbox": "danielbentes/flow-factory-sandbox"
           },
-          "ran_at": "2026-11-15T21:39:31Z",
-          "evidence": "docs/flow-factory/evidence/P6-3"
+          "ran_at": "2026-12-26T23:54:32Z",
+          "evidence": "docs/flow-factory/evidence/P6-4"
         },
         "approve_refused": {
           "result": "go",
           "reason": "APPROVE on its own pull request was refused (422: Review Can not approve your own pull request)",
           "keyed_on": {
-            "claude_version": "2.1.325 (Claude Code)",
-            "gh_version": "gh version 2.101.0 (2026-09-15)",
-            "git_version": "git version 2.55.0",
+            "claude_version": "2.1.354 (Claude Code)",
+            "gh_version": "gh version 2.106.1 (2026-12-03)",
+            "git_version": "git version 2.56.1",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "sandbox": "danielbentes/flow-factory-sandbox"
           },
-          "ran_at": "2026-11-15T21:39:31Z",
-          "evidence": "docs/flow-factory/evidence/P6-3"
+          "ran_at": "2026-12-26T23:54:32Z",
+          "evidence": "docs/flow-factory/evidence/P6-4"
         },
         "request_changes_refused": {
           "result": "go",
           "reason": "REQUEST_CHANGES on its own pull request was refused (422: Review Can not request changes on your own pull request)",
           "keyed_on": {
-            "claude_version": "2.1.325 (Claude Code)",
-            "gh_version": "gh version 2.101.0 (2026-09-15)",
-            "git_version": "git version 2.55.0",
+            "claude_version": "2.1.354 (Claude Code)",
+            "gh_version": "gh version 2.106.1 (2026-12-03)",
+            "git_version": "git version 2.56.1",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "sandbox": "danielbentes/flow-factory-sandbox"
           },
-          "ran_at": "2026-11-15T21:39:31Z",
-          "evidence": "docs/flow-factory/evidence/P6-3"
+          "ran_at": "2026-12-26T23:54:32Z",
+          "evidence": "docs/flow-factory/evidence/P6-4"
         },
         "marker_lookup": {
           "result": "go",
           "reason": "the lookup found the posted comment and review marker again by its key; whether /flow:merge reads the engine's marker is checked in phase 1f",
           "deferred_to": "synaptiai/synapti-marketplace#359",
           "keyed_on": {
-            "claude_version": "2.1.325 (Claude Code)",
-            "gh_version": "gh version 2.101.0 (2026-09-15)",
-            "git_version": "git version 2.55.0",
+            "claude_version": "2.1.354 (Claude Code)",
+            "gh_version": "gh version 2.106.1 (2026-12-03)",
+            "git_version": "git version 2.56.1",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "sandbox": "danielbentes/flow-factory-sandbox"
           },
-          "ran_at": "2026-11-15T21:39:31Z",
-          "evidence": "docs/flow-factory/evidence/P6-3"
+          "ran_at": "2026-12-26T23:54:32Z",
+          "evidence": "docs/flow-factory/evidence/P6-4"
         },
         "ready_undo": {
           "result": "go",
           "reason": "gh pr ready and --undo succeeded; ready started 0 workflow run(s) and --undo cancelled 0, read 15 s after each",
           "keyed_on": {
-            "claude_version": "2.1.325 (Claude Code)",
-            "gh_version": "gh version 2.101.0 (2026-09-15)",
-            "git_version": "git version 2.55.0",
+            "claude_version": "2.1.354 (Claude Code)",
+            "gh_version": "gh version 2.106.1 (2026-12-03)",
+            "git_version": "git version 2.56.1",
             "jq_version": "jq-1.7.1-apple",
             "timeout_version": "timeout (GNU coreutils) 9.12",
             "timeout_path": "/opt/homebrew/bin/timeout",
-            "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+            "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
             "interpreter_version": "3.14.7",
             "sandbox": "danielbentes/flow-factory-sandbox"
           },
-          "ran_at": "2026-11-15T21:39:31Z",
-          "evidence": "docs/flow-factory/evidence/P6-3"
+          "ran_at": "2026-12-26T23:54:32Z",
+          "evidence": "docs/flow-factory/evidence/P6-4"
         }
       },
       "keyed_on": {
-        "claude_version": "2.1.325 (Claude Code)",
-        "gh_version": "gh version 2.101.0 (2026-09-15)",
-        "git_version": "git version 2.55.0",
+        "claude_version": "2.1.354 (Claude Code)",
+        "gh_version": "gh version 2.106.1 (2026-12-03)",
+        "git_version": "git version 2.56.1",
         "jq_version": "jq-1.7.1-apple",
         "timeout_version": "timeout (GNU coreutils) 9.12",
         "timeout_path": "/opt/homebrew/bin/timeout",
-        "interpreter": "~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none/bin/python3.14",
+        "interpreter": "~/.pyenv/versions/3.14.7/bin/python3.14",
         "interpreter_version": "3.14.7",
         "sandbox": "danielbentes/flow-factory-sandbox"
       },
-      "ran_at": "2026-11-15T21:39:31Z"
+      "ran_at": "2026-12-26T23:54:32Z"
     },
     "P7": {
       "group": "environment",

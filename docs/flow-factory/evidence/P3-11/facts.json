@@ -1,0 +1,9 @@
+{
+  "branch": "flow-factory-probe-20261226T235344Z-2d5865",
+  "default_branch": "main",
+  "earlier_evidence": "evidence/P3-10",
+  "plugin_tree": "59478df064a831b2d74c9790cab2906bca970d16613dd0d4031a038a617d7d7c",
+  "pull_request": "https://github.com/danielbentes/flow-factory-sandbox/pull/4",
+  "sandbox": "danielbentes/flow-factory-sandbox",
+  "url": "https://github.com/danielbentes/flow-factory-sandbox.git"
+}

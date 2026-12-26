@@ -232,11 +232,11 @@ objective:
   - id: AC21
     text: P3's sandbox_push and sandbox_draft_pr are re-run after the push and PR
       code is final and recorded go under the record's current interpreter, at commit
-      C3_UNSET; the same run re-records P6.
+      3202dd542141a45ba254a5be76e742f44e7b367a; the same run re-records P6.
     verification_command: P5_ONLY=P5-3a plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-probe-5.test.sh
-      && git diff --quiet C3_UNSET HEAD -- plugins/flow/bin plugins/flow/commands
+      && git diff --quiet 3202dd542141a45ba254a5be76e742f44e7b367a HEAD -- plugins/flow/bin plugins/flow/commands
       plugins/flow/hooks plugins/flow/skills plugins/flow/templates && t=$(for d in
-      bin commands hooks skills templates; do git rev-parse C3_UNSET:plugins/flow/$d;
+      bin commands hooks skills templates; do git rev-parse 3202dd542141a45ba254a5be76e742f44e7b367a:plugins/flow/$d;
       done | shasum -a 256 | cut -c1-64) && e=$(jq -r .probes.P3.parts.sandbox_push.evidence
       docs/flow-factory/probes.json) && jq -e --arg t "$t" '.plugin_tree == $t' "$e/facts.json"
       && jq -e '.interpreter as $i | .probes.P3.parts | .sandbox_push.evidence ==
