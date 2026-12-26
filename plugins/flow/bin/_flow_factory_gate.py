@@ -65,6 +65,7 @@ import signal
 import subprocess
 import tempfile
 import time
+from collections import deque
 from datetime import UTC, datetime
 
 import _flow_factory as ff
@@ -131,13 +132,63 @@ def _tree(fdir, main, commit):
 
 def _link_texts(fdir, main, tree):
     """{folded path: (path, target text)} of the symlinks of a _tree
-    result, each target read from its blob."""
-    out = {}
-    for raw, (mode, oid) in sorted(tree.items()):
-        if mode == _LINK:
-            rel = os.fsdecode(raw)
-            out[fold(rel)] = (rel, os.fsdecode(_blob(fdir, main, oid)))
-    return out
+    result, each target read from its blob. Raises CannotCheck (cause git)
+    for a target longer than MAX_PATH_BYTES, which no checkout can create,
+    before reading any blob. A tree that passed _case_collisions holds no
+    two links that fold together, so no link is lost to the folded key."""
+    links = sorted((raw, oid) for raw, (mode, oid) in tree.items() if mode == _LINK)
+    if not links:
+        return {}
+    rc, out, err = fgit.git_bytes(fdir, ["cat-file", "--batch-check"], main,
+                                  input="".join(oid + "\n" for _, oid in links).encode("ascii"))
+    sizes = out.split(b"\n")
+    if rc != 0 or len(sizes) < len(links):
+        raise _cannot(f"cat_file_failed batch-check {ff.exit_text(rc, ff.first_text(err))}")
+    texts = {}
+    for (raw, oid), line in zip(links, sizes):
+        fields = line.split(b" ")
+        if len(fields) != 3 or fields[0].decode("ascii", "replace") != oid or not fields[2].isdigit():
+            raise _cannot(f"cat_file_output {oid[:12]}")
+        if int(fields[2]) > MAX_PATH_BYTES:
+            raise _cannot(f"link_target_too_long {os.fsdecode(raw)[:120]!r} {int(fields[2])} bytes")
+    for raw, oid in links:
+        rel = os.fsdecode(raw)
+        texts[fold(rel)] = (rel, os.fsdecode(_blob(fdir, main, oid)))
+    return texts
+
+
+def _case_collisions(tree, at):
+    """Raises CannotCheck (cause git) when a symlink of a _tree result has
+    a name that folds together with another name the tree holds: another
+    entry, or a folder above an entry (or the reverse: a folder above the
+    link whose name folds onto another entry's). Which of the two a path
+    reaches differs by platform and file system: a case-insensitive
+    checkout keeps one of them, Linux keeps both. Names that fold together
+    with no link among them, such as two plain folders, pass. A tree that
+    holds a symlink and a name longer than MAX_PATH_BYTES, which no
+    checkout can create, raises CannotCheck too, which bounds the work. at
+    names the tree in the detail (B or H)."""
+    if not any(mode == _LINK for mode, _ in tree.values()):
+        return
+    names = {}
+    for raw, (mode, _) in tree.items():
+        if len(raw) > MAX_PATH_BYTES:
+            raise _cannot(f"path_too_long at={at} {os.fsdecode(raw)[:120]!r} {len(raw)} bytes")
+        rel = os.fsdecode(raw)
+        cut, kind = len(rel), ("link" if mode == _LINK else "entry")
+        while cut > 0:
+            name = rel[:cut]
+            kinds = names.setdefault(fold(name), {}).setdefault(name, set())
+            if kind == "folder" and kind in kinds:
+                # The folders above it are in names already.
+                break
+            kinds.add(kind)
+            cut, kind = rel.rfind("/", 0, cut), "folder"
+    for spelled in names.values():
+        kinds = set().union(*spelled.values())
+        if "link" in kinds and (len(spelled) > 1 or len(kinds) > 1):
+            shown = " ".join(f"{name[:120]!r}:{'+'.join(sorted(k))}" for name, k in sorted(spelled.items()))
+            raise _cannot(f"link_case_collision at={at} {shown}")
 
 
 def _folded_index(tree):
@@ -159,49 +210,87 @@ def _blob(fdir, main, oid):
 # The most links one path walk follows, or one path is re-rooted through,
 # as a path walk's ELOOP bound: past it the check cannot run.
 MAX_LINK_HOPS = 40
+# The longest symlink target, and the longest path a walk reaches, in
+# bytes: PATH_MAX on Linux (macOS's is 1024), so no checkout holds a longer
+# one. Past it the check cannot run; the bound also keeps each walk short.
+MAX_PATH_BYTES = 4096
 
 
 class _Loop(Exception):
     """A path walk met more than MAX_LINK_HOPS links."""
 
 
-def _walk(comps, links):
+def _walk(comps, links, collect=True):
     """The walk the operating system does for a path (realpath), read in one
     tree: comps are the path's components from the repository root, links is
     {folded path: (path, target text)}, the symlinks of that tree. Empty and
     . components are dropped; a .. removes the last resolved component;
     after each other component, a resolved path that is a link is replaced
     by the link's target, read against the resolved folder the link is in.
-    Returns (resolved, walked): resolved is the components of the path
-    reached, or None when the path leaves the repository (an absolute or
-    empty target, or a .. at the root); walked lists each resolved path the
-    walk tested, the links it followed and the folders a later .. left
-    included. Raises _Loop past MAX_LINK_HOPS links."""
-    resolved, walked, todo, hops = [], [], list(comps), 0
+    A link is looked up by its exact path: a resolved path that names a link
+    only once folded raises CannotCheck (cause git, link_case_mismatch),
+    since a case-insensitive file system follows that link and Linux finds
+    no such path. Returns (resolved, walked, outside): resolved is the
+    components of the path reached, or None when the path leaves the
+    repository (an absolute or empty target, or a .. at the root); outside
+    is then where it goes: ("up", n, rest) for n folders above the root and
+    the components after them as written, or ("absolute", text, rest) for
+    an absolute or empty target text and the components after it. walked
+    lists each resolved path the walk tested, the links it followed and the
+    folders a later .. left included (left empty unless collect). Raises
+    _Loop past MAX_LINK_HOPS links, and CannotCheck (cause git,
+    link_walk_too_long) when the resolved path grows past MAX_PATH_BYTES."""
+    resolved, walked, todo, hops = [], [], deque(comps), 0
+    path, sizes = "", []
     while todo:
-        c = todo.pop(0)
+        c = todo.popleft()
         if c in ("", "."):
             continue
         if c == "..":
             if not resolved:
-                return None, walked
+                return None, walked, _outside(("up", 1), todo)
             resolved.pop()
+            path = path[:len(path) - sizes.pop()]
             continue
         resolved.append(c)
-        path = "/".join(resolved)
-        walked.append(path)
+        sizes.append(len(c) + (1 if path else 0))
+        path = f"{path}/{c}" if path else c
+        if len(path.encode("utf-8", "surrogateescape")) > MAX_PATH_BYTES:
+            raise _cannot(f"link_walk_too_long {path[:120]!r}")
+        if collect:
+            walked.append(path)
         entry = links.get(fold(path))
         if entry is None:
             continue
+        if entry[0] != path:
+            raise _cannot(f"link_case_mismatch {path[:120]!r} {entry[0][:120]!r}")
         hops += 1
         if hops > MAX_LINK_HOPS:
             raise _Loop(path)
         text = entry[1]
         if not text or text.startswith("/"):
-            return None, walked
+            return None, walked, _outside(("absolute", text), todo)
         resolved.pop()
-        todo[:0] = text.split("/")
-    return resolved, walked
+        path = path[:len(path) - sizes.pop()]
+        todo.extendleft(reversed(text.split("/")))
+    return resolved, walked, None
+
+
+def _outside(start, todo):
+    """The destination _walk returns for a path that left the repository:
+    start, ("up", 1) or ("absolute", text), with each further leading ..
+    counted into "up" and the other components after it kept as written
+    (empty and . dropped), since the walk cannot see the links outside."""
+    kind, value = start
+    rest = []
+    for c in todo:
+        if c in ("", "."):
+            continue
+        if c == ".." and kind == "up" and not rest:
+            value += 1
+            continue
+        rest.append(c)
+    return (kind, value, tuple(rest))
 
 
 def _link_target(link, target, links):
@@ -215,7 +304,7 @@ def _link_target(link, target, links):
     repository root. components is None when the target is absolute or
     empty, or when the walk leaves the repository. walked is _walk's list
     for the part before the last .. ([] without one). Raises CannotCheck
-    (cause git) past MAX_LINK_HOPS links in that walk."""
+    (cause git) past MAX_LINK_HOPS links in that walk, and as _walk does."""
     if not target or target.startswith("/"):
         return None, []
     comps = [c for c in posixpath.dirname(link).split("/") if c] + target.split("/")
@@ -223,7 +312,7 @@ def _link_target(link, target, links):
     if last < 0:
         return [c for c in comps if c not in ("", ".")], []
     try:
-        head, walked = _walk(comps[:last + 1], links)
+        head, walked, _ = _walk(comps[:last + 1], links)
     except _Loop as e:
         raise _cannot(f"link_hops_exceeded {str(e)[:120]!r}")
     if head is None:
@@ -348,16 +437,19 @@ def _reroot_path(comps, links, target_of):
 def _reach(link, target, links):
     """Where a symlink at link with this target, read with the links of the
     same tree ({folded path: (path, target text)}), leads when the operating
-    system walks it (_walk): "outside" for an absolute or empty target, a
-    link on the way with one, or a .. at the root of the folder the walk has
-    reached; "loop" past MAX_LINK_HOPS links; "inside" otherwise."""
+    system walks it (_walk): ("outside", destination) for an absolute or
+    empty target, a link on the way with one, or a .. at the root of the
+    folder the walk has reached, with _walk's destination; "loop" past
+    MAX_LINK_HOPS links; "inside" otherwise. Raises CannotCheck as _walk
+    does."""
     if not target or target.startswith("/"):
-        return "outside"
+        return ("outside", ("absolute", target, ()))
     try:
-        resolved, _ = _walk([c for c in posixpath.dirname(link).split("/") if c] + target.split("/"), links)
+        resolved, _, outside = _walk([c for c in posixpath.dirname(link).split("/") if c] + target.split("/"),
+                                     links, collect=False)
     except _Loop:
         return "loop"
-    return "outside" if resolved is None else "inside"
+    return ("outside", outside) if resolved is None else "inside"
 
 
 def _leaves_repo(link, target, links):
@@ -443,8 +535,14 @@ def protected_sets(fdir, job, paths, base_sha, head_sha, trees=None):
     path that walk tests counts as a parent folder of the pattern, or as a
     folder above the script path. Raises CannotCheck with cause settings
     when the settings at B cannot be read: an unreadable file never gives a
-    smaller set. trees is (tree at B, tree at H) when the caller read them."""
+    smaller set, and with cause git when a symlink at B or at H has a name
+    that folds together with another name the same tree holds
+    (_case_collisions). trees is (tree at B, tree at H) when the caller
+    read them."""
     tb, th = trees if trees is not None else (_tree(fdir, paths.main, base_sha), _tree(fdir, paths.main, head_sha))
+    _case_collisions(tb, "B")
+    if th is not tb:
+        _case_collisions(th, "H")
     gs = ftiers.gate_settings(paths, base_sha)
     problem = gs.get("problem")
     if isinstance(problem, str) and problem.startswith("unreadable"):
@@ -541,10 +639,15 @@ def protected_violations(fdir, job, paths, view, when, sets=ALL_SETS):
     "anywhere". So is a symlink H holds whose entry is unchanged, when the
     commits change a symlink or submodule entry (a folder that becomes a
     link, or a link that becomes a folder, included) and the link leaves
-    the repository at H (or loops there) but did not leave it at B and did
-    not loop there too (_reach); its change is M. A submodule counts only
-    at or above protected and config-loading paths. Raises CannotCheck when
-    the check cannot run: never read as "no change"."""
+    the repository at H (or loops there) and did not reach the same place
+    at B: it was inside at B, looped at B and leaves at H, or left for
+    another place outside (_reach); one that left at B and loops at H
+    stays quiet. Its change is M. A submodule counts only at or above
+    protected and config-loading paths. A symlink whose name folds together
+    with another name at B or at H, or that names a link only once folded
+    on a walk, a target longer than MAX_PATH_BYTES, or a walk that reaches
+    a longer path stop the check (protected_sets, _walk). Raises
+    CannotCheck when the check cannot run: never read as "no change"."""
     # The three moments the check runs at (design-step E-06). The tuple is a
     # comparison operand, the one form E-14's no-other-push pin allows here.
     if when not in ("launch", "gate", "push"):
@@ -603,8 +706,7 @@ def protected_violations(fdir, job, paths, view, when, sets=ALL_SETS):
             hits |= ps["parents"][folded]
         if new_mode == _LINK:
             checked.add(raw)
-        if new_mode == _LINK and _leaves_repo(
-                rel, os.fsdecode(_blob(fdir, main, th[raw][1])), links_h()):
+        if new_mode == _LINK and _leaves_repo(rel, links_h()[fold(rel)][1], links_h()):
             # A symlink reaching outside the repository. Claude Code loads
             # each set's patterns that can match below any folder (such as
             # **/CLAUDE.md) through it. A submodule elsewhere is not a
@@ -617,9 +719,13 @@ def protected_violations(fdir, job, paths, view, when, sets=ALL_SETS):
         # A changed link or submodule entry changes the path walk of every
         # other link, so each symlink H holds is walked again: one the
         # commits leave alone is a finding when it leaves the repository (or
-        # loops) at H and did not already leave it at B or loop there too:
-        # the base's own outside links and loops stay quiet, while a link
-        # that looped at B and leaves the repository at H is a finding.
+        # loops) at H and did not already reach the same place at B: the
+        # base's own outside links stay quiet while they reach the same
+        # place outside, or loop at H (the operating system then stops with
+        # ELOOP and loads nothing), and the base's loops stay quiet while
+        # they still loop; a link that looped at B and leaves the repository
+        # at H, or that the branch moves to another place outside, is a
+        # finding.
         links_b = []
         for rel, text in sorted(links_h().values()):
             raw = os.fsencode(rel)
@@ -630,9 +736,11 @@ def protected_violations(fdir, job, paths, view, when, sets=ALL_SETS):
                 continue
             if not links_b:
                 links_b.append(_link_texts(fdir, main, tb))
-            at_b = links_b[0].get(fold(rel))
-            if at_b is not None and _reach(at_b[0], at_b[1], links_b[0]) in ("outside", at_h):
-                continue
+            entry = links_b[0].get(fold(rel))
+            if entry is not None and entry[0] == rel:
+                at_b = _reach(rel, entry[1], links_b[0])
+                if at_b == at_h or (isinstance(at_b, tuple) and at_h == "loop"):
+                    continue
             for s in ps["anywhere"]:
                 if s in sets:
                     found.setdefault((raw, s), "M")

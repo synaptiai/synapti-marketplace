@@ -110,6 +110,20 @@
 #         protected; a link that the base's path walk passes through, or a
 #         folder there that becomes a link, is not a finding when the branch
 #         changes it
+#   GA-P43 a path walk looks links up by their case-folded path, so a
+#         folder whose name differs from a link's only in case is walked as
+#         that link, and of two links that fold together one is dropped; or
+#         names that differ only in case, with no link among them, stop the
+#         check
+#   GA-P44 every outside destination reads as one "outside", so an
+#         unchanged link the base already let out of the repository stays
+#         quiet when the branch moves where outside it lands; or an
+#         unchanged outside link whose destination did not move is reported
+#   GA-P45 a path walk pops its queue from the front, so a symlink target
+#         of a few megabytes stalls the check for minutes; a target longer
+#         than any checkout can create, or a walk that reaches a path longer
+#         than that, is walked instead of refused; or a target at the limit
+#         is refused
 #   GA-M2 the fold applies NFC before casefold() only, so names APFS treats
 #         as one (long s with a combining accent beside s with an acute)
 #         fold apart, in patterns, script words and parent folders
@@ -1681,6 +1695,150 @@ e2e_expect_line "p42-popped count 1"
 e2e_expect_line "p42-popped finding protected c/d when=gate"
 e2e_expect_line "p42-script-popped count 1"
 e2e_expect_line "p42-script-popped finding protected c/d when=gate"
+fi
+
+# ---------------------------------------------------------------- GA-P43
+
+if ga_run GA-P43; then
+_flow_test_begin "factory gate: names that fold together with a link stop the check; without a link they do not (GA-P43)"
+ga_setup ga-p43-case-collisions
+# Expected (design gate item 3: targets are walked as the operating system
+# walks them; review finding r3-protected-fold-collision-walk). Which entry
+# a name that folds onto a link's reaches differs by platform and file
+# system, so the check cannot run (CannotCheck, cause git). Checked on this
+# Mac (APFS, case-insensitive) with a clone and realpath:
+#   case: A -> p/q/r, a/f and l -> a/../../x; the clone holds the folder a
+#     and no A, and realpath(l) is the folder above the clone, outside. On
+#     Linux both A and a exist, a is the folder, and l leaves the
+#     repository too. The check read a as the link A and called l inside.
+#   two-links: N -> x and n -> y fold together: one replaces the other in
+#     a checkout here, both exist on Linux
+#   mismatch: a/b/k -> ../.. and l -> a/b/K/../x, no collision in the tree;
+#     here a/b/K is the link a/b/k and realpath(l) is the folder above the
+#     repository; on Linux a/b/K does not exist and the walk fails
+#   added-file: B holds A -> p/q/r; the branch adds only the regular file
+#     a/f, which in a checkout here replaces the link A
+#   base-collision: B itself holds A -> p/q/r and a/f
+#   Controls, no link among the names: a case-only rename of a regular
+#   file, two plain folders that differ only in case, and with B holding
+#   A -> p/q/r a branch that adds z.txt: no finding.
+e2e_describe "a link and a folder, or two links, whose names differ only in case, at H and at B; a target that names a link in another case; controls with no link among the names"
+read -r -d '' GA_CODE <<'PY' || true
+branch([('link', 'A', 'p/q/r'), ('file', 'a/f', 'hi\n'), ('link', 'l', 'a/../../x')])
+check('p43-case')
+branch([('link', 'N', 'x'), ('link', 'n', 'y')])
+check('p43-two-links')
+branch([('link', 'a/b/k', '../..'), ('link', 'l', 'a/b/K/../x')])
+check('p43-mismatch')
+base([('file', 'Readme.md', 'r\n')])
+branch([('rm', 'Readme.md'), ('file', 'README.md', 'r\n')])
+check('p43-rename')
+branch([('file', 'Docs/x', 'x\n'), ('file', 'docs/y', 'y\n')])
+check('p43-folders')
+base([('link', 'A', 'p/q/r')])
+branch([('file', 'z.txt', 'z\n')])
+check('p43-link-alone')
+branch([('file', 'a/f', 'hi\n')])
+check('p43-added-file')
+base([('file', 'a/f', 'hi\n')])
+branch([('file', 'z.txt', 'z\n')])
+check('p43-base-collision')
+PY
+ga_pv "$GA_CODE"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_out "p43-case cannot git cannot_check link_case_collision "
+e2e_expect_out "p43-two-links cannot git cannot_check link_case_collision "
+e2e_expect_out "p43-mismatch cannot git cannot_check link_case_mismatch "
+e2e_expect_line "p43-rename count 0"
+e2e_expect_line "p43-folders count 0"
+e2e_expect_line "p43-link-alone count 0"
+e2e_expect_out "p43-added-file cannot git cannot_check link_case_collision "
+e2e_expect_out "p43-base-collision cannot git cannot_check link_case_collision "
+fi
+
+# ---------------------------------------------------------------- GA-P44
+
+if ga_run GA-P44; then
+_flow_test_begin "factory gate: an unchanged link moved to another place outside the repository is a finding (GA-P44)"
+ga_setup ga-p44-outside-redirect
+# Expected (design gate item 3; review finding
+# r3-unchanged-link-outside-redirect). Hand-walked, and checked with
+# realpath on the same tree on disk in a scratch folder:
+#   B holds d/e/f and l -> d/e/../../../x: d, d/e, back to d, back to the
+#     root, then the folder above it: <repo>/../x
+#   redirect: the branch replaces the folder d/e with d/e -> .. (from d,
+#     the root, so d/e itself stays inside): l reaches <repo>/../../../x,
+#     another place outside, so l is a finding in each set holding
+#     **/CLAUDE.md (protected, config_loading), change M; d/e is not
+#   unmoved: the branch adds the inside link k -> a.txt; l still reaches
+#     <repo>/../x: no finding
+#   loop: the branch makes d/e -> e (from d, d/e again: a loop). d/e is a
+#     changed link the walk cannot follow to its end, a finding in both
+#     sets; l loops at H, where the operating system stops with ELOOP and
+#     loads nothing, and left the repository at B: no finding for l
+#   quiet: the branch changes no link: nothing is walked again
+e2e_describe "B holds l -> d/e/../../../x, outside; the branch turns the folder d/e into d/e -> .., or into a loop, or adds an unrelated inside link, or changes no link"
+read -r -d '' GA_CODE <<'PY' || true
+base([('file', 'd/e/f', 'f\n'), ('link', 'l', 'd/e/../../../x')])
+branch([('file', 'z.txt', 'z\n')])
+check('p44-quiet')
+branch([('link', 'k', 'a.txt')])
+check('p44-unmoved')
+branch([('rm', 'd/e/f'), ('link', 'd/e', '..')])
+check('p44-redirect')
+branch([('rm', 'd/e/f'), ('link', 'd/e', 'e')])
+check('p44-loop')
+PY
+ga_pv "$GA_CODE"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "p44-quiet count 0"
+e2e_expect_line "p44-unmoved count 0"
+e2e_expect_line "p44-redirect count 2"
+e2e_expect_line "p44-redirect finding protected l when=gate"
+e2e_expect_line "p44-redirect finding config_loading l when=gate"
+e2e_expect_line "p44-loop count 2"
+e2e_expect_line "p44-loop finding protected d/e when=gate"
+e2e_expect_line "p44-loop finding config_loading d/e when=gate"
+fi
+
+# ---------------------------------------------------------------- GA-P45
+
+if ga_run GA-P45; then
+_flow_test_begin "factory gate: a symlink target or a path walk longer than any checkout can hold is refused quickly (GA-P45)"
+ga_setup ga-p45-long-targets
+# Expected (review finding r3-walk-quadratic-target; PATH_MAX is 4096 bytes
+# on Linux and 1024 on macOS, so neither checks out a link whose target is
+# longer than 4096 bytes, nor reaches a path longer than that). Hand
+# computed:
+#   huge: l -> ./ two million times then x (4000001 bytes): CannotCheck
+#     (cause git, link_target_too_long), at once; the walk took minutes
+#   at-cap: l -> ./ 2047 times then xy, 4096 bytes: walked, inside, no finding
+#   over-cap: ./ 2047 times then xyz, 4097 bytes: link_target_too_long
+#   deep-ok: L1 -> p/<2040 q>/L2 and p/<2040 q>/L2 -> <2000 r>/x: both walks
+#     reach p/<2040 q>/<2000 r>/x, 2 + 2040 + 1 + 2000 + 2 = 4045 bytes, inside
+#   deep-over: the same with 2100 r: 4145 bytes, CannotCheck
+#     (link_walk_too_long)
+e2e_describe "a link with a 4 MB target; targets of 4096 and 4097 bytes; two links whose walk reaches a path of 4045 or 4145 bytes"
+read -r -d '' GA_CODE <<'PY' || true
+branch([('link', 'l', './' * 2000000 + 'x')])
+check('p45-huge')
+branch([('link', 'l', './' * 2047 + 'xy')])
+check('p45-at-cap')
+branch([('link', 'l', './' * 2047 + 'xyz')])
+check('p45-over-cap')
+mid = 'p/' + 'q' * 2040 + '/L2'
+branch([('link', 'L1', mid), ('link', mid, 'r' * 2000 + '/x')])
+check('p45-deep-ok')
+branch([('link', 'L1', mid), ('link', mid, 'r' * 2100 + '/x')])
+check('p45-deep-over')
+PY
+ga_pv "$GA_CODE"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_out "p45-huge cannot git cannot_check link_target_too_long "
+e2e_expect_line "p45-at-cap count 0"
+e2e_expect_out "p45-over-cap cannot git cannot_check link_target_too_long "
+e2e_expect_line "p45-deep-ok count 0"
+e2e_expect_out "p45-deep-over cannot git cannot_check link_walk_too_long "
 fi
 
 # ---------------------------------------------------------------- GA-M2
