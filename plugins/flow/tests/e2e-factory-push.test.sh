@@ -2843,7 +2843,9 @@ fi
 # argument. A runner parameter may be a class's __init__ (a runner handed
 # to the class), reached by keyword, through a module alias or from another
 # module; an __init__ that stores a runner parameter as self.<attr> makes
-# every self.<attr>(...) call in its class a program call of that form. An
+# every <object>.<attr>(...) call (self.gh, perms.gh, self.perms.gh) a
+# program call of that form, and a method named in WRAPPERS (Pass.gh) is
+# read the same way through any object. An
 # attribute named for a named wrapper's last name, git or gh (self.gh), and
 # a runner parameter, read without being called, handed to a runner
 # parameter or stored that way, are runners held in a value; an attribute of
@@ -2861,9 +2863,11 @@ fi
 # gh after xargs with no subcommand in the argv takes it from its input and
 # fails. sh, bash and the like with -c (alone or in a cluster such as -lc)
 # need a constant script, which the text rule reads. A -c or --config-env
-# value needs a constant key, and an alias.<name> value must be a constant;
-# the text rule reads the text after alias.<name>= (in Python and in the
-# scripts) as a command line that git and gh may stand before. A named
+# value needs a constant key, an alias.<name> -c value must be a constant,
+# and no alias may come through --config-env, whose value names an
+# environment variable (git(1)); the text rule reads the text after
+# alias.<name>= (in Python and in the scripts) as a command line that git
+# and gh may stand before. A named
 # dynamic import that allows nothing is stale. PU-PIN1, the shipped tree, is
 # the must-pass control for every allowed push site, wrapper, argv place,
 # runner parameter and dynamic import.
@@ -3652,6 +3656,17 @@ class Argv:
             for (fq, q, p), form in WRAPPED.items():
                 if (fq, q) == w:
                     return form, self.argument(call, w, p)
+        if w is None and isinstance(f, ast.Attribute) and not (
+                isinstance(f.value, ast.Name) and (self.aliases.get(f.value.id) in self.trees
+                                                   or module_name(f.value) in ("subprocess", "os"))):
+            got = object_runners(self.trees).get(f.attr)
+            if got is not None and got[0] == "stored":
+                return got[1], self.positional(call, 0, "args")
+            if got is not None:
+                w = got[1]
+                for (fq, q, p), form in WRAPPED.items():
+                    if (fq, q) == w:
+                        return form, self.argument(call, w, p)
         if osfn is not None and osfn.startswith(OS_RUNNERS):
             name = osfn
         elif not runs_program(call):
@@ -3882,15 +3897,30 @@ def program_at(av, seq, k, whole):
 
 
 def config_values(av, seq, i, j):
-    """The -c and --config-env values between i and j that the scan cannot
-    read: a value whose key is not a constant, or an alias value that is not
-    a constant (git-config(1): alias.<name> names a command). A constant
-    value is read by the text rule."""
+    """The -c and --config-env values between i and j that fail: a value
+    whose key is not a constant; a -c alias value that is not a constant
+    (git-config(1): alias.<name> names a command; a constant one is read by
+    the text rule); any alias through --config-env, whose value is an
+    environment variable's (git(1))."""
     out = []
     while i < j:
         e = raw(seq[i])
+        text, whole = lead_text(read_on(av, seq[i])) if not isinstance(seq[i], Unknown) else (None, False)
+        if text is not None and text.startswith("--config-env="):
+            rest = text[len("--config-env="):]
+            if ("=" not in rest and not whole) or rest.lower().startswith("alias."):
+                out.append(Unknown(seq[i][1] if isinstance(seq[i], tuple) else e))
+            i += 1
+            continue
+        if text == "--config-env" and whole and i + 1 < len(seq):
+            v = seq[i + 1]
+            vt, _ = lead_text(read_on(av, v)) if not isinstance(v, Unknown) else (None, False)
+            if vt is None or "=" not in vt or vt.lower().startswith("alias."):
+                out.append(v if isinstance(v, Unknown) else Unknown(v[1] if isinstance(v, tuple) else raw(v)))
+            i += 2
+            continue
         if isinstance(e, ast.Constant) and isinstance(e.value, (str, bytes)) \
-                and word(e) in ("-c", "--config-env") and i + 1 < len(seq):
+                and word(e) == "-c" and i + 1 < len(seq):
             v = seq[i + 1]
             got = v if isinstance(v, Unknown) else av.element(v)
             if isinstance(got, Unknown):
@@ -4035,8 +4065,36 @@ def stored_runners(here, node):
     node sits in stores as self.<attribute>; a call self.<attribute>(...)
     anywhere in the class runs that runner."""
     cls = class_of(node)
-    if cls is None:
-        return {}
+    return {} if cls is None else class_stored(here, cls)
+
+
+OBJECT_RUNNERS = {}
+
+
+def object_runners(trees):
+    """{attribute: ("stored", form) or ("wrapper", (file, qualified name))}:
+    the attributes an __init__ of a scanned module stores from a runner
+    parameter, and the names of the methods named in WRAPPERS. A call
+    <object>.<attribute>(...) through any object is a program call."""
+    got = OBJECT_RUNNERS.get(id(trees))
+    if got is not None:
+        return got
+    got = {}
+    for mod in sorted(trees):
+        for n in ast.walk(trees[mod]):
+            if isinstance(n, ast.ClassDef):
+                for attr, form in class_stored(mod + ".py", n).items():
+                    got.setdefault(attr, ("stored", form))
+            elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) \
+                    and isinstance(getattr(n, "pu_parent", None), ast.ClassDef) \
+                    and (mod + ".py", qualname(n)) in WRAPPER_NAMES:
+                got.setdefault(n.name, ("wrapper", (mod + ".py", qualname(n))))
+    OBJECT_RUNNERS[id(trees)] = got
+    return got
+
+
+def class_stored(here, cls):
+    """stored_runners() of one class."""
     got = getattr(cls, "pu_stored", None)
     if got is not None:
         return got
@@ -4112,7 +4170,7 @@ def runner_reference(av, node):
                 return (alias + ".py", attr) in WRAPPER_NAMES or attr == "git_argv"
             if parsed_args(av, node.value):
                 return False
-        return attr in RUNNER_ATTRS
+        return attr in RUNNER_ATTRS or attr in object_runners(av.trees)
     if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
         if runner_param_name(av, node) is not None:
             return True
@@ -5012,9 +5070,12 @@ _flow_test_begin "factory push pin: a runner stored as self.gh or handed to anot
 # PP19): a runner stored by __init__ as self.<attr> is called as that runner,
 # each receiver of a wrapper is a runner parameter, and a runner held in any
 # other value, or handed to a function that is not a runner parameter,
-# fails. The receivers of the shipped tree are fissue.Permissions.__init__,
+# fails. A call <object>.<attr>(...) is a program call when an __init__ of
+# a scanned module stores a runner parameter as self.<attr>, or <attr> is
+# the name of a method named in WRAPPERS (Pass.gh). The receivers of the
+# shipped tree are fissue.Permissions.__init__,
 # read_issue, read_unjobbed, _pages, _api and _edits, each taking gh.
-pu_pin_new pu-pin20-self-gh "first in the named function: (a) self.gh(['pr', 'mer' + 'ge', '1']) in Permissions._read, (b) gh(['pr', job['verb'], str(n)]) in read_issue, (c) gh(['pr', path, '1']) in _pages, (d) gh(['pr', verb, '1']) in _edits -> the subcommand; (e) h = self.gh in Pass.counts, (f) h = self.gh in Permissions.of, (g) g2 = gh in read_issue, (h) fissue.creation_conditions(self.gh, None) in Pass.counts -> a runner held in a value; (i) def read_unjobbed( renamed def read_unjobbed_gone( -> its runner parameter gh is stale, and the self.gh that _flow_factory_next.py hands to fissue.read_unjobbed is a runner held in a value"
+pu_pin_new pu-pin20-self-gh "first in the named function: (a) self.gh(['pr', 'mer' + 'ge', '1']) in Permissions._read, (b) gh(['pr', job['verb'], str(n)]) in read_issue, (c) gh(['pr', path, '1']) in _pages, (d) gh(['pr', verb, '1']) in _edits -> the subcommand; (e) h = self.gh in Pass.counts, (f) h = self.gh in Permissions.of, (g) g2 = gh in read_issue, (h) fissue.creation_conditions(self.gh, None) in Pass.counts -> a runner held in a value; (h2) perms.gh(['pr', 'mer' + 'ge', '1']) in read_issue, self.perms.gh([...the same]) in Pass.read_issues and p.gh(['pr', verb, '1']) in read_unjobbed, each a call through an object to an attribute that an __init__ stores from a runner parameter or that names a method wrapper -> the subcommand; (i) def read_unjobbed( renamed def read_unjobbed_gone( -> its runner parameter gh is stale, and the self.gh that _flow_factory_next.py hands to fissue.read_unjobbed is a runner held in a value"
 pu_pin_copy
 pu_pin_case _flow_factory_issue.py Permissions._read "self.gh(['pr', 'mer' + 'ge', '1'])" \
   "FINDING bin/_flow_factory_issue.py:@L@ Permissions._read 'mer' + 'ge': $_pu_sub"
@@ -5032,6 +5093,12 @@ pu_pin_case _flow_factory_issue.py read_issue "g2 = gh" \
   "FINDING bin/_flow_factory_issue.py:@L@ read_issue gh: $_pu_runner"
 pu_pin_case _flow_factory_next.py Pass.counts "fissue.creation_conditions(self.gh, None)" \
   "FINDING bin/_flow_factory_next.py:@L@ Pass.counts self.gh: $_pu_runner"
+pu_pin_case _flow_factory_issue.py read_issue "perms.gh(['pr', 'mer' + 'ge', '1'])" \
+  "FINDING bin/_flow_factory_issue.py:@L@ read_issue 'mer' + 'ge': $_pu_sub"
+pu_pin_case _flow_factory_next.py Pass.read_issues "self.perms.gh(['pr', 'mer' + 'ge', '1'])" \
+  "FINDING bin/_flow_factory_next.py:@L@ Pass.read_issues 'mer' + 'ge': $_pu_sub"
+pu_pin_case _flow_factory_issue.py read_unjobbed "p.gh(['pr', verb, '1'])" \
+  "FINDING bin/_flow_factory_issue.py:@L@ read_unjobbed verb: $_pu_sub"
 pu_pin_restore bin/_flow_factory_next.py
 pu_pin_restore bin/_flow_factory_issue.py
 "$(fe_python)" -I - "$E2E_ACTIVE_PLUGIN/bin/_flow_factory_issue.py" <<'PY' || _flow_assert_fail "$E2E_NAME: cannot rename read_unjobbed"
@@ -5057,25 +5124,30 @@ _flow_test_begin "factory push pin: a push defined as a git alias in the argv fa
 # Source: review round 3 finding r3-pin-git-alias-option on PR #389 (its
 # failing input git(fdir, ['-c', 'alias.publish=push', 'publish', 'origin',
 # 'HEAD']), which the scan passed) and git-config(1): alias.<name> names a
-# command, and a value starting with ! runs a shell command. The header's
-# text rule reads the text after alias.<name>= as a command line; the argv
-# rule needs each -c or --config-env value to have a constant key, and an
-# alias's value to be a constant. Must-pass: a -c value with a constant key
-# other than alias.
-pu_pin_new pu-pin21-alias "first in committed_paths: (a) git(fdir, ['-c', 'alias.publish=push', 'publish', 'origin', 'HEAD']), (b) git(fdir, ['-c', 'Alias.p=!git push', 'p']), (c) git(fdir, ['--config-env=alias.p=push', 'p']) -> the alias text is not an allowed place; (d) git(fdir, ['-c', 'alias.p=' + sub, 'p']) and (e) git(fdir, ['-c', key + '=x', 'p']) -> a value the scan cannot read; must pass: (f) git(fdir, ['-c', 'core.hooksPath=' + hooks, 'status']) and git(fdir, ['-c', f'user.name={n}', 'status']); (g) git -c alias.p=push p origin appended to bin/flow-goal-record.sh -> a SCRIPT finding"
+# command, and a value starting with ! runs a shell command; git(1):
+# --config-env=<name>=<envvar> takes the value from that environment
+# variable. The header's text rule reads the text after alias.<name>= of a
+# -c value as a command line; the argv rule needs each -c or --config-env
+# value to have a constant key, an alias's -c value to be a constant, and no
+# alias to come from --config-env. Must-pass: a -c or --config-env value
+# with a constant key other than alias.
+pu_pin_new pu-pin21-alias "first in committed_paths: (a) git(fdir, ['-c', 'alias.publish=push', 'publish', 'origin', 'HEAD']), (b) git(fdir, ['-c', 'Alias.p=!git push', 'p']), -> the alias text is not an allowed place; (c) git(fdir, ['--config-env=alias.p=FLOW_X', 'p']) and (c2) git(fdir, ['--config-env', 'alias.p=FLOW_X', 'p']) -> an alias whose text comes from the environment; (d) git(fdir, ['-c', 'alias.p=' + sub, 'p']) and (e) git(fdir, ['-c', key + '=x', 'p']) -> a value the scan cannot read; must pass: (f) git(fdir, ['-c', 'core.hooksPath=' + hooks, 'status']), git(fdir, ['-c', f'user.name={n}', 'status']) and git(fdir, ['--config-env', 'core.editor=FLOW_X', 'status']); (g) git -c alias.p=push p origin appended to bin/flow-goal-record.sh -> a SCRIPT finding"
 pu_pin_copy
 pu_pin_case _flow_factory_git.py committed_paths "git(fdir, ['-c', 'alias.publish=push', 'publish', 'origin', 'HEAD'])" \
   "FINDING bin/_flow_factory_git.py:@L@ committed_paths 'alias.publish=push': not an allowed place"
 pu_pin_case _flow_factory_git.py committed_paths "git(fdir, ['-c', 'Alias.p=!git push', 'p'])" \
   "FINDING bin/_flow_factory_git.py:@L@ committed_paths 'Alias.p=!git push': not an allowed place"
-pu_pin_case _flow_factory_git.py committed_paths "git(fdir, ['--config-env=alias.p=push', 'p'])" \
-  "FINDING bin/_flow_factory_git.py:@L@ committed_paths '--config-env=alias.p=push': not an allowed place"
+pu_pin_case _flow_factory_git.py committed_paths "git(fdir, ['--config-env=alias.p=FLOW_X', 'p'])" \
+  "FINDING bin/_flow_factory_git.py:@L@ committed_paths '--config-env=alias.p=FLOW_X': $_pu_sub"
+pu_pin_case _flow_factory_git.py committed_paths "git(fdir, ['--config-env', 'alias.p=FLOW_X', 'p'])" \
+  "FINDING bin/_flow_factory_git.py:@L@ committed_paths 'alias.p=FLOW_X': $_pu_sub"
 pu_pin_case _flow_factory_git.py committed_paths "git(fdir, ['-c', 'alias.p=' + sub, 'p'])" \
   "FINDING bin/_flow_factory_git.py:@L@ committed_paths 'alias.p=' + sub: $_pu_sub"
 pu_pin_case _flow_factory_git.py committed_paths "git(fdir, ['-c', key + '=x', 'p'])" \
   "FINDING bin/_flow_factory_git.py:@L@ committed_paths key + '=x': $_pu_sub"
 pu_pin_passes _flow_factory_git.py committed_paths "git(fdir, ['-c', 'core.hooksPath=' + hooks, 'status'])
-git(fdir, ['-c', f'user.name={n}', 'status'])"
+git(fdir, ['-c', f'user.name={n}', 'status'])
+git(fdir, ['--config-env', 'core.editor=FLOW_X', 'status'])"
 pu_pin_restore bin/_flow_factory_git.py
 _pu_n=$(($(wc -l < "$E2E_PLUGIN_DIR/bin/flow-goal-record.sh") + 1))
 printf '%s\n' 'git -c alias.p=push p origin' >> "$E2E_ACTIVE_PLUGIN/bin/flow-goal-record.sh"
@@ -5098,7 +5170,7 @@ _flow_test_begin "factory push pin: a runner reached through an alias, posix_spa
 # scanned, and asyncio's create_subprocess_* are runners the scan cannot
 # read. Must-pass: getattr(os, 'O_NOFOLLOW', 0), getattr(subprocess,
 # 'DEVNULL') and importlib.import_module of a scanned module.
-pu_pin_new pu-pin22-runner-forms "first in committed_paths: (a) os.posix_spawnp('git', ['git', '-C', fdir, 'pu' + 'sh', 'origin', 'HEAD'], os.environ), (b) os.posix_spawn(g, ['git', verb], {}), (c) import subprocess as sp then sp.run(['git', 'pu' + 'sh']), (d) import os as o2 then o2.execvp('git', ['git', verb]), (e) from os import execvp then execvp('git', ['git', verb]) -> the subcommand; (f) import subprocess as sp then h = sp.run -> a runner held in a value; (g) getattr(subprocess, 'run')(['git', 'pu' + 'sh']), (h) getattr(os, name), (i) __import__('subprocess').run(['git', 'pu' + 'sh']), (j) import importlib then importlib.import_module('subprocess').run(['git', 'pu' + 'sh']), (k) import asyncio then asyncio.create_subprocess_exec('git', 'pu' + 'sh') -> a runner the scan cannot read; must pass: (l) getattr(os, 'O_NOFOLLOW', 0), getattr(subprocess, 'DEVNULL') and importlib.import_module('_flow_factory_jobs')"
+pu_pin_new pu-pin22-runner-forms "first in committed_paths: (a) os.posix_spawnp('git', ['git', '-C', fdir, 'pu' + 'sh', 'origin', 'HEAD'], os.environ), (b) os.posix_spawn(g, ['git', verb], {}), (c) import subprocess as sp then sp.run(['git', 'pu' + 'sh']), (d) import os as o2 then o2.execvp('git', ['git', verb]), (e) from os import execvp then execvp('git', ['git', verb]) -> the subcommand; (f) import subprocess as sp then h = sp.run -> a runner held in a value; (g) getattr(subprocess, 'run')(['git', 'pu' + 'sh']), (h) getattr(os, name), (i) __import__('subprocess').run(['git', 'pu' + 'sh']), (j) import importlib then importlib.import_module('subprocess').run(['git', 'pu' + 'sh']), (k) import asyncio then asyncio.create_subprocess_exec('git', 'pu' + 'sh') -> a runner the scan cannot read; must pass: (l) getattr(os, 'O_NOFOLLOW', 0), getattr(subprocess, 'DEVNULL') and importlib.import_module('_flow_factory_jobs'); (m) main's importlib.import_module(name) made a constant scanned module -> its DYNAMIC_IMPORTS entry is stale"
 pu_pin_copy
 pu_pin_case _flow_factory_git.py committed_paths "os.posix_spawnp('git', ['git', '-C', fdir, 'pu' + 'sh', 'origin', 'HEAD'], os.environ)" \
   "FINDING bin/_flow_factory_git.py:@L@ committed_paths 'pu' + 'sh': $_pu_sub"
@@ -5132,6 +5204,17 @@ pu_pin_passes _flow_factory_git.py committed_paths "x = getattr(os, 'O_NOFOLLOW'
 y = getattr(subprocess, 'DEVNULL')
 import importlib
 z = importlib.import_module('_flow_factory_jobs')"
+pu_pin_restore bin/_flow_factory_git.py
+"$(fe_python)" -I - "$E2E_ACTIVE_PLUGIN/bin/_flow_factory.py" <<'PY' || _flow_assert_fail "$E2E_NAME: cannot change main's import"
+import sys
+p = sys.argv[1]
+t = open(p, encoding="utf-8").read()
+assert t.count("importlib.import_module(name)") == 1
+open(p, "w", encoding="utf-8").write(t.replace("importlib.import_module(name)", "importlib.import_module('_flow_factory_jobs')"))
+PY
+printf 'plugin for this case: bin/_flow_factory.py with importlib.import_module(name) in main made importlib.import_module(%s)\n' "'_flow_factory_jobs'" | _e2e_art
+pu_pin_scan
+pu_pin_fails "STALE bin/_flow_factory.py main: a named dynamic import, but no call in it needs one"
 fi
 
 if pu_run PU-PIN23; then
