@@ -201,6 +201,7 @@
       "resolve": {
         "nonTrivial": "park"
       },
+      "protectedPaths": [],
       "worker": {
         "extraEnv": [],
         "allowedHosts": [],

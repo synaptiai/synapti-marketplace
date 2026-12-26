@@ -158,7 +158,11 @@
             "properties": {
               "repo": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$" },
               "call": { "type": "string", "minLength": 1 },
-              "refused": { "const": true }
+              "refused": { "const": true },
+              "engine": {
+                "description": "Set on a write the engine itself made in the probe's engine step, not a worker; never false.",
+                "const": true
+              }
             }
           }
         }

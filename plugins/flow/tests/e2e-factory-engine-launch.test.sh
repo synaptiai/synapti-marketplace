@@ -128,6 +128,11 @@
 # Amounts are compared in whole cents (or tenths of a cent) through jq, so
 # 1.2 and 1.20 compare equal and a float's last digit does not matter.
 #
+# The phase 1e scenarios (LA-NUTF, LA-DENY, LA-CL, LA-CC, LA-CP1, LA-HD1 and
+# LA-PR) are in e2e-factory-engine-launch-2.test.sh, so that each file fits a
+# CI part; the helpers the two files share are in
+# tests/lib/factory-engine-launch-e2e.sh.
+#
 # LA_ONLY=<id> (LA1 ... LA25, LA7r, LA-S1 ... LA-S6, SB-L1 ... SB-L24, SB-L5b, SB-L7d, SB-L18b, LA-ATTR1,
 # LA-RENDER1 ... LA-RENDER4, LA-TPL1, or e.g. LA9vi; SB-L15's cases run with SB-L14) runs only that
 # scenario; several ids separated by spaces run each of them. An id that names no scenario fails the file.
@@ -139,6 +144,12 @@
 }
 # shellcheck source=lib/factory-e2e.sh
 source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh"
+# The helpers both launcher files share (the scenario setups, the launch and
+# wait drivers, the stand-in readers) and the values they read.
+source "$REPO_ROOT/plugins/flow/tests/lib/factory-engine-launch-e2e.sh" || {
+  printf '%s\n' "cannot load tests/lib/factory-engine-launch-e2e.sh" >&2
+  return 1 2>/dev/null; exit 1
+}
 
 _la_ran=" "
 la_run() {
@@ -146,132 +157,6 @@ la_run() {
   _la_ran="$_la_ran$1 "
 }
 
-LA_ID=issue-7-j1-build-1
-
-# la_plugin [<build template text>] — run this scenario against a plugin copy
-# holding templates/factory/build.prompt.md with that text (none when the
-# argument is absent).
-la_plugin() {
-  if [ "$#" -gt 0 ]; then
-    e2e_plugin_copy templates/factory/build.prompt.md "$1"
-  else
-    E2E_ACTIVE_PLUGIN="$E2E_DIR/plugin"
-    e2e_copy_plugin "$E2E_PLUGIN_DIR" "$E2E_ACTIVE_PLUGIN" || _flow_assert_fail "$E2E_NAME: cannot copy the plugin"
-    # The plugin ships build.prompt.md from phase 1d (design-step D-23); the
-    # copy drops it.
-    rm -f "$E2E_ACTIVE_PLUGIN/templates/factory/build.prompt.md"
-    printf 'plugin for this scenario: a copy without templates/factory/build.prompt.md\n' | _e2e_art
-  fi
-}
-
-# la_settings <jq expression> — apply it to the scratch user settings.
-la_settings() {
-  local f="$E2E_HOME/.claude/settings.flow.json" cur='{}'
-  [ -f "$f" ] && cur=$(cat "$f")
-  e2e_user_settings "$(printf '%s' "$cur" | jq -c "$1")"
-}
-
-# la_seed [job edits] [directive edits] — the scenario's main checkout, probe
-# record (LA_RECORD_EDITS), enabled factory, job issue-7-j1 in build whose
-# current directive is LA_ID, its clone, and the directive.
-la_seed() {
-  e2e_repo main
-  fe_record "${LA_RECORD_EDITS:-}"
-  fe_enable
-  fe_job 7 build "d['directive'] = '$LA_ID'
-${1:-}"
-  fe_job_clone 7
-  fe_directive "$LA_ID" "${2:-}"
-  LA_F=$(fe_factory_dir)
-  LA_J="$LA_F/jobs/issue-7"
-}
-
-# la_next_directive <id> [edits] — another directive of the job, made current.
-la_next_directive() {
-  fe_directive "$1" "${2:-}"
-  jq --arg d "$1" '.directive = $d' "$LA_J/job.json" > "$LA_J/job.json.t" && mv "$LA_J/job.json.t" "$LA_J/job.json"
-}
-
-la_launch() { e2e_run_bin bin/flow-factory.sh launch "${1:-$LA_ID}"; }
-
-# la_build_ok — after la_seed, for a scenario whose build run must end in
-# stage_succeeded (phase 1d, plan W2-2 step 6): the job's marked spec
-# sections committed in its clone (fe_seed_spec) and a PASS from the verdict
-# judge stand-in, which charges nothing; the worker stand-in's default build
-# outputs give the commit, the active goal and the two evidence files.
-la_build_ok() {
-  fe_seed_spec "$(jq -r .worktree "$LA_J/job.json")" issue-7-j1
-  fe_verdict_says PASS
-}
-
-# la_wait [id] [seconds] — wait for the result (or a shell pending-report
-# line), then for the launcher named in the lease to be gone.
-la_wait() {
-  local id="${1:-$LA_ID}" lp
-  fe_wait_for "${2:-60}" "[ -f '$LA_J/results/$id.json' ] || [ -s '$LA_J/directives/$id.pending-report.jsonl' ]" || return 1
-  lp=$(jq -r '.launcher_pid // empty' "$LA_J/directives/$id.lease.json" 2>/dev/null)
-  [ -n "$lp" ] && fe_wait_for 10 "! kill -0 $lp 2>/dev/null"
-  fe_art_state 7
-}
-
-# la_arg_after <n> <flag> — the argument after <flag> in claude-argv-<n>.txt.
-la_arg_after() { awk -v f="$2" 'p { print; exit } $0 == f { p = 1 }' "$E2E_BIN/claude-argv-$1.txt" 2>/dev/null; }
-la_has_arg() { grep -qxF -- "$2" "$E2E_BIN/claude-argv-$1.txt" 2>/dev/null && echo yes || echo no; }
-
-# la_jq <file> <expression> — one value of a JSON file, as jq prints it.
-la_jq() { jq -r "$2" "$1" 2>/dev/null; }
-la_cents() { jq -r "($2) * 100 | round" "$1" 2>/dev/null; }
-
-la_env_has() { grep -q "^$2=" "$E2E_BIN/claude-env-$1.txt" 2>/dev/null && echo yes || echo no; }
-la_env_value() { sed -n "s/^$2=//p" "$E2E_BIN/claude-env-$1.txt" 2>/dev/null | head -n 1; }
-
-# la_block <n> — the n-th start's output in claude-script.out, without its
-# `--- start` line.
-la_block() { awk -v n="$1" '$0 == "--- start" { k++; next } k == n' "$E2E_BIN/claude-script.out" 2>/dev/null; }
-
-la_launches() { if [ -f "$E2E_BIN/claude-launches.log" ]; then wc -l < "$E2E_BIN/claude-launches.log" | tr -d ' '; else echo 0; fi; }
-
-# la_note_script — worker-script lines that write, for the directive
-# running, the clone's git status to $E2E_DIR/status-<id>.txt and
-# in/snapshot.md (or the word absent) to $E2E_DIR/note-<id>.txt. The worker
-# stand-in runs it in place of the platform stand-in, which would run the
-# slash command's whole command file.
-la_note_script() {
-  printf '%s\n' "git status --porcelain > $E2E_DIR/status-\$FLOW_FACTORY_DIRECTIVE.txt" \
-    "if [ -e \"\$FLOW_FACTORY_IO/in/snapshot.md\" ]; then cat \"\$FLOW_FACTORY_IO/in/snapshot.md\"; else echo absent; fi > $E2E_DIR/note-\$FLOW_FACTORY_DIRECTIVE.txt"
-}
-
-# la_expect_template_prompt <template> <sed expression> <n> — the prompt of
-# start n is the shipped template with the sed expression applied, byte for
-# byte (the expected text comes from the shipped file, not the launcher).
-la_expect_template_prompt() {
-  sed "$2" "$E2E_PLUGIN_DIR/templates/factory/$1" > "$E2E_DIR/want-prompt-$3.txt"
-  e2e_expect_equal "" "$(cmp "$E2E_DIR/want-prompt-$3.txt" "$E2E_BIN/claude-stdin-$3.txt" 2>&1)" "the prompt of start $3 is $1 filled, byte for byte"
-}
-
-# la_parse_arg <command.md> <variable> <n> — run the argument parse of the
-# shipped command file (the lines from `_RAW="$ARGUMENTS"` to the first
-# `esac` of the fence that holds it) with $ARGUMENTS replaced, as Claude Code
-# replaces it, by the text of start n's prompt after the command word and its
-# space, with the prompt's trailing line end trimmed (Claude Code trims the
-# argument string; a trailing LF left in would itself fail the digits test).
-# Prints the variable's value to E2E_OUT.
-la_parse_arg() {
-  e2e_fence "$E2E_PLUGIN_DIR/commands/$1" '_RAW="$ARGUMENTS"' \
-    | awk 'index($0, "_RAW=\"$ARGUMENTS\"") == 1 { p = 1 } p { print } p && /^esac/ { exit }' > "$E2E_DIR/parse.sh.raw"
-  python3 - "$E2E_DIR/parse.sh.raw" "$E2E_BIN/claude-stdin-$3.txt" "$2" > "$E2E_DIR/parse.sh" <<'LAPARSE'
-import sys
-code = open(sys.argv[1], encoding="utf-8").read()
-prompt = open(sys.argv[2], encoding="utf-8").read().rstrip("\n")
-arg = prompt.split(" ", 1)[1] if " " in prompt else ""
-sys.stdout.write(code.replace("$ARGUMENTS", arg) + 'printf "%s" "$' + sys.argv[3] + '"\n')
-LAPARSE
-  { printf 'argument parse of %s run on start %s prompt:\n' "$1" "$3"; cat "$E2E_DIR/parse.sh"; } | _e2e_art
-  E2E_OUT=$(bash "$E2E_DIR/parse.sh" 2>&1)
-  printf '%s=%s\n' "$2" "$E2E_OUT" | _e2e_art
-}
-
-LA_SUCCESS='{"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0.05}'
 
 # ---------------------------------------------------------------- LA1, LA12
 if la_run LA1; then
@@ -957,18 +842,43 @@ e2e_expect_equal null "$(la_jq "$LA_J/directives/$LA_ID.json" .started_at)" "sta
 e2e_expect_equal 1 "$(jq -c 'select(.type == "launch_not_started" and .reason == "kind_not_built")' "$LA_J/events.jsonl" | wc -l | tr -d ' ')" "launch_not_started events"
 e2e_expect_equal 0 "$(la_launches)" "claude launches"
 
-fe_new la22b-directive-kind-not-built
-# Source: plan 1c B7 step 6 (prepare is launched from 1c; the gate's engine
-# directive stays unbuilt until 1e).
-e2e_describe "the job's current directive is the gate's engine directive (kind directive, stage gate), which is not launched before phase 1e"
+fe_new la22b-gate-directive-launches
+# Source: design-step E-09 (from phase 1e the gate's engine directive is
+# launched with no claude and no session, and runs in the launcher; with no
+# gate settings at B its result is gate_commands_missing, E-09 step 4).
+e2e_describe "the job's current directive is the gate's engine directive (kind directive, stage gate, run limit 60); B has no gate settings; no claude on PATH"
 la_seed "d['state'] = 'gate'"
+fe_origin_local
+la_next_directive issue-7-j1-gate-1 "d['kind'] = 'directive'; d['session_id'] = None; d['prompt_template'] = None; d['timeout_seconds'] = 60; d['allowed_tools'] = None"
+la_plugin 'RUN: true'
+e2e_run_bin "PATH=$(e2e_path_without claude)" bin/flow-factory.sh launch issue-7-j1-gate-1
+e2e_expect_line "LAUNCHED directive=issue-7-j1-gate-1"
+e2e_expect_equal 0 "$E2E_RC" "launch exit status"
+la_wait issue-7-j1-gate-1
+e2e_expect_equal "completed stage_succeeded gate_commands_missing" "$(la_jq "$LA_J/results/issue-7-j1-gate-1.json" '"\(.outcome) \(.event) \(.gate.result)"')" "the gate result"
+fe_py "import json, _flow_factory_jobs as jobs, _flow_factory_schema as schema
+r = json.load(open('$LA_J/results/issue-7-j1-gate-1.json', encoding='utf-8'))
+print('gate object %s' % ('present' if isinstance(r.get('gate'), dict) else 'absent'))
+print('schema errors %d' % len(schema.validate(r, jobs.DIRECTIVE_SCHEMA, 'result')))"
+e2e_expect_line "gate object present"
+e2e_expect_line "schema errors 0"
+e2e_expect_equal 0 "$(la_launches)" "claude launches"
+
+fe_new la22c-gate-directive-no-limit
+# Source: design-step E-09 (a gate directive whose timeout_seconds is not a
+# positive integer, null included, is refused directive_unknown through the
+# existing Refused path, with no not_started_reason).
+e2e_describe "the gate directive with timeout_seconds null"
+la_seed "d['state'] = 'gate'"
+fe_origin_local
 la_next_directive issue-7-j1-gate-1 "d['kind'] = 'directive'; d['session_id'] = None; d['prompt_template'] = None; d['timeout_seconds'] = None; d['allowed_tools'] = None"
 la_plugin 'RUN: true'
-fe_worker_says "worker-result=$LA_SUCCESS"
 la_launch issue-7-j1-gate-1
-e2e_expect_line "FACTORY_REFUSED=kind_not_built directive=issue-7-j1-gate-1 kind=directive"
+e2e_expect_line "FACTORY_REFUSED=directive_unknown directive=issue-7-j1-gate-1"
 e2e_expect_equal 5 "$E2E_RC" "launch exit status"
-e2e_expect_equal 0 "$(la_launches)" "claude launches"
+e2e_expect_equal 1 "$(jq -c 'select(.type == "launch_not_started" and .reason == "directive_unknown")' "$LA_J/events.jsonl" 2>/dev/null | wc -l | tr -d ' ')" "launch_not_started events with reason directive_unknown"
+e2e_expect_equal "null null" "$(la_jq "$LA_J/directives/issue-7-j1-gate-1.json" '"\(.not_started_reason) \(.started_at)"')" "not_started_reason and started_at"
+e2e_expect_equal "absent absent" "$([ -e "$LA_J/results/issue-7-j1-gate-1.json" ] && echo present || echo absent) $(ls "$LA_J"/round-*/gate-*.json >/dev/null 2>&1 && echo present || echo absent)" "the result and a gate record"
 
 fe_new la22b-intake-judge-launches
 e2e_describe "plan B11 step 2 and R93: an intake judge directive (kind judge, stage intake, session_id null as create_directive writes every judge directive) is launched, not refused with kind_not_built or directive_unknown; the judge reply comes from the stand-in (fe_judge_says)"
@@ -1319,16 +1229,6 @@ except FileNotFoundError:
 k = "link" if stat.S_ISLNK(st.st_mode) else "dir" if stat.S_ISDIR(st.st_mode) else "file"
 print(k, format(st.st_mode & 0o777, "o"), st.st_uid)' "$1"
 }
-# sb_refused <reason> — the launch refused with that reason, no worker run,
-# no attempt counted, a launch_not_started event naming it.
-sb_refused() {
-  e2e_expect_equal 5 "$E2E_RC" "launch exit status"
-  e2e_expect_equal "$1" "$(la_jq "$LA_J/directives/${2:-$LA_ID}.json" .not_started_reason)" "not_started_reason"
-  e2e_expect_equal 0 "$(la_launches)" "claude launches"
-  e2e_expect_equal 0 "$(la_jq "$LA_J/job.json" .attempt)" "job attempt"
-  e2e_expect_equal yes "$(jq -r --arg r "$1" 'select(.type == "launch_not_started" and .reason == $r) | "yes"' \
-    "$LA_J/events.jsonl" 2>/dev/null | head -n 1)" "launch_not_started event with reason $1"
-}
 # sb_seed_next — a job in build with no directive, its clone and a prompt.
 sb_seed_next() {
   e2e_repo main
@@ -1341,14 +1241,6 @@ sb_seed_next() {
   la_plugin 'RUN: true'
 }
 sb_directives() { find "$LA_J/directives" -name '*.json' ! -name '*.lease.json' ! -name '*.pending-report.jsonl' 2>/dev/null | wc -l | tr -d ' '; }
-# sb_clone_commit <path> <content> [message] — commit a file in the job clone.
-sb_clone_commit() {
-  local wt
-  wt=$(la_jq "$LA_J/job.json" .worktree)
-  mkdir -p "$(dirname "$wt/$1")"
-  printf '%s\n' "$2" > "$wt/$1"
-  ( cd "$wt" && git add -f -- "$1" && git commit -q -m "${3:-add $1}" )
-}
 # sb_base_commit <path> <content> — commit a file on the scratch main
 # checkout's main, move origin/main to it, and clone the job from there.
 sb_base_commit() {
@@ -1452,6 +1344,13 @@ for SB_P in .git/hooks .git/info; do
   e2e_expect_equal yes "$(sb_has "$SB_S" .sandbox.filesystem.denyWrite "$SB_WT/$SB_P")" "denyWrite of the clone's $SB_P"
 done
 e2e_expect_equal yes "$(sb_has "$SB_S" .sandbox.filesystem.denyWrite "$SB_A/jobs/issue-7/gh")" "denyWrite of the job's gh folder"
+# Phase 1e (design-step E-17): --disallowedTools holds the Bash rules, then
+# one Edit rule per pattern of the default protected set (no base settings
+# file, no user protectedPaths), the goals pattern left out in build; the
+# argv holds no Write( rule, as the settings file holds none.
+e2e_expect_equal "$LA_BASH_RULES
+$LA_DEFAULT_RULES" "$(la_rules 1)" "--disallowedTools of a build with no settings at B"
+e2e_expect_equal 0 "$(grep -c '^Write(' "$E2E_BIN/claude-argv-1.txt")" "Write( rules in the argv"
 fi
 
 # ---------------------------------------------------------------- SB-L2
@@ -2163,7 +2062,7 @@ sb_goal_repo() {
     # expected to name the ledger's value, which is masked.
     SB_TRUST=$(jq -r '.commands_sha256 // empty' "$E2E_DIR/state/goal-trust.jsonl" 2>/dev/null | tail -n 1 | cut -c1-12)
     fe_mask_back "$SB_TRUST" "<commands sha256>"
-    e2e_expect_equal yes "$([ -n "$SB_TRUST" ] && printf '%s' "$E2E_ERR" | grep -qF "recorded issue-7 ($SB_TRUST" && echo yes || echo no)" "the record's line names the ledger's commands_sha256"
+    e2e_expect_equal yes "$([ -n "$SB_TRUST" ] && printf '%s' "$E2E_ERR" | grep -F "recorded issue-7 ($SB_TRUST" >/dev/null && echo yes || echo no)" "the record's line names the ledger's commands_sha256"
     e2e_expect_equal 0 "$E2E_RC" "trust record exit status ($E2E_ERR)"
   fi
 }
@@ -2713,18 +2612,6 @@ fi
 # exactly {issue}, {job_key} and {pr} from job.json; a template that needs
 # {pr} while job.pr is not a positive integer is refused prompt_unfilled at
 # the claim, exit 5, and next pauses the job the same way).
-LA_RV=issue-7-j1-review-1
-
-# la_review_seed [job edits] — la_seed with job issue-7-j1 in review whose
-# current directive is LA_RV, and a plugin copy whose review template is
-# `/flow:review {pr}`.
-la_review_seed() {
-  la_seed "d['state'] = 'review'; d['directive'] = '$LA_RV'
-${1:-}"
-  fe_directive "$LA_RV"
-  e2e_plugin_copy templates/factory/review.prompt.md '/flow:review {pr}'
-}
-
 if la_run LA-RENDER1; then
 fe_new la-render1-issue
 e2e_describe "the build template is /flow:start {issue} and the job is issue-7-j1: the worker's prompt is /flow:start 7"

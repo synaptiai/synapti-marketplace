@@ -142,7 +142,7 @@ _run_helper "$DIR" --run-id 2026-05-20T143000Z-test --verdict-file "$DIR/v2.json
 TARGET="$DIR/.flow/runs/2026-05-20T143000Z-test/last-verdict.json"
 CONTENT=$(cat "$TARGET")
 assert_contains "\"verdict\": \"achieved\"" "$CONTENT" "second verdict won (achieved)"
-if echo "$CONTENT" | grep -q '"reason": "first"'; then
+if echo "$CONTENT" | grep '"reason": "first"' >/dev/null; then
   _flow_assert_fail "first verdict not replaced (saw 'first' in content)"
 else
   _flow_assert_pass "first verdict replaced (no 'first' in content)"

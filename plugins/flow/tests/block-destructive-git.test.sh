@@ -519,7 +519,7 @@ assert_exit 2 "$?" "CRLF on every line does not hide the command"
 _flow_test_begin "a redirection target is not a branch name"
 ERR=$(_run_hook_stderr "git branch -D somebranch > out.txt")
 assert_contains "BLOCKED:" "$ERR" "still refused, but"
-if printf '%s' "$ERR" | grep -q "out.txt"; then
+if printf '%s' "$ERR" | grep "out.txt" >/dev/null; then
   _flow_assert_fail "the redirection target was collected as a branch name: $ERR"
 else
   _flow_assert_pass "out.txt was not read as a branch name"

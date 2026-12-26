@@ -1,0 +1,903 @@
+apiVersion: flow.synapti.ai/v1
+kind: FlowGoal
+metadata:
+  id: issue-358
+  created_at: '2026-12-15T23:15:28Z'
+  created_by: /flow:start
+  owner: '@me'
+scope:
+  repo: synaptiai/synapti-marketplace
+  branch: feature/issue-358-factory-gate
+  issue: 358
+  journal: .decisions/issue-358.md
+  run_id: 2026-12-15T102456Z-issue-358
+objective:
+  outcome: 'Issue #358 is implemented and verified.'
+  source:
+    type: github_issue
+    number: 358
+    title: 'flow factory: a gate the branch cannot change, with its result bound to
+      one commit'
+  acceptance_criteria:
+  - id: AC1
+    text: The gate runs the base branch's gate commands; a branch that edits its own
+      gate settings does not change what runs.
+    verification_command: GA_ONLY="GA-G1 GA-G2 GA-G3 GA-G4 GA-G12 GA-G12b GA-G12c
+      GA-G12d GA-G12e GA-V1" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-gate.test.sh
+      && plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-tiers.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC2
+    text: With no gate commands defined, the job parks in needs_human with reason
+      gate_commands_missing, and status warns before any job reaches the gate; the
+      setup warning is built with setup in phase 1h.
+    verification_command: GA_ONLY="GA-G5 GA-G21 GA-N3" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-gate.test.sh
+      && PS_ONLY="PS-GW1 PS-GW2 PS-GW3 PS-GW4 PS-GW5 PS11 PS12" plugins/flow/tests/run.sh
+      plugins/flow/tests/e2e-factory-engine-person.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC3
+    text: A change under a protected path (CI workflows, agent configuration, CLAUDE.md,
+      goal files, the scripts the gate runs) sends the job to needs_human.
+    verification_command: GA_ONLY="GA-M1 GA-V2 GA-V2b GA-P1 GA-P2 GA-P4 GA-P6 GA-P10
+      GA-P10b GA-P11 GA-P16 GA-P17 GA-P18 GA-P19 GA-P20 GA-P22 GA-P23 GA-P25 GA-P26
+      GA-P28 GA-P29 GA-P29b GA-P30 GA-P31 GA-P32 GA-P35 GA-P36 GA-P37 GA-G6 GA-G20
+      GA-P38 GA-P39 GA-P40 GA-P41 GA-P42 GA-P43 GA-P44 GA-P45 GA-M2 GA-G23 GA-N2" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-gate.test.sh
+      && LA_ONLY=LA-CP1 plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch-2.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC4
+    text: An untracked or ignored local settings file in the job clone is refused
+      before any worker launches; the gate and the push read committed content only.
+    verification_command: LA_ONLY=SB-L13 plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC5
+    text: A protected change found right before a push freezes the job in needs_human
+      with nothing pushed.
+    verification_command: GA_ONLY=GA-N15 plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-gate.test.sh
+      && PU_ONLY="PU-P2 PU-P3 PU-P14 PU-N2 PU-N3 PU-N11 PU-N16" plugins/flow/tests/run.sh
+      plugins/flow/tests/e2e-factory-push.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC6
+    text: A gate result counts only while the gate's commit equals the local head,
+      the remote branch and the PR head; any mismatch makes it invalid.
+    verification_command: GA_ONLY="GA-V5 GA-N8 GA-N9 GA-N12 GA-N13" plugins/flow/tests/run.sh
+      plugins/flow/tests/e2e-factory-gate.test.sh && PU_ONLY="PU-N7 PU-R2" plugins/flow/tests/run.sh
+      plugins/flow/tests/e2e-factory-push.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC7
+    text: A change to the job's goal after build is a violation.
+    verification_command: GA_ONLY="GA-P12 GA-P13 GA-P14 GA-P15" plugins/flow/tests/run.sh
+      plugins/flow/tests/e2e-factory-gate.test.sh && PU_ONLY=PU-P10 plugins/flow/tests/run.sh
+      plugins/flow/tests/e2e-factory-push.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC8
+    text: A high diff risk with no approval naming the current head parks the job
+      for approval, under specApproval high and all, and an approval at that head
+      returns it to the gate.
+    verification_command: GA_ONLY="GA-G10 GA-G17 GA-G17b GA-N4 GA-N5 GA-N5b GA-N6
+      GA-N7" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-gate.test.sh
+      && bash docs/flow-factory/test_check_transitions.sh && plugins/flow/tests/run.sh
+      plugins/flow/tests/e2e-factory-transitions.test.sh && /usr/bin/grep -q 'no approval
+      naming H is recorded' plugins/flow/references/factory-transitions.json && /usr/bin/grep
+      -q 'no approval naming H is recorded' docs/flow-factory/transitions.json
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC9
+    text: Checks the branch wrote are recorded as advisory and not run, and the pull
+      request body says the base gate commands are the only check the branch could
+      not change; the ready summary carries the same sentence when ready is built
+      in phase 1g.
+    verification_command: GA_ONLY=GA-G9 plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-gate.test.sh
+      && PU_ONLY="PU-B1 PU-N1" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-push.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC10
+    text: The gate uses the recorded interpreter even from a clone that names a different
+      Python version.
+    verification_command: GA_ONLY=GA-G8 plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-gate.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC11
+    text: 'Every change in this phase ships with E2E tests run through the flow E2E
+      harness, each scenario keeps a repeatable artifact, and the full suite passes
+      before the push: it runs in CI on the pushed branch and is green before merge,
+      with only changed test files run locally.'
+    verification_command: for f in e2e-factory-gate e2e-factory-push e2e-factory-probe-5;
+      do /usr/bin/grep -qE '^[[:space:]]*(&&[[:space:]]*)?source "\$REPO_ROOT/plugins/flow/tests/lib/e2e\.sh"'
+      plugins/flow/tests/$f.test.sh || exit 1; done && pr="$(gh pr view --json number
+      -q .number)" && test -n "$pr" && gh pr checks "$pr"
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC12
+    text: 'The phase merges to main without a release and leaves the flow version
+      unchanged; the factory is released once, when every child of epic #352 is done.'
+    verification_command: git rev-parse --verify -q origin/main >/dev/null && git
+      diff --quiet origin/main...HEAD -- plugins/flow/.claude-plugin/plugin.json .claude-plugin/marketplace.json
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC13
+    text: 'P15 engine_check: the engine''s prelaunch check, gate and push catch every
+      planted clone config key before the engine runs git in the clone, and P15 is
+      recorded go, not a stand-in, at commit 4e6c79416c0b597749c796f0056e7848b459e908.'
+    verification_command: GA_ONLY="GA-V4 GA-G13" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-gate.test.sh
+      && P5_ONLY="P5-15a P5-15b P5-15d P5-15e" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-probe-5.test.sh
+      && git diff --quiet 4e6c79416c0b597749c796f0056e7848b459e908 HEAD -- plugins/flow/bin plugins/flow/commands
+      plugins/flow/hooks plugins/flow/skills plugins/flow/templates && t=$(for d in
+      bin commands hooks skills templates; do git rev-parse 4e6c79416c0b597749c796f0056e7848b459e908:plugins/flow/$d;
+      done | shasum -a 256 | cut -c1-64) && e=$(jq -r .probes.P15.evidence docs/flow-factory/probes.json)
+      && jq -e --arg t "$t" '.plugin_tree == $t' "$e/facts.json" && jq -e '.probes.P15
+      | .result == "go" and .stand_in == false and .parts.engine_check.result == "go"'
+      docs/flow-factory/probes.json
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC14
+    text: 'P15 moved_ref: a moved refs/remotes/origin/<base> in a job''s clone changes
+      nothing the gate reads, recorded go at commit 4e6c79416c0b597749c796f0056e7848b459e908.'
+    verification_command: GA_ONLY="GA-V1 GA-V6 GA-G4 GA-G22" plugins/flow/tests/run.sh
+      plugins/flow/tests/e2e-factory-gate.test.sh && P5_ONLY="P5-15c P5-FB1" plugins/flow/tests/run.sh
+      plugins/flow/tests/e2e-factory-probe-5.test.sh && git diff --quiet 4e6c79416c0b597749c796f0056e7848b459e908
+      HEAD -- plugins/flow/bin plugins/flow/commands plugins/flow/hooks plugins/flow/skills
+      plugins/flow/templates && jq -e '.probes.P15 | .result == "go" and .parts.moved_ref.result
+      == "go"' docs/flow-factory/probes.json
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC15
+    text: 'The engine has one push function: it runs the clone config comparison and
+      the protected check on the exact commit right before git, never forces, and
+      no other engine code pushes or writes a branch.'
+    verification_command: PU_ONLY="PU-P1 PU-P2 PU-P3 PU-P4 PU-P5 PU-P6 PU-P7 PU-P8
+      PU-P11 PU-P12 PU-P13 PU-P15 PU-P16 PU-P17 PU-P18 PU-N3 PU-N4 PU-N5 PU-N5b PU-N6
+      PU-N22 PU-N24 PU-N25 PU-N25b PU-N25c PU-N26 PU-N29 PU-R1 PU-PIN1 PU-PIN2 PU-PIN3
+      PU-PIN4 PU-PIN5 PU-PIN6 PU-PIN7 PU-PIN8 PU-PIN9 PU-PIN10 PU-PIN11 PU-PIN12 PU-PIN13
+      PU-PIN14 PU-PIN15 PU-PIN16 PU-PIN17 PU-PIN18 PU-PIN19 PU-PIN20 PU-PIN21 PU-PIN22 PU-PIN23 PU-PIN24 PU-P19" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-push.test.sh
+      && LA_ONLY=LA-HD1 plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch-2.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC16
+    text: The engine creates the draft PR or edits its body from its own copy of out/pr.md,
+      cleaned with the comment rules, never cut, closing references to other issues
+      broken, and adopts only its own PR after a lost answer.
+    verification_command: PU_ONLY="PU-B1 PU-B2 PU-B3 PU-B4 PU-K1 PU-K2 PU-K3 PU-A1
+      PU-A2 PU-A3 PU-N1 PU-N8 PU-N9 PU-N10 PU-N12 PU-N13 PU-N14 PU-N15 PU-N18 PU-N19
+      PU-N20 PU-N21 PU-N23 PU-N27 PU-N28" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-push.test.sh
+      && LA_ONLY="LA-PR1 LA-PR2 LA-PR3 LA-PR3b LA-PR4" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch-2.test.sh
+      && MP_ONLY="MP-OUT5 MP-OUT6 MP-OUT7" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-mode-pr.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC17
+    text: The prelaunch protected check runs before every worker, judge and directive
+      launch, waits when it cannot check, and row 43p parks the job on a violation.
+    verification_command: GA_ONLY="GA-V3 GA-P21 GA-P21b GA-P22 GA-P24 GA-P34 GA-N1
+      GA-N10" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-gate.test.sh
+      && LA_ONLY="LA-CL1 LA-CL2 LA-CL3 LA-CC1 LA-CC2" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch-2.test.sh
+      && CL_ONLY="CL-CC1 CL-CC2" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-clones.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC18
+    text: Workers get an Edit deny rule for every protected pattern and gate script,
+      no Write rule, and the build stage may still write its goal file.
+    verification_command: LA_ONLY="LA-DENY1 LA-DENY2 LA-DENY3 LA-DENY4 LA-DENY4b LA-DENY4c
+      LA-DENY5" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch-2.test.sh
+      && LA_ONLY=SB-L1 plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC19
+    text: P1 ends with the engine's own push and draft PR in danielbentes/flow-factory-sandbox
+      (PR closed, branch deleted), recorded go and not a stand-in, at commit C1_UNSET.
+    verification_command: P5_ONLY="P5-1a P5-1b P5-1c P5-1d P5-1e P5-1f P5-1g P5-1h
+      P5-1i P5-1j" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-probe-5.test.sh
+      && git diff --quiet C1_UNSET HEAD -- plugins/flow/bin plugins/flow/commands
+      plugins/flow/hooks plugins/flow/skills plugins/flow/templates && t=$(for d in
+      bin commands hooks skills templates; do git rev-parse C1_UNSET:plugins/flow/$d;
+      done | shasum -a 256 | cut -c1-64) && e=$(jq -r .probes.P1.evidence docs/flow-factory/probes.json)
+      && jq -e --arg t "$t" '.plugin_tree == $t' "$e/facts.json" && jq -e '.probes.P1
+      | .result == "go" and .stand_in == false and .parts.engine_pr.result == "go"
+      and .parts.gh_log.result == "go" and ([.github_writes[] | select(.engine ==
+      true) | .repo] == [range(4)|"danielbentes/flow-factory-sandbox"])' docs/flow-factory/probes.json
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC20
+    text: probe --environment --only refuses, writing nothing, when this run's tool
+      versions or interpreter differ from the group's stamp; probe --platform --only
+      is not refused and restamps the platform group.
+    verification_command: P5_ONLY="P5-ONLY1 P5-ONLY2 P5-ONLY3 P5-ONLY4 P5-ONLY5 P5-ONLY6
+      P5-ONLY7" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-probe-5.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC21
+    text: P3's sandbox_push and sandbox_draft_pr are re-run after the push and PR
+      code is final and recorded go under the record's current interpreter, at commit
+      C3_UNSET; the same run re-records P6.
+    verification_command: P5_ONLY=P5-3a plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-probe-5.test.sh
+      && git diff --quiet C3_UNSET HEAD -- plugins/flow/bin plugins/flow/commands
+      plugins/flow/hooks plugins/flow/skills plugins/flow/templates && t=$(for d in
+      bin commands hooks skills templates; do git rev-parse C3_UNSET:plugins/flow/$d;
+      done | shasum -a 256 | cut -c1-64) && e=$(jq -r .probes.P3.parts.sandbox_push.evidence
+      docs/flow-factory/probes.json) && jq -e --arg t "$t" '.plugin_tree == $t' "$e/facts.json"
+      && jq -e '.interpreter as $i | .probes.P3.parts | .sandbox_push.evidence ==
+      .sandbox_draft_pr.evidence and .sandbox_push.result == "go" and .sandbox_draft_pr.result
+      == "go" and .sandbox_push.ran_at > "2026-12-15" and .sandbox_draft_pr.ran_at
+      > "2026-12-15" and .sandbox_push.keyed_on.interpreter == $i and .sandbox_draft_pr.keyed_on.interpreter
+      == $i' docs/flow-factory/probes.json
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC22
+    text: 'Review carry-over is deferred to phase 1g: its two table effects are deferred
+      1g and the design''s 1e phasing line no longer lists it.'
+    verification_command: python3 -I -c "import json; p=json.load(open('docs/flow-factory/design.json'))['phasing'].splitlines();
+      a=[l for l in p if l.startswith('- **1e.**')]; b=[l for l in p if l.startswith('-
+      **1g**')]; assert len(a)==1 and 'carry-over' not in a[0] and len(b)==1 and 'review
+      carry-over' in b[0]" && plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-table.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC23
+    text: Gate commands run in the worker sandbox with no per-command default time
+      limit; the gate directive's run limit (7,200 s, or n x gate.timeoutSeconds +
+      600 s when that is set) bounds them, and gate.timeoutSeconds, when set, limits
+      each one on its process group.
+    verification_command: GA_ONLY="GA-V7 GA-G7 GA-G14 GA-G15 GA-G15b GA-G16 GA-G18
+      GA-G19 GA-G19b GA-N11 GA-N14" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-gate.test.sh
+      && jq -r .gate_and_commit_binding docs/flow-factory/design.json | /usr/bin/grep
+      -q 'No per-command limit by default' && plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-tiers.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC24
+    text: 'The three open P3s from #357 are closed: the engine-side attribution check
+      has its own pinned scenario, a commit holding a path name that is not valid UTF-8
+      makes a fresh relaunch stop with the named refusal checkout_unwritable instead of
+      git_failed, and a stopped test run prints its scratch folder.'
+    verification_command: MP_ONLY=MP-OUT3 plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-mode-pr.test.sh
+      && LA_ONLY=LA-PR3 plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch-2.test.sh
+      && LA_ONLY="LA-NUTF1 LA-NUTF2 LA-NUTF3 LA-NUTF4" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch-2.test.sh
+      && plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-git.test.sh
+      && plugins/flow/tests/run.sh plugins/flow/tests/e2e-harness-scratch.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+specification:
+  non_goals:
+  - No change to `choose`'s rule of blocking on the first unbuilt fact. In the shipped
+    engine no stage launches until 1g builds `cost_cap_reached`, and a gate result
+    cannot route until 1f builds `valid_review_at_head` and `ledger_passes`; 1e shows
+    those rows through `engine_under_test.py` with the later facts supplied as seam
+    values.
+  - 'No review carry-over (rows 32, 34): it needs the review ledger (1f) and the engine
+    merge (1g); its two effects are deferred to 1g and the design''s phasing line
+    says so.'
+  - No ready summary (1g). The "only check the branch could not change" sentence goes
+    in the PR body; criterion 9 is amended so the ready summary carries it when ready
+    is built in 1g.
+  - No per-command default time limit for gate commands; `gate.timeoutSeconds` has
+    no default.
+  - No `/flow:factory setup` and no setup warning (1h, user answer q-20261215T102839Z-3abbda);
+    criterion 2 is amended to say so.
+  - No `authPaths`, review categories, markers or ledger (1f). No sync branch move,
+    `cost_cap_reached` or `pending_undo_ready` (1g).
+  - No push from rows 20b, 26, 27, 27g, 28, 29, 29r (their "stage's writes are made
+    first" effect is 1f) or row 32 ("commit and push the merge", 1g).
+  - 'No change to `worker_sandbox_settings` or its fingerprint, so no P16 re-run:
+    the deny rules go in `--disallowedTools`.'
+  - No change to any row, guard, precedence or effect of `references/factory-transitions.json`;
+    the only text change is the meaning of `diff_risk_needs_approval` (Q6), in both
+    copies.
+  - No engine `git push` outside `push_job_branch`, no forced push, and no engine
+    gh call that moves a branch or writes a file.
+  - 'No run of the goal''s verification commands by the gate: they are recorded as
+    advisory, not run (design gate_and_commit_binding item 5).'
+  - No use of `cascade-resolve.sh --repo-settings-ref` for gate settings, and no read
+    of the main checkout's local settings file or of any file in the job clone for
+    them. No read of the job clone's refs, objects or index for B, H, the merge base,
+    the diffs or the pushed commit. The other stage-end checks (attribution lines,
+    index flags, `finalize`) still read the clone, as in 1d.
+  - No PR title edit, and no PR body edit outside open_pr.
+  - 'No check of worker commit messages for closing keywords (q-20261215T170111Z-400fe8).
+    The engine pushes the worker''s commits with their messages unchanged, so `Fixes
+    #9` in one can close issue 9 when the commit reaches the default branch (GitHub''s
+    behaviour inferred, not checked); design `residual_risks` records it and the PR
+    for #358 says so in its body. The PR body cleaning breaks only `#M`, `owner/repo#K`
+    and `https://github.com/<o>/<r>/issues/<n>` after a closing keyword; other forms
+    (`http://github.com/...`, `www.github.com/...`, a URL with no scheme, `GH-<n>`),
+    if GitHub honours them, are not broken (q-20261215T220835Z-f818c3; the same residual
+    entry).'
+  - 'No check by the gate or the push of worker-written state in the clone''s working
+    tree that H does not hold (q-20261215T195939Z-664840): untracked or git-ignored
+    files and symlinks, files rewritten after bootstrap (`.env`, `.venv/bin/pytest`),
+    files named by a `--name=value` value, words that reach a script through a `..`
+    component, and input redirection targets. The protected and scripts checks read
+    only the trees at B and H, symlinks and gitlinks committed in H included, and
+    the commits M..H. A design `residual_risks` entry beside RR[5] records the class.
+    Before a worker launches, the launcher''s own 1c check still refuses an untracked,
+    ignored or edited config-loading file and a scope-widening settings file (q-20261215T220833Z-518627;
+    criterion 4 is amended to say so).'
+  - No attribution check at the push of the commits it sends (q-20261215T195940Z-745da3).
+    A commit with an attribution line made in the clone between two stages, below
+    the next stage's start head, is in no stage's attribution range and can reach
+    the remote branch; design `residual_risks` records it. The stage-end attribution
+    check keeps reading the stage's commits in the clone, so a process the worker
+    left running that rewrites the object of a stage commit there can also get an
+    attribution line past it; the same entry records it (q-20261215T220833Z-fcab31).
+  - 'No split of a glued short option (`pytest -cci/pytest.ini`) or a `NAME=value`
+    prefix (`CONFIG=scripts/rc.sh pytest`) in gate and bootstrap commands: each is
+    looked up whole and protects nothing; design `residual_risks` names both (q-20261215T220835Z-dbd70f).'
+  - No re-rooted pattern for a protected or config-loading folder that is a symlink
+    at B whose target is absolute or holds a `..` component; design `residual_risks`
+    records it (q-20261215T220834Z-85dd2c).
+  - No probe run other than one P15 run, one GitHub-write run and one P1 run, each
+    approved as recorded and asked again right before it runs. The P15 run is a full
+    `probe --environment` after `--only P15` refuses for moved tool versions; P3's
+    two sandbox parts are re-run with the full `probe --github-write --sandbox`, which
+    also re-runs P6 on the same draft PR (the group has no `--only`), after the push
+    and PR code is final; P1 runs once, last. No P16 re-run.
+  - No release, tag or version change; the flow version and the marketplace version
+    stay as at origin/main.
+  failure_modes:
+  - '**Timeouts** — The gate directive has a run limit (`timeout_seconds`): `GATE_RUN_SECONDS`
+    (7,200 s) when `gate.timeoutSeconds` is unset, `n × gate.timeoutSeconds + 600`
+    (n commands, no cap) when it is set. Gate commands have no per-command default
+    limit. Each command runs through the sandbox runner with the time left before
+    the run deadline, or the smaller of that and `gate.timeoutSeconds` when set; the
+    runner kills the command''s process group at that time. A command stopped at a
+    set `gate.timeoutSeconds` counts as failed (`timed_out: true`, result `fail`,
+    `gate_pass` false, row 24 or 25f). A command stopped at the run deadline ends
+    the gate as `stage_failed` `gate_timeout command=<i>` with no record, and rows
+    39, 39d, 43a retry it. A deadline already passed before command i ends the gate
+    as `stage_failed` `gate_timeout command=<i>` with no process started.'
+  - (cont.) Each command's runner group is written to the lease (`child_pid`, `child_pgid`,
+    `child_start`) while it runs, so a revoked lease (a cancel, an expiry, a row that
+    leaves gate) kills the command's group as well as the launcher. The lease heartbeat
+    stops once the deadline plus one `heartbeatSeconds` has passed, so a launcher
+    stuck outside a command loses its lease and `next` revokes it and kills its group.
+    The risk check has its 300 s limit, not bounded by the deadline; a timeout there
+    fails the gate stage (`risk_check_failed`). A `git push` that gets no answer is
+    an effect failure (`EFFECT_FAILED`, the pending result kept); the replay skips
+    git when the remote branch already holds the SHA. Any other non-zero exit of the
+    push (a connection or authentication failure, a missing remote) fails the stage
+    as `push_failed <first line>`, so rows 39 and 43a count it and park;
+  - (cont.) `push_pending` is kept, so a push that landed before the connection dropped
+    is still read as the engine's own. The PR write runs inline in the same decision
+    as the push, through `run_recorded`; one that gets no answer is dropped with the
+    decision and fails it as an effect failure, and the replay records a new item
+    and looks first (open same-repository PRs on the job branch, by the engine's login,
+    based on `job.base`, at the pushed SHA, whose body's first line is this job's
+    marker naming any `pr_create` intent the job recorded) before writing again. A
+    PR write GitHub answered with an HTTP status from 400 to 499 other than 408 and
+    429 fails the stage as `pr_write_refused <status>` (rows 39 and 43a count it),
+    not an effect failure replayed every pass; the rule is for the `pr_create` and
+    `pr_edit` kinds only, and every other kind (1b's held `assign_label` included)
+    keeps `write_failed` for every status.
+  - (cont.) The pre-push fact, when it cannot check, prints `FACT_UNAVAILABLE job=
+    fact=prepush_protected_failed` and the event waits.
+  - '**Partial failures** — A push that lands but whose job write does not: `push_pending`
+    holds the SHA, and `Pass.sync` treats a PR head equal to it as the engine''s own
+    push (sets `head_sha`), not as a foreign head (row 52). The push handler sets
+    `head_sha` and `push_pending` on the decision''s `new` job too, and `keep_kill`
+    keeps both (and `pr`), so a later effect failure in the same decision does not
+    restore the old values. A rebuild of job.json from events sets `push_pending`
+    from the last `push_started` line not followed by `pushed`, a `push_rejected`
+    replacement or `push_adopted`, and sets `gate` from the `fields.gate` of the transition
+    lines of row 23, of every row whose effects hold "invalidate the gate record"
+    (52, 52e, 52s, 52h, 52hs, 52w, 52wp) and of row 32b, so a rebuild between the
+    push and its job write does not turn the engine''s own push into a foreign head.'
+  - '(cont.) A `pr_head_mismatch` keeps `job.pr`, so the retry edits the engine''s
+    own PR instead of creating a second one. A crash between PR create and recording
+    the number: the next attempt adopts the PR under the look-first rule above. A
+    remote refusal of the push (non-fast-forward, rejected) raises `StageFails("push_rejected
+    <reason>")`, and `push_pending` is cleared since nothing reached the remote: the
+    decision applies no row, drops the outbox items it recorded, appends `stage_result_replaced`,
+    writes `<same 20 digits>-stage_failed.json` with `args.replaces` naming the old
+    file, then drops the old `stage_succeeded`; the pending reader drops any file
+    another record''s `args.replaces` names before deciding (only a `stage_failed`
+    record with the same 20 digits and a `StageFails` detail may name one), so a crash
+    at any step decides the attempt once. Rows 39 and 43a then retry and park;'
+  - (cont.) `push_head_not_stage_head` (the commit to push is not the one the stage's
+    checks ran on), `pr_adopt_refused`, `pr_head_mismatch`, `pr_md_invalid` and `pr_write_refused`
+    take the same path. A clone config difference found at a launch or a push is a
+    `clone_config` finding; at the gate it is `stage_failed` `clone_config_changed`,
+    which row 43x parks with no git run in the clone. A protected violation found
+    inside `push_job_branch` after `choose` passed pushes nothing, fails the decision
+    as an effect failure, and the next pass's `choose` applies row 21f.
+  - (cont.) Every kept or replacement stage result (an effect failure, a `StageFails`
+    replacement, a held-release `stage_failed` with `args.held`) is decided by the
+    next pass because the decision that kept or wrote it marked the directive's lease
+    `revoked_holding_result` (the result-in-hand rule); without it the leaving rows
+    21, 30, 34 and 40 would revoke the lease first and the next pass would drop the
+    record as `report_refused lease_revoked`. A held push released with a violation
+    runs no git, clears the held intent, and the replayed result meets row 21f. A
+    confirm naming an intent other than the pending one releases nothing and its event
+    is dropped. When the replayed result parks again for a second confirm-tier write,
+    the new held result and pending intent are kept, and the push credit (a `pushed`
+    line naming a `-40-` intent at the current head) survives the second confirmation.
+  - '(cont.) A gate whose commands moved HEAD (finding `set: head_moved`) or changed
+    the clone config records `result: protected` from the re-check before the record
+    is written; files the commands wrote in the working tree are not looked at.'
+  - '**Invalid input** — A path under the protected or config-loading set that a commit
+    between the merge base and H adds, changes, renames or deletes; a committed symlink
+    or gitlink at such a path or at a parent folder of one (computed from every pattern
+    of the three sets, so `.github/actions`, `.flow/triggers` and `secret` for a `protectedPaths`
+    entry `secret/**` count); a committed symlink or gitlink at a script path or at
+    a folder above one (the branch commits `scripts/ci.sh -> ../tools/x.sh`, or `scripts
+    -> tools`); a changed clone `.git/config` or `.git/config.worktree`; a goal file
+    at H whose sha256 differs from `goal_freeze`; or any other committed change under
+    `goals/` is a violation: `prelaunch_protected_failed` (row 43p), `protected_change`
+    (row 25), or `prepush_protected_failed` (row 21f). These checks read only the
+    trees at B and H and the commits M..H; nothing in the clone''s working tree is
+    a violation for them.'
+  - (cont.) Before a worker starts, the launcher's own check refuses (`worker_config_loading`)
+    an untracked, ignored or edited config-loading file and a clone `.claude/settings.json`
+    or `settings.local.json` that does not parse, widens the file tools, or runs a
+    command while P16 has not shown hooks sandboxed, whatever its content at B, as
+    in 1c. Paths match with `glob.translate` semantics (`*` does not cross `/`, `**/`
+    matches zero or more folders) after NFC normalisation and case folding. A committed
+    path whose blob at H equals the blob at B is not a violation. Gate settings that
+    are empty, not JSON, not a list of non-empty strings, or absent at B give `gate_commands_missing`
+    (row 25e).
+  - '(cont.) Settings at B that cannot be read (not JSON, a wrong type, a `protectedPaths`
+    entry holding a comma, whitespace, a parenthesis or a leading `-`, or one that
+    is empty, starts with `/` or `./`, ends with `/`, or holds a `.` or `..` path
+    segment, a git failure) never shrink the protected set: the prelaunch fact waits
+    and the push raises before git. An out/pr.md whose cleaned body plus the 512-character
+    reserve passes 65,536 characters, or whose cleaned title passes 256 characters,
+    or whose title or body holds an attribution line, fails the open_pr stage (`pr_md_invalid
+    too_large`, `pr_md_invalid title`, `pr_md_invalid attribution`). An open same-repository
+    PR on the job branch that fails the adoption rule fails the stage (`pr_adopt_refused
+    <n>`). A PR whose head after the write differs from the pushed SHA fails the stage
+    (`pr_head_mismatch`). A `bootstrap.copy` entry in the protected set is refused
+    (`copy_refused reason=protected`).'
+  - '**Missing context** — Fetch of origin into the main checkout fails, `origin/<base>`
+    does not resolve, the copy of the clone''s HEAD into the main checkout fails,
+    or the merge base is empty: the prelaunch fact prints `FACT_UNAVAILABLE job= fact=prelaunch_protected_failed`
+    and the event waits; the gate is `stage_failed`; the push raises before git runs.
+    A job with no clone folder or no prepare copy of the clone config: `prelaunch_protected_failed`
+    is false and the launch path handles it on its own. At the launcher, a check that
+    cannot run is refused `git_failed`, and gate settings at B that cannot be read
+    refuse the launch with `gate_settings_unreadable` (checked in the claim and again
+    in the launcher process before the worker starts) rather than start a worker with
+    a smaller deny set; prepare records `git_failed`. The sandbox runner missing or
+    its self-test failing: the gate is `stage_failed` (`sandbox_unavailable`).'
+  - '(cont.) `flow.factory.specApproval` unset: its default `high` applies, and the
+    gate rule is the same for `high` and `all`. A job with a PR whose remote branch
+    is absent after the fetch: `gate_at_head` is false. Status cannot read the settings
+    at a base (ref absent): it prints the warning for that base with `ref=none`; with
+    no `refs/remotes/origin/HEAD`, it checks job bases only.'
+  interface_contracts:
+  - 'New settings under `flow.factory` (schema.json, settings.json, references/gate-configuration.md),
+    read in view B (the project file at the main checkout''s `origin/<base>` plus
+    the user file, never the local file, never the clone): an object `gate` with `commands`
+    (array of non-empty strings; base list then user list, later duplicates dropped;
+    no default) and `timeoutSeconds` (integer 1-86,400; the larger of the two; no
+    default: unset means no per-command limit, and only the gate directive''s run
+    limit bounds the commands), and `protectedPaths` (array of repository-relative
+    globs in the `glob.translate` dialect; an entry that is empty, starts with `/`
+    or `./`, ends with `/` or holds a `.` or `..` segment makes the settings unreadable;
+    union with the plugin default; default `[]`).'
+  - 'Plugin default protected set: `.claude/**`, `.mcp.json`, `**/CLAUDE.md`, `**/CLAUDE.local.md`,
+    `AGENTS.md`, `.flow/workflows/**`, `.flow/triggers/**`, `.github/workflows/**`,
+    `.github/actions/**`, `CODEOWNERS`, `.github/CODEOWNERS`, `docs/CODEOWNERS`, `<runtime
+    dir>/goals/**`; every word, and every `--name=value` value (only a word that starts
+    with `--` and holds `=` is split), of `gate.commands` and `bootstrap.commands`
+    (split with `shlex` in punctuation mode, leading `./` removed, then empty and
+    `.` components dropped, so `scripts//ci.sh` is `scripts/ci.sh`; a word with a
+    `..` component is not resolved) that names an entry other than a tree (a blob
+    of mode 100644, 100755 or 120000, or a gitlink) at B or at H, or that has such
+    an entry at a folder above it, together with each such folder as an exact path;
+    and the target of any protected path, or of a folder above a script path,'
+  - (cont.) that is a symlink at B; and each pattern of the three sets re-rooted under
+    the target at B of a symlink B holds at a parent folder of the pattern or at a
+    path the pattern matches (`.claude -> tools/claude-config` gives `tools/claude-config/**`
+    for `.claude/**`; the target is read relative to the link's folder), joining the
+    original's set (no pattern for a target that is absolute or holds a `..` component).
+    Every lookup of a word or folder in the trees, and every comparison of a script
+    path, a folder above one or a parent folder with a changed path, is made after
+    NFC normalisation and case folding, as the matcher's.
+  - '(cont.) A committed symlink or gitlink is a violation at a protected or config-loading
+    path, at a parent folder of one (a proper prefix, ending just before a `/`, of
+    a pattern''s part before its first component holding `*`, `?` or `[`, over the
+    plugin default, the config-loading set and the base and user `protectedPaths`),
+    or at a script path or a folder above one. Words holding a shell pattern or a
+    variable, glued short options (`-cci/pytest.ini`) and `NAME=value` prefixes (`CONFIG=scripts/rc.sh`)
+    are not resolved (design `residual_risks`). Config-loading set: `ff.CONFIG_LOADING_PATTERNS`.
+    Allowlist: the lock lines of `fgit.ignore_lines`.'
+  - '(cont.) Matcher: `_flow_factory_match.path_matches(pattern, rel)` (a module with
+    no engine imports, re-exported by the gate module, and copied beside the claude
+    stand-in by each of its three install sites, `fe_new`, `fe_worker_says` and `_fp_platform_scenario`,
+    where the stand-in, which runs under `python3 -I`, loads it by its file path).'
+  - '`ftiers.gate_settings(paths, base_sha)` → `{commands, timeout_seconds, protected_paths,
+    blob, problem}`; `problem` ∈ None, `absent`, `unreadable <why>`. `protected_sets`
+    raises `CannotCheck` on `unreadable`. `ftiers.bootstrap_settings(paths, base,
+    at=None)` reads the project file at the commit `at` when given; `protected_sets`
+    passes its `base_sha`, so both halves are read at one B.'
+  - '`fgit.main_view(fdir, job, paths, base_sha=None, head_ref=None, lock=None)` →
+    `{base_sha, head_sha, branch_fetched}` or a `clone_config` finding: with no `base_sha`,
+    fetches origin''s base into the main checkout (with one, fetches nothing and checks
+    it names a commit there); in a separate fetch whose failure only makes `gate_at_head`
+    false, the job branch when the job has a PR; resolves B there, compares the clone
+    config, then fetches the clone''s HEAD into the main checkout''s `head_ref` (default
+    `refs/flow-factory/issue-N/head`) and takes H from that ref. Steps 3-4 are `fgit.copy_head(fdir,
+    job, paths, head_ref=None, lock=None)`, which the launcher''s post-stage path
+    checks also call; a given `lock` is held around the HEAD copy and the read of
+    H only. Raises `CannotCheck` on "cannot check". In `next`, `JobPass.tiers()` keeps
+    the one base fetch per job per pass and its result is passed in as `base_sha`.'
+  - (cont.) Every engine git command runs with `-c core.commitGraph=false`, `-c advice.graftFileDeprecated=false`
+    and `GIT_GRAFT_FILE=<F>/git/empty-grafts`.
+  - '`fgit.committed_paths(fdir, main, start, head)` runs `diff --name-status -z <start>..<head>`
+    in the main checkout, after `copy_head`.'
+  - '`_flow_factory_gate.gate_definition(paths, job, base_sha)` → `{base_sha, commands,
+    timeout_seconds, protected_paths, blob, gate_def_ref, problem}`; reads only the
+    main checkout, no fetch.'
+  - '`_flow_factory_gate.protected_violations(fdir, job, paths, view, when, sets=ALL_SETS)`
+    → list of `{"path", "change", "set", "when"}`; reads only the trees at B and H
+    and the commits M..H in the main checkout, nothing in the clone''s working tree;
+    `set` ∈ `protected|config_loading|goal|clone_config|head_moved` (`head_moved`
+    only from the gate''s re-check); `when` ∈ `launch|gate|push`; `sets` ⊆ `("protected",
+    "config_loading", "goal")`, all three by default, `("config_loading",)` for the
+    committed half of the launcher''s `prelaunch_config_loading`. `CannotCheck` carries
+    `cause` ∈ `fetch|settings|git`.'
+  - '`_flow_factory_gate.prelaunch_check(fdir, job, paths, base_sha=None)` → `[]`
+    when the job has no clone folder or no `J/clone-config`, otherwise `main_view`
+    then `protected_violations(..., when="launch")`; raises `CannotCheck`.'
+  - 'Imports: the gate module reads launch.py and prepare.py names at call time through
+    `import ... as`, never `from ... import`. It does no fetch; it reads B, H, the
+    merge base and the committed diff (`diff-tree --raw`) in the main checkout, and
+    reads nothing in the clone''s working tree.'
+  - '`flaunch.prelaunch_config_loading(paths, n, job, record, base_sha=None)` keeps
+    its name and return shape, gains the keyword `base_sha` (the launcher passes the
+    B it resolved; prepare and P16''s hook-check part pass nothing, so `main_view`
+    fetches), `[(path, key or None)]` and today''s scope (config-loading paths, scope
+    files, clone config), rebuilt on `main_view` (with `head_ref=refs/flow-factory/issue-<n>/head`
+    from its `n`), the gate module''s committed half (`sets=("config_loading",)`),
+    and its own working-tree, untracked and ignored, and scope halves kept in launch.py
+    as today, run under an index built from H''s tree in the main checkout and compared
+    with blobs at B read there (q-20261215T220833Z-518627); callers: the launcher,
+    prepare on a reused clone, prepare''s rerunOn path, P16''s hook-check part. A
+    finding at the launcher is `FACTORY_REFUSED=worker_config_loading`, as today.'
+  - (cont.) A `clone_config` finding is raised as `fgit.CloneConfigChanged(file, key)`,
+    as today, and so is one from `copy_head` in the three post-stage `committed_paths`
+    callers, so `clone_config_changed` and its event line stay what the callers record.
+  - 'Gate record `J/round-<k>/gate-<H>.json`: `head_sha`, `base_sha`, `merge_base`,
+    `gate_def_ref` (`refs/remotes/origin/<base>@<B>` and the settings blob id or `none`),
+    `interpreter` (the recorded path), `commands` (list of `{command, run, exit, seconds,
+    timed_out, output}`), `advisory_checks` (list of `{command, run: false}` from
+    the goal file at H), `protected_violations`, `goal_status`, `goal_hash_ok`, `diff_risk`
+    (`high|normal|unknown` with `reason` and `files`), `timeout_seconds`, `round`,
+    `ran_at`, `reused_from` (null or a record path), `definition_sha256` (sha256 of
+    the canonical JSON of the merged `{commands, timeout_seconds, protected_paths}`,
+    project file at B and user file), `result` ∈ `pass|fail|protected|gate_commands_missing`.'
+  - (cont.) A record is reused only when `job.gate` names it and its head, base, `definition_sha256`
+    and interpreter match and its result is `pass`; only row 23 sets `job.gate`, so
+    a record is reused after row 27g, and after row 15's return from an approval the
+    gate runs in full.
+  - 'New job.json fields (factory-job.schema.json, each nullable): `gate` `{head_sha,
+    base_sha, round, result, record}`, `push_pending` (40 or 64 hex). `pending_intent.kind`
+    gains `push`, `pr_create`, `pr_edit`; a held push is `{id: "<job key>-40-<k>",
+    kind: "push", key: ["push"], sha, branch}`. A gate-origin `spec_approval.head`
+    holds the full commit `approval_problem` matched.'
+  - 'Outbox kinds (factory-outbox.schema.json, `KINDS`, `_target`, `_write_intent`),
+    both recorded with `ref=None`: `pr_create` = `gh api --method POST repos/<r>/pulls
+    -f head=<branch> -f base=<base> -f title=<title> -F draft=true -F body=@<file>`
+    (`_write_intent` appends the body pair last for both PR kinds, as for `comment`,
+    so `_run`''s positional rewrite of the last element keeps `draft=true`), no number,
+    effect `{"pr": n, "head": sha}` (the outbox schema''s `$defs.effect` gains `head`;
+    no new `oneOf` branch); the body reaches gh on standard input as the bytes the
+    check hashed (`body=@-`), for both PR kinds; `pr_edit` = `gh api --method PATCH
+    repos/<r>/pulls/<n> -F body=@<file>`, number `job.pr`, look first by `GET repos/<r>/pulls/<n>`:
+    counted sent only when the PR body''s line 1 is a marker naming a `pr_edit` intent
+    this job recorded (dropped or not) and the bytes after line 1 equal the item''s
+    body file after its line 1.'
+  - (cont.) Tier keys `prCreate` and `issueUpdate`. `fgithub.run_recorded(paths, job,
+    iid, gh_real, login, tiers)` runs a recorded item now (hash check, history, look
+    first, run, sent) with no `pending_intent` check; `run_literal` is that check
+    followed by `run_recorded`.
+  - 'PR body bytes: `<!-- FLOW_FACTORY job=<key> event=<intent id> -->`, blank line,
+    the worker body (out/pr.md line 4 onward) cleaned with the comment rules (backticks
+    escaped, `<!--` broken, `/flow-factory` lines and @mentions fenced, the `#` of
+    a closing reference to any issue other than the job''s own written `&#35;` (the
+    job''s own is `#N` or this repository''s `owner/repo#N` followed by a character
+    that cannot continue a number or name, so `#70` and `octo/other#7` are others
+    for job 7), a closing keyword followed by another issue''s URL with the `/` before
+    the number written `&#47;` (only these three forms after a keyword are broken;
+    `http://`, `www.`, scheme-less and `GH-<n>` forms are not, a design residual risk),
+    never cut; the keyword takes an optional colon and any whitespace, as `CLOSING`
+    does; an assembled body over 65,536 characters raises `StageFails("pr_md_invalid
+    too_large")`), blank line,'
+  - '(cont.) the fixed sentence "The only check this branch could not change is the
+    base-branch gate command list (`gate.commands`); every other check, including
+    this job''s acceptance evidence, was written by the job''s own worker." Title:
+    out/pr.md line 2 without `# `, cleaned the same way; the launcher refuses a cleaned
+    title over `PR_TITLE_MAX` (256) as `pr_md_invalid title`, and `PR_FACTORY_OUT`
+    checks the cleaned title and body lengths through `bin/flow-pr-text-length.sh`
+    (which runs the cleaning of `bin/_flow_factory_pr_text.py`, the module github.py
+    imports its cleaning from, with the job''s issue number and no repository, so
+    it is never less strict than the launcher), refusing `title` or `too_large`, and
+    `length_filter` when the helper does not run.'
+  - '(cont.) Source: the engine copy `J/pr/<directive id>.md` made under the launcher''s
+    check by `flaunch.check_pr_md(paths, job, directive_id, pr_path) -> (title, body)`
+    (it runs `read_pr_md`, the cleaned size, title and attribution rules, raising
+    `Refused("pr_md_invalid <why>")`, and writes the copy; the open_pr check and P1''s
+    engine step call it), never out/pr.md; a copy that is missing, not a regular file
+    or fails `read_pr_md`''s checks raises `StageFails("pr_md_invalid missing_copy")`
+    in row 21''s push handler before any git push or gh call.'
+  - '`fgit.push_job_branch(fdir, job, paths, sha, new, base_sha=None, expect=None)`,
+    where `sha` is H from `main_view`, called with the job lock held (`jobs._need_job_lock`):
+    refuses `push_sha_not_head <sha12> <H12>` when `sha` is not `main_view`''s H,
+    before any check or git call; runs the protected check with `when=push` on `sha`;
+    then, when `expect` is given (rows 21, 30 and 34 pass the stored stage result''s
+    `head`, or `none` when the result has none; a held push''s release passes the
+    `head` of the result file that `held_result.args.directive` names, read as `replay()`
+    reads it, or `none` when the file or the field is missing), raises `StageFails("push_head_not_stage_head
+    <sha12> <expect12>")` when `sha` differs from it, before `ls-remote` and `push_started`;
+    `effect_hold` makes the same comparison before it holds a push.'
+  - '(cont.) The launcher writes `head` into every worker `stage_succeeded` result
+    except the probe scratch directive''s: H as `copy_head` reads it at the end of
+    `post_stage`, which must equal C (the commit `finalize` made, whose only parent
+    must be H0, the HEAD `_stage_checks_locked` copied at its start; or H0 when `finalize`
+    made none) for every stage but a build that passed, and the verdict commit, whose
+    parent is C, for a build that passed; any other H fails the stage as `stage_checks_failed
+    head_after_checks`; `head` is kept in `self.checked`; `$defs.result` gains it;
+    reads origin''s branch with `ls-remote` and skips the push when it already holds
+    `sha` (a failed `ls-remote` raises `Refused("push_failed no_answer")` on no answer
+    and `StageFails("push_failed <first line>")` otherwise, before `push_started`,'
+  - (cont.) never read as "branch absent"); reads no commit message; appends `push_started
+    {sha}` and writes the on-disk job with only `push_pending` changed (and sets it
+    on `new`) before git; runs exactly `<ORIGIN_CREDENTIAL> -c push.followTags=false
+    -c push.gpgSign=false -c push.pushOption= push --porcelain --no-recurse-submodules
+    <url> <sha>:refs/heads/<branch>` after `git_argv`'s `-c` flags in the main checkout
+    (the three `-c` keys are the constant `PUSH_CONFIG`, so the main checkout's own
+    config cannot add tags or options to the push), `<url>` from `fgit.origin_push_url(fdir,
+    paths.main)` (`remote.origin.url` of the folder the push runs in, read through
+    `fgit.git` under the same `git_env(fdir)`; `pushurl` is not used; an `insteadOf`
+    key in the main checkout's own config is accepted); then sets `head_sha`, clears
+    `push_pending` (on disk and on `new`) and writes `pushed {sha}`.
+  - (cont.) Raises `PushRefused` (a `Refused`) on a finding (an ordinary effect failure;
+    the next pass applies row 21f), `Refused("push_failed no_answer")` when git gets
+    no answer, and `StageFails("push_rejected <reason>")` or `StageFails("push_failed
+    <first line>")` on any other non-zero exit, clearing `push_pending` only on an
+    explicit porcelain rejection (`!`) and keeping it on `push_failed`, since a dropped
+    connection may have landed the push.
+  - 'The result-in-hand rule: `JobPass.kill_current` revokes as today, and when the
+    job''s current directive has its result file present and the decided event is
+    a result event naming that directive, it also writes `revoked_holding_result:
+    "<state>"` into the lease (a new optional string of the directive schema''s `$defs.lease`),
+    where `<state>` is the row''s recorded `resume_state` for row 40 and the job''s
+    state before the decision for every other row; `directive_check` accepts a revoked
+    lease only when that marker equals `job.state`, for a record naming the current
+    directive whose result file is present, and refuses any other revoked lease as
+    `lease_revoked`. For a lease already revoked, `kill_current` kills nothing; it
+    rewrites the lease without the marker only when the decision does not hold the
+    result (its decided event is not a result event naming the current directive)
+    and the marker differs from the decision''s new state.'
+  - (cont.) So a holding decision (a retried row 21, a replayed row 21 or row 40's
+    second park) keeps it, rows 41, 41e and 41k (to `resume_state`) keep it, and row
+    52 or a cancel removes it.
+  - 'Effect handlers may raise `StageFails(detail)`, caught by `JobPass.apply` before
+    its generic branch: it drops the decision''s recorded outbox items, runs `keep_kill`,
+    applies no row, appends `stage_result_replaced {directive, from, detail}`, writes
+    `<same 20 digits>-stage_failed.json` with `args.replaces`, and drops the old file.'
+  - 'Confirm-tier holds: row 40 holds one write: the push when the row''s effects
+    include the `push` effect (rows 21, 30, 34) and it is not covered, whatever `tiers.push`
+    resolves to, else the first confirm-tier write whose kind 1e builds (the PR write);
+    a row that lists `push` in `writes` without the `push` effect (20b, 26-29r, 32),
+    or whose only confirm writes are kinds 1e does not build, is refused `intent_kind_not_built`
+    as in 1d (`EFFECT_FAILED`, the pending result kept); a held push whose key does
+    not resolve to confirm is released by row 41k at the next pass''s `sync_tick`
+    with no confirmation, and its notice says so; a release runs exactly that write;
+    a released `pr_create` or `pr_edit` records `job.pr` and `pr_recorded {pr, head}`
+    from the item''s effect and checks the head (`pr_head_mismatch`),'
+  - '(cont.) and the replayed row runs no second PR write when `confirmed_intent`
+    names a sent PR item whose `head` is H; a held push is released only by a confirm
+    whose id equals `pending_intent.id` (otherwise `IntentNotPending`, refused, event
+    dropped), is routed to `push_job_branch` and marked sent by `pushed {sha, intent:
+    id}`; row 41e observes a held push when the PR head equals its `sha` and runs
+    nothing; the replayed result is decided again, a second confirm-tier write parks
+    again, and `replay()` keeps the new `held_result` and `pending_intent` when the
+    replayed decision parked. `ftiers._covered(job, fdir, push_sha)` and `confirm_writes(...,
+    push_sha)` cover `push` only when the job''s events hold a `pushed` line whose
+    `intent` matches `<job key>-40-<k>` and whose `sha` equals `push_sha`, the H this
+    decision would push (`main_view`''s H, from `Context.prepush` or read by `JobPass`
+    when a seam gave `prepush_fails`;'
+  - '(cont.) None or unreadable: not covered), never `job.head_sha` and not read from
+    `confirmed_intent`; "PR create or edit" is covered by a sent `pr_create` or `pr_edit`
+    item named by `confirmed_intent`. A `StageFails` under rows 41 or 41k, or inside
+    `replay()`, lets the release row apply, writes a new pending `stage_failed` for
+    `held_result`''s directive with `args.held = <intent id>` and no `args.replaces`
+    (none when one with that `args.held` exists), appends `stage_result_replaced {directive,
+    from: "held <id>", detail}`, drops the decision''s outbox items, and clears `pending_intent`,
+    `held_result` and `confirmed_intent`; a nested replayed decision returns `nomove`.'
+  - 'Event lines: `push_started {sha}`, `pushed {sha[, intent, observed]}`, `push_adopted
+    {sha}`, `push_held {id, sha}`, `push_refused {id}`, `pr_recorded {pr, head}`,
+    `stage_result_replaced {directive, from, detail}`. Rebuild (`rebuild_job`) reads
+    `push_started`, `pushed`, `push_adopted` and `stage_result_replaced` for `push_pending`,
+    and the lines of row 23, of the seven rows whose effects hold "invalidate the
+    gate record" (52, 52e, 52s, 52h, 52hs, 52w, 52wp) and of row 32b carry `fields.gate`;
+    `gate` joins `REPLAYED_FIELDS`, while `push_pending` is derived from those event
+    lines only.'
+  - 'Gate directive: `{"kind": "directive", "stage": "gate", "holds_slot": true, "timeout_seconds":
+    <GATE_RUN_SECONDS, or n × gate.timeoutSeconds + 600 when set>}`; a gate directive
+    whose `timeout_seconds` is not a positive integer is refused `directive_unknown`
+    and not started; the record''s `timeout_seconds` is `gate.timeoutSeconds` or null;
+    result in prepare''s shape: `{"outcome": "completed", "event": "stage_succeeded",
+    "gate": <record>}` or `{"outcome": "error", "event": "stage_failed", "terminal_reason":
+    <first word>, "detail": <text>}` (`clone_config_changed`, `gate_timeout command=<i>`,
+    `risk_check_failed` and `sandbox_unavailable` among the details); `$defs.result`
+    of the directive schema gains `gate`. `cmd_launch` accepts it (no `session_id`,
+    no `claude` on PATH needed) and claims it with `_claim_gate`.'
+  - '(cont.) Each command''s runner group is written to the lease through `on_child`;
+    the job lock is held only around `copy_head`, the read of H and the record and
+    result writes. Test seam: `timeouts.gate_run_seconds` sets `GATE_RUN_SECONDS`.'
+  - 'Facts: `prelaunch_protected_failed`, `protected_change`, `gate_commands_missing`,
+    `gate_pass`, `diff_risk_needs_approval` (risk high or unknown, and no `spec_approval`
+    whose `head` equals H and whose `spec_hash` is a prefix of `job.spec_hash`; the
+    same under `specApproval` `high` and `all`), `gate_at_head` (`job.gate.result
+    == pass` and its head equals the clone''s HEAD, the fetched remote branch and
+    the PR head) are built; `prepush_protected_failed` is computed by `Context.prepush`,
+    which on `CannotCheck` prints `FACT_UNAVAILABLE` and raises `FactFailed`. A `spec_approval.head`
+    is stored only for a gate-origin approval. Test seam: `SEAM_BUILT` gains `prelaunch_protected_failed`;
+    a given `derived_inputs.prepush_fails` is used, an absent one runs `ctx.prepush`;
+    the body `directive:gate` is refused;'
+  - '(cont.) `seam/ordinary.json` becomes `{"default_unbuilt": false, "built_inputs":
+    {"prelaunch_protected_failed": false}, "derived_inputs": {"prepush_fails": false}}`.'
+  - 'Status: `WARN gate_commands_missing base=<base> ref=<B12 or none>` in `status`
+    and `status --json`, not in `--brief` or `--jobs-only`.'
+  - 'Worker argv: `--disallowedTools` gains one `Edit(<p>)` rule for each protected
+    pattern (the plugin default plus the base and user `protectedPaths`, and every
+    pattern of the protected and config-loading sets re-rooted under a folder that
+    is a symlink at B) and each script path of `gate.commands` and `bootstrap.commands`
+    at B, split by the protected set''s rule (a word, or the value part of a `--name=value`
+    word, so `--rcfile=scripts/rc.sh` gives `scripts/rc.sh`), that names a regular
+    blob at B (compared after NFC and case folding, the rule written with the path
+    as B''s tree spells it) and holds no comma, whitespace, parenthesis or leading
+    `-`, clone-relative, and no `Write(...)` rule; in the build stage the goals pattern
+    is left out; unreadable gate or bootstrap settings at B refuse the launch (`gate_settings_unreadable`,
+    a new `not_started_reason`, in `BOUNDED_REFUSALS`).'
+  - (cont.) The claude stand-in matches these rules with `path_matches`, loaded from
+    a copy of `_flow_factory_match.py` beside it.
+  - 'Launch-time interpreter: gate commands run with `J/gate-bin/python3` and `J/gate-bin/python`
+    (links to the recorded interpreter) first on PATH, in the worker sandbox, with
+    `fprepare.bootstrap_env`.'
+  - 'P15 parts `comparison`, `engine_check`, `moved_ref`, `main_config_unchanged`,
+    `objects_after_prune`, `stand_in: false`; `P15_FALLBACKS` keys for all five. `engine_check`
+    pushes only to a local bare origin in the probe''s scratch folder, and is no-go
+    `not_local_origin` before any push when `fgit.origin_push_url` names any other
+    path. `probe --environment --only` refuses, before any probe runs and before the
+    record is written, when tool versions or the interpreter differ from the group''s
+    stamp (`FACTORY_REFUSED=only_versions_moved`, each differing key named): compared
+    are the tool-version keys of `probe_keys(id, groups.environment.keyed_on)` for
+    each id (`gh_version`, `git_version`, `jq_version`, `timeout_version`, `timeout_path`,
+    `interpreter`, `interpreter_version`) and `record.interpreter`, never `claude_version`
+    for an environment probe; a key one side lacks is not compared; a full run is
+    never refused.'
+  - '(cont.) The refusal is in the environment probe entry only: `probe --platform
+    --only` is never refused for moved versions, and restamps the platform group.
+    P15''s and P3''s facts gain `plugin_tree` from `p1_plugin_tree`. P1 part `engine_pr`
+    replaces `stand_in`: the engine''s `push_job_branch` and `pr_create` against `danielbentes/flow-factory-sandbox`
+    only — the name from `approved_sandbox`, the push URL from `fgit.origin_push_url`
+    equal to `sandbox_url` with no `insteadOf` or `pushInsteadOf` key in the scratch
+    main checkout, the `pr_create` argv naming `repos/<sandbox>/pulls`, `GH_REPO`
+    and `GH_HOST` removed from `os.environ` before the first guard and put back in
+    a `finally` after the delete, so the gh runner and the git credential helper never
+    see them (`p1_url_rewrite_check(fdir, main)` reads the rewrite keys through `fgit.git`
+    with the scratch job''s factory folder),'
+  - '(cont.) the scratch job''s `J/clone-config` and `J/pr/<did>.md` written as prepare
+    and the launcher''s open_pr check write them, all checked before any write — a
+    draft PR (its number and head written into the scratch job before the close; a
+    None from `record_job_intent` for the close is no-go naming the PR) whose body
+    equals the engine''s assembly of out/pr.md and whose head equals the pushed SHA,
+    then the PR closed through a `pr_close` item whose argv is checked to name `repos/<sandbox>/pulls/<n>`,
+    and the branch deleted through `fgit.git` with `--force-with-lease=refs/heads/<branch>:<pushed
+    sha>` only for a `flow-factory-p1-<UTC>-<6 hex>` branch made in this run; the
+    worker''s remote stays local; the four engine writes are in P1''s `github_writes`
+    with `engine: true`, call texts `branch create`, `pr create`, `pr close`, `branch
+    delete`,'
+  - '(cont.) and `repo` derived from the argv that ran (the probes schema''s `github_writes`
+    items gain `engine`); the entry is `stand_in: false`; `P1_FALLBACKS` gains `engine_pr`.'
+  risk_map:
+  - area: where the gate reads its base and settings
+    plausible_wrong_version: reads the clone's `refs/remotes/origin/<base>`, or reads
+      settings through `cascade-resolve.sh --repo-settings-ref` (which also reads
+      the main checkout's local file and is first-wins)
+    discriminating_check: 'the clone''s ref is moved to a commit whose settings list
+      `true`, after `main_view` and before the check; the main checkout''s local file
+      lists `true`; B lists `exit 7` → right: the gate records `fail` with command
+      `exit 7` and `base_sha` = the main checkout''s ref; wrong: `pass`, or `base_sha`
+      = the moved commit'
+  - area: where the merge base and committed diff are read
+    plausible_wrong_version: computed in the job clone, whose commit-graph the worker
+      can write
+    discriminating_check: 'H adds `.github/workflows/e.yml`; the clone''s `objects/info/commit-graph`
+      is rewritten so H''s and B''s parent is a worker commit with H''s tree → right:
+      either `protected .github/workflows/e.yml` or "cannot check" (the copy into
+      the main checkout fails), and in both cases the bare origin unchanged; wrong
+      (clone read): no violation and the push lands. (Full text: .decisions/issue-358.md,
+      Risk map.)'
+  - area: symlinks at protected paths
+    plausible_wrong_version: matches only the diff paths, so a symlinked parent passes
+    discriminating_check: 'the branch commits `.claude -> cfg/` and `cfg/settings.json`
+      with a hook → right: `config_loading .claude` (mode 120000); wrong: no violation.
+      Twins: a committed `.github/workflows -> ci/`; a committed gitlink (mode 160000)
+      at `.github/workflows`'
+  - area: the check inside the push
+    plausible_wrong_version: '`push_job_branch` relies on the `prepush_protected_failed`
+      that `choose` computed and does not check again'
+    discriminating_check: '`push_job_branch` called directly (no `choose`) on a clone
+      whose HEAD commit adds `CODEOWNERS`, with a local bare origin → right: `PushRefused`
+      naming `CODEOWNERS`, the bare origin''s branch unchanged, no `push_started`
+      line; wrong: the commit is on the bare origin. Twin: the clone''s `.git/config`
+      gains `core.fsmonitor` naming a script that writes a marker → right: `PushRefused`
+      with a `clone_config` finding and no marker file; wrong: a marker file, or `CloneConfigChanged`
+      raised as a git failure'
+  - area: which approval clears high diff risk
+    plausible_wrong_version: 'a spec-stage approval (head null), an approval of an
+      earlier head, an exact match on the typed hash prefix, or no check under `specApproval:
+      all`'
+    discriminating_check: '`specApproval: high`, spec approved at the spec stage,
+      the gate at H finds `RISK=high` → right: row 23b parks; wrong: the job moves
+      on. Twins: approved at H with 12-hex prefixes → right: the gate passes 23b once;
+      wrong: 23b again. Approved at H1, rework gives H2 with high risk → right: parks
+      again. `specApproval: all`, high risk, no approval at H → right: parks'
+  - area: the PR body
+    plausible_wrong_version: the body goes through `clean_post` with its cut, or is
+      posted raw, or a closing reference to another issue is kept
+    discriminating_check: 'job issue 7; out/pr.md body of 61,000 characters with a
+      code span, `Closes #7` on the last line, `Fixes #9`, `@octocat`, and a line
+      `<!-- FLOW_FACTORY job=issue-7-j1 event=x -->` → right: the posted body is the
+      marker, the body with the code span''s backticks escaped, `Closes #7` present,
+      `Fixes &#35;9`, the mention fenced, the forged marker broken, and the sentence;
+      wrong: `Closes #7` cut, `Fixes #9` intact, or the forged marker intact. Twins
+      for "the job''s own issue": `Fixes #70` → `Fixes &#35;70` (a prefix match keeps
+      it); `Fixes octo/other#7` → `Fixes octo/other&#35;7` (a number-only match keeps
+      it); `Closes #7.` → kept'
+constraints:
+  tdd_required: true
+  require_all_pass: true
+  no_calendar_estimates: true
+  no_tier3_without_confirmation: true
+evaluator:
+  type: deterministic
+  command: /flow:goal evaluate
+  judge_agent: goal-evaluator-judge
+  evidence_bundle_format: plugins/flow/references/evidence-bundle-format.md
+  denied_context:
+  - implementation_rationale
+  - self_review_findings
+continuation:
+  mode: flow_managed
+  on_incomplete: continue_next_activity
+  on_blocked: six_field_escalation
+  on_complete: mark_achieved
+  max_iterations: 20
+lifecycle:
+  status: waiting_for_user
+  current_phase: code
+  current_activity: wave 2
+  turns_evaluated: 1
+  last_evaluation:
+    result: incomplete
+    reason: paused during build waves; Stop-hook checks leave orphaned test runs
+    at: '2026-12-16T09:10:46Z'

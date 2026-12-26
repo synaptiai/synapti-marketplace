@@ -237,10 +237,21 @@
       "properties": {
         "id": { "$ref": "#/$defs/intent_id" },
         "kind": {
+          "description": "An outbox item's kind, or push for a held push, which is not an outbox item.",
           "type": "string",
-          "enum": ["comment", "label_add", "label_remove", "assign_label", "pr_close"]
+          "enum": ["comment", "label_add", "label_remove", "assign_label", "pr_close", "pr_create", "pr_edit", "push"]
         },
-        "key": { "type": "array", "items": { "$ref": "#/$defs/tier_key" } }
+        "key": { "type": "array", "items": { "$ref": "#/$defs/tier_key" } },
+        "sha": {
+          "description": "For a held push: the commit the push would send.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+        },
+        "branch": {
+          "description": "For a held push: the job branch it would push to.",
+          "type": "string",
+          "minLength": 1
+        }
       }
     },
     "held_result": {
@@ -351,6 +362,24 @@
     },
     "criteria_unjudged": {
       "description": "On a job that needs no spec approval, the last commit whose criteria the spec stage wrote, recorded when a build changed the criteria; no later build changes or clears it (design-step D-34).",
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+    },
+    "gate": {
+      "description": "The gate result the job last recorded: the head and base it ran at, its round, its result and the path of its record. Set only when the job leaves the gate for sync; null when a head change invalidates it.",
+      "type": ["object", "null"],
+      "required": ["head_sha", "base_sha", "round", "result", "record"],
+      "additionalProperties": false,
+      "properties": {
+        "head_sha": { "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+        "base_sha": { "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+        "round": { "type": "integer", "minimum": 0 },
+        "result": { "type": "string", "enum": ["pass", "fail", "protected", "gate_commands_missing"] },
+        "record": { "type": "string", "minLength": 1 }
+      }
+    },
+    "push_pending": {
+      "description": "The commit an engine push sent before the job could record it as head_sha; cleared once the push is recorded, adopted or rejected.",
       "type": ["string", "null"],
       "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
     }

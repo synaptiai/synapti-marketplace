@@ -50,7 +50,7 @@ JUDGE_FM=$(_frontmatter "$JUDGE")
 TOOLS_LINE=$(printf '%s\n' "$JUDGE_FM" | grep -E '^tools:' || true)
 assert_match '^tools:' "$TOOLS_LINE" "tools: key is present in frontmatter"
 for TOOL in Read Bash Grep Glob Edit Write; do
-  if printf '%s\n' "$TOOLS_LINE" | grep -qE "(^|[^A-Za-z])${TOOL}([^A-Za-z]|$)"; then
+  if printf '%s\n' "$TOOLS_LINE" | grep -E "(^|[^A-Za-z])${TOOL}([^A-Za-z]|$)" >/dev/null; then
     _flow_assert_fail "verdict-judge tools list grants $TOOL: '$TOOLS_LINE'"
   else
     _flow_assert_pass "verdict-judge tools list does not grant $TOOL"
@@ -72,7 +72,7 @@ GOAL_FM=$(_frontmatter "$GOAL_JUDGE")
 GOAL_TOOLS=$(printf '%s\n' "$GOAL_FM" | grep -E '^tools:' || true)
 assert_match '^tools:' "$GOAL_TOOLS" "tools: key is present in goal-evaluator-judge frontmatter"
 for TOOL in Read Bash Grep Glob Edit Write; do
-  if printf '%s\n' "$GOAL_TOOLS" | grep -qE "(^|[^A-Za-z])${TOOL}([^A-Za-z]|$)"; then
+  if printf '%s\n' "$GOAL_TOOLS" | grep -E "(^|[^A-Za-z])${TOOL}([^A-Za-z]|$)" >/dev/null; then
     _flow_assert_fail "goal-evaluator-judge tools list grants $TOOL: '$GOAL_TOOLS'"
   else
     _flow_assert_pass "goal-evaluator-judge tools list does not grant $TOOL"

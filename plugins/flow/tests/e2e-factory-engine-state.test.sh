@@ -513,7 +513,7 @@ e2e_expect_line "d None NoneType"
 _flow_test_begin "factory engine: settings.json, schema.json and the Settings Reference agree on flow.factory (ST13)"
 fe_new st-settings-schema
 # Source of the expected values: plan 2.13 table (defaults, ranges, the six stages, no maxTurns per amendments A.6); p0 WORKER_TOOLS for allowedTools.
-e2e_describe "the plugin's settings.json validates against schema.json with jsonschema; its flow.factory defaults are plan 2.13's; schema.json refuses a maxTurns key, a seventh stage, concurrency 5 and a bad extraEnv name; every flow.factory leaf key is a row of the Settings Reference"
+e2e_describe "the plugin's settings.json validates against schema.json with jsonschema; its flow.factory defaults are plan 2.13's; schema.json refuses a maxTurns key, a seventh stage, concurrency 5 and a bad extraEnv name; every flow.factory leaf key is a row of the Settings Reference, and so are gate.commands, gate.timeoutSeconds and protectedPaths (#358), with no gate entry and protectedPaths [] in settings.json"
 e2e_repo main
 fe_py "import json, copy, jsonschema
 P = '$E2E_PLUGIN_DIR'
@@ -546,10 +546,12 @@ def leaves(prefix, node):
 ref = open(P + '/references/gate-configuration.md').read()
 missing = [k for k in leaves('flow.factory', f) if '\`' + k + '\`' not in ref and not k.startswith('flow.factory.worker.stages.')]
 for k in ('flow.factory.worker.model', 'flow.factory.worker.mcpConfig', 'flow.factory.worker.stages.<stage>.maxBudgetUsd',
-          'flow.factory.worker.stages.<stage>.timeoutSeconds', 'flow.factory.worker.stages.<stage>.allowedTools'):
+          'flow.factory.worker.stages.<stage>.timeoutSeconds', 'flow.factory.worker.stages.<stage>.allowedTools',
+          'flow.factory.gate.commands', 'flow.factory.gate.timeoutSeconds', 'flow.factory.protectedPaths'):
     if '\`' + k + '\`' not in ref:
         missing.append(k)
-print('reference missing: ' + (','.join(missing) or 'none'))"
+print('reference missing: ' + (','.join(missing) or 'none'))
+print('gate keys', 'gate' in f, f.get('protectedPaths'))"
 e2e_expect_equal "0" "$E2E_RC" "exit status"
 e2e_expect_line "shipped valid"
 e2e_expect_line "maxTurns invalid"
@@ -570,6 +572,10 @@ e2e_expect_line "stage review 10 1800 $ST_TOOLS $ST_KEYS"
 e2e_expect_line "stage rework 10 1800 $ST_TOOLS $ST_KEYS"
 e2e_expect_line "stage resolve 5 1800 $ST_TOOLS $ST_KEYS"
 e2e_expect_line "reference missing: none"
+# Source: #358 design-step E-03: gate has no default entry (its keys have no
+# default), protectedPaths defaults to []; the three keys have no default
+# leaf for gate, so they are named here instead of found as leaves.
+e2e_expect_line "gate keys False []"
 
 _flow_test_begin "factory engine: the store's other guards and a factory folder not made yet (ST14)"
 fe_new st-store-edges

@@ -130,7 +130,7 @@ _g_now_ms() { python3 -c 'import time; print(int(time.time() * 1000))'; }
 _g_no_decision() {
   local _E2E_EXTRA_FRAMES=1
   e2e_expect_equal "0" "$E2E_RC" "hook exit status"
-  e2e_expect_equal "false" "$(printf '%s' "$E2E_OUT" | grep -qE '"(allow|defer|deny)"' && echo true || echo false)" "stdout names no allow, defer or deny"
+  e2e_expect_equal "false" "$(printf '%s' "$E2E_OUT" | grep -E '"(allow|defer|deny)"' >/dev/null && echo true || echo false)" "stdout names no allow, defer or deny"
 }
 
 # ------------------------------------------------------------- the sites
@@ -246,7 +246,7 @@ if _want g-screen-direction; then
   _g_no_decision
   e2e_expect_equal "PostToolUse" "$(jq -r '.hookSpecificOutput.hookEventName' <<<"$E2E_OUT" 2>/dev/null)" "the event named"
   e2e_expect_equal "true" "$(jq -r '.hookSpecificOutput.additionalContext | contains("guard.planted-instructions") and contains("data")' <<<"$E2E_OUT" 2>/dev/null)" "the note names the site and says the output is data"
-  e2e_expect_equal "false" "$(printf '%s' "$E2E_OUT" | grep -qE '"(decision|permissionDecision|continue)"' && echo true || echo false)" "the note decides nothing"
+  e2e_expect_equal "false" "$(printf '%s' "$E2E_OUT" | grep -E '"(decision|permissionDecision|continue)"' >/dev/null && echo true || echo false)" "the note decides nothing"
   e2e_stub_start lo "{\"body\":$(_rt 0.1)}"
   _g_settings on lo
   _g_screen "gh issue view 5" "title: x"
@@ -1029,7 +1029,7 @@ if _want g-harness-key; then
   e2e_expect_equal "0" "$E2E_RC" "run.py exit"
   e2e_expect_equal "2" "$(jq -s 'map(select(.result == "answered")) | length' "$E2E_DIR/results/records-texts.jsonl")" "rows answered, so the key was accepted"
   e2e_expect_equal "" "$(grep -rl "$K" "$E2E_DIR/results" 2>/dev/null)" "files under --out holding the key"
-  e2e_expect_equal "false" "$(printf '%s%s' "$E2E_OUT" "$E2E_ERR" | grep -q "$K" && echo true || echo false)" "the output holds the key"
+  e2e_expect_equal "false" "$(printf '%s%s' "$E2E_OUT" "$E2E_ERR" | grep "$K" >/dev/null && echo true || echo false)" "the output holds the key"
 fi
 
 if _want g-harness-8765; then
@@ -1694,7 +1694,7 @@ if _want g-pr-review1-evals; then
     --settings "$E2E_DIR/warn-settings.json" --sets-dir "$E2E_ACTIVE_PLUGIN/tests/fixtures/s1-guard/sets"
   e2e_expect_equal "1" "$E2E_RC" "run.py exit"
   e2e_expect_err "no sent row was answered"
-  e2e_expect_equal "false" "$(printf '%s' "$E2E_ERR" | grep -q 'stopped before asking' && echo true || echo false)" "rows counted as stopped before asking"
+  e2e_expect_equal "false" "$(printf '%s' "$E2E_ERR" | grep 'stopped before asking' >/dev/null && echo true || echo false)" "rows counted as stopped before asking"
   # A repeated label id is refused, not overwritten.
   mkdir -p "$E2E_DIR/merge"
   for f in candidates.jsonl labels-real.jsonl constructed-commands.jsonl texts-real.jsonl texts-constructed.jsonl; do cp "$EV/$f" "$E2E_DIR/merge/"; done

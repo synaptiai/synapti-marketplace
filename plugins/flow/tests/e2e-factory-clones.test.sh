@@ -70,7 +70,7 @@
 #         compose name keeps characters Compose refuses
 #   CL15  concurrency above 4 gives a fifth slot
 #
-# CL_ONLY=<id> or "<id> <id> ..." (CL1 ... CL15, CL11a ... CL11k, CL12a ... CL12m, CL6b)
+# CL_ONLY=<id> or "<id> <id> ..." (CL1 ... CL15, CL11a ... CL11k, CL12a ... CL12m, CL6b, CL-CC1, CL-CC2)
 # runs only those scenarios.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
@@ -1514,7 +1514,7 @@ fe_new cl11b-copy-refused
 # assignment or label, T:11). failure_needs_person is computed from the
 # result's terminal_reason (plan 1c B12), so row 12 follows with no seam
 # value.
-e2e_describe "a link lnk.env in the main checkout (ignored); bootstrap.copy [lnk.env] through next with a world; then direct launches with [../x], [.claude/settings.json] and [README.md] (tracked)"
+e2e_describe "a link lnk.env in the main checkout (ignored); bootstrap.copy [lnk.env] through next with a world; then direct launches with [../x], [.claude/settings.json], [.github/workflows/ci.yml] (protected, design-step E-18) and [README.md] (tracked)"
 cl_prep "d['directive'] = None; d['holds_slot'] = False; d.pop('slot')"
 printf 'lnk.env\n' > "$E2E_REPO/.gitignore"
 _fe_in_scratch sh -c 'git add .gitignore && git commit -q -m ignore && ln -s README.md lnk.env' || _e2e_result fail "the link"
@@ -1536,7 +1536,7 @@ e2e_expect_equal 0 "$(fe_world_posts | jq -c 'select(.fields["add-assignee"] != 
 # Directive numbers past the ones next made (it made prepare-2 beside the
 # unused prepare-1 file).
 CL_K=10
-for CL_E in '../x outside' '.claude/settings.json config_loading' 'README.md not_ignored'; do
+for CL_E in '../x outside' '.claude/settings.json config_loading' '.github/workflows/ci.yml protected' 'README.md not_ignored'; do
   cl_boot '[]' "[\"${CL_E% *}\"]"
   cl_new_prepare "$CL_K"
   cl_launch "issue-7-j1-prepare-$CL_K"
@@ -1800,6 +1800,63 @@ cl_rgit checkout -q -b other
 cl_new_prepare 4
 cl_launch issue-7-j1-prepare-4
 e2e_expect_equal "error clone_refused path=$CL_WT reason=branch_unknown head=other" "$(cl_res issue-7-j1-prepare-4 '"\(.outcome) \(.terminal_reason) \(.detail)"')" "a clone on another branch"
+fi
+
+# ---------------------------------------------------------------- CL-CC1, CL-CC2
+# Phase 1e (design-step E-08): prelaunch_config_loading, rebuilt on the
+# main checkout's copy of the clone's HEAD, raises CannotCheck (text
+# cannot_check ...) when that copy fails. Prepare maps it at both of its
+# calls to PrepareFailed("git_failed", detail): the reused-clone bootstrap
+# then records terminal_reason git_failed, and row 32's re-bootstrap fails
+# its effect with a detail starting git_failed. Ways it can be wrong: the
+# CannotCheck left unmapped at one of the two calls, so the reason recorded
+# is its first word, cannot_check. Both scenarios make the copy fail as
+# engine-launch-2's LA-CC1 does: the main checkout holds a ref
+# refs/flow-factory/issue-7/head/x, which clashes with the copy's
+# refs/flow-factory/issue-7/head.
+if cl_run CL-CC1; then
+_flow_test_begin "clones: a reused-clone prepare whose launch check cannot copy the clone's HEAD into the main checkout ends terminal_reason git_failed with a cannot_check detail (CL-CC1, E-08)"
+fe_new cl-cc1-reused-cannot-check
+e2e_describe "job 7 prepared with bootstrap.commands [true]; then the main checkout given a ref refs/flow-factory/issue-7/head/x; prepare again (the clone reused)"
+cl_prep
+cl_boot '["true"]'
+cl_launch "$CL_PD"
+e2e_expect_equal completed "$(cl_res "$CL_PD" .outcome)" "the first prepare"
+cl_took "$CL_PD"
+_fe_in_scratch git update-ref refs/flow-factory/issue-7/head/x HEAD || _e2e_result fail "the clashing ref"
+cl_new_prepare 2
+cl_launch issue-7-j1-prepare-2
+e2e_expect_equal "error git_failed yes" "$(cl_res issue-7-j1-prepare-2 '"\(.outcome) \(.terminal_reason) \(if (.detail | test("cannot_check")) then "yes" else "no" end)"')" "the second prepare's outcome, terminal_reason and a detail holding cannot_check"
+cl_prep_art issue-7-j1-prepare-2
+fi
+
+if cl_run CL-CC2; then
+_flow_test_begin "clones: row 32's re-bootstrap whose launch check cannot copy the clone's HEAD into the main checkout fails the effect with a detail starting git_failed (CL-CC2, E-08)"
+fe_new cl-cc2-rebootstrap-cannot-check
+# CL11f's setup, with the main checkout given the clashing ref before the
+# passes, and the seam's derived_inputs.prepush_fails false (row 32 lists
+# push in its writes).
+e2e_describe "CL11f's setup (bootstrap.commands [touch \$XDG_CACHE_HOME/r], rerunOn [package.json], a commit changing package.json, the job in sync, a seam giving directive:sync a body, base_moved true, merge_conflict false), the main checkout given a ref refs/flow-factory/issue-7/head/x; next twice"
+cl_prep
+cl_boot '["touch $XDG_CACHE_HOME/r"]' '[]' '| .flow.factory.bootstrap.rerunOn = ["package.json"]'
+cl_launch "$CL_PD"
+cl_took "$CL_PD" sync
+rm -f "$(cl_cache)/r"
+printf '{}\n' > "$CL_WT/package.json"
+cl_rgit add package.json
+cl_rgit -c user.name=e2e -c user.email=e2e@example.invalid commit -q -m merge
+_fe_in_scratch git update-ref refs/flow-factory/issue-7/head/x HEAD || _e2e_result fail "the clashing ref"
+cl_fix '.unbuilt["*"].base_moved = true | .unbuilt["*"].merge_conflict = false | .bodies = {"directive:sync": "succeeded"} | .derived_inputs = {"prepush_fails": false}'
+fe_e "$E2E_DIR/fix.json" next --executor headless
+fe_e "$E2E_DIR/fix.json" next --executor headless
+# The engine under test prints each pass line as {"status": "<line>"}.
+CL_EF=$(printf '%s\n' "$E2E_OUT" | grep -o '"status":"EFFECT_FAILED job=issue-7-j1 row=32 [^"]*"' | head -n 1 \
+  | sed 's/^"status":"//; s/"$//')
+printf 'effect line: %s\n' "$CL_EF" | fe_art
+case "$CL_EF" in "EFFECT_FAILED job=issue-7-j1 row=32 git_failed "*) CL_A=yes ;; *) CL_A=no ;; esac
+case "$CL_EF" in *cannot_check*) CL_B=yes ;; *) CL_B=no ;; esac
+e2e_expect_equal "yes yes" "$CL_A $CL_B" "row 32's effect failed with a detail starting git_failed, holding cannot_check"
+e2e_expect_equal absent "$([ -e "$(cl_cache)/r" ] && echo present || echo absent)" "the command's marker (no command ran)"
 fi
 
 # An id that names no scenario is reported in a scenario of its own, so the

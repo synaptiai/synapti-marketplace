@@ -55,7 +55,7 @@ chmod +x "$SCRATCH/tests/run-all.sh"
 printf '#!/usr/bin/env bash\necho "PASS: synthetic"\nexit 0\n' > "$SCRATCH/tests/newcheck/test.sh"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$SCRATCH/tests/newcheck/checks.sh"
 MUTANT_OUT=$("$SCRATCH/tests/run-all.sh" 2>&1); MUTANT_RC=$?
-if [ "$MUTANT_RC" -eq 2 ] && printf '%s' "$MUTANT_OUT" | grep -q 'checks.sh'; then
+if [ "$MUTANT_RC" -eq 2 ] && printf '%s' "$MUTANT_OUT" | grep 'checks.sh' >/dev/null; then
   _flow_assert_pass "unrecognised script exits 2 and is named"
 else
   _flow_assert_fail "runner accepted an unrecognised script (exit $MUTANT_RC): $MUTANT_OUT"
@@ -65,7 +65,7 @@ fi
 _flow_test_begin "runner picks up a newly added test.sh without any edit to itself"
 rm -f "$SCRATCH/tests/newcheck/checks.sh"
 NEW_LIST=$("$SCRATCH/tests/run-all.sh" --list 2>/dev/null)
-if printf '%s' "$NEW_LIST" | grep -q 'newcheck/test.sh'; then
+if printf '%s' "$NEW_LIST" | grep 'newcheck/test.sh' >/dev/null; then
   _flow_assert_pass "a new test.sh is discovered with no runner change"
 else
   _flow_assert_fail "a newly added test.sh was not discovered: $NEW_LIST"
@@ -75,7 +75,7 @@ fi
 _flow_test_begin "one failing check fails the whole run"
 printf '#!/usr/bin/env bash\necho "FAIL: synthetic"\nexit 1\n' > "$SCRATCH/tests/newcheck/test.sh"
 FAIL_OUT=$("$SCRATCH/tests/run-all.sh" 2>&1); FAIL_RC=$?
-if [ "$FAIL_RC" -eq 1 ] && printf '%s' "$FAIL_OUT" | grep -q 'newcheck/test.sh'; then
+if [ "$FAIL_RC" -eq 1 ] && printf '%s' "$FAIL_OUT" | grep 'newcheck/test.sh' >/dev/null; then
   _flow_assert_pass "runner exits 1 and names the failing check"
 else
   _flow_assert_fail "runner did not fail on a failing check (exit $FAIL_RC): $FAIL_OUT"
@@ -89,7 +89,7 @@ fi
 _flow_test_begin "a check that could not run is a runner error, not a failure"
 printf '#!/usr/bin/env bash\necho "FATAL: jq missing"\nexit 2\n' > "$SCRATCH/tests/newcheck/test.sh"
 PREREQ_OUT=$("$SCRATCH/tests/run-all.sh" 2>&1); PREREQ_RC=$?
-if [ "$PREREQ_RC" -eq 2 ] && printf '%s' "$PREREQ_OUT" | grep -q 'could not run'; then
+if [ "$PREREQ_RC" -eq 2 ] && printf '%s' "$PREREQ_OUT" | grep 'could not run' >/dev/null; then
   _flow_assert_pass "exit 2 from a check produces exit 2 and says it could not run"
 else
   _flow_assert_fail "a check exiting 2 was reported as an ordinary failure (runner exit $PREREQ_RC)"
@@ -98,7 +98,7 @@ fi
 _flow_test_begin "a check that exits 0 having examined nothing is a runner error"
 printf '#!/usr/bin/env bash\necho "RESULT: 0 passed, 0 failed"\nexit 0\n' > "$SCRATCH/tests/newcheck/test.sh"
 VACUOUS_OUT=$("$SCRATCH/tests/run-all.sh" 2>&1); VACUOUS_RC=$?
-if [ "$VACUOUS_RC" -eq 2 ] && printf '%s' "$VACUOUS_OUT" | grep -q 'examined nothing'; then
+if [ "$VACUOUS_RC" -eq 2 ] && printf '%s' "$VACUOUS_OUT" | grep 'examined nothing' >/dev/null; then
   _flow_assert_pass "a zero-assertion check is caught rather than counted as a pass"
 else
   _flow_assert_fail "a check reporting 0 assertions passed was counted as a pass (runner exit $VACUOUS_RC)"
@@ -115,7 +115,7 @@ fi
 
 _flow_test_begin "an unknown argument is refused rather than ignored"
 ARG_OUT=$("$SCRATCH/tests/run-all.sh" --bogus 2>&1); ARG_RC=$?
-if [ "$ARG_RC" -eq 2 ] && printf '%s' "$ARG_OUT" | grep -q 'unknown argument'; then
+if [ "$ARG_RC" -eq 2 ] && printf '%s' "$ARG_OUT" | grep 'unknown argument' >/dev/null; then
   _flow_assert_pass "an unrecognised argument exits 2 and is named"
 else
   _flow_assert_fail "an unrecognised argument was ignored and the suite ran anyway (exit $ARG_RC)"
@@ -136,14 +136,14 @@ rm -r -- "$SCRATCH/tests/lib"
 _flow_test_begin "an invalid timeout is refused rather than silently disabling the ceiling"
 printf '#!/usr/bin/env bash\necho "RESULT: 1 passed, 0 failed"\nexit 0\n' > "$SCRATCH/tests/newcheck/test.sh"
 TMO_OUT=$(ROOT_TESTS_TIMEOUT=0 "$SCRATCH/tests/run-all.sh" 2>&1); TMO_RC=$?
-if [ "$TMO_RC" -eq 2 ] && printf '%s' "$TMO_OUT" | grep -q 'positive integer'; then
+if [ "$TMO_RC" -eq 2 ] && printf '%s' "$TMO_OUT" | grep 'positive integer' >/dev/null; then
   _flow_assert_pass "ROOT_TESTS_TIMEOUT=0 is refused (to timeout it means no limit at all)"
 else
   _flow_assert_fail "ROOT_TESTS_TIMEOUT=0 was accepted, so the ceiling is reported but not enforced (exit $TMO_RC)"
 fi
 
 _flow_test_begin "runner reports how much it examined"
-if printf '%s' "$FAIL_OUT" | grep -qE 'examined [0-9]+ entry points'; then
+if printf '%s' "$FAIL_OUT" | grep -E 'examined [0-9]+ entry points' >/dev/null; then
   _flow_assert_pass "run summary states the number of entry points examined"
 else
   _flow_assert_fail "run summary does not say how much was examined — a discovery that found nothing would look like a clean run"

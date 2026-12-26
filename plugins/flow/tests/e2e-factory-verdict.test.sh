@@ -51,7 +51,8 @@ sg_run_id() {
 
 # ---------------------------------------------------------------- helpers
 # The launch helpers of e2e-factory-engine-launch.test.sh (la_seed,
-# la_launch, la_wait), copied and widened to every worker stage.
+# la_launch, la_wait; now shared in tests/lib/factory-engine-launch-e2e.sh),
+# copied and widened to every worker stage.
 
 SG_OK='{"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0.05}'
 SG_FAILED='{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":1,"total_cost_usd":0.05}'
@@ -372,7 +373,7 @@ while :; do
   VJ_I=$((VJ_I + 1))
 done
 sg_commit_base cr.txt "cr $VJ_I"
-e2e_expect_equal yes "$(sg_git cat-file tree 'HEAD^{tree}' | od -An -tx1 | grep -q ' 0d' && echo yes || echo no)" "HEAD's tree object holds a 0x0d byte"
+e2e_expect_equal yes "$(sg_git cat-file tree 'HEAD^{tree}' | od -An -tx1 | grep ' 0d' >/dev/null && echo yes || echo no)" "HEAD's tree object holds a 0x0d byte"
 fe_seed_spec "$SG_WT" "$SG_KEY"
 printf '[user]\n\tname = Person One\n\temail = p1@example.invalid\n' >> "$E2E_HOME/.gitconfig"
 mkdir -p "$E2E_REPO/.claude"
@@ -628,7 +629,9 @@ if sg_run_id SG-JUDGE5; then
 for VJ_HALF in goal branch move switch swap; do
 sg_new "sg-judge5-$VJ_HALF"
 # Source: design-step D-28 (e) the re-check, (f)(1) the bytes step (5) read,
-# (f)(6) the branch move with its old value.
+# (f)(6) the branch move with its old value; for the swap half also 1e's
+# design-step E-12 (the head step after the verdict commit; a failed copy
+# fails the stage with today's git-failure detail).
 e2e_describe "the clone changes while the judge runs or the record runs: $VJ_HALF"
 vj_build
 fe_worker_says "worker-result=$SG_OK"
@@ -676,8 +679,25 @@ case "$VJ_HALF" in
     for c in $VJ_V; do VJ_REFS="$VJ_REFS$(sg_git for-each-ref --points-at "$c")"; done
     e2e_expect_equal "" "$VJ_REFS" "refs naming a verdict commit" ;;
   swap)
+    # The record still uses the bytes step (5) read (D-28 (f)(1)), so the
+    # verdict commit holds the job branch and achieved. The head step that
+    # follows (E-12) copies the clone's HEAD into the main checkout with a
+    # fetch; the swapped loose file under the goal blob's name holds bytes
+    # that hash to another id, so the clone's pack lacks the blob the
+    # commit names and the fetch fails (git reports "did not send all
+    # necessary objects"). fgit.copy_head raises that as a cannot_check
+    # copy_failed, launch.copied_head turns it into fgit.GitFailed, and
+    # Launcher.post_stage logs "head step failed: <type>: <text>" and fails
+    # the stage as stage_checks_failed <type>, outcome error, also in the
+    # verdict record; finish takes terminal_reason from the worker's reply,
+    # which has none, and writes head only for stage_succeeded.
     e2e_expect_equal yes "$(grep -q '^  branch: other$' "$E2E_DIR/swap.txt" && echo yes || echo no)" "the swapped blob reads branch other ($(head -c 200 "$E2E_DIR/swap.txt" 2>/dev/null))"
-    sg_expect stage_succeeded
+    sg_expect stage_failed "stage_checks_failed GitFailed"
+    e2e_expect_equal "error null none PASS stage_checks_failed GitFailed" \
+      "$(sg_res '"\(.outcome) \(.terminal_reason) \(.head // "none") \(.verdict.overall) \(.verdict.detail)"')" \
+      "the result's outcome, terminal_reason, head, verdict and verdict detail"
+    e2e_expect_equal 1 "$(grep -c ' head step failed: GitFailed: cannot_check copy_failed ' "$SG_J/results/$SG_ID.launcher.log" 2>/dev/null)" "head step failure lines in the launcher log"
+    e2e_expect_equal "chore(flow): record goal verdict for #7" "$(sg_git log -1 --format=%s)" "HEAD's subject (the verdict commit was made)"
     e2e_expect_equal "$SG_BRANCH achieved" "$(vj_goal_at HEAD "g['scope']['branch'] + ' ' + g['lifecycle']['status']")" "the goal at the verdict commit" ;;
 esac
 done
@@ -884,7 +904,7 @@ fe_verdict_says PASS
 sg_next
 e2e_expect_equal 39 "$(sg_rows | cut -d' ' -f1)" "the first row next applies"
 sg_wait "$SG_KEY-build-2"
-e2e_expect_equal yes "$(awk '/^<<<UNTRUSTED/ { p = 1; next } /^<<<END_UNTRUSTED/ { p = 0 } p' "$SG_IO/out/precheck.txt" 2>/dev/null | grep -q 'criterion 1: no test output' && echo yes || echo no)" "in/verdict-feedback.md holds the reply inside an untrusted fence"
+e2e_expect_equal yes "$(awk '/^<<<UNTRUSTED/ { p = 1; next } /^<<<END_UNTRUSTED/ { p = 0 } p' "$SG_IO/out/precheck.txt" 2>/dev/null | grep 'criterion 1: no test output' >/dev/null && echo yes || echo no)" "in/verdict-feedback.md holds the reply inside an untrusted fence"
 e2e_expect_equal 1 "$(grep -c 'in/verdict-feedback.md' "$SG_J/results/$SG_KEY-build-2.prompt.md" 2>/dev/null)" "the resume prompt's verdict line"
 sg_expect stage_succeeded "" "$SG_KEY-build-2"
 e2e_expect_equal absent "$([ -e "$SG_J/in-copies/verdict-feedback.md" ] && echo present || echo absent)" "J/in-copies/verdict-feedback.md after the PASS"

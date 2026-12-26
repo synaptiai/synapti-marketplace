@@ -70,8 +70,8 @@ RUN_ID=$(printf '%s\n' "$OUT" | grep '^RUN_ID=' | cut -d= -f2-)
 GOAL_LINK=$(printf '%s\n' "$OUT" | grep '^GOAL_LINK=' | cut -d= -f2-)
 RUN_PAT=$(jq -r '.properties.metadata.properties.id.pattern' "$PLUGIN_DIR/schemas/v1/run.schema.json")
 GOAL_PAT=$(jq -r '.properties.metadata.properties.id.pattern' "$PLUGIN_DIR/schemas/v1/goal.schema.json")
-if printf '%s' "$RUN_ID" | grep -qE "$RUN_PAT"; then _flow_assert_pass "RUN_ID '$RUN_ID' conforms to run.schema"; else _flow_assert_fail "RUN_ID '$RUN_ID' violates /$RUN_PAT/"; fi
-if printf '%s' "$GOAL_LINK" | grep -qE "$GOAL_PAT"; then _flow_assert_pass "GOAL_LINK '$GOAL_LINK' conforms to goal.schema (no uppercase)"; else _flow_assert_fail "GOAL_LINK '$GOAL_LINK' violates /$GOAL_PAT/"; fi
+if printf '%s' "$RUN_ID" | grep -E "$RUN_PAT" >/dev/null; then _flow_assert_pass "RUN_ID '$RUN_ID' conforms to run.schema"; else _flow_assert_fail "RUN_ID '$RUN_ID' violates /$RUN_PAT/"; fi
+if printf '%s' "$GOAL_LINK" | grep -E "$GOAL_PAT" >/dev/null; then _flow_assert_pass "GOAL_LINK '$GOAL_LINK' conforms to goal.schema (no uppercase)"; else _flow_assert_fail "GOAL_LINK '$GOAL_LINK' violates /$GOAL_PAT/"; fi
 assert_contains "debug" "$RUN_ID" "RUN_ID carries the debug slug"
 
 _flow_test_begin "entry block skips when runtime disabled (v2 mode)"

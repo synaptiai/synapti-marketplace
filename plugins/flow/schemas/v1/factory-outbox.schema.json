@@ -42,9 +42,9 @@
       "minimum": 1
     },
     "kind": {
-      "description": "The write's kind. assign_label is the assignment and the in-progress label as one command.",
+      "description": "The write's kind. assign_label is the assignment and the in-progress label as one command; pr_create opens the job's draft pull request and pr_edit replaces its body.",
       "type": "string",
-      "enum": ["comment", "label_add", "label_remove", "assign_label", "pr_close"]
+      "enum": ["comment", "label_add", "label_remove", "assign_label", "pr_close", "pr_create", "pr_edit"]
     },
     "blocking": { "type": "boolean" },
     "key": {
@@ -73,7 +73,7 @@
       "enum": ["recorded", "pending_confirm", "confirmed", "sent", "dropped"]
     },
     "effect": {
-      "description": "What the write left on GitHub once seen (one of comment_id, sha, pr, label), else null.",
+      "description": "What the write left on GitHub once seen (one of comment_id, sha, pr, label), else null. A pull request write's effect also holds head, the pull request's head commit.",
       "oneOf": [
         { "type": "null" },
         { "$ref": "#/$defs/effect", "required": ["comment_id"] },
@@ -100,7 +100,8 @@
         "comment_id": { "type": "integer", "minimum": 1 },
         "sha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
         "pr": { "type": "integer", "minimum": 1 },
-        "label": { "type": "string", "minLength": 1 }
+        "label": { "type": "string", "minLength": 1 },
+        "head": { "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" }
       }
     }
   }

@@ -68,7 +68,7 @@
   "pending_keys": null,
   "pending_intent": {
     "id": "issue-7-j1-11-3",
-    "kind": "push",
+    "kind": "pr_merge",
     "key": [
       "issueAssign",
       "issueUpdate"

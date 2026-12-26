@@ -91,6 +91,7 @@ if _BIN_DIR not in sys.path:
 import _flow_factory as ff
 from _flow_factory import Refused
 import _flow_factory_jobs as jobs
+import _flow_factory_gate as fgate
 import _flow_factory_git as fgit
 import _flow_factory_tiers as ftiers
 import _flow_factory_sandbox as fsandbox
@@ -420,7 +421,8 @@ def _reuse_clone(paths, n, job, did, wt, copy_dir, base, branch, goal_id, pr, lo
 def check_copy(paths, n, clone, copy_dir, entry):
     """Refuse a bootstrap.copy entry (copy_refused, design
     worktrees_ports_bootstrap_auth L35): a path that is absolute or leaves
-    the repository (.. or .), a config-loading path, a source in the main
+    the repository (.. or .), a config-loading path, a path the plugin's
+    default protected set names (design-step E-18), a source in the main
     checkout that is a link at any level, missing or not a regular file, a
     destination in the clone with a link on its way, or a path the clone's
     git does not ignore (a tracked file included)."""
@@ -432,6 +434,12 @@ def check_copy(paths, n, clone, copy_dir, entry):
         refuse("outside")
     if flaunch.config_loading(entry):
         refuse("config_loading")
+    try:
+        protected = fgate.protected_default(paths.fdir)
+    except ff.CannotCheck as e:
+        raise fgit.GitFailed(str(e))
+    if any(fgate.path_matches(p, entry) for p in protected):
+        refuse("protected")
     for root, side in ((paths.main, "source"), (clone, "destination")):
         level = root
         for i, part in enumerate(parts):
@@ -578,7 +586,13 @@ def _bootstrap(paths, n, job, record, settings, timeout, reused, copy_dir, on_ch
         check_copy(paths, n, clone, copy_dir, entry)
     if settings["commands"]:
         if reused:
-            found = flaunch.prelaunch_config_loading(paths, n, job, record)
+            # The rebuilt check (design-step E-08) raises CannotCheck when it
+            # cannot run; prepare records it as git_failed, whatever its
+            # cause, never its first word.
+            try:
+                found = flaunch.prelaunch_config_loading(paths, n, job, record)
+            except ff.CannotCheck as e:
+                raise PrepareFailed("git_failed", str(e))
             if found:
                 rel, key = found[0]
                 raise PrepareFailed("tree_dirty", f"path={rel}" + (f" key={key}" if key else ""))
@@ -689,7 +703,9 @@ def rebootstrap(paths, job, record):
     repository-relative path), run the bootstrap commands again as prepare
     does, after the pre-launch config-loading check, and rewrite
     J/bootstrap-config-loading.json. Returns "ran" or "skipped". Raises
-    Refused(bootstrap_failed ...) or Refused(tree_dirty ...)."""
+    Refused(bootstrap_failed ...), Refused(tree_dirty ...), or
+    Refused(git_failed <detail>) when the pre-launch check cannot run (its
+    CannotCheck, design-step E-08)."""
     n = int(job["issue"])
     clone = job.get("worktree")
     if not isinstance(clone, str) or not os.path.isdir(clone):
@@ -704,7 +720,10 @@ def rebootstrap(paths, job, record):
         changed = [p for p in out.split("\0") if p]
         if not any(fnmatch.fnmatchcase(p, g) for p in changed for g in globs):
             return "skipped"
-        found = flaunch.prelaunch_config_loading(paths, n, job, record)
+        try:
+            found = flaunch.prelaunch_config_loading(paths, n, job, record)
+        except ff.CannotCheck as e:
+            raise PrepareFailed("git_failed", str(e))
         if found:
             raise PrepareFailed("tree_dirty", f"path={found[0][0]}")
         before = _ignored_config_loading(paths, clone, copy_dir)

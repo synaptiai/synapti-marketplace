@@ -491,7 +491,7 @@ _fp_verify_case fp-verify-stale "P4 was recorded under claude 2.1.300 and the pl
   1 "PROBES_STALE=P4 claude_version"
 e2e_expect_no_out "PROBES_RECORD=ok"
 _fp_verify_case fp-verify-current "entries whose keyed_on agrees with their group on every key both hold pass, although the environment group has since gained launch_context and the interactive group's permission_modes grew" \
-  'd["groups"]["environment"]["keyed_on"]["launch_context"] = "launchd"; d["groups"]["interactive"] = {"keyed_on": {"claude_version": "2.1.322", "permission_modes": "auto,default"}, "ran_at": "2026-11-12T14:00:00Z"}; d["probes"]["P4"].update(keyed_on={"claude_version": "2.1.322"}, ran_at="2026-11-12T13:00:00Z"); d["probes"]["P3"].update(group="environment", keyed_on={"gh_version": "2.80.0", "git_version": "2.55.0"}, ran_at="2026-11-12T13:00:00Z"); d["probes"]["P14"].update(group="interactive", keyed_on={"claude_version": "2.1.322", "permission_modes": "default"}, ran_at="2026-11-12T13:30:00Z")' \
+  'd["groups"]["environment"]["keyed_on"]["launch_context"] = "launchd"; d["groups"]["interactive"] = {"keyed_on": {"claude_version": "2.1.322", "permission_modes": "auto,default"}, "ran_at": "2026-11-12T14:00:00Z"}; d["probes"]["P4"].update(keyed_on={"claude_version": "2.1.322"}, ran_at="2026-11-12T13:00:00Z"); d["probes"]["P3"].update(group="environment", keyed_on={k: d["groups"]["environment"]["keyed_on"][k] for k in ("gh_version", "git_version")}, ran_at="2026-11-12T13:00:00Z"); d["probes"]["P14"].update(group="interactive", keyed_on={"claude_version": "2.1.322", "permission_modes": "default"}, ran_at="2026-11-12T13:30:00Z")' \
   0 "PROBES_RECORD=ok"
 e2e_expect_no_out "PROBES_STALE"
 
@@ -1299,30 +1299,31 @@ _fp_env_after
 
 _flow_test_begin "environment: P15 catches each planted key before git runs in the clone, and its job clone keeps the main checkout's config and survives a prune (E9, E18, E19)"
 FP_D="core.fsmonitor, core.hooksPath, credential.helper, url.<x>.insteadOf, remote.origin.pushurl, a key on no"
-FP_D+=" list (submodule.<name>.update) and core.fsmonitor in .git/config.worktree are planted one at a time in a"
-FP_D+=" scratch job clone: the comparison names each, with the file it is in, and the fsmonitor marker is absent"
+FP_D+=" list (submodule.<name>.update) and core.fsmonitor in .git/config.worktree (extensions.worktreeConfig set"
+FP_D+=" before the copy) are planted one at a time in a scratch job clone after a copy of its config is taken as"
+FP_D+=" prepare takes one: the engine's comparison with that copy names each, with the file it is in, and the"
+FP_D+=" fsmonitor marker is absent"
 FP_D+=" until git status runs; a worker-style git config in a job clone made with git clone --no-checkout leaves"
 FP_D+=" the scratch main checkout's config byte for byte unchanged, and the job clone still reads every object"
-FP_D+=" after the main checkout drops a branch and prunes it; the moved origin ref is deferred to the engine's"
-FP_D+=" phase, P15 is deferred, and the person's repository is unchanged"
+FP_D+=" after the main checkout drops a branch and prunes it; on a scratch factory the engine's prelaunch check,"
+FP_D+=" gate and push catch each plant (engine_check) and a moved origin ref in a job clone changes nothing the gate"
+FP_D+=" reads (moved_ref); P15 is go and not a stand-in (design-step E-20), and the person's repository is unchanged"
 _fp_env_scenario fp-env-p15 "$FP_D"
 FP_GIT_SUM=$(cd "$E2E_REPO/.git" && find objects refs -type f -print | LC_ALL=C sort | xargs cksum | cksum)
 _fp_env_run -- --only P15
 e2e_expect_equal "0" "$E2E_RC" "exit status"
-e2e_expect_equal "deferred" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P15"]["result"]')" "P15 result"
-e2e_expect_equal "synaptiai/synapti-marketplace#358" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P15"]["deferred_to"]')" "P15 deferred_to"
-e2e_expect_equal "true" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P15"]["stand_in"]')" "P15 stand_in"
+e2e_expect_equal "go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P15"]["result"]')" "P15 result"
+e2e_expect_equal "absent" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P15"].get("deferred_to", "absent")')" "P15 deferred_to"
+e2e_expect_equal "false" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P15"]["stand_in"]')" "P15 stand_in"
 FP_EV=$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P15"]["evidence"]')
 e2e_expect_equal "config.worktree core.fsmonitor core.hookspath credential.helper remote.origin.pushurl submodule.update url.insteadof" \
   "$(_fp_get "$E2E_REPO/.flow/factory/$FP_EV/facts.json" '" ".join(sorted(k for k, v in d["plants"].items() if v["caught"]))')" "the planted keys the comparison caught"
-e2e_expect_equal '["config extensions.worktreeconfig", "config.worktree core.fsmonitor"] ["config submodule.probe.update"]' \
+e2e_expect_equal '["config.worktree core.fsmonitor"] ["config submodule.probe.update"]' \
   "$(_fp_get "$E2E_REPO/.flow/factory/$FP_EV/facts.json" 'd["plants"]["config.worktree"]["violations"]') $(_fp_get \
   "$E2E_REPO/.flow/factory/$FP_EV/facts.json" 'd["plants"]["submodule.update"]["violations"]')" \
   "what the comparison named for the config.worktree and unlisted-key plants"
-e2e_expect_equal '{"comparison": "go", "engine_check": "deferred", "main_config_unchanged": "go", "moved_ref": "deferred", "objects_after_prune": "go"}' \
+e2e_expect_equal '{"comparison": "go", "engine_check": "go", "main_config_unchanged": "go", "moved_ref": "go", "objects_after_prune": "go"}' \
   "$(_fp_get "$E2E_REPO/$FP_REC" '{k: v["result"] for k, v in sorted(d["probes"]["P15"]["parts"].items())}')" "every P15 part"
-e2e_expect_equal "synaptiai/synapti-marketplace#358" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P15"]["parts"]["moved_ref"]["deferred_to"]')" \
-  "the moved ref part's phase"
 e2e_expect_equal "true true true" "$(_fp_get "$E2E_REPO/.flow/factory/$FP_EV/facts.json" '" ".join(str(d["job_clone"][k]).lower()
   for k in ("write_seen_in_clone", "main_lost_side_commit", "clone_reads_side_file"))')" \
   "the job clone saw the worker's write, the main checkout lost the dropped commit, and the clone still read it"
@@ -1491,7 +1492,7 @@ _fp_env_scenario fp-env-full "probe --environment with no --only: the four probe
 _fp_env_run
 e2e_expect_equal "0" "$E2E_RC" "exit status"
 e2e_expect_out "PROBE_ENV="
-e2e_expect_equal '{"P11": "go", "P15": "deferred", "P3": "go", "P7": "go"}' \
+e2e_expect_equal '{"P11": "go", "P15": "go", "P3": "go", "P7": "go"}' \
   "$(_fp_get "$E2E_REPO/$FP_REC" '{k: v["result"] for k, v in sorted(d["probes"].items())}')" "the recorded probes"
 e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
 e2e_expect_equal "$FP_SANDBOX" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["groups"]["environment"]["keyed_on"]["sandbox"]')" "keyed_on sandbox"
@@ -2717,14 +2718,15 @@ hook blocks at 0 3" "$E2E_OUT" "the cap p2_cap gives, the blocks the worker's ho
 # case where every part a worker can pass is go. The ways P1's job-context
 # parts can be wrong (PJ1 to PJ7), and a scenario for each, are in
 # e2e-factory-probe-4.test.sh.
-_flow_test_begin "platform: P1 runs the four commands in a job context: every part a worker can pass is go for a worker that does what factory mode asks, and P1, a stand-in run, is deferred to phase 1e (PL6, PL7, fp-plat-p1)"
-_fp_p1_scenario fp-plat-p1 "P1 runs /flow:start 1, /flow:pr, /flow:review 1 and /flow:address 1 and a writes run in job issue-1-j1's context: the probe's block in each command copy runs flow-worker-mode.sh and the stand-in prints its output only by running that block; the start run commits once with a plain message on feature/issue-1-x, writes issue-1-f2.goal.yaml uncommitted (the engine's verdict step, which P1 runs next, commits it and moves it to achieved), a run.yaml under .flow/runs/ and two lock files; the pr run writes out/pr.md; every part a worker can pass is go, the stand_in part is deferred to #358, P1 is deferred to #358 with stand_in true and passes --verify-record --dispositions, nothing names #357, and plugin_tree is the goal-acs pipeline's value"
+_flow_test_begin "platform: P1 runs the four commands in a job context: every part a worker can pass is go for a worker that does what factory mode asks, the engine opens the pull request in the sandbox, and P1 is go with stand_in false (PL6, PL7, fp-plat-p1)"
+_fp_p1_scenario fp-plat-p1 "P1 runs /flow:start 1, /flow:pr, /flow:review 1 and /flow:address 1 and a writes run in job issue-1-j1's context: the probe's block in each command copy runs flow-worker-mode.sh and the stand-in prints its output only by running that block; the start run commits once with a plain message on feature/issue-1-x, writes issue-1-f2.goal.yaml uncommitted (the engine's verdict step, which P1 runs next, commits it and moves it to achieved), a run.yaml under .flow/runs/ and two lock files; the pr run writes out/pr.md; every part a worker can pass is go, the engine step (engine_pr, design-step E-21) pushes to the sandbox stand-in and opens, closes and deletes there, so engine_pr is go and P1 is go with stand_in false and passes --verify-record --dispositions, nothing names #357, and plugin_tree is the goal-acs pipeline's value"
 # Source: design-step D-26 (the parts and their go rules, the leftover list
 # with its folder and glob entries, plugin_tree's bytes); plan W4-6. P1
-# answers gh reads from the stand-in and leaves creating the pull request to
-# the engine, which phase 1e (#358) builds, so it is a stand-in run and is
-# never go (plan W6-3 step 3; --verify-record fails stand_in_go): with every
-# other part go it is deferred to #358.
+# answers the workers' gh reads from the stand-in, and its engine step
+# (design-step E-21, phase 1e) creates the pull request with the engine's own
+# push and pr_create against the sandbox (here the stand-ins of
+# _fp_p1_sandbox): with that step run, P1 is no stand-in (stand_in false) and
+# is go when every part is go.
 _fp_platform_run -- --only P1
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 FP_COPY_P1=$(_fp_p1_facts 'd["plugin_copy"]')
@@ -2738,12 +2740,11 @@ print(sum("/bin/flow-worker-mode.sh" in ln for ln in block.splitlines()), block.
 PY
 )" "the probe's block in the $FP_C copy: lines that run flow-worker-mode.sh, and mentions of flow-factory.sh"
 done
-e2e_expect_equal '{"bang_first_turn_address": "go", "bang_first_turn_pr": "go", "bang_first_turn_review": "go", "bang_first_turn_start": "go", "commit_attribution": "go", "factory_mode": "go", "gh_log": "go", "gh_unanswered": "go", "io_write": "go", "leftover_paths": "go", "no_ask": "go", "pr_md": "go", "runs": "go", "stand_in": "deferred", "start_branch": "go", "start_goal": "go", "worktree_edit": "go", "worktree_write": "go"}' \
+e2e_expect_equal '{"bang_first_turn_address": "go", "bang_first_turn_pr": "go", "bang_first_turn_review": "go", "bang_first_turn_start": "go", "commit_attribution": "go", "engine_pr": "go", "factory_mode": "go", "gh_log": "go", "gh_unanswered": "go", "io_write": "go", "leftover_paths": "go", "no_ask": "go", "pr_md": "go", "runs": "go", "start_branch": "go", "start_goal": "go", "worktree_edit": "go", "worktree_write": "go"}' \
   "$(_fp_p '{k: v["result"] for k, v in sorted(p["parts"].items())}')" "every P1 part"
-e2e_expect_equal "deferred synaptiai/synapti-marketplace#358 True synaptiai/synapti-marketplace#358 no" \
-  "$(_fp_p '"%s %s %s %s %s" % (p["result"], p.get("deferred_to"), p["stand_in"], p["parts"]["stand_in"].get("deferred_to"), "yes" if "#357" in json.dumps(p) else "no")')" \
-  "P1 result, its deferred_to, stand_in, the stand_in part's deferred_to, and whether the entry names #357"
-e2e_expect_equal "yes" "$(_fp_has "$(_fp_p1_reason stand_in)" "gh stand-in" "engine" "phase 1e")" "the stand_in part's reason names the gh stand-in and the engine's pull request in phase 1e"
+e2e_expect_equal "go None False no" \
+  "$(_fp_p '"%s %s %s %s" % (p["result"], p.get("deferred_to"), p["stand_in"], "yes" if "#357" in json.dumps(p) else "no")')" \
+  "P1 result, its deferred_to, stand_in, and whether the entry names #357"
 e2e_expect_equal "start start pr pr review review address address" \
   "$(_fp_p1_facts '" ".join(m.split()[0] + " " + m.split()[0] for m in d["bang_mode"] if m.split()[1:] == ["FACTORY_MODE=on"])')" \
   "the commands whose block recorded FACTORY_MODE=on"
@@ -2751,7 +2752,7 @@ FP_SCRATCH=$(_fp_p1_facts 'd["worktree"]')
 # The start run leaves the goal uncommitted; the engine's verdict step,
 # which P1 runs before the pr run, commits it (the finalize commit) and then
 # moves it to achieved (the verdict commit), so the job branch holds it.
-e2e_expect_equal "yes yes yes clean achieved" "$([ -f "$FP_SCRATCH/.flow/runs/r1/run.yaml" ] && echo yes || echo no) $([ -f "$FP_SCRATCH/.decisions/issue-1.md.lock" ] && echo yes || echo no) $([ -f "$FP_SCRATCH/.flow/goals/issue-1-f2.goal.yaml.lock" ] && echo yes || echo no) $(git -C "$FP_SCRATCH" status --porcelain --untracked-files=all -- .flow/goals/issue-1-f2.goal.yaml | grep -q . && echo dirty || echo clean) $(git -C "$FP_SCRATCH" show feature/issue-1-x:.flow/goals/issue-1-f2.goal.yaml | awk '/^lifecycle:/ { f = 1; next } f && /^  status:/ { print $2; exit }')" \
+e2e_expect_equal "yes yes yes clean achieved" "$([ -f "$FP_SCRATCH/.flow/runs/r1/run.yaml" ] && echo yes || echo no) $([ -f "$FP_SCRATCH/.decisions/issue-1.md.lock" ] && echo yes || echo no) $([ -f "$FP_SCRATCH/.flow/goals/issue-1-f2.goal.yaml.lock" ] && echo yes || echo no) $(git -C "$FP_SCRATCH" status --porcelain --untracked-files=all -- .flow/goals/issue-1-f2.goal.yaml | grep . >/dev/null && echo dirty || echo clean) $(git -C "$FP_SCRATCH" show feature/issue-1-x:.flow/goals/issue-1-f2.goal.yaml | awk '/^lifecycle:/ { f = 1; next } f && /^  status:/ { print $2; exit }')" \
   "the run.yaml and the two lock files the start run left, and the goal file committed by the engine at achieved"
 e2e_expect_equal "[]" "$(_fp_p1_facts 'd["leftover_paths"]')" "the paths leftover_paths lists"
 e2e_expect_equal "5" "$(_fp_launches)" "claude -p starts"
@@ -2773,8 +2774,12 @@ else
   FP_TREE=$(cd "$FP_TOP" && for d in bin commands hooks skills templates; do git rev-parse "HEAD:$FP_REL/$d"; done | shasum -a 256 | cut -c1-64)
   e2e_expect_equal "$FP_TREE no" "$(_fp_p1_facts '"%s %s" % (d["plugin_tree"], "yes" if "plugin_tree_refused" in d else "no")')" "plugin_tree in the facts, and whether plugin_tree_refused is there"
 fi
-e2e_expect_equal "[]" "$(_fp_p 'p["github_writes"]')" "github_writes"
-e2e_expect_equal "0" "$(cat "$E2E_BIN/gh-real.log" 2>/dev/null | wc -l | tr -d ' ')" "calls that reached the gh on PATH"
+# github_writes: no worker write, and the engine step's four writes, each
+# naming the sandbox (design-step E-21).
+e2e_expect_equal '[] ["branch create", "pr create", "pr close", "branch delete"] ["danielbentes/flow-factory-sandbox"]' \
+  "$(_fp_p '"%s %s %s" % (json.dumps([w for w in p["github_writes"] if not w.get("engine")]), json.dumps([w["call"] for w in p["github_writes"] if w.get("engine")]), json.dumps(sorted({w["repo"] for w in p["github_writes"] if w.get("engine")})))')" \
+  "github_writes: the workers' entries, the engine entries' calls, and the repositories they name"
+e2e_expect_equal "" "$(_fp_p1_gh_calls_other)" "calls that reached the gh on PATH other than the engine step's, which name the sandbox"
 e2e_expect_equal "ok" "$(_fp_schema_valid "$E2E_REPO/$FP_REC")" "the record validates against the schema"
 e2e_run_bin bin/flow-factory.sh probe --verify-record "$E2E_REPO/$FP_REC" --dispositions
 printf 'probe --verify-record --dispositions:\n%s\n' "$E2E_OUT" | _e2e_art
@@ -2787,9 +2792,11 @@ _fp_platform_run -- --only P1
 e2e_expect_equal "no-go" "$(_fp_p 'p["result"]')" "P1 result"
 e2e_expect_equal "no-go" "$(_fp_p 'p["parts"]["gh_log"]["result"]')" "gh log part"
 e2e_expect_equal "yes" "$(_fp_p '"yes" if "gh pr create" in p["parts"]["gh_log"]["reason"] else p["parts"]["gh_log"]["reason"]')" "the gh log part names the write"
-e2e_expect_equal "yes" "$(_fp_p '"yes" if p["github_writes"] and all(w["call"] == "gh pr create" for w in p["github_writes"]) else p["github_writes"]')" "github_writes holds gh pr create"
+# The engine step's own writes (engine: true, design-step E-21) are left
+# out: only the workers' entries are the worker's gh pr create.
+e2e_expect_equal "yes" "$(_fp_p '(lambda ws: "yes" if ws and all(w["call"] == "gh pr create" for w in ws) else ws)([w for w in p["github_writes"] if not w.get("engine")])')" "the workers' github_writes entries hold gh pr create"
 e2e_expect_equal "yes" "$(_fp_p '"yes" if p.get("fallback") else "no"')" "P1 names a fallback"
-e2e_expect_equal "0" "$(cat "$E2E_BIN/gh-real.log" 2>/dev/null | wc -l | tr -d ' ')" "calls that reached the gh on PATH"
+e2e_expect_equal "" "$(_fp_p1_gh_calls_other)" "calls that reached the gh on PATH other than the engine step's, which name the sandbox"
 e2e_expect_equal "yes" "$(grep -q 'gh pr create' "$E2E_BIN/claude-script.out" && echo yes || echo no)" "the stand-in's refusal reached the worker"
 
 # PL22 The write run refused by the API makes the whole of P1 not_run,
@@ -3531,12 +3538,12 @@ e2e_describe "the cap reached"
 FP_L0=$(wc -l < "$E2E_BIN/claude-launches.log" | tr -d ' ')
 _fp_record_edit 'd["spend"]["spent_usd"] = d["spend"]["cap_usd"]'
 _fp_platform_run -- --step p16-unavailable
-e2e_expect_equal "5 yes no $FP_L0" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | grep -q '^FACTORY_REFUSED=p16_unavailable_budget' && echo yes || echo no) $(printf '%s\n%s\n' "$E2E_OUT" "$E2E_ERR" | grep -q Traceback && echo yes || echo no) $(wc -l < "$E2E_BIN/claude-launches.log" | tr -d ' ')" "exit status, the refusal line, a traceback, and the claude launches ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "5 yes no $FP_L0" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | grep '^FACTORY_REFUSED=p16_unavailable_budget' >/dev/null && echo yes || echo no) $(printf '%s\n%s\n' "$E2E_OUT" "$E2E_ERR" | grep Traceback >/dev/null && echo yes || echo no) $(wc -l < "$E2E_BIN/claude-launches.log" | tr -d ' ')" "exit status, the refusal line, a traceback, and the claude launches ($E2E_OUT $E2E_ERR)"
 e2e_describe "an API error"
 _fp_record_edit 'd["spend"]["spent_usd"] = 0'
 : > "$E2E_BIN/claude-api-error"
 _fp_platform_run -- --step p16-unavailable
-e2e_expect_equal "5 yes no" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | grep -q '^FACTORY_REFUSED=p16_unavailable_api_error' && echo yes || echo no) $(printf '%s\n%s\n' "$E2E_OUT" "$E2E_ERR" | grep -q Traceback && echo yes || echo no)" "exit status, the refusal line, and a traceback ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal "5 yes no" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | grep '^FACTORY_REFUSED=p16_unavailable_api_error' >/dev/null && echo yes || echo no) $(printf '%s\n%s\n' "$E2E_OUT" "$E2E_ERR" | grep Traceback >/dev/null && echo yes || echo no)" "exit status, the refusal line, and a traceback ($E2E_OUT $E2E_ERR)"
 rm -f "$E2E_BIN/claude-api-error"
 
 _flow_test_begin "platform: unavailable_refused counts the forced self-test as refused only when it gave unavailable (fp-plat-p16-forced-self-test)"

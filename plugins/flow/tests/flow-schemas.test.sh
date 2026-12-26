@@ -323,3 +323,32 @@ for PROBES_LINE in "exported record valid" "worker_area absolute valid" "worker_
     "sessions_root absolute valid" "sessions_root relative invalid sessions_root" "sessions_root home invalid sessions_root"; do
   assert_contains "$PROBES_LINE" "$PROBES_RESULT" "probe record: $PROBES_LINE"
 done
+
+# The engine's own GitHub writes in P1's engine step are recorded beside the
+# worker's, each marked engine: true (#358 design-step E-21); a recorded
+# write that says engine: false is refused, so a worker's write cannot be
+# relabelled as an engine one. The base is the record exported into this
+# branch, with one write added to P1's github_writes.
+_flow_test_begin "factory-probes.schema.json: a github_writes entry takes engine true and refuses engine false"
+PROBES_RESULT=$(python3 - "$SCHEMA_DIR/factory-probes.schema.json" "$REPO_ROOT/docs/flow-factory/probes.json" <<'PYEOF' 2>&1
+import sys
+sys.path[:] = [p for p in sys.path if p not in ("", ".")]
+import copy, json
+import jsonschema
+schema = json.load(open(sys.argv[1], encoding="utf-8"))
+base = json.load(open(sys.argv[2], encoding="utf-8"))
+V = jsonschema.Draft202012Validator(schema)
+def check(label, entry):
+    d = copy.deepcopy(base)
+    d["probes"]["P1"]["github_writes"].append(entry)
+    errs = list(V.iter_errors(d))
+    print("%s %s" % (label, "invalid" if errs else "valid"))
+check("engine true", {"repo": "danielbentes/flow-factory-sandbox", "call": "pr create", "engine": True})
+check("engine false", {"repo": "danielbentes/flow-factory-sandbox", "call": "pr create", "engine": False})
+check("engine string", {"repo": "danielbentes/flow-factory-sandbox", "call": "pr create", "engine": "yes"})
+check("no engine", {"repo": "danielbentes/flow-factory-sandbox", "call": "pr create"})
+PYEOF
+)
+for PROBES_LINE in "engine true valid" "engine false invalid" "engine string invalid" "no engine valid"; do
+  assert_contains "$PROBES_LINE" "$PROBES_RESULT" "probe record github_writes: $PROBES_LINE"
+done

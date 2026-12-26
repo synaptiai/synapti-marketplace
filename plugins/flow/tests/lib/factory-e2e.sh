@@ -297,6 +297,9 @@ fe_new() {
   mkdir -p "$E2E_BIN/fe-gh"
   cp "$FE_FIXTURES/worker/claude" "$E2E_BIN/claude"
   cp "$FE_FIXTURES/platform/claude_platform.py" "$E2E_BIN/claude_platform.py"
+  # The stand-in matches --disallowedTools file rules with the engine's
+  # matcher, loaded from a copy beside it (design-step E-17).
+  cp "${E2E_ACTIVE_PLUGIN:-$E2E_PLUGIN_DIR}/bin/_flow_factory_match.py" "$E2E_BIN/_flow_factory_match.py"
   cp "$FE_FIXTURES/../goal/valid.yaml" "$E2E_BIN/goal-template.yaml"
   # The sandbox runner a worker launch's self-test finds by name on the PATH
   # (plan 1c B8 step 5), in its normal mode; fe_sandbox_runner changes it.
@@ -839,7 +842,9 @@ fe_world_new() {
   export FE_WORLD
   jq -n --arg l "$1" --arg r "$2" '{engine_login: $l, actor_types: {}, repo: $r, default_branch: "main",
     issues: {}, events: {}, comments: {}, edits: {}, permissions: {}, pulls: [], next_id: 1,
-    knobs: {die_after_post: false, list_fails: [], permission_fails: [], post_fails: false}, posts: []}' > "$FE_WORLD"
+    knobs: {die_after_post: false, list_fails: [], permission_fails: [], post_fails: false,
+            "drop-answer-once": false, "answer-status-once": null, "create-head-once": null,
+            "head-branch-required": false}, posts: []}' > "$FE_WORLD"
   _fe_in_scratch git config remote.origin.gh-resolved "$2" \
     || { _e2e_result fail "fe_world_new set remote.origin.gh-resolved"; return 1; }
   printf 'world: fe_world_new %s %s\n' "$1" "$2" | _e2e_art
@@ -926,19 +931,25 @@ fe_world_close() {
     | perm($a; $r)'
 }
 
-# fe_world_pull <number> <head ref> <author> <role> <body> [cross] — an open
-# pull request (one with the same number is replaced; from a fork when the
-# last argument is cross), and the author's permission.
+# fe_world_pull <number> <head ref> <author> <role> <body> [cross | cross:<owner/name>]
+# — an open pull request (one with the same number is replaced; from a fork
+# when the last argument is cross, named outside-fork/<name>, or the fork
+# <owner/name> given after cross:), with no head_sha (its head then reads the
+# branch on the bare origin beside the world file), and the author's
+# permission.
 fe_world_pull() {
   _fe_world "fe_world_pull $1 $2 $3 $4 ${6:-}" --argjson num "$1" --arg h "$2" --arg a "$3" --arg r "$4" \
     --arg b "$5" --arg c "${6:-}" "$_FE_WORLD_DEFS"'
     .pulls = (((.pulls // []) | map(select(.number != $num)))
               + [{number: $num, head_ref: $h, body: $b, state: "open", author: $a,
-                  isCrossRepository: ($c == "cross")}])
+                  isCrossRepository: ($c == "cross" or ($c | startswith("cross:")))}
+                 + (if ($c | startswith("cross:")) then {head_repo: $c[6:]} else {} end)])
     | perm($a; $r)'
 }
 
-# fe_world_knob <name> <json value> — one of the knobs of engine/gh_world.py.
+# fe_world_knob <name> <json value> — one of the knobs of engine/gh_world.py
+# (a string value is given with its quotes: fe_world_knob create-head-once
+# '"<sha>"').
 fe_world_knob() {
   _fe_world "fe_world_knob $*" --arg k "$1" --argjson v "$2" '.knobs[$k] = $v'
 }
@@ -1103,6 +1114,7 @@ fe_worker_says() {
   local hooks="" k
   cp "$FE_FIXTURES/worker/claude" "$E2E_BIN/claude"
   cp "$FE_FIXTURES/platform/claude_platform.py" "$E2E_BIN/claude_platform.py"
+  cp "${E2E_ACTIVE_PLUGIN:-$E2E_PLUGIN_DIR}/bin/_flow_factory_match.py" "$E2E_BIN/_flow_factory_match.py"
   # The goal file the stand-in's default build outputs write is made from
   # it (a plugin copy made by e2e_copy_plugin holds no tests/).
   cp "$FE_FIXTURES/../goal/valid.yaml" "$E2E_BIN/goal-template.yaml"

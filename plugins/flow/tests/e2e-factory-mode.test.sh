@@ -1715,9 +1715,9 @@ fm_gh_run() {
       printf '%s\n' "$f" >> "$E2E_DIR/gh1-$what.counts"
       FM_GH_RAN=$((FM_GH_RAN + 1))
       printf '(%s) %s: %s: exit %s\n%s\n' "$what" "$f" "$l" "$E2E_RC" "$(printf '%s\n' "$E2E_OUT" | head -n 3)" | fe_art
-      printf '%s\n' "$E2E_OUT" | grep -qx 'FACTORY_MODE=on' && FM_GH_ON=$((FM_GH_ON + 1))
-      printf '%s\n' "$E2E_OUT" | grep -qxF "$FM_STOP" && FM_GH_STOPS=$((FM_GH_STOPS + 1))
-      printf '%s\n' "$E2E_OUT" | grep -q '^FACTORY_INPUT_MISSING=' && FM_GH_MISS=$((FM_GH_MISS + 1))
+      printf '%s\n' "$E2E_OUT" | grep -x 'FACTORY_MODE=on' >/dev/null && FM_GH_ON=$((FM_GH_ON + 1))
+      printf '%s\n' "$E2E_OUT" | grep -xF "$FM_STOP" >/dev/null && FM_GH_STOPS=$((FM_GH_STOPS + 1))
+      printf '%s\n' "$E2E_OUT" | grep '^FACTORY_INPUT_MISSING=' >/dev/null && FM_GH_MISS=$((FM_GH_MISS + 1))
     done
   done <<L
 $FM_GH1_LIST
@@ -2125,7 +2125,7 @@ PY
 FM_IF_OUT=$(cat "$E2E_DIR/iface.out")
 printf '%s\n' "$FM_IF_OUT" | _e2e_art
 printf 'names no command reads:\n%s\n' "$FM_IFACE_UNREAD" | _e2e_art
-e2e_expect_equal yes "$(printf '%s\n' "$FM_IF_OUT" | grep -q '^engine variables: FLOW_FACTORY_' && printf '%s\n' "$FM_IF_OUT" | grep -q '^engine files: in/' && echo yes || echo no)" "the ast read found variables and files"
+e2e_expect_equal yes "$(printf '%s\n' "$FM_IF_OUT" | grep '^engine variables: FLOW_FACTORY_' >/dev/null && printf '%s\n' "$FM_IF_OUT" | grep '^engine files: in/' >/dev/null && echo yes || echo no)" "the ast read found variables and files"
 for FM_C in "files doc minus engine and 1f/1g" "files engine and 1f/1g minus doc" "variables doc minus engine" "variables engine minus doc" \
     "named but not in the doc" "in the doc, not named, not in the unread list" "in the unread list but named or not in the doc"; do
   e2e_expect_equal "CHECK $FM_C: " "$(printf '%s\n' "$FM_IF_OUT" | grep -F "CHECK $FM_C: ")" "$FM_C"

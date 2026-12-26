@@ -49,20 +49,40 @@ pb_launches() { if [ -f "$E2E_BIN/claude-launches.log" ]; then wc -l < "$E2E_BIN
 pb_leases() { find "$PB_F/jobs" -name '*.lease.json' 2>/dev/null | wc -l | tr -d ' '; }
 pb_next() { fe_e "${1:-ordinary.json}" next --executor headless; }
 
-# pb_seed <record edits> — the main checkout, the record, the factory on,
-# job 7 in build with its clone, job 8 in gate with PR 12 at head h8, a plugin
-# copy with build.prompt.md, and a fixture: ordinary plus the gate body.
+# pb_seed <record edits> — the main checkout holding
+# .claude/settings.flow.json with gate.commands ["false"] and its local bare
+# origin, the record, the factory on, job 7 in build with its clone, job 8 in
+# gate with its clone and PR 12 at the clone's HEAD (job 8's head_sha and
+# the PR stand-in's head.sha), the srt stand-in, a plugin copy with
+# build.prompt.md and a flow-risk-check.sh that prints RISK=normal, and the
+# fixture pb.json: the ordinary seam (the gate directive runs for real,
+# design-step E-19, so it has no body).
 pb_seed() {
+  local h8
   e2e_repo main
+  mkdir -p "$E2E_REPO/.claude"
+  printf '%s\n' '{"flow":{"factory":{"gate":{"commands":["false"]}}}}' > "$E2E_REPO/.claude/settings.flow.json"
+  _fe_in_scratch sh -c 'git add .claude/settings.flow.json && git commit -q -m "gate settings"' \
+    || _e2e_result fail "pb_seed: the gate settings commit"
+  fe_origin_local
   fe_record "${1:-}"
   fe_enable
   fe_job 7 build
   fe_job_clone 7
-  fe_job 8 gate "d['pr'] = 12; d['head_sha'] = '8' * 40"
+  fe_job 8 gate "d['pr'] = 12"
+  fe_job_clone 8
   PB_F=$(fe_factory_dir)
+  h8=$(_fe_in_scratch git -C "$(pb_jq "$PB_F/jobs/issue-8/job.json" .worktree)" rev-parse HEAD)
+  jq --arg h "$h8" '.head_sha = $h' "$PB_F/jobs/issue-8/job.json" > "$PB_F/jobs/issue-8/job.json.t" \
+    && mv "$PB_F/jobs/issue-8/job.json.t" "$PB_F/jobs/issue-8/job.json"
+  fe_mask_text "$h8" "<job 8 head>"
+  fe_sandbox_runner
   e2e_plugin_copy templates/factory/build.prompt.md 'RUN: true'
-  fe_gh api_repos_flow-e2e_scratch_pulls_12 "{\"number\":12,\"state\":\"open\",\"merged\":false,\"merged_at\":null,\"head\":{\"sha\":\"$(printf '8%.0s' $(seq 40))\"}}"
-  jq '.bodies = {"directive:gate": "succeeded"}' "$FE_FIXTURES/seam/ordinary.json" > "$E2E_DIR/pb.json"
+  e2e_plugin_copy bin/flow-risk-check.sh '#!/bin/sh
+echo STATE=ok
+echo RISK=normal'
+  fe_gh api_repos_flow-e2e_scratch_pulls_12 "{\"number\":12,\"state\":\"open\",\"merged\":false,\"merged_at\":null,\"head\":{\"sha\":\"$h8\"}}"
+  jq . "$FE_FIXTURES/seam/ordinary.json" > "$E2E_DIR/pb.json"
 }
 
 # ---------------------------------------------------------------- PB1
@@ -71,9 +91,13 @@ _flow_test_begin "probes: a partially re-run platform syncs and moves jobs, star
 fe_new pb1-partial-platform
 # Source: AC9; journal RM6; design phasing L27; T:66c (launch_due, probes_stale
 # true: stay, do not launch, paused_reason probes_stale); T:66 (gate's engine
-# directive does not read probes_stale); T:24 (stage_succeeded in gate,
-# gate_pass false and round_limit_reached false under the ordinary fixture,
-# precedence 53 -> rework; 25, 25e and 25f need a true fact).
+# directive does not read probes_stale, and waits only for the environment
+# group, design-step E-09); T:24 (stage_succeeded in gate, gate_pass false
+# and round_limit_reached false, precedence 53 -> rework; 25, 25e and 25f
+# need a true fact). The gate runs for real in a spawned launcher (E-19):
+# B's command `false` fails, so the record's result is fail and gate_pass is
+# false; pass 2 decides it, so the test waits for the result between the
+# passes. The finished launcher leaves its lease file: one lease.
 e2e_describe "claude --version 2.1.326; the platform group is 2.1.326 but P5 is 2.1.325; job 7 in build, job 8 in gate with PR 12; concurrency 2; next twice"
 pb_seed "$PB_PARTIAL"
 # Two slots: with one, job 8's gate directive takes it in pass 1 and keeps it
@@ -83,6 +107,12 @@ fe_worker_says "worker-result=$PB_SUCCESS" 'claude-version=2.1.326 (Claude Code)
 pb_next "$E2E_DIR/pb.json"
 e2e_expect_equal 0 "$E2E_RC" "pass 1 exit status ($E2E_ERR)"
 e2e_expect_line '{"status":"PAUSED probes_stale=platform recorded=2.1.325 (Claude Code) current=2.1.326 (Claude Code) next: flow-factory.sh probe --platform"}'
+PB_G8=$(pb_jq "$PB_F/jobs/issue-8/job.json" .directive)
+e2e_expect_equal "issue-8-j1-gate-1" "$PB_G8" "job 8's gate directive after pass 1"
+fe_wait_for 60 "[ -f '$PB_F/jobs/issue-8/results/$PB_G8.json' ]"
+e2e_expect_equal "completed fail" "$(pb_jq "$PB_F/jobs/issue-8/results/$PB_G8.json" '"\(.outcome) \(.gate.result)"')" "job 8's gate result"
+PB_LP=$(pb_jq "$PB_F/jobs/issue-8/directives/$PB_G8.lease.json" '.launcher_pid // empty')
+[ -n "$PB_LP" ] && fe_wait_for 15 "! kill -0 $PB_LP 2>/dev/null"
 pb_next "$E2E_DIR/pb.json"
 e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
 e2e_expect_line '{"status":"PAUSED probes_stale=platform recorded=2.1.325 (Claude Code) current=2.1.326 (Claude Code) next: flow-factory.sh probe --platform"}'
@@ -91,7 +121,7 @@ e2e_expect_equal "66 24" "$(pb_rows 8)" "job 8 rows"
 e2e_expect_equal rework "$(pb_jq "$PB_F/jobs/issue-8/job.json" .state)" "job 8 state"
 e2e_expect_equal "66c 66c" "$(pb_rows 7)" "job 7 rows"
 e2e_expect_equal "build probes_stale 0 null" "$(pb_jq "$PB_F/jobs/issue-7/job.json" '"\(.state) \(.paused_reason) \(.attempt) \(.directive)"')" "job 7 state, paused_reason, attempt, directive"
-e2e_expect_equal 0 "$(pb_leases)" "lease files"
+e2e_expect_equal 1 "$(pb_leases)" "lease files (job 8's gate lease)"
 e2e_expect_equal 0 "$(pb_launches)" "claude launches"
 fe_art_state 7
 fe_art_state 8

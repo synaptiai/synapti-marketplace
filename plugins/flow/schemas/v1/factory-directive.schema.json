@@ -75,7 +75,8 @@
       "enum": [
         "probes_stale", "stage_budget_exhausted", "prompt_missing", "prompt_unfilled", "kind_not_built",
         "worker_token_missing", "worker_token_unchecked", "sandbox_unchecked", "sandbox_unavailable", "worker_config_loading",
-        "worker_mcp_unchecked", "worker_signing_unavailable", "fetch_failed", "worker_tmp_refused", null
+        "worker_mcp_unchecked", "worker_signing_unavailable", "fetch_failed", "worker_tmp_refused",
+        "gate_settings_unreadable", null
       ]
     }
   },
@@ -127,7 +128,16 @@
         "child_pid": { "type": ["integer", "null"], "minimum": 1 },
         "child_pgid": { "type": ["integer", "null"], "minimum": 1 },
         "child_start": { "type": ["string", "null"] },
-        "revoked_at": { "$ref": "#/$defs/utc_or_null" }
+        "revoked_at": { "$ref": "#/$defs/utc_or_null" },
+        "revoked_holding_result": {
+          "description": "Written beside revoked_at when the engine revoked the lease while deciding the directive's result: the job state in which that held result may still be decided. Absent otherwise.",
+          "type": "string",
+          "enum": [
+            "approve", "build", "cancelled", "gate", "intake", "merged", "merging", "needs_human", "needs_info",
+            "needs_spec_approval", "open_pr", "prepare", "queued", "ready", "rejected", "resolve", "review",
+            "rework", "spec", "sync", "waiting_ci", "waiting_operator"
+          ]
+        }
       }
     },
     "result": {
@@ -197,6 +207,15 @@
             "goal_sha256": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" }
           }
         },
+        "gate": {
+          "description": "A gate directive's record, written when the gate ran to a result.",
+          "$ref": "#/$defs/gate_record"
+        },
+        "head": {
+          "description": "The commit the launcher's stage-end checks ran on. Absent when the run did not reach them.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+        },
         "prepared": {
           "description": "What a completed prepare directive made, which row 11 writes into job.json (plan 1c B7; name Inferred).",
           "type": "object",
@@ -209,6 +228,96 @@
             "io_dir": { "type": "string", "pattern": "^/" }
           }
         }
+      }
+    },
+    "gate_record": {
+      "description": "round-<k>/gate-<H>.json: what one gate run at head H found.",
+      "type": "object",
+      "required": [
+        "head_sha", "base_sha", "merge_base", "gate_def_ref", "interpreter", "commands", "advisory_checks",
+        "protected_violations", "goal_status", "goal_hash_ok", "diff_risk", "timeout_seconds", "round", "ran_at",
+        "reused_from", "definition_sha256", "result"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "head_sha": { "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+        "base_sha": { "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+        "merge_base": { "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+        "gate_def_ref": {
+          "description": "refs/remotes/origin/<base>@<base_sha> and the blob id of the settings file at that commit, or none.",
+          "type": "string",
+          "minLength": 1
+        },
+        "interpreter": { "type": "string", "minLength": 1 },
+        "commands": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["command", "run", "exit", "seconds", "timed_out", "output"],
+            "additionalProperties": false,
+            "properties": {
+              "command": { "type": "string" },
+              "run": { "type": "boolean" },
+              "exit": { "type": ["integer", "null"] },
+              "seconds": { "type": ["number", "null"], "minimum": 0 },
+              "timed_out": { "type": "boolean" },
+              "output": {
+                "description": "The path of the command's output tail under the round folder; null for a command not run.",
+                "type": ["string", "null"]
+              }
+            }
+          }
+        },
+        "advisory_checks": {
+          "description": "The verification commands of the job's goal file at H, listed and not run.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["command", "run"],
+            "additionalProperties": false,
+            "properties": {
+              "command": { "type": "string" },
+              "run": { "const": false }
+            }
+          }
+        },
+        "protected_violations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["path", "change", "set", "when"],
+            "additionalProperties": false,
+            "properties": {
+              "path": { "type": "string" },
+              "change": { "type": "string" },
+              "set": { "enum": ["protected", "config_loading", "goal", "clone_config", "head_moved"] },
+              "when": { "enum": ["launch", "gate", "push"] }
+            }
+          }
+        },
+        "goal_status": { "type": ["string", "null"] },
+        "goal_hash_ok": { "type": ["boolean", "null"] },
+        "diff_risk": {
+          "description": "The risk check over merge_base..head_sha: its level (high, normal or unknown), its reason and the files it read; null when the gate did not run it.",
+          "type": ["object", "null"]
+        },
+        "timeout_seconds": {
+          "description": "gate.timeoutSeconds, each command's limit; null when it is not set.",
+          "type": ["integer", "null"],
+          "minimum": 1
+        },
+        "round": { "type": "integer", "minimum": 0 },
+        "ran_at": { "$ref": "#/$defs/utc" },
+        "reused_from": {
+          "description": "The path of the record whose command results this run reused, or null.",
+          "type": ["string", "null"]
+        },
+        "definition_sha256": {
+          "description": "sha256 of the canonical JSON of the merged commands, timeout_seconds and protected_paths the run read.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "result": { "type": "string", "enum": ["pass", "fail", "protected", "gate_commands_missing"] }
       }
     },
     "judge": {

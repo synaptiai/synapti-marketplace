@@ -315,7 +315,14 @@ removed for a resume, the resume prompt says which ones and that they must be wr
   character; line 3 is empty; lines 4 onward are the pull request body, with one or more non-blank
   lines, holding `Closes #<N>` and, when soft questions were answered by recommendation, the
   `## Decisions taken on a recommendation` section. `/flow:pr` writes this file and stops; the engine
-  creates or edits the pull request (phase 1e).
+  pushes the branch and creates the draft pull request, or edits its body (see
+  [The pull request](#the-pull-request)). At the end of the stage the launcher checks the file again
+  and refuses it as `pr_md_invalid <why>` when the title, cleaned as the engine cleans it, is over 256
+  characters (`title`); when the body, cleaned the same way, is over 65,024 characters, which is
+  65,536 less 512 characters kept for the marker line, the blank lines and the sentence the engine
+  adds (`too_large`); or when the title or body holds an attribution line (`attribution`). GitHub's
+  title limit of 256 characters and its body limit of 65,536, and whether GitHub counts the body in
+  characters or bytes, are inferred from GitHub's documentation, not checked.
 - **`out/review-body.md`** (review) and **`out/resolution.md`** (rework): UTF-8, at most 65,536 bytes,
   one or more non-blank lines.
 - **`out/replies.jsonl`** (rework, optional): at most 1,000 lines and 256 KiB; each line one JSON
@@ -351,6 +358,19 @@ never by prefix.
   through the clone's `.git/index`, which the worker can write. The staged paths of the clone's own
   index are added (`git diff --cached`). The reset before a fresh relaunch first rebuilds the clone's
   index from HEAD, so it rewrites every tracked file that differs.
+- **A committed name the file system cannot write.** Before that snapshot and reset, a fresh launch
+  lists the paths of HEAD's tree in the clone. When one of them is not valid UTF-8 (APFS, for one,
+  refuses such a name, so the reset would fail), the launch is refused
+  `FACTORY_REFUSED=checkout_unwritable directive=<did> path=<p>`, nothing is snapshotted or reset, and
+  a `checkout_unwritable` event names the path. In both, each byte that is not UTF-8 is shown as
+  U+FFFD, each control character other than tab as `\xNN`, and each format character as
+  `\u{xxxx}`. The check is the same on every platform, so a job is refused even where the file system
+  could write the name. A resume launch does not reset and is not checked. `next` parks such a job
+  as it parks one holding a nested repository: after a stage by rows 43x and 43y, and at the next
+  launch by row 43p (the prelaunch fact counts the name), each with reason `protected`, a
+  `CHECKOUT_UNWRITABLE job=<key> path=<p>` line and a `clone_config_changed` event whose
+  `checkout_unwritable` field holds the path; `status` prints the same line. A person resolves it by
+  removing the commit that adds the name.
 - **Index flags.** An entry of the clone's index that carries skip-worktree or assume-unchanged fails
   the stage `index_flags <paths>`.
 - **Ignored config-loading files.** Ignored files are not counted, except a file in the config-loading
@@ -358,7 +378,12 @@ never by prefix.
   `config_path_written <paths>`. Files prepare's bootstrap left, listed with their sha256 in
   `J/bootstrap-config-loading.json`, do not count while unchanged. The pre-launch config-loading check
   uses the same function on an engine-built index and refuses a launch
-  `FACTORY_REFUSED=worker_config_loading ... path=<p>`.
+  `FACTORY_REFUSED=worker_config_loading ... path=<p>`. A worker launch whose gate or bootstrap
+  settings at the base (`flow.factory.gate`, `flow.factory.bootstrap`, `flow.factory.protectedPaths`
+  in the base's `.claude/settings.flow.json`, or the user settings file) cannot be read is refused
+  `FACTORY_REFUSED=gate_settings_unreadable` (`not_started_reason` `gate_settings_unreadable`), at the
+  launch and again in the launcher process right before claude starts, since the worker's
+  protected-path `Edit` deny rules are built from them and are never built from a smaller set.
 - Any other dirty path fails the stage `tree_dirty <paths>`; the stage is then snapshotted, reset and
   relaunched fresh.
 
@@ -437,7 +462,10 @@ key`).
 The probe's P1 (on commits and on
 `out/pr.md`) and the pr command's `pr.md` writer (`bin/flow-attribution-lines.sh --check`) use the same
 rule; the writer refuses a body with such a line (`PR_FACTORY_OUT_REFUSED=attribution_line`, each
-line printed) instead of taking the line out.
+line printed) instead of taking the line out. `PR_FACTORY_OUT` also checks the cleaned lengths with
+`bin/flow-pr-text-length.sh` (the cleaning of `bin/_flow_factory_pr_text.py`, the job's issue
+number, no repository) and refuses `PR_FACTORY_OUT_REFUSED=length_filter` when that helper does not
+run or prints anything but its two lines.
 The check runs before the finalize commit, so the engine's own commits (finalize and verdict) are never the ones it fails on.
 
 ## What the worker is told after a failed commit check
@@ -550,6 +578,124 @@ build launch reads the file: when the commit is the job's frozen verdict commit 
 file; when HEAD is that commit and the commit holds nothing but the goal move, it moves the branch back
 to the judged head; then it removes the file. The worker then finds the goal `active`, and the build
 is judged again.
+
+## The gate
+
+The gate is an engine directive: it starts no worker and no session. It runs in the launcher process
+and holds the job's worker slot, so its commands get the slot's `PORT`.
+
+- **Settings at the base.** `flow.factory.gate.commands`, `flow.factory.gate.timeoutSeconds` and
+  `flow.factory.protectedPaths` are read from `.claude/settings.flow.json` at the base commit B and from
+  your user settings, never from a local settings file or from the job clone. B is the commit the main
+  checkout's `refs/remotes/origin/<base>` names after the engine's own fetch. The commands are the
+  base list followed by your list, a later duplicate dropped; the larger of the two timeouts counts;
+  the two `protectedPaths` lists are joined.
+- **Committed content only.** The engine copies the clone's HEAD into the main checkout as
+  `refs/flow-factory/issue-<N>/head` and calls that commit H. The protected check reads the changes
+  from the merge base of H and B to H there, never the clone's objects, refs, index or working tree.
+- **Protected check.** A committed change under a protected or config-loading path, under a script
+  a base gate or bootstrap command names, or to the job's goal file after build sends the job to
+  needs_human with reason `protected`, and no command runs. So does a symlink or submodule committed
+  at such a path or at a folder above one, and a symlink added or changed anywhere whose target is
+  absolute or leaves the repository, since Claude Code would load a `CLAUDE.md` through it from
+  outside. Targets are walked as the operating system walks them: each `..` applies to the folder
+  the links before it reach, and a link is followed only by its exact name. The check cannot run
+  when a symlink's name, at the base or at H, differs from another name in the same tree, or from a
+  folder above one, only in case or Unicode form, or a folder above a symlink differs so from
+  another entry's name, or when a walk names a link in another case: which of the two a path reaches
+  differs between a case-insensitive checkout and Linux. Names that differ only in case with no
+  symlink among them are compared as usual. Nor can it run for a symlink target longer than 4096
+  bytes, a walk that reaches a longer path, or a longer path in a tree that holds a symlink, since
+  no checkout holds one. When the branch changes a symlink or submodule, every symlink it holds is
+  walked again, and one it left alone counts too if it now leaves the repository and did not at the
+  base, or now reaches another place outside the repository than it did at the base. A submodule
+  elsewhere is not a finding: job clones never check submodules out. Links
+  the base holds are followed, link after link, to the files they reach. The plugin's protected set is `.claude/**`, `.mcp.json`,
+  `**/CLAUDE.md`, `**/CLAUDE.local.md`, `AGENTS.md`, `.flow/workflows/**`, `.flow/triggers/**`,
+  `.github/workflows/**`, `.github/actions/**`, `CODEOWNERS`, `.github/CODEOWNERS`,
+  `docs/CODEOWNERS` and `<runtime dir>/goals/**`, plus the `protectedPaths` lists. Paths are compared
+  without regard to case or Unicode normal form. The same check runs before every launch and right
+  before every engine push.
+- **No commands.** With no gate commands at B, or with settings at B the engine cannot read, the job
+  parks in needs_human with reason `gate_commands_missing`. Before any job gets there,
+  `flow-factory.sh status` prints `WARN gate_commands_missing base=<base> ref=<first 12 hex of B>`
+  for each base of a job that is not finished, and for the branch `refs/remotes/origin/HEAD` names,
+  whose list at B is empty or cannot be read (`ref=none` when the base's ref does not resolve).
+  Status fetches nothing, so B is the base ref as the main checkout last fetched it.
+- **Running the commands.** In the job clone, under the worker sandbox, with no GitHub token and no
+  `SSH_AUTH_SOCK`, and with `python` and `python3` linked to the recorded interpreter. They run in
+  order and stop at the first failure. A command has no time limit of its own unless
+  `gate.timeoutSeconds` is set, and then that is each command's limit. The gate as a whole stops after
+  7,200 seconds, or, when `gate.timeoutSeconds` is set, after that many seconds for each command plus
+  600.
+- **Branch-written checks.** The verification commands of the job's goal file are listed as advisory
+  checks and not run: the base gate commands are the only check the branch could not change.
+- **Diff risk.** The risk check runs over the paths changed from the merge base to H. A high risk
+  (an unknown risk counts as high) with no approval naming H parks the job in needs_spec_approval,
+  whether `specApproval` is `high` or `all`; an approval at H returns it to the gate.
+- **The record.** Each run writes `J/round-<k>/gate-<H>.json`: the head, the base, the merge base,
+  the settings it read, the interpreter, each command with its exit status, time and output tail, the
+  protected findings, the goal status, the diff risk, the advisory checks and the result (`pass`,
+  `fail`, `protected` or `gate_commands_missing`). A pass counts only while H is the clone's HEAD, the
+  remote job branch and the pull request's head.
+
+## The pull request
+
+The engine pushes the job branch itself, with one push function that runs the clone config comparison
+and the protected check on the exact commit right before git, and never forces. The push call has a
+time limit of 1800 seconds, so a large first upload or a slow link has time to finish; the
+`ls-remote` before it, which looks for the commit on origin, keeps the 60-second limit of the
+engine's other short git calls. A push stopped at its limit is tried again at the next pass. After
+the push the engine creates a
+draft pull request, or edits the body of the job's pull request, from the launcher's copy of
+`out/pr.md`, never from `out/pr.md` itself.
+
+- **Title.** Line 2 without `# `, cleaned as below.
+- **Body.** Line 1 is the engine's marker `<!-- FLOW_FACTORY job=<job key> event=<intent id> -->`,
+  then a blank line, the worker's body (lines 4 onward) cleaned as below, a blank line, and the
+  sentence "The only check this branch could not change is the base-branch gate command list
+  (`gate.commands`); every other check, including this job's acceptance evidence, was written by the
+  job's own worker."
+- **Cleaning.** The rules of the engine's comments, without their cut: every backtick is escaped,
+  `<!--` is broken, a line starting `/flow-factory` and every @mention are put in a code span. So
+  that worker text does not leave one of these blocks open around the sentence after it, every `<?`
+  and `<!` gets a space after its `<`; every `<pre`, `<details`, `<script`, `<style` and `<textarea`
+  (in any case, folding A-Z only: `<ſcript` with a long s, U+017F, is no tag) gets one too when
+  that tag is left open (more openers than closers after them, read in order), so a closed
+  `<details>` block is kept; and a line starting with `~~~` gets a backslash before it; a backtick
+  fence never opens, since its backticks are escaped. A closer counts only when it is a real end
+  tag once rendered: the exact text `</details>`, `</pre>` and so on (any
+  case; so `</pre >` or `</details` with no `>` does not count), on a line of an HTML block (a line
+  whose first column begins `<details`, `</details`, `<pre`, `<script`, `<style` or `<textarea`,
+  outside a fenced code block of the worker's text, and the lines after it up to a blank line for
+  `<details>`, or up to the line with the exact closer for the others), not escaped with a
+  backslash, not inside another tag (an attribute value), and not while another tag whose content
+  an HTML parser reads as text is open: `<pre>`, `<script>`, `<style>`, `<textarea>`, `<title>`,
+  `<xmp>`, `<iframe>`, `<noembed>`, `<noframes>` or `<noscript>` until its own exact closer, and
+  `<plaintext>` to the end. A blank line is one of spaces and tabs only. A `<pre`, `<script`,
+  `<style` or `<textarea` line starts no block while another HTML block is open from a line that
+  starts (after at most three spaces) with an HTML block tag name such as `<div` or `</table`, or
+  that holds one complete open or closing tag alone, such as `<span>`, up to the next blank line
+  (a vertical tab or form feed counts as a space after the tag name, as in GitHub's cmark-gfm, and
+  also after the lone tag, which may veto more than cmark-gfm does, the safe side):
+  CommonMark reads that line as part of the open block. Such a start is looked for on every line,
+  fence lines included, and also after a paragraph line, where CommonMark would not start a block
+  for a lone tag; both stay on the safe side. A closer anywhere else (indented code, a list item or
+  block quote, a link, a paragraph) does not count: when it is in doubt whether a closer is real,
+  the opener is broken. Other tags left open (for example `<s>`, `<table>`, `<div>` or `<xmp>`) are
+  left as written and can still change how the sentence renders, and so can a tag whose quoted
+  value is never closed, a residual risk. These rules follow the CommonMark and GFM HTML-block
+  rules on the safe side and were checked with pandoc's GFM reader, not with GitHub itself.
+  A closing keyword (close,
+  closes, closed, fix, fixes, fixed, resolve, resolves, resolved) followed directly by another
+  issue's `#M`, `owner/repo#K` or `https://github.com/<o>/<r>/issues/<n>` has the `#` written as
+  `&#35;`, or the `/` before the number as `&#47;`, so none of those three forms closes another
+  issue. Other forms are left as written: a reference wrapped in markdown or HTML (`[#9](...)`,
+  `**#9**`, `<https://...>`), one right after the colon with no space, `http://`, `www.`, a link
+  with no scheme and `GH-<n>`. If GitHub honours one of them, it can close another issue at merge, a
+  residual risk the design records. `Closes #<N>` for the job's own issue is kept.
+- **Size.** The body is never cut. An assembled body over 65,536 characters fails the stage
+  `pr_md_invalid too_large` before any GitHub call.
 
 ## Engine git
 
