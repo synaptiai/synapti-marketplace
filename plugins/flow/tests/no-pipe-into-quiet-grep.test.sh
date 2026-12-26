@@ -28,6 +28,9 @@
 #      after || is reported; or a here-string anywhere on the line hides a
 #      pipe into a quiet grep that reads the pipe; or a -q inside a quoted
 #      pattern, the value of -e, or a word after -- is read as grep's -q
+#   Q8 a pipe inside a quoted command substitution ("$(x | grep -q y)") is
+#      not read, or a # inside a word ($#, ${#a[@]}) is read as a comment
+#      and hides the rest of the line
 #
 # This file is not scanned: the lines it plants for Q1 are offenders by
 # design.
@@ -37,22 +40,23 @@
 
 NPQ_TESTS="$REPO_ROOT/plugins/flow/tests"
 
-# The scan reads each file as shell words (Python's shlex, with the shell's
-# operators as words of their own, so || and |& are not |), one line at a
-# time: a line ending in \ goes on in the next, and a line ending in | or |&
-# goes on in the next line that is neither blank nor a comment. Every
+# The scan reads each file as shell words, one line at a time, with the
+# shell's operators as words of their own (so || and |& are not |), quotes
+# taken off, a command substitution ($(...) or `...`, quoted or not) read as
+# its own words, and a # only at the start of a word taken as a comment. A
+# line ending in \ goes on in the next, and a line ending in | or |& goes
+# on in the next line that is neither blank nor a comment. Every
 # command after a | or |& is read: past `command ` and NAME=value words, a
 # grep, egrep or fgrep (by any path) is quiet when -q, --quiet or --silent
 # stands among its words before --, or a cluster such as -sq holds q before
 # a letter that takes a value (-e, -f, -m, -A, -B, -C, -d, -D); the word
 # after such a letter, or after an option such as --regexp, is a value, not
 # an option. A here-string (<<<) among the grep's own words means it does
-# not read the pipe. A line shlex cannot split is split at blanks and at |,
-# ;, & and the redirections. Each offender is printed as file:line:text, at
+# not read the pipe. Each offender is printed as file:line:text, at
 # the line its grep is on; a file the scan cannot read is printed as an
 # offender, so it cannot pass unread.
 IFS= read -r -d '' NPQ_PY <<'PY' || true
-import re, shlex, sys
+import re, sys
 
 GREPS = {"grep", "egrep", "fgrep"}
 TAKES = set("efmABCdD")
@@ -63,32 +67,86 @@ ENDS = {"|", "||", "|&", "&&", ";", "&", ";;", "(", ")", "{", "}"}
 REDIRECT = re.compile(r"^\d*[<>]")
 ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 TRAILING = re.compile(r"[|\\][ \t]*$")
-FALLBACK = re.compile(r"\|\||\|&|&&|;;|<<<|[0-9]*[<>]+&?|[|;&()]|[^\s|;&()<>]+")
-
-
 OPS = ("<<<", "||", "|&", "&&", ";;", "<<", ">>", "&>", ">&", "<&", "|", ";", "&", "(", ")", "<", ">")
 
 
-def split_ops(tok):
-    """A run of the shell's operator characters split into its operators
-    (shlex keeps a run such as )| as one word)."""
-    if not tok or any(c not in "();<>|&" for c in tok):
-        return [tok]
-    out = []
-    while tok:
-        op = next(o for o in OPS if tok.startswith(o))
-        out.append(op)
-        tok = tok[len(op):]
-    return out
-
-
 def tokens(text):
-    try:
-        lex = shlex.shlex(text, posix=True, punctuation_chars=True)
-        lex.whitespace_split = True
-        return [o for t in lex for o in split_ops(t)]
-    except ValueError:
-        return FALLBACK.findall(text)
+    """The shell words and operators of one line. Quotes are taken off a
+    word; a command substitution, $(...) or `...`, unquoted or inside
+    double quotes, gives its own words between ( and ); a # that starts a
+    word ends the line."""
+    out, word, i, n = [], None, 0, len(text)
+    stack = []  # '"' inside double quotes, ")" inside $(...), "`" inside `...`
+
+    def flush():
+        nonlocal word
+        if word is not None:
+            out.append(word)
+            word = None
+
+    while i < n:
+        c = text[i]
+        if stack and stack[-1] == '"':
+            if c == '"':
+                stack.pop()
+            elif c == "\\" and i + 1 < n:
+                word = (word or "") + text[i + 1]
+                i += 1
+            elif text.startswith("$(", i) and not text.startswith("$((", i):
+                flush()
+                out.append("(")
+                stack.append(")")
+                i += 1
+            elif c == "`":
+                flush()
+                out.append("(")
+                stack.append("`")
+            else:
+                word = (word or "") + c
+            i += 1
+            continue
+        if c.isspace():
+            flush()
+        elif c == "#" and word is None:
+            break
+        elif c == "'":
+            j = text.find("'", i + 1)
+            j = n if j < 0 else j
+            word = (word or "") + text[i + 1:j]
+            i = j
+        elif c == '"':
+            word = word or ""
+            stack.append('"')
+        elif c == "\\" and i + 1 < n:
+            word = (word or "") + text[i + 1]
+            i += 1
+        elif text.startswith("$(", i) and not text.startswith("$((", i):
+            flush()
+            out.append("(")
+            stack.append(")")
+            i += 1
+        elif c == "`":
+            flush()
+            if stack and stack[-1] == "`":
+                stack.pop()
+                out.append(")")
+            else:
+                out.append("(")
+                stack.append("`")
+        elif c == ")" and stack and stack[-1] == ")":
+            flush()
+            out.append(")")
+            stack.pop()
+        elif c in "|&;<>()":
+            flush()
+            op = next(o for o in OPS if text.startswith(o, i))
+            out.append(op)
+            i += len(op) - 1
+        else:
+            word = (word or "") + c
+        i += 1
+    flush()
+    return out
 
 
 def quiet(words):
@@ -207,10 +265,13 @@ printf '%s\n' "$a" |
   # a comment between the pipe and the grep
   grep -q x && echo yes
 printf '%s\n' "$a" | grep x --silent && echo yes
+x="$(printf '%s\n' "$a" | grep -q y && echo yes)"
+[ $# -gt 0 ] && printf '%s\n' "$1" | grep -q y
+n=${#a[@]}; printf '%s\n' "$a" | grep -q y
 EOF
 # Each offender is reported at the line its grep is on.
 NPQ_BAD=$(_npq_scan "$NPQ_TMP/bad.sh" | cut -d: -f2 | tr '\n' ' ')
-NPQ_WANT="1 2 3 4 5 6 8 9 10 12 13 14 15 16 17 18 19 20 24 25 "
+NPQ_WANT="1 2 3 4 5 6 8 9 10 12 13 14 15 16 17 18 19 20 24 25 26 27 28 "
 if [ "$NPQ_BAD" = "$NPQ_WANT" ]; then
   _flow_assert_pass "lines $NPQ_WANT reported"
 else
@@ -238,6 +299,8 @@ x=1 # a trailing comment: x | grep -q y
 echo "a | grep -q b"
 printf '%s\n' "$a" |
   while read -r l; do grep -q x "$l"; done
+x="$(grep -q y "$f")"
+echo '$(x | grep -q y)'
 EOF
 NPQ_GOOD=$(_npq_scan "$NPQ_TMP/good.sh")
 if [ -z "$NPQ_GOOD" ]; then
