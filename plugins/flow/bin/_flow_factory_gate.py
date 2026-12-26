@@ -315,14 +315,14 @@ def _link_target(link, target, links):
     comps = [c for c in posixpath.dirname(link).split("/") if c] + target.split("/")
     last = max((i for i, c in enumerate(comps) if c == ".."), default=-1)
     if last < 0:
-        return [c for c in comps if c not in ("", ".")], []
+        return [c for c in comps if c and c != "."], []
     try:
         head, walked, _ = _walk(comps[:last + 1], links)
     except _Loop as e:
         raise _cannot(f"link_hops_exceeded {str(e)[:120]!r}")
     if head is None:
         return None, walked
-    return head + [c for c in comps[last + 1:] if c not in ("", ".")], walked
+    return head + [c for c in comps[last + 1:] if c and c != "."], walked
 
 
 def _targets(links):
