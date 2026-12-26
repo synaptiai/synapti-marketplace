@@ -894,6 +894,25 @@ artifacts:
     synaptiai/synapti-marketplace
   - as on 2026-12-03.
   question_id: q-20261226T203926Z-9b3732
+- type: escalation-asked
+  captured_at: '2026-12-26T22:33:25Z'
+  question_id: q-20261226T223325Z-2c98d4
+  blocking: 'yes'
+  class: permission
+  command: flow:start
+  situation: Probe R1 is done and pushed (da7681b4); the record-reading tests passed
+    on it. R2 re-records P3's sandbox_push and sandbox_draft_pr and P6 in danielbentes/flow-factory-sandbox.
+- type: escalation-resolved
+  captured_at: '2026-12-26T23:53:33Z'
+  escalation_field: options
+  outcome:
+  - 'Run now: flow-factory.sh probe --github-write --sandbox danielbentes/flow-factory-sandbox.
+    It pushes a probe branch and opens a draft PR in the sandbox'
+  - then makes P6's writes on that PR (a COMMENT review
+  - an APPROVE and a REQUEST_CHANGES that GitHub refuses
+  - a marker comment
+  - gh pr ready and its undo). No model cost.
+  question_id: q-20261226T223325Z-2c98d4
 ---
 
 ## Design
