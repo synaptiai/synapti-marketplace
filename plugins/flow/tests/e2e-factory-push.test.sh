@@ -2648,8 +2648,13 @@ fi
 #       pushes; or a named wrapper lets through a value that is not its own
 #       argv parameter
 #   PP16 a name read as a constant or a list is changed elsewhere in its
-#       function (bound again, +=, append, insert, a loop), so the scan
-#       reads a value it may not hold
+#       function (bound again, +=, append, insert, pop or another method, a
+#       loop, a nested function's nonlocal), or a wrapper binds its own argv
+#       parameter again, so the scan reads a value it may not hold
+#   PP17 a program runner held in a value (g = fgit.git, a wrapper handed to
+#       another function) runs calls the scan never reads
+#   PP18 an argv with more readings than the scan keeps is cut short, so a
+#       reading past the cut is never checked
 #
 # The allowed list is design-step E-14's, reconciled with the "push"
 # constant reports of W2-1, W3-1, W3-2, W4-2, W5-1 and W6-1 (plan section
@@ -2680,7 +2685,14 @@ fi
 # name through the plain assignments, and the for loops over literal lists
 # or tuples, of the nearest function that binds it; an argv name that +=,
 # append or extend adds to ends in a part it cannot read, and a name bound
-# in any other way cannot be read. The program comes first, except in a
+# or changed in any other way (another method call on it, an item store, a
+# nonlocal or global of it in a function inside) cannot be read, nor can an
+# argv with more than MAX_ALTS readings. A wrapper's argv parameter that
+# the wrapper binds or changes again is no longer its argv parameter. A
+# program runner named without being called (g = fgit.git, os.execv held in
+# a value) fails outside an "any" place, unless it is handed to a parameter
+# named in RUNNER_PARAMS, whose calls are then read as program calls. The
+# program comes first, except in a
 # wrapper whose argv starts at git's or gh's options: it is git or gh when
 # its constant, the variable or attribute holding it, the call that gives
 # it (real_git(), which_real("gh")) or a tool table's constant key says so;
@@ -2694,8 +2706,9 @@ fi
 # from a checked record, or a program other than git or gh). A read of a
 # push table (a module-level name of ALLOWED) or of a kind field anywhere in
 # a program argv fails in every place. A named wrapper or argv place that
-# allows nothing is stale. PU-PIN1, the shipped tree, is the must-pass
-# control for every allowed push site, wrapper and argv place.
+# allows nothing is stale, and so is a runner parameter no call hands a
+# wrapper. PU-PIN1, the shipped tree, is the must-pass control for every
+# allowed push site, wrapper, argv place and runner parameter.
 IFS= read -r -d '' PU_PIN_PY <<'PY' || true
 import ast, os, re, shlex, sys
 
@@ -3040,6 +3053,16 @@ ARGV_PLACES = [
     ("_flow_factory_launch.py", "Launcher.run_worker", "runs the worker command worker_command() builds (claude)"),
     ("_flow_factory_sandbox.py", "_srt", "runs srt, the sandbox runner, with the sandboxed command as one string"),
 ]
+# Parameters that receive a named wrapper as a value: every call to one is
+# a program call of that form, read where it is made, and handing a wrapper
+# to that parameter is not a runner held in a value. Each is used, or it is
+# stale.
+RUNNER_PARAMS = [
+    # file, qualified name, parameter, form, reason
+    ("_flow_factory_launch.py", "Launcher._read_back", "g", "git",
+     "receives Launcher._record_verdict.g, git_bytes() in the job clone"),
+]
+RUNNER_FORMS = {(f, n, p): form for f, n, p, form, _ in RUNNER_PARAMS}
 SUB = "a git or gh subcommand the scan cannot read as a constant"
 WRAPPED = {(f, n, p): form for f, n, p, form, _ in WRAPPERS}
 MAX_ALTS = 64
@@ -3165,12 +3188,6 @@ def scope_index(scope):
                 rec(al.asname or al.name.split(".")[0])[1] = True
                 if isinstance(n, ast.ImportFrom) and n.module:
                     targets.setdefault(al.asname or al.name, ("import", n.module.split(".")[0], al.name))
-        elif isinstance(n, (ast.Global, ast.Nonlocal)):
-            for x in n.names:
-                rec(x)[1] = True
-        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) \
-                and n.func.attr in ("append", "extend", "insert") and isinstance(n.func.value, ast.Name):
-            rec(n.func.value.id)[1 if n.func.attr == "insert" else 2] = True
         elif isinstance(n, ast.Delete):
             for t in n.targets:
                 for x in ast.walk(t):
@@ -3180,6 +3197,19 @@ def scope_index(scope):
             rec(n.name)[1] = True
             if not isinstance(n, ast.ClassDef):
                 targets.setdefault(n.name, ("def", n))
+    # Changes made anywhere below the scope, in a function inside it too (a
+    # closure, or one that declares the name nonlocal or global): a method
+    # call on the name other than append and extend, which add to its end,
+    # and a store into one of its items.
+    for n in ast.walk(scope):
+        if isinstance(n, (ast.Global, ast.Nonlocal)):
+            for x in n.names:
+                rec(x)[1] = True
+        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name):
+            rec(n.func.value.id)[2 if n.func.attr in ("append", "extend") else 1] = True
+        elif isinstance(n, ast.Subscript) and isinstance(n.ctx, (ast.Store, ast.Del)) \
+                and isinstance(n.value, ast.Name):
+            rec(n.value.id)[1] = True
     scope.pu_index = idx
     return idx
 
@@ -3212,9 +3242,11 @@ class Argv:
         it, or an Unknown (a parameter when it is one)."""
         name = name_node.id
         for sc in scopes(name_node):
-            if name in params(sc):
-                return Unknown(name_node, (sc, name))
             values, changed, tail = bindings(sc, name)
+            if name in params(sc):
+                # A parameter the function binds or changes again is no
+                # longer the argv its caller passed.
+                return Unknown(name_node, None if values or changed or tail else (sc, name))
             if values or changed or tail:
                 if changed or not values:
                     return Unknown(name_node)
@@ -3248,7 +3280,9 @@ class Argv:
                     parts = self.seq(e.value, depth + 1, site)
                 else:
                     parts = [[e if site is None else (e, site)]]
-                alts = [a + p for a in alts for p in parts][:MAX_ALTS]
+                alts = [a + p for a in alts for p in parts]
+                if len(alts) > MAX_ALTS:
+                    return [[Unknown(site or node)]]
             return alts
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
             left = self.seq(node.left, depth + 1, site)
@@ -3259,7 +3293,9 @@ class Argv:
                     out.append(a)
                 else:
                     out += [a + b for b in right]
-            return out[:MAX_ALTS]
+            if len(out) > MAX_ALTS:
+                return [[Unknown(site or node)]]
+            return out
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("list", "tuple") \
                 and len(node.args) == 1 and not node.keywords:
             return self.seq(node.args[0], depth + 1, site)
@@ -3275,7 +3311,9 @@ class Argv:
             for v in values:
                 out += [a + [Unknown(node)] if tail and not (a and isinstance(a[-1], Unknown)) else a
                         for a in self.seq(v, depth + 1, None)]
-            return out[:MAX_ALTS]
+            if len(out) > MAX_ALTS:
+                return [[Unknown(node)]]
+            return out
         if isinstance(node, ast.Attribute) and site is None:
             got = self.module_value(node)
             if got is not None:
@@ -3324,8 +3362,9 @@ class Argv:
     def name_target(self, call):
         """What a bare name call reaches: ("def", qualified name), ("value",
         values), ("import", module, name) or ("free",)."""
-        name = call.func.id
-        for sc in scopes(call):
+        node = call.func if isinstance(call, ast.Call) else call
+        name = node.id
+        for sc in scopes(node):
             if name in params(sc):
                 return ("free",)
             if name not in scope_index(sc):
@@ -3352,6 +3391,12 @@ class Argv:
         w = None
         if isinstance(f, ast.Name):
             t = self.name_target(call)
+            for sc in scopes(f):
+                if f.id in params(sc) and not isinstance(sc, (ast.Module, ast.Lambda)):
+                    form = RUNNER_FORMS.get((here, qualname(sc), f.id))
+                    if form is not None:
+                        return form, self.positional(call, 0, "args")
+                    break
             if t[0] == "def":
                 w = (here, t[1])
                 if w not in WRAPPER_NAMES:
@@ -3516,6 +3561,56 @@ def inside(node, call):
     return False
 
 
+RUNNERS = {"run", "call", "Popen", "check_call", "check_output", "getoutput", "getstatusoutput"}
+
+
+def runner_param(av, node):
+    """The RUNNER_PARAMS key a node is handed to, as a positional argument
+    of a call to that function in the same module, or None."""
+    p = getattr(node, "pu_parent", None)
+    if not isinstance(p, ast.Call) or node not in p.args:
+        return None
+    name = Argv.callee_name(p)
+    for (fq, q, param) in RUNNER_FORMS:
+        if fq != av.mod + ".py" or q.rsplit(".", 1)[-1] != name:
+            continue
+        for n in ast.walk(av.tree):
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and qualname(n) == q:
+                names = [a.arg for a in n.args.posonlyargs + n.args.args]
+                if names and names[0] == "self" and isinstance(p.func, ast.Attribute):
+                    names = names[1:]
+                if param in names and p.args.index(node) == names.index(param):
+                    return fq, q, param
+    return None
+
+
+def runner_reference(av, node):
+    """True when node names a program runner without calling it: a named
+    wrapper or git_argv, subprocess's runners, os.exec*, os.spawn*,
+    os.system, os.popen and os.posix_spawn*."""
+    p = getattr(node, "pu_parent", None)
+    if isinstance(p, ast.Call) and p.func is node:
+        return False
+    if runner_param(av, node) is not None:
+        return False
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        base, attr = node.value.id, node.attr
+        if base == "subprocess":
+            return attr in RUNNERS
+        if base == "os":
+            return attr.startswith(("exec", "spawn", "system", "popen", "posix_spawn"))
+        mod = av.aliases.get(base)
+        return mod in av.trees and ((mod + ".py", attr) in WRAPPER_NAMES or attr == "git_argv")
+    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+        t = av.name_target(node)
+        if t[0] == "def":
+            return (av.mod + ".py", t[1]) in WRAPPER_NAMES or node.id == "git_argv"
+        if t[0] == "import":
+            return (t[1] == "subprocess" and t[2] in RUNNERS) \
+                or (t[1] in av.trees and ((t[1] + ".py", t[2]) in WRAPPER_NAMES or t[2] == "git_argv"))
+    return False
+
+
 def argv_findings(trees, sources):
     """(file, line, place, shown, why, used) for each program call whose
     git or gh subcommand is not a constant, or whose argv reads a push table
@@ -3531,6 +3626,16 @@ def argv_findings(trees, sources):
         src = sources[mod]
         av = Argv(trees, mod)
         for call in ast.walk(trees[mod]):
+            if isinstance(call, (ast.Name, ast.Attribute)) and runner_param(av, call) is not None:
+                out.append((f, call.lineno, owner(call)[0], "", "", ("runner",) + runner_param(av, call)))
+                continue
+            if isinstance(call, (ast.Name, ast.Attribute)) and runner_reference(av, call):
+                name = owner(call)[0]
+                parts = name.split(".")
+                if not any(KIND.get((f, ".".join(parts[:k]))) == "any" for k in range(1, len(parts) + 1)):
+                    shown = ast.get_source_segment(src, call) or ast.unparse(call)
+                    out.append((f, call.lineno, name, shown, "a program runner held in a value", None))
+                continue
             if not isinstance(call, ast.Call):
                 continue
             got = av.program_argv(call)
@@ -3657,6 +3762,9 @@ def main():
     for f, name, _ in ARGV_PLACES:
         if ("place", f, name) not in used:
             bad.append(f"STALE bin/{f} {name}: a named argv place, but no call in it needs one")
+    for f, name, p, _, _ in RUNNER_PARAMS:
+        if ("runner", f, name, p) not in used:
+            bad.append(f"STALE bin/{f} {name}: a named runner parameter, but no call hands {p} a wrapper")
     for s in named:
         path = os.path.join(BIN, s)
         if not os.path.isfile(path):
@@ -4198,6 +4306,89 @@ if d:
 fgit.git(F, [sub], main)'
 pu_pin_scan
 pu_pin_fails "FINDING bin/_flow_factory_next.py:$((PU_LINE + 3)) cmd_next sub: $_pu_sub"
+fi
+
+if pu_run PU-PIN19; then
+_flow_test_begin "factory push pin: a rebound wrapper parameter, a changed list, a held runner, a table read in an any place, stale wrappers and too many argv readings fail (PU-PIN19)"
+# Source: the argv rule in this block's header (PP15 to PP18): a wrapper's
+# parameter the wrapper binds again is not its argv parameter; a list that
+# any method other than append or extend changes, or that a nested function
+# binds through nonlocal, cannot be read; a program runner held in a value
+# (g = fgit.git) is a finding, since its calls are not read; a push table
+# read in an argv fails in an "any" place too; a named wrapper or argv place
+# that allows nothing is stale; an argv with more readings than the scan
+# keeps cannot be read. Each finding names the line the code puts the text
+# on, counted from the inserted line.
+pu_pin_new pu-pin19-holes "(a) args = [cwd] + list(args) first in _must -> args at the git() call on the next line; (b) cmd = [\"log\", sub], cmd.pop(0), fgit.git(F, cmd, main) in cmd_next -> cmd; (c) cmd = [\"log\"], a nested def binding cmd = [sub] through nonlocal, fgit.git(F, cmd, main) in cmd_next -> cmd; (d) g = fgit.git then g(F, [CALLER_1E_PUSH[0], url], main) in cmd_next -> fgit.git held in a value; (e) git(fdir, [sorted(p0.GIT_PUSHES)[1], url], main) first in push_job_branch -> the push table read only; (f) p1_git renamed p1_git_gone and gh_stub renamed gh_stub_gone -> both reported stale; (f2) Launcher._read_back renamed _read_back_gone -> its runner parameter g reported stale; (g) seven two-way for loops then cmd = [git] + t + c1 + c2 + c3 + c4 + c5 + c6 and ff.run_cmd(cmd, d, env) in cmd_next, where only t's second value [url] is not a constant -> the joined argv cannot be read"
+pu_pin_copy
+_pu_runner="a program runner held in a value"
+pu_pin_insert _flow_factory_git.py _must 'args = [cwd] + list(args)'
+pu_pin_scan
+pu_pin_fails "FINDING bin/_flow_factory_git.py:$((PU_LINE + 1)) _must args: $_pu_sub"
+pu_pin_restore bin/_flow_factory_git.py
+pu_pin_insert _flow_factory_next.py cmd_next 'cmd = ["log", sub]
+cmd.pop(0)
+fgit.git(F, cmd, main)'
+pu_pin_scan
+pu_pin_fails "FINDING bin/_flow_factory_next.py:$((PU_LINE + 2)) cmd_next cmd: $_pu_sub"
+pu_pin_restore bin/_flow_factory_next.py
+pu_pin_insert _flow_factory_next.py cmd_next 'cmd = ["log"]
+def _pu_set():
+    nonlocal cmd
+    cmd = [sub]
+fgit.git(F, cmd, main)'
+pu_pin_scan
+pu_pin_fails "FINDING bin/_flow_factory_next.py:$((PU_LINE + 4)) cmd_next cmd: $_pu_sub"
+pu_pin_restore bin/_flow_factory_next.py
+pu_pin_insert _flow_factory_next.py cmd_next 'g = fgit.git
+g(F, [CALLER_1E_PUSH[0], url], main)'
+pu_pin_scan
+pu_pin_fails "FINDING bin/_flow_factory_next.py:$PU_LINE cmd_next fgit.git: $_pu_runner"
+pu_pin_restore bin/_flow_factory_next.py
+pu_pin_insert _flow_factory_git.py push_job_branch 'git(fdir, [sorted(p0.GIT_PUSHES)[1], url], main)'
+pu_pin_scan
+pu_pin_fails "FINDING bin/_flow_factory_git.py:$PU_LINE push_job_branch p0.GIT_PUSHES: $_pu_table"
+case "$E2E_OUT" in
+  *"push_job_branch sorted(p0.GIT_PUSHES)[1]"*) _e2e_result fail "no subcommand finding in push_job_branch, an any place" ;;
+  *) _e2e_result pass "no subcommand finding in push_job_branch, an any place" ;;
+esac
+pu_pin_restore bin/_flow_factory_git.py
+"$(fe_python)" -I - "$E2E_ACTIVE_PLUGIN/bin/_flow_factory.py" <<'PY' || _flow_assert_fail "$E2E_NAME: cannot rename p1_git and gh_stub"
+import sys
+p = sys.argv[1]
+t = open(p, encoding="utf-8").read()
+for name in ("p1_git", "gh_stub"):
+    assert t.count(f"def {name}(") == 1
+    t = t.replace(f"def {name}(", f"def {name}_gone(")
+open(p, "w", encoding="utf-8").write(t)
+PY
+printf 'plugin for this case: bin/_flow_factory.py with def p1_git( and def gh_stub( renamed def p1_git_gone( and def gh_stub_gone(\n' | _e2e_art
+pu_pin_scan
+pu_pin_fails "STALE bin/_flow_factory.py p1_git: a named wrapper, but no call in it passes args on"
+e2e_expect_line "STALE bin/_flow_factory.py gh_stub: a named argv place, but no call in it needs one"
+pu_pin_restore bin/_flow_factory.py
+"$(fe_python)" -I - "$E2E_ACTIVE_PLUGIN/bin/_flow_factory_launch.py" <<'PY' || _flow_assert_fail "$E2E_NAME: cannot rename _read_back"
+import sys
+p = sys.argv[1]
+t = open(p, encoding="utf-8").read()
+assert t.count("def _read_back(") == 1
+open(p, "w", encoding="utf-8").write(t.replace("def _read_back(", "def _read_back_gone("))
+PY
+printf 'plugin for this case: bin/_flow_factory_launch.py with def _read_back( renamed def _read_back_gone(\n' | _e2e_art
+pu_pin_scan
+pu_pin_fails "STALE bin/_flow_factory_launch.py Launcher._read_back: a named runner parameter, but no call hands g a wrapper"
+pu_pin_restore bin/_flow_factory_launch.py
+pu_pin_insert _flow_factory_next.py cmd_next 'for t in (["status"], [url]): pass
+for c1 in (["-c", "a=1"], ["-c", "a=2"]): pass
+for c2 in (["-c", "b=1"], ["-c", "b=2"]): pass
+for c3 in (["-c", "c=1"], ["-c", "c=2"]): pass
+for c4 in (["-c", "d=1"], ["-c", "d=2"]): pass
+for c5 in (["-c", "e=1"], ["-c", "e=2"]): pass
+for c6 in (["-c", "f=1"], ["-c", "f=2"]): pass
+cmd = [git] + t + c1 + c2 + c3 + c4 + c5 + c6
+ff.run_cmd(cmd, d, env)'
+pu_pin_scan
+pu_pin_fails "FINDING bin/_flow_factory_next.py:$((PU_LINE + 7)) cmd_next [git] + t + c1 + c2 + c3 + c4 + c5 + c6: $_pu_sub"
 fi
 
 
