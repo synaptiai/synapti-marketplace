@@ -871,6 +871,29 @@ artifacts:
   - I run it with pyenv's python first on PATH
   - so the recorded interpreter matches and no terminal is needed
   question_id: q-20261226T170926Z-22e09d
+- type: escalation-asked
+  captured_at: '2026-12-26T20:39:29Z'
+  question_id: q-20261226T203926Z-9b3732
+  blocking: 'yes'
+  class: permission
+  command: flow:start
+  situation:
+  - R1 ran (probe --environment from .worktrees/issue-358 at 7a4548b5
+  - 'pyenv first on PATH): P15 go with engine_check and moved_ref go and stand_in
+    false; P7 and P11 go; but P3 went from go to not_run'
+  - be
+- type: escalation-resolved
+  captured_at: '2026-12-26T20:42:15Z'
+  escalation_field: options
+  outcome:
+  - Run probe --environment again now from ~/flow-s1-work/1e/wt-probe at the branch
+    head (same plugin tree)
+  - pyenv first on PATH
+  - so P3's worker token check runs with your Keychain item; then export and commit.
+    No model cost; the token check sends three writes built to be refused (403) to
+    synaptiai/synapti-marketplace
+  - as on 2026-12-03.
+  question_id: q-20261226T203926Z-9b3732
 ---
 
 ## Design
