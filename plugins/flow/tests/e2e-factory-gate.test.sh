@@ -1719,10 +1719,10 @@ ga_setup ga-p43-case-collisions
 #   added-file: B holds A -> p/q/r; the branch adds only the regular file
 #     a/f, which in a checkout here replaces the link A
 #   base-collision: B itself holds A -> p/q/r and a/f
-#   Controls, no link among the names: a case-only rename of a regular
-#   file, two plain folders that differ only in case, and with B holding
-#   A -> p/q/r a branch that adds z.txt, or the two plain folders: no
-#   finding.
+#   Controls, no link among the names: two plain folders that differ only
+#   in case; then with B holding A -> p/q/r and Notes.md, a branch that
+#   adds z.txt, renames Notes.md to NOTES.md (case only), or adds the two
+#   plain folders: no finding.
 e2e_describe "a link and a folder, or two links, whose names differ only in case, at H and at B; a target that names a link in another case; controls with no link among the names"
 read -r -d '' GA_CODE <<'PY' || true
 branch([('link', 'A', 'p/q/r'), ('file', 'a/f', 'hi\n'), ('link', 'l', 'a/../../x')])
@@ -1731,14 +1731,13 @@ branch([('link', 'N', 'x'), ('link', 'n', 'y')])
 check('p43-two-links')
 branch([('link', 'a/b/k', '../..'), ('link', 'l', 'a/b/K/../x')])
 check('p43-mismatch')
-base([('file', 'Readme.md', 'r\n')])
-branch([('rm', 'Readme.md'), ('file', 'README.md', 'r\n')])
-check('p43-rename')
 branch([('file', 'Docs/x', 'x\n'), ('file', 'docs/y', 'y\n')])
 check('p43-folders')
-base([('link', 'A', 'p/q/r')])
+base([('link', 'A', 'p/q/r'), ('file', 'Notes.md', 'r\n')])
 branch([('file', 'z.txt', 'z\n')])
 check('p43-link-alone')
+branch([('rm', 'Notes.md'), ('file', 'NOTES.md', 'r\n')])
+check('p43-rename')
 branch([('file', 'Docs/x', 'x\n'), ('file', 'docs/y', 'y\n')])
 check('p43-folders-beside-link')
 branch([('file', 'a/f', 'hi\n')])
