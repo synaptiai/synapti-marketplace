@@ -815,6 +815,23 @@ artifacts:
   - and add a check in an existing lint test that fails on any new pipe into grep
     -q
   question_id: q-20261224T124220Z-3ac46d
+- type: escalation-asked
+  captured_at: '2026-12-26T15:07:24Z'
+  question_id: q-20261226T150724Z-98ca5e
+  blocking: soft
+  class: decision
+  command: flow:start
+  situation:
+  - CI on 9499b6ef passed every part
+  - but Linux part 3 (e2e-factory-executors alone) took 30.8 minutes against its 30.5-minute
+    limit. The test file itself took 1826 s. The same file took 25m50s on the pre
+- type: escalation-resolved
+  captured_at: '2026-12-26T15:42:09Z'
+  escalation_field: options
+  outcome:
+  - Wait for the CI run on 1afa8ac3; if part 3 is over 30.5 minutes again
+  - split e2e-factory-executors into two files
+  question_id: q-20261226T150724Z-98ca5e
 ---
 
 ## Design
