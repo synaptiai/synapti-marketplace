@@ -63,6 +63,10 @@ _TICKS = re.compile(r"`+")
 _OPENER = re.compile(r"(?i)<(?=[?!])")
 # The tags break_openers breaks when they are left open.
 _BROKEN = frozenset(("pre", "details", "script", "style", "textarea"))
+# Tag names are matched with ASCII-only case folding ((?ai)): cmark and the
+# HTML tokenizer fold only A-Z, so '<\u017fcript' (long s) or '<deta\u0131ls'
+# (dotless i) is no tag and starts no HTML block, and must not be read as
+# one here.
 # The tags _open_tags counts, read in document order: an opener of one of
 # them ('<' and the name in any case, followed by anything that cannot
 # continue a tag name), its name in group 1, or a closer, its name in group
@@ -71,7 +75,7 @@ _BROKEN = frozenset(("pre", "details", "script", "style", "textarea"))
 # '</name>' in any case: CommonMark ends a pre, script, style or textarea
 # block only on that text, and other spellings ('</pre >', '</details' with
 # no '>') are not counted. plaintext has no closer: nothing ends it.
-_PAIRED = re.compile(r"(?i)<(?:(pre|details|script|style|textarea|title|xmp|iframe|noembed|noframes|noscript"
+_PAIRED = re.compile(r"(?ai)<(?:(pre|details|script|style|textarea|title|xmp|iframe|noembed|noframes|noscript"
                      r"|plaintext)(?![A-Za-z0-9-])"
                      r"|/(pre|details|script|style|textarea|title|xmp|iframe|noembed|noframes|noscript)>)")
 # The tags whose content is not read as other tags' closers. In an HTML
@@ -92,15 +96,18 @@ _FENCE = re.compile(r"\\?(?:(?P<ticks>(?:\\?`){3,})|(?P<tildes>~{3,}))(?P<info>.
 # tab, '>' or the line's end; group 1 set) or type 6 ('<details' or
 # '</details' followed by a space, a tab, '>', '/>' or the line's end). The
 # block's lines are raw HTML, so a closer on them is a real end tag.
-_HTML_BLOCK = re.compile(r"(?i)<(?:(pre|script|style|textarea)(?=[ \t>]|$)|/?details(?=[ \t>]|/>|$))")
+_HTML_BLOCK = re.compile(r"(?ai)<(?:(pre|script|style|textarea)(?=[ \t>]|$)|/?details(?=[ \t>]|/>|$))")
 # What ends a type-1 HTML block: a line containing one of these texts.
-_TYPE1_END = re.compile(r"(?i)</(?:pre|script|style|textarea)>")
+_TYPE1_END = re.compile(r"(?ai)</(?:pre|script|style|textarea)>")
 # A line that starts a CommonMark HTML block of type 6 or 7, matched after
 # an indent of at most three spaces. Type 6: '<' or '</' and one of the
 # spec's block tag names (CommonMark 0.31.2, with 'source' from GFM 0.29),
-# followed by a space, a tab, '>', '/>' or the line's end. Type 7: one
-# open or closing tag of any other name but pre, script, style and
-# textarea, then only spaces or tabs to the line's end; the tag here is
+# followed by a space, a tab, a vertical tab, a form feed, '>', '/>' or the
+# line's end (GitHub's cmark-gfm, after spec 0.29, counts \v and \f as
+# whitespace there; matching them too gives more vetoes, the safe side).
+# Type 7: one open or closing tag of any other name but pre, script, style
+# and textarea, then only spaces, tabs, vertical tabs or form feeds to the
+# line's end; the tag here is
 # looser than the spec's (any text but '<' and '>' outside quotes), so it
 # matches every tag the spec allows and some it does not. Both blocks end
 # before a blank line. Type 7 cannot interrupt a paragraph; it is matched
@@ -110,9 +117,9 @@ _BLOCK_NAMES = ("address|article|aside|base|basefont|blockquote|body|caption|cen
                 "|h1|h2|h3|h4|h5|h6|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav"
                 "|noframes|ol|optgroup|option|p|param|search|section|source|summary|table|tbody|td"
                 "|tfoot|th|thead|title|tr|track|ul")
-_HTML_BLOCK_67 = re.compile(r"(?i)</?(?:(?:" + _BLOCK_NAMES + r")(?=[ \t>]|/>|$)"
+_HTML_BLOCK_67 = re.compile(r"(?ai)</?(?:(?:" + _BLOCK_NAMES + r")(?=[ \t\v\f>]|/>|$)"
                             r"|(?!(?:pre|script|style|textarea)(?![A-Za-z0-9-]))[A-Za-z][A-Za-z0-9-]*"
-                            r"""(?:[^<>"']|"[^"]*"|'[^']*')*>[ \t]*$)""")
+                            r"""(?:[^<>"']|"[^"]*"|'[^']*')*>[ \t\v\f]*$)""")
 # The start of a line, its indent included, that a '~~~' fence follows.
 _TILDE_FENCE = re.compile(r"(?m)^([ \t]*)(?=~~~)")
 

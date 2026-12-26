@@ -660,7 +660,7 @@ draft pull request, or edits the body of the job's pull request, from the launch
   `<!--` is broken, a line starting `/flow-factory` and every @mention are put in a code span. So
   that worker text does not leave one of these blocks open around the sentence after it, every `<?`
   and `<!` gets a space after its `<`; every `<pre`, `<details`, `<script`, `<style` and `<textarea`
-  (in any case) gets one too when that tag is left open (more openers than closers after them, read
+  (in any case, folding A-Z only: `<\u017fcript` with a long s is no tag) gets one too when that tag is left open (more openers than closers after them, read
   in order), so a closed `<details>` block is kept; and a line starting with `~~~` gets a backslash
   before it; a backtick fence never opens, since its backticks are escaped. A closer counts only
   when it is a real end tag once rendered: the exact text `</details>`, `</pre>` and so on (any
@@ -674,7 +674,9 @@ draft pull request, or edits the body of the job's pull request, from the launch
   `<plaintext>` to the end. A blank line is one of spaces and tabs only. A `<pre`, `<script`,
   `<style` or `<textarea` line starts no block while another HTML block is open from a line that
   starts (after at most three spaces) with an HTML block tag name such as `<div` or `</table`, or
-  that holds one complete open or closing tag alone, such as `<span>`, up to the next blank line:
+  that holds one complete open or closing tag alone, such as `<span>`, up to the next blank line
+  (a vertical tab or form feed counts as a space after the tag name and after the lone tag, as in
+  GitHub's cmark-gfm):
   CommonMark reads that line as part of the open block. Such a start is looked for on every line,
   fence lines included, and also after a paragraph line, where CommonMark would not start a block
   for a lone tag; both stay on the safe side. A closer anywhere else (indented code, a list item or
