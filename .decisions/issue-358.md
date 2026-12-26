@@ -854,6 +854,23 @@ artifacts:
   - P11
   - P15). No model cost.
   question_id: q-20261226T170727Z-fdebf2
+- type: escalation-asked
+  captured_at: '2026-12-26T17:09:26Z'
+  question_id: q-20261226T170926Z-22e09d
+  blocking: 'yes'
+  class: decision
+  command: flow:start
+  situation:
+  - R1's probe --environment --only P15 was refused with interpreter_rerecord_needs_terminal.
+    The wrapper now picks uv's python3.14 (~/.local/share/uv/python/cpython-3.14.7-macos-aarch64-none)
+  - first on P
+- type: escalation-resolved
+  captured_at: '2026-12-26T20:37:33Z'
+  escalation_field: options
+  outcome:
+  - I run it with pyenv's python first on PATH
+  - so the recorded interpreter matches and no terminal is needed
+  question_id: q-20261226T170926Z-22e09d
 ---
 
 ## Design
