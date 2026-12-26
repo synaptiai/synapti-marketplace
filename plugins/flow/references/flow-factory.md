@@ -599,9 +599,15 @@ and holds the job's worker slot, so its commands get the slot's `PORT`.
   at such a path or at a folder above one, and a symlink added or changed anywhere whose target is
   absolute or leaves the repository, since Claude Code would load a `CLAUDE.md` through it from
   outside. Targets are walked as the operating system walks them: each `..` applies to the folder
-  the links before it reach. When the branch changes a symlink or submodule, every symlink it holds
-  is walked again, and one it left alone counts too if it now leaves the repository and did not at
-  the base. A submodule elsewhere is not a finding: job clones never check submodules out. Links
+  the links before it reach, and a link is followed only by its exact name. The check cannot run
+  when a symlink's name, at the base or at H, differs from another name in the same tree, or from a
+  folder above one, only in case or Unicode form, or when a walk names a link in another case:
+  which of the two a path reaches differs between a case-insensitive checkout and Linux. Names that
+  differ only in case with no symlink among them are compared as usual. Nor can it run for a
+  symlink target longer than 4096 bytes, or a walk that reaches a longer path, since no checkout
+  holds one. When the branch changes a symlink or submodule, every symlink it holds is walked again,
+  and one it left alone counts too if it now leaves the repository and did not at the base, or now
+  reaches another place outside the repository than it did at the base. A submodule elsewhere is not a finding: job clones never check submodules out. Links
   the base holds are followed, link after link, to the files they reach. The plugin's protected set is `.claude/**`, `.mcp.json`,
   `**/CLAUDE.md`, `**/CLAUDE.local.md`, `AGENTS.md`, `.flow/workflows/**`, `.flow/triggers/**`,
   `.github/workflows/**`, `.github/actions/**`, `CODEOWNERS`, `.github/CODEOWNERS`,
