@@ -668,13 +668,22 @@ draft pull request, or edits the body of the job's pull request, from the launch
   whose first column begins `<details`, `</details`, `<pre`, `<script`, `<style` or `<textarea`,
   outside a fenced code block of the worker's text, and the lines after it up to a blank line for
   `<details>`, or up to the line with the exact closer for the others), not escaped with a
-  backslash, not inside another tag (an attribute value), and not while a `<pre>`, `<script>`,
-  `<style>` or `<textarea>` other than its own is open. A closer anywhere else (indented code, a
-  list item or block quote, a link, a paragraph) does not count: when it is in doubt whether a
-  closer is real, the opener is broken. Other tags left open (for example `<s>` or `<table>`) are
+  backslash, not inside another tag (an attribute value), and not while another tag whose content
+  an HTML parser reads as text is open: `<pre>`, `<script>`, `<style>`, `<textarea>`, `<title>`,
+  `<xmp>`, `<iframe>`, `<noembed>`, `<noframes>` or `<noscript>` until its own exact closer, and
+  `<plaintext>` to the end. A blank line is one of spaces and tabs only. A `<pre`, `<script`,
+  `<style` or `<textarea` line starts no block while another HTML block is open from a line that
+  starts (after at most three spaces) with an HTML block tag name such as `<div` or `</table`, or
+  that holds one complete open or closing tag alone, such as `<span>`, up to the next blank line:
+  CommonMark reads that line as part of the open block. Such a start is looked for on every line,
+  fence lines included, and also after a paragraph line, where CommonMark would not start a block
+  for a lone tag; both stay on the safe side. A closer anywhere else (indented code, a list item or
+  block quote, a link, a paragraph) does not count: when it is in doubt whether a closer is real,
+  the opener is broken. Other tags left open (for example `<s>`, `<table>`, `<div>` or `<xmp>`) are
   left as written and can still change how the sentence renders, and so can a tag whose quoted
   value is never closed, a residual risk. These rules follow the CommonMark and GFM HTML-block
-  rules and were checked with pandoc's GFM reader, not with GitHub itself. A closing keyword (close,
+  rules on the safe side and were checked with pandoc's GFM reader, not with GitHub itself.
+  A closing keyword (close,
   closes, closed, fix, fixes, fixed, resolve, resolves, resolved) followed directly by another
   issue's `#M`, `owner/repo#K` or `https://github.com/<o>/<r>/issues/<n>` has the `#` written as
   `&#35;`, or the `/` before the number as `&#47;`, so none of those three forms closes another

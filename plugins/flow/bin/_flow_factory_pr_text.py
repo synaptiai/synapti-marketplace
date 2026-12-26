@@ -61,18 +61,27 @@ _TICKS = re.compile(r"`+")
 # names pre, details, script, style and textarea (in any case, followed by
 # anything that cannot continue a tag name).
 _OPENER = re.compile(r"(?i)<(?=[?!])")
-# The paired tags whose block can stay open past the worker's text: an
-# opener of one of them ('<' and the name in any case, followed by anything
-# that cannot continue a tag name), its name in group 1, or a closer, its
-# name in group 2. A closer is only the exact text '</name>' in any case:
-# CommonMark ends a pre, script, style or textarea block only on that text,
-# and other spellings ('</pre >', '</details' with no '>') are not counted.
-_PAIRED = re.compile(r"(?i)<(?:(pre|details|script|style|textarea)(?![A-Za-z0-9-])"
-                     r"|/(pre|details|script|style|textarea)>)")
-# The paired tags whose content is not read as other tags' closers: an HTML
-# parser reads script, style and textarea content as text, and pre is kept
-# with them on the safe side.
-_TEXT_CONTENT = frozenset(("pre", "script", "style", "textarea"))
+# The tags break_openers breaks when they are left open.
+_BROKEN = frozenset(("pre", "details", "script", "style", "textarea"))
+# The tags _open_tags counts, read in document order: an opener of one of
+# them ('<' and the name in any case, followed by anything that cannot
+# continue a tag name), its name in group 1, or a closer, its name in group
+# 2. They are the _BROKEN tags and the other tags whose content an HTML
+# parser reads as text (see _TEXT_CONTENT). A closer is only the exact text
+# '</name>' in any case: CommonMark ends a pre, script, style or textarea
+# block only on that text, and other spellings ('</pre >', '</details' with
+# no '>') are not counted. plaintext has no closer: nothing ends it.
+_PAIRED = re.compile(r"(?i)<(?:(pre|details|script|style|textarea|title|xmp|iframe|noembed|noframes|noscript"
+                     r"|plaintext)(?![A-Za-z0-9-])"
+                     r"|/(pre|details|script|style|textarea|title|xmp|iframe|noembed|noframes|noscript)>)")
+# The tags whose content is not read as other tags' closers. In an HTML
+# parser (WHATWG HTML, "Parsing HTML documents", tree construction "in
+# body") textarea and title content is RCDATA; script, style, xmp, iframe,
+# noembed, noframes and noscript (scripting on) content is RAWTEXT or script
+# data; after plaintext everything is text. pre is kept with them on the
+# safe side. Only their own exact closer ends them.
+_TEXT_CONTENT = frozenset(("pre", "script", "style", "textarea", "title", "xmp", "iframe", "noembed",
+                           "noframes", "noscript", "plaintext"))
 # A fenced code block's opening or closing line once its indent (at most
 # three columns) is taken off: three or more backticks, each of them maybe
 # escaped (escape_ticks runs first), or a '~~~' run maybe escaped (so a
@@ -86,6 +95,24 @@ _FENCE = re.compile(r"\\?(?:(?P<ticks>(?:\\?`){3,})|(?P<tildes>~{3,}))(?P<info>.
 _HTML_BLOCK = re.compile(r"(?i)<(?:(pre|script|style|textarea)(?=[ \t>]|$)|/?details(?=[ \t>]|/>|$))")
 # What ends a type-1 HTML block: a line containing one of these texts.
 _TYPE1_END = re.compile(r"(?i)</(?:pre|script|style|textarea)>")
+# A line that starts a CommonMark HTML block of type 6 or 7, matched after
+# an indent of at most three spaces. Type 6: '<' or '</' and one of the
+# spec's block tag names (CommonMark 0.31.2, with 'source' from GFM 0.29),
+# followed by a space, a tab, '>', '/>' or the line's end. Type 7: one
+# open or closing tag of any other name but pre, script, style and
+# textarea, then only spaces or tabs to the line's end; the tag here is
+# looser than the spec's (any text but '<' and '>' outside quotes), so it
+# matches every tag the spec allows and some it does not. Both blocks end
+# before a blank line. Type 7 cannot interrupt a paragraph; it is matched
+# after one too, the safe side (see _open_tags).
+_BLOCK_NAMES = ("address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd"
+                "|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset"
+                "|h1|h2|h3|h4|h5|h6|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav"
+                "|noframes|ol|optgroup|option|p|param|search|section|source|summary|table|tbody|td"
+                "|tfoot|th|thead|title|tr|track|ul")
+_HTML_BLOCK_67 = re.compile(r"(?i)</?(?:(?:" + _BLOCK_NAMES + r")(?=[ \t>]|/>|$)"
+                            r"|(?!(?:pre|script|style|textarea)(?![A-Za-z0-9-]))[A-Za-z][A-Za-z0-9-]*"
+                            r"""(?:[^<>"']|"[^"]*"|'[^']*')*>[ \t]*$)""")
 # The start of a line, its indent included, that a '~~~' fence follows.
 _TILDE_FENCE = re.compile(r"(?m)^([ \t]*)(?=~~~)")
 
@@ -279,23 +306,36 @@ def _open_tags(text):
     a line of an HTML block (CommonMark): a block starts on a line whose
     first column begins '<details', '</details', '<pre', '<script',
     '<style' or '<textarea' (see _HTML_BLOCK), outside a fenced code block;
-    a details block ends before a blank line, a pre, script, style or
-    textarea block after the line that contains one of their exact closers.
-    Elsewhere a closer may be escaped, indented code, inside a container
-    (a list item or a block quote), or part of a link, so it does not
-    count. On a block line it still does not count when it is
-    backslash-escaped, when it stands inside a tag (an attribute value), or
-    while a pre, script, style or textarea other than its own is open (that
-    content is text). A counted closer with no opener before it is
-    ignored."""
+    a details block ends before a blank line (a line of spaces and tabs
+    only, as CommonMark has it), a pre, script, style or textarea block
+    after the line that contains one of their exact closers. A '<pre',
+    '<script', '<style' or '<textarea' line starts no block while a
+    CommonMark HTML block of type 6 or 7 (see _HTML_BLOCK_67) is open, from
+    its first line up to a blank line: in CommonMark that line is part of
+    the open block, so the lines after the blank line are not raw HTML.
+    That open block is looked for on every line, a fence line or a line of
+    another block included, because the cleaned text has no tilde or
+    backtick fence; finding one where CommonMark sees none only stops
+    closers from counting. Elsewhere a closer may be escaped, indented
+    code, inside a container (a list item or a block quote), or part of a
+    link, so it does not count. On a block line it still does not count
+    when it is backslash-escaped, when it stands inside a tag (an attribute
+    value), or while a tag of _TEXT_CONTENT other than its own is open (that
+    content is text). A counted closer with no opener before it is ignored.
+    Only the _BROKEN names are returned."""
     inside = _in_tags(text)
     depth = {}
     fence = None
     block = None
+    veto = False
     start = 0
     for line in text.split("\n"):
-        if block == "details" and not line.strip():
+        blank = not line.strip(" \t")
+        if blank:
+            veto = False
+        if block == "details" and blank:
             block = None
+        starts_67 = _indent(line) < 4 and _HTML_BLOCK_67.match(line.lstrip(" ")) is not None
         if block is None:
             m = _FENCE.fullmatch(line.lstrip(" ")) if _indent(line) < 4 else None
             if m:
@@ -309,8 +349,9 @@ def _open_tags(text):
                     fence = None
             elif fence is None:
                 b = _HTML_BLOCK.match(line)
-                if b:
+                if b and not (b.group(1) and veto):
                     block = "type1" if b.group(1) else "details"
+        veto = veto or starts_67
         for t in _PAIRED.finditer(line):
             if t.group(1):
                 name = t.group(1).lower()
@@ -324,7 +365,7 @@ def _open_tags(text):
         if block == "type1" and _TYPE1_END.search(line):
             block = None
         start += len(line) + 1
-    return {name for name, n in depth.items() if n > 0}
+    return {name for name, n in depth.items() if n > 0 and name in _BROKEN}
 
 
 def break_openers(text):
