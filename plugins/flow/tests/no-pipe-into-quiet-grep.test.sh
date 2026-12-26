@@ -19,6 +19,15 @@
 #   Q4 the scan reads no file and reports nothing, which looks like a pass
 #   Q5 the fake programs under tests/fixtures are scanned; they do not run
 #      under pipefail, so they are not in scope
+#   Q6 a quiet grep is missed when -q is not its first option (grep -E -q,
+#      grep -e x -q, grep x --silent), when it is egrep or fgrep, when
+#      `command ` or a NAME=value prefix stands before it, when the pipe is
+#      |&, or when the pipe ends a line and the grep starts a later one
+#      (after blank or comment lines too)
+#   Q7 the second bar of || is read as a pipe, so a grep reading a file
+#      after || is reported; or a here-string anywhere on the line hides a
+#      pipe into a quiet grep that reads the pipe; or a -q inside a quoted
+#      pattern, the value of -e, or a word after -- is read as grep's -q
 #
 # This file is not scanned: the lines it plants for Q1 are offenders by
 # design.
@@ -27,21 +36,151 @@
 # function (`G="grep -q"; x | $G y`) is not found.
 
 NPQ_TESTS="$REPO_ROOT/plugins/flow/tests"
-NPQ_RE='\|[[:space:]]*(/usr/bin/)?grep[[:space:]]+(-[A-Za-z]*q[A-Za-z]*|--quiet|--silent)([[:space:]]|$)'
 
-# _npq_scan <file>... — prints file:line:text of every offending line; a
-# comment line and a line feeding grep from a here-string are not offenders.
+# The scan reads each file as shell words (Python's shlex, with the shell's
+# operators as words of their own, so || and |& are not |), one line at a
+# time: a line ending in \ goes on in the next, and a line ending in | or |&
+# goes on in the next line that is neither blank nor a comment. Every
+# command after a | or |& is read: past `command ` and NAME=value words, a
+# grep, egrep or fgrep (by any path) is quiet when -q, --quiet or --silent
+# stands among its words before --, or a cluster such as -sq holds q before
+# a letter that takes a value (-e, -f, -m, -A, -B, -C, -d, -D); the word
+# after such a letter, or after an option such as --regexp, is a value, not
+# an option. A here-string (<<<) among the grep's own words means it does
+# not read the pipe. A line shlex cannot split is split at blanks and at |,
+# ;, & and the redirections. Each offender is printed as file:line:text, at
+# the line its grep is on; a file the scan cannot read is printed as an
+# offender, so it cannot pass unread.
+IFS= read -r -d '' NPQ_PY <<'PY' || true
+import re, shlex, sys
+
+GREPS = {"grep", "egrep", "fgrep"}
+TAKES = set("efmABCdD")
+LONG_TAKES = {"--regexp", "--file", "--max-count", "--after-context", "--before-context", "--context",
+              "--label", "--devices", "--directories", "--binary-files", "--include", "--exclude",
+              "--exclude-dir", "--exclude-from"}
+ENDS = {"|", "||", "|&", "&&", ";", "&", ";;", "(", ")", "{", "}"}
+REDIRECT = re.compile(r"^\d*[<>]")
+ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+TRAILING = re.compile(r"[|\\][ \t]*$")
+FALLBACK = re.compile(r"\|\||\|&|&&|;;|<<<|[0-9]*[<>]+&?|[|;&()]|[^\s|;&()<>]+")
+
+
+OPS = ("<<<", "||", "|&", "&&", ";;", "<<", ">>", "&>", ">&", "<&", "|", ";", "&", "(", ")", "<", ">")
+
+
+def split_ops(tok):
+    """A run of the shell's operator characters split into its operators
+    (shlex keeps a run such as )| as one word)."""
+    if not tok or any(c not in "();<>|&" for c in tok):
+        return [tok]
+    out = []
+    while tok:
+        op = next(o for o in OPS if tok.startswith(o))
+        out.append(op)
+        tok = tok[len(op):]
+    return out
+
+
+def tokens(text):
+    try:
+        lex = shlex.shlex(text, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        return [o for t in lex for o in split_ops(t)]
+    except ValueError:
+        return FALLBACK.findall(text)
+
+
+def quiet(words):
+    """True when the words of one command, past a pipe, run a quiet grep
+    that reads the pipe."""
+    i = 0
+    while i < len(words) and (words[i] == "command" or ASSIGN.match(words[i])):
+        i += 1
+    if i >= len(words) or words[i].rsplit("/", 1)[-1] not in GREPS:
+        return False
+    found = here = False
+    options = True
+    k = i + 1
+    while k < len(words):
+        w = words[k]
+        if w == "<<<":
+            here = True
+            k += 2
+            continue
+        if REDIRECT.match(w) or w in ("<", ">", ">>", "<<", ">&", "<&", "&>"):
+            k += 2 if w.rstrip("0123456789") in ("<", ">", ">>", "<<", ">&", "<&", "&>", ">|") else 1
+            continue
+        if options and w == "--":
+            options = False
+        elif options and w.startswith("--"):
+            if w in ("--quiet", "--silent"):
+                found = True
+            elif w in LONG_TAKES:
+                k += 1
+        elif options and w.startswith("-") and len(w) > 1:
+            for j, c in enumerate(w[1:], 1):
+                if c == "q":
+                    found = True
+                if c in TAKES:
+                    if j == len(w) - 1:
+                        k += 1
+                    break
+        k += 1
+    return found and not here
+
+
+def scan(path):
+    out = []
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        lines = fh.read().split("\n")
+    pending = []  # (line number, token) of a command a | or \\ carries on
+    for n, text in enumerate(lines, 1):
+        body = text.strip()
+        if pending and pending[-1][1] in ("|", "|&") and (not body or body.startswith("#")):
+            continue
+        if not pending and (not body or body.startswith("#")
+                            or ("grep" not in body and not TRAILING.search(body))):
+            continue
+        cont = body.endswith("\\") and not body.endswith("\\\\")
+        toks = tokens(body[:-1] if cont else body)
+        pending += [(n, t) for t in toks]
+        if cont or (pending and pending[-1][1] in ("|", "|&")):
+            continue
+        cmd, i = pending, 0
+        pending = []
+        while i < len(cmd):
+            if cmd[i][1] in ("|", "|&"):
+                j = i + 1
+                while j < len(cmd) and cmd[j][1] not in ENDS:
+                    j += 1
+                if j > i + 1 and quiet([t for _, t in cmd[i + 1:j]]):
+                    at = cmd[i + 1][0]
+                    out.append(f"{path}:{at}:{lines[at - 1]}")
+                i = j
+                continue
+            i += 1
+    return out
+
+
+for p in sys.argv[1:]:
+    try:
+        for line in scan(p):
+            print(line)
+    except Exception as e:  # a file the scan cannot read is not a pass
+        print(f"{p}:0:the scan cannot read this file: {type(e).__name__}: {e}")
+PY
+
+# _npq_scan <file>... — prints file:line:text of every offending line.
 _npq_scan() {
-  grep -nHE -- "$NPQ_RE" "$@" 2>/dev/null \
-    | grep -vE '^[^:]*:[0-9]+:[[:space:]]*#' \
-    | grep -v '<<<'
+  python3 -I -c "$NPQ_PY" "$@"
   return 0
 }
 
 NPQ_TMP=$(mktemp -d "${TMPDIR:-/tmp}/flow-npq.XXXXXX") || { _flow_assert_fail "mktemp -d failed"; return 0; }
 trap 'command rm -rf "$NPQ_TMP"' EXIT
 
-_flow_test_begin "the scan reports each pipe into a quiet grep (Q1, Q2)"
+_flow_test_begin "the scan reports each pipe into a quiet grep (Q1, Q2, Q6)"
 cat > "$NPQ_TMP/bad.sh" <<'EOF'
 printf '%s\n' "$a" | grep -q x && echo yes
 printf '%s\n' "$a" | grep -Fq x && echo yes
@@ -51,15 +190,34 @@ printf '%s\n' "$a" | /usr/bin/grep -qxF x && echo yes
 printf '%s\n' "$a" | grep -F y | grep -qi x && echo yes
 printf '%s\n' "$a" \
   | grep -qF x && echo yes
+printf '%s\n' "$a" | grep -E -q x && echo yes
+printf '%s\n' "$a" | grep -i --quiet x && echo yes
+printf '%s\n' "$a" |
+  grep -q x && echo yes
+printf '%s\n' "$a" | egrep -q x && echo yes
+printf '%s\n' "$a" | fgrep -q x && echo yes
+printf '%s\n' "$a" | command grep -q x && echo yes
+grep x <<< "$v" | grep -q y && echo yes
+printf '%s\n' "$a" | LC_ALL=C grep -q x && echo yes
+printf '%s\n' "$a" | grep -e x -q && echo yes
+printf '%s\n' "$a" | grep -sq x && echo yes
+printf '%s\n' "$a" |& grep -q x && echo yes
+printf '%s\n' "$a" |
+
+  # a comment between the pipe and the grep
+  grep -q x && echo yes
+printf '%s\n' "$a" | grep x --silent && echo yes
 EOF
+# Each offender is reported at the line its grep is on.
 NPQ_BAD=$(_npq_scan "$NPQ_TMP/bad.sh" | cut -d: -f2 | tr '\n' ' ')
-if [ "$NPQ_BAD" = "1 2 3 4 5 6 8 " ]; then
-  _flow_assert_pass "lines 1-6 and 8 reported"
+NPQ_WANT="1 2 3 4 5 6 8 9 10 12 13 14 15 16 17 18 19 20 24 25 "
+if [ "$NPQ_BAD" = "$NPQ_WANT" ]; then
+  _flow_assert_pass "lines $NPQ_WANT reported"
 else
-  _flow_assert_fail "expected lines 1 2 3 4 5 6 8 reported, got '$NPQ_BAD'"
+  _flow_assert_fail "expected lines $NPQ_WANT reported, got '$NPQ_BAD'"
 fi
 
-_flow_test_begin "the scan reports no safe form (Q3)"
+_flow_test_begin "the scan reports no safe form (Q3, Q7)"
 cat > "$NPQ_TMP/good.sh" <<'EOF'
 # printf x | grep -q y is described in a comment
   # an indented comment: x | grep -q y
@@ -68,6 +226,18 @@ grep -q x "$file" && echo yes
 printf '%s\n' "$a" | grep -F x >/dev/null && echo yes
 printf '%s\n' "$a" | grep -c x
 printf '%s\n' "$a" | grep -e -quiet-word
+false || grep -q x "$f" && echo yes
+printf '%s\n' "$a" | grep -m1 x >/dev/null && echo yes
+printf '%s\n' "$a" | grep -l x >/dev/null && echo yes
+printf '%s\n' "$a" | grep -e -q >/dev/null && echo yes
+printf '%s\n' "$a" | grep -eq >/dev/null && echo yes
+printf '%s\n' "$a" | grep 'a -q b' >/dev/null && echo yes
+printf '%s\n' "$a" | grep -- -q >/dev/null && echo yes
+printf '%s\n' "$a" | grep -q x <<< "$b" && echo yes
+x=1 # a trailing comment: x | grep -q y
+echo "a | grep -q b"
+printf '%s\n' "$a" |
+  while read -r l; do grep -q x "$l"; done
 EOF
 NPQ_GOOD=$(_npq_scan "$NPQ_TMP/good.sh")
 if [ -z "$NPQ_GOOD" ]; then
