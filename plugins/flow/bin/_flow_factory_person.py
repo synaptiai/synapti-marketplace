@@ -337,21 +337,39 @@ def _held_push(paths, iid):
             return None
         raise
     events = os.path.join(jobs.job_dir(paths, n), "events.jsonl")
+    line = held_line(events, iid)
+    return None if line is None else _Intent(iid, None, events, n, job, held=line)
+
+
+def held_line(events, iid):
+    """The last push_held line of an events file naming the id, or None."""
     line = None
     for d in fgh._lines(events):
         if d.get("type") == HELD_LINE and d["id"] == iid:
             line = d
-    return None if line is None else _Intent(iid, None, events, n, job, held=line)
+    return line
 
 
 def held_changed(where, job):
     """The INTENT_CHANGED line when the job's pending intent is this held
-    push but its sha is not the one the push_held line recorded (the person
-    would approve one commit and row 41 would send another), else None."""
+    push but what job.json holds is not what the push_held line recorded,
+    else None: the pending sha is not the line's (field=sha; the person
+    would approve one commit and row 41 would send another), the pending
+    branch is not the line's (field=branch), or the job's branch is not the
+    line's (field=job_branch). A line with no branch matches no branch: it
+    is changed (recorded=none), and the person holds the push again."""
     pi = job.get("pending_intent")
+    if not (isinstance(pi, dict) and pi.get("id") == where.iid):
+        return None
     recorded = where.held.get("sha")
-    if isinstance(pi, dict) and pi.get("id") == where.iid and pi.get("sha") != recorded:
+    if pi.get("sha") != recorded:
         return fgh.IntentChanged(where.iid, recorded, pi.get("sha"), field="sha").line
+    branch = where.held.get("branch")
+    branch = branch if isinstance(branch, str) and branch else None
+    for field, current in (("branch", pi.get("branch")), ("job_branch", job.get("branch"))):
+        if branch is None or current != branch:
+            return fgh.IntentChanged(where.iid, _show(str(branch)) if branch else None,
+                                     _show(str(current)) if current else None, field=field).line
     return None
 
 
@@ -764,7 +782,8 @@ def _cmd_confirm(argv, iid, paths, table):
 
 def _confirm_held(argv, where, paths):
     """confirm <id> for a held push (design-step E-16; T:41): refuse
-    INTENT_CHANGED when the pending sha is not the push_held line's, then by
+    INTENT_CHANGED when the pending sha, the pending branch or the job's
+    branch is not the push_held line's (held_changed), then by
     the job's state (held_case), before the prompt; show the commit, the
     branch and the refspec with the prompt, and once the job key is typed
     back store person_confirm {intent}. Under the job lock the push_held

@@ -2842,7 +2842,8 @@ class JobPass:
     def hold_push(self, new, h):
         """A held push (design-step E-16): not an outbox item. Its id
         <job key>-40-<k> takes k from write_seq as record_job_intent does;
-        one push_held {id, sha} line and one status line, which says when
+        one push_held {id, sha, branch} line, which anchors what the person
+        is shown and what row 41 may push, and one status line, which says when
         it is released with no confirmation (its key does not resolve to
         confirm, so row 41k releases it at the next pass)."""
         seq = new.get("write_seq")
@@ -2861,7 +2862,7 @@ class JobPass:
         branch = self.job.get("branch")
         pi = {"id": iid, "kind": "push", "key": ["push"], "sha": h, "branch": branch}
         jobs.append_event(self.paths, self.n, {"type": "push_held", "job": self.key, "pass": self.p.pass_id,
-                                               "id": iid, "sha": h})
+                                               "id": iid, "sha": h, "branch": branch})
         when = f"waits for confirm {iid}" if self.tiers()("push") == "confirm" \
             else "released at the next pass with no confirmation"
         self.p.status("other", f"PUSH_HELD job={self.key} intent={iid} sha={h[:12]} branch={branch} {when}")
@@ -2923,10 +2924,13 @@ class JobPass:
         """Rows 41, 41e and 41k for a held push (design-step E-16). Row 41's
         id must be the pending one (IntentNotPending otherwise). 41e records
         the push the person made (the PR head is its sha) and runs no git.
-        41 and 41k: a job branch that is no longer the pending intent's
-        branch, the one the person was shown, is refused (push_branch_moved),
-        and so is a clone HEAD that is no longer sha (push_head_moved); either
-        way the push stays held. Otherwise push_job_branch pushes sha to that
+        41 and 41k: the push_held line naming iid anchors the push, as it
+        anchors what the person was shown. A pending sha that is not the
+        line's is refused (push_sha_moved); a job branch or a pending branch
+        that is not the line's branch, or a line with no branch, is refused
+        (push_branch_moved); and so is a clone HEAD that is no longer sha
+        (push_head_moved); each way the push stays held. Otherwise
+        push_job_branch pushes sha to that
         branch with expect the head of the held stage result's file (none when
         the file or the field is missing). A PushRefused appends push_refused
         and runs no git, and the row applies, so the replayed result meets
@@ -2941,10 +2945,16 @@ class JobPass:
             new["head_sha"] = sha
             new["push_pending"] = None
         else:
-            if pi.get("branch") != self.job.get("branch"):
-                import _flow_factory_person as fperson
+            import _flow_factory_person as fperson
+            line = fperson.held_line(os.path.join(self.jdir, "events.jsonl"), iid) or {}
+            if sha != line.get("sha"):
+                raise Refused(f"push_sha_moved intent={iid} sha={fperson._show(str(sha))} "
+                              f"held_sha={fperson._show(str(line.get('sha') or 'none'))}")
+            held_branch = line.get("branch") if isinstance(line.get("branch"), str) and line.get("branch") else None
+            if held_branch is None or pi.get("branch") != held_branch or self.job.get("branch") != held_branch:
                 raise Refused(f"push_branch_moved intent={iid} branch={fperson._show(str(pi.get('branch')))} "
-                              f"job_branch={fperson._show(str(self.job.get('branch')))}")
+                              f"job_branch={fperson._show(str(self.job.get('branch')))} "
+                              f"held_branch={fperson._show(str(held_branch or 'none'))}")
             h = self.push_sha()
             if h != sha:
                 raise Refused(f"push_head_moved intent={iid} sha={str(sha)[:12]} head={h[:12]}")

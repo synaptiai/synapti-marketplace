@@ -2186,7 +2186,7 @@ fi
 
 # A held push (design-step E-16) is no outbox item: row 40 records it as
 # pending_intent {id <job key>-40-<k>, kind push, key [push], sha, branch}
-# and one push_held {id, sha} events line, and its PUSH_HELD line tells the
+# and one push_held {id, sha, branch} events line, and its PUSH_HELD line tells the
 # person to run `flow-factory.sh confirm <id>`. The person's commands look it
 # up by that id: confirm (T:41 person_confirm, plan 2.3), status --intent
 # (plan 2.3, read by the hook's confirm ask, references/three-tier-safety.md
@@ -2226,6 +2226,13 @@ fi
 #   PH9  the release pushes to the job's branch without comparing it with
 #        the pending intent's branch, the one the person was shown, so a
 #        job.json edited after the confirm sends the commit to another branch
+#   PH10 the branch, or the sha, the person was shown is anchored only in
+#        job.json: the push_held line records no branch, or confirm and the
+#        release compare job.json's fields only with each other, so editing
+#        both .branch and .pending_intent.branch (or .pending_intent.sha)
+#        after the confirm sends the commit where the person never saw; or a
+#        push_held line with no branch (written before the line carried one)
+#        is read as a match, not as changed
 #
 # Every expected value is written from the design-step or plan line named
 # in each scenario; none comes from the engine's output.
@@ -2247,6 +2254,15 @@ ph_confirms() {
   printf '%s' "$out"
 }
 
+# ph_unbranched — the push_held line as written before it carried the
+# branch: every push_held line of the job's events file without its branch
+# field, every other line as it is.
+ph_unbranched() {
+  jq -c 'if .type == "push_held" then del(.branch) else . end' "$PN_J/events.jsonl" > "$PN_J/events.jsonl.t" \
+    && mv "$PN_J/events.jsonl.t" "$PN_J/events.jsonl" || _e2e_result fail "ph_unbranched: the events file rewritten"
+  e2e_expect_equal 0 "$(jq -c 'select(.type == "push_held" and has("branch"))' "$PN_J/events.jsonl" | wc -l | tr -d ' ')" "ph_unbranched: push_held lines that still carry a branch"
+}
+
 if pu_run PU-H1; then
 _flow_test_begin "factory confirm: the real confirm releases a held push, then the held PR create (PU-H1)"
 PN_USER='.tiers.push = "confirm" | .tiers.prCreate = "confirm"'
@@ -2257,6 +2273,7 @@ pn_held_push
 pn_py "j = job(); pi = j.get('pending_intent') or {}
 print('parked', rows(), j['state'], pi.get('kind'), origin())"
 e2e_expect_line "parked 40 waiting_operator push absent"
+e2e_expect_equal "$PN_I $PN_H feature/issue-7-x-2" "$(jq -r 'select(.type == "push_held") | "\(.id) \(.sha) \(.branch)"' "$PN_J/events.jsonl")" "the push_held line's id, sha and branch (design-step E-16; finding r3-held-branch-both-edited)"
 ph_confirm "$PN_I"
 e2e_expect_equal 0 "$E2E_RC" "confirm <held id> exit status"
 e2e_expect_line "RAISED person_confirm job=issue-7-j1"
@@ -2322,10 +2339,12 @@ _flow_test_begin "factory confirm: a held push whose sha or id changed is refuse
 # Source: plan 2.3 (confirm refuses INTENT_CHANGED before anything is shown
 # or asked, and INTENT_NOT_PENDING=<id> pending=<id> when the job waits on
 # another intent, R68; exit 3, nothing stored); design-step E-16 (the held
-# push's sha is recorded in its push_held line).
+# push's sha is recorded in its push_held line); the review finding
+# r3-held-branch-both-edited (the line records the branch too, and a line
+# with no branch is changed, never a match).
 PN_USER='.tiers.push = "confirm"'
 pn_setup pu-h3-changed open_pr
-e2e_describe "pass 1 parks the push of H; (a) job.json's pending_intent.sha edited to B -> confirm <held id>: exit 3, INTENT_CHANGED=<id> recorded=H current=B field=sha, no prompt, nothing stored; status --intent <held id> gives the same line with exit 3, so the hook denies the confirm (a confirm whose stored command cannot be read is denied); an interactive pass lists no confirm item for it; (b) the sha back, pending_intent.id edited to issue-7-j1-40-98 -> confirm <held id>: exit 3, INTENT_NOT_PENDING=<held id> pending=issue-7-j1-40-98; (c) confirm issue-7-j1-40-97, which no push_held line or outbox item names: exit 5, FACTORY_REFUSED=intent_unknown intent=issue-7-j1-40-97 (the refusal F1's finding names; a Refused exits 5, as in PS17c)"
+e2e_describe "pass 1 parks the push of H; (a) job.json's pending_intent.sha edited to B -> confirm <held id>: exit 3, INTENT_CHANGED=<id> recorded=H current=B field=sha, no prompt, nothing stored; status --intent <held id> gives the same line with exit 3, so the hook denies the confirm (a confirm whose stored command cannot be read is denied); an interactive pass lists no confirm item for it; (b) the sha back, pending_intent.id edited to issue-7-j1-40-98 -> confirm <held id>: exit 3, INTENT_NOT_PENDING=<held id> pending=issue-7-j1-40-98; (c) confirm issue-7-j1-40-97, which no push_held line or outbox item names: exit 5, FACTORY_REFUSED=intent_unknown intent=issue-7-j1-40-97 (the refusal F1's finding names; a Refused exits 5, as in PS17c); (d) the id back, job.json's branch edited to feature/issue-7-other -> exit 3, INTENT_CHANGED=<id> recorded=feature/issue-7-x-2 current=feature/issue-7-other field=job_branch; (e) the branch back, pending_intent.branch edited to feature/issue-7-other -> the same with field=branch; (f) pending_intent.branch back, the branch deleted from the push_held line -> exit 3, INTENT_CHANGED=<id> recorded=none current=feature/issue-7-x-2 field=branch, and status --intent gives that line with exit 3; nothing stored in any case"
 pn_held_push
 pn_job ".pending_intent.sha = \"$PN_B\""
 ph_confirm "$PN_I"
@@ -2350,6 +2369,28 @@ ph_confirm issue-7-j1-40-97
 e2e_expect_equal 5 "$E2E_RC" "(c) exit status"
 e2e_expect_line "FACTORY_REFUSED=intent_unknown intent=issue-7-j1-40-97"
 e2e_expect_equal "" "$(ph_confirms)" "(c) stored person_confirm files"
+pn_job '.pending_intent.id = env.PN_I | .branch = "feature/issue-7-other"'
+ph_confirm "$PN_I"
+e2e_expect_equal 3 "$E2E_RC" "(d) exit status"
+e2e_expect_line "INTENT_CHANGED=$PN_I recorded=feature/issue-7-x-2 current=feature/issue-7-other field=job_branch"
+e2e_expect_no_out "type the job key"
+e2e_expect_equal "" "$(ph_confirms)" "(d) stored person_confirm files"
+pn_job '.branch = "feature/issue-7-x-2" | .pending_intent.branch = "feature/issue-7-other"'
+ph_confirm "$PN_I"
+e2e_expect_equal 3 "$E2E_RC" "(e) exit status"
+e2e_expect_line "INTENT_CHANGED=$PN_I recorded=feature/issue-7-x-2 current=feature/issue-7-other field=branch"
+e2e_expect_no_out "type the job key"
+e2e_expect_equal "" "$(ph_confirms)" "(e) stored person_confirm files"
+pn_job '.pending_intent.branch = "feature/issue-7-x-2"'
+ph_unbranched
+ph_confirm "$PN_I"
+e2e_expect_equal 3 "$E2E_RC" "(f) exit status"
+e2e_expect_line "INTENT_CHANGED=$PN_I recorded=none current=feature/issue-7-x-2 field=branch"
+e2e_expect_no_out "type the job key"
+e2e_expect_equal "" "$(ph_confirms)" "(f) stored person_confirm files"
+e2e_run_bin bin/flow-factory.sh status --intent "$PN_I"
+e2e_expect_equal 3 "$E2E_RC" "(f) status --intent exit status"
+e2e_expect_line "INTENT_CHANGED=$PN_I recorded=none current=feature/issue-7-x-2 field=branch"
 fe_art_state 7
 fi
 
@@ -2408,10 +2449,10 @@ if pu_run PU-H6; then
 _flow_test_begin "factory confirm: a held push changed while the prompt waits is refused under the job lock (PU-H6)"
 # Source: plan 2.3 (every check runs again under the job lock before
 # anything is written; R68) and design-step E-16 (the push_held line
-# records the sha; row 41 sends pending_intent's sha to the job's branch and
-# refuses push_branch_moved when that is not pending_intent's branch, PU-H8,
-# so what was shown must still be what is pending).
-for PH_CASE in sha id branch; do
+# records the sha and the branch; row 41 refuses push_branch_moved when the
+# job's branch or pending_intent's is not the line's, PU-H8, so what was
+# shown must still be what is pending; finding r3-held-branch-both-edited).
+for PH_CASE in sha id branch job_branch; do
   PN_USER='.tiers.push = "confirm"'
   pn_setup "pu-h6-$PH_CASE" open_pr
   pn_held_push
@@ -2425,9 +2466,13 @@ for PH_CASE in sha id branch; do
       ph_while_prompt '.pending_intent.id = "issue-7-j1-40-98"'
       PH_WANT="INTENT_NOT_PENDING=$PN_I pending=issue-7-j1-40-98" ;;
     branch)
-      e2e_describe "as case sha, but pending_intent.branch becomes feature/issue-7-other, a branch other than the one shown -> exit 3, INTENT_CHANGED=<id> recorded=H current=H field=pending_intent, nothing stored"
+      e2e_describe "as case sha, but pending_intent.branch becomes feature/issue-7-other, a branch other than the one shown and the push_held line's -> exit 3, INTENT_CHANGED=<id> recorded=feature/issue-7-x-2 current=feature/issue-7-other field=branch, nothing stored"
       ph_while_prompt '.pending_intent.branch = "feature/issue-7-other"'
-      PH_WANT="INTENT_CHANGED=$PN_I recorded=$PN_H current=$PN_H field=pending_intent" ;;
+      PH_WANT="INTENT_CHANGED=$PN_I recorded=feature/issue-7-x-2 current=feature/issue-7-other field=branch" ;;
+    job_branch)
+      e2e_describe "as case sha, but job.json's branch becomes feature/issue-7-other while pending_intent.branch stays the one shown -> exit 3, INTENT_CHANGED=<id> recorded=feature/issue-7-x-2 current=feature/issue-7-other field=job_branch, nothing stored"
+      ph_while_prompt '.branch = "feature/issue-7-other"'
+      PH_WANT="INTENT_CHANGED=$PN_I recorded=feature/issue-7-x-2 current=feature/issue-7-other field=job_branch" ;;
   esac
   e2e_expect_equal no "$PH_EARLY" "$PH_CASE: confirm had ended before the edit"
   e2e_expect_equal 3 "$E2E_RC" "$PH_CASE: confirm exit status"
@@ -2509,32 +2554,60 @@ done
 fi
 
 if pu_run PU-H8; then
-_flow_test_begin "factory next: a confirmed held push whose job branch was edited is refused push_branch_moved and stays held (PU-H8)"
-# Source: the review finding held-branch-shown-not-pushed (the person is
+_flow_test_begin "factory next: a confirmed held push whose branch or sha was edited, or whose push_held line has no branch, is refused and stays held (PU-H8)"
+# Source: the review findings held-branch-shown-not-pushed (the person is
 # shown, and confirm compares, pending_intent.branch; the release must push
-# to that branch and refuse when job.json's branch is another, so the push
-# stays held and the person sees why); design-step E-16 (a release that is
-# refused keeps the push held, as push_head_moved does in PU-N13); PU-N10
-# for the control (rows 40 41 21, the job in gate, the branch H).
-for PH_CASE in moved same; do
+# to that branch and refuse when job.json's branch is another) and
+# r3-held-branch-both-edited (the branch is anchored to the push_held line,
+# as the sha is: the release refuses push_branch_moved when job.json's
+# branch or pending_intent's is not the line's, and a line with no branch is
+# refused, never a pass); design-step E-16 (a release that is refused keeps
+# the push held, as push_head_moved does in PU-N13; the push_held line
+# records the sha, so a pending sha that is not the line's is refused,
+# push_sha_moved); PU-N10 for the control (rows 40 41 21, the job in gate,
+# the branch H). Every refused line is written out whole below, its fields
+# in the order branch (pending_intent's), job_branch (job.json's),
+# held_branch (the push_held line's, none when it has none).
+for PH_CASE in moved pending both unbranched sha same; do
   PN_USER='.tiers.push = "confirm" | .tiers.prCreate = "autonomous"'
   pn_setup "pu-h8-$PH_CASE" open_pr
   pn_held_push
   pn_confirm "$PN_I"
+  PH_LINE="EFFECT_FAILED job=issue-7-j1 row=41 push_branch_moved intent=$PN_I"
+  PH_PI_BRANCH=feature/issue-7-x-2
+  PH_PI_SHA="<H>"
   case "$PH_CASE" in
     moved)
-      e2e_describe "pass 1 parks the push of H to feature/issue-7-x-2; a stored confirm of it; job.json's branch then edited to feature/issue-7-other; pass 2 -> EFFECT_FAILED ... row=41 push_branch_moved intent=<held id> branch=feature/issue-7-x-2 job_branch=feature/issue-7-other, the job still waiting_operator holding the push of H to feature/issue-7-x-2, nothing on either branch of the bare origin"
-      pn_job '.branch = "feature/issue-7-other"' ;;
+      e2e_describe "pass 1 parks the push of H to feature/issue-7-x-2; a stored confirm of it; job.json's branch then edited to feature/issue-7-other; pass 2 -> EFFECT_FAILED ... row=41 push_branch_moved intent=<held id> branch=feature/issue-7-x-2 job_branch=feature/issue-7-other held_branch=feature/issue-7-x-2, the job still waiting_operator holding the push of H to feature/issue-7-x-2, nothing on either branch of the bare origin"
+      pn_job '.branch = "feature/issue-7-other"'
+      PH_LINE="$PH_LINE branch=feature/issue-7-x-2 job_branch=feature/issue-7-other held_branch=feature/issue-7-x-2" ;;
+    pending)
+      e2e_describe "as case moved, but only pending_intent.branch edited to feature/issue-7-other -> push_branch_moved ... branch=feature/issue-7-other job_branch=feature/issue-7-x-2 held_branch=feature/issue-7-x-2, still held, nothing on either branch"
+      pn_job '.pending_intent.branch = "feature/issue-7-other"'
+      PH_PI_BRANCH=feature/issue-7-other
+      PH_LINE="$PH_LINE branch=feature/issue-7-other job_branch=feature/issue-7-x-2 held_branch=feature/issue-7-x-2" ;;
+    both)
+      e2e_describe "the finding's input: as case moved, but job.json's branch and pending_intent.branch both edited to feature/issue-7-other, so they agree with each other and not with the push_held line -> push_branch_moved ... branch=feature/issue-7-other job_branch=feature/issue-7-other held_branch=feature/issue-7-x-2, still held, nothing on either branch"
+      pn_job '.branch = "feature/issue-7-other" | .pending_intent.branch = "feature/issue-7-other"'
+      PH_PI_BRANCH=feature/issue-7-other
+      PH_LINE="$PH_LINE branch=feature/issue-7-other job_branch=feature/issue-7-other held_branch=feature/issue-7-x-2" ;;
+    unbranched)
+      e2e_describe "job.json left as it is, the branch deleted from the push_held line (a line written before it carried one) -> push_branch_moved ... branch=feature/issue-7-x-2 job_branch=feature/issue-7-x-2 held_branch=none, still held (the person holds it again), nothing on either branch"
+      ph_unbranched
+      PH_LINE="$PH_LINE branch=feature/issue-7-x-2 job_branch=feature/issue-7-x-2 held_branch=none" ;;
+    sha)
+      e2e_describe "job.json's branches left as they are, pending_intent.sha edited to B -> EFFECT_FAILED ... row=41 push_sha_moved intent=<held id> sha=B held_sha=H (checked before the clone HEAD), still held, nothing on either branch"
+      pn_job ".pending_intent.sha = \"$PN_B\""
+      PH_PI_SHA="<B>"
+      PH_LINE="EFFECT_FAILED job=issue-7-j1 row=41 push_sha_moved intent=$PN_I sha=$PN_B held_sha=$PN_H" ;;
     same)
-      e2e_describe "control: as case moved with job.json's branch left as it is; pass 2 -> no push_branch_moved line, rows 40 41 21, gate, H on feature/issue-7-x-2, nothing on feature/issue-7-other" ;;
+      e2e_describe "control: as case moved with job.json and the push_held line left as they are; pass 2 -> no push_branch_moved or push_sha_moved line, rows 40 41 21, gate, H on feature/issue-7-x-2, nothing on feature/issue-7-other" ;;
   esac
   pn_next
   e2e_expect_equal 0 "$E2E_RC" "$PH_CASE: pass 2 exit status ($E2E_ERR)"
-  PH_LINE="EFFECT_FAILED job=issue-7-j1 row=41 push_branch_moved intent=$PN_I branch=feature/issue-7-x-2 job_branch=feature/issue-7-other"
-  PH_N=$(printf '%s\n' "$E2E_OUT" | grep -cF "push_branch_moved")
   case "$PH_CASE" in
-    moved) e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -cF "$PH_LINE")" "moved: the push_branch_moved line" ;;
-    same) e2e_expect_equal 0 "$PH_N" "same: push_branch_moved lines" ;;
+    same) e2e_expect_equal 0 "$(printf '%s\n' "$E2E_OUT" | grep -cE "push_(branch|sha)_moved")" "same: push_branch_moved and push_sha_moved lines" ;;
+    *) e2e_expect_equal "$PH_LINE" "$(printf '%s\n' "$E2E_OUT" | grep -E "push_(branch|sha)_moved" | jq -r '.status // empty' 2>/dev/null)" "$PH_CASE: the refused status line, whole" ;;
   esac
   pn_py "def at(b):
     r = subprocess.run(['/usr/bin/env', 'git', '--git-dir', ORIGIN, 'rev-parse', '-q', '--verify', 'refs/heads/' + b],
@@ -2543,8 +2616,8 @@ for PH_CASE in moved same; do
 j = job(); pi = j.get('pending_intent') or {}
 print('result', rows(), j['state'], pi.get('kind'), shown(pi.get('sha')), pi.get('branch'), at('feature/issue-7-x-2'), at('feature/issue-7-other'))"
   case "$PH_CASE" in
-    moved) e2e_expect_line "result 40 waiting_operator push <H> feature/issue-7-x-2 absent absent" ;;
     same) e2e_expect_line "result 40 41 21 gate None None None <H> absent" ;;
+    *) e2e_expect_line "result 40 waiting_operator push $PH_PI_SHA $PH_PI_BRANCH absent absent" ;;
   esac
   fe_art_state 7
 done
