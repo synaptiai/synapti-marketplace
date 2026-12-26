@@ -23,12 +23,12 @@
   },
   "state_dirs": {
     "a": {
-      "job_folders": "~/.local/state/flow-factory/local_main-84b3222926fb/jobs/issue-1/state",
-      "worker_env": "~/.local/state/flow-factory/local_main-84b3222926fb/jobs/issue-1/state"
+      "job_folders": "~/.local/state/flow-factory/local_main-33748c999010/jobs/issue-1/state",
+      "worker_env": "~/.local/state/flow-factory/local_main-33748c999010/jobs/issue-1/state"
     },
     "b": {
-      "job_folders": "~/.local/state/flow-factory/local_main-84b3222926fb/jobs/issue-2/state",
-      "worker_env": "~/.local/state/flow-factory/local_main-84b3222926fb/jobs/issue-2/state"
+      "job_folders": "~/.local/state/flow-factory/local_main-33748c999010/jobs/issue-2/state",
+      "worker_env": "~/.local/state/flow-factory/local_main-33748c999010/jobs/issue-2/state"
     }
   }
 }

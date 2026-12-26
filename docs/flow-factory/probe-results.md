@@ -1,12 +1,13 @@
 # Factory probe results
 
-These are the results of the go/no-go probes for every platform behaviour the factory depends on. They ran on one Mac (macOS, Apple silicon) between 2026-11-15 and 2026-12-03. Every `claude -p` run used Claude Opus 5.5 (`claude-opus-5-5`); the probes name the model because Claude Code's own default changes between releases. The full record is in `probes.json` in this folder, with the evidence for each probe under `evidence/`.
+These are the results of the go/no-go probes for every platform behaviour the factory depends on. They ran on one Mac (macOS, Apple silicon) between 2026-11-15 and 2026-12-03; phase 1e ran the environment group again on 2026-12-26 (rows marked 1e). Every `claude -p` run used Claude Opus 5.5 (`claude-opus-5-5`); the probes name the model because Claude Code's own default changes between releases. The full record is in `probes.json` in this folder, with the evidence for each probe under `evidence/`.
 
 ## What the results ran against
 
 | Group | Probes | Ran | Claude Code | gh | git | Other |
 |---|---|---|---|---|---|---|
 | Environment | P3, P7, P11, P15 | 2026-12-03 | 2.1.333 | 2.101.0 | 2.55.0 | Python 3.14.7 |
+| Environment (1e) | P3, P7, P11, P15 | 2026-12-26 | 2.1.354 | 2.106.1 | 2.56.1 | Python 3.14.7 (pyenv); plugin code of commit 4e6c7941 |
 | Environment, launchd | P13 | 2026-11-15 | 2.1.325 | 2.101.0 | 2.55.0 | ran from a launchd agent |
 | Platform | P1, P2, P4, P5, P10, P16 | 2026-12-03 | 2.1.333 | 2.101.0 | 2.55.0 | |
 | GitHub writes | P3 (sandbox parts), P6 | 2026-11-15 | 2.1.325 | 2.101.0 | 2.55.0 | sandbox danielbentes/flow-factory-sandbox |
@@ -41,6 +42,7 @@ P16's runs ran inside Claude Code's sandbox with the worker settings the 1c laun
 | P13 | The factory works when started by launchd | deferred on one part | Every check passed under launchd on 2.1.325, including a `claude -p` run. Refusing runs from a launch context that does not match was not run live on the 1c scheduled runner: it moves to #361. |
 | P14 | A worker waits for a person's answer and continues in the same run | deferred on one part | The stand-in worker got the answer at its sixth poll and finished without a relaunch, at about $0.14 per 30 minutes against a $1 limit. The real `await` was not run live on 1c: it moves to #361. |
 | P15 | Git config planted in a job's clone is caught before the engine runs git there | deferred to 1e on two parts | Every planted key was found before git ran in the clone. A worker's git config in the job clone left the main checkout's config unchanged, and the clone still read every object after the main checkout ran `git gc --prune=now`. The engine checks that use this, and the check that a moved origin ref changes nothing the gate reads, are built in 1e. |
+| P15 (1e, 2026-12-26) | The same, with the engine checks built in 1e | **go** | For each of the seven planted keys the engine's prelaunch check and its push gave a `clone_config` finding naming the key, and its gate failed with `clone_config_changed` naming it; no fsmonitor marker was written and the origin's refs did not change (`engine_check`). After the job clone's `refs/remotes/origin/main` was moved to a commit with other gate settings, the gate took its base, settings and merge base from the main checkout's ref, and the protected check found nothing (`moved_ref`). Not a stand-in. P3, P7 and P11 were run again in the same group and are go. |
 | P16 | Workers run in Claude Code's sandbox | **go** | Inside the sandbox, the person's GitHub token could not be read through gh, the macOS Keychain, git's credential helper or the environment, and gh used the read-only worker token. Writes outside the clone, into another job's folder and to `/tmp`, and connections to other hosts were refused; a commit in the clone and api.github.com worked. Neither of the repository's own settings files widened the sandbox, and file tools were refused on all 17 denied paths. A worker does not start when the sandbox cannot start. |
 
 ## Points the next phases must handle

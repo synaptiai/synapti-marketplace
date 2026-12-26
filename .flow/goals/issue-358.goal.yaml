@@ -135,12 +135,12 @@ objective:
   - id: AC13
     text: 'P15 engine_check: the engine''s prelaunch check, gate and push catch every
       planted clone config key before the engine runs git in the clone, and P15 is
-      recorded go, not a stand-in, at commit C15_UNSET.'
+      recorded go, not a stand-in, at commit 4e6c79416c0b597749c796f0056e7848b459e908.'
     verification_command: GA_ONLY="GA-V4 GA-G13" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-gate.test.sh
       && P5_ONLY="P5-15a P5-15b P5-15d P5-15e" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-probe-5.test.sh
-      && git diff --quiet C15_UNSET HEAD -- plugins/flow/bin plugins/flow/commands
+      && git diff --quiet 4e6c79416c0b597749c796f0056e7848b459e908 HEAD -- plugins/flow/bin plugins/flow/commands
       plugins/flow/hooks plugins/flow/skills plugins/flow/templates && t=$(for d in
-      bin commands hooks skills templates; do git rev-parse C15_UNSET:plugins/flow/$d;
+      bin commands hooks skills templates; do git rev-parse 4e6c79416c0b597749c796f0056e7848b459e908:plugins/flow/$d;
       done | shasum -a 256 | cut -c1-64) && e=$(jq -r .probes.P15.evidence docs/flow-factory/probes.json)
       && jq -e --arg t "$t" '.plugin_tree == $t' "$e/facts.json" && jq -e '.probes.P15
       | .result == "go" and .stand_in == false and .parts.engine_check.result == "go"'
@@ -150,10 +150,10 @@ objective:
     evidence_ref: null
   - id: AC14
     text: 'P15 moved_ref: a moved refs/remotes/origin/<base> in a job''s clone changes
-      nothing the gate reads, recorded go at commit C15_UNSET.'
+      nothing the gate reads, recorded go at commit 4e6c79416c0b597749c796f0056e7848b459e908.'
     verification_command: GA_ONLY="GA-V1 GA-V6 GA-G4 GA-G22" plugins/flow/tests/run.sh
       plugins/flow/tests/e2e-factory-gate.test.sh && P5_ONLY="P5-15c P5-FB1" plugins/flow/tests/run.sh
-      plugins/flow/tests/e2e-factory-probe-5.test.sh && git diff --quiet C15_UNSET
+      plugins/flow/tests/e2e-factory-probe-5.test.sh && git diff --quiet 4e6c79416c0b597749c796f0056e7848b459e908
       HEAD -- plugins/flow/bin plugins/flow/commands plugins/flow/hooks plugins/flow/skills
       plugins/flow/templates && jq -e '.probes.P15 | .result == "go" and .parts.moved_ref.result
       == "go"' docs/flow-factory/probes.json
