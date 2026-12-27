@@ -934,6 +934,24 @@ artifacts:
   - then closes the PR and deletes the branch (the delete cannot be undone); restamps
     the platform group.
   question_id: q-20261227T013319Z-0c4e7e
+- type: escalation-asked
+  captured_at: '2026-12-27T09:51:43Z'
+  question_id: q-20261227T095143Z-b7ad0f
+  blocking: 'yes'
+  class: permission
+  command: flow:start
+  situation:
+  - 'R3 (P1) ran twice at 144bfa00 and printed not_run with cap_usd 48 and spent 44.516995:
+    the cap raise to 55 has not reached the live record'
+  - so P1's 6.90 USD reservation does not fit. Nothing was spent
+- type: escalation-resolved
+  captured_at: '2026-12-27T09:52:43Z'
+  escalation_field: options
+  outcome:
+  - The lead runs the shown cap-raise command once
+  - writing only spend.cap_usd=55 in the main checkout's factory record
+  - then runs P1
+  question_id: q-20261227T095143Z-b7ad0f
 ---
 
 ## Design
