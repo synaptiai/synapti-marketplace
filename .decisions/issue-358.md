@@ -984,6 +984,11 @@ artifacts:
   escalation_field: options
   outcome: Post both as shown
   question_id: q-20261227T133916Z-db506c
+- type: goal-evaluation
+  captured_at: '2026-12-27T14:32:34Z'
+  goal_id: issue-358
+  result: active
+  reason: resumed after review and probe runs
 ---
 
 ## Design
