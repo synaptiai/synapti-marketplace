@@ -913,6 +913,27 @@ artifacts:
   - a marker comment
   - gh pr ready and its undo). No model cost.
   question_id: q-20261226T223325Z-2c98d4
+- type: escalation-asked
+  captured_at: '2026-12-27T01:33:20Z'
+  question_id: q-20261227T013319Z-0c4e7e
+  blocking: 'yes'
+  class: permission
+  command: flow:start
+  situation:
+  - R1 and R2 are done and pushed (85465db5). R3 runs probe --platform --only P1
+  - which reserves 6.90 USD; the live cap is 48 USD with 44.516995 spent
+  - so the cap must go to 55 first
+  - by a command the use
+- type: escalation-resolved
+  captured_at: '2026-12-27T09:50:59Z'
+  escalation_field: options
+  outcome:
+  - Raise the cap to 55 (user runs the shown command)
+  - 'then run P1 now from the outside worktree: engine pushes a branch and opens a
+    draft PR in the sandbox'
+  - then closes the PR and deletes the branch (the delete cannot be undone); restamps
+    the platform group.
+  question_id: q-20261227T013319Z-0c4e7e
 ---
 
 ## Design
