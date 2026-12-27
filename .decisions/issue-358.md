@@ -1016,6 +1016,24 @@ artifacts:
   escalation_field: options
   outcome: Confirm achieved
   question_id: q-20261227T160341Z-004778
+- type: escalation-asked
+  captured_at: '2026-12-27T18:52:46Z'
+  question_id: q-20261227T185246Z-0ba9ea
+  blocking: 'yes'
+  class: permission
+  command: flow:merge
+  situation:
+  - 'PR #389 in synaptiai/synapti-marketplace: 42 checks passed'
+  - 0 failed (Proof skipped); mergeable
+  - no conflicts; finding ledger ok; goal issue-358 achieved; no approving review;
+    main requires no checks.
+- type: escalation-resolved
+  captured_at: '2026-12-27T19:26:53Z'
+  escalation_field: options
+  outcome:
+  - Fix the body
+  - then squash merge and delete the branch
+  question_id: q-20261227T185246Z-0ba9ea
 ---
 
 ## Design
