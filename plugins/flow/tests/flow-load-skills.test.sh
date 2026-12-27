@@ -176,7 +176,7 @@ SCANNED=0
 for FILE in "$SKILLS_DIR"/*/SKILL.md; do
   NAME=$(basename "$(dirname "$FILE")")
   FM=$(awk 'NR==1 && /^---$/ {fm=1; next} fm==1 { if (/^---$/) exit; print }' "$FILE")
-  printf '%s\n' "$FM" | grep -qE '^(context:[[:space:]]*fork|agent:[[:space:]]*[^[:space:]])' || continue
+  printf '%s\n' "$FM" | grep -E '^(context:[[:space:]]*fork|agent:[[:space:]]*[^[:space:]])' >/dev/null || continue
   SCANNED=$((SCANNED + 1))
   FIRST_H2=$(awk 'BEGIN{fm=0} NR==1 && /^---$/ {fm=1; next} fm==1 { if (/^---$/) {fm=2}; next } /^## / {print; exit}' "$FILE")
   if [ "$FIRST_H2" != "## Contract" ]; then

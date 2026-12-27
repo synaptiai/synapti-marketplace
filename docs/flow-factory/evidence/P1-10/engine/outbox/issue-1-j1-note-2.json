@@ -1,0 +1,27 @@
+{
+ "argv": [
+  "gh",
+  "api",
+  "--method",
+  "PATCH",
+  "repos/danielbentes/flow-factory-sandbox/pulls/5",
+  "-f",
+  "state=closed"
+ ],
+ "blocking": false,
+ "body_file": null,
+ "effect": {
+  "pr": 5
+ },
+ "id": "issue-1-j1-note-2",
+ "job": "issue-1-j1",
+ "key": [
+  "issueUpdate"
+ ],
+ "kind": "pr_close",
+ "ref": null,
+ "row": null,
+ "sha256": "3aeca5a826eaa4c08c0ca934c3ceca5be62db24bad96c2636df26e5d4fee8b79",
+ "state_at_write": "open_pr",
+ "status": "sent"
+}

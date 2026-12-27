@@ -51,7 +51,7 @@ PROJ="$BASE/proj"; mkdir -p "$PROJ"
 mkdir -p "$BASE/home/.claude/projects"          # first root: exists, holds nothing
 _ls_seed "$BASE/home/.claude-work/projects" "$PROJ"   # second root: holds the transcript
 OUT=$(HOME="$BASE/home" "$MINER" --project-dir "$PROJ" --format markdown 2>/dev/null)
-if printf '%s' "$OUT" | grep -q 'TRANSCRIPT_DIR_STATE=ok'; then
+if printf '%s' "$OUT" | grep 'TRANSCRIPT_DIR_STATE=ok' >/dev/null; then
   _flow_assert_pass "the second root is probed, not just the first"
 else
   _flow_assert_fail "the transcript under .claude-work was not found:
@@ -73,13 +73,13 @@ mkdir -p "$BASE1B/home/.claude/projects/$SLUG1B/memory"   # exists, no .jsonl
 _ls_seed "$BASE1B/home/.claude-work/projects" "$PROJ1B"
 OUT=$(HOME="$BASE1B/home" "$MINER" --project-dir "$PROJ1B" --format markdown 2>/dev/null)
 assert_contains "TRANSCRIPT_DIR_STATE=ok" "$OUT" "the transcripts are found"
-if printf '%s' "$OUT" | grep -q '\.claude-work/projects'; then
+if printf '%s' "$OUT" | grep '\.claude-work/projects' >/dev/null; then
   _flow_assert_pass "the root holding transcripts wins over one that merely exists"
 else
   _flow_assert_fail "picked a root with no transcripts in it:
 $OUT"
 fi
-if printf '%s' "$OUT" | grep -q 'SESSION_COUNT=0'; then
+if printf '%s' "$OUT" | grep 'SESSION_COUNT=0' >/dev/null; then
   _flow_assert_fail "reported zero sessions while a root held transcripts — the silent-loss shape"
 else
   _flow_assert_pass "sessions are counted"
@@ -102,7 +102,7 @@ _ls_seed "$BASE2/home/.claude/projects" "$PROJ2"
 _ls_seed "$BASE2/home/.claude-work/projects" "$PROJ2"
 OUT=$(HOME="$BASE2/home" "$MINER" --project-dir "$PROJ2" --format markdown 2>/dev/null)
 assert_contains "/.claude/projects/" "$OUT" "the first matching root is used"
-if printf '%s' "$OUT" | grep -q '\.claude-work'; then
+if printf '%s' "$OUT" | grep '\.claude-work' >/dev/null; then
   _flow_assert_fail "the second root was used while the first matched"
 else
   _flow_assert_pass "the second root is not consulted once the first matches"
@@ -138,7 +138,7 @@ BASE5=$(_ls_tmp)
 ERRF5="$BASE5/err"
 OUT=$("$MINER" --transcript-dir "$BASE5/nope" --format markdown 2>"$ERRF5")
 assert_contains "transcript dir not found" "$(cat "$ERRF5")" "the caller named it, so the message names it back"
-if printf '%s' "$(cat "$ERRF5")" | grep -q "any known root"; then
+if printf '%s' "$(cat "$ERRF5")" | grep "any known root" >/dev/null; then
   _flow_assert_fail "the roots-list wording leaked into the explicit-override case"
 else
   _flow_assert_pass "the roots-list wording is not used when no roots were searched"
@@ -183,10 +183,10 @@ RC=$?
 # accepted rc=2, which meant it passed both when the walk-up worked and when it
 # was broken — including the worktree case, where requiring a .git DIRECTORY
 # rejected a legitimate checkout.
-if printf '%s' "$OUT" | grep -q "$CONS/plugins/flow"; then
+if printf '%s' "$OUT" | grep "$CONS/plugins/flow" >/dev/null; then
   _flow_assert_fail "the promotion targeted the consuming project:
 $OUT"
-elif [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -q "$REPO_ROOT/plugins/flow/skills/learned"; then
+elif [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep "$REPO_ROOT/plugins/flow/skills/learned" >/dev/null; then
   _flow_assert_pass "it resolved to the flow checkout holding the script"
 else
   _flow_assert_fail "expected exit 0 targeting $REPO_ROOT, got exit $RC:
@@ -195,7 +195,7 @@ fi
 
 _flow_test_begin "the dry run says which checkout it resolved and how"
 OUT=$( cd "$CONS" && "$PROMOTER" --proposal "$PROPOSAL_FIXTURE" --dry-run 2>&1 )
-if printf '%s' "$OUT" | grep -q "flow checkout:"; then
+if printf '%s' "$OUT" | grep "flow checkout:" >/dev/null; then
   _flow_assert_pass "the resolved checkout is printed"
 else
   _flow_assert_fail "a dry run that does not name its target cannot answer the question it is asked:
@@ -214,7 +214,7 @@ OUT=$( cd "$CONS" && FLOW_REPO_ROOT="$REPO_ROOT" "$PROMOTER" --proposal "$PROPOS
 assert_contains "FLOW_REPO_ROOT" "$OUT" "an explicit root is reported as the source"
 OUT=$( cd "$CONS" && FLOW_REPO_ROOT="$CONS" "$PROMOTER" --proposal "$PROPOSAL_FIXTURE" --dry-run 2>&1 )
 RC=$?
-if [ "$RC" -eq 2 ] && printf '%s' "$OUT" | grep -q "not a flow checkout"; then
+if [ "$RC" -eq 2 ] && printf '%s' "$OUT" | grep "not a flow checkout" >/dev/null; then
   _flow_assert_pass "a FLOW_REPO_ROOT that is not a flow checkout is refused"
 else
   _flow_assert_fail "an invalid FLOW_REPO_ROOT was accepted (exit $RC):
@@ -227,7 +227,7 @@ cp -R "$REPO_ROOT/plugins/flow/bin" "$ISO/bin" 2>/dev/null
 _ls_consumer "$ISO"
 OUT=$( cd "$ISO" && "$ISO/bin/promote-proposal.sh" --proposal "$PROPOSAL_FIXTURE" --dry-run 2>&1 )
 RC=$?
-if [ "$RC" -eq 2 ] && printf '%s' "$OUT" | grep -q "could not find a flow checkout"; then
+if [ "$RC" -eq 2 ] && printf '%s' "$OUT" | grep "could not find a flow checkout" >/dev/null; then
   _flow_assert_pass "exit 2 with the reason, rather than writing somewhere wrong"
 else
   _flow_assert_fail "expected a refusal with exit 2, got $RC:

@@ -225,7 +225,7 @@ _unsourced() {
       file=${hit%%:*}; text=${hit#*:}; text=${text#*:}
       class=$(printf '%s' "$text" | grep -o '\[ask: [a-z]*\]' | head -1 | sed 's/\[ask: \(.*\)\]/\1/')
       case "$class" in decision|permission) ;; *) continue ;; esac
-      printf '%s' "$text" | grep -q "flow:$class" && continue
+      printf '%s' "$text" | grep "flow:$class" >/dev/null && continue
       grep -q '^Which questions reach the person .*{"source": "flow:decision"}.*{"source": "flow:permission"}' "$1/$file" && continue
       printf '%s\n' "$hit"
     done

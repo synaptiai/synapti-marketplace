@@ -996,7 +996,7 @@ printf '%s\n' "PR_DECISION_COUNT=$PD_N"
 # PR_DECISIONS_END
 ```
 
-`PR_FACTORY_OUT` is step 9 in factory mode: it writes the pull request text for the factory, which opens the pull request itself. Set `PR_TITLE` to the title and `PR_BODY_FILE` to the body file step 8 wrote and checked. With no factory job it prints `PR_FACTORY_OUT: not_factory_mode` and does nothing. It refuses a body that holds an attribution line (`PR_FACTORY_OUT_REFUSED=attribution_line`, each such line printed after `PR_FACTORY_OUT_ATTRIBUTION_LINE=`): a `Co-Authored-By:` trailer that names Claude or an `anthropic.com` address, a `Claude-Session:` trailer, the Claude Code `Generated with` footer as a whole line, or a line that is only a Claude session URL. A human `Co-authored-by:` trailer is not one. Write the body again without those lines and run the step again.
+`PR_FACTORY_OUT` is step 9 in factory mode: it writes the pull request text for the factory, which opens the pull request itself. Set `PR_TITLE` to the title and `PR_BODY_FILE` to the body file step 8 wrote and checked. With no factory job it prints `PR_FACTORY_OUT: not_factory_mode` and does nothing. It refuses a title that is an attribution line, or a body that holds one (`PR_FACTORY_OUT_REFUSED=attribution_line`, each such line printed after `PR_FACTORY_OUT_ATTRIBUTION_LINE=`): a `Co-Authored-By:` trailer that names Claude or an `anthropic.com` address, a `Claude-Session:` trailer, the Claude Code `Generated with` footer as a whole line, or a line that is only a Claude session URL. A human `Co-authored-by:` trailer is not one. Write the title or the body again without those lines and run the step again. The factory posts the title and body after cleaning them (each backtick escaped, each @mention put in a code span, each block opener such as `<details>` or a `~~~` fence broken, each closing reference to another issue broken, so `Fixes #9` becomes `Fixes &#35;9`), and the block checks the cleaned lengths with `bin/flow-pr-text-length.sh`: it refuses a title longer than 256 characters after cleaning (`PR_FACTORY_OUT_REFUSED=title`), a body whose cleaned length plus 512 characters (kept for the factory's own lines) passes 65,536 (`PR_FACTORY_OUT_REFUSED=too_large`), and stops with `PR_FACTORY_OUT_REFUSED=length_filter` when the length check does not run or prints something else. Shorten the title or the body and run the step again.
 
 ```bash
 # PR_FACTORY_OUT_BEGIN
@@ -1006,14 +1006,21 @@ printf '%s\n' "PR_DECISION_COUNT=$PD_N"
 # without trailing blank lines. Refuses, with PR_FACTORY_OUT_REFUSED=<what>
 # and exit 1, a title that is blank, not UTF-8, longer than 256 characters
 # or holds a control character; a body file that is missing, a link or not
-# UTF-8; a body that holds a line the factory engine's attribution rule
-# names (attribution_line, each such line printed first as
+# UTF-8; a title, or a line of the body, that the factory engine's
+# attribution rule names (attribution_line, each such line printed first as
 # PR_FACTORY_OUT_ATTRIBUTION_LINE=<line>; the rule is
 # bin/flow-attribution-lines.sh: a Co-Authored-By trailer that names Claude
 # or an anthropic.com address, a Claude-Session trailer, the Claude Code
 # footer as the whole line, a line that is only a session URL); a body with
-# no non-blank line or no "Closes #<issue>"; a file over 65536 bytes; and
-# stops with attribution_filter when the checker fails (python3 missing).
+# no non-blank line or no "Closes #<issue>"; a file over 65536 bytes; a
+# title whose length after the engine's cleaning passes 256 characters
+# (title) or a body whose cleaned length plus 512 passes 65536 characters
+# (too_large), both counted by bin/flow-pr-text-length.sh with the job's
+# issue number and no repository, so every owner/repo#K counts as another
+# issue's and the count is never below the launcher's; and stops with
+# attribution_filter when the checker fails (python3 missing) and with
+# length_filter when the length helper exits non-zero or prints anything
+# but its two lines.
 # A refusal leaves no out/pr.md, so an earlier one is never read as this
 # one.
 FLOW_ROOT="$(__fr="${CLAUDE_PLUGIN_ROOT:-}";[ -x "$__fr/bin/cascade-resolve.sh" ]||__fr=$({ printf '%s\n' plugins/flow;ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/synapti-marketplace/flow/*/ 2>/dev/null|sort -Vr;printf '%s\n' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/marketplaces/synapti-marketplace/plugins/flow"; }|while read -r __p;do [ -x "${__p%/}/bin/cascade-resolve.sh" ]&&{ printf '%s\n' "${__p%/}";break;};done);printf '%s\n' "$__fr")"
@@ -1048,12 +1055,13 @@ if [ -z "$PF_WHY" ]; then
 fi
 if [ -z "$PF_WHY" ]; then
   # Each CR LF and each lone CR becomes an LF first, so the checker sees the
-  # lines the engine's check sees. The checker's own exit status: 0 none,
-  # 1 the lines it printed, anything else a checker that did not run.
+  # lines the engine's check sees. The checker reads the title, then the
+  # body, as the launcher checks both. Its own exit status: 0 none, 1 the
+  # lines it printed, anything else a checker that did not run.
   PF_BODY=$(LC_ALL=C awk '{ sub(/\r$/, ""); gsub(/\r/, "\n"); print }' < "$PR_BODY_FILE") || PF_WHY=body_file
 fi
 if [ -z "$PF_WHY" ]; then
-  PF_FOUND=$(printf '%s\n' "$PF_BODY" | "$FLOW_ROOT/bin/flow-attribution-lines.sh" --check)
+  PF_FOUND=$({ printf '%s\n' "$PR_TITLE"; printf '%s\n' "$PF_BODY"; } | "$FLOW_ROOT/bin/flow-attribution-lines.sh" --check)
   case $? in
     0) ;;
     1) if [ -n "$PF_FOUND" ]; then
@@ -1064,6 +1072,24 @@ if [ -z "$PF_WHY" ]; then
        fi ;;
     *) PF_WHY=attribution_filter ;;
   esac
+fi
+if [ -z "$PF_WHY" ]; then
+  # The lengths the factory counts: the title and the body as out/pr.md will
+  # hold them (lines 4 onward, trailing blank lines left out), each cleaned.
+  PF_TT=$(mktemp "${TMPDIR:-/tmp}/flow-pr-title.XXXXXX" 2>/dev/null) || PF_WHY=length_filter
+  [ -n "$PF_WHY" ] || printf '%s' "$PR_TITLE" > "$PF_TT" || PF_WHY=length_filter
+  if [ -z "$PF_WHY" ]; then
+    PF_LEN=$(printf '%s\n' "$PF_BODY" | awk '{ n++; line[n] = $(0) } END { while (n > 0 && line[n] ~ /^[[:space:]]*$/) n--; for (i = 1; i <= n; i++) print line[i] }' \
+      | "$FLOW_ROOT/bin/flow-pr-text-length.sh" --issue "${FLOW_FACTORY_ISSUE:-}" --title-file "$PF_TT")
+    PF_LRC=$?
+    rm -f -- "$PF_TT"
+    PF_TLEN=$(printf '%s\n' "$PF_LEN" | sed -n '1s/^title=\([0-9][0-9]*\)$/\1/p')
+    PF_BLEN=$(printf '%s\n' "$PF_LEN" | sed -n '2s/^body=\([0-9][0-9]*\)$/\1/p')
+    if [ "$PF_LRC" -ne 0 ] || [ -z "$PF_TLEN" ] || [ -z "$PF_BLEN" ] || [ "$(printf '%s\n' "$PF_LEN" | wc -l | tr -d ' ')" -ne 2 ]; then PF_WHY=length_filter
+    elif [ "$PF_TLEN" -gt 256 ]; then PF_WHY=title
+    elif [ $((PF_BLEN + 512)) -gt 65536 ]; then PF_WHY=too_large
+    fi
+  fi
 fi
 if [ -z "$PF_WHY" ]; then
   PF_TMP=$(mktemp "$FLOW_FACTORY_IO/out/.pr.md.XXXXXX" 2>/dev/null) || PF_WHY=out_unwritable

@@ -35,7 +35,7 @@ if [ "$WF_HAVE_YAML" = 0 ]; then
 else
   WF_CHECK=$(python3 "$REPO_ROOT/plugins/flow/tests/lib/flow-workflow-check.py" "$WF" 2>&1)
   WF_LINUX_N=$(printf '%s\n' "$WF_CHECK" | sed -n 's/^LINUX_N=\([0-9][0-9]*\)$/\1/p')
-  if printf '%s\n' "$WF_CHECK" | grep -q '^OK '; then
+  if printf '%s\n' "$WF_CHECK" | grep '^OK ' >/dev/null; then
     _flow_assert_pass "the workflow holds: $(printf '%s\n' "$WF_CHECK" | sed -n 's/^OK //p')"
   else
     _flow_assert_fail "flow-tests.yml: $(printf '%s\n' "$WF_CHECK" | grep -v '^LINUX_N=' | tr '\n' ';')"
@@ -82,7 +82,7 @@ else
         continue
       fi
       _wf_out=$(python3 "$REPO_ROOT/plugins/flow/tests/lib/flow-workflow-check.py" "$WF_TMP/$_wf_case.yml" 2>&1)
-      if printf '%s\n' "$_wf_out" | grep -q "^BAD step 6 of test differs from the expected 'Run flow tests'"; then
+      if printf '%s\n' "$_wf_out" | grep "^BAD step 6 of test differs from the expected 'Run flow tests'" >/dev/null; then
         _flow_assert_pass "the checker refuses the $_wf_case copy: $(printf '%s\n' "$_wf_out" | grep '^BAD' | head -1)"
       else
         _flow_assert_fail "the checker does not refuse the $_wf_case copy: $(printf '%s\n' "$_wf_out" | tr '\n' ';')"

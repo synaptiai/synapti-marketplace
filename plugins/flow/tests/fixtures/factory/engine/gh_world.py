@@ -29,13 +29,49 @@ helpers):
                   edited_at, diff}]}, newest first
   permissions     {login: {role_name, permission} | {status: <http code>}}
   pulls           [{number, head_ref, body, state, author, isCrossRepository,
-                  merged, head_sha}]; the last two optional
+                  head_repo, merged, head_sha, base, title, draft}]; every
+                  field after isCrossRepository optional. head_repo names a
+                  fork's "owner/name" (default outside-fork/<name> for a
+                  cross-repository PR, else repo); base defaults to
+                  default_branch, draft to false. The head SHA a read answers:
+                  head_sha when it is set and not null (a seeded value, or
+                  one create-head-once stored), unchanged by any push; else
+                  refs/heads/<head_ref> of the bare origin origin.git in the
+                  folder of the world file, read at that moment (GitHub moves
+                  a PR's head with its branch; inferred, not checked), or
+                  null when that folder holds no origin.git or it lacks the
+                  branch
   next_id         the id the next posted comment gets (raised past every
                   comment id the world holds)
   now             optional: the time every write is stamped with, in place
                   of the clock
   knobs           {die_after_post, list_fails: [path prefix],
-                  permission_fails: [login], post_fails}
+                  permission_fails: [login], post_fails,
+                  drop-answer-once, answer-status-once, create-head-once,
+                  head-branch-required}; the four last:
+                    drop-answer-once: true   the next write (an api write or
+                                             gh issue edit) is applied
+                                             and saved, then gh exits 1 with
+                                             no output at all, as when the
+                                             answer is lost on the way back
+                                             (die_after_post instead answers
+                                             and kills the caller); then false
+                    answer-status-once: <n>  the next write (an api write or
+                                             gh issue edit) applies
+                                             nothing and exits 1 with
+                                             `gh: <text> (HTTP <n>)` on stderr;
+                                             then null
+                    create-head-once: <sha>  the next POST repos/O/R/pulls
+                                             stores head_sha = <sha> on the PR
+                                             it creates; then null
+                    head-branch-required     a POST repos/O/R/pulls whose head
+                                             branch the bare origin lacks
+                                             exits 1 with `gh: Validation
+                                             Failed (HTTP 422)` and creates
+                                             nothing (GitHub's answer,
+                                             inferred); without it the PR is
+                                             created and its head reads null
+                                             until the branch is pushed
   posts           every write received, in order: {method, path, fields,
                   body}
 
@@ -52,7 +88,14 @@ exits 1 with GitHub's 502, `user` and `graphql` included):
                                                a login with no entry is 404, a
                                                {status} entry answers that
                                                status, a permission_fails login 502
-  api repos/O/R/pulls?state=                   open by default
+  api repos/O/R/pulls?state=&head=O:<branch>  open by default; head= keeps
+                                               the PRs whose head_ref is
+                                               <branch>, whatever the owner
+                                               before the colon, so a fork's PR
+                                               on the same branch name is
+                                               listed too and the caller's own
+                                               head-repository check is what
+                                               tells them apart
   api repos/O/R/pulls/N                        one pull request
   api graphql -f query=... -F number=N         the edit fields of issue N and of
                                                its comments (shape in graphql())
@@ -70,7 +113,23 @@ kills its own parent):
   api --method POST   repos/O/R/issues/N/labels    -f labels[]=X ...
   api --method DELETE repos/O/R/issues/N/labels/X  (X may be percent-encoded)
   api --method POST   repos/O/R/issues/N/assignees -f assignees[]=L ...
-  api --method PATCH  repos/O/R/pulls/N            -f state=closed
+  api --method PATCH  repos/O/R/pulls/N            -f state=closed, -F body=@file,
+                                                   -f title=text (never the head)
+  api --method POST   repos/O/R/pulls              -f head=<branch> -f base=<b>
+                                                   -f title=<t> [-F draft=true]
+                                                   [-F body=@file]; number one
+                                                   above every issue and PR
+                                                   number, author engine_login,
+                                                   draft stored exactly as sent
+                                                   (false when absent). Every
+                                                   such POST, refused or not,
+                                                   first appends one JSON line
+                                                   {head, head_present, argv} to
+                                                   pulls-create.jsonl in the
+                                                   folder of the world file;
+                                                   head_present says whether
+                                                   the bare origin held
+                                                   refs/heads/<head> then
   issue edit N --repo O/R [--add-assignee L] [--add-label X] [--remove-label X]
                [--remove-assignee L]
 As gh does, a call with fields and no --method is a POST.
@@ -82,6 +141,7 @@ import fcntl
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from urllib.parse import parse_qs, quote, unquote, urlsplit
@@ -150,12 +210,65 @@ def comment_out(world, n, c):
             "html_url": f"https://github.com/{world['repo']}/issues/{n}#issuecomment-{c['id']}"}
 
 
+def real_git():
+    """The first git on PATH (then in /usr/bin, /usr/local/bin and
+    /opt/homebrew/bin) that is a program and not a script: a scenario may put
+    the factory git stand-in or flow's wrapper first on PATH, and the world's
+    own read must neither be logged by them nor obey their knobs."""
+    dirs = [d for d in os.environ.get("PATH", "").split(os.pathsep) if d]
+    for d in dirs + ["/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"]:
+        f = os.path.join(d, "git")
+        if not (os.path.isfile(f) and os.access(f, os.X_OK)):
+            continue
+        try:
+            with open(f, "rb") as h:
+                if h.read(2) == b"#!":
+                    continue
+        except OSError:
+            continue
+        return f
+    return None
+
+
+def branch_sha(world_path, branch):
+    """refs/heads/<branch> of origin.git in the folder of the world file, or
+    None when there is no such folder, no such branch or no git to read it."""
+    origin = os.path.join(os.path.dirname(os.path.abspath(world_path)), "origin.git")
+    git = real_git()
+    if not branch or not os.path.isdir(origin) or git is None:
+        return None
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    try:
+        r = subprocess.run([git, f"--git-dir={origin}", "rev-parse", "--verify", "-q",
+                            f"refs/heads/{branch}^{{commit}}"],
+                           capture_output=True, text=True, env=env, timeout=30, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = r.stdout.strip()
+    return out if r.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", out) else None
+
+
+def pull_head(world, p):
+    """The head SHA a read answers: a stored head_sha wins; else the branch
+    on the bare origin now."""
+    if p.get("head_sha") is not None:
+        return p["head_sha"]
+    return branch_sha(world["__path__"], p.get("head_ref"))
+
+
 def pull_out(world, p):
-    head_repo = "outside-fork/" + world["repo"].split("/")[1] if p.get("isCrossRepository") else world["repo"]
+    if p.get("head_repo"):
+        head_repo = p["head_repo"]
+    elif p.get("isCrossRepository"):
+        head_repo = "outside-fork/" + world["repo"].split("/")[1]
+    else:
+        head_repo = world["repo"]
     return {"number": p["number"], "state": p.get("state", "open"), "body": p.get("body", ""),
+            "title": p.get("title", ""), "draft": p.get("draft", False),
             "user": actor(world, p.get("author")),
-            "head": {"ref": p.get("head_ref"), "sha": p.get("head_sha"), "repo": {"full_name": head_repo}},
-            "base": {"ref": world.get("default_branch", "main"), "repo": {"full_name": world["repo"]}},
+            "head": {"ref": p.get("head_ref"), "sha": pull_head(world, p), "repo": {"full_name": head_repo}},
+            "base": {"ref": p.get("base") or world.get("default_branch", "main"), "repo": {"full_name": world["repo"]}},
             "merged": p.get("merged") is True, "merged_at": "2026-11-16T00:00:00Z" if p.get("merged") else None}
 
 
@@ -395,8 +508,11 @@ def read(world, path, query, fields, flags):
         return emit(200, out, flags)
     if rest == "/pulls":
         state = query.get("state", ["open"])[0]
+        head = query.get("head", [None])[0]
+        branch = None if head is None else head.split(":", 1)[-1]
         items = [pull_out(world, p) for p in world.get("pulls", [])
-                 if state == "all" or p.get("state", "open") == state]
+                 if (state == "all" or p.get("state", "open") == state)
+                 and (branch is None or p.get("head_ref") == branch)]
         return listing(items, path, query, flags)
     m2 = re.fullmatch(r"/pulls/(\d+)", rest)
     if m2:
@@ -486,12 +602,44 @@ def write(world, method, path, fields):
     m2 = re.fullmatch(r"/pulls/(\d+)", rest)
     if m2 and method == "PATCH":
         p = need_pull(world, int(m2.group(1)))
-        if "state" in fields:
-            p["state"] = fields["state"]
-        if "body" in fields:
-            p["body"] = fields["body"]
+        # Never the head: a PR's head moves with its branch, not with an edit.
+        for k in ("state", "body", "title"):
+            if k in fields:
+                p[k] = fields[k]
         return 200, pull_out(world, p), fields.get("body")
+    if rest == "/pulls" and method == "POST":
+        knobs = world.setdefault("knobs", {})
+        branch = text_field(fields, "head").split(":", 1)[-1]
+        p = {"number": next_number(world), "head_ref": branch, "base": text_field(fields, "base"),
+             "title": text_field(fields, "title"), "body": fields.get("body", ""), "state": "open",
+             "author": world.get("engine_login", "flow-e2e-engine"), "isCrossRepository": False,
+             "draft": fields.get("draft", False)}
+        if knobs.get("create-head-once") is not None:
+            p["head_sha"] = knobs["create-head-once"]
+            knobs["create-head-once"] = None
+        world.setdefault("pulls", []).append(p)
+        return 201, pull_out(world, p), p["body"]
     return None
+
+
+def next_number(world):
+    """One above every issue and PR number: GitHub numbers both in one
+    sequence."""
+    used = [int(n) for n in (world.get("issues") or {})] + [p["number"] for p in world.get("pulls", [])]
+    return max(used, default=0) + 1
+
+
+def log_create(world_path, world, path, method, fields, args):
+    """For a POST repos/O/R/pulls: one line in pulls-create.jsonl beside the
+    world file, written before any knob or refusal is read."""
+    if method != "POST" or path != f"repos/{world['repo']}/pulls":
+        return
+    head = fields.get("head")
+    branch = head.split(":", 1)[-1] if isinstance(head, str) else None
+    line = {"head": branch, "head_present": branch_sha(world_path, branch) is not None, "argv": list(args)}
+    with open(os.path.join(os.path.dirname(os.path.abspath(world_path)), "pulls-create.jsonl"), "a",
+              encoding="utf-8") as f:
+        f.write(json.dumps(line, ensure_ascii=False) + "\n")
 
 
 def issue_edit(world, args):
@@ -537,10 +685,33 @@ def apply_issue_edit(world, n, fields):
     d["updated_at"] = now(world)
 
 
+def use_status_once(world_path, world):
+    """answer-status-once: None when unset; else the knob is cleared and
+    saved with nothing else changed (the write is not applied), and the
+    Answer to give is returned."""
+    code = world["knobs"].get("answer-status-once")
+    if code is None:
+        return None
+    world["knobs"]["answer-status-once"] = None
+    save(world_path, world)
+    code = int(code)
+    return Answer(code, {"message": "Validation Failed" if code == 422 else REASONS.get(code, "error")})
+
+
+def use_drop_once(world):
+    """drop-answer-once: whether this write's answer is dropped; the knob is
+    cleared in the world about to be saved."""
+    if world["knobs"].get("drop-answer-once") is not True:
+        return False
+    world["knobs"]["drop-answer-once"] = False
+    return True
+
+
 def save(path, world):
+    """Write the world back, without the __path__ main adds when it reads it."""
     tmp = f"{path}.t{os.getpid()}"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(world, f, indent=1, ensure_ascii=False)
+        json.dump({k: v for k, v in world.items() if k != "__path__"}, f, indent=1, ensure_ascii=False)
         f.write("\n")
     os.replace(tmp, path)
 
@@ -550,17 +721,28 @@ def main(world_path, args):
         fcntl.flock(lock, fcntl.LOCK_EX)
         with open(world_path, encoding="utf-8") as f:
             world = json.load(f)
-        knobs = world.get("knobs") or {}
+        # Where the world file is, for the bare origin beside it; never saved.
+        world["__path__"] = world_path
+        if not isinstance(world.get("knobs"), dict):
+            world["knobs"] = {}
+        knobs = world["knobs"]
         try:
             if args[:2] == ["issue", "edit"]:
                 n, fields = issue_edit(world, args)
                 if knobs.get("post_fails"):
                     print("HTTP 502: Bad Gateway (https://api.github.com/graphql)", file=sys.stderr)
                     return 1
+                refused = use_status_once(world_path, world)
+                if refused is not None:
+                    print(f"gh: {refused.body['message']} (HTTP {refused.status})", file=sys.stderr)
+                    return 1
                 apply_issue_edit(world, n, fields)
                 world.setdefault("posts", []).append({"method": "issue edit", "path": f"repos/{world['repo']}/issues/{n}",
                                                       "fields": fields, "body": None})
+                dropped = use_drop_once(world)
                 save(world_path, world)
+                if dropped:
+                    return 1
                 print(f"https://github.com/{world['repo']}/issues/{n}")
                 return KILL_PARENT if knobs.get("die_after_post") else 0
             if args[:1] != ["api"]:
@@ -577,15 +759,26 @@ def main(world_path, args):
             if method == "GET" or path == "graphql":
                 rc = read(world, path, query, fields, flags)
                 return unhandled(args) if rc is None else rc
+            log_create(world_path, world, path, method, fields, args)
             if knobs.get("post_fails"):
                 raise Answer(502, {"message": "Bad Gateway"})
+            refused = use_status_once(world_path, world)
+            if refused is not None:
+                raise refused
+            if (knobs.get("head-branch-required") and method == "POST" and path == f"repos/{world['repo']}/pulls"
+                    and branch_sha(world_path, text_field(fields, "head").split(":", 1)[-1]) is None):
+                raise Answer(422, {"message": "Validation Failed"})
             done = write(world, method, path, fields)
             if done is None:
                 return unhandled(args)
             status, body, text = done
             world.setdefault("posts", []).append({"method": method, "path": path, "fields": flat(raw),
                                                   "body": text})
+            dropped = use_drop_once(world)
             save(world_path, world)
+            if dropped:
+                # The write is stored; its answer never reaches the caller.
+                return 1
             rc = emit(status, body, flags)
             sys.stdout.flush()
             return KILL_PARENT if knobs.get("die_after_post") else rc

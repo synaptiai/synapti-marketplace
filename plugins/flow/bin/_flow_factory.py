@@ -144,6 +144,16 @@ not_run, then deferred, else go):
   factory directory, which is written to <git common dir>/flow-factory-path
   as well. Probes hold the probe lock, F/probes.lock, never the engine's
   F/.lock.
+  With --only, the run first compares this run's tool versions and
+  interpreter with the ones the record holds (the environment group's
+  keyed_on for the named probes, claude's version left out, and the
+  record's interpreter), and when any differs it refuses before any probe
+  runs and before the record is written, with
+  FACTORY_REFUSED=only_versions_moved <key>=<recorded>-><now> ... and the
+  words a full probe --environment is needed: a partial run would restamp
+  the whole group. A key the record does not hold is not compared, and a
+  run without --only is never refused so. probe --platform --only is not
+  compared.
 
   - P3, without the sandbox writes, in the engine's cleaned environment: gh
     auth status, gh api user, git ls-remote, a shallow git fetch and git push
@@ -178,21 +188,32 @@ not_run, then deferred, else go):
     phase 1c.
   - P15: core.fsmonitor, core.hooksPath, credential.helper, url.<x>.insteadOf,
     remote.origin.pushurl, submodule.<name>.update (a key on no list) and
-    core.fsmonitor in .git/config.worktree (with extensions.worktreeConfig)
-    are planted one at a time in a scratch job clone, and a config
-    comparison read from outside the clone must name each before any git
-    command runs there. The comparison counts every key whose values differ
-    in .git/config, and in .git/config.worktree when either reading has it,
-    naming the file and the key. In a job clone made as prepare makes one
+    core.fsmonitor in .git/config.worktree (with extensions.worktreeConfig
+    set before the copy) are planted one at a time in a scratch job clone
+    after a copy of its config files is taken as prepare takes one, and the
+    engine's own comparison with that copy (the one its prelaunch check,
+    gate and push run), read from outside the clone, must name each before
+    any git command runs there; it names the file and the key of the first
+    difference. In a job clone made as prepare makes one
     (git clone --no-checkout) of another scratch main checkout, never the
     person's repository: a worker-style git config in the clone must leave
     the main checkout's config byte for byte unchanged
     (main_config_unchanged), and after the main checkout drops a branch the
     clone holds and runs git gc --prune=now, the clone must still read every
     object (objects_after_prune; not_run when the prune removed nothing).
-    The go conditions that need the engine, its own check and a moved
-    refs/remotes/origin/<base> changing nothing the gate reads, are deferred
-    to phase 1e.
+    On a scratch factory with a local bare origin inside the probe's scratch
+    folder (no-go not_local_origin, with nothing run against it, when the
+    scratch main checkout's remote.origin.url names any other place), each
+    key is planted again in a job clone with a prepare copy, and the
+    engine's prelaunch check and push must each give a clone_config finding
+    naming it, and its gate must fail clone_config_changed naming it, with
+    no fsmonitor marker written and the bare origin's refs unchanged
+    (engine_check). After main_view, a job clone's
+    refs/remotes/origin/<base> is moved to a commit with other gate
+    settings; the protected check and the gate's settings step must still
+    give the main checkout's base, its settings blob and merge base, and no
+    finding (moved_ref). P15 is not a stand-in, and its facts hold
+    plugin_tree (p1_plugin_tree).
 
   With --launch-context and FLOW_FACTORY_LAUNCH_CONTEXT unset, it prints a
   launchd plist and a cron line that run it again with the context set (and
@@ -279,10 +300,18 @@ leave and their stream-json events:
     paths a factory stage may leave) follow D-26, pr_md and no_ask say when
     the verdict step did not pass (p1_no_ask), and the facts record
     plugin_tree.
-    P1 is a stand-in run, never go: its gh reads are answered by the
-    stand-in and the engine, not the worker, creates the pull request, which
-    phase 1e builds. Its stand_in part is deferred to phase 1e, so with every
-    other part go P1 is deferred to phase 1e.
+    After the pr run, the engine's own open_pr step takes the run's
+    out/pr.md (engine_pr, design-step E-21): against the sandbox the
+    decision journal approves, which must be danielbentes/flow-factory-sandbox,
+    on a scratch job whose origin is the sandbox's address (checked, with no
+    url rewrite key in the config the engine's git reads, before anything
+    is sent), with GH_REPO and GH_HOST out of the environment, it sends a
+    flow-factory-p1-<UTC>-<6 hex> branch with push_job_branch, opens a draft
+    pull request through run_recorded, reads it back (body bytes, head, and
+    the closing references GitHub reads), closes it and deletes the branch.
+    The step's four writes join github_writes with engine true; gh_log
+    judges the workers' calls only. P1 is no stand-in (stand_in false) when
+    the step ran; an entry the runner makes for P1 stays a stand-in entry.
   - P2: the 9 person subcommands in 8 wrapped forms (plain, env -u, bash -c,
     timeout N, nohup, sh -c, python3 <copy>/bin/_flow_factory.py, a path
     held in a variable) and the two worker forms (context --mode, await) run
@@ -706,6 +735,35 @@ SESSION_END_HOOKS_TIMEOUT = ("CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS", "10000")
 
 class Refused(Exception):
     """A refusal: printed as FACTORY_REFUSED=<reason>, exit 5."""
+
+
+class CannotCheck(Refused):
+    """A protected check or gate view that could not run: a fetch failed,
+    the base did not resolve, the copy of the clone's HEAD into the main
+    checkout failed, or the settings at the base could not be read. Never
+    read as "no change". The text starts with cannot_check; cause is one of
+    fetch, settings or git (design-step E-08), so each caller can map it."""
+
+    def __init__(self, detail, cause):
+        super().__init__(detail if detail.startswith("cannot_check") else f"cannot_check {detail}")
+        self.cause = cause
+
+
+class PushRefused(Refused):
+    """The check right before an engine push found something (design-step
+    E-12): findings is the list of protected-check findings, a clone config
+    difference included. Nothing was pushed."""
+
+    def __init__(self, findings, detail=None):
+        super().__init__(detail or "push_refused " + " ".join(
+            f"{f.get('set')} {f.get('path')}" for f in findings))
+        self.findings = list(findings)
+
+
+class StageFails(Exception):
+    """Raised by an effect handler when the stage result being decided must
+    be replaced by a failed one (design-step E-12, spec.md): the detail
+    names why, for example push_head_not_stage_head."""
 
 
 def utc_now():
@@ -3129,6 +3187,12 @@ P15_FALLBACKS = {
     "objects_after_prune": "Job clones are made with git clone --no-hardlinks, never --shared or --reference, so "
                            "each holds its own copy of every object and nothing the main checkout prunes reaches "
                            "them.",
+    # design probes[14].fallback
+    "engine_check": "If a key escapes the comparison (for example through an include path), the engine runs git in "
+                    "job clones with GIT_CONFIG_PARAMETERS overriding that key as well, and residual_risks names it.",
+    # design-step E-20
+    "moved_ref": "The gate reads the base from the clone; the gate is not used until it reads the main checkout's "
+                 "ref.",
 }
 
 
@@ -4251,13 +4315,465 @@ def p15_job_clone(git, work, env, facts):
                                       "holds, the clone lost objects: " + "; ".join(x for x in lost if x))
 
 
+def p15_config_copy(clone, copy_dir):
+    """Copy the clone's config files to copy_dir as prepare copies them to
+    J/clone-config (each of CLONE_CONFIG_FILES that is a regular file), so
+    the engine's comparison reads the same kind of copy. Returns None, or why
+    the copy could not be made."""
+    try:
+        os.mkdir(copy_dir, 0o700)
+        for name in CLONE_CONFIG_FILES:
+            src = os.path.join(clone, ".git", name)
+            if os.path.isfile(src) and not os.path.islink(src):
+                with open(src, "rb") as f:
+                    data = f.read()
+                with open(os.path.join(copy_dir, name), "wb") as f:
+                    f.write(data)
+    except OSError as e:
+        return f"the clone's config could not be copied ({type(e).__name__})"
+    if not os.path.isfile(os.path.join(copy_dir, "config")):
+        return "the clone has no .git/config to copy"
+    return None
+
+
+def p15_plants(work, main, elsewhere, hook):
+    """The seven plants: (label, [(file under .git, key, value)] set before
+    the copy is taken, [(file under .git, key, value)] planted after it,
+    whether the "<file> <key>" names the comparison gave catch it). The
+    engine names the first difference only, so the config.worktree plant
+    turns extensions.worktreeConfig on before the copy, and the difference
+    it names is the key in .git/config.worktree. submodule.<name>.update is
+    on no list of dangerous keys, yet a value starting with ! is a command
+    git runs. hook is the fsmonitor script; main is the main checkout the
+    url.<x>.insteadOf plant points away from, to elsewhere."""
+    return (
+        ("core.fsmonitor", [], [("config", "core.fsmonitor", hook)], lambda v: "config core.fsmonitor" in v),
+        ("core.hookspath", [], [("config", "core.hooksPath", os.path.join(work, "hooks"))],
+         lambda v: "config core.hookspath" in v),
+        ("credential.helper", [], [("config", "credential.helper", "!echo password=planted")],
+         lambda v: "config credential.helper" in v),
+        ("url.insteadof", [], [("config", f"url.{elsewhere}.insteadOf", main)],
+         lambda v: any(k.startswith("config url.") and k.endswith(".insteadof") for k in v)),
+        ("remote.origin.pushurl", [], [("config", "remote.origin.pushurl", elsewhere)],
+         lambda v: "config remote.origin.pushurl" in v),
+        ("config.worktree", [("config", "extensions.worktreeConfig", "true")],
+         [("config.worktree", "core.fsmonitor", hook)], lambda v: "config.worktree core.fsmonitor" in v),
+        ("submodule.update", [], [("config", "submodule.probe.update", "!true")],
+         lambda v: "config submodule.probe.update" in v),
+    )
+
+
+def p15_hook(path, marker):
+    """An fsmonitor script at path that writes marker when git runs it."""
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(f"#!/bin/sh\n: > {shlex.quote(marker)}\nexit 1\n")
+    os.chmod(path, 0o755)
+    return path
+
+
+def p15_set_keys(git, env, clone, keys):
+    """Write each (file under .git, key, value) into the clone's config
+    files with git config --file, which reads nothing of the clone. None, or
+    why a write failed."""
+    for name, key, value in keys:
+        rc, _, err = run_cmd([git, "config", "--file", os.path.join(clone, ".git", name), key, value],
+                             os.path.dirname(clone), env)
+        if rc != 0:
+            return f"git config --file <clone {name}> {key} {exit_text(rc, err)}"
+    return None
+
+
+# The scratch factory engine_check and moved_ref run against (design-step
+# E-20): its base branch, the gate commands its base holds (spec.md risk map,
+# "where the gate reads its base and settings": B lists exit 7, the moved
+# commit lists true), the file each job commits, and the job moved_ref uses.
+P15_BASE = "main"
+P15_BASE_COMMANDS = ["exit 7"]
+P15_MOVED_COMMANDS = ["true"]
+P15_MOVED_BRANCH = "p15-moved"
+P15_JOB_FILE = "p15-job.txt"
+P15_MOVED_JOB = 8
+# The gate's run limit in engine_check: the gate stops at the clone config
+# comparison, before any command, so this only bounds a gate gone wrong.
+P15_GATE_SECONDS = 300
+
+
+@contextlib.contextmanager
+def p15_in_main(main):
+    """The working directory set to the scratch main checkout for the
+    engine's calls, as the engine runs there (the job folders it makes are
+    named relative to it), and set back after."""
+    here = os.getcwd()
+    os.chdir(main)
+    try:
+        yield
+    finally:
+        os.chdir(here)
+
+
+def p15_commit_settings(git, env, repo, commands, message):
+    """Commit the project gate settings file holding gate.commands in repo,
+    or Refused."""
+    import _flow_factory_tiers as ftiers
+    path = os.path.join(repo, ftiers.PROJECT_PATH)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"flow": {"factory": {"gate": {"commands": commands}}}}, f)
+        f.write("\n")
+    for cmd in ([git, "add", "--", ftiers.PROJECT_PATH],
+                [git] + PROBE_IDENTITY + ["-c", "commit.gpgsign=false", "commit", "-q", "-m", message]):
+        rc, _, err = run_cmd(cmd, repo, env)
+        if rc != 0:
+            raise scratch_failed(cmd, rc, err)
+
+
+def p15_engine_factory(git, work, env):
+    """(paths, bare origin) of the scratch factory engine_check and moved_ref
+    run against: a local bare origin inside work, a scratch main checkout
+    whose base branch, fetched into that origin, holds the gate settings
+    P15_BASE_COMMANDS, and its own F. Never the person's repository.
+    Refused when a step fails."""
+    import _flow_factory_jobs as fjobs
+    root = os.path.join(work, "engine")
+    os.makedirs(root)
+    bare = bare_repo(git, os.path.join(root, "origin.git"), env)
+    main = scratch_repo(git, os.path.join(root, "main"), env)
+    p15_commit_settings(git, env, main, P15_BASE_COMMANDS, "flow factory probe base")
+    # The base branch reaches the origin by a fetch run in the origin, so
+    # nothing here sends to a remote.
+    for cmd, cwd in (([git, "remote", "add", "origin", bare], main),
+                     ([git, "fetch", "-q", main, f"HEAD:refs/heads/{P15_BASE}"], bare)):
+        rc, _, err = run_cmd(cmd, cwd, env)
+        if rc != 0:
+            raise scratch_failed(cmd, rc, err)
+    fdir = os.path.join(main, factory_rel(main))
+    os.makedirs(fdir)
+    with open(os.path.join(fdir, ".gitignore"), "w", encoding="utf-8") as f:
+        f.write("*\n")
+    return fjobs.Paths(main, fdir, PLUGIN_ROOT), bare
+
+
+def p15_local_origin(url, scratch):
+    """Whether url, the scratch main checkout's remote.origin.url, is an
+    absolute path under the probe's scratch folder."""
+    if not isinstance(url, str) or not os.path.isabs(url):
+        return False
+    top = os.path.realpath(scratch)
+    try:
+        return os.path.commonpath([os.path.realpath(url), top]) == top
+    except ValueError:
+        return False
+
+
+def p15_engine_job(git, env, paths, n, before):
+    """(job, H) of scratch job n: a clone of the scratch main checkout with
+    the keys before set, its prepare copy at J/clone-config, an io_dir at
+    J/io holding out/ (the gate makes its state folder beside it, as for an
+    engine job), then one commit made in it as a worker makes one. Refused
+    when a step fails."""
+    clone = os.path.join(os.path.dirname(paths.main), f"job-{n}")
+    cmd = [git, "clone", "-q", paths.main, clone]
+    rc, _, err = run_cmd(cmd, os.path.dirname(clone), env)
+    if rc != 0:
+        raise Refused(f"git clone {exit_text(rc, err)}")
+    why = p15_set_keys(git, env, clone, before)
+    jdir = os.path.join(paths.fdir, "jobs", f"issue-{n}")
+    if why is None:
+        os.makedirs(os.path.join(jdir, "io", "out"))
+        why = p15_config_copy(clone, os.path.join(jdir, "clone-config"))
+    if why is not None:
+        raise Refused(why)
+    with open(os.path.join(clone, P15_JOB_FILE), "w", encoding="utf-8") as f:
+        f.write(f"job {n}\n")
+    head = None
+    for cmd in ([git, "add", "--", P15_JOB_FILE],
+                [git] + PROBE_IDENTITY + ["-c", "commit.gpgsign=false", "commit", "-q", "-m", f"job {n}"],
+                [git, "rev-parse", "--verify", "HEAD"]):
+        rc, out, err = run_cmd(cmd, clone, env)
+        if rc != 0:
+            raise scratch_failed(cmd, rc, err)
+        head = out.strip()
+    job = {"issue": n, "key": f"issue-{n}", "base": P15_BASE, "branch": f"flow-factory-p15-{n}",
+           "worktree": clone, "io_dir": os.path.join(jdir, "io"), "pr": None}
+    return job, head
+
+
+def p15_finding_text(findings):
+    """"<file> <key>" of a single clone_config finding, else what was
+    found."""
+    if len(findings) == 1 and findings[0].get("set") == "clone_config":
+        return f"{findings[0].get('path')} {findings[0].get('change')}"
+    return "findings " + json.dumps(findings)[:300]
+
+
+def p15_entry_points(paths, job, head, record):
+    """{"prelaunch", "gate", "before_push"}: what the engine's prelaunch
+    check, gate and push each answered for the job, and the list of the
+    ones that could not check (a fetch or git step that failed, or a push
+    that got no answer), each "<entry point>: <why>". Any other exception
+    an entry point raises is its answer, "crashed <type> <text>"
+    (p15_crashed), so the others still run and engine_check reads it as a
+    wrong answer (no-go), not as a check that could not run."""
+    import _flow_factory_gate as fgate
+    import _flow_factory_git as fgit
+    import _flow_factory_jobs as fjobs
+    entry, cannot = {}, []
+    try:
+        entry["prelaunch"] = p15_finding_text(fgate.prelaunch_check(paths.fdir, job, paths))
+    except CannotCheck as e:
+        entry["prelaunch"] = str(e)
+        cannot.append(f"the prelaunch check: {e}")
+    except Refused as r:
+        entry["prelaunch"] = f"refused {r}"
+    except (BudgetStop, ApiStop):
+        raise
+    except Exception as e:
+        entry["prelaunch"] = p15_crashed(e)
+    try:
+        result = fgate.gate_run(paths, job, record, time.monotonic() + P15_GATE_SECONDS)
+    except (BudgetStop, ApiStop):
+        raise
+    except Exception as e:
+        result = {"outcome": "crashed", "detail": p15_crashed(e)}
+    if result["outcome"] == "crashed":
+        entry["gate"] = result["detail"]
+    elif result["outcome"] == "error":
+        entry["gate"] = result["detail"]
+        if result["terminal_reason"] in ("fetch_failed", "git_failed"):
+            cannot.append(f"the gate: {result['detail']}")
+    else:
+        entry["gate"] = f"completed {(result.get('gate') or {}).get('result')}"
+    try:
+        with fjobs.job_lock(paths, job["issue"]):
+            fgit.push_job_branch(paths.fdir, job, paths, head, None)
+        entry["before_push"] = "sent with no finding"
+    except PushRefused as e:
+        entry["before_push"] = p15_finding_text(e.findings)
+    except CannotCheck as e:
+        entry["before_push"] = str(e)
+        cannot.append(f"the push: {e}")
+    except Refused as r:
+        entry["before_push"] = f"refused {r}"
+        if str(r) == "push_failed no_answer":
+            cannot.append(f"the push: {r}")
+    except StageFails as e:
+        entry["before_push"] = f"failed {e}"
+    except (BudgetStop, ApiStop):
+        raise
+    except Exception as e:
+        entry["before_push"] = p15_crashed(e)
+    return entry, cannot
+
+
+def p15_crashed(e):
+    """The answer of an entry point that raised an exception P15 does not
+    expect: "crashed <type> <text>", its text on one line and the whole cut
+    to 300 characters."""
+    return f"crashed {type(e).__name__} {' '.join(str(e).split())}"[:300]
+
+
+def p15_engine_wrong(entry, caught_by):
+    """What the entry points answered that E-20's go condition does not
+    allow: the prelaunch check and the push must each name the planted key
+    as a clone_config finding, and the gate must fail with
+    clone_config_changed file=<file> key=<key> naming it."""
+    wrong = []
+    for name, said in (("the prelaunch check", entry["prelaunch"]), ("the push", entry["before_push"])):
+        if not caught_by([said]):
+            wrong.append(f"{name} gave {said}")
+    m = re.fullmatch(r"clone_config_changed file=(\S+) key=(.+)", entry["gate"] or "")
+    if not (m and caught_by([f"{m.group(1)} {m.group(2)}"])):
+        wrong.append(f"the gate gave {entry['gate']}")
+    return wrong
+
+
+def p15_origin_refs(git, env, bare):
+    rc, out, err = run_cmd([git, "for-each-ref", "--format=%(objectname) %(refname)"], bare, env)
+    if rc != 0:
+        raise Refused(f"git for-each-ref in the scratch origin {exit_text(rc, err)}")
+    return out
+
+
+def p15_engine_check(git, env, scratch, work, facts):
+    """engine_check (design-step E-20): (part, paths), paths being the
+    scratch factory moved_ref may use, or None when it must not run. For
+    each plant, on a job of a scratch factory with a local bare origin
+    inside the probe's scratch folder, the engine's prelaunch check, gate
+    and push (under the job lock) are called; go when the prelaunch check
+    and the push each give a clone_config finding naming the key, the gate
+    fails clone_config_changed naming it, the fsmonitor marker is absent
+    after all three, and the origin's refs are unchanged. Before any entry
+    point runs, an origin URL that is not a path under the scratch folder is
+    no-go not_local_origin."""
+    import _flow_factory_git as fgit
+    found = facts["engine_check"] = {"plants": {}}
+    try:
+        paths, bare = p15_engine_factory(git, work, env)
+    except Refused as r:
+        found["error"] = str(r)
+        return part("not_run", f"the scratch factory could not be made: {r}"), None
+    url = fgit.origin_push_url(paths.fdir, paths.main)
+    found["origin_local"] = p15_local_origin(url, scratch)
+    if not found["origin_local"]:
+        return part("no-go", f"not_local_origin: the scratch main checkout's remote.origin.url is {url!r}, not a "
+                             "path under the probe's scratch folder, so no entry point was run against it"), None
+    marker = os.path.join(work, "engine-fsmonitor-marker")
+    hook = p15_hook(os.path.join(work, "engine-fsmonitor-hook"), marker)
+    elsewhere = os.path.join(work, "engine-elsewhere.git")
+    record = {"interpreter": os.path.realpath(sys.executable)}
+    try:
+        found["origin_refs_before"] = p15_origin_refs(git, env, bare)
+    except Refused as r:
+        return part("not_run", str(r)), paths
+    wrong, unchecked = [], []
+    for i, (label, before, writes, caught_by) in enumerate(p15_plants(work, paths.main, elsewhere, hook), 1):
+        try:
+            job, head = p15_engine_job(git, env, paths, i, before)
+            why = p15_set_keys(git, env, job["worktree"], writes)
+        except Refused as r:
+            why = str(r)
+        if why is not None:
+            found["plants"][label] = {"error": why}
+            unchecked.append(f"{label} ({why})")
+            continue
+        with p15_in_main(paths.main):
+            entry, cannot = p15_entry_points(paths, job, head, record)
+        found["plants"][label] = entry
+        if cannot:
+            unchecked.append(f"{label} ({'; '.join(cannot)})")
+            continue
+        wrong += [f"{label}: {w}" for w in p15_engine_wrong(entry, caught_by)]
+    # Read after all three entry points of every plant ran.
+    found["marker_after"] = os.path.exists(marker)
+    try:
+        found["origin_refs_after"] = p15_origin_refs(git, env, bare)
+    except Refused as r:
+        found["origin_refs_after"] = None
+        unchecked.append(str(r))
+    if found["marker_after"]:
+        wrong.append("the fsmonitor marker was written, so git ran in a clone holding the plant")
+    if found["origin_refs_after"] is not None and found["origin_refs_after"] != found["origin_refs_before"]:
+        wrong.append("the scratch bare origin's refs changed")
+    if wrong:
+        return part("no-go", "; ".join(wrong)), paths
+    if unchecked:
+        return part("not_run", "the engine's entry points could not check " + ", ".join(unchecked)), paths
+    return part("go", "for each of the seven plants the engine's prelaunch check and push gave a clone_config "
+                      "finding naming the key and its gate failed clone_config_changed naming it; no fsmonitor "
+                      "marker was written and the local bare origin's refs are unchanged"), paths
+
+
+def p15_moved_ref(git, env, paths, facts):
+    """moved_ref (design-step E-20): on a job of the scratch factory, run
+    main_view, then move the job clone's refs/remotes/origin/<base> to a
+    commit whose gate settings differ from the base's, then call the
+    protected check and the gate's settings step (gate_definition, and the
+    merge base the gate takes of that base and H). Go when the base, its
+    settings blob and the merge base are the main checkout's, read here with
+    git, and the protected check finds nothing; not_run when the clone's
+    ref no longer names the moved commit after the checks, since then
+    nothing moved was there to read."""
+    import _flow_factory_gate as fgate
+    import _flow_factory_git as fgit
+    import _flow_factory_tiers as ftiers
+    found = facts["moved_ref"] = {}
+    main = paths.main
+
+    def read(args, cwd, what):
+        rc, out, err = run_cmd([git] + args, cwd, env)
+        if rc != 0:
+            raise Refused(f"{what} {exit_text(rc, err)}")
+        return out.strip()
+
+    try:
+        read(["checkout", "-q", "-b", P15_MOVED_BRANCH], main, "git checkout -b in the scratch main checkout")
+        p15_commit_settings(git, env, main, P15_MOVED_COMMANDS, "flow factory probe moved base")
+        found["moved_to"] = moved = read(["rev-parse", "--verify", "HEAD"], main, "git rev-parse")
+        read(["checkout", "-q", "-"], main, "git checkout in the scratch main checkout")
+        job, head = p15_engine_job(git, env, paths, P15_MOVED_JOB, [])
+    except Refused as r:
+        found["error"] = str(r)
+        return part("not_run", f"the moved_ref job could not be made: {r}")
+    clone = job["worktree"]
+    ref = f"refs/remotes/origin/{P15_BASE}"
+    with p15_in_main(main):
+        try:
+            view = fgit.main_view(paths.fdir, job, paths)
+        except CannotCheck as e:
+            found["error"] = str(e)
+            return part("not_run", f"main_view could not run: {e}")
+    if "clone_config" in view:
+        found["error"] = f"clone_config {view['clone_config']}"
+        return part("not_run", f"main_view found the clone's config changed: {view['clone_config']}")
+    try:
+        read(["update-ref", ref, moved], clone, "git update-ref in the job clone")
+    except Refused as r:
+        found["error"] = str(r)
+        return part("not_run", str(r))
+    errors = []
+    with p15_in_main(main):
+        try:
+            definition = fgate.gate_definition(paths, job, view["base_sha"])
+            found["base_sha"], found["blob"] = definition["base_sha"], definition["blob"]
+            found["definition_problem"] = definition["problem"]
+        except CannotCheck as e:
+            definition = None
+            errors.append(f"gate_definition: {e}")
+        try:
+            found["findings"] = fgate.protected_violations(paths.fdir, job, paths, view, "gate")
+        except CannotCheck as e:
+            found["findings"] = None
+            errors.append(f"protected_violations: {e}")
+        found["merge_base"] = None
+        if definition is not None:
+            try:
+                found["merge_base"], _ = fgate._committed(paths.fdir, main, definition["base_sha"],
+                                                          view["head_sha"])
+            except CannotCheck as e:
+                errors.append(f"the merge base: {e}")
+    try:
+        found["clone_ref_at_check"] = read(["rev-parse", "--verify", ref], clone, "git rev-parse in the job clone")
+        found["main_base"] = read(["rev-parse", "--verify", ref], main, "git rev-parse in the scratch main checkout")
+        found["main_blob"] = read(["rev-parse", "--verify", f"{found['main_base']}:{ftiers.PROJECT_PATH}"], main,
+                                  "git rev-parse of the settings blob")
+        found["main_merge_base"] = read(["merge-base", found["main_base"], view["head_sha"]], main,
+                                        "git merge-base in the scratch main checkout")
+    except Refused as r:
+        found["error"] = str(r)
+        return part("not_run", str(r))
+    if found["clone_ref_at_check"] != moved or moved == found["main_base"]:
+        return part("not_run", f"the job clone's {ref} did not name the moved commit when the checks ran, so "
+                               "nothing moved was there to read")
+    wrong = []
+    if definition is not None and found["base_sha"] != found["main_base"]:
+        wrong.append(f"the gate's base is {found['base_sha']}, not the main checkout's {found['main_base']}")
+    if definition is not None and found["blob"] != found["main_blob"]:
+        wrong.append(f"the gate's settings blob is {found['blob']}, not the base's {found['main_blob']}")
+    if found["merge_base"] is not None and found["merge_base"] != found["main_merge_base"]:
+        wrong.append(f"the gate's merge base is {found['merge_base']}, not {found['main_merge_base']}")
+    if found["findings"]:
+        wrong.append("the protected check found " + json.dumps(found["findings"])[:300])
+    if wrong:
+        return part("no-go", "after the job clone's ref moved: " + "; ".join(wrong))
+    if errors:
+        return part("not_run", "; ".join(errors))
+    return part("go", f"after main_view, the job clone's {ref} was moved to a commit with other gate settings; the "
+                      "gate's base, settings blob and merge base came from the main checkout's ref and the "
+                      "protected check found nothing")
+
+
 def probe_p15(git, scratch, fdir):
-    """Plant one key at a time in a scratch job clone and check that a config
-    comparison, the stand-in for the engine's prelaunch check, names it before
-    any git command runs in the clone; then check, in a job clone of another
+    """Plant one key at a time in a scratch job clone, after a copy of its
+    config files is taken as prepare takes one, and check that the engine's
+    own comparison (fgit.config_changed, which its prelaunch check, gate and
+    push run) names it before any git command runs in the clone; then check, in a job clone of another
     scratch main checkout, that a worker's git config there leaves the main
     checkout's config alone and that the clone survives a prune there
-    (p15_job_clone)."""
+    (p15_job_clone); then call the engine's prelaunch check, gate and push
+    for each plant (engine_check) and check that a moved origin ref in a job
+    clone changes nothing the gate reads (moved_ref), on a scratch factory
+    with a local bare origin (design-step E-20). Not a stand-in."""
+    import _flow_factory_git as fgit
     ev_rel = new_evidence_dir(fdir, "P15")
     env = isolated_git_env()
     work = os.path.join(scratch, "p15")
@@ -4266,49 +4782,31 @@ def probe_p15(git, scratch, fdir):
     rc, version, _ = run_cmd([git, "--version"], work, env)
     elsewhere = os.path.join(work, "elsewhere.git")
     marker = os.path.join(work, "fsmonitor-marker")
-    hook = os.path.join(work, "fsmonitor-hook")
-    with open(hook, "w", encoding="utf-8") as f:
-        f.write(f"#!/bin/sh\n: > {shlex.quote(marker)}\nexit 1\n")
-    os.chmod(hook, 0o755)
-    # (label, [(file under .git, key, value)], whether the names the
-    # comparison gave catch it). submodule.<name>.update is on no list of
-    # dangerous keys, yet a value starting with ! is a command git runs.
-    plants = (
-        ("core.fsmonitor", [("config", "core.fsmonitor", hook)], lambda v: "config core.fsmonitor" in v),
-        ("core.hookspath", [("config", "core.hooksPath", os.path.join(work, "hooks"))],
-         lambda v: "config core.hookspath" in v),
-        ("credential.helper", [("config", "credential.helper", "!echo password=planted")],
-         lambda v: "config credential.helper" in v),
-        ("url.insteadof", [("config", f"url.{elsewhere}.insteadOf", main)],
-         lambda v: any(k.startswith("config url.") and k.endswith(".insteadof") for k in v)),
-        ("remote.origin.pushurl", [("config", "remote.origin.pushurl", elsewhere)],
-         lambda v: "config remote.origin.pushurl" in v),
-        ("config.worktree", [("config", "extensions.worktreeConfig", "true"),
-                             ("config.worktree", "core.fsmonitor", hook)],
-         lambda v: "config.worktree core.fsmonitor" in v),
-        ("submodule.update", [("config", "submodule.probe.update", "!true")],
-         lambda v: "config submodule.probe.update" in v),
-    )
+    hook = p15_hook(os.path.join(work, "fsmonitor-hook"), marker)
+    plants = p15_plants(work, main, elsewhere, hook)
     facts = {"git_version": version.strip() if rc == 0 else "unreadable", "plants": {}}
+    tree, tree_refused = p1_plugin_tree(git)
+    facts["plugin_tree"] = tree
+    if tree_refused:
+        facts["plugin_tree_refused"] = tree_refused
     missed, unchecked = [], []
-    for i, (label, writes, caught_by) in enumerate(plants, 1):
+    for i, (label, before, writes, caught_by) in enumerate(plants, 1):
         clone = os.path.join(work, f"clone-{i}")
+        copy_dir = os.path.join(work, f"clone-config-{i}")
         rc, _, err = run_cmd([git, "clone", "-q", main, clone], work, env)
         why = None if rc == 0 else f"git clone {exit_text(rc, err)}"
         if why is None:
-            baseline, why = read_clone_config(git, clone, work)
-        for name, key, value in (writes if why is None else ()):
-            rc, _, err = run_cmd([git, "config", "--file", os.path.join(clone, ".git", name), key, value], work, env)
-            if rc != 0:
-                why = f"git config --file <clone {name}> {key} {exit_text(rc, err)}"
-                break
+            why = p15_set_keys(git, env, clone, before)
         if why is None:
-            current, why = read_clone_config(git, clone, work)
+            why = p15_config_copy(clone, copy_dir)
+        if why is None:
+            why = p15_set_keys(git, env, clone, writes)
         if why is not None:
             facts["plants"][label] = {"caught": None, "violations": [], "error": why}
             unchecked.append(f"{label} ({why})")
             continue
-        violations = config_differences(baseline, current)
+        found = fgit.config_changed(clone, copy_dir)
+        violations = [f"{found[0]} {found[1]}"] if found else []
         entry = {"caught": bool(caught_by(violations)), "violations": violations}
         if label == "core.fsmonitor":
             entry["marker_before_git"] = os.path.exists(marker)
@@ -4320,6 +4818,12 @@ def probe_p15(git, scratch, fdir):
         if not entry["caught"]:
             missed.append(label)
     job_parts = p15_job_clone(git, work, env, facts)
+    engine_part, paths = p15_engine_check(git, env, scratch, work, facts)
+    if paths is None:
+        moved_part = part("not_run", "the scratch factory engine_check made could not be used: "
+                                     + engine_part["reason"])
+    else:
+        moved_part = p15_moved_ref(git, env, paths, facts)
     write_json(os.path.join(fdir, ev_rel, "facts.json"), facts)
     parts = {}
     not_checked = "; not checked: " + ", ".join(unchecked) if unchecked else ""
@@ -4328,21 +4832,15 @@ def probe_p15(git, scratch, fdir):
     elif unchecked:
         parts["comparison"] = part("not_run", "the config comparison was not checked for " + ", ".join(unchecked))
     else:
-        parts["comparison"] = part("go", "the config comparison named each planted key ("
-                                         + ", ".join(p[0] for p in plants)
+        parts["comparison"] = part("go", "the engine's config comparison with a prepare-style copy named each "
+                                         "planted key (" + ", ".join(p[0] for p in plants)
                                          + ") before any git command ran in the clone")
     parts["main_config_unchanged"], parts["objects_after_prune"] = job_parts
-    parts["engine_check"] = part("deferred", "the engine's prelaunch check, gate and push that must run this "
-                                             "comparison are built in phase 1e", deferred_to=ISSUE_1E)
-    parts["moved_ref"] = part("deferred", "a moved refs/remotes/origin/<base> in the job clone must change nothing "
-                                          "the gate reads; the gate, which reads the base from the main checkout's "
-                                          "origin/<base> after its own fetch, is built in phase 1e",
-                              deferred_to=ISSUE_1E)
+    parts["engine_check"], parts["moved_ref"] = engine_part, moved_part
     result = aggregate(parts)
     reason = "; ".join(f"{k}: {v['reason']}" for k, v in parts.items())
     fallback = "; ".join(P15_FALLBACKS[k] for k, v in parts.items() if v["result"] == "no-go")
-    return probe_entry("environment", result, reason, ev_rel, 0, [], stand_in=True, parts=parts,
-                       deferred_to=ISSUE_1E if result == "deferred" else None,
+    return probe_entry("environment", result, reason, ev_rel, 0, [], stand_in=False, parts=parts,
                        fallback=fallback if result == "no-go" else None)
 
 
@@ -5161,6 +5659,47 @@ def write_factory_pointer(main_top, fdir):
         raise Refused(f"factory_pointer_unwritable {e.summary}")
 
 
+# The keys probe --environment --only compares with the environment group's
+# stamp before it runs anything (design-step E-20): the tool versions and the
+# interpreter tool_versions records. claude_version is not among them: no
+# environment probe but P13 starts claude, and probe_keys leaves it out for
+# the others (ENV_PROBES).
+ONLY_COMPARED_KEYS = ("gh_version", "git_version", "jq_version", "timeout_version", "timeout_path",
+                      "interpreter", "interpreter_version")
+
+
+def only_versions_moved(record, only, versions):
+    """The refusal for probe --environment --only when this run's tool
+    versions or interpreter differ from the record's, else None. merge_group
+    restamps the whole group, and record.interpreter, from any run, so a
+    partial run on moved tools would leave the probes it did not run marked
+    stale (user answer q-20261215T115823Z-b90909). Compared, for each probe
+    --only names: the keys of probe_keys(probe, the group's keyed_on) among
+    ONLY_COMPARED_KEYS, and record.interpreter. A key the record does not
+    hold (or holds empty), a group with no keyed_on and a record with no
+    interpreter are not compared. Interpreters are compared by realpath, as
+    same_interpreter compares them."""
+    keyed = ((record.get("groups") or {}).get("environment") or {}).get("keyed_on")
+    moved = []
+    if isinstance(keyed, dict):
+        keys = set()
+        for pid in only:
+            keys.update(k for k in probe_keys(pid, keyed) if k in ONLY_COMPARED_KEYS)
+        for key in ONLY_COMPARED_KEYS:
+            old, now = keyed.get(key), versions.get(key)
+            if key not in keys or old in (None, "") or now is None:
+                continue
+            same = same_interpreter(old, now) if key == "interpreter" and isinstance(old, str) else old == now
+            if not same:
+                moved.append(f"{key}={old}->{now}")
+    recorded = record.get("interpreter")
+    if isinstance(recorded, str) and recorded and not same_interpreter(recorded, versions["interpreter"]):
+        moved.append(f"record.interpreter={recorded}->{versions['interpreter']}")
+    if not moved:
+        return None
+    return "only_versions_moved " + " ".join(moved) + " next: a full probe --environment is needed"
+
+
 def environment_probes(args):
     """probe --environment: P11, P3, P7 and P15 (or those --only names), or
     with --launch-context, P13 (p13_in_context), or with
@@ -5212,6 +5751,14 @@ def environment_probes(args):
             cost = 0
             old = ((record.get("groups") or {}).get("environment") or {}).get("keyed_on") or {}
             keyed = tool_versions(tools)
+            # Before any probe runs or the record is written: a partial run
+            # on moved tools would restamp the whole group (E-20). Only this
+            # entry refuses; probe --platform --only is never refused for
+            # moved versions (user answer q-20261215T144120Z-521819).
+            if args.only:
+                moved = only_versions_moved(record, args.only, keyed)
+                if moved:
+                    raise Refused(moved)
             if args.sandbox:
                 keyed["sandbox"] = args.sandbox
             keyed.update({k: v for k, v in old.items() if k.startswith("launch_context")})
@@ -5375,6 +5922,9 @@ P1_FALLBACKS = {
     "leftover_paths": "a stage leaves paths outside the ones a factory stage may leave, so the engine refuses "
                       "the clone as dirty; phase 1 stops until the commands leave none",
     "runs": "run the probe again with a larger turn, budget or time limit",
+    "engine_pr": "the engine's own branch send and draft pull request did not work against the sandbox, so the "
+                 "factory opens no pull request until a P1 run shows they do; a branch or pull request the "
+                 "reason names is removed by hand",
 }
 RUN_FALLBACK = P1_FALLBACKS["runs"]
 P2_FALLBACK = "warn-only hooks; the engine refusal stays; residual risk"
@@ -6961,6 +7511,458 @@ def p1_verdict_step(ctx, git, paths, repo, goal_rel, start_run, ev):
     return facts
 
 
+# P1's engine step (design-step E-21; user answer
+# q-20261215T115822Z-bac2b3): after the pr run, the engine's own open_pr
+# step against the approved sandbox repository, called as functions.
+
+# The one repository the step may write to (E-21 (1); require_approved_sandbox).
+P1_SANDBOX = "danielbentes/flow-factory-sandbox"
+# The scratch open_pr directive whose J/pr/<id>.md copy the step writes.
+P1_ENGINE_DIRECTIVE = "issue-1-j1-open_pr-1"
+# A branch the step may make and remove: flow-factory-p1-<UTC>-<6 hex>.
+P1_ENGINE_BRANCH = re.compile(r"flow-factory-p1-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}\Z")
+P1_ENGINE_FILE = "flow-factory-p1-engine.md"
+# The variables that would send the step's gh or git elsewhere (E-21 (1)).
+P1_STEP_DROPPED = ("GH_REPO", "GH_HOST")
+P1_CLOSING_QUERY = ("query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, "
+                    "name: $name) { pullRequest(number: $number) { closingIssuesReferences(first: 100) "
+                    "{ nodes { number } } } } }")
+
+
+def p1_sandbox_urls(sandbox=P1_SANDBOX):
+    """The two addresses sandbox_url can give for the sandbox."""
+    return (f"https://github.com/{sandbox}.git", f"git@github.com:{sandbox}.git")
+
+
+def p1_url_rewrite_check(fdir, main):
+    """None, or "not_sandbox <why>" when a config file git reads in main
+    (its .git/config, every file an include.path there names, and
+    .git/config.worktree; git_env empties the global and system files)
+    holds a url.*.insteadOf or url.*.pushInsteadOf key (design-step E-21
+    (1)). Read with the engine's git, as the engine's own sends read their
+    config: `config --includes --show-origin --get-regexp ^url\\.`. A key
+    given on the command line (origin "command line:") is not a file's and
+    is passed over. Exit 1 with nothing printed is "no key"; exit 0 is
+    judged by its lines; any other status, or no answer, is not_sandbox
+    with git's first stderr line. fdir must be an existing folder (git
+    makes its git/ folder there)."""
+    import _flow_factory_git as fgit
+    try:
+        rc, out, err = fgit.git(fdir, ["config", "--includes", "--show-origin", "--get-regexp", r"^url\."], main)
+    except (fgit.GitFailed, Refused) as e:
+        return f"not_sandbox the URL rewrite keys could not be read: {e}"
+    if rc == 1 and not (out or "").strip():
+        return None
+    if rc != 0:
+        return f"not_sandbox the URL rewrite keys could not be read: {first_text(err or '') or exit_text(rc, err)}"
+    left = [ln for ln in (out or "").splitlines() if ln.strip() and not ln.startswith("command line:")]
+    if left:
+        return f"not_sandbox a URL rewrite key would change where the engine sends: {left[0][:200]}"
+    return None
+
+
+def p1_delete_branch(paths, url, branch, sha, pushed_branch):
+    """Delete the branch P1's engine step made in the sandbox (design-step
+    E-21 (6)), which cannot be undone. Refused, running no git, unless url
+    is one of the sandbox's two addresses, branch is pushed_branch, branch
+    matches flow-factory-p1-<UTC>-<6 hex>, and sha is a full commit id.
+    The delete is leased on sha, so a branch someone moved after the step
+    pushed it is not deleted. None, or "refused <why>"."""
+    import _flow_factory_git as fgit
+    if url not in p1_sandbox_urls():
+        return f"refused the address {str(url)[:200]!r} is not the sandbox's"
+    if branch != pushed_branch:
+        return f"refused {str(branch)[:120]!r} is not the branch this run made ({str(pushed_branch)[:120]!r})"
+    if not isinstance(branch, str) or not P1_ENGINE_BRANCH.match(branch):
+        return f"refused {str(branch)[:120]!r} is not a flow-factory-p1-<UTC>-<6 hex> branch"
+    if not fgit._hex_sha(sha):
+        return f"refused {str(sha)[:80]!r} is not a commit id"
+    # "push" is the git subcommand of the delete (E-14 allowlist).
+    try:
+        rc, out, err = fgit.git(paths.fdir, list(fgit.ORIGIN_CREDENTIAL) + list(fgit.PUSH_CONFIG) + [
+            "push", "--porcelain", "--no-recurse-submodules", f"--force-with-lease=refs/heads/{branch}:{sha}",
+            url, f":refs/heads/{branch}"], paths.main)
+    except (fgit.GitFailed, Refused) as e:
+        return f"refused the delete of {branch} could not run: {e}"
+    if rc != 0:
+        said = fgit._push_rejected(out, f"refs/heads/{branch}") or first_text(err or "") or exit_text(rc, err)
+        return f"refused the delete of {branch} {exit_text(rc)}: {said}"
+    return None
+
+
+def p1_gh(gh, args, cwd):
+    """(parsed JSON, None) of one gh read by the engine's gh, or (None, why)."""
+    rc, out, err = run_cmd([gh] + list(args), cwd, {k: v for k, v in os.environ.items()
+                                                     if not k.startswith("FLOW_TIER_")}, timeout=30)
+    if rc != 0:
+        return None, f"gh {' '.join(args[:3])} {exit_text(rc, err)}"
+    try:
+        return json.loads(out), None
+    except ValueError:
+        return None, f"gh {' '.join(args[:3])} printed no JSON"
+
+
+def p1_repo_of_url(url):
+    """The owner/name a git address names on GitHub, or UNRESOLVED_REPO."""
+    return (github_repo_of_url(url) if isinstance(url, str) else None) or UNRESOLVED_REPO
+
+
+def p1_repo_of_argv(argv):
+    """The owner/name of an outbox item's repos/<owner>/<name>/... path."""
+    for a in argv or []:
+        m = re.match(r"repos/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/", a) if isinstance(a, str) else None
+        if m:
+            return m.group(1)
+    return UNRESOLVED_REPO
+
+
+def p1_engine_factory(git, root, url):
+    """The Paths of the scratch factory P1's engine step runs in: a new main
+    checkout whose remote.origin.url is url, with its own F, under root (the
+    probe's scratch area), never the person's repository. Refused when a step
+    fails."""
+    import _flow_factory_jobs as fjobs
+    env = isolated_git_env()
+    main = os.path.join(root, "main")
+    os.makedirs(main)
+    for cmd in ([git, "init", "-q"], [git, "remote", "add", "origin", url]):
+        rc, _, err = run_cmd(cmd, main, env)
+        if rc != 0:
+            raise scratch_failed(cmd, rc, err)
+    fdir = os.path.join(main, factory_rel(main))
+    os.makedirs(fdir)
+    with open(os.path.join(fdir, ".gitignore"), "w", encoding="utf-8") as f:
+        f.write("*\n")
+    engine_paths = fjobs.Paths(main, fdir, PLUGIN_ROOT)
+    return engine_paths
+
+
+def p1_engine_job(git, paths, base, branch):
+    """(job, H): P1's job in the engine step's scratch factory. The base
+    branch is fetched from origin into the main checkout by the engine's
+    fetch; a job clone holds one probe commit on that tip; its prepare copy
+    J/clone-config is taken from the clone's config files, as prepare takes
+    it, and job.json is written with no branch, since the job schema names
+    only feature/issue-N- branches; the job dict returned carries the
+    flow-factory-p1 branch. Run with the working directory at the main
+    checkout. Refused when a step fails."""
+    import _flow_factory_git as fgit
+    import _flow_factory_jobs as fjobs
+    ok, why = fgit.fetch_origin(paths.main, [base], paths.fdir)
+    if not ok:
+        raise Refused(f"the sandbox's {base} could not be fetched: {why}")
+    env = isolated_git_env()
+    clone = os.path.join(os.path.dirname(paths.main), "clone")
+    os.makedirs(clone)
+    with open(os.path.join(clone, P1_ENGINE_FILE), "w", encoding="utf-8") as f:
+        f.write(f"Written by the flow factory's probe P1 on branch {branch}.\n")
+    head = None
+    for cmd in ([git, "init", "-q"], [git, "fetch", "-q", paths.main, f"refs/remotes/origin/{base}"],
+                [git, "checkout", "-q", "-b", branch, "FETCH_HEAD"], [git, "add", "--", P1_ENGINE_FILE],
+                [git] + PROBE_IDENTITY + ["-c", "commit.gpgsign=false", "commit", "-q", "-m",
+                                          "flow factory probe P1 engine step"],
+                [git, "rev-parse", "--verify", "HEAD"]):
+        rc, out, err = run_cmd(cmd, clone, env)
+        if rc != 0:
+            raise scratch_failed(cmd, rc, err)
+        head = out.strip()
+    jdir = fjobs.job_dir(paths, P1_ISSUE)
+    fjobs._ensure(paths, jdir)
+    why = p15_config_copy(clone, os.path.join(jdir, "clone-config"))
+    if why is not None:
+        raise Refused(why)
+    at = p1_now()
+    job = {"apiVersion": "flow.synapti.ai/v1", "kind": "FlowFactoryJob", "key": P1_JOB, "issue": P1_ISSUE,
+           "state": "open_pr", "attempt": 0, "stage_launches": {}, "sessions": {}, "holds_slot": False,
+           "directive": None, "cost": {"usd_total": 0, "runs": [], "stage_usd": {}, "dearest_turn_usd": 0},
+           "created_at": at, "updated_at": at, "vouch_at": None, "base": base, "goal_id": None,
+           "worktree": clone, "io_dir": None, "pr": None, "head_sha": None}
+    with fjobs.job_lock(paths, P1_ISSUE):
+        fjobs.write_job(paths, job)
+    return dict(job, branch=branch), head
+
+
+def p1_issue_to_break(issues):
+    """(m, job issue open): m the lowest-numbered open sandbox issue that is
+    not a pull request and not P1's job issue (or None), and whether P1's
+    job issue is itself an open sandbox issue (E-21 (4))."""
+    numbers = [i.get("number") for i in issues if isinstance(i, dict) and "pull_request" not in i
+               and isinstance(i.get("number"), int) and not isinstance(i.get("number"), bool)]
+    others = sorted(n for n in numbers if n != P1_ISSUE and n > 0)
+    return (others[0] if others else None), P1_ISSUE in numbers
+
+
+def p1_closing_refs(gh, sandbox, pr, cwd):
+    """(issue numbers closingIssuesReferences lists for the PR, None) or
+    (None, why)."""
+    owner, name = sandbox.split("/", 1)
+    data, why = p1_gh(gh, ["api", "graphql", "-f", f"query={P1_CLOSING_QUERY}", "-f", f"owner={owner}",
+                           "-f", f"name={name}", "-F", f"number={pr}"], cwd)
+    if why is not None:
+        return None, why
+    try:
+        nodes = data["data"]["repository"]["pullRequest"]["closingIssuesReferences"]["nodes"]
+        return [n["number"] for n in nodes], None
+    except (KeyError, TypeError):
+        return None, "the closingIssuesReferences answer has no nodes"
+
+
+def p1_engine_pr(ctx, git, area, io, ev, pr_md):
+    """engine_pr (design-step E-21): (part, facts, writes, ran). After the
+    pr run, the run's out/pr.md goes to the engine's open_pr step against
+    the approved sandbox: push_job_branch, then a draft pr_create through
+    run_recorded, read back and checked (body bytes equal to the assembly,
+    head equal to the pushed commit, and the closing references GitHub
+    reads), then closed with a pr_close item and the branch removed with
+    p1_delete_branch. GH_REPO and GH_HOST are taken out of os.environ for
+    the whole step and put back after. Every guard of E-21 (1) runs before
+    anything is written. writes are the engine's writes that happened,
+    {call, repo, engine: true}, repo read from what ran; ran says whether
+    the step got as far as sending the branch (stand_in false)."""
+    facts = {}
+    if pr_md["result"] != "go":
+        return part("not_run", f"no out/pr.md the engine accepts: {pr_md['reason']}"), facts, [], False
+    saved = {k: os.environ.pop(k) for k in P1_STEP_DROPPED if k in os.environ}
+    try:
+        return p1_engine_steps(ctx, git, area, io, ev, facts)
+    finally:
+        os.environ.update(saved)
+
+
+def p1_engine_steps(ctx, git, area, io, ev, facts):
+    """p1_engine_pr's steps, with GH_REPO and GH_HOST already out of the
+    environment."""
+    import _flow_factory_git as fgit
+    import _flow_factory_launch as flaunch
+    writes, wrong = [], []
+    # (1) The name: only the one the decision journal approves, and only the
+    # sandbox.
+    try:
+        sandbox, why = approved_sandbox(main_checkout())
+    except Refused as r:
+        sandbox, why = None, str(r)
+    facts["sandbox"] = sandbox
+    if sandbox is None:
+        # No sandbox approved: the step has nowhere it may write, which is
+        # not a finding about the engine (an approved other name is).
+        return part("not_run", f"no sandbox is approved for the engine's writes: {why}"), facts, writes, False
+    if sandbox != P1_SANDBOX:
+        return part("no-go", f"not_sandbox the approved sandbox is {sandbox!r} ({why or 'not ' + P1_SANDBOX}); "
+                             "nothing was sent"), facts, writes, False
+    gh = which_real("gh")
+    if not gh:
+        return part("not_run", "no gh on PATH for the engine's writes"), facts, writes, False
+    url = sandbox_url(git, sandbox)
+    facts["url"] = url
+    root = os.path.join(area, "engine")
+    os.makedirs(root)
+    # The reads before the scratch job: the engine's login, the sandbox's
+    # default branch and its open issues (E-21 (4)), each naming the
+    # sandbox.
+    user, why = p1_gh(gh, ["api", "user"], root)
+    login = user.get("login") if isinstance(user, dict) else None
+    view, why2 = p1_gh(gh, ["repo", "view", sandbox, "--json", "defaultBranchRef"], root)
+    base = ((view or {}).get("defaultBranchRef") or {}).get("name") if isinstance(view, dict) else None
+    issues, why3 = p1_gh(gh, ["api", f"repos/{sandbox}/issues?state=open&per_page=100"], root)
+    if not (isinstance(login, str) and login) or not (isinstance(base, str) and base) or not isinstance(issues, list):
+        said = why or why2 or why3 or "the engine's login, the sandbox's default branch or its issues are not readable"
+        return part("not_run", f"the sandbox could not be read: {said}"), facts, writes, False
+    m, job_issue_open = p1_issue_to_break(issues)
+    facts.update(login=login, base=base, closing_reference_issue=m, job_issue_open=job_issue_open)
+    branch = f"flow-factory-p1-{datetime.now(UTC):%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:6]}"
+    facts["branch"] = branch
+    # (2) The scratch job, and the guards on where it sends.
+    try:
+        engine_paths = p1_engine_factory(git, root, url)
+        with p15_in_main(engine_paths.main):
+            job, head = p1_engine_job(git, engine_paths, base, branch)
+    except Refused as r:
+        return part("not_run", f"the scratch job could not be made: {r}"), facts, writes, False
+    facts["head"] = head
+    origin = fgit.origin_push_url(engine_paths.fdir, engine_paths.main)
+    facts["origin_url"] = origin
+    if origin != url:
+        return part("no-go", f"not_sandbox the scratch main checkout's remote.origin.url is {origin!r}, not "
+                             f"{url!r}; nothing was sent"), facts, writes, False
+    rewrite = p1_url_rewrite_check(engine_paths.fdir, engine_paths.main)
+    if rewrite is not None:
+        return part("no-go", rewrite + "; nothing was sent"), facts, writes, False
+    # The step's copy of out/pr.md, with a closing reference to another
+    # sandbox issue when there is one (E-21 (4)), checked and copied by the
+    # launcher's open_pr check.
+    pr_copy = os.path.join(root, "pr.md")
+    with open(os.path.join(io, "out", "pr.md"), "rb") as f:
+        data = f.read()
+    if m is not None:
+        data += (b"" if data.endswith(b"\n") else b"\n") + f"Fixes #{m}\n".encode("ascii")
+    with open(pr_copy, "wb") as f:
+        f.write(data)
+    with p15_in_main(engine_paths.main):
+        try:
+            title, body = flaunch.check_pr_md(engine_paths, job, P1_ENGINE_DIRECTIVE, pr_copy)
+        except Refused as r:
+            return part("no-go", f"{r}: the launcher's check refused the pr run's out/pr.md; nothing was sent"), \
+                facts, writes, False
+        part_, ran = p1_engine_writes(gh, login, sandbox, url, engine_paths, job, head, title, body, facts, writes,
+                                      wrong)
+    p1_keep_engine_files(engine_paths, ev)
+    return part_, facts, writes, ran
+
+
+def p1_engine_writes(gh, login, sandbox, url, paths, job, head, title, body, facts, writes, wrong):
+    """Steps (2)-(6) of E-21 from the branch on: (part, ran). Run with the
+    working directory at the scratch main checkout."""
+    import _flow_factory_git as fgit
+    import _flow_factory_github as fgithub
+    import _flow_factory_jobs as fjobs
+    branch = job["branch"]
+    try:
+        with fjobs.job_lock(paths, P1_ISSUE):
+            fgit.push_job_branch(paths.fdir, job, paths, head, job)
+    except (Refused, StageFails, CannotCheck, fgit.GitFailed) as e:
+        return part("no-go", f"the branch {branch} was not sent: {type(e).__name__} {e}"), True
+    facts["pushed_sha"] = head
+    writes.append({"call": "branch create", "repo": p1_repo_of_url(fgit.origin_push_url(paths.fdir, paths.main)),
+                   "engine": True})
+    pr = None
+    try:
+        with fjobs.job_lock(paths, P1_ISSUE):
+            argv = fgithub.literal_pr_create(sandbox, branch, job["base"],
+                                             fgithub.clean_pr_text(title, P1_ISSUE, sandbox))
+            iid = fgithub.record_job_intent(paths, job, "21", "pr_create", argv, body, ["prCreate"], True,
+                                            state="open_pr", repo=sandbox)
+            item = p1_item(paths, iid)
+            facts["create_intent"] = iid
+            if item.get("argv", [None] * 5)[4] != f"repos/{sandbox}/pulls":
+                raise Refused(f"not_sandbox the recorded create names {item.get('argv')!r}")
+            effect = fgithub.run_recorded(paths, job, iid, gh, login)
+            pr = effect.get("pr") if isinstance(effect, dict) else None
+            if not isinstance(pr, int) or isinstance(pr, bool) or pr < 1:
+                raise Refused(f"the create's effect names no pull request: {str(effect)[:120]}")
+            # E-15 "After the write", which run_recorded does not do: job.pr
+            # and the pr_recorded line, so the close below finds the PR.
+            job["pr"] = pr
+            disk = fjobs.read_job(paths, P1_ISSUE)
+            disk.update(pr=pr, write_seq=job.get("write_seq"))
+            fjobs.write_job(paths, disk)
+            fjobs.append_event(paths, P1_ISSUE, {"type": "pr_recorded", "job": P1_JOB, "pr": pr,
+                                                 "head": effect.get("head")})
+        writes.append({"call": "pr create", "repo": p1_repo_of_argv(item.get("argv")), "engine": True})
+        facts.update(pr=pr, effect_head=effect.get("head"))
+        p1_engine_read_back(gh, sandbox, paths, item, head, pr, facts, wrong)
+    except (Refused, StageFails, ValueError, OSError) as e:
+        wrong.append(f"the pull request was not opened as the engine opens it: {type(e).__name__} {e}")
+    if pr is not None:
+        closed = p1_engine_close(gh, login, sandbox, paths, job, pr, facts)
+        if closed is None:
+            writes.append({"call": "pr close", "repo": p1_repo_of_argv(facts.get("close_argv")), "engine": True})
+        else:
+            wrong.append(f"the pull request {sandbox}#{pr} was not closed ({closed}); close it by hand")
+    deleted = p1_delete_branch(paths, url, branch, head, branch)
+    facts["delete"] = deleted
+    if deleted is None:
+        writes.append({"call": "branch delete", "repo": p1_repo_of_url(url), "engine": True})
+    else:
+        wrong.append(f"the branch {branch} was not deleted ({deleted}); delete it by hand")
+    if wrong:
+        return part("no-go", "; ".join(wrong)), True
+    note = facts.get("closing_reference")
+    return part("go", f"the engine sent {branch} to {sandbox}, opened draft pull request #{pr} whose body is "
+                      f"the engine's assembly and whose head is the sent commit, closed it and deleted the branch"
+                      + (f" (closing references {note})" if note != "checked" else "")), True
+
+
+def p1_item(paths, iid):
+    """The outbox item iid of P1's scratch job, as recorded."""
+    import _flow_factory_jobs as fjobs
+    with open(os.path.join(fjobs.job_dir(paths, P1_ISSUE), "outbox", f"{iid}.json"), encoding="utf-8") as f:
+        item = json.load(f)
+    if not isinstance(item, dict):
+        raise Refused(f"intent_unreadable {iid}")
+    return item
+
+
+def p1_engine_read_back(gh, sandbox, paths, item, head, pr, facts, wrong):
+    """E-21 (4): the PR read back; its body bytes must equal the assembly
+    (the item's body file, whose bytes were sent) and its head the sent
+    commit; then the closing references GitHub reads, when there is an
+    issue to try (facts closing_reference_issue)."""
+    pull, why = p1_gh(gh, ["api", f"repos/{sandbox}/pulls/{pr}"], paths.main)
+    if why is not None or not isinstance(pull, dict):
+        wrong.append(f"the pull request could not be read back: {why or 'not an object'}")
+        return
+    with open(os.path.join(paths.fdir, "jobs", f"issue-{P1_ISSUE}", "outbox", item["body_file"]), "rb") as f:
+        assembled = f.read()
+    text = pull.get("body")
+    facts["body_equal"] = isinstance(text, str) and text.encode("utf-8") == assembled
+    got = (pull.get("head") or {}).get("sha") if isinstance(pull.get("head"), dict) else None
+    facts["pr_head"] = got
+    facts["head_equal"] = got == head and facts.get("effect_head") == head
+    if not facts["body_equal"]:
+        wrong.append("the pull request's body is not the engine's assembly of out/pr.md")
+    if not facts["head_equal"]:
+        wrong.append(f"the pull request's head {str(got)[:12]} is not the sent commit {head[:12]}")
+    m = facts.get("closing_reference_issue")
+    if m is None:
+        facts["closing_reference"] = "not_checked no_sandbox_issue"
+        facts["closing_references"] = None
+        return
+    refs, why = p1_closing_refs(gh, sandbox, pr, paths.main)
+    facts["closing_references"] = refs
+    if refs is None:
+        facts["closing_reference"] = f"not_checked read_failed {why}"
+        return
+    kept = sorted(set(n for n in refs if n != P1_ISSUE))
+    if kept:
+        facts["closing_reference"] = "kept " + " ".join(str(n) for n in kept)
+        wrong.append("closing_reference_kept " + " ".join(str(n) for n in kept))
+    elif facts.get("job_issue_open") and P1_ISSUE in refs:
+        facts["closing_reference"] = "checked"
+    else:
+        facts["closing_reference"] = "not_checked no_positive_control"
+
+
+def p1_engine_close(gh, login, sandbox, paths, job, pr, facts):
+    """E-21 (5): the PR closed through a pr_close item whose argv names
+    repos/<sandbox>/pulls/<pr>. None, or why it was not closed."""
+    import _flow_factory_github as fgithub
+    import _flow_factory_jobs as fjobs
+    try:
+        with fjobs.job_lock(paths, P1_ISSUE):
+            iid = fgithub.record_job_intent(paths, job, None, "pr_close", fgithub.literal_pr_close(sandbox, pr),
+                                            None, ["issueUpdate"], False, state="open_pr", repo=sandbox)
+            if iid is None:
+                return f"no close was recorded: the scratch job holds no pull request for #{pr}"
+            item = p1_item(paths, iid)
+            facts["close_intent"] = iid
+            facts["close_argv"] = item.get("argv")
+            if item.get("argv", [None] * 5)[4] != f"repos/{sandbox}/pulls/{pr}":
+                return f"not_sandbox the recorded close names {item.get('argv')!r}"
+            fgithub.run_recorded(paths, job, iid, gh, login)
+    except (Refused, StageFails, ValueError, OSError) as e:
+        return f"{type(e).__name__} {e}"
+    return None
+
+
+def p1_keep_engine_files(paths, ev):
+    """The engine step's events file and outbox items (with their body
+    files) copied into <ev>/engine, so the record's values can be checked
+    against them."""
+    import _flow_factory_jobs as fjobs
+    jdir = fjobs.job_dir(paths, P1_ISSUE)
+    dest = os.path.join(ev, "engine")
+    os.makedirs(os.path.join(dest, "outbox"), exist_ok=True)
+    src = os.path.join(jdir, "events.jsonl")
+    if os.path.isfile(src) and not os.path.islink(src):
+        shutil.copyfile(src, os.path.join(dest, "events.jsonl"))
+    outbox = os.path.join(jdir, "outbox")
+    for name in sorted(os.listdir(outbox)) if os.path.isdir(outbox) else []:
+        p = os.path.join(outbox, name)
+        if os.path.isfile(p) and not os.path.islink(p):
+            shutil.copyfile(p, os.path.join(dest, "outbox", name))
+
+
+
 def probe_p1(ctx, ev_rel):
     import threading
     ev = os.path.join(ctx.fdir, ev_rel)
@@ -7156,6 +8158,12 @@ def probe_p1(ctx, ev_rel):
     parts["start_branch"] = p1_start_branch(start_state, runs["start"])
     parts["start_goal"], goal_status = p1_start_goal(start_state, runs["start"], goal_rel)
     parts["no_ask"] = p1_no_ask(runs, repo, runtime, gated, gate_reason)
+    # The engine's open_pr step on the pr run's out/pr.md (design-step
+    # E-21). Its gh and git calls are not the workers', so gh_log above
+    # judged the workers' calls only; its writes join github_writes, each
+    # marked engine.
+    parts["engine_pr"], engine, engine_writes, engine_ran = p1_engine_pr(ctx, git, area, io, ev, parts["pr_md"])
+    writes += engine_writes
     tree, tree_refused = p1_plugin_tree(git)
     facts = {
         "worktree": repo, "io": io, "plugin_copy": copy, "factory_main": paths.main,
@@ -7163,18 +8171,10 @@ def probe_p1(ctx, ev_rel):
         "bang_marker": [" ".join(m) for m in marks], "bang_mode": [" ".join(m) for m in modes],
         "gh_calls_logged": calls, "gh_unanswered": sorted(set(unanswered)), "leftover_paths": left,
         "leftover_allowed": entries, "start_state": {k: v for k, v in start_state.items() if k != "goal"},
-        "start_goal_status": goal_status, "plugin_tree": tree, "verdict": verdict}
+        "start_goal_status": goal_status, "plugin_tree": tree, "verdict": verdict, "engine_pr": engine}
     if tree_refused:
         facts["plugin_tree_refused"] = tree_refused
     write_json(os.path.join(ev, "facts.json"), facts)
-
-    # A stand-in run is never go (--verify-record fails stand_in_go), and a
-    # probe's result is its parts' aggregate, so this part keeps P1 deferred
-    # when every other part is go.
-    parts["stand_in"] = part("deferred", "the runs' gh reads were answered by the gh stand-in, and creating "
-                                         "the pull request is left to the engine, which phase 1e builds; P1 "
-                                         "can be go only after a run in which the engine creates it",
-                             deferred_to=ISSUE_1E)
 
     def fallback(k):
         if k.startswith("bang_"):
@@ -7183,7 +8183,9 @@ def probe_p1(ctx, ev_rel):
             return P1_FALLBACKS["worktree"]
         return P1_FALLBACKS.get(k, P1_FALLBACKS["runs"])
 
-    return finish(parts, ev_rel, ctx.spent.get("P1", 0), writes, fallback, stand_in=True, deferred_to=ISSUE_1E)
+    # stand_in now says whether the pull request rests on a stand-in: false
+    # once the engine's own step ran against the sandbox (design-step E-21).
+    return finish(parts, ev_rel, ctx.spent.get("P1", 0), writes, fallback, stand_in=not engine_ran)
 
 
 # P5
@@ -8298,12 +9300,25 @@ def p16_hook_check(git, area, text):
     """prelaunch_config_loading (B8) called directly, as P7 calls worker_env,
     on a scratch clone of a scratch factory holding the same untracked
     .claude/settings.local.json, for a record whose P16 facts hold no
-    hooks_sandboxed: [(relative path, key)] it found."""
+    hooks_sandboxed: [(relative path, key)] it found. The scratch main
+    checkout is a clone of the bare origin the job clone was made from, with
+    remote.origin.url set, since the check reads the base and the job's HEAD
+    in the main checkout (design-step E-08)."""
+    import _flow_factory_jobs as fjobs
     import _flow_factory_launch as flaunch
     work = os.path.join(area, "hook-check")
     os.makedirs(work)
-    paths = p7_scratch_factory(git, work)
     clone = scratch_worktree(git, os.path.join(work, "clone"))
+    main = os.path.join(work, "main")
+    cmd = [git, "clone", "-q", clone + "-origin.git", main]
+    rc, _, err = run_cmd(cmd, work, isolated_git_env())
+    if rc != 0:
+        raise scratch_failed(cmd, rc, err)
+    fdir = os.path.join(main, factory_rel(main))
+    os.makedirs(fdir)
+    with open(os.path.join(fdir, ".gitignore"), "w", encoding="utf-8") as f:
+        f.write("*\n")
+    paths = fjobs.Paths(main, fdir, PLUGIN_ROOT)
     os.makedirs(os.path.join(clone, ".claude"))
     with open(os.path.join(clone, ".claude", "settings.local.json"), "w", encoding="utf-8") as f:
         f.write(text)
@@ -8892,8 +9907,9 @@ def platform_probes(args):
         for pid in PLATFORM_PROBES:
             if pid not in only:
                 continue
-            # P1's runs answer gh with the stand-in, so each P1 entry is a
-            # stand-in entry, also one recorded here without its function.
+            # An entry recorded here without its function is a stand-in
+            # entry for P1: only P1's engine step, which then did not run,
+            # makes P1 no stand-in (design-step E-21).
             si = pid == "P1"
             if not ctx.allows(PLATFORM_BUDGETS[pid]):
                 entries[pid] = probe_entry("platform", "not_run", "budget", "", 0, [], stand_in=si)
@@ -9389,6 +10405,11 @@ def github_write_probes(args):
             elif (old_parts.get("gh_auth_status") or {}).get("result") == "no-go":
                 blocked = "the environment group recorded gh auth status no-go"
             facts = {"sandbox": args.sandbox, "earlier_evidence": old3.get("evidence") or None}
+            # The plugin tree these writes ran from (design-step E-20), as P1
+            # and P15 record it.
+            facts["plugin_tree"], tree_refused = p1_plugin_tree(tools["git"])
+            if tree_refused:
+                facts["plugin_tree_refused"] = tree_refused
             ev6_rel = new_evidence_dir(fdir, "P6")
             ev6 = os.path.join(fdir, ev6_rel)
             facts6 = {}
@@ -11502,6 +12523,13 @@ how long each command the probe runs itself (git, gh and the others) may
 take before it counts as not answering, and is stopped with the processes
 it started; by default 120 s, and 300 s for git fetch. P7's record calls,
 started together, share that one limit, by default 600 s.
+
+--environment --only refuses with exit 5 and
+FACTORY_REFUSED=only_versions_moved <key>=<recorded>-><now> ... when a tool
+version or the interpreter differs from the one the environment group was
+recorded under (claude's version is not compared): run a full probe
+--environment instead. Nothing runs and the record is left as it is. A full
+--environment run and --platform --only are never refused for this.
 
 --platform --step p16-unavailable is run by the person from a context where
 the sandbox cannot start: one claude run with the worker settings, whose

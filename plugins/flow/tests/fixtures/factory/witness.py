@@ -93,6 +93,14 @@ BUILT_1C = ("interactive_presence", "held_question", "executor_can_confirm", "fa
 # seam.
 BUILT_1D = ("spec_approval_required", "spec_change_needs_approval", "approval_matches_current",
             "spec_rounds_exhausted", "build_criteria_changed")
+# Design-step E-08, E-10, E-19: the six facts phase 1e builds. A witness
+# gives each one through what the engine reads (seed_1e): the gate stage
+# result's record for the five gate facts, job.gate with the clone, the
+# local bare origin's job branch and the PR head for gate_at_head, and the
+# seam's built_inputs for prelaunch_protected_failed (E-19 adds it to the
+# built facts a seam may give, so a test need not build a violation).
+BUILT_1E = ("protected_change", "gate_commands_missing", "gate_pass", "diff_risk_needs_approval", "gate_at_head",
+            "prelaunch_protected_failed")
 # The D-07 text of a journal with none of the three marked sections, and its
 # sha256: a fresh clone's HEAD holds no journal (design-step D-07 steps 1, 5).
 ABSENT_TEXT = "## Specification\n<absent>\n## Factory criteria\n<absent>\n## Design\n<absent>\n"
@@ -141,14 +149,12 @@ JUDGE = {
     "judge_reject": {"decision": "REJECT", "risk": "high", "surfaces": [], "scope": "none",
                      "proposed_criteria": [], "questions": [], "reason": "out of scope"},
 }
-# Plan 2.11 seam kind 3: the built facts a seam may give.
-SEAM_BUILT = ("group_gone", "unvouched_session_action")
+# Plan 2.11 seam kind 3, and design-step E-19: the built facts a seam may give.
+SEAM_BUILT = ("group_gone", "unvouched_session_action", "prelaunch_protected_failed")
 # Plan 3.2, through plan 2.11: the phase that builds each unbuilt fact, for the
 # fence's expected line. Only the facts a fence scenario can name are needed;
 # the test checks the one it uses against the engine's output.
 UNBUILT_PHASE = {
-    "1e": ("protected_change", "gate_commands_missing", "gate_pass", "diff_risk_needs_approval", "gate_at_head",
-           "prelaunch_protected_failed"),
     "1f": ("valid_review_at_head", "ledger_passes", "marker_agreement", "escalated", "unresolved_findings",
            "head_moved"),
     "1g": ("base_moved", "merge_conflict", "conflict_protected", "question_already_answered",
@@ -185,7 +191,7 @@ def unbuilt_facts(data, c):
     derived = {c.bw_fact, c.pk["fact"] if c.pk else None}
     return set(f for f in data["facts"]
                if f not in BUILT_1A and f not in BUILT_1B and f not in BUILT_1C and f not in BUILT_1D
-               and f not in derived)
+               and f not in BUILT_1E and f not in derived)
 
 
 def reads(data, c, state, event):
@@ -277,6 +283,13 @@ def realizable(c, row, state, event, a, rd):
         return "a pending PR change raises github_change first"
     if row is not None and row.get("to") in COMPUTED and resume_seed(c, row, a) is None:
         return "no recorded resume value agrees with the facts"
+    # One gate record has one result (design-step E-10): protected and
+    # gate_commands_missing are not both true, and a diff risk needs an
+    # approval only for a record that passed.
+    if a.get("protected_change") is True and a.get("gate_commands_missing") is True:
+        return "a gate record is either protected or gate_commands_missing"
+    if a.get("diff_risk_needs_approval") is True and a.get("gate_pass") is not True:
+        return "diff_risk_needs_approval is false for a record that did not pass"
     return None
 
 
@@ -294,8 +307,12 @@ def cost(data, c, row, state, event, a, rd):
         k += 20
     # Plan 1c B7, B12: the prepare directive runs for real (a clone, a
     # launcher process); the seam may not give it a body.
-    if row is not None and is_launch(row) and state == "prepare":
+    if row is not None and is_launch(row) and state in ("prepare", "gate"):
+        # The gate directive runs for real too (design-step E-19).
         k += 20
+    # gate_at_head true needs a clone, a local bare origin with the job
+    # branch at the clone's HEAD and the PR head there (seed_1e).
+    k += 4 * bool(a.get("gate_at_head"))
     # A session stub for executor_can_confirm or interactive_presence.
     k += 2 * bool(a.get("executor_can_confirm")) + 2 * bool(a.get("interactive_presence"))
     # A clone with a spec recorded against it, or a journal commit for the
@@ -306,8 +323,6 @@ def cost(data, c, row, state, event, a, rd):
 
 def derived_inputs(c, rows, state, a):
     bwf, pkf = c.bw_fact, (c.pk["fact"] if c.pk else None)
-    if not (a.get(bwf) or a.get(pkf)):
-        return {}
     a0 = dict(a)
     a0[bwf] = False
     if pkf:
@@ -315,6 +330,13 @@ def derived_inputs(c, rows, state, a):
     top0 = c.top_rows(rows, a0)
     if a.get(pkf):
         return {"prepush_fails": True}
+    if pkf and len(top0) == 1 and c.pk["write"] in c.writes_for(top0[0], state):
+        # With no seam value the engine runs the real pre-push check
+        # (design-step E-13), which needs a clone and an origin; the
+        # witness gives the input it means instead.
+        return {"prepush_fails": False}
+    if not (a.get(bwf) or a.get(pkf)):
+        return {}
     # The confirm input comes from the tier keys of the winner's writes, set
     # to confirm in a settings file (plan 3.3); the seam gives none.
     return {}
@@ -385,6 +407,7 @@ def witness(data, c, rows, row, state, event, a, rd, issue=ISSUE):
          "built_1b": {f: v for f, v in read_a.items() if f in BUILT_1B},
          "built_1c": {f: v for f, v in read_a.items() if f in BUILT_1C},
          "built_1d": {f: v for f, v in read_a.items() if f in BUILT_1D},
+         "built_1e": {f: v for f, v in read_a.items() if f in BUILT_1E},
          "derived_inputs": derived_inputs(c, rows, state, a),
          "built_inputs": {}}
     run_by = data["states"][state].get("run_by")
@@ -526,6 +549,7 @@ def witness(data, c, rows, row, state, event, a, rd, issue=ISSUE):
     seed_1b(c, rows, row, state, event, read_a, job, seed, a)
     seed_1c(state, event, read_a, job, seed, key)
     seed_1d(row, state, event, read_a, job, seed)
+    seed_1e(row, state, event, read_a, job, seed, w)
     # sync_tick needs nothing beyond the state: the pass raises it in every
     # state where it occurs.
     w["seed"] = seed
@@ -672,6 +696,83 @@ def seed_1d(row, state, event, a, job, seed):
     if rid in SPEC_CLONE_ROWS:
         seed["clone"] = True
     if rid in SPEC_NOTICE_ROWS and seed.get("world") is None:
+        seed["world"] = {"untrusted_edit": False, "trusted_reply": False, "untrusted_reply": False, "cancel": False,
+                         "untrusted_close": False, "blocker_open": False, "observed": False}
+        job["vouch_at"] = VOUCH_AT
+
+
+def gate_record(a):
+    """The gate record a gate stage result carries for the assignment
+    (design-step E-09 record fields; E-10's facts read result,
+    protected_violations, goal_hash_ok and diff_risk)."""
+    if a.get("protected_change") is True:
+        result = "protected"
+    elif a.get("gate_commands_missing") is True:
+        result = "gate_commands_missing"
+    elif a.get("gate_pass") is True:
+        result = "pass"
+    else:
+        result = "fail"
+    risk = None
+    if result == "pass":
+        level = "high" if a.get("diff_risk_needs_approval") else "normal"
+        risk = {"level": level, "high": level == "high", "reason": None, "files": ["b.txt"]}
+    found = [{"path": ".github/workflows/x.yml", "change": "A", "set": "protected", "when": "gate"}] \
+        if result == "protected" else []
+    return {"head_sha": HEAD, "base_sha": HEAD, "merge_base": HEAD,
+            "gate_def_ref": "refs/remotes/origin/main@%s none" % HEAD, "interpreter": "/usr/bin/python3",
+            "commands": [], "advisory_checks": [], "protected_violations": found, "goal_status": None,
+            "goal_hash_ok": None, "diff_risk": risk, "timeout_seconds": None, "round": 0,
+            "ran_at": VOUCH_AT, "reused_from": None, "definition_sha256": "0" * 64, "result": result}
+
+
+def seed_1e(row, state, event, a, job, seed, w):
+    """The inputs of the 1e facts the witness reads (design-step E-08, E-10,
+    E-19): the four facts of the gate result through the record in the
+    stored gate result (seed["result"]["gate"]); gate_at_head false through
+    job.gate null (the fact then reads no git), true through
+    seed["gate_at_head"]: the test makes a local bare origin whose job
+    branch is the clone's HEAD and sets job.gate, job.head_sha and the PR
+    fixture's head to that commit; prelaunch_protected_failed through the
+    seam's built_inputs. Row 23b's notice needs a world."""
+    rid = row["id"] if row is not None else None
+    if isinstance(seed.get("result"), dict) and state == "gate" and \
+            set(a) & {"protected_change", "gate_commands_missing", "gate_pass", "diff_risk_needs_approval"}:
+        seed["result"]["gate"] = gate_record(a)
+    if "gate_at_head" in a:
+        if a["gate_at_head"]:
+            seed["gate_at_head"] = True
+            seed["clone"] = True
+            # The fact compares the PR head the sync read this pass, so the
+            # job has a PR and the gh stand-in answers for it (the test sets
+            # its head to the clone's HEAD).
+            job["pr"] = PR
+            job["head_sha"] = HEAD
+            if seed.get("pr_fixture") is None:
+                seed["pr_fixture"] = {"key": "api_repos_flow-e2e_scratch_pulls_%d" % PR,
+                                      "json": {"number": PR, "state": "open", "merged": False, "merged_at": None,
+                                               "head": {"sha": HEAD}}}
+        else:
+            job["gate"] = None
+    if "prelaunch_protected_failed" in a:
+        w["built_inputs"]["prelaunch_protected_failed"] = a["prelaunch_protected_failed"]
+    # Plan W5-1 (design-step E-12, E-15): a row with the push effect (21, 30,
+    # 34) pushes for real, so its stage result needs a clone, a local bare
+    # origin for the push, and the result's head at the clone's HEAD (else
+    # push_head_not_stage_head); row 21 also writes the PR from the engine
+    # copy J/pr/<did>.md into a gh world.
+    effects = row.get("effects", []) if row is not None else []
+    if event == "stage_succeeded" and "push" in effects:
+        seed["push"] = True
+        seed["clone"] = True
+        if any(e.startswith("create the draft PR") for e in effects):
+            seed["pr_copy"] = True
+            if seed.get("world") is None:
+                seed["world"] = {"untrusted_edit": False, "trusted_reply": False, "untrusted_reply": False,
+                                 "cancel": False, "untrusted_close": False, "blocker_open": False,
+                                 "observed": False}
+                job["vouch_at"] = VOUCH_AT
+    if rid == "23b" and seed.get("world") is None:
         seed["world"] = {"untrusted_edit": False, "trusted_reply": False, "untrusted_reply": False, "cancel": False,
                          "untrusted_close": False, "blocker_open": False, "observed": False}
         job["vouch_at"] = VOUCH_AT

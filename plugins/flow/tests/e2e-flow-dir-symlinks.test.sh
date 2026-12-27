@@ -1428,8 +1428,8 @@ if _want pr-journal-configured; then
   mkdir -p "$E2E_REPO/docs/decisions"
   printf '# The configured journal\n' > "$E2E_REPO/docs/decisions/issue-42.md"
   e2e_run_fence "$E2E_ACTIVE_PLUGIN/commands/pr.md" "$PR_CONTEXT"
-  e2e_expect_equal "yes" "$(_section 'Decision Journal' | grep -qxF 'JOURNAL_FILE=docs/decisions/issue-42.md' && echo yes || echo no)" "the Decision Journal section names docs/decisions/issue-42.md"
-  e2e_expect_equal "yes" "$(_section 'Decision Journal' | grep -qxF '# The configured journal' && echo yes || echo no)" "the Decision Journal section carries its contents"
+  e2e_expect_equal "yes" "$(_section 'Decision Journal' | grep -xF 'JOURNAL_FILE=docs/decisions/issue-42.md' >/dev/null && echo yes || echo no)" "the Decision Journal section names docs/decisions/issue-42.md"
+  e2e_expect_equal "yes" "$(_section 'Decision Journal' | grep -xF '# The configured journal' >/dev/null && echo yes || echo no)" "the Decision Journal section carries its contents"
 fi
 
 if _want resume-unlinked-journal-dir; then
@@ -1745,7 +1745,7 @@ if _want status-runs-unchecked; then
   _python_dead
   e2e_run_fence "$E2E_ACTIVE_PLUGIN/commands/status.md" "$STATUS_MD_MARK"
   e2e_expect_equal "STATE=unavailable" "$(_section 'Recent Runs' | head -1)" "the first line of the Recent Runs section"
-  e2e_expect_equal yes "$(_section 'Recent Runs' | grep -q '^REASON=.*cannot check' && echo yes || echo no)" "the Recent Runs section says the check could not run"
+  e2e_expect_equal yes "$(_section 'Recent Runs' | grep '^REASON=.*cannot check' >/dev/null && echo yes || echo no)" "the Recent Runs section says the check could not run"
   _expect_err_lacks "runs are not read through it"
 fi
 
@@ -1758,9 +1758,9 @@ if _want learn-unchecked; then
   _run_with_events
   _python_dead
   e2e_run_fence "$E2E_ACTIVE_PLUGIN/commands/learn.md" 'GOAL_FILE_COUNT='
-  e2e_expect_equal yes "$(_section 'FlowRun Events' | grep -qx 'STATE=unavailable' && echo yes || echo no)" "the FlowRun Events section is unavailable"
-  e2e_expect_equal no "$(_section 'FlowRun Events' | grep -qx 'GOAL_FILE_COUNT=0' && echo yes || echo no)" "the section counts no goal files"
-  e2e_expect_equal no "$(_section 'FlowRun Events' | grep -qx 'RUN_EVENT_FILE_COUNT=0' && echo yes || echo no)" "the section counts no run events"
+  e2e_expect_equal yes "$(_section 'FlowRun Events' | grep -x 'STATE=unavailable' >/dev/null && echo yes || echo no)" "the FlowRun Events section is unavailable"
+  e2e_expect_equal no "$(_section 'FlowRun Events' | grep -x 'GOAL_FILE_COUNT=0' >/dev/null && echo yes || echo no)" "the section counts no goal files"
+  e2e_expect_equal no "$(_section 'FlowRun Events' | grep -x 'RUN_EVENT_FILE_COUNT=0' >/dev/null && echo yes || echo no)" "the section counts no run events"
   _expect_err_lacks "not read through it"
 fi
 
@@ -4060,7 +4060,7 @@ if _want strip-decisions-link-crlf; then
   _python_crlf
   E2E_FENCE_SHELLS="${E2E_FENCE_SHELLS%% *}" e2e_run_fence "$E2E_ACTIVE_PLUGIN/commands/setup.md" 'dry-run — emits STRIP_AUTO_LOG'
   e2e_expect_err "refusing — journal dir .decisions: .decisions is a symlink; nothing is written under it"
-  e2e_expect_equal no "$(printf '%s' "$E2E_ERR" | grep -q "$(printf '\r')" && echo yes || echo no)" "stderr holds a carriage return"
+  e2e_expect_equal no "$(printf '%s' "$E2E_ERR" | grep "$(printf '\r')" >/dev/null && echo yes || echo no)" "stderr holds a carriage return"
   _expect_untouched
 fi
 

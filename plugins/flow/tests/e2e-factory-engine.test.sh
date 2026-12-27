@@ -50,7 +50,14 @@
 # a live orphan group, a second job holding the slot, the 1c inputs (a live
 # session stub's heartbeat, the pass run as next --executor interactive
 # below a default-mode session stub, a hold record, the prepare result's
-# terminal_reason; plan 1c B12), and the seam for the unbuilt ones. Each
+# terminal_reason; plan 1c B12), the 1e inputs (the gate record in a gate
+# stage result; job.gate, with a local bare origin whose job branch and the
+# PR head are the clone's HEAD for gate_at_head; the seam's built_inputs for
+# prelaunch_protected_failed; design-step E-19), for the rows with the push
+# effect (21, 30, 34) a local bare origin, the stage result's head at the
+# clone's HEAD and, for row 21, the engine copy J/pr/<did>.md and a gh world
+# (design-step E-12, E-15; plan W5-1), and the seam for the
+# unbuilt ones. Each
 # row's fixture names every unbuilt fact the pair reads
 # and sets no default_unbuilt, so a fact the engine reads that the table does
 # not list for the pair would block it (SEAM_MISSING) and fail the row, and
@@ -251,10 +258,42 @@ en_seed() {
       detail: "", charged_usd: null, criteria_changed: true, criteria_commit: $b, judged_head: $b, commit: $h,
       goal_sha256: ("0" * 64)}')
   fi
-  if [ "$(jq -r '.seed.pr_fixture // empty' <<<"$w")" != "" ]; then
-    fe_gh "$(jq -r .seed.pr_fixture.key <<<"$w")" "$(jq -c .seed.pr_fixture.json <<<"$w")"
+  # Design-step E-10 (witness.py seed_1e): gate_at_head true reads the
+  # clone's HEAD in the main checkout, the job branch fetched from origin and
+  # the PR head the sync read, each equal to job.gate.head_sha. So: a local
+  # bare origin whose job branch is the clone's HEAD H, and job.gate (a pass
+  # at H), job.head_sha and the PR fixture's head all set to H.
+  EN_PRJ=$(jq -c '.seed.pr_fixture.json // empty' <<<"$w")
+  if [ "$(jq -r '.seed.gate_at_head // false' <<<"$w")" = true ]; then
+    wt=$(en_job "$n" .worktree)
+    fe_origin_local
+    EN_GH=$(_fe_in_scratch git -C "$wt" rev-parse HEAD)
+    _fe_in_scratch git --git-dir="$E2E_DIR/origin.git" fetch -q "$wt" "+HEAD:refs/heads/$(en_job "$n" .branch)" \
+      || _e2e_result fail "en_seed: job $n's clone HEAD to the bare origin's job branch"
+    jq --arg h "$EN_GH" --arg r "$j/round-0/gate-$EN_GH.json" '.gate = {head_sha: $h, base_sha: $h, round: 0,
+      result: "pass", record: $r} | .head_sha = $h' "$j/job.json" > "$j/job.json.t" && mv "$j/job.json.t" "$j/job.json"
+    [ -n "$EN_PRJ" ] && EN_PRJ=$(jq -c --arg h "$EN_GH" '.head.sha = $h' <<<"$EN_PRJ")
+    printf 'gate_at_head seed: the bare origin job branch, job.gate, job.head_sha and the PR head at the clone HEAD\n' | _e2e_art
+  fi
+  if [ -n "$EN_PRJ" ]; then
+    fe_gh "$(jq -r .seed.pr_fixture.key <<<"$w")" "$EN_PRJ"
+  fi
+  # Plan W5-1 (witness.py seed_1e): a row with the push effect pushes the
+  # clone's HEAD to a local bare origin, and its stage result's head is that
+  # commit (design-step E-12: else push_head_not_stage_head).
+  EN_HEAD=""
+  if [ "$(jq -r '.seed.push // false' <<<"$w")" = true ]; then
+    fe_origin_local
+    EN_HEAD=$(_fe_in_scratch git -C "$(en_job "$n" .worktree)" rev-parse HEAD)
+    printf 'push seed: a local bare origin, and the stage result head at the clone HEAD\n' | _e2e_art
   fi
   did=$(jq -r '.seed.directive.id // empty' <<<"$w")
+  # Row 21 reads the PR text from the engine copy J/pr/<did>.md (design-step
+  # E-15 Copy), which the launcher writes beside a real open_pr result.
+  if [ "$(jq -r '.seed.pr_copy // false' <<<"$w")" = true ]; then
+    mkdir -p "$j/pr"
+    printf '<!-- factory-pr job=issue-%s-j1 -->\n# Add a port setting\n\nAdd the port setting.\n\nCloses #%s\n' "$n" "$n" > "$j/pr/$did.md"
+  fi
   if [ -n "$did" ]; then
     fe_directive "$did" "$(jq -r '.seed.directive | "d[\"kind\"] = \"\(.kind)\"; d[\"max_budget_usd\"] = \(.max_budget_usd)" + (if .kind == "worker" then "" else "; d[\"session_id\"] = None; d[\"prompt_template\"] = None; d[\"timeout_seconds\"] = None; d[\"allowed_tools\"] = None" end)' <<<"$w")"
   fi
@@ -266,7 +305,9 @@ en_seed() {
       charged_usd: null, charge_basis: null, total_cost_usd: null, since_last_usd: null}
       + (if $r.judge then {judge: $r.judge} else {} end)
       + (if $r.parked_qid then {parked_qid: $r.parked_qid} else {} end)
-      + (if $v != null then {verdict: $v} else {} end)' --argjson v "$EN_VERDICT" > "$j/results/$did.json"
+      + (if $r.gate then {gate: $r.gate} else {} end)
+      + (if $v != null then {verdict: $v} else {} end)
+      + (if $hd != "" then {head: $hd} else {} end)' --argjson v "$EN_VERDICT" --arg hd "$EN_HEAD" > "$j/results/$did.json"
   fi
   if [ "$(jq -r .seed.lease <<<"$w")" = true ]; then
     pid=$(en_dead_pid)
@@ -368,7 +409,7 @@ en_expect_witness() {
 # handler's effect: the outbox item, the field in the line's fields, or the
 # answer). Only a row that applied is checked.
 en_expect_effects() {
-  local w="$1" p="$2" n id e line effects j item
+  local w="$1" p="$2" n id e line effects j item hd
   n=$(jq -r .issue <<<"$w"); id=$(jq -r .id <<<"$w"); e=$(jq -r .event <<<"$w")
   j="$EN_F/jobs/issue-$n"
   line=$(en_line "$n" "$p" "$e")
@@ -419,6 +460,17 @@ en_expect_effects() {
   case "$id" in 41|41e|41k)
     e2e_expect_equal sent "$(jq -r .status "$j/outbox/issue-$n-j1-40-1.json" 2>/dev/null)" "row $id: the pending intent's item is sent" ;;
   esac
+  # Source: design-step E-12 and E-15 (plan W5-1): a row with the push effect
+  # (T:21, 30, 34) pushes the clone's HEAD to the bare origin's job branch and
+  # records it as head_sha; row 21 also writes the draft PR and records it
+  # (one pr_recorded line, job.pr set).
+  if jq -e 'any(.[]; . == "push")' <<<"$effects" >/dev/null && [ "$e" = stage_succeeded ]; then
+    hd=$(_fe_in_scratch git -C "$(en_job "$n" .worktree)" rev-parse HEAD)
+    e2e_expect_equal "$hd $hd" "$(_fe_in_scratch git --git-dir="$E2E_DIR/origin.git" rev-parse -q --verify "refs/heads/$(en_job "$n" .branch)") $(en_job "$n" .head_sha)" "row $id: the bare origin's job branch and head_sha are the clone HEAD"
+    if [ "$id" = 21 ]; then
+      e2e_expect_equal "1 true" "$(jq -c 'select(.type == "pr_recorded")' "$j/events.jsonl" | grep -c .) $(jq -r '.pr != null' "$j/job.json")" "row 21: one pr_recorded line and job.pr set"
+    fi
+  fi
   # Source: plan B14 step 8: on entry to needs_human, one needs-human notice
   # recorded for the row; plan 1c B14: with reason question (rows 43, 43qr)
   # also one question notice, posted alongside it.

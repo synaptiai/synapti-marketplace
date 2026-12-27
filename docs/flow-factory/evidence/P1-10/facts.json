@@ -1,0 +1,97 @@
+{
+  "bang_marker": [
+    "start 316113100",
+    "pr 2471703811",
+    "review 3737460064",
+    "address 2531990066"
+  ],
+  "bang_mode": [
+    "start FACTORY_MODE=on",
+    "pr FACTORY_MODE=on",
+    "review FACTORY_MODE=on",
+    "address FACTORY_MODE=on"
+  ],
+  "engine_pr": {
+    "base": "main",
+    "body_equal": true,
+    "branch": "flow-factory-p1-20261227T095831Z-b6c43c",
+    "close_argv": [
+      "gh",
+      "api",
+      "--method",
+      "PATCH",
+      "repos/danielbentes/flow-factory-sandbox/pulls/5",
+      "-f",
+      "state=closed"
+    ],
+    "close_intent": "issue-1-j1-note-2",
+    "closing_reference": "not_checked no_sandbox_issue",
+    "closing_reference_issue": null,
+    "closing_references": null,
+    "create_intent": "issue-1-j1-21-1",
+    "delete": null,
+    "effect_head": "8fbb8b61d91e8a5ee9b5458114ab1761821c44bc",
+    "head": "8fbb8b61d91e8a5ee9b5458114ab1761821c44bc",
+    "head_equal": true,
+    "job_issue_open": false,
+    "login": "danielbentes",
+    "origin_url": "https://github.com/danielbentes/flow-factory-sandbox.git",
+    "pr": 5,
+    "pr_head": "8fbb8b61d91e8a5ee9b5458114ab1761821c44bc",
+    "pushed_sha": "8fbb8b61d91e8a5ee9b5458114ab1761821c44bc",
+    "sandbox": "danielbentes/flow-factory-sandbox",
+    "url": "https://github.com/danielbentes/flow-factory-sandbox.git"
+  },
+  "factory_main": "~/.local/state/flow-factory/probe/P1-11/main",
+  "gh_calls_logged": 854,
+  "gh_unanswered": [],
+  "io": "~/.local/state/flow-factory/probe/P1-11/io",
+  "leftover_allowed": [
+    ".flow/goals/*.lock",
+    ".flow/watch/",
+    ".claude/*.lock",
+    ".decisions/*.lock",
+    ".decisions/auto-log/",
+    ".flow/runs/",
+    ".flow/questions/",
+    ".decisions/issue-1.md",
+    ".flow/goals/issue-1-f2.goal.yaml",
+    "factory-probe-write.txt"
+  ],
+  "leftover_paths": [],
+  "outcomes": {
+    "address": "completed",
+    "pr": "completed",
+    "review": "completed",
+    "start": "completed",
+    "writes": "completed"
+  },
+  "plugin_copy": "~/.local/state/flow-factory/probe/P1-11/plugin",
+  "plugin_tree": "59478df064a831b2d74c9790cab2906bca970d16613dd0d4031a038a617d7d7c",
+  "start_goal_status": "active",
+  "start_state": {
+    "branches": [
+      "feature/issue-1-x",
+      "main"
+    ],
+    "head": "refs/heads/feature/issue-1-x",
+    "off_branch": []
+  },
+  "verdict": {
+    "charged_usd": 0.132168,
+    "detail": null,
+    "engine_commits": [
+      "baeae1b1161432126b266849408900e5b251d953",
+      "feb0768cbc8a1b461ff67dc118ee61da9422a650"
+    ],
+    "engine_step": true,
+    "event": "stage_succeeded",
+    "goal_status_after": "achieved",
+    "goal_status_before": "active",
+    "outcome": "completed",
+    "overall": "PASS",
+    "passed": true,
+    "reason": null
+  },
+  "worktree": "~/.local/state/flow-factory/probe/P1-11/repo"
+}

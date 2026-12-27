@@ -275,7 +275,7 @@ _rp_workers() {
   fi
   for u in $RP_WEIGHTS; do
     for name in $(printf '%s\n' "${u%:*}" | tr ',' ' '); do
-      printf '%s\n' "$defined" | grep -qx -- "$name" \
+      printf '%s\n' "$defined" | grep -x -- "$name" >/dev/null \
         || _flow_assert_fail "RP_WEIGHTS names $name, which is not a scenario of this file"
     done
     units="$units $u"
@@ -341,7 +341,7 @@ _rp_workers() {
     fi
   done
   for name in $(printf '%s' "$begun" | sort -u); do
-    if ! printf '%s\n' "$defined" | grep -qx -- "$name"; then
+    if ! printf '%s\n' "$defined" | grep -x -- "$name" >/dev/null; then
       _flow_assert_fail "a worker began $name, which is not a scenario of this file"; wrong=1
     fi
   done

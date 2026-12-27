@@ -22,8 +22,46 @@
 # `shared` adds --shared, so the clone borrows the source's objects instead
 # of holding its own; `worktree` makes the destination a linked worktree of
 # the source (git worktree add --detach, with --no-checkout when the clone
-# has it), so it shares the source's config.
+# has it), so it shares the source's config. With a file git-log beside it
+# naming a log path on its first line, every call appends one JSON line
+# {"argv": [...], "cwd": "..."} to that path before anything else runs (its
+# arguments, without the program name, and its working folder, pwd -P), so
+# a call that then sleeps or fails is logged too. With a file git-fail-text
+# beside it, a git-fail refusal prints that file's first line on stderr in
+# place of its two refusal lines. A file git-before-once beside it holds
+# three lines: an extended regular expression, an ordinal k and a script
+# path; the k-th call whose arguments (without the program name, joined by
+# single spaces) match the expression first runs the script with bash, once,
+# with GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR and GIT_INDEX_FILE unset, and
+# then runs as it would have. The calls are counted in
+# git-before-once.count beside it, and git-before-once.done marks the
+# script as run (written before it runs, so the script's own git calls are
+# neither counted nor run it again). A file git-url-map beside it holds
+# "<url> <local path>" lines: every call passed on to the git it runs gets,
+# before its subcommand, -c url.<local path>.insteadOf=<url> for each line
+# and -c protocol.https.allow=never -c protocol.ssh.allow=never
+# -c protocol.git.allow=never, so the engine's git, which reads no global
+# config file, reaches a local bare repository for a GitHub address and
+# never the network (design-step E-21). The git-log line holds the call's
+# arguments as they came, without these.
 here=$(cd "$(dirname "$0")" && pwd -P)
+if [ -f "$here/git-log" ]; then
+  IFS= read -r log < "$here/git-log"
+  [ -z "$log" ] || python3 -I -c 'import json, sys
+with open(sys.argv[1], "a", encoding="utf-8") as f:
+    f.write(json.dumps({"argv": sys.argv[3:], "cwd": sys.argv[2]}) + "\n")' "$log" "$(pwd -P)" "$@"
+fi
+if [ -f "$here/git-before-once" ] && [ ! -e "$here/git-before-once.done" ]; then
+  { IFS= read -r bo_re; IFS= read -r bo_k; IFS= read -r bo_script; } < "$here/git-before-once"
+  if printf '%s\n' "$*" | grep -qE -- "$bo_re"; then
+    bo_n=$(( $(cat "$here/git-before-once.count" 2>/dev/null || echo 0) + 1 ))
+    printf '%s\n' "$bo_n" > "$here/git-before-once.count"
+    if [ "$bo_n" = "$bo_k" ]; then
+      : > "$here/git-before-once.done"
+      ( unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE; bash "$bo_script" )
+    fi
+  fi
+fi
 args=("$@")
 sub=""
 i=0
@@ -34,6 +72,17 @@ while [ "$i" -lt "${#args[@]}" ]; do
     *) sub=${args[$i]}; break ;;
   esac
 done
+if [ -f "$here/git-url-map" ]; then
+  pre=()
+  while read -r map_url map_path; do
+    [ -n "$map_url" ] && [ -n "$map_path" ] || continue
+    pre+=(-c "url.$map_path.insteadOf=$map_url")
+  done < "$here/git-url-map"
+  pre+=(-c protocol.https.allow=never -c protocol.ssh.allow=never -c protocol.git.allow=never)
+  set -- "${pre[@]}" "$@"
+  args=("$@")
+  i=$((i + ${#pre[@]}))
+fi
 if [ -n "$sub" ] && [ -f "$here/git-no-answer" ]; then
   while read -r first rest; do
     [ "$first" = "$sub" ] || continue
@@ -47,8 +96,13 @@ if [ -n "$sub" ] && [ -f "$here/git-no-answer" ]; then
   done < "$here/git-no-answer"
 fi
 if [ -n "$sub" ] && [ -f "$here/git-fail" ] && grep -qxF -- "$sub" "$here/git-fail"; then
-  printf '%s\n' "remote: Permission to the repository denied." \
-    "fatal: unable to access the remote: The requested URL returned error: 403" >&2
+  if [ -f "$here/git-fail-text" ]; then
+    IFS= read -r text < "$here/git-fail-text"
+    printf '%s\n' "$text" >&2
+  else
+    printf '%s\n' "remote: Permission to the repository denied." \
+      "fatal: unable to access the remote: The requested URL returned error: 403" >&2
+  fi
   exit 128
 fi
 git=""

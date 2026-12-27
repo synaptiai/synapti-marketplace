@@ -117,6 +117,15 @@
 #        no line, so a write is held back for ever and nobody is told; a
 #        process that dies after the write ran and before it was recorded
 #        as sent leaves an item the next drain runs again
+#   GH41 (review finding PR-3; design-step E-15 'When the write runs': a
+#        pull request write is recorded and run at once by pr_write, or
+#        released by row 41) a pr_create or pr_edit left recorded by a
+#        process that died before it ran is run or looked up by the drain,
+#        outside pr_write (a pr_create's look-first has no job and fails on
+#        every pass; a pr_edit is PATCHed with no head check), or stays
+#        recorded for ever because no later record drops it; or the next
+#        pull request write drops the job's pending intent, a write of
+#        another kind, or nothing
 #   GH22 (design new_files L11) the breadcrumb goes to the trail of the
 #        branch the main checkout has checked out instead of issue N's; a
 #        repository with no journal folder gets one
@@ -1884,3 +1893,46 @@ e2e_expect_line "unbacked posts 1"
 e2e_expect_line "line WRITE_SENT job=issue-7-j1 intent=issue-7-j1-4-3 kind=comment"
 e2e_expect_line "end sent posts 2"
 e2e_expect_equal "2" "$(printf '%s\n' "$E2E_OUT" | grep -c '^line INTENT_CHANGED=')" "INTENT_CHANGED lines (the notice once, the comment once)"
+
+_flow_test_begin "factory github: a pull request write left recorded is not drained, and the next one drops it (GH41)"
+gw_start gh41-pr-leftover open_pr
+e2e_describe "review finding PR-3 and design-step E-15 ('When the write runs': row 21 records the PR write blocking and runs it at once; a parked one is released by row 41). (1) A pr_create of row 21 (issue-7-j1-21-1) recorded and never run, as a process that died before run_recorded leaves it: the drain prints no line, makes no gh call and leaves it recorded. (2) The next PR write recorded, a pr_edit of PR 12 (issue-7-j1-21-2): one intent_dropped line, naming issue-7-j1-21-1, whose item is saved as dropped. (3) The drain again: no line, no gh call, nothing posted, the pr_edit still recorded. (4) A comment notice (issue-7-j1-4-3), then a pr_create of row 40 (issue-7-j1-40-4) recorded while the pr_edit is the job's pending intent: the pending intent and the comment are not dropped, so the intent_dropped lines still name issue-7-j1-21-1 only. (5) A pr_create of row 21 (issue-7-j1-21-5) with no pending intent: the dropped ids are now issue-7-j1-21-1, issue-7-j1-21-2 and issue-7-j1-40-4, and the comment is still recorded"
+read -r -d '' GW_CODE <<'PY' || true
+job = J()
+LOG = os.path.join(BIN, 'fe-gh-calls.log')
+def calls():
+    try:
+        with open(LOG) as fh:
+            return len(fh.read().splitlines())
+    except OSError:
+        return 0
+def quiet(j):
+    open(LOG, 'w').close()
+    with jobs.job_lock(P, 7):
+        got = G.drain(P, j, GH, tiers(), LOGIN)
+    return '%d %s %d' % (len(got), json.dumps(got), calls())
+def dropped():
+    return sorted(d['id'] for d in events('intent_dropped'))
+def create(j, row='21'):
+    return record(j, row, 'pr_create', G.literal_pr_create(REPO, job['branch'], job['base'], 'Add a port setting'),
+                  'Closes #7', ['prCreate'], True)
+c = create(job)
+print('create %s' % c)
+print('drain create %s status %s' % (quiet(job), items()[c]['status']))
+withpr = dict(job, pr=12)
+e = record(withpr, '21', 'pr_edit', G.literal_pr_edit(REPO, 12), 'Closes #7', ['issueUpdate'], True)
+print('edit %s dropped %s create status %s' % (e, dropped(), items()[c]['status']))
+print('drain edit %s status %s posts %d' % (quiet(withpr), items()[e]['status'], len(posts())))
+n = record(job, '4', 'comment', G.literal_comment(REPO, 7), 'Please answer NI-1.', ['issueUpdate'], False)
+pend = create(dict(withpr, pending_intent={'id': e, 'kind': 'pr_edit', 'key': ['issueUpdate']}), row='40')
+print('comment %s parked %s dropped %s edit %s comment %s' % (n, pend, dropped(), items()[e]['status'], items()[n]['status']))
+q = create(job)
+print('new %s dropped %s comment %s' % (q, dropped(), items()[n]['status']))
+PY
+gw_py "$GW_CODE"
+e2e_expect_line "create issue-7-j1-21-1"
+e2e_expect_line "drain create 0 [] 0 status recorded"
+e2e_expect_line "edit issue-7-j1-21-2 dropped ['issue-7-j1-21-1'] create status dropped"
+e2e_expect_line "drain edit 0 [] 0 status recorded posts 0"
+e2e_expect_line "comment issue-7-j1-4-3 parked issue-7-j1-40-4 dropped ['issue-7-j1-21-1'] edit recorded comment recorded"
+e2e_expect_line "new issue-7-j1-21-5 dropped ['issue-7-j1-21-1', 'issue-7-j1-21-2', 'issue-7-j1-40-4'] comment recorded"

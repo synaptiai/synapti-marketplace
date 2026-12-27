@@ -88,8 +88,8 @@
 #   NX65 a changed issue sent back to intake while the slot is taken raises
 #        row 50 on the next sync, or loses baseline_pending (R91)
 #   NX66 a trusted rename does not reach the next issue.md title fence (R99)
-#   NX67 a blocked replay drops the held result, or holds back the job's
-#        other events (B14 step 10)
+#   NX67 a blocked or failed replay drops the held result, or holds back the
+#        job's other events (B14 step 10)
 #   NX68 a launch that ends without claiming its directive (refused before
 #        it reads it) leaves nothing on record and the job holds its slot
 #        with no worker; or a pass starts a second launch while the first
@@ -98,12 +98,26 @@
 #        a launcher of a directive the engine replaced runs beside the
 #        relaunch (nx68g); a launch refused on every pass is never parked
 #        (nx68i)
+#   NX-T1 the prelaunch fact or the pre-push check makes a second base fetch
+#        in a pass, or a failed fetch no longer reads the project tier
+#        source as confirm
+#   NX-T2 a clone config difference main_view finds changes the tier
+#        resolver's result
+#   NX-BR1 a launch refused gate_settings_unreadable gets a new directive
+#        every pass instead of waiting out syncIntervalSeconds
+#   NX-NUTF a committed path name that is not valid UTF-8 (the launcher's
+#        checkout_unwritable refusal) is not parked: the check placed after
+#        tree_dirty, so a dirty tree hides it; the working tree read instead
+#        of HEAD's tree, so a name committed with skip-worktree is missed; the
+#        raw name in the line or the event; a valid UTF-8 name parked; the
+#        park only after a stage, so each launch is started and refused
+#        again; a failed listing read as no finding
 #
 # Amounts are compared in whole cents through jq. Elapsed times go to stdout,
 # not to the artifacts, so the artifacts stay the same from run to run.
 #
-# NX_ONLY=<id> or "<id> <id> ..." (NX1 ... NX68, NXAC7, NXAC8, NX12b) runs only
-# those scenarios.
+# NX_ONLY=<id> or "<id> <id> ..." (NX1 ... NX68, NXAC7, NXAC8, NX12b, NX-T1,
+# NX-T2, NX-BR1, NX-NUTF1, NX-NUTF2, NX-NUTF3) runs only those scenarios.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -274,7 +288,8 @@ if nx_run NX10; then
 _flow_test_begin "next: a launch, then the next pass applies the normal report (NX10, R6)"
 fe_new nx10-normal-report
 # Source: T:66b (launch_due in build under the ordinary fixture: cost_cap_reached,
-# prelaunch_protected_failed, probes_stale, tier_confirm_blocking all false);
+# probes_stale and tier_confirm_blocking false, and prelaunch_protected_failed
+# given false through built_inputs, design-step E-19);
 # T:20 (stage_succeeded in build, spec_change_needs_approval false, precedence 60;
 # 20b needs it true) -> open_pr; amendment B.7, C.2.
 e2e_describe "base seeds, a normal worker result; pass 1 launches, pass 2 applies stage_succeeded"
@@ -1800,9 +1815,9 @@ fe_new nx25d-blocked-event-no-launch
 # that is Blocked has not been decided, like one whose fact failed: the job
 # stays in approve only because that event is still waiting, and launching
 # the approver in the same pass would ignore a change request it may hold.
-e2e_describe "job 7 in approve (issue 7 synced every pass, no sync_seen yet); pass 1 under a seam that gives launch_due's unbuilt facts (cost_cap_reached, prelaunch_protected_failed and automerge_switch_off false, automerge_enabled true) and an approver body, but not trusted_changes_requested: github_change is Blocked and nothing is launched; pass 2 under the same seam with trusted_changes_requested false: github_change does not move the job and the approver is launched"
+e2e_describe "job 7 in approve (issue 7 synced every pass, no sync_seen yet); pass 1 under a seam that gives launch_due's unbuilt facts (cost_cap_reached and automerge_switch_off false, automerge_enabled true), prelaunch_protected_failed false through built_inputs (design-step E-19), and an approver body, but not trusted_changes_requested: github_change is Blocked and nothing is launched; pass 2 under the same seam with trusted_changes_requested false: github_change does not move the job and the approver is launched"
 nx_base approve
-printf '%s\n' '{"unbuilt": {"*": {"cost_cap_reached": false, "prelaunch_protected_failed": false, "automerge_switch_off": false, "automerge_enabled": true}}, "bodies": {"judge:approve": "judge_approve"}}' > "$E2E_DIR/no-tcr.json"
+printf '%s\n' '{"unbuilt": {"*": {"cost_cap_reached": false, "automerge_switch_off": false, "automerge_enabled": true}}, "built_inputs": {"prelaunch_protected_failed": false}, "bodies": {"judge:approve": "judge_approve"}}' > "$E2E_DIR/no-tcr.json"
 jq -c '.unbuilt["*"].trusted_changes_requested = false' "$E2E_DIR/no-tcr.json" > "$E2E_DIR/tcr.json"
 nx_next "$E2E_DIR/no-tcr.json"
 e2e_expect_equal 0 "$E2E_RC" "pass 1 exit status ($E2E_ERR)"
@@ -1979,30 +1994,48 @@ fi
 
 # ---------------------------------------------------------------- NX30
 if nx_run NX30; then
-_flow_test_begin "next: the push rows wait on the 1e pre-push input outside a seam, and under a seam list their push texts as 1e (NX30, B14 step 0)"
+_flow_test_begin "next: outside a seam the push rows wait on a pre-push check that cannot run, and under a seam push for real (NX30, B14 step 0)"
 fe_new nx30-push-rows
-# Source: plan B14 test plan "the push rows through next" (no seam: choose
-# returns Blocked(prepush_protected_failed, 1e) for a winner whose writes
-# include push, so the job stays; under a seam with no prepush_fails and
-# journal tier keys row 21 applies and its line lists the push, PR create
-# and PR record texts in effects_deferred with phase 1e; the same for rows
-# 30 and 34); plan B13 table (the three texts moved to 1e, Q11).
-e2e_describe "job 7 in open_pr with a completed stage result through the shipped wrapper (no seam); then the same under the ordinary seam; then rework and resolve under the seam"
+# Source: design-step E-13 (with no seam, choose runs the pre-push check
+# for a winner whose writes include push; a check that cannot run, here
+# with no origin to fetch the base from, prints FACT_UNAVAILABLE ...
+# fact=prepush_protected_failed and the event waits, so the job stays);
+# plan B14 test plan "the push rows through next" (under the ordinary seam,
+# prepush_fails false, and journal tier keys row 21 applies); plan W5-1 and
+# design-step E-12: the push text is now handled, so its line lists it in
+# effects_applied and the push lands on the bare origin's job branch; the
+# same for rows 30 and 34.
+e2e_describe "job 7 in open_pr with a completed stage result and no origin, through the shipped wrapper (no seam); then the same under the ordinary seam; then rework and resolve under the seam"
 nx_base open_pr
 nx_stage_result open_pr
 e2e_run_bin bin/flow-factory.sh next --executor headless
 e2e_expect_equal 0 "$E2E_RC" "no seam: exit status ($E2E_ERR)"
-e2e_expect_equal 1 "$(nx_line_count '"BLOCKED_UNBUILT job=issue-7-j1 state=open_pr event=stage_succeeded fact=prepush_protected_failed phase=1e"')" "no seam: the BLOCKED_UNBUILT line"
+e2e_expect_equal 1 "$(nx_line_count '"FACT_UNAVAILABLE job=issue-7-j1 fact=prepush_protected_failed ')" "no seam: the FACT_UNAVAILABLE line"
+e2e_expect_equal 0 "$(nx_line_count 'BLOCKED_UNBUILT')" "no seam: no BLOCKED_UNBUILT line"
 e2e_expect_equal open_pr "$(nx_jq "$NX_J/job.json" .state)" "no seam: the job stays in open_pr"
 for NX_S in open_pr:21 rework:30 resolve:34; do
   fe_new "nx30-row-${NX_S#*:}"
-  e2e_describe "job 7 in ${NX_S%%:*} with a completed stage result; the ordinary seam (no prepush_fails); plugin default tiers"
+  e2e_describe "job 7 in ${NX_S%%:*} with a completed stage result whose head is the clone's HEAD, a local bare origin, and for open_pr the engine copy J/pr/<did>.md; the ordinary seam (no prepush_fails); plugin default tiers"
   nx_base "${NX_S%%:*}"
   nx_stage_result "${NX_S%%:*}"
+  # Plan W5-1 (design-step E-12, E-15): the push runs for real, so the job
+  # has a clone, the scratch repository a local bare origin, and the result
+  # names the clone's HEAD as its head; row 21 reads the engine copy.
+  fe_origin_local
+  fe_job_clone 7
+  NX_HEAD=$(_fe_in_scratch git -C "$(nx_jq "$NX_J/job.json" .worktree)" rev-parse HEAD)
+  jq --arg h "$NX_HEAD" '.head = $h' "$NX_J/results/issue-7-j1-${NX_S%%:*}-1.json" > "$NX_J/results/r.t" \
+    && mv "$NX_J/results/r.t" "$NX_J/results/issue-7-j1-${NX_S%%:*}-1.json"
+  if [ "${NX_S%%:*}" = open_pr ]; then
+    mkdir -p "$NX_J/pr"
+    printf '<!-- factory-pr job=issue-7-j1 -->\n# Add a port setting\n\nAdd the port setting.\n\nCloses #7\n' > "$NX_J/pr/issue-7-j1-open_pr-1.md"
+  fi
   nx_next
   e2e_expect_equal 0 "$E2E_RC" "${NX_S%%:*}: exit status ($E2E_ERR)"
   e2e_expect_equal "${NX_S#*:} gate" "$(jq -r 'select(.type == "transition") | "\(.row) \(.to)"' "$NX_J/events.jsonl")" "${NX_S%%:*}: row and target"
-  e2e_expect_equal 1e "$(jq -r 'select(.type == "transition") | [.effects_deferred[] | select(.effect == "push") | .phase] | join(",")' "$NX_J/events.jsonl")" "${NX_S%%:*}: the push text deferred to 1e"
+  e2e_expect_equal "" "$(jq -r 'select(.type == "transition") | [.effects_deferred[] | select(.effect == "push") | .phase] | join(",")' "$NX_J/events.jsonl")" "${NX_S%%:*}: the push text not deferred"
+  e2e_expect_equal 1 "$(jq -r 'select(.type == "transition") | [.effects_applied[] | select(. == "push")] | length' "$NX_J/events.jsonl")" "${NX_S%%:*}: the push text applied"
+  e2e_expect_equal "$NX_HEAD $NX_HEAD" "$(_fe_in_scratch git --git-dir="$E2E_DIR/origin.git" rev-parse -q --verify refs/heads/feature/issue-7-x-2) $(nx_jq "$NX_J/job.json" .head_sha)" "${NX_S%%:*}: the bare origin's job branch and head_sha are the clone HEAD"
 done
 fi
 
@@ -3071,12 +3104,13 @@ fi
 
 # ---------------------------------------------------------------- NX67
 if nx_run NX67; then
-_flow_test_begin "next: a replay that is blocked keeps the held result, and the job's other events still run (NX67, B14 step 10)"
+_flow_test_begin "next: a replay that fails keeps the held result, and the job's other events still run (NX67, B14 step 10)"
 # Source: plan B14 step 10 (on failed or blocked the replay keeps
 # held_result and confirmed_intent, and the next pass retries it before the
 # events of event_order); T:21 (open_pr, stage_succeeded -> gate, writes a
-# push) and plan B14 test plan (with no seam, a winning row that writes a
-# push is BLOCKED_UNBUILT ... fact=prepush_protected_failed phase=1e);
+# push) and design-step E-13 (with no seam, a winning row that writes a
+# push runs the pre-push check; with no origin it cannot run, so the
+# decision fails with FACT_UNAVAILABLE ... fact=prepush_protected_failed);
 # T:53 (person_cancel -> cancelled).
 NX67_SEED="import os, _flow_factory_jobs as jobs, _flow_factory_github as g
 p = jobs.resolve()
@@ -3092,13 +3126,13 @@ with jobs.job_lock(p, 7, timeout=5):
     j['confirmed_intent'] = iid
     jobs.write_job(p, j)"
 fe_new nx67a-replay-blocked
-e2e_describe "job 7 in open_pr with held_result stage_succeeded and confirmed_intent issue-7-j1-40-1 (recorded and sent); next through the shipped wrapper (no seam, so the push of row 21 is blocked); a plugin copy whose build template is RUN: true; one pass"
+e2e_describe "job 7 in open_pr with held_result stage_succeeded and confirmed_intent issue-7-j1-40-1 (recorded and sent); next through the shipped wrapper (no seam and no origin, so the pre-push check of row 21 cannot run); a plugin copy whose build template is RUN: true; one pass"
 nx_base open_pr
 nx_plugin 'RUN: true'
 fe_py "$NX67_SEED"
 nx_wrapper_next
 e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
-e2e_expect_equal 1 "$(nx_line_count 'BLOCKED_UNBUILT job=issue-7-j1 state=open_pr event=stage_succeeded fact=prepush_protected_failed phase=1e')" "the BLOCKED_UNBUILT line"
+e2e_expect_equal 1 "$(nx_line_count 'FACT_UNAVAILABLE job=issue-7-j1 fact=prepush_protected_failed ')" "the FACT_UNAVAILABLE line"
 e2e_expect_equal "open_pr stage_succeeded issue-7-j1-40-1" "$(nx_jq "$NX_J/job.json" '"\(.state) \(.held_result.event) \(.confirmed_intent)"')" "the held result and confirmed intent kept"
 e2e_expect_equal "0 " "$(nx_ev_count 7 '.type == "replayed"') $(nx_rows)" "no replayed line, no transition"
 fe_new nx67b-replay-blocked-then-cancel
@@ -3109,7 +3143,7 @@ fe_py "$NX67_SEED"
 nx_pend 1 person_cancel '{}'
 nx_wrapper_next
 e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
-e2e_expect_equal 1 "$(nx_line_count 'BLOCKED_UNBUILT job=issue-7-j1 state=open_pr event=stage_succeeded')" "the replay was blocked"
+e2e_expect_equal 1 "$(nx_line_count 'FACT_UNAVAILABLE job=issue-7-j1 fact=prepush_protected_failed ')" "the replay failed on the pre-push check"
 e2e_expect_equal "53 cancelled" "$(nx_rows) $(nx_jq "$NX_J/job.json" .state)" "the cancel applied after the blocked replay"
 fi
 
@@ -4336,6 +4370,286 @@ e2e_expect_equal "" "$NX_BAD" "passes that did not exit 0"
 e2e_expect_equal "needs_human attempts_exhausted 2" "$(nx_jq "$NX_J/job.json" '"\(.state) \(.reason) \(.attempt)"')" "state, reason, attempt"
 e2e_expect_equal "39l 39l 43l" "$(nx_rows | tr ' ' '\n' | grep -E '^(39l|43l)$' | tr '\n' ' ' | sed 's/ $//')" "the expiry rows in order"
 e2e_expect_equal "3 0" "$(nx_directives) $(nx_launches)" "directives, claude launches"
+fe_art_state 7
+fi
+
+
+# nx_git_log — the git stand-in (fixtures/factory/bin/git) first on PATH,
+# logging every call's argv and working folder to $E2E_DIR/git-log.jsonl.
+nx_git_log() {
+  cp "$FE_FIXTURES/bin/git" "$E2E_BIN/git"
+  chmod +x "$E2E_BIN/git"
+  printf '%s\n' "$E2E_DIR/git-log.jsonl" > "$E2E_BIN/git-log"
+  : > "$E2E_DIR/git-log.jsonl"
+  printf 'git stand-in: fixtures/factory/bin/git first on PATH, every call logged\n' | _e2e_art
+}
+# nx_base_fetches — the logged git calls that fetch origin's main into the
+# main checkout's refs/remotes/origin/main (fetch_origin's refspec).
+nx_base_fetches() {
+  local main
+  main=$(cd "$E2E_REPO" && pwd -P)
+  jq -c --arg m "$main" 'select(.cwd == $m and (.argv | index("fetch")) and (.argv | index("+refs/heads/main:refs/remotes/origin/main")))' \
+    "$E2E_DIR/git-log.jsonl" 2>/dev/null | wc -l | tr -d ' '
+}
+
+# ---------------------------------------------------------------- NX-T1
+if nx_run NX-T1; then
+_flow_test_begin "next: a pass fetches each job's base once, and a failed fetch still reads the project tier source as confirm (NX-T1)"
+fe_new nx-t1-one-fetch
+# Source: design-step E-02 step 1 (JobPass.tiers() keeps its one base fetch
+# per job per pass and records the result; the prelaunch callable and
+# Context.prepush read it, so a pass makes one base fetch per job); plan 3.1
+# (a failed fetch reads the project source as confirm: row 40 holds again).
+# Pass 2 releases row 40 by row 41k and replays row 11 into spec: one base
+# fetch for the whole pass. That pass launches nothing (row 40 freed the
+# slot), so the third case runs the prelaunch fact itself: a pass whose
+# launch_due reads the real fact (no seam value for it) still fetches the
+# base once, since the fact takes B from tiers()'s fetch.
+e2e_describe "job 7 in prepare with its clone and a completed stage result, a local bare origin; tiers.issueAssign confirm parks by row 40; then journal; pass 2 with every git call logged; then a twin whose origin is gone"
+nx_base prepare
+fe_job_clone 7
+fe_origin_local
+nx_stage_result prepare
+nx_settings '.tiers.issueAssign = "confirm"'
+nx_next
+e2e_expect_equal "0 40" "$E2E_RC $(nx_rows)" "pass 1: exit status and rows ($E2E_ERR)"
+nx_settings '.tiers.issueAssign = "journal"'
+nx_git_log
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+e2e_expect_equal "40 41k 11" "$(nx_rows | cut -d' ' -f1-3)" "pass 2: row 41k releases, the replay applies row 11"
+e2e_expect_equal 1 "$(nx_base_fetches)" "pass 2: base fetches into the main checkout"
+fe_art_state 7
+fe_new nx-t1-fetch-fails
+e2e_describe "the same pass 1 (row 40 holds); then journal, the origin URL pointed at a missing path, pass 2"
+nx_base prepare
+fe_job_clone 7
+fe_origin_local
+nx_stage_result prepare
+nx_settings '.tiers.issueAssign = "confirm"'
+nx_next
+e2e_expect_equal "0 40" "$E2E_RC $(nx_rows)" "pass 1: exit status and rows ($E2E_ERR)"
+nx_settings '.tiers.issueAssign = "journal"'
+_fe_in_scratch git remote set-url origin "$E2E_DIR/missing.git"
+nx_git_log
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2 exit status ($E2E_ERR)"
+e2e_expect_equal 1 "$(nx_line_count '"BASE_FETCH_FAILED job=issue-7-j1 ref=origin/main ')" "pass 2: the BASE_FETCH_FAILED line"
+e2e_expect_equal "40 waiting_operator" "$(nx_rows) $(nx_jq "$NX_J/job.json" .state)" "pass 2: the project source reads confirm, so row 41k does not release"
+e2e_expect_equal 1 "$(nx_base_fetches)" "pass 2: base fetches tried"
+fe_art_state 7
+fe_new nx-t1-prelaunch
+e2e_describe "job 7 due in build with its clone and J/clone-config, a local bare origin; the clone commits .github/workflows/x.yml; a seam with no prelaunch_protected_failed value, so the real fact runs; one pass with every git call logged"
+nx_base build "d['build_started'] = True"
+fe_job_clone 7
+fe_origin_local
+_fe_in_scratch sh -c 'cd "$1" && mkdir -p .github/workflows && printf "on: push\n" > .github/workflows/x.yml && git add -A && git commit -q -m wf' _ "$(nx_jq "$NX_J/job.json" .worktree)" \
+  || _e2e_result fail "NX-T1: the workflow commit"
+printf '%s\n' '{"default_unbuilt": false, "derived_inputs": {"prepush_fails": false}}' > "$E2E_DIR/real-prelaunch.json"
+nx_git_log
+nx_next "$E2E_DIR/real-prelaunch.json"
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+# Design-step E-08 and T row 43p: the fact finds the protected file, so the
+# launch is held and the job parks with reason protected.
+e2e_expect_equal "43p needs_human protected" "$(nx_rows) $(nx_jq "$NX_J/job.json" '"\(.state) \(.reason)"')" "the real prelaunch fact parks the job by row 43p"
+e2e_expect_equal 1 "$(nx_base_fetches)" "base fetches into the main checkout"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- NX-T2
+if nx_run NX-T2; then
+_flow_test_begin "next: a clone config difference main_view finds leaves the tier resolver's result unchanged (NX-T2)"
+# Source: design-step E-02 step 1 (only the fetch result affects tier
+# resolution; no clone step of main_view does). Expected: the prelaunch fact
+# is true (a clone_config finding, E-06), and the tier resolver of the same
+# pass reads the project file at B (base_problem None, its tiers.push
+# journal), exactly as in the twin with an unchanged clone config.
+for NX_HALF in unchanged changed; do
+fe_new "nx-t2-$NX_HALF"
+e2e_describe "B's project settings set tiers.push journal; job 7 in build with its clone and J/clone-config, a local bare origin; the clone's .git/config $NX_HALF; in one Pass: the prelaunch fact's callable, then JobPass.tiers()"
+e2e_repo main
+mkdir -p "$E2E_REPO/.claude"
+printf '%s\n' '{"tiers": {"push": "journal"}}' > "$E2E_REPO/.claude/settings.flow.json"
+_fe_in_scratch sh -c 'git add -A && git commit -q -m settings' || _e2e_result fail "NX-T2: the settings commit"
+fe_origin_local
+fe_record
+fe_enable
+fe_job 7 build "d['vouch_at'] = '2026-11-16T00:00:00Z'"
+fe_job_clone 7
+NX_F=$(fe_factory_dir); NX_J="$NX_F/jobs/issue-7"
+[ "$NX_HALF" = changed ] && _fe_in_scratch git -C "$(jq -r .worktree "$NX_J/job.json")" config core.fsmonitor false
+fe_py "import json, time
+import _flow_factory_jobs as jobs
+import _flow_factory_next as nx
+p = nx.Pass(jobs.resolve(create=False), 'headless', time.time())
+p.pass_id = 'nx-t2'
+job = jobs.read_job(p.paths, 7)
+jp = nx.JobPass(p, 7, job, holds=0, open_jobs=0)
+try:
+    pre = jp.built()['prelaunch_protected_failed']()
+except Exception as e:
+    pre = type(e).__name__
+t = jp.tiers()
+print('prelaunch %s' % pre)
+print('tiers base_problem=%s project=%s push=%s' % (t.base_problem, json.dumps(t.sources.get('project'), sort_keys=True), t('push')))"
+e2e_expect_equal 0 "$E2E_RC" "$NX_HALF: driver exit status ($E2E_ERR)"
+e2e_expect_line "prelaunch $([ "$NX_HALF" = changed ] && echo True || echo False)"
+e2e_expect_line 'tiers base_problem=None project={"push": "journal"} push=journal'
+done
+fi
+
+# ---------------------------------------------------------------- NX-BR1
+if nx_run NX-BR1; then
+_flow_test_begin "next: a launch refused gate_settings_unreadable a second ago waits out syncIntervalSeconds (NX-BR1)"
+fe_new nx-br1-bounded
+# Source: design-step E-17 (BOUNDED_REFUSALS gains gate_settings_unreadable,
+# so the job retries after syncIntervalSeconds once the base settings are
+# fixed); next.py worker_precheck (a bounded refusal less than
+# syncIntervalSeconds old prints PAUSED <reason> and makes no directive).
+e2e_describe "job 7 due in build, build budget 3; its current directive $D1 refused with not_started_reason gate_settings_unreadable and a launch_not_started event one second old; syncIntervalSeconds 60; one pass"
+nx_seed "d['directive'] = '$D1'; d['stage_launches'] = {'build': 1}"
+nx_settings '.flow.factory.worker.stages.build.maxBudgetUsd = 3 | .flow.factory.syncIntervalSeconds = 60'
+fe_directive "$D1" "d['not_started_reason'] = 'gate_settings_unreadable'"
+NX_AT=$("$(fe_python)" -I -c 'import time; print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 1)))')
+jq -cn --arg at "$NX_AT" --arg d "$D1" '{type: "launch_not_started", job: "issue-7-j1", time: $at, directive: $d,
+  reason: "gate_settings_unreadable", detail: "FACTORY_REFUSED=gate_settings_unreadable gate: unreadable"}' >> "$NX_J/events.jsonl"
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_equal 1 "$(nx_line_count 'PAUSED gate_settings_unreadable job=issue-7-j1 stage=build')" "the PAUSED gate_settings_unreadable line"
+e2e_expect_equal "1 $D1" "$(nx_directives) $(nx_jq "$NX_J/job.json" .directive)" "no new directive"
+fe_art_state 7
+fi
+
+# nx_unwritable_commit <printf format of the name> — commit, in job 7's
+# clone, a file whose name is that format's output, the way SG-FEED9 does it
+# (e2e-factory-stages.test.sh): the blob is added to the index by name
+# (update-index --cacheinfo) and marked skip-worktree, so no file of that name
+# is written to the working tree and the tree reads clean. The clone's
+# .git/config is not touched, so it still matches J/clone-config.
+nx_unwritable_commit() {
+  _fe_in_scratch sh -c 'cd "$1" && P=$(printf "$2") && B=$(printf "x\n" | git hash-object -w --stdin) \
+    && git update-index --add --cacheinfo "100644,$B,$P" && git update-index --skip-worktree -- "$P" \
+    && git -c commit.gpgsign=false commit -q -m "add a name"' _ "$(nx_jq "$NX_J/job.json" .worktree)" "$1" \
+    || _e2e_result fail "the commit of the name $1 in the clone"
+}
+# nx_stage_failed <state> — job 7's current directive in <state>, an error
+# result for it and a pending stage_failed from the launcher, as
+# nx_stage_result does for stage_succeeded.
+nx_stage_failed() {
+  local did="issue-7-j1-$1-1"
+  fe_directive "$did" "d['max_budget_usd'] = 0.5"
+  fe_job 7 "$1" "d['vouch_at'] = '2026-11-16T00:00:00Z'; d['directive'] = '$did'; d['holds_slot'] = True; ${2:-}"
+  mkdir -p "$NX_J/results" "$NX_J/pending"
+  jq -n --arg d "$did" '{directive: $d, outcome: "error", written_at: "2026-11-16T00:00:00Z",
+    event: "stage_failed", session_id: null, num_turns: null, api_error_status: null, is_error: null,
+    permission_denials: null, terminal_reason: null, charged_usd: null, charge_basis: null,
+    total_cost_usd: null, since_last_usd: null}' > "$NX_J/results/$did.json"
+  jq -n --arg d "$did" '{event: "stage_failed", args: {directive: $d}, channel: "launcher",
+    caller: {pid: 4242, start: "Mon Nov 16 00:00:00 2026", ancestry: [4242, 1]}, facts: {},
+    raised_at: "2026-11-16T00:00:00Z"}' > "$NX_J/pending/00000000000000000001-stage_failed.json"
+}
+# nx_statuses — the status texts of the pass's JSON lines, one per line.
+nx_statuses() { printf '%s\n' "$E2E_OUT" | sed '$d' | jq -r '.status' 2>/dev/null; }
+# nx_clone_events — the clone_config_changed events of job 7, each as its
+# fields other than type, job, time and pass, compact and sorted.
+nx_clone_events() { jq -cS 'select(.type == "clone_config_changed") | del(.type, .job, .time, .pass)' "$NX_J/events.jsonl" 2>/dev/null; }
+
+# The expected path text, for every NX-NUTF scenario, comes from W2-5's
+# refusal (plan W2-5 Approach, the LA-NUTF scenarios; flow-factory.md "A
+# committed name the file system cannot write"): each byte that is not UTF-8
+# is shown as U+FFFD, written here as its UTF-8 bytes \357\277\275, and each
+# control character other than tab as \xNN.
+NX_FFFD=$(printf '\357\277\275')
+
+# ---------------------------------------------------------------- NX-NUTF1
+if nx_run NX-NUTF1; then
+_flow_test_begin "next: a committed name that is not valid UTF-8 parks the job after a stage, by row 43x, even with a dirty tree (NX-NUTF1)"
+# Source: plan W4-3 (user answer q-20261216T195940Z-9a8527: checkout_unwritable
+# parks the job the way a nested repository does); T rows 43x (stage_failed,
+# clone_config_changed true, to needs_human, reason protected). The check
+# comes before tree_dirty, so the untracked file planted here cannot hide it.
+fe_new nx-nutf1-stage-failed
+e2e_describe "job 7 in build with its clone and J/clone-config; the clone commits bad<0xFF>.txt by SG-FEED9's recipe and holds an untracked notes.txt; a pending stage_failed for its directive; one pass"
+nx_base build "d['build_started'] = True"
+fe_job_clone 7
+nx_unwritable_commit 'bad\377.txt'
+printf 'notes\n' > "$(nx_jq "$NX_J/job.json" .worktree)/notes.txt"
+nx_stage_failed build "d['build_started'] = True"
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_equal "43x needs_human protected" "$(nx_rows) $(nx_jq "$NX_J/job.json" '"\(.state) \(.reason)"')" "row, state and reason"
+e2e_expect_equal 1 "$(nx_statuses | grep -cxF "CHECKOUT_UNWRITABLE job=issue-7-j1 path=bad${NX_FFFD}.txt")" "the CHECKOUT_UNWRITABLE line"
+e2e_expect_equal "{\"checkout_unwritable\":\"bad${NX_FFFD}.txt\"}" "$(nx_clone_events)" "the clone_config_changed event"
+fe_art_state 7
+fe_new nx-nutf1-escape
+# Source: as above, and W2-5's cleaning (an ESC byte shown as \x1b), so the
+# line and the event hold no control byte.
+e2e_describe "the same, with the committed name bad<0x1B>[2K<0xFF>.txt and no untracked file"
+nx_base build "d['build_started'] = True"
+fe_job_clone 7
+nx_unwritable_commit 'bad\033[2K\377.txt'
+nx_stage_failed build "d['build_started'] = True"
+nx_next
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_equal "43x needs_human protected" "$(nx_rows) $(nx_jq "$NX_J/job.json" '"\(.state) \(.reason)"')" "row, state and reason"
+e2e_expect_equal 1 "$(nx_statuses | grep -cxF "CHECKOUT_UNWRITABLE job=issue-7-j1 path=bad\\x1b[2K${NX_FFFD}.txt")" "the CHECKOUT_UNWRITABLE line, the ESC shown as \\x1b"
+e2e_expect_equal "{\"checkout_unwritable\":\"bad\\\\x1b[2K${NX_FFFD}.txt\"}" "$(nx_clone_events)" "the clone_config_changed event, the ESC shown as \\x1b"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- NX-NUTF2
+if nx_run NX-NUTF2; then
+_flow_test_begin "next: a committed name that is not valid UTF-8 holds the next launch by row 43p (NX-NUTF2)"
+# Source: plan W4-3 (the prelaunch fact counts the same finding, so row 43p
+# holds the job at the next launch instead of a launch the launcher refuses
+# checkout_unwritable on every pass); T row 43p (launch_due,
+# prelaunch_protected_failed true, to needs_human, reason protected).
+fe_new nx-nutf2-launch-held
+e2e_describe "job 7 due in build with its clone and J/clone-config, a local bare origin; the clone commits bad<0xFF>.txt by SG-FEED9's recipe; a seam with no prelaunch_protected_failed value, so the real fact runs; one pass"
+nx_base build "d['build_started'] = True"
+fe_job_clone 7
+fe_origin_local
+nx_unwritable_commit 'bad\377.txt'
+printf '%s\n' '{"default_unbuilt": false, "derived_inputs": {"prepush_fails": false}}' > "$E2E_DIR/real-prelaunch.json"
+nx_next "$E2E_DIR/real-prelaunch.json"
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_equal "43p needs_human protected" "$(nx_rows) $(nx_jq "$NX_J/job.json" '"\(.state) \(.reason)"')" "row, state and reason"
+e2e_expect_equal "0 0" "$(nx_directives) $(nx_launches)" "directives, claude launches"
+e2e_expect_equal 1 "$(nx_statuses | grep -cxF "CHECKOUT_UNWRITABLE job=issue-7-j1 path=bad${NX_FFFD}.txt")" "the CHECKOUT_UNWRITABLE line"
+e2e_expect_equal "{\"checkout_unwritable\":\"bad${NX_FFFD}.txt\"}" "$(nx_clone_events)" "the clone_config_changed event"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- NX-NUTF3
+if nx_run NX-NUTF3; then
+_flow_test_begin "next: a committed name that is valid UTF-8 is not parked (NX-NUTF3)"
+# Source: plan W4-3 failure modes (a valid UTF-8 name parked) and W2-5's
+# LA-NUTF3 twin: caf\303\251.txt is valid UTF-8 (NFC), so both facts read
+# false, exactly as for a clone with no such commit, and no
+# clone_config_changed event is written.
+fe_new nx-nutf3-valid-name
+e2e_describe "job 7 in build with its clone and J/clone-config, a local bare origin; the clone commits caf<0xC3 0xA9>.txt by SG-FEED9's recipe; in one Pass, under the job lock: the clone_config_changed callable, then the real prelaunch fact's callable"
+nx_base build "d['build_started'] = True"
+fe_job_clone 7
+fe_origin_local
+nx_unwritable_commit 'caf\303\251.txt'
+fe_py "import time
+import _flow_factory_jobs as jobs
+import _flow_factory_next as nx
+p = nx.Pass(jobs.resolve(create=False), 'headless', time.time())
+p.pass_id = 'nx-nutf3'
+job = jobs.read_job(p.paths, 7)
+jp = nx.JobPass(p, 7, job, holds=0, open_jobs=0)
+b = jp.built()
+# Under the job lock, as next computes the facts, so a finding could write
+# its clone_config_changed event.
+with jobs.job_lock(p.paths, 7):
+    print('clone_config_changed %s' % b['clone_config_changed']())
+    print('prelaunch %s' % b['prelaunch_protected_failed']())"
+e2e_expect_equal 0 "$E2E_RC" "driver exit status ($E2E_ERR)"
+e2e_expect_line "clone_config_changed False"
+e2e_expect_line "prelaunch False"
+e2e_expect_equal "" "$(nx_clone_events)" "clone_config_changed events"
 fe_art_state 7
 fi
 

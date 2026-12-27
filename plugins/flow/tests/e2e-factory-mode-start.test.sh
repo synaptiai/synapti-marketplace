@@ -215,9 +215,9 @@ e2e_new ms-skill1-text
 e2e_describe "the text of Step 1 of $MS_SPEC_REF"
 MS_STEP1=$(awk '/^## Step 1:/ { on = 1; next } /^## Step 2:/ { on = 0 } on' "$E2E_PLUGIN_DIR/$MS_SPEC_REF")
 printf 'Step 1:\n%s\n' "$MS_STEP1" | _e2e_art
-e2e_expect_equal yes "$(printf '%s' "$MS_STEP1" | grep -qF '<!-- flow-factory job=<job key> -->' && echo yes || echo no)" "Step 1 names the job marker"
-e2e_expect_equal yes "$(printf '%s' "$MS_STEP1" | grep -i 'factory mode' | grep -q 'updatedAt' && printf '%s' "$MS_STEP1" | grep -qi 'not applied' && echo yes || echo no)" "Step 1 says the updatedAt staleness rule is not applied in factory mode"
-e2e_expect_equal yes "$(printf '%s' "$MS_STEP1" | grep -q 'SPEC_CAPTURE_BLOCK: spec_marker_missing' && echo yes || echo no)" "Step 1 names the build stop line"
+e2e_expect_equal yes "$(printf '%s' "$MS_STEP1" | grep -F '<!-- flow-factory job=<job key> -->' >/dev/null && echo yes || echo no)" "Step 1 names the job marker"
+e2e_expect_equal yes "$(printf '%s' "$MS_STEP1" | grep -i 'factory mode' | grep 'updatedAt' >/dev/null && printf '%s' "$MS_STEP1" | grep -i 'not applied' >/dev/null && echo yes || echo no)" "Step 1 says the updatedAt staleness rule is not applied in factory mode"
+e2e_expect_equal yes "$(printf '%s' "$MS_STEP1" | grep 'SPEC_CAPTURE_BLOCK: spec_marker_missing' >/dev/null && echo yes || echo no)" "Step 1 names the build stop line"
 e2e_expect_equal yes "$(grep -qF "$MS_SPEC_REF" "$E2E_PLUGIN_DIR/$MS_SPEC_MD" && echo yes || echo no)" "the skill names $MS_SPEC_REF, which holds the factory-mode blocks"
 for MS_B in SPEC_FACTORY_MARKER SPEC_FACTORY_REWRITE SPEC_FACTORY_DRAFT; do
   e2e_expect_equal 1 "$(grep -c "^# ${MS_B}_BEGIN\$" "$E2E_PLUGIN_DIR/$MS_SPEC_REF")" "$MS_B is in $MS_SPEC_REF once"
@@ -472,7 +472,7 @@ for MS_SH in $E2E_FENCE_SHELLS; do
     e2e_expect_equal 2 "$(printf '%s\n' "$E2E_OUT" | grep -c .)" "($MS_SH, $MS_EL) stdout lines ($E2E_OUT)"
     e2e_expect_line "FACTORY_MODE=on"
     MS_QID=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^SPEC_DRAFT_QUESTION=\(q-[^ ]*\) answered$/\1/p')
-    e2e_expect_equal yes "$(printf '%s' "$MS_QID" | grep -qE "^$MS_QID_RE\$" && echo yes || echo no)" "($MS_SH, $MS_EL) the block names its stored question"
+    e2e_expect_equal yes "$(printf '%s' "$MS_QID" | grep -E "^$MS_QID_RE\$" >/dev/null && echo yes || echo no)" "($MS_SH, $MS_EL) the block names its stored question"
     ms_in "$MS_WT" e2e_run_bin bin/flow-question.sh get "$MS_QID"
     fe_mask_output "$MS_QID_RE" "<question id>"
     fe_mask_output '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z' "<time>"
@@ -510,7 +510,7 @@ printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/git-calls.log"\nexec %s "$@"\n' "
 chmod +x "$E2E_BIN/git"
 : > "$E2E_DIR/git-calls.log"
 MS_BRANCHES=$(ms_git "$MS_WT" for-each-ref --format='%(refname)' refs/heads)
-e2e_expect_equal yes "$(grep -F 'BTM_FACTORY_PRECONDITIONS' "$E2E_PLUGIN_DIR/$MS_BTM_MD" | grep -qF "$MS_BTM_REF" && echo yes || echo no)" "the skill's Pre-Conditions send a worker to the mode check in $MS_BTM_REF"
+e2e_expect_equal yes "$(grep -F 'BTM_FACTORY_PRECONDITIONS' "$E2E_PLUGIN_DIR/$MS_BTM_MD" | grep -F "$MS_BTM_REF" >/dev/null && echo yes || echo no)" "the skill's Pre-Conditions send a worker to the mode check in $MS_BTM_REF"
 ms_in "$MS_WT" e2e_run_block "${MS_ENV[@]}" "$MS_BTM_REF" BTM_FACTORY_PRECONDITIONS
 e2e_expect_equal 0 "$E2E_RC" "the mode check's exit status"
 e2e_expect_equal "FACTORY_MODE=on
@@ -580,7 +580,7 @@ for MS_SET in a b; do
     ms_side "head-$MS_SET-$MS_SH" "$E2E_PLUGIN_DIR"
     printf '(%s, %s) base:\n%s\n(%s, %s) head:\n%s\n' "$MS_SET" "$MS_SH" "$MS_BASE_OUT" "$MS_SET" "$MS_SH" "$MS_SIDE_OUT" | _e2e_art
     e2e_expect_equal "$MS_BASE_OUT" "$MS_SIDE_OUT" "($MS_SET, $MS_SH) Branch Creation at HEAD against $MS_BASE: exit status, stdout, stderr and branches"
-    e2e_expect_equal yes "$(printf '%s' "$MS_SIDE_OUT" | grep -qxF 'refs/heads/feature/issue-{N}-{desc}' && echo yes || echo no)" "($MS_SET, $MS_SH) the ordinary path ran (it made its branch)"
+    e2e_expect_equal yes "$(printf '%s' "$MS_SIDE_OUT" | grep -xF 'refs/heads/feature/issue-{N}-{desc}' >/dev/null && echo yes || echo no)" "($MS_SET, $MS_SH) the ordinary path ran (it made its branch)"
   done
   E2E_FENCE_SHELLS="$MS_SHELLS"
   ms_in "$E2E_DIR/head-$MS_SET-${MS_SHELLS%% *}/repo" e2e_run_block "$MS_BTM_REF" BTM_FACTORY_PRECONDITIONS
@@ -1491,7 +1491,7 @@ while IFS= read -r MS_L; do
   case "$MS_L" in *'[ask: decision]'*|*'[ask: permission]'*) ;; *) continue ;; esac
   MS_N=$((MS_N + 1))
   MS_OK=no
-  printf '%s' "$MS_L" | grep -qi 'factory mode' && MS_OK=yes
+  printf '%s' "$MS_L" | grep -i 'factory mode' >/dev/null && MS_OK=yes
   e2e_expect_equal yes "$MS_OK" "factory-mode sentence: ${MS_L:0:90}"
 done <<< "$MS_T"
 # The four in range at this commit: zero criteria, specification capture,
@@ -1566,7 +1566,7 @@ ms_guard_seed
 e2e_user_settings '{"flow":{"factory":{"enabled":true}}}'
 ms_guard_run
 e2e_expect_equal 0 "$E2E_RC" "exit status"
-e2e_expect_equal yes "$(printf '%s\n' "$E2E_OUT" | head -n 1 | grep -qE '^factory: unavailable \(no_probe_record.*\)$' && echo yes || echo no)" "the first line is factory: unavailable (no_probe_record ...) ($(printf '%s\n' "$E2E_OUT" | head -n 1))"
+e2e_expect_equal yes "$(printf '%s\n' "$E2E_OUT" | head -n 1 | grep -E '^factory: unavailable \(no_probe_record.*\)$' >/dev/null && echo yes || echo no)" "the first line is factory: unavailable (no_probe_record ...) ($(printf '%s\n' "$E2E_OUT" | head -n 1))"
 e2e_expect_line "### Pre-Flight"
 e2e_expect_line "ISSUE_NUM=7"
 e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -c '^PREFLIGHT_STATE=')" "the preflight goes on to its state line"

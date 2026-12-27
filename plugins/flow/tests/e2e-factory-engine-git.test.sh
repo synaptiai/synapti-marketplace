@@ -46,6 +46,13 @@
 #      walks an untracked folder without bound, or past its bound without
 #      failing; or runs git for a job with no worktree, or without the
 #      clone-config comparison
+#   G-GRAFT1 (#358, design-step E-02's second layer) a worker-written
+#      commit-graph file or graft file in a repository the engine reads
+#      changes the parents git sees: an engine git command runs without
+#      -c core.commitGraph=false, or without GIT_GRAFT_FILE naming an empty
+#      file the engine made; or, with that file, git's 8-line "hint:" about
+#      graft files lands on stderr, so a failure's reason (the first stderr
+#      line) is the hint instead of git's own error
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -732,7 +739,7 @@ def ref(r, where=None):
 FG_NO_WRAP="
 os.environ['PATH'] = os.environ['PATH'].split(os.pathsep, 1)[1]
 "
-FG_FETCH_ARGV='-c core.hooksPath=<F>/git/empty-hooks -c core.fsmonitor=false -c credential.helper= -c credential.helper=!gh auth git-credential fetch -q --no-write-fetch-head --no-tags --no-recurse-submodules --no-auto-gc origin'
+FG_FETCH_ARGV='-c core.hooksPath=<F>/git/empty-hooks -c core.fsmonitor=false -c core.commitGraph=false -c advice.graftFileDeprecated=false -c credential.helper= -c credential.helper=!gh auth git-credential fetch -q --no-write-fetch-head --no-tags --no-recurse-submodules --no-auto-gc origin'
 
 _flow_test_begin "factory git: fetch_origin gets a private origin over HTTP through the person's gh login, with fetch_base's flags and one refspec per branch, and refuses a name that is not a branch with no git run (GT1, decisions Q4)"
 fg_fetch_setup fg-fetch-origin
@@ -878,3 +885,40 @@ e2e_expect_line "no copy_dir: failed fetch_into_clone_without_copy: $FG_C"
 e2e_expect_line "first fresh: ran None"
 e2e_expect_line "fresh origin/main moved=True"
 fg_expect_absent ext-ran
+
+_flow_test_begin "factory git: every engine git command runs with the commit-graph off, the graft advice off and an empty graft file (G-GRAFT1, #358)"
+fg_setup fg-graft
+# Expected (design-step E-02, second layer, and spec.md interface contracts):
+# git_argv gains -c core.commitGraph=false and -c advice.graftFileDeprecated=false,
+# git_env gains GIT_GRAFT_FILE=<F>/git/empty-grafts, an empty file the engine
+# makes. With that file git would print its "hint:" lines on stderr unless
+# the advice is off (checked by hand with git 2.56.1 on 2026-12-16), so a
+# rev-list has empty stderr, and the reason the engine takes from a failed
+# command (p0.first_text of its stderr) is git's own "fatal:" line, not
+# "hint:". The failure is a merge-base with a name that is no object: git
+# opens the graft file before it fails there (checked by hand as above),
+# while a fetch from a missing path fails before it opens the file.
+e2e_describe "git_argv(F, ['rev-list', 'HEAD']) and git_env(F); a rev-list in the main checkout through g.git; a merge-base with HEAD and no-such-ref through g.git, and the first line of its stderr"
+fg_py "import _flow_factory as p0
+a = g.git_argv(F, ['rev-list', 'HEAD'])
+pairs = [a[i] + ' ' + a[i + 1] for i in range(len(a) - 1) if a[i] == '-c']
+print('pair core.commitGraph=false %s' % ('-c core.commitGraph=false' in pairs))
+print('pair advice.graftFileDeprecated=false %s' % ('-c advice.graftFileDeprecated=false' in pairs))
+print('args last %r' % (a[-2:],))
+e = g.git_env(F)
+gf = e.get('GIT_GRAFT_FILE')
+print('graft file %s' % (os.path.relpath(gf, F) if gf else None))
+print('graft file regular empty %s' % (bool(gf) and os.path.isfile(gf) and not os.path.islink(gf) and os.path.getsize(gf) == 0))
+rc, out, err = g.git(F, ['rev-list', 'HEAD'], MAIN)
+print('rev-list rc=%s stderr=%r' % (rc, err))
+rc, out, err = g.git(F, ['merge-base', 'HEAD', 'no-such-ref'], MAIN)
+why = p0.first_text(err)
+print('merge-base failed=%s first line fatal=%s hint=%s' % (rc != 0, why.startswith('fatal:'), 'hint:' in why))"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "pair core.commitGraph=false True"
+e2e_expect_line "pair advice.graftFileDeprecated=false True"
+e2e_expect_line "args last ['rev-list', 'HEAD']"
+e2e_expect_line "graft file git/empty-grafts"
+e2e_expect_line "graft file regular empty True"
+e2e_expect_line "rev-list rc=0 stderr=''"
+e2e_expect_line "merge-base failed=True first line fatal=True hint=False"

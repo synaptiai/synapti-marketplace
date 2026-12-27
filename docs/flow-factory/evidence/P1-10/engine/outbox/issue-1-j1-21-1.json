@@ -1,0 +1,36 @@
+{
+ "argv": [
+  "gh",
+  "api",
+  "--method",
+  "POST",
+  "repos/danielbentes/flow-factory-sandbox/pulls",
+  "-f",
+  "head=flow-factory-p1-20261227T095831Z-b6c43c",
+  "-f",
+  "base=main",
+  "-f",
+  "title=feat: add hello.txt greeting file",
+  "-F",
+  "draft=true",
+  "-F",
+  "body=@~/.local/state/flow-factory/probe/P1-11/engine/main/.flow/factory/jobs/issue-1/outbox/issue-1-j1-21-1.body.md"
+ ],
+ "blocking": true,
+ "body_file": "issue-1-j1-21-1.body.md",
+ "effect": {
+  "head": "8fbb8b61d91e8a5ee9b5458114ab1761821c44bc",
+  "pr": 5
+ },
+ "id": "issue-1-j1-21-1",
+ "job": "issue-1-j1",
+ "key": [
+  "prCreate"
+ ],
+ "kind": "pr_create",
+ "ref": null,
+ "row": "21",
+ "sha256": "9b9301601e1eaebff2696d7c4c1b1df45606e65edd4fd8b62ea875a5ed9ca1a3",
+ "state_at_write": "open_pr",
+ "status": "sent"
+}

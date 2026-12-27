@@ -42,9 +42,9 @@ unset CDPATH
 # not depend on the runner's LANG (CI images and remote sandboxes often ship
 # with LC_CTYPE=POSIX).
 if [ -z "${LC_ALL:-}" ]; then
-  if locale -a 2>/dev/null | grep -qiE '^C\.utf-?8$'; then
+  if locale -a 2>/dev/null | grep -iE '^C\.utf-?8$' >/dev/null; then
     export LC_ALL=C.UTF-8
-  elif locale -a 2>/dev/null | grep -qiE '^en_US\.utf-?8$'; then
+  elif locale -a 2>/dev/null | grep -iE '^en_US\.utf-?8$' >/dev/null; then
     export LC_ALL=en_US.UTF-8
   fi
 fi

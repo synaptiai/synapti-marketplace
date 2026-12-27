@@ -608,9 +608,13 @@ def append_event(paths, n, line):
         raise Refused(f"events_unwritable job=issue-{n} {e.summary}")
 
 
-def store_pending(paths, n, event, args, channel, caller, facts, comment=None):
+def store_pending(paths, n, event, args, channel, caller, facts, comment=None, name=None):
     """Write J/pending/<time_ns, 20 digits>-<event>.json, validated against
     the pending_event shape; return its file name. Never replaces a file.
+    With name (<20 digits>-<event>.json, the event's own name), that exact
+    file is written exclusively, and one already there raises Refused: the
+    replacement a StageFails writes beside the record it replaces
+    (design-step E-12).
     comment is the {id, author, permission, created_at} of the /flow-factory
     comment an event came from: required on a comment:<id> channel, with
     that id, and refused on any other channel (the schema cannot say so)."""
@@ -632,14 +636,20 @@ def store_pending(paths, n, event, args, channel, caller, facts, comment=None):
     if errors:
         raise Refused(f"pending_invalid {errors[0]}")
     pdir = os.path.join(job_dir(paths, n), "pending")
+    if name is not None and (not isinstance(name, str) or not PENDING_NAME.match(name)
+                             or name[21:-5] != event):
+        raise Refused(f"pending_invalid name {name!r}")
     _ensure(paths, pdir)
+    given = name
     while True:
-        name = f"{time.time_ns():020d}-{event}.json"
+        name = given or f"{time.time_ns():020d}-{event}.json"
         try:
             _atomic_write(os.path.join(pdir, name), json.dumps(record, sort_keys=True, indent=2) + "\n",
                           exclusive=True)
             return name
         except TargetExists:
+            if given:
+                raise Refused(f"pending_exists job=issue-{n} {given}")
             continue
         except JournalAtomicError as e:
             raise Refused(f"pending_unwritable job=issue-{n} {e.summary}")

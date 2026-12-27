@@ -1,0 +1,7 @@
+{"job": "issue-1-j1", "pass": null, "sha": "8fbb8b61d91e8a5ee9b5458114ab1761821c44bc", "time": "2026-12-27T09:58:34Z", "type": "push_started"}
+{"job": "issue-1-j1", "pass": null, "sha": "8fbb8b61d91e8a5ee9b5458114ab1761821c44bc", "time": "2026-12-27T09:58:36Z", "type": "pushed"}
+{"blocking": true, "id": "issue-1-j1-21-1", "job": "issue-1-j1", "key": ["prCreate"], "kind": "pr_create", "pass": null, "ref": null, "row": "21", "sha256": "9b9301601e1eaebff2696d7c4c1b1df45606e65edd4fd8b62ea875a5ed9ca1a3", "state_at_write": "open_pr", "time": "2026-12-27T09:58:36Z", "type": "intent_recorded"}
+{"effect": {"head": "8fbb8b61d91e8a5ee9b5458114ab1761821c44bc", "pr": 5}, "id": "issue-1-j1-21-1", "job": "issue-1-j1", "pass": null, "time": "2026-12-27T09:58:38Z", "type": "write_recorded"}
+{"head": "8fbb8b61d91e8a5ee9b5458114ab1761821c44bc", "job": "issue-1-j1", "pass": null, "pr": 5, "time": "2026-12-27T09:58:38Z", "type": "pr_recorded"}
+{"blocking": false, "id": "issue-1-j1-note-2", "job": "issue-1-j1", "key": ["issueUpdate"], "kind": "pr_close", "pass": null, "ref": null, "row": null, "sha256": "3aeca5a826eaa4c08c0ca934c3ceca5be62db24bad96c2636df26e5d4fee8b79", "state_at_write": "open_pr", "time": "2026-12-27T09:58:38Z", "type": "intent_recorded"}
+{"effect": {"pr": 5}, "id": "issue-1-j1-note-2", "job": "issue-1-j1", "pass": null, "time": "2026-12-27T09:58:39Z", "type": "write_recorded"}

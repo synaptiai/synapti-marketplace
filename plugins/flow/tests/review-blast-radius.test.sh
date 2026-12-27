@@ -185,14 +185,14 @@ BR_MISSING=""
 BR_CHECKED=0
 for BR_CAT in $BR_INSTRUCTED; do
   BR_CHECKED=$((BR_CHECKED + 1))
-  printf '%s\n' "$BR_VOCAB" | grep -qx "$BR_CAT" || BR_MISSING="$BR_MISSING md:$BR_CAT"
+  printf '%s\n' "$BR_VOCAB" | grep -x "$BR_CAT" >/dev/null || BR_MISSING="$BR_MISSING md:$BR_CAT"
   case "$BR_JSON_CATS" in *"$BR_CAT"*) ;; *) BR_MISSING="$BR_MISSING json:$BR_CAT" ;; esac
 done
 assert_equal "" "$BR_MISSING" "every instructed category ($BR_CHECKED checked) is in both vocabularies"
 # The check has to be able to fail, on BOTH halves: a negative control that only
 # re-implements the markdown lookup says nothing about the JSON one.
 BR_FAKE=""
-printf '%s\n' "$BR_VOCAB" | grep -qx "not-a-category" || BR_FAKE="${BR_FAKE}md:not-a-category "
+printf '%s\n' "$BR_VOCAB" | grep -x "not-a-category" >/dev/null || BR_FAKE="${BR_FAKE}md:not-a-category "
 case "$BR_JSON_CATS" in *"not-a-category"*) ;; *) BR_FAKE="${BR_FAKE}json:not-a-category" ;; esac
 assert_equal "md:not-a-category json:not-a-category" "$BR_FAKE" \
   "an unknown category is reported missing by both vocabularies, not just one"

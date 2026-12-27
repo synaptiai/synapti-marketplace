@@ -189,12 +189,12 @@ YML
 # implementation read $TRANSCRIPT from this env, embedded its content).
 OUT=$(cd "$DIR" && TRANSCRIPT="$DIR/transcript-sentinel.txt" \
         PYTHONSAFEPATH=1 python3 "$MODULE" goal.yaml '{}' .flow/runs/r5 2>/dev/null)
-if echo "$OUT" | grep -q "SECRET_TRANSCRIPT_SHOULD_NOT_LEAK"; then
+if echo "$OUT" | grep "SECRET_TRANSCRIPT_SHOULD_NOT_LEAK" >/dev/null; then
   _flow_assert_fail "REGRESSION: transcript content leaked into bundle"
 else
   _flow_assert_pass "transcript content absent from bundle"
 fi
-if echo "$OUT" | grep -q "exploitMe"; then
+if echo "$OUT" | grep "exploitMe" >/dev/null; then
   _flow_assert_fail "REGRESSION: transcript code content leaked into bundle"
 else
   _flow_assert_pass "transcript code content absent from bundle"
@@ -245,7 +245,7 @@ evidence:
   output_ref: ../../../secret.txt
 YML
 OUT=$(_assemble "$DIR" goal.yaml '{}' .flow/runs/r7)
-if echo "$OUT" | grep -q "should-not-be-readable"; then
+if echo "$OUT" | grep "should-not-be-readable" >/dev/null; then
   _flow_assert_fail "PATH-TRAVERSAL: output_ref escape read attacker-target"
 else
   _flow_assert_pass "output_ref escape was refused"
@@ -275,7 +275,7 @@ lifecycle: {status: active}
 YML
 OUT=$(_assemble "$DIR" goal.yaml '{}' .flow/runs/r8)
 assert_contains "evidence/real.evidence.yaml" "$OUT" "real sidecar bundled"
-if echo "$OUT" | grep -q "attacker-content"; then
+if echo "$OUT" | grep "attacker-content" >/dev/null; then
   _flow_assert_fail "SYMLINK: attacker content was followed"
 else
   _flow_assert_pass "symlinked sidecar was skipped (attacker content absent)"
@@ -341,7 +341,7 @@ lifecycle: {status: active}
 YML
 OUT=$(_assemble "$DIR" goal.yaml '{}' .flow/runs/r10)
 assert_contains "AC1: deterministic + LLM-judge — cross-check satisfied" "$OUT" "mixed coverage shown as satisfied"
-if echo "$OUT" | grep -q "AC1.*CROSS-CHECK REQUIRED"; then
+if echo "$OUT" | grep "AC1.*CROSS-CHECK REQUIRED" >/dev/null; then
   _flow_assert_fail "AC with both kinds incorrectly flagged for cross-check"
 else
   _flow_assert_pass "AC with deterministic backing is NOT flagged"
@@ -371,7 +371,7 @@ lifecycle: {status: active}
 YML
 OUT=$(_assemble "$DIR" goal.yaml '{}' .flow/runs/r11)
 assert_contains "AC1: deterministic evidence present" "$OUT" "deterministic AC shown without warning"
-if echo "$OUT" | grep -q "CROSS-CHECK REQUIRED"; then
+if echo "$OUT" | grep "CROSS-CHECK REQUIRED" >/dev/null; then
   _flow_assert_fail "deterministic-only AC incorrectly flagged for cross-check"
 else
   _flow_assert_pass "deterministic-only AC NOT flagged"
@@ -438,7 +438,7 @@ lifecycle: {status: active}
 YML
 OUT=$(_assemble "$DIR" goal.yaml '{}' .flow/runs/r13)
 assert_contains "AC1: deterministic evidence present" "$OUT" "lint_result counts as deterministic"
-if echo "$OUT" | grep -q "AC1.*no sidecar"; then
+if echo "$OUT" | grep "AC1.*no sidecar" >/dev/null; then
   _flow_assert_fail "REGRESSION: lint_result classified as 'no sidecar'"
 else
   _flow_assert_pass "lint_result NOT misclassified as 'no sidecar'"
@@ -475,7 +475,7 @@ COVERAGE_SECTION=$(echo "$OUT" | awk '
   flag && /<<<END_UNTRUSTED_EVIDENCE_LEDGER>>>/ {flag=0}
   flag {print}
 ')
-if echo "$COVERAGE_SECTION" | grep -q "^- AC99: deterministic"; then
+if echo "$COVERAGE_SECTION" | grep "^- AC99: deterministic" >/dev/null; then
   _flow_assert_fail "AC-ID INJECTION: hostile id forged a fake deterministic line in coverage header"
 else
   _flow_assert_pass "AC id sanitized — no fake deterministic line in coverage header"

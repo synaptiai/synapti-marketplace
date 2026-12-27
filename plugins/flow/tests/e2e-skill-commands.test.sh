@@ -143,7 +143,7 @@ if python3 -c 'import yaml, jsonschema' >/dev/null 2>&1; then
   _install_flow
   cp "$REPO_ROOT/plugins/flow/tests/fixtures/trigger/valid.yaml" "$E2E_REPO/valid.trigger.yaml"
   cp "$REPO_ROOT/plugins/flow/tests/fixtures/trigger/missing-required.yaml" "$E2E_REPO/bad.trigger.yaml"
-  e2e_expect_equal yes "$(_trigger_schema_fence | grep -q 'bin/flow-trigger-schema-check.sh' && echo yes || echo no)" "whether the schema fence was extracted"
+  e2e_expect_equal yes "$(_trigger_schema_fence | grep 'bin/flow-trigger-schema-check.sh' >/dev/null && echo yes || echo no)" "whether the schema fence was extracted"
   _run_text "skills/trigger-policy/SKILL.md (step 1 fence)" "$(_trigger_schema_fence)" "$NO_ROOT" "HOME=$E2E_HOME" "TRIGGER_YAML=valid.trigger.yaml"
   e2e_expect_equal 0 "$E2E_RC" "the exit status for a valid trigger"
   e2e_expect_no_out "SCHEMA_ERROR"

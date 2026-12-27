@@ -30,6 +30,16 @@
 #      every case against the first one)
 #   H10 a path named to e2e_copy_plugin (a recorded eval run whose scripts a
 #      scenario runs from the copy) is missing from the copy
+#   H11 a run stopped by a signal (SIGTERM from a timeout, SIGINT from a
+#      person) removes or leaves its scratch root without printing where it
+#      is, so a stopped run's folder is found later with nothing naming it;
+#      or the print is made only by a handler that a file loading
+#      tests/lib/factory-e2e.sh replaces (its EXIT trap runs _e2e_cleanup,
+#      not a handler of its own that e2e.sh adds)
+#   H12 a stopped run keeps the plugin copies its scenarios made (each one
+#      most of the plugin's size), so stopped runs fill the disk; or it
+#      removes something other than those copies: the scenario files beside
+#      them, or a copy made outside the scratch root
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -187,4 +197,90 @@ if _want hs-copy-keeps-named; then
   _hs_ok '[ ! -e "$E2E_DIR/copy/$other" ]' "another recorded run is not copied"
   if e2e_copy_plugin "$E2E_PLUGIN_DIR" "$E2E_DIR/copy2" ../outside; then rc=0; else rc=$?; fi
   _hs_ok '[ "$rc" != 0 ]' "a path that leaves the plugin is refused"
+fi
+
+# _hs_stop_inner <also load factory-e2e.sh: yes|no> [extra body] — an inner file with one
+# passing scenario that writes its scratch root, its shell's pid and the pid
+# of a background sleep into $HS_OUT, then waits on that sleep, so a signal
+# reaches the shell's trap at once (bash runs a trap only after a foreground
+# command ends, but at once during wait).
+_hs_stop_inner() {
+  local fe=""
+  [ "$1" = yes ] && fe='source "$REPO_ROOT/plugins/flow/tests/lib/factory-e2e.sh" || exit 96'
+  cat > "$E2E_DIR/inner.test.sh" <<INNER
+source "\$REPO_ROOT/plugins/flow/tests/lib/e2e.sh" || exit 97
+$fe
+_flow_test_begin inner
+e2e_new inner
+e2e_repo main
+e2e_expect_equal same same "an expectation that holds"
+${2:-}
+printf '%s\n' "\$E2E_ROOT" > "\$HS_OUT/root"
+sleep 60 &
+printf '%s\n' "\$!" > "\$HS_OUT/sleep"
+printf '%s\n' "\$\$" > "\$HS_OUT/pid"
+wait "\$!"
+INNER
+}
+
+# _hs_stop_run <signal> — run the inner file as run.sh runs a file, in the
+# background; once it has written its pid (within 60 s), send it the signal
+# and wait for it. HS_RC is its exit status; its leftover sleep is ended.
+_hs_stop_run() {
+  local pid="" i=0
+  HS_OUT="$E2E_DIR/out-inner"
+  mkdir -p "$HS_OUT"
+  ( cd "$E2E_DIR" && exec env HOME="$E2E_HOME" TMPDIR="$E2E_DIR/tmp" REPO_ROOT="$REPO_ROOT" \
+      FLOW_E2E_ARTIFACT_DIR= FLOW_E2E_KEEP_SCRATCH= HS_OUT="$HS_OUT" \
+      bash -c 'source "$1" || exit 98; source "$2"' _ "$REPO_ROOT/plugins/flow/tests/lib/assert.sh" "$E2E_DIR/inner.test.sh" ) \
+    > "$E2E_DIR/inner.out" 2> "$E2E_DIR/inner.err" &
+  local bg=$!
+  while [ "$i" -lt 600 ] && [ ! -s "$HS_OUT/pid" ]; do sleep 0.1; i=$((i + 1)); done
+  pid=$(cat "$HS_OUT/pid" 2>/dev/null)
+  if [ -n "$pid" ]; then kill "-$1" "$pid" 2>/dev/null; else kill -KILL "$bg" 2>/dev/null; fi
+  if wait "$bg"; then HS_RC=0; else HS_RC=$?; fi
+  [ -s "$HS_OUT/sleep" ] && kill "$(cat "$HS_OUT/sleep")" 2>/dev/null
+  HS_ROOT=$(cat "$HS_OUT/root" 2>/dev/null)
+  { printf 'signal: %s\nthe inner shell wrote its pid: %s\nexit status: %s\n' "$1" "$([ -n "$pid" ] && echo yes || echo no)" "$HS_RC"
+    printf -- '--- inner stdout\n'; sed "s#$E2E_ROOT_REAL#<scratch>#g; s#$E2E_ROOT#<scratch>#g" "$E2E_DIR/inner.out"
+    printf -- '--- inner stderr\n'; sed "s#$E2E_ROOT_REAL#<scratch>#g; s#$E2E_ROOT#<scratch>#g" "$E2E_DIR/inner.err"; } | _e2e_art
+  [ -n "$HS_ROOT" ] || _e2e_result fail "the inner run reported its scratch root"
+}
+
+if _want hs-stop-term; then
+  _hs_case hs-stop-term "H11: a run stopped by SIGTERM keeps its scratch root and prints its path"
+  _hs_stop_inner no
+  _hs_stop_run TERM
+  e2e_expect_equal 143 "$HS_RC" "the stopped run's exit status"
+  _hs_ok 'grep -qF "kept scratch: $HS_ROOT" "$E2E_DIR/inner.err"' "stderr names the kept scratch root"
+  _hs_ok '[ -n "$HS_ROOT" ] && [ -d "$HS_ROOT" ]' "the scratch root it names exists"
+fi
+
+if _want hs-stop-term-factory; then
+  _hs_case hs-stop-term-factory "H11: a run that also loads tests/lib/factory-e2e.sh (whose EXIT trap replaces e2e.sh's), stopped by SIGTERM, keeps its scratch root and prints its path"
+  _hs_stop_inner yes
+  _hs_stop_run TERM
+  e2e_expect_equal 143 "$HS_RC" "the stopped run's exit status"
+  _hs_ok 'grep -qF "kept scratch: $HS_ROOT" "$E2E_DIR/inner.err"' "stderr names the kept scratch root"
+  _hs_ok '[ -n "$HS_ROOT" ] && [ -d "$HS_ROOT" ]' "the scratch root it names exists"
+fi
+
+if _want hs-stop-copies; then
+  _hs_case hs-stop-copies "H12: a run stopped by SIGTERM removes the plugin copies its scenarios made under the scratch root, and keeps everything else, a copy made outside the root included"
+  _hs_stop_inner no 'e2e_plugin_copy bin/flow-e2e-marker.sh "echo marker"
+e2e_copy_plugin "$E2E_PLUGIN_DIR" "$E2E_DIR/copy2" || exit 95
+e2e_copy_plugin "$E2E_PLUGIN_DIR" "$HS_OUT/outside-copy" || exit 94
+printf keep > "$E2E_DIR/keep.txt"
+printf "%s\n" "$E2E_ACTIVE_PLUGIN" > "$HS_OUT/copy1"
+printf "%s\n" "$E2E_DIR" > "$HS_OUT/dir"'
+  _hs_stop_run TERM
+  HS_DIR=$(cat "$HS_OUT/dir" 2>/dev/null)
+  HS_COPY1=$(cat "$HS_OUT/copy1" 2>/dev/null)
+  e2e_expect_equal 143 "$HS_RC" "the stopped run's exit status"
+  _hs_ok 'grep -qF "kept scratch: $HS_ROOT" "$E2E_DIR/inner.err"' "stderr names the kept scratch root"
+  _hs_ok 'grep -qF "plugin copies removed: 2" "$E2E_DIR/inner.err"' "stderr says two plugin copies were removed"
+  _hs_ok '[ -n "$HS_DIR" ] && [ -f "$HS_DIR/keep.txt" ]' "the scenario's own file is kept"
+  _hs_ok '[ -n "$HS_COPY1" ] && [ ! -e "$HS_COPY1" ]' "the e2e_plugin_copy copy is removed"
+  _hs_ok '[ -n "$HS_DIR" ] && [ ! -e "$HS_DIR/copy2" ]' "the e2e_copy_plugin copy under the root is removed"
+  _hs_ok '[ -d "$HS_OUT/outside-copy/bin" ]' "the copy made outside the scratch root is kept"
 fi

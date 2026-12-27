@@ -248,8 +248,8 @@ if _want sj-pr-reads; then
   e2e_run_fence "$E2E_PLUGIN_DIR/commands/pr.md" '### Decision Journal'
   SJ_DAY_AFTER=$(date +%Y-%m-%d); SJ_DAY_BEFORE=$SJ_BEFORE_READ
   _sj_expect_session_file .decisions
-  e2e_expect_equal "yes" "$(_sj_section 'Decision Journal' | grep -qxF "JOURNAL_FILE=$SJ_FILE" && echo yes || echo no)" "the Decision Journal section names $SJ_FILE"
-  e2e_expect_equal "yes" "$(_sj_section 'Decision Journal' | grep -qxF -- '- chose the flat layout' && echo yes || echo no)" "the Decision Journal section carries the entry"
+  e2e_expect_equal "yes" "$(_sj_section 'Decision Journal' | grep -xF "JOURNAL_FILE=$SJ_FILE" >/dev/null && echo yes || echo no)" "the Decision Journal section names $SJ_FILE"
+  e2e_expect_equal "yes" "$(_sj_section 'Decision Journal' | grep -xF -- '- chose the flat layout' >/dev/null && echo yes || echo no)" "the Decision Journal section carries the entry"
   e2e_expect_clean_edges
 fi
 
@@ -262,8 +262,8 @@ if _want sj-pr-issue-branch; then
   _sj_run_bin bin/journal-append.sh --session --text "- session entry"
   _sj_run_bin bin/journal-append.sh --issue 42 --text "- issue entry"
   e2e_run_fence "$E2E_PLUGIN_DIR/commands/pr.md" '### Decision Journal'
-  e2e_expect_equal "yes" "$(_sj_section 'Decision Journal' | grep -qxF 'JOURNAL_FILE=.decisions/issue-42.md' && echo yes || echo no)" "the Decision Journal section names issue-42.md"
-  e2e_expect_equal "no" "$(_sj_section 'Decision Journal' | grep -qF 'session entry' && echo yes || echo no)" "the Decision Journal section carries the session entry"
+  e2e_expect_equal "yes" "$(_sj_section 'Decision Journal' | grep -xF 'JOURNAL_FILE=.decisions/issue-42.md' >/dev/null && echo yes || echo no)" "the Decision Journal section names issue-42.md"
+  e2e_expect_equal "no" "$(_sj_section 'Decision Journal' | grep -F 'session entry' >/dev/null && echo yes || echo no)" "the Decision Journal section carries the session entry"
   e2e_expect_clean_edges
 fi
 

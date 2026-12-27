@@ -156,7 +156,7 @@ e2e_expect_equal "fail 0 lines" "$(se_verdict "$SE_OUT" control-renamed)" "verdi
 
 _flow_test_begin "factory seam: a fixture naming a built, derived or unknown fact is refused before main runs (E2)"
 fe_new se-provider
-# Source of the expected values: plan 2.11 (tree_dirty is built in 1a; blocking_write_confirm is derived; built_inputs takes only group_gone and unvouched_session_action) and 2.6 (exit 2, SEAM_REFUSED=<fact> provider=<built|derived|unknown_key>).
+# Source of the expected values: plan 2.11 (tree_dirty is built in 1a; blocking_write_confirm is derived; built_inputs takes only group_gone and unvouched_session_action, and since design-step E-19 prelaunch_protected_failed) and 2.6 (exit 2, SEAM_REFUSED=<fact> provider=<built|derived|unknown_key>).
 e2e_describe "each fixture is run with the subcommand wait or next (the factory is not enabled, so main prints the enabled gate's line, which only main prints); stdout is exactly the SEAM_REFUSED line and the exit status 2, so main never ran"
 e2e_repo main
 fe_e "$(se_fixture built '{"unbuilt":{"*":{"tree_dirty":false}}}')" wait
@@ -166,7 +166,7 @@ e2e_expect_equal "2 SEAM_REFUSED=blocking_write_confirm provider=derived" "$E2E_
 fe_e "$(se_fixture unknown '{"unbuilt":{"*":{"no_such_fact":true}}}')" wait
 e2e_expect_equal "2 SEAM_REFUSED=no_such_fact provider=unknown_key" "$E2E_RC $E2E_OUT" "an unknown fact under unbuilt"
 fe_e "$(se_fixture built-input '{"built_inputs":{"tree_dirty":true}}')" wait
-e2e_expect_equal "2 SEAM_REFUSED=tree_dirty provider=built" "$E2E_RC $E2E_OUT" "a built fact outside the two under built_inputs"
+e2e_expect_equal "2 SEAM_REFUSED=tree_dirty provider=built" "$E2E_RC $E2E_OUT" "a built fact outside the three under built_inputs"
 # R12 and R29 (plan B14 step 0): a 1b fact under unbuilt is built now, and
 # the confirm input of blocking_write_confirm comes from the tier resolver,
 # never from derived_inputs.confirm_keys (plan B13 step 3).
@@ -187,13 +187,26 @@ for SE_FACT in interactive_presence held_question executor_can_confirm failure_n
 done
 fe_e "$(se_fixture c1-prepare-body '{"bodies":{"directive:prepare":"succeeded"}}')" wait
 e2e_expect_equal "2 SEAM_REFUSED=bodies:directive:prepare provider=built" "$E2E_RC $E2E_OUT" "a seam body for the prepare directive (B12 S1)"
+# Design-step E-19: the six 1e facts are built, so a fixture naming one
+# under unbuilt is refused, and the gate directive runs for real, so a seam
+# body for it is refused too.
+for SE_FACT in protected_change gate_commands_missing gate_pass diff_risk_needs_approval gate_at_head prelaunch_protected_failed; do
+  fe_e "$(se_fixture "e1-$SE_FACT" "{\"unbuilt\":{\"*\":{\"$SE_FACT\":false}}}")" wait
+  e2e_expect_equal "2 SEAM_REFUSED=$SE_FACT provider=built" "$E2E_RC $E2E_OUT" "the 1e fact $SE_FACT under unbuilt (E-19)"
+done
+fe_e "$(se_fixture e1-gate-body '{"bodies":{"directive:gate":"succeeded"}}')" wait
+e2e_expect_equal "2 SEAM_REFUSED=bodies:directive:gate provider=built" "$E2E_RC $E2E_OUT" "a seam body for the gate directive (E-19)"
+fe_e "$(se_fixture e1-built-gate-pass '{"built_inputs":{"gate_pass":true}}')" wait
+e2e_expect_equal "2 SEAM_REFUSED=gate_pass provider=built" "$E2E_RC $E2E_OUT" "a 1e gate fact under built_inputs (E-19 adds only prelaunch_protected_failed)"
+# The pre-push input stays a seam input (E-13: a given prepush_fails is used;
+# an absent one runs the real check, which GA-N15 in e2e-factory-gate shows).
 fe_e "$(se_fixture prepush '{"derived_inputs":{"prepush_fails":true}}')" next
 e2e_expect_equal "5 FACTORY_REFUSED=disabled next: set flow.factory.enabled" "$E2E_RC $E2E_OUT" "derived_inputs.prepush_fails stays (1e)"
-# Control: the two built inputs a seam may give are accepted, and main runs:
-# next gets the enabled gate's line (plan 1c B16 built wait, whose not_built
-# line these cases read before).
-fe_e "$(se_fixture allowed '{"built_inputs":{"group_gone":true,"unvouched_session_action":false}}')" next
-e2e_expect_equal "5 FACTORY_REFUSED=disabled next: set flow.factory.enabled" "$E2E_RC $E2E_OUT" "group_gone and unvouched_session_action under built_inputs"
+# Control: the three built inputs a seam may give are accepted, and main
+# runs: next gets the enabled gate's line (plan 1c B16 built wait, whose
+# not_built line these cases read before).
+fe_e "$(se_fixture allowed '{"built_inputs":{"group_gone":true,"unvouched_session_action":false,"prelaunch_protected_failed":false}}')" next
+e2e_expect_equal "5 FACTORY_REFUSED=disabled next: set flow.factory.enabled" "$E2E_RC $E2E_OUT" "group_gone, unvouched_session_action and prelaunch_protected_failed under built_inputs"
 
 _flow_test_begin "factory seam: an unknown top-level key, and a malformed fixture, are refused with exit 2 (E3)"
 fe_new se-keys
@@ -286,7 +299,7 @@ e2e_expect_err_lacks "SEAM_MISSING"
 _flow_test_begin "factory seam: an unbuilt fact the fixture gives no value for prints SEAM_MISSING to stderr (E5)"
 fe_new se-missing
 # Source of the expected values: plan 2.11 seam item 1 (without default_unbuilt an unnamed unbuilt fact the pair reads makes the pair Blocked under E too, and E writes SEAM_MISSING=<fact> state=<s> event=<e> to stderr); plan 3.3 "The fence test" (a 1g fact, since 1b builds dependency_open and creation_allowed, 1c the facts of the pair it used before, plan 1c B12, and 1d the spec facts); plan 5.3 Fact inputs (creation is decided by its callable, so it never reads the seam).
-e2e_describe "an empty fixture: choose for resolve on worker_parked is Blocked with missing true and stderr has the SEAM_MISSING line for question_already_answered; creation reads no seam; a fixture naming question_already_answered for this job only (and gate_pass for another job) gives no SEAM_MISSING line"
+e2e_describe "an empty fixture: choose for resolve on worker_parked is Blocked with missing true and stderr has the SEAM_MISSING line for question_already_answered; creation reads no seam; a fixture naming question_already_answered for this job only (and valid_review_at_head, a 1f fact, for another job) gives no SEAM_MISSING line"
 e2e_repo main
 se_next_copy
 fe_e "$(se_fixture empty '{}')" next --executor headless
@@ -295,7 +308,7 @@ e2e_expect_line "seam={}"
 e2e_expect_line "decision=Blocked fact=question_already_answered phase=1g missing=True"
 e2e_expect_line "creation=NoMove"
 e2e_expect_equal "SEAM_MISSING=question_already_answered state=resolve event=worker_parked" "$E2E_ERR" "the whole of stderr"
-fe_e "$(se_fixture job-only '{"unbuilt":{"issue-7-j1":{"question_already_answered":false},"issue-8-j1":{"gate_pass":true}}}')" next --executor headless
+fe_e "$(se_fixture job-only '{"unbuilt":{"issue-7-j1":{"question_already_answered":false},"issue-8-j1":{"valid_review_at_head":true}}}')" next --executor headless
 e2e_expect_equal "0" "$E2E_RC" "exit status with a per-job fixture"
 e2e_expect_no_line "decision=Blocked fact=question_already_answered phase=1g missing=True"
 e2e_expect_line "creation=NoMove"

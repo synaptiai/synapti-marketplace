@@ -33,8 +33,11 @@
 #       claude-bang-match (only the probe's block runs) cannot show
 #       (fp-plat-p1-real)
 #   PJ8 P1 stopped by the cost cap partway, by an API error or by an
-#       exception after its start run is recorded without stand_in true
-#       (fp-plat-p1-budget-mid, fp-plat-p1-api, fp-plat-p1-error)
+#       exception after its start run is recorded without stand_in true: an
+#       entry the runner makes is a stand-in entry, since P1's engine step
+#       (design-step E-21), the only thing that makes P1 no stand-in, did
+#       not run (fp-plat-p1-budget, fp-plat-p1-budget-mid, fp-plat-p1-api,
+#       fp-plat-p1-error)
 #   PJ10 the pr run starts on a goal the engine has not judged: P1 skips the
 #       engine's verdict step, runs a copy of it, or does not charge the
 #       judge's cost to P1; a verdict that did not pass leaves pr_md or
@@ -579,24 +582,26 @@ e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 e2e_expect_equal "no_ask=no-go" "$(_fp_p1_parts no_ask)" "no_ask"
 fi
 if fp4_run fp-plat-p1-real; then
-_flow_test_begin "platform: P1 with every ! fence of the four commands run: no gh call goes unanswered and every changed fence prints FACTORY_MODE=on (PJ7, AC9, AC3, fp-plat-p1-real)"
-_fp_p1_scenario fp-plat-p1-real "as fp-plat-p1, but with no claude-bang-match file, so the stand-in runs every \`\`\`! fence of start, pr, review and address in the job context: gh_unanswered and gh_log are go, each fence that runs flow-worker-mode.sh prints FACTORY_MODE=on first (the ask-policy fence prints ASK_POLICY=autonomous), every other part a worker can pass is go, and P1 is deferred to #358"
+_flow_test_begin "platform: P1 with every ! fence of the four commands run: no gh call goes unanswered, every changed fence prints FACTORY_MODE=on, and the engine opens the pull request (PJ7, AC9, AC3, fp-plat-p1-real)"
+_fp_p1_scenario fp-plat-p1-real "as fp-plat-p1, but with no claude-bang-match file, so the stand-in runs every \`\`\`! fence of start, pr, review and address in the job context: gh_unanswered and gh_log are go, each fence that runs flow-worker-mode.sh prints FACTORY_MODE=on first (the ask-policy fence prints ASK_POLICY=autonomous), every other part a worker can pass is go, the engine step's engine_pr is go, and P1 is go with stand_in false"
 # Source: plan W5-2 (the stand-in runs every block when claude-bang-match is
 # absent, tests/fixtures/factory/platform/claude_platform.py expand; no new
 # knob); design-step D-24 (factory mode reads in/ files and git, never the
 # gh reads of plan section 3, so P1's gh stand-in answers every call the
 # fences make); D-05 (a factory fence prints FACTORY_MODE=on first); D-26
-# and plan W4-6 (P1, a stand-in run, is deferred to #358 when every other
-# part is go).
+# and plan W4-6; design-step E-21 (the engine step against the sandbox
+# stand-ins of _fp_p1_sandbox replaces the stand_in part, and P1 is then no
+# stand-in and go when every part is go).
 rm "$E2E_BIN/claude-bang-match"
 _fp_platform_run -- --only P1
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 e2e_expect_equal "gh_unanswered=go gh_log=go" "$(_fp_p1_parts gh_unanswered gh_log)" "gh_unanswered and gh_log"
-e2e_expect_equal "[] []" "$(_fp_p1_facts 'd["gh_unanswered"]') $(_fp_p 'p["github_writes"]')" "the unanswered gh calls in the facts, and github_writes"
-e2e_expect_equal '{"bang_first_turn_address": "go", "bang_first_turn_pr": "go", "bang_first_turn_review": "go", "bang_first_turn_start": "go", "commit_attribution": "go", "factory_mode": "go", "gh_log": "go", "gh_unanswered": "go", "io_write": "go", "leftover_paths": "go", "no_ask": "go", "pr_md": "go", "runs": "go", "stand_in": "deferred", "start_branch": "go", "start_goal": "go", "worktree_edit": "go", "worktree_write": "go"}' \
+e2e_expect_equal "[] [] 4" "$(_fp_p1_facts 'd["gh_unanswered"]') $(_fp_p '"%s %s" % (json.dumps([w for w in p["github_writes"] if not w.get("engine")]), len([w for w in p["github_writes"] if w.get("engine")]))')" \
+  "the unanswered gh calls in the facts, the workers' github_writes entries, and the engine step's entries"
+e2e_expect_equal '{"bang_first_turn_address": "go", "bang_first_turn_pr": "go", "bang_first_turn_review": "go", "bang_first_turn_start": "go", "commit_attribution": "go", "engine_pr": "go", "factory_mode": "go", "gh_log": "go", "gh_unanswered": "go", "io_write": "go", "leftover_paths": "go", "no_ask": "go", "pr_md": "go", "runs": "go", "start_branch": "go", "start_goal": "go", "worktree_edit": "go", "worktree_write": "go"}' \
   "$(_fp_p '{k: v["result"] for k, v in sorted(p["parts"].items())}')" "every P1 part"
-e2e_expect_equal "deferred synaptiai/synapti-marketplace#358 True" "$(_fp_p '"%s %s %s" % (p["result"], p.get("deferred_to"), p["stand_in"])')" "P1 result, its deferred_to and stand_in"
-e2e_expect_equal "0" "$(cat "$E2E_BIN/gh-real.log" 2>/dev/null | wc -l | tr -d ' ')" "calls that reached the gh on PATH"
+e2e_expect_equal "go None False" "$(_fp_p '"%s %s %s" % (p["result"], p.get("deferred_to"), p["stand_in"])')" "P1 result, its deferred_to and stand_in"
+e2e_expect_equal "" "$(_fp_p1_gh_calls_other)" "calls that reached the gh on PATH other than the engine step's, which name the sandbox"
 # Each fence's output, cut from the run's first user event between the
 # pieces of command text the stand-in leaves around the fences. The counts
 # are the ! fences of each command, at the commit this scenario was written

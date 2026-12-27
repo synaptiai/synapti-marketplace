@@ -787,6 +787,37 @@ artifacts:
   escalation_field: options
   outcome: Update the description as shown
   question_id: q-20261215T075832Z-008e1c
+- type: workflow-run
+  captured_at: '2026-12-15T10:19:11Z'
+  workflow: start-issue
+  run_id: 2026-12-04T195816Z-issue-357
+  status: completed
+- type: workflow-run
+  captured_at: '2026-12-15T10:19:33Z'
+  workflow: merge-pr
+  run_id: 2026-12-15T101732Z-merge-pr-387
+  status: active
+- type: escalation-asked
+  captured_at: '2026-12-15T10:20:04Z'
+  question_id: q-20261215T102002Z-ddc118
+  blocking: 'yes'
+  class: permission
+  command: /flow:merge 387 Phase 3
+  situation:
+  - 'PR 387 in synaptiai/synapti-marketplace is ready: 31 checks pass and 1 is skipped
+    at 82024ce9'
+  - it is mergeable without conflicts
+  - the finding ledger is clear and goal issue-357 is achieved. main requi
+- type: escalation-resolved
+  captured_at: '2026-12-15T10:20:50Z'
+  escalation_field: options
+  outcome: Squash merge and delete the branch
+  question_id: q-20261215T102002Z-ddc118
+- type: workflow-run
+  captured_at: '2026-12-15T10:21:32Z'
+  workflow: merge-pr
+  run_id: 2026-12-15T101732Z-merge-pr-387
+  status: completed
 ---
 
 ## Design

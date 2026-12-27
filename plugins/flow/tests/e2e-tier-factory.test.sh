@@ -1409,7 +1409,7 @@ e2e_expect_equal 1 "$(find "$TF_MODES" -type f | wc -l | tr -d ' ')" "files in t
 for TF_D in "$E2E_HOME/.local/state/flow-factory" "$E2E_HOME/.local/state/flow-factory/sessions" "$TF_MODES"; do
   e2e_expect_equal drwx------ "$(ls -ld "$TF_D" | cut -c1-10)" "mode of ${TF_D#"$E2E_HOME"/}"
 done
-e2e_expect_equal yes "$(jq -r '.at' "$TF_REC" | grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' && echo yes || echo no)" "at is a UTC time"
+e2e_expect_equal yes "$(jq -r '.at' "$TF_REC" | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' >/dev/null && echo yes || echo no)" "at is a UTC time"
 jq -c . "$TF_REC" | sed 's/^/mode record: /' | fe_art
 tf_session_hook s1 auto 'flow-factory.sh next --executor interactive'
 e2e_expect_equal "$TF_APID|$TF_ASTART|sess-s1|auto|no command" "$(tf_rec "$TF_REC")" "the record after next in auto mode"

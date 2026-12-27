@@ -28,7 +28,11 @@ state (plan 2.3): it releases a waiting_operator park on its pending intent
 for a confirm outside waiting_operator, appends the intent_confirmed line and
 only then saves the item confirmed (Q16). A probe-p9-<n> id is looked up only
 in the P9 probe folder the interactive state names, and confirm refuses it
-with INTENT_PROBE before the session check.
+with INTENT_PROBE before the session check. An id no J/outbox item holds
+is looked up as a held push (design-step E-16: <job key>-40-<k>, named by
+a push_held line of that job's events file): status --intent and confirm
+show its commit, branch and refspec in place of a literal, and confirm
+releases it as it releases an outbox intent.
 
 The worker refusal (PERSON_ONLY_REFUSED, exit 4) has already run in
 _flow_factory.py's early check before any of these, and main has applied the
@@ -107,6 +111,10 @@ ITEM_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
 HEX = re.compile(r"^[0-9a-f]{12,64}\Z")
 PASS_ID = re.compile(r"^p([0-9]+)\Z")
 PROBE_ID = re.compile(r"^probe-p9-([0-9]+)\Z")
+# A held push's id, <job key>-40-<k> (design-step E-16), and the events line
+# that records it: a held push is no outbox item.
+HELD_ID = re.compile(r"^(issue-[1-9][0-9]*-j[1-9][0-9]*)-40-[1-9][0-9]*\Z")
+HELD_LINE = "push_held"
 NI_ID = re.compile(r"^NI-[0-9]+\Z")
 SPEC_ID = re.compile(r"^SPEC-[0-9]+-[0-9]+\Z")
 # The states whose person_answer rows take a needs-info answer (qid NI-<k>
@@ -254,12 +262,12 @@ class _Ambiguous(Exception):
 
 
 class _Intent(object):
-    """Where an outbox intent lives: its item file, the events file that
-    records it, and its job (n and the job dict), or n None for the probe
-    intent."""
+    """Where an intent lives: its item file, the events file that records
+    it, and its job (n and the job dict), or n None for the probe intent.
+    For a held push, path is None and held is its push_held events line."""
 
-    def __init__(self, iid, path, events, n=None, job=None):
-        self.iid, self.path, self.events, self.n, self.job = iid, path, events, n, job
+    def __init__(self, iid, path, events, n=None, job=None, held=None):
+        self.iid, self.path, self.events, self.n, self.job, self.held = iid, path, events, n, job, held
 
     @property
     def label(self):
@@ -299,9 +307,93 @@ def _find_intent(paths, iid):
         if path is None or not os.path.lexists(path):
             raise unknown
         return _Intent(iid, path, os.path.join(folder, "events.jsonl"))
-    n, job = _lookup_item(paths, "outbox", iid, str(unknown))
+    try:
+        n, job = _lookup_item(paths, "outbox", iid, str(unknown))
+    except Refused as r:
+        if str(r) != str(unknown):
+            raise
+        where = _held_push(paths, iid)
+        if where is None:
+            raise
+        return where
     jdir = jobs.job_dir(paths, n)
     return _Intent(iid, os.path.join(jdir, "outbox", iid + ".json"), os.path.join(jdir, "events.jsonl"), n, job)
+
+
+def _held_push(paths, iid):
+    """The _Intent of a held push (design-step E-16), or None: the id has
+    the form <job key>-40-<k>, that job exists, and its events file holds a
+    push_held line naming the id (the last such line is used; the id holds
+    the job key, so a line of an earlier job of the issue cannot match).
+    Row 40 writes no outbox item for a held push, only that line and
+    pending_intent {id, kind, key, sha, branch}."""
+    m = HELD_ID.match(iid)
+    if not m:
+        return None
+    try:
+        n, job = _lookup_job(paths, m.group(1))
+    except Refused as r:
+        if str(r).startswith("job_unknown"):
+            return None
+        raise
+    events = os.path.join(jobs.job_dir(paths, n), "events.jsonl")
+    line = held_line(events, iid)
+    return None if line is None else _Intent(iid, None, events, n, job, held=line)
+
+
+def held_line(events, iid):
+    """The last push_held line of an events file naming the id, or None."""
+    line = None
+    for d in fgh._lines(events):
+        if d.get("type") == HELD_LINE and d["id"] == iid:
+            line = d
+    return line
+
+
+def held_changed(where, job):
+    """The INTENT_CHANGED line when the job's pending intent is this held
+    push but what job.json holds is not what the push_held line recorded,
+    else None: the pending sha is not the line's (field=sha; the person
+    would approve one commit and row 41 would send another), the pending
+    branch is not the line's (field=branch), or the job's branch is not the
+    line's (field=job_branch). A line with no branch matches no branch: it
+    is changed (recorded=none), and the person holds the push again."""
+    pi = job.get("pending_intent")
+    if not (isinstance(pi, dict) and pi.get("id") == where.iid):
+        return None
+    recorded = where.held.get("sha")
+    if pi.get("sha") != recorded:
+        return fgh.IntentChanged(where.iid, recorded, pi.get("sha"), field="sha").line
+    branch = where.held.get("branch")
+    branch = branch if isinstance(branch, str) and branch else None
+    for field, current in (("branch", pi.get("branch")), ("job_branch", job.get("branch"))):
+        if branch is None or current != branch:
+            return fgh.IntentChanged(where.iid, _show(str(branch)) if branch else None,
+                                     _show(str(current)) if current else None, field=field).line
+    return None
+
+
+def held_case(job, iid):
+    """What confirm <iid> does for a held push: "release" while the job
+    waits in waiting_operator on this intent, "not_pending" while it waits
+    on another (R68), else None (refused by the job's state)."""
+    pending = job.get("pending_intent")
+    if job.get("state") == "waiting_operator" and isinstance(pending, dict) and pending.get("id"):
+        return "release" if pending["id"] == iid else "not_pending"
+    return None
+
+
+def held_block(where, job):
+    """The INTENT line of a held push, then its commit, branch and refspec
+    inside the <<<UNTRUSTED_INTENT>>> fences, each shown line starting
+    "> ". The sha is the push_held line's; the branch is the pending
+    intent's while the job waits on it, else the job's."""
+    pi = job.get("pending_intent")
+    branch = pi.get("branch") if isinstance(pi, dict) and pi.get("id") == where.iid else job.get("branch")
+    sha, branch = str(where.held.get("sha")), str(branch)
+    return [f"INTENT id={where.iid} job={where.label} kind={HELD_LINE} sha={_show(sha)}", FENCE,
+            "> commit " + _show(sha), "> branch " + _show(branch),
+            "> refspec " + _show(f"{sha}:refs/heads/{branch}"), END_FENCE]
 
 
 def _check_intent(where):
@@ -630,8 +722,10 @@ def _cmd_confirm(argv, iid, paths, table):
     state (_confirm_case) before the prompt, then show the literal, the body
     and both hashes on the terminal with the prompt and act once the job key
     is typed back. Every check runs again under the job lock before anything
-    is written."""
+    is written. A held push is confirmed by _confirm_held."""
     where = _find_intent(paths, iid)
+    if where.held is not None:
+        return _confirm_held(argv, where, paths)
     changed, item, recorded, body, h = _check_intent(where)
     if changed is not None:
         print(changed.line)
@@ -683,6 +777,56 @@ def _cmd_confirm(argv, iid, paths, table):
             jobs.store_pending(paths, n, "person_confirm", {"intent": iid}, channel, caller,
                                {"unvouched_session_action": False})
     print(f"CONFIRMED intent={iid} job={job['key']}" if case == "notice" else f"RAISED person_confirm job={job['key']}")
+    return 0
+
+
+def _confirm_held(argv, where, paths):
+    """confirm <id> for a held push (design-step E-16; T:41): refuse
+    INTENT_CHANGED when the pending sha, the pending branch or the job's
+    branch is not the push_held line's (held_changed), then by
+    the job's state (held_case), before the prompt; show the commit, the
+    branch and the refspec with the prompt, and once the job key is typed
+    back store person_confirm {intent}. Under the job lock the push_held
+    line and the job are read again, and what they show must be what was
+    shown."""
+    iid, n, job = where.iid, where.n, where.job
+    changed = held_changed(where, job)
+    if changed is not None:
+        print(changed)
+        return 3
+    case = held_case(job, iid)
+    if case != "release":
+        print(_confirm_refusal(case, iid, job))
+        return 3
+    shown = held_block(where, job)
+    channel = confirm("confirm", argv, job, shown=shown, paths=paths)
+    if channel is None:
+        return 4
+    caller = _caller()
+    with jobs.job_lock(paths, n):
+        again = jobs.read_job(paths, n)
+        if isinstance(again, jobs.Unreadable):
+            raise Refused(f"job_unreadable job={again.folder}")
+        if not isinstance(again, dict) or again.get("key") != job["key"]:
+            raise Refused(f"job_unknown job={job['key']}")
+        now_where = _held_push(paths, iid)
+        if now_where is None:
+            raise Refused(f"intent_unknown intent={iid}")
+        changed = held_changed(now_where, again)
+        if changed is not None:
+            print(changed)
+            return 3
+        now = held_case(again, iid)
+        if now != case:
+            print(_confirm_refusal(now, iid, again))
+            return 3
+        if held_block(now_where, again) != shown:
+            print(fgh.IntentChanged(iid, where.held.get("sha"), now_where.held.get("sha"),
+                                    field="pending_intent").line)
+            return 3
+        jobs.store_pending(paths, n, "person_confirm", {"intent": iid}, channel, caller,
+                           {"unvouched_session_action": False})
+    print(f"RAISED person_confirm job={job['key']}")
     return 0
 
 
@@ -797,7 +941,7 @@ REPLAYED_FIELDS = ("vouch_at", "vouch_event_id", "base", "revouched_replies", "b
                    "intake_inputs", "intake", "needs_info", "pending_keys", "pending_intent", "held_result",
                    "confirmed_intent", "branch", "goal_id", "worktree", "io_dir", "blocked_questions",
                    "spec_hash", "spec_commit", "spec_file", "spec_risk", "spec_approval", "spec_changed_unapproved",
-                   "goal_freeze", "criteria_unjudged")
+                   "goal_freeze", "criteria_unjudged", "gate")
 
 
 def _apply_fields(job, line):
@@ -858,8 +1002,15 @@ def rebuild_job(paths, table, n, lines, now):
       and a replayed line clears held_result and confirmed_intent;
       commands_seen and labels_set are LOGGED_LISTS too.
     - write_seq is the largest k of the job's intent ids (_write_seq).
-    - head_sha is the last pushed line's sha or pr_recorded line's head
-      (with its pr), else null; never the clone's HEAD (carry item 1)."""
+    - head_sha is the last pushed line's sha, pr_recorded line's head
+      (with its pr) or push_adopted line's sha, else null; never the clone's
+      HEAD (carry item 1).
+    - push_pending (design-step E-12) comes from event lines only: the sha
+      of the last push_started line, cleared by a later pushed line, a later
+      stage_result_replaced line whose detail starts push_rejected, or a
+      later push_adopted line; a push_failed replacement keeps it.
+    - write_seq also counts the k of each held push id (push_held lines,
+      <key>-40-<k>), which no intent_recorded line names."""
     job, first = _start(n, lines)
     key = job["key"]
     setting_ctx = ftable.Context(setting=jobs.setting)
@@ -869,8 +1020,18 @@ def rebuild_job(paths, table, n, lines, now):
     totals = dict(job.get("last_session_total") or {})
     sessions = dict(job.get("sessions") or {})
     head = None
+    push_pending = None
+    held_seq = None
+    held_id = re.compile(re.escape(key) + r"-40-([0-9]+)")
     for line in lines[first:]:
         kind = line.get("type")
+        if kind == "push_started" and isinstance(line.get("sha"), str) and SHA.match(line["sha"]):
+            push_pending = line["sha"]
+        elif kind == "stage_result_replaced" and isinstance(line.get("detail"), str) \
+                and line["detail"].split(" ", 1)[0] == "push_rejected":
+            push_pending = None
+        elif kind == "push_held" and isinstance(line.get("id"), str) and held_id.fullmatch(line["id"]):
+            held_seq = max(held_seq or 0, int(held_id.fullmatch(line["id"]).group(1)))
         if kind == "transition":
             frm, to, stay = line.get("from"), line.get("to"), bool(line.get("stay"))
             ftable.check_move(table, frm, None if stay else to, line.get("event"))
@@ -898,6 +1059,10 @@ def rebuild_job(paths, table, n, lines, now):
             _apply_fields(job, line)
         elif kind == "pushed" and isinstance(line.get("sha"), str) and SHA.match(line["sha"]):
             head = line["sha"]
+            push_pending = None
+        elif kind == "push_adopted" and isinstance(line.get("sha"), str) and SHA.match(line["sha"]):
+            head = line["sha"]
+            push_pending = None
         elif kind == "pr_recorded" and isinstance(line.get("head"), str) and SHA.match(line["head"]):
             head = line["head"]
             if isinstance(line.get("pr"), int) and not isinstance(line["pr"], bool) and line["pr"] > 0:
@@ -949,7 +1114,10 @@ def rebuild_job(paths, table, n, lines, now):
     # recorded with the PR, never the clone's HEAD, which may hold a commit
     # nobody pushed.
     job["head_sha"] = head
+    job["push_pending"] = push_pending
     seq = _write_seq(jdir, key, lines)
+    if held_seq is not None:
+        seq = max(seq or 0, held_seq)
     if seq is not None:
         job["write_seq"] = seq
     job["updated_at"] = now
@@ -1116,6 +1284,8 @@ def _engine_lines(paths, table, found, state):
                 c = clone[-1]
                 if c.get("nested_repository"):
                     groups["clone"].append(f"NESTED_REPOSITORY job={key} path={c['nested_repository']}")
+                elif c.get("checkout_unwritable"):
+                    groups["clone"].append(f"CHECKOUT_UNWRITABLE job={key} path={c['checkout_unwritable']}")
                 elif c.get("git_failed"):
                     msg = c["git_failed"]
                     if msg.startswith("nested_repository_scan_limit"):
@@ -1142,6 +1312,52 @@ def _engine_lines(paths, table, found, state):
     if not (ff.gh_default_repo(git) if git else None):
         groups["sync"].append(f"PAUSED sync_repo_unknown next: run gh repo set-default in {paths.main}")
     return groups, orphans, outbox
+
+
+def _gate_lines(paths, table, found):
+    """The gate_commands_missing warnings (design-step E-04): one line,
+    WARN gate_commands_missing base=<base> ref=<first 12 hex of B>, for each
+    distinct base of a non-terminal job and for the branch the main
+    checkout's refs/remotes/origin/HEAD names when that ref exists, whose
+    gate command list at B is empty or cannot be read. B is
+    refs/remotes/origin/<base> in the main checkout as it is now: nothing is
+    fetched. A base whose ref does not resolve gets ref=none, since an
+    unreadable list is a missing list. The list is read by
+    ftiers.gate_settings (the project file at B and the user file, never the
+    local file). A job whose base is not a branch name the engine reads is
+    left out: the gate never runs for it."""
+    import _flow_factory_git as fgit
+    import _flow_factory_tiers as ftiers
+    bases = []
+    for _n, job in found:
+        if not isinstance(job, dict) or table.kind(job.get("state")) == "terminal":
+            continue
+        base = job.get("base")
+        if fgit.branch_ok(base) and base not in bases:
+            bases.append(base)
+    prefix = "refs/remotes/origin/"
+    try:
+        rc, out, _err = fgit.git(paths.fdir, ["symbolic-ref", "-q", prefix + "HEAD"], paths.main)
+    except fgit.GitFailed:
+        rc, out = None, ""
+    target = (out or "").strip()
+    if rc == 0 and target.startswith(prefix):
+        default = target[len(prefix):]
+        if fgit.branch_ok(default) and default not in bases:
+            bases.append(default)
+    lines = []
+    for base in bases:
+        try:
+            sha = fgit._commit_in(paths.fdir, paths.main, prefix + base)
+        except fgit.GitFailed:
+            sha = None
+        if sha is None:
+            lines.append(f"WARN gate_commands_missing base={base} ref=none")
+            continue
+        got = ftiers.gate_settings(paths, sha)
+        if not got["commands"]:
+            lines.append(f"WARN gate_commands_missing base={base} ref={sha[:12]}")
+    return lines
 
 
 def _outbox_items(jdir):
@@ -1197,6 +1413,14 @@ def cmd_status_intent(argv):
             raise
         print(f"INTENT_UNKNOWN={iid}")
         return 3
+    if where.held is not None:
+        changed = held_changed(where, where.job)
+        if changed is not None:
+            print(changed)
+            return 3
+        for line in held_block(where, where.job):
+            print(line)
+        return 0
     changed, item, recorded, body, _h = _check_intent(where)
     if changed is not None:
         print(changed.line)
@@ -1284,9 +1508,18 @@ def cmd_status(argv):
         lines += staleness.status_lines(paths.fdir, jobs.setting)
     except Refused as r:
         lines.append(f"FACTORY_REFUSED={r}")
+    # The gate_commands_missing warnings (design-step E-04) come right after
+    # the staleness lines; --brief and --jobs-only returned above.
+    lines += _gate_lines(paths, table, found)
     groups, orphans, outbox = _engine_lines(paths, table, found, state)
     for g in ("usage", "budget", "orphan", "blocked", "clone", "outbox", "sync"):
         lines += groups[g]
+    # The status lines carry text the engine read from a worker's clone (a
+    # nested repository's path, a name that is not valid UTF-8, a git
+    # message); they are shown by the rule status --intent uses, in both
+    # forms: json.dumps escapes a control character, but a program that
+    # parses --json and prints a line would get it back raw.
+    lines = [_show(line) for line in lines]
     if mode == "--json":
         until = state.get("paused_until")
         out = {"jobs": [_json_job(j) for j in readable],
@@ -1295,13 +1528,10 @@ def cmd_status(argv):
                "paused_until": until if isinstance(until, str) and until > ff.utc_now() else None}
         print(json.dumps(out, sort_keys=True))
         return 0
-    # The status lines carry text the engine read from a worker's clone (a
-    # nested repository's path); they are shown by the rule status --intent
-    # uses.
     for job in readable:
         print(_job_line(job))
     for line in lines:
-        print(_show(line))
+        print(line)
     return 0
 
 

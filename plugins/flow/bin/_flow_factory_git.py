@@ -7,11 +7,13 @@ the repository it runs in, so a key such as core.fsmonitor, core.hooksPath or
 filter.<x>.clean would make the engine's own git run the worker's program.
 So every command here:
 - is the real git (which_real: never flow's git wrapper), run with
-  `-c core.hooksPath=<F>/git/empty-hooks -c core.fsmonitor=false`;
+  `-c core.hooksPath=<F>/git/empty-hooks -c core.fsmonitor=false
+  -c core.commitGraph=false -c advice.graftFileDeprecated=false`;
 - runs with git_env(F): the caller's environment without FLOW_TIER_DIR,
   FLOW_TIER_CALL and the variables that point git at another repository or
   config, plus GIT_CONFIG_NOSYSTEM=1, GIT_CONFIG_GLOBAL=<F>/git/global.config
-  (the engine's own, empty) and GIT_TERMINAL_PROMPT=0;
+  (the engine's own, empty), GIT_TERMINAL_PROMPT=0 and
+  GIT_GRAFT_FILE=<F>/git/empty-grafts (the engine's own, empty);
 - when it runs in a job clone, first compares the clone's .git/config, and
   .git/config.worktree when present, with the copy prepare took
   (J/clone-config/). Any difference, a missing copy, or a file that cannot
@@ -21,7 +23,20 @@ So every command here:
 - reads no replace refs (GIT_NO_REPLACE_OBJECTS=1, design-step D-32): a
   worker can write .git/refs/replace/, and replace refs are not pushed, so
   without it the engine would hash, compare and commit on objects the branch
-  does not hold.
+  does not hold;
+- reads no commit-graph file and no graft file a worker wrote (design-step
+  E-02, second layer): a worker can write a clone's .git/objects, and git
+  takes a commit's parents from a commit-graph file when one is present, so
+  a forged one would change a merge base. The graft advice is off because
+  git prints an 8-line "hint:" on stderr whenever it opens a graft file, an
+  empty one included, and engine failure reasons are taken from the first
+  stderr line.
+
+The protected check, the gate and the push read the base B and the job's
+head H in the main checkout, never in the clone (design-step E-02):
+main_view fetches the base there, then copies the clone's HEAD into a ref
+of the main checkout (copy_head), so every later read is by SHA in the main
+checkout.
 
 What a stage left in a clone is listed through an index the engine builds
 (`read-tree HEAD` into a temporary file, design-step D-14), never through
@@ -49,7 +64,7 @@ API:
   is_allowed(path, allowed) -> bool
   dirty_paths(fdir, clone, copy_dir, n, goal_id, stage, keep_allowed=False) -> [path, ...]
   tree_dirty(fdir, clone, copy_dir, n, goal_id, stage) -> bool
-  committed_paths(fdir, clone, copy_dir, start, head="HEAD") -> [path, ...]
+  committed_paths(fdir, main, start, head) -> [path, ...]   read in the main checkout
   index_flagged(fdir, clone, copy_dir) -> [path, ...]
   commit_identity(fdir, clone, copy_dir, gitconfig) -> {GIT_AUTHOR_*, GIT_COMMITTER_*}
   commit_only(fdir, clone, copy_dir, paths, gitconfig, empty_hooks, message) -> sha
@@ -62,6 +77,14 @@ API:
   fetch_origin(main, branches, fdir=None) -> (ok, reason)
   fetch_into_clone(clone, main, copy_dir, first=False, fdir=None)
   branch_ok(name) -> bool
+  copy_head(fdir, job, paths, head_ref=None, lock=None) -> H or {"clone_config": [file, key]}
+  main_view(fdir, job, paths, base_sha=None, head_ref=None, lock=None)
+      -> {"base_sha", "head_sha", "branch_fetched"} or {"clone_config": [file, key]}
+      raises p0.CannotCheck
+  origin_push_url(fdir, main) -> URL or None
+  push_job_branch(fdir, job, paths, sha, new, base_sha=None, expect=None)
+      the engine's one git push; the caller holds the job lock; raises
+      p0.PushRefused, p0.CannotCheck, p0.Refused or p0.StageFails
 """
 
 # The guard below must stay verbatim (tests/syspath-guard.test.sh matches it)
@@ -77,6 +100,7 @@ except OSError:
     _flow_cwd = None
 sys.path[:] = [p for p in sys.path if p and os.path.isabs(p) and os.path.realpath(p) != _flow_cwd]
 
+import contextlib
 import json
 import re
 import shutil
@@ -113,6 +137,17 @@ FETCH_FLAGS = ("-q", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodu
 # credential helper; the empty value first clears every helper a config file
 # names (decisions Q4). Workers never get it.
 ORIGIN_CREDENTIAL = ("-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential")
+# The engine push's own settings (design-step E-12 step 4): the main
+# checkout's .git/config, which git_env keeps, could otherwise make the push
+# also send annotated tags (push.followTags; pushing a tag is a Tier 3
+# action), sign it, or send push options. An empty push.pushOption clears
+# the list.
+PUSH_CONFIG = ("-c", "push.followTags=false", "-c", "push.gpgSign=false", "-c", "push.pushOption=")
+# The engine push's own time limit, in seconds: the call uploads the job's
+# new objects, which can take far longer than git()'s 60 s for a metadata
+# call (a large first pack, a slow uplink). A push stopped at this limit is
+# no_answer and is tried again at the next pass.
+PUSH_TIMEOUT = 1800
 # The bounds of nested_repositories' walk of one untracked folder: levels
 # (the folder itself is level 1) and directory entries read in all.
 NESTED_SCAN_MAX_DEPTH = 20
@@ -165,13 +200,14 @@ def real_git():
 
 
 def _git_dir(fdir):
-    """<F>/git, with an empty global.config and an empty empty-hooks/,
-    created when missing (F itself must exist). A
-    global.config that is not an empty regular file is written empty again;
-    an empty-hooks that holds anything is refused."""
+    """<F>/git, with an empty global.config, an empty empty-grafts and an
+    empty empty-hooks/, created when missing (F itself must exist). A
+    global.config or empty-grafts that is not an empty regular file is
+    written empty again; an empty-hooks that holds anything is refused."""
     gdir = os.path.join(fdir, "git")
     hooks = os.path.join(gdir, "empty-hooks")
     conf = os.path.join(gdir, "global.config")
+    grafts = os.path.join(gdir, "empty-grafts")
     try:
         # Not ensure_repo_dir: its per-user check runs cascade-resolve.sh,
         # which runs the first git on PATH, flow's wrapper in a session. F
@@ -182,10 +218,11 @@ def _git_dir(fdir):
                 raise GitFailed(f"engine_git_dir: {d} is not a directory")
             if not os.path.lexists(d):
                 os.mkdir(d)
-        if os.path.islink(conf) or not os.path.isfile(conf) or os.path.getsize(conf) != 0:
-            if os.path.islink(conf):
-                os.unlink(conf)
-            _atomic_write(conf, "")
+        for empty in (conf, grafts):
+            if os.path.islink(empty) or not os.path.isfile(empty) or os.path.getsize(empty) != 0:
+                if os.path.islink(empty):
+                    os.unlink(empty)
+                _atomic_write(empty, "")
         if os.listdir(hooks):
             raise GitFailed(f"empty_hooks_not_empty: {hooks} holds files")
     except (JournalAtomicError, OSError) as e:
@@ -198,14 +235,16 @@ def git_env(fdir):
     gdir = _git_dir(fdir)
     env = {k: v for k, v in os.environ.items() if k not in DROPPED_VARS}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.path.join(gdir, "global.config"),
-               GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1")
+               GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1",
+               GIT_GRAFT_FILE=os.path.join(gdir, "empty-grafts"))
     return env
 
 
 def git_argv(fdir, args):
-    """The argv git() runs: the real git, the two -c flags, then args."""
+    """The argv git() runs: the real git, the four -c flags, then args."""
     hooks = os.path.join(fdir, "git", "empty-hooks")
-    return [real_git(), "-c", f"core.hooksPath={hooks}", "-c", "core.fsmonitor=false"] + list(args)
+    return [real_git(), "-c", f"core.hooksPath={hooks}", "-c", "core.fsmonitor=false",
+            "-c", "core.commitGraph=false", "-c", "advice.graftFileDeprecated=false"] + list(args)
 
 
 def _read_copy(git, copy_dir):
@@ -554,10 +593,20 @@ def tree_dirty(fdir, clone, copy_dir, n, goal_id, stage):
     return bool(dirty_paths(fdir, clone, copy_dir, n, goal_id, stage))
 
 
-def committed_paths(fdir, clone, copy_dir, start, head="HEAD"):
+def committed_paths(fdir, main, start, head):
     """The paths `git diff --name-status -z <start>..<head>` names, both
-    paths of a rename or copy, in byte order (design-step D-14)."""
-    out = _must(fdir, ["diff", "--name-status", "-z", f"{start}..{head}", "--"], clone, copy_dir)
+    paths of a rename or copy, in byte order (design-step D-14), read in the
+    main checkout (design-step E-02): head is the commit copy_head copied
+    there, and nothing of the job clone's object store or refs is read.
+    Raises GitFailed when start or head names no commit in the main checkout
+    (a check that cannot run, never "no change") or the diff fails."""
+    for name in (start, head):
+        if not _hex_sha(name) or _commit_in(fdir, main, name) != name:
+            raise GitFailed(f"git diff cannot_check {str(name)[:80]!r} names no commit in the main checkout")
+    rc, out, err = git(fdir, ["diff", "--name-status", "-z", f"{start}..{head}", "--"], main)
+    if rc != 0:
+        cls = GitTimedOut if rc is None and str(err).startswith(p0.TIMED_OUT) else GitFailed
+        raise cls(f"git diff {p0.exit_text(rc, p0.first_text(err))}")
     return byte_sorted(set(_record_paths(out, True)))
 
 
@@ -827,6 +876,19 @@ def nested_repositories(fdir, clone):
     return sorted(found)
 
 
+def tree_names(fdir, clone, copy_dir, rev="HEAD"):
+    """Every path rev's tree holds in the clone (`ls-tree -r -z
+    --full-tree --name-only`), as bytes, in git's order: the committed
+    names, whatever the working tree or the clone's index holds. Raises
+    GitFailed unless git exits 0."""
+    rc, out, err = git_bytes(fdir, ["ls-tree", "-r", "-z", "--full-tree", "--name-only", rev, "--"], clone,
+                             clone=clone, copy_dir=copy_dir)
+    if rc != 0:
+        cls = GitTimedOut if rc is None and str(err).startswith(p0.TIMED_OUT) else GitFailed
+        raise cls(f"git ls-tree {p0.exit_text(rc, p0.first_text(err))}")
+    return [p for p in out.split(b"\0") if p]
+
+
 def _next_k(fdir, clone, copy_dir, n):
     out = _must(fdir, ["for-each-ref", "--format=%(refname)", f"refs/flow-factory/issue-{int(n)}/"],
                 clone, copy_dir)
@@ -977,3 +1039,247 @@ def fetch_into_clone(clone, main, copy_dir, first=False, fdir=None):
     if rc != 0:
         cls = GitTimedOut if rc is None and str(err).startswith(p0.TIMED_OUT) else GitFailed
         raise cls(f"git fetch {p0.exit_text(rc, p0.first_text(err))}")
+
+
+def _hex_sha(value):
+    """Whether value is a full object id: 40 or 64 lowercase hex."""
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value) is not None
+
+
+def _commit_in(fdir, repo, name):
+    """The commit name resolves to in repo (the main checkout), or None."""
+    rc, out, _ = git(fdir, ["rev-parse", "--verify", "-q", f"{name}^{{commit}}"], repo)
+    sha = (out or "").strip()
+    return sha if rc == 0 and _hex_sha(sha) else None
+
+
+def _issue_of(job):
+    n = job.get("issue")
+    return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else None
+
+
+def _job_copy_dir(fdir, job):
+    """J/clone-config of the job: by its issue number, or, for a job that
+    names only a worktree (P16's hook-check part), the job whose job.json
+    names that worktree; None when there is none."""
+    n = _issue_of(job)
+    if n is not None:
+        return os.path.join(fdir, "jobs", f"issue-{n}", "clone-config")
+    return _copy_dir_of(fdir, job.get("worktree"))
+
+
+def copy_head(fdir, job, paths, head_ref=None, lock=None):
+    """Copy the job clone's HEAD into the main checkout (design-step E-02
+    steps 3-4) and return H, the commit head_ref then names there, or
+    {"clone_config": [file, key]} when the clone's config differs from its
+    prepare copy, in which case no git runs in the clone.
+
+    HEAD is fetched, not the job branch: a clone always has a HEAD. head_ref
+    defaults to refs/flow-factory/issue-<n>/head, n being job["issue"]. lock,
+    a context-manager callable or None, is held around the fetch and the read
+    of H only. Raises p0.CannotCheck (cause git) when the copy or the read
+    fails: a failed copy is never "no change"."""
+    clone = job.get("worktree")
+    n = _issue_of(job)
+    if head_ref is None:
+        if n is None:
+            raise p0.CannotCheck(f"copy_failed no head ref: the job names no issue ({job.get('issue')!r})", "git")
+        head_ref = f"refs/flow-factory/issue-{n}/head"
+    if not isinstance(clone, str) or not clone or not os.path.isdir(clone):
+        raise p0.CannotCheck(f"copy_failed no clone folder {clone!r}", "git")
+    copy_dir = _job_copy_dir(fdir, job)
+    if copy_dir is None:
+        return {"clone_config": ["config", NO_COPY]}
+    changed = config_changed(clone, copy_dir)
+    if changed is not None:
+        return {"clone_config": list(changed)}
+    held = lock() if lock is not None else contextlib.nullcontext()
+    try:
+        with held:
+            _must(fdir, ["fetch"] + list(FETCH_FLAGS) + ["--", os.path.abspath(clone), f"+HEAD:{head_ref}"],
+                  clone, copy_dir, cwd=paths.main)
+            head = _commit_in(fdir, paths.main, head_ref)
+    except CloneConfigChanged as e:
+        return {"clone_config": [e.file, e.key]}
+    except GitFailed as e:
+        raise p0.CannotCheck(f"copy_failed {e}", "git")
+    if head is None:
+        raise p0.CannotCheck(f"copy_failed {head_ref} names no commit in the main checkout", "git")
+    return head
+
+
+def main_view(fdir, job, paths, base_sha=None, head_ref=None, lock=None):
+    """The base B and the job's head H, both read in the main checkout
+    (design-step E-02), for the protected check, the gate and the push.
+
+    1. With base_sha None, origin's base branch is fetched into the main
+       checkout; a failed fetch raises p0.CannotCheck (cause fetch). With
+       base_sha given, nothing is fetched for the base, and base_sha must
+       name a commit in the main checkout. When the job has a PR, its branch
+       is fetched in a fetch of its own, whose failure only makes
+       branch_fetched false (a deleted remote branch must not fail the base
+       fetch).
+    2. B is refs/remotes/origin/<base> in the main checkout (or base_sha).
+    3-4. copy_head: the clone's config is compared with its prepare copy (a
+       difference is returned as {"clone_config": [file, key]}, with no git
+       run in the clone), then the clone's HEAD is fetched into head_ref and
+       H read from it, holding lock (when given) around those two steps only.
+    5. fetch_into_clone, so the clone's refs/remotes/origin/* are fresh for
+       the next worker; nothing reads them.
+    Returns {"base_sha", "head_sha", "branch_fetched"}. Any step that cannot
+    run raises p0.CannotCheck; it is never read as "no change"."""
+    main = paths.main
+    base = job.get("base")
+    if not branch_ok(base):
+        raise p0.CannotCheck(f"base_invalid {base!r}", "git")
+    if base_sha is None:
+        ok, why = fetch_origin(main, [base], fdir)
+        if not ok:
+            raise p0.CannotCheck(why, "fetch")
+    branch_fetched = False
+    branch = job.get("branch")
+    if job.get("pr") and branch_ok(branch):
+        branch_fetched, _ = fetch_origin(main, [branch], fdir)
+    if base_sha is None:
+        b = _commit_in(fdir, main, f"refs/remotes/origin/{base}")
+        if b is None:
+            raise p0.CannotCheck(f"base_unresolved refs/remotes/origin/{base}", "git")
+    else:
+        if not _hex_sha(base_sha) or _commit_in(fdir, main, base_sha) != base_sha:
+            raise p0.CannotCheck(f"base_unresolved {str(base_sha)[:80]!r} names no commit in the main checkout",
+                                 "git")
+        b = base_sha
+    head = copy_head(fdir, job, paths, head_ref=head_ref, lock=lock)
+    if isinstance(head, dict):
+        return head
+    try:
+        fetch_into_clone(job["worktree"], main, _job_copy_dir(fdir, job), fdir=fdir)
+    except CloneConfigChanged as e:
+        return {"clone_config": [e.file, e.key]}
+    except GitFailed as e:
+        raise p0.CannotCheck(f"fetch_into_clone_failed {e}", "git")
+    return {"base_sha": b, "head_sha": head, "branch_fetched": bool(branch_fetched)}
+
+
+def origin_push_url(fdir, main):
+    """The main checkout's remote.origin.url, read with `git config --get`
+    under git_env(fdir), the environment the engine's push runs under
+    (design-step E-12 step 4), or None when it has none."""
+    rc, out, _ = git(fdir, ["config", "--get", "remote.origin.url"], main)
+    url = (out or "").strip()
+    return url if rc == 0 and url else None
+
+
+def _no_answer(rc, err):
+    """Whether a git call got no answer (stopped at its time limit), as
+    opposed to failing to start or exiting non-zero."""
+    return rc is None and str(err).startswith(p0.TIMED_OUT)
+
+
+def _push_rejected(out, ref):
+    """The reason of the porcelain line that shows ref rejected (flag "!"),
+    or None when no line does. A porcelain line is
+    "<flag>\t<from>:<to>\t<summary>"."""
+    for line in (out or "").splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 2 and parts[0] == "!" and parts[1].endswith(":" + ref):
+            return (parts[2].strip() if len(parts) > 2 else "") or "rejected"
+    return None
+
+
+def _push_fields(paths, job, new, fields):
+    """Set fields in job.json as it is on disk, nothing else of it changed
+    (never the decision's new job, which must not reach disk before its
+    effects finish), and in new. The caller holds the job lock."""
+    import _flow_factory_jobs as jobs
+    n = job["issue"]
+    disk = jobs.read_job(paths, n)
+    if not isinstance(disk, dict):
+        raise p0.Refused(f"job_unreadable job=issue-{n}")
+    disk.update(fields)
+    jobs.write_job(paths, disk)
+    if new is not None:
+        new.update(fields)
+
+
+def push_job_branch(fdir, job, paths, sha, new, base_sha=None, expect=None):
+    """The engine's one git push (design-step E-12): push sha, the job's
+    head H, to the job branch on origin, from the main checkout. The caller
+    must hold the job lock (jobs.job_lock); without it this raises
+    Refused("lock_not_held ...") and runs no git.
+
+    1. main_view (with base_sha when given). A clone config difference is a
+       clone_config finding. Then Refused("push_sha_not_head <sha12> <H12>")
+       when sha is not main_view's H, before any check; the protected check
+       (when push) on sha, whose findings raise PushRefused; then, when
+       expect is not None (the head of the stage result being decided, or
+       the string "none" for a result with no head), StageFails
+       ("push_head_not_stage_head <sha12> <expect12>") when it differs from
+       sha. A check that cannot run raises CannotCheck.
+    2. ls-remote of the job branch at origin's URL; when it already holds
+       sha, no push runs and step 5 follows. A failed ls-remote is never
+       read as "branch absent": no answer raises Refused("push_failed
+       no_answer"), any other failure StageFails("push_failed <first
+       line>").
+    3. The event line push_started {sha}, and push_pending = sha written on
+       disk and on new, before git runs.
+    4. git ORIGIN_CREDENTIAL PUSH_CONFIG push --porcelain
+       --no-recurse-submodules <url> <sha>:refs/heads/<branch>, in the main
+       checkout, url being remote.origin.url there (never pushurl), with
+       PUSH_TIMEOUT (1800 s) as its time limit; ls-remote and the config
+       read keep git()'s 60 s. Never forced. No answer raises
+       Refused("push_failed no_answer"); the ref rejected in the porcelain
+       output ("!") clears push_pending on disk
+       and on new and raises StageFails("push_rejected <reason>"); any other
+       failure keeps push_pending (a dropped connection may have landed the
+       push) and raises StageFails("push_failed <first line>").
+    5. head_sha = sha and push_pending = null, on disk and on new, then the
+       event line pushed {sha}.
+    No commit message is read."""
+    import _flow_factory_gate as gate
+    import _flow_factory_jobs as jobs
+    n = _issue_of(job)
+    if n is None:
+        raise p0.Refused(f"push_job_invalid issue {job.get('issue')!r}")
+    jobs._need_job_lock(n)
+    if not _hex_sha(sha):
+        raise p0.Refused(f"push_sha_invalid {str(sha)[:80]!r}")
+    branch = job.get("branch")
+    if not branch_ok(branch):
+        raise p0.Refused(f"branch_invalid {str(branch)[:80]!r}")
+    view = main_view(fdir, job, paths, base_sha=base_sha)
+    if "clone_config" not in view and view["head_sha"] != sha:
+        raise p0.Refused(f"push_sha_not_head {sha[:12]} {view['head_sha'][:12]}")
+    # "push" is the check's moment here (E-14 allowlist).
+    findings = gate.protected_violations(fdir, job, paths, view, "push")
+    if findings:
+        raise p0.PushRefused(findings)
+    if expect is not None and expect != sha:
+        raise p0.StageFails(f"push_head_not_stage_head {sha[:12]} {str(expect)[:12]}")
+    main = paths.main
+    url = origin_push_url(fdir, main)
+    if url is None:
+        raise p0.StageFails("push_failed the main checkout has no remote.origin.url")
+    ref = f"refs/heads/{branch}"
+    rc, out, err = git(fdir, list(ORIGIN_CREDENTIAL) + ["ls-remote", "--", url, ref], main)
+    if rc != 0:
+        if _no_answer(rc, err):
+            raise p0.Refused("push_failed no_answer")
+        raise p0.StageFails(f"push_failed {p0.first_text(err or '') or p0.exit_text(rc)}")
+    if not any(line.split("\t") == [sha, ref] for line in (out or "").splitlines()):
+        jobs.append_event(paths, n, {"type": "push_started", "job": job.get("key"), "sha": sha})
+        _push_fields(paths, job, new, {"push_pending": sha})
+        # "push" is the git subcommand here (E-14 allowlist).
+        rc, out, err = git(fdir, list(ORIGIN_CREDENTIAL) + list(PUSH_CONFIG)
+                           + ["push", "--porcelain", "--no-recurse-submodules", url, f"{sha}:{ref}"], main,
+                           timeout=PUSH_TIMEOUT)
+        if rc != 0:
+            if _no_answer(rc, err):
+                raise p0.Refused("push_failed no_answer")
+            rejected = _push_rejected(out, ref)
+            if rejected is not None:
+                _push_fields(paths, job, new, {"push_pending": None})
+                raise p0.StageFails(f"push_rejected {rejected}")
+            raise p0.StageFails(f"push_failed {p0.first_text(err or '') or p0.exit_text(rc)}")
+    _push_fields(paths, job, new, {"head_sha": sha, "push_pending": None})
+    jobs.append_event(paths, n, {"type": "pushed", "job": job.get("key"), "sha": sha})

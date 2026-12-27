@@ -41,6 +41,16 @@
 #          PR body's "Decisions taken on a recommendation" is wrong (AC5)
 #   MP-F8  the prose of steps 9, 10 or 12 lets a worker push, create the pull
 #          request or view it (rows 8, 10 and 17 of the plan's section 3)
+#   MP-F9  the writer checks raw lengths only, so a title or body that the
+#          launcher refuses after cleaning is written; a length helper that
+#          does not run, or prints something else, is read as "within the
+#          limit"; the launcher's attribution check is not the writer's rule
+#          (MP-OUT3, MP-OUT5, MP-OUT6, MP-OUT7; design-step E-15, E-25)
+#   MP-F10 the writer checks the body for attribution lines and not the
+#          title, so a title the launcher refuses (pr_md_invalid
+#          attribution) is written and the stage fails with no refusal the
+#          worker could act on; or a title that only names Claude Code in a
+#          sentence is refused (MP-OUT8; review finding PR-4)
 #
 # MP_ONLY="<id> <id> ..." runs only those scenarios; an id that names no
 # scenario fails the file.
@@ -136,7 +146,7 @@ mp_gh_log() {
   printf 'gh calls (%s):\n%s\n' "$1" "$(cat "$E2E_BIN/fe-gh-calls.log" 2>/dev/null)" | _e2e_art
   cat "$E2E_BIN/fe-gh-calls.log" 2>/dev/null
 }
-mp_has() { printf '%s\n' "$1" | grep -qF -- "$2" && echo yes || echo no; }
+mp_has() { printf '%s\n' "$1" | grep -F -- "$2" >/dev/null && echo yes || echo no; }
 # mp_state <dir> — what a block could change in a repository: its HEAD, its
 # porcelain status.
 mp_state() {
@@ -170,6 +180,18 @@ mp_beat() {
   jq --arg at "$(mp_at 0)" '.heartbeat_at = $at' "$f" > "$f.t" && mv -f "$f.t" "$f"
 }
 mp_out_block() { mp_beat; mp_in "$MP_WT" e2e_run_block "${MP_ENV[@]}" "$@" "$MP_PR_MD" PR_FACTORY_OUT; }
+# It is defined here, not in MP-OUT1, so MP-OUT5, MP-OUT6 and MP-OUT7 run
+# alone (MP_ONLY) still have it.
+# mp_refused <label> <title> <body file> <reason> — the block refuses with
+# that reason, exit 1, and an earlier out/pr.md is gone.
+mp_refused() {
+  printf 'earlier\n' > "$MP_IO/out/pr.md"
+  mp_out_block PR_TITLE="$2" PR_BODY_FILE="$3"
+  e2e_expect_equal 1 "$E2E_RC" "($1) exit status"
+  e2e_expect_equal "FACTORY_MODE=on
+PR_FACTORY_OUT_REFUSED=$4" "$E2E_OUT" "($1) stdout"
+  e2e_expect_equal no "$([ -e "$MP_IO/out/pr.md" ] && echo yes || echo no)" "($1) out/pr.md exists after the refusal"
+}
 
 # ---------------------------------------------------------------- MP-P1
 if mp_run MP-P1; then
@@ -316,17 +338,8 @@ Closes #7" "$MP_READ" "fspec.read_pr_md's answer (title, then body)"
 e2e_expect_equal "" "$MP_LOG" "gh calls (no pr create, no other)"
 e2e_expect_equal "$MP_BEFORE" "$(mp_state "$MP_WT")" "the clone's HEAD and status (no churn commit, nothing written)"
 
-# Refusals: each leaves no out/pr.md, the earlier one included.
-# mp_refused <label> <title> <body file> <reason> — the block refuses with
-# that reason, exit 1, and an earlier out/pr.md is gone.
-mp_refused() {
-  printf 'earlier\n' > "$MP_IO/out/pr.md"
-  mp_out_block PR_TITLE="$2" PR_BODY_FILE="$3"
-  e2e_expect_equal 1 "$E2E_RC" "($1) exit status"
-  e2e_expect_equal "FACTORY_MODE=on
-PR_FACTORY_OUT_REFUSED=$4" "$E2E_OUT" "($1) stdout"
-  e2e_expect_equal no "$([ -e "$MP_IO/out/pr.md" ] && echo yes || echo no)" "($1) out/pr.md exists after the refusal"
-}
+# Refusals: each leaves no out/pr.md, the earlier one included (mp_refused,
+# defined above with mp_out_block).
 printf '## Summary\n\nAdds the x switch.\n' > "$E2E_DIR/body2.md"
 printf '## Summary\n\nAdds the x switch.\n\nCloses #70\n' > "$E2E_DIR/body3.md"
 mp_refused title-newline "$(printf 'Add\nx')" "$MP_BODY" title
@@ -358,15 +371,23 @@ ln -s "$MP_BODY" "$E2E_DIR/body-link.md"
 mp_refused body-link "Add the x switch" "$E2E_DIR/body-link.md" body_file
 printf '   \n\n\t\n' > "$E2E_DIR/body-blank.md"
 mp_refused body-blank "Add the x switch" "$E2E_DIR/body-blank.md" body_empty
-# The size bound: a file of exactly 65,536 bytes is written and read_pr_md
-# (TEXT_OUT_CAP, at most cap bytes) accepts it; one byte more is refused.
+# The size bound (design-step E-15): the body as out/pr.md holds it (lines
+# 4 onward, its last line end included, as read_pr_md reads it), cleaned,
+# plus a 512-character reserve for the engine's marker, blank lines and
+# sentence, is at most 65,536 characters; this body (ASCII letters and
+# Closes #7) is unchanged by cleaning, so a file of MP_HDR + 65,024 bytes is
+# written and read_pr_md accepts it, and one byte more is refused. A file
+# over 65,536 bytes stays refused by the raw check.
 MP_HDR=$(printf '%s\n# %s\n\n' '<!-- factory-pr job=issue-7-j1 -->' 'Add the x switch' | wc -c | tr -d ' ')
 mp_sized() { printf 'Closes #7\n%s\n' "$(printf 'a%.0s' $(seq 1 $(( $1 - MP_HDR - 11 ))))" > "$2"; }
-mp_sized 65536 "$E2E_DIR/body-max.md"
+MP_MAX=$((MP_HDR + 65536 - 512))
+mp_sized "$MP_MAX" "$E2E_DIR/body-max.md"
 mp_out_block PR_TITLE="Add the x switch" PR_BODY_FILE="$E2E_DIR/body-max.md"
-e2e_expect_equal "0|65536|OK" "$E2E_RC|$(wc -c < "$MP_IO/out/pr.md" | tr -d ' ')|$(mp_read_pr "$MP_IO/out/pr.md" | head -n 1)" "(65,536 bytes) exit status, file size and read_pr_md"
-mp_sized 65537 "$E2E_DIR/body-over.md"
+e2e_expect_equal "0|$MP_MAX|OK" "$E2E_RC|$(wc -c < "$MP_IO/out/pr.md" | tr -d ' ')|$(mp_read_pr "$MP_IO/out/pr.md" | head -n 1)" "(header and 65,024 body bytes) exit status, file size and read_pr_md"
+mp_sized $((MP_MAX + 1)) "$E2E_DIR/body-over.md"
 mp_refused too-large "Add the x switch" "$E2E_DIR/body-over.md" too_large
+mp_sized 65537 "$E2E_DIR/body-over-raw.md"
+mp_refused too-large-raw "Add the x switch" "$E2E_DIR/body-over-raw.md" too_large
 # An out folder the worker cannot write: refused, nothing left behind.
 rm -f "$MP_IO/out/pr.md"
 chmod a-w "$MP_IO/out"
@@ -409,7 +430,7 @@ mp_q() {
     --risk "risk $1" --command "/flow:start" --class decision --issue "$2"
   id=$(printf '%s\n' "$E2E_OUT" | sed -n 's/^QUESTION_ID=//p')
   fe_mask_back "$id" "<question $1>"
-  e2e_expect_equal yes "$(printf '%s' "$id" | grep -qE "^$MP_QID_RE\$" && echo yes || echo no)" "question $1 stored"
+  e2e_expect_equal yes "$(printf '%s' "$id" | grep -E "^$MP_QID_RE\$" >/dev/null && echo yes || echo no)" "question $1 stored"
   if [ -n "${4:-}" ]; then
     mp_in "$MP_WT" e2e_run_bin bin/flow-question.sh answer "$id" --choice 1 --by "$4"
     e2e_expect_equal 0 "$E2E_RC" "question $1 answered by $4"
@@ -636,6 +657,31 @@ fe_py "import _flow_attribution as A
 lines = open('$E2E_DIR/all.txt', encoding='utf-8', newline='').read().split('\\n')[:-1]
 print(' '.join(str(i) for i, x in enumerate(lines) if A.attribution_line(x)))"
 e2e_expect_equal "$(seq 0 $((${#MP_ATTR[@]} - 1)) | paste -sd ' ' -)" "$E2E_OUT" "the lines attribution_line names (0-$((${#MP_ATTR[@]} - 1)) are MP_ATTR, the next ${#MP_PLAIN[@]} MP_PLAIN) ($E2E_ERR)"
+# The launcher's open_pr check (flaunch.check_pr_md, design-step E-15, E-25)
+# on the same lines, each alone after Closes #7 in an out/pr.md body (a CR
+# read as a line end, as the writer reads it): it refuses pr_md_invalid
+# attribution for exactly the MP_ATTR lines, so the writer and the launcher
+# hold one rule.
+fe_py "import json, os
+import _flow_factory as p0
+import _flow_factory_jobs as jobs
+import _flow_factory_launch as fl
+F = '$MP_F'
+P = jobs.Paths('$(mp_phys "$E2E_REPO")', F, '$E2E_ACTIVE_PLUGIN')
+job = json.load(open(os.path.join(F, 'jobs', 'issue-7', 'job.json'), encoding='utf-8'))
+lines = open('$E2E_DIR/all.txt', encoding='utf-8', newline='').read().split('\\n')[:-1]
+out = []
+for i, x in enumerate(lines):
+    path = os.path.join('$E2E_DIR', 'pr-one.md')
+    with open(path, 'w', encoding='utf-8', newline='') as f:
+        f.write('<!-- factory-pr job=issue-7-j1 -->\\n# Add the x switch\\n\\nCloses #7\\n'
+                + x.replace('\\r\\n', '\\n').replace('\\r', '\\n') + '\\n')
+    try:
+        fl.check_pr_md(P, job, 'issue-7-j1-open_pr-1', path)
+    except p0.Refused as e:
+        out.append(str(i) if str(e) == 'pr_md_invalid attribution' else '%d:%s' % (i, e))
+print(' '.join(out))"
+e2e_expect_equal "$(seq 0 $((${#MP_ATTR[@]} - 1)) | paste -sd ' ' -)" "$E2E_OUT" "the lines the launcher's check_pr_md refuses as attribution ($E2E_ERR)"
 # A checker that fails stops the block: no pr.md, the earlier one removed.
 e2e_describe "the same, with a plugin copy whose bin/flow-attribution-lines.sh exits 2"
 e2e_plugin_copy bin/flow-attribution-lines.sh '#!/bin/sh
@@ -705,6 +751,115 @@ More notes
 Renames the snake_case field co_authored_by.
 Lists the files with the a* glob.
 - [ ] check the __init__ file' "$(cat "$MP_IO/out/pr.md" 2>/dev/null)" "(b) out/pr.md"
+fi
+
+# ---------------------------------------------------------------- MP-OUT5, MP-OUT6, MP-OUT7
+# The writer's cleaned lengths (design-step E-15): PR_FACTORY_OUT runs
+# bin/flow-pr-text-length.sh, which cleans the title and the body with the
+# module github.py imports (clean_pr_text, the job's issue number, no
+# repository), and refuses a title whose cleaned length passes 256 (title),
+# a body whose cleaned length plus 512 passes 65,536 (too_large), and a
+# helper that does not run or prints anything but its two lines
+# (length_filter). The expected lengths are the hand computations of
+# engine-launch-2's LA-PR2 and LA-PR4, repeated here.
+if mp_run MP-OUT5; then
+_flow_test_begin "PR_FACTORY_OUT refuses a body whose cleaned length plus 512 passes 65,536, at the launcher's bound (MP-OUT5, E-15)"
+fe_new mp-out5-cleaned-body
+# Hand computation: 6,000 lines "Fixes #9" and "Closes #7" are 54,009
+# characters with the last line end (54,521 with the reserve, within the
+# bound before cleaning); each "#9" after Fixes is cleaned to "&#35;9" (+4),
+# so 78,009 + 512 = 78,521 > 65,536. The twin, 4,000 lines: 36,009, cleaned
+# 52,009, + 512 = 52,521, within.
+e2e_describe "job 7's clone in a valid worker context; a body of 6000 lines Fixes #9 and Closes #7; then the twin with 4000 lines"
+mp_seed
+"$(fe_python)" -I -c 'print("Fixes #9\n" * 6000 + "Closes #7")' > "$E2E_DIR/fixes-6000.md"
+"$(fe_python)" -I -c 'print("Fixes #9\n" * 4000 + "Closes #7")' > "$E2E_DIR/fixes-4000.md"
+mp_refused fixes-6000 "Add the x switch" "$E2E_DIR/fixes-6000.md" too_large
+mp_out_block PR_TITLE="Add the x switch" PR_BODY_FILE="$E2E_DIR/fixes-4000.md"
+e2e_expect_equal "0|FACTORY_MODE=on
+PR_FACTORY_OUT=out/pr.md" "$E2E_RC|$E2E_OUT" "(4000 lines) exit status and stdout"
+fi
+
+if mp_run MP-OUT6; then
+_flow_test_begin "PR_FACTORY_OUT refuses a title whose cleaned length passes 256, and accepts one that cleans to 254 (MP-OUT6, E-15)"
+fe_new mp-out6-cleaned-title
+# Hand computation (engine-launch-2 LA-PR4): 227 a's and " @alice @bob \`
+# Fixes #9" (250 characters) clean to 250 + 1 (the backtick escaped) + 8 (two
+# mentions in two-backtick fences) + 4 (#9 as &#35;9) = 263; 238 a's and
+# " @alice @bob" (250) clean to 254 (one-backtick fences).
+e2e_describe "job 7's clone in a valid worker context; a 250-character title that cleans to 263 characters; then one that cleans to 254"
+mp_seed
+MP_BODY="$E2E_DIR/body.md"
+printf '## Summary\n\nAdds the x switch.\n\nCloses #7\n' > "$MP_BODY"
+MP_T263="$(printf 'a%.0s' $(seq 1 227)) @alice @bob \` Fixes #9"
+MP_T254="$(printf 'a%.0s' $(seq 1 238)) @alice @bob"
+e2e_expect_equal "250 250" "${#MP_T263} ${#MP_T254}" "the raw titles' lengths"
+mp_refused title-263 "$MP_T263" "$MP_BODY" title
+mp_out_block PR_TITLE="$MP_T254" PR_BODY_FILE="$MP_BODY"
+e2e_expect_equal "0|FACTORY_MODE=on
+PR_FACTORY_OUT=out/pr.md" "$E2E_RC|$E2E_OUT" "(title cleaning to 254) exit status and stdout"
+fi
+
+if mp_run MP-OUT7; then
+_flow_test_begin "PR_FACTORY_OUT refuses length_filter when bin/flow-pr-text-length.sh does not run or prints something else, and writes no out/pr.md (MP-OUT7, E-15)"
+fe_new mp-out7-length-filter
+e2e_describe "job 7's clone in a valid worker context; a plugin copy whose bin/flow-pr-text-length.sh exits 127; then one that prints one line and exits 0"
+mp_seed
+MP_BODY="$E2E_DIR/body.md"
+printf '## Summary\n\nAdds the x switch.\n\nCloses #7\n' > "$MP_BODY"
+e2e_plugin_copy bin/flow-pr-text-length.sh '#!/bin/sh
+exit 127'
+mp_refused helper-127 "Add the x switch" "$MP_BODY" length_filter
+e2e_plugin_copy bin/flow-pr-text-length.sh '#!/bin/sh
+echo title=1'
+mp_refused helper-one-line "Add the x switch" "$MP_BODY" length_filter
+fi
+
+if mp_run MP-OUT8; then
+_flow_test_begin "PR_FACTORY_OUT refuses a title that is an attribution line, as the launcher does, and writes one that names Claude Code in a sentence (MP-OUT8)"
+fe_new mp-out8-title-attribution
+# Source: review finding PR-4 (check_pr_md runs the attribution rule over
+# the title as well as the body, bin/_flow_factory_launch.py) and the rule
+# of bin/_flow_attribution.py: the Claude Code footer as the whole line and
+# a line that is only a session URL are attribution lines; a sentence that
+# names Claude Code is not (MP-OUT3's MP_PLAIN holds such sentences). The
+# expected stdout is written by hand: the title printed after
+# PR_FACTORY_OUT_ATTRIBUTION_LINE=, then the refusal attribution_line.
+e2e_describe "job 7's clone in a valid worker context, an ordinary body that closes the issue; titles (a) 'Generated with Claude Code', (b) 'https://claude.ai/code/session_x', each refused with no out/pr.md; (c) 'Make the Claude Code footer optional' written; the launcher's check_pr_md on the same three titles refuses (a) and (b) as attribution and accepts (c)"
+mp_seed
+MP_BODY="$E2E_DIR/body.md"
+printf '## Summary\n\nAdds the x switch.\n\nCloses #7\n' > "$MP_BODY"
+MP_TITLES=('Generated with Claude Code' 'https://claude.ai/code/session_x' 'Make the Claude Code footer optional')
+for MP_I in 0 1; do
+  printf 'earlier\n' > "$MP_IO/out/pr.md"
+  mp_out_block PR_TITLE="${MP_TITLES[$MP_I]}" PR_BODY_FILE="$MP_BODY"
+  e2e_expect_equal "1|FACTORY_MODE=on
+PR_FACTORY_OUT_ATTRIBUTION_LINE=${MP_TITLES[$MP_I]}
+PR_FACTORY_OUT_REFUSED=attribution_line" "$E2E_RC|$E2E_OUT" "(title ${MP_TITLES[$MP_I]}) exit status and stdout"
+  e2e_expect_equal no "$([ -e "$MP_IO/out/pr.md" ] && echo yes || echo no)" "(title ${MP_TITLES[$MP_I]}) out/pr.md exists after the refusal"
+done
+mp_out_block PR_TITLE="${MP_TITLES[2]}" PR_BODY_FILE="$MP_BODY"
+e2e_expect_equal "0|FACTORY_MODE=on
+PR_FACTORY_OUT=out/pr.md" "$E2E_RC|$E2E_OUT" "(title ${MP_TITLES[2]}) exit status and stdout"
+fe_py "import json, os
+import _flow_factory as p0
+import _flow_factory_jobs as jobs
+import _flow_factory_launch as fl
+F = '$MP_F'
+P = jobs.Paths('$(mp_phys "$E2E_REPO")', F, '$E2E_ACTIVE_PLUGIN')
+job = json.load(open(os.path.join(F, 'jobs', 'issue-7', 'job.json'), encoding='utf-8'))
+out = []
+for t in ('${MP_TITLES[0]}', '${MP_TITLES[1]}', '${MP_TITLES[2]}'):
+    path = os.path.join('$E2E_DIR', 'pr-title.md')
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write('<!-- factory-pr job=issue-7-j1 -->\n# ' + t + '\n\nCloses #7\n')
+    try:
+        fl.check_pr_md(P, job, 'issue-7-j1-open_pr-1', path)
+        out.append('ok')
+    except p0.Refused as e:
+        out.append(str(e))
+print('|'.join(out))"
+e2e_expect_equal "pr_md_invalid attribution|pr_md_invalid attribution|ok" "$E2E_OUT" "the launcher's check_pr_md on the three titles ($E2E_ERR)"
 fi
 
 # ---------------------------------------------------------------- MP-SCAN1

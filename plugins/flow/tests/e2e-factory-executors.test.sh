@@ -185,7 +185,7 @@ e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
 ex_anc s1
 e2e_expect_equal "$EX_PID|$EX_START|s1|default" "$(ex_hb "$EX_HBF")" "the heartbeat's session"
 e2e_expect_equal "go|go" "$(ex_hb '"\(.p9)|\(.p14)"')" "P9 and P14 as the probe record holds them (fe_record: go)"
-e2e_expect_equal yes "$(ex_hb .heartbeat_at | grep -qE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' && echo yes || echo no)" "heartbeat_at is a UTC time"
+e2e_expect_equal yes "$(ex_hb .heartbeat_at | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' >/dev/null && echo yes || echo no)" "heartbeat_at is a UTC time"
 ex_art_records
 fe_session_stub_end s1
 fi
@@ -460,7 +460,7 @@ ex_anc s1
 EX_REC=$(ex_rec_file s1)
 ex_hook s1 default "flow-factory.sh confirm $EX_ID"
 e2e_expect_equal ask "$(ex_decision)" "confirm in default mode"
-e2e_expect_equal yes "$(printf '%s' "$E2E_OUT" | grep -qF "INTENT id=$EX_ID job=issue-7-j1 key=issueUpdate sha256=$EX_SHA" && echo yes || echo no)" "the ask shows the intent with the sha256 computed here"
+e2e_expect_equal yes "$(printf '%s' "$E2E_OUT" | grep -F "INTENT id=$EX_ID job=issue-7-j1 key=issueUpdate sha256=$EX_SHA" >/dev/null && echo yes || echo no)" "the ask shows the intent with the sha256 computed here"
 e2e_expect_equal "default|confirm $EX_ID" "$(jq -r '"\(.permission_mode)|\(.command // "no command")"' "$EX_REC" 2>&1)" "the record of the asked call"
 sleep 15
 e2e_expect_equal "$EX_PID|s1|default|confirm $EX_ID" "$(ex_own s1 "confirm $EX_ID")" "own_session for the asked command, 15 s later"
@@ -592,6 +592,11 @@ ex_rows() { jq -r 'select(.type == "transition") | .row' "$EX_F/jobs/issue-$1/ev
 # ex_last <n> <event> — the row of the job's last transition line for event.
 ex_last() { jq -r --arg e "$2" 'select(.type == "transition" and .event == $e) | .row' "$EX_F/jobs/issue-$1/events.jsonl" 2>/dev/null | tail -n 1; }
 ex_job() { jq -r "$2" "$EX_F/jobs/issue-$1/job.json" 2>/dev/null; }
+# ex_items — the person item lines of the last next (plan 1c B15): its stdout
+# without the {"status": ...} lines and without the final word.
+ex_items() { printf '%s\n' "$E2E_OUT" | grep -v '^{"status":' | sed '$d'; }
+# ex_item_check <what> <want> — the person item lines equal want (empty: none).
+ex_item_check() { e2e_expect_equal "$2" "$(ex_items)" "$1: the person item lines"; }
 # ex_wait_worker <directive> — wait for job 7's worker result and launcher.
 # Both waits end when the file appears or the process ends; the limits only
 # stop a run that never does (a launch and its run took over 60 s at load
@@ -948,7 +953,7 @@ fe_new ex-s12-approve
 ex_jobs_base
 fe_job 7 approve "d['vouch_at'] = '2026-11-16T00:00:00Z'; d['build_started'] = True"
 ex_tier '.tiers.issueUpdate = "confirm"'
-printf '%s\n' '{"default_unbuilt": false, "unbuilt": {"*": {"automerge_enabled": true}}}' > "$E2E_DIR/approve.json"
+printf '%s\n' '{"default_unbuilt": false, "unbuilt": {"*": {"automerge_enabled": true}}, "built_inputs": {"prelaunch_protected_failed": false}, "derived_inputs": {"prepush_fails": false}}' > "$E2E_DIR/approve.json"
 e2e_describe "job 7 in approve, launch due, tiers.issueUpdate confirm; the seam gives automerge_enabled true and the other unbuilt facts false; session s1 in default mode; next --executor interactive below s1"
 ex_e s1 default interactive "$E2E_DIR/approve.json"
 e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR $E2E_OUT)"
@@ -1916,11 +1921,6 @@ ex_l7() {
 }
 # ex_lnext — a headless pass of E with the ordinary seam (launches run).
 ex_lnext() { fe_e ordinary.json next --executor headless; }
-# ex_items — the person item lines of the last next (plan 1c B15): its stdout
-# without the {"status": ...} lines and without the final word.
-ex_items() { printf '%s\n' "$E2E_OUT" | grep -v '^{"status":' | sed '$d'; }
-# ex_item_check <what> <want> — the person item lines equal want (empty: none).
-ex_item_check() { e2e_expect_equal "$2" "$(ex_items)" "$1: the person item lines"; }
 # ex_await_log — the stand-in's await lines, joined by spaces.
 ex_await_log() { tr '\n' ' ' < "$E2E_BIN/await.log" 2>/dev/null | sed 's/ $//'; }
 # ex_result <directive> <jq filter> — of job 7's result record, or "none".
@@ -2294,7 +2294,7 @@ e2e_expect_no_out question_unknown
 # facts of a sync, so every pass syncs (syncIntervalSeconds 0).
 ex_set '.flow.factory.syncIntervalSeconds = 0'
 e2e_describe "the passes after the answer, every unbuilt fact false from the seam: row 44, the relaunch resumes, and its prompt names QA"
-printf '%s\n' '{"default_unbuilt": false}' > "$E2E_DIR/all-false.json"
+printf '%s\n' '{"default_unbuilt": false, "built_inputs": {"prelaunch_protected_failed": false}, "derived_inputs": {"prepush_fails": false}}' > "$E2E_DIR/all-false.json"
 fe_e "$E2E_DIR/all-false.json" next --executor headless
 e2e_expect_equal 44 "$(ex_last 7 person_answer)" "the person_answer row"
 [ -f "$E2E_BIN/claude-stdin-2.txt" ] || fe_e "$E2E_DIR/all-false.json" next --executor headless
@@ -2560,7 +2560,7 @@ fe_art_state 7
 fe_new ex-r1-answered
 e2e_describe "the same with question_already_answered true from the seam: T:44b"
 ex_r1
-printf '%s\n' '{"default_unbuilt": false, "unbuilt": {"*": {"question_already_answered": true}}}' > "$E2E_DIR/answered.json"
+printf '%s\n' '{"default_unbuilt": false, "unbuilt": {"*": {"question_already_answered": true}}, "built_inputs": {"prelaunch_protected_failed": false}, "derived_inputs": {"prepush_fails": false}}' > "$E2E_DIR/answered.json"
 ex_lnext
 ex_wait_worker "$EX_DR"
 e2e_expect_equal worker_parked "$(ex_result "$EX_DR" .event)" "the result's event"
@@ -2897,7 +2897,7 @@ ex_rn_park() {
   _fe_world "rn now" '.now = "2026-11-27T00:00:00Z"'
   fe_world_label 7 flow:factory wrt write 2026-11-16T00:00:00Z
   ex_set '.flow.factory.syncIntervalSeconds = 0'
-  printf '%s\n' '{"default_unbuilt": false}' > "$E2E_DIR/all-false.json"
+  printf '%s\n' '{"default_unbuilt": false, "built_inputs": {"prelaunch_protected_failed": false}, "derived_inputs": {"prepush_fails": false}}' > "$E2E_DIR/all-false.json"
   ex_lnext
   ex_wait_worker "$EX_D7"
   e2e_expect_equal "PARK worker_parked" "$(ex_await_log) $(ex_result "$EX_D7" .event)" "await's lines, the result's event"
@@ -3001,7 +3001,7 @@ ex_l7 "$(ex_qknob)" "$EX_OK"
 _fe_world "rn now" '.now = "2026-11-27T00:00:00Z"'
 fe_world_label 7 flow:factory wrt write 2026-11-16T00:00:00Z
 ex_set '.flow.factory.syncIntervalSeconds = 0'
-printf '%s\n' '{"default_unbuilt": false}' > "$E2E_DIR/all-false.json"
+printf '%s\n' '{"default_unbuilt": false, "built_inputs": {"prelaunch_protected_failed": false}, "derived_inputs": {"prepush_fails": false}}' > "$E2E_DIR/all-false.json"
 e2e_describe "job 7 parks on QA with no heartbeat (worker_parked); then QA's store file is replaced by a link to a copy outside the clone and the hold record's text set to 'Which port? (the hold record)'; a headless pass takes T:43 and posts the notices"
 ex_lnext
 ex_wait_worker "$EX_D7"
@@ -3073,7 +3073,7 @@ fe_new ex-rn44q
 # step 4 (the effect handled, open_questions_remaining from the seam until
 # 1g) and step 3 (record the answer for a q- id writes the clone's store).
 ex_rn_park
-printf '%s\n' '{"default_unbuilt": false, "unbuilt": {"*": {"open_questions_remaining": true}}}' > "$E2E_DIR/remaining.json"
+printf '%s\n' '{"default_unbuilt": false, "unbuilt": {"*": {"open_questions_remaining": true}}, "built_inputs": {"prelaunch_protected_failed": false}, "derived_inputs": {"prepush_fails": false}}' > "$E2E_DIR/remaining.json"
 e2e_describe "QB stored in job 7's clone with a parked hold of build-1 that is not in blocked_questions; a stored answer to QB (written as a pending file, past the caller's check): the pass refuses it and writes nothing"
 ex_ask 7 "$EX_QB"
 ex_hold 7 "$EX_QB" parked
@@ -4655,7 +4655,7 @@ fe_new ex-rni1-until-idle
 # timeouts.pass_seconds sets the sleep in E's process).
 e2e_describe "no labelled issue: E's run --until-idle --no-merge with timeouts.pass_seconds 0.2 from a person's terminal; the same fixture with pass_seconds 0"
 ex_base
-printf '%s\n' '{"default_unbuilt": false, "timeouts": {"pass_seconds": 0.2}}' > "$E2E_DIR/pass02.json"
+printf '%s\n' '{"default_unbuilt": false, "timeouts": {"pass_seconds": 0.2}, "built_inputs": {"prelaunch_protected_failed": false}, "derived_inputs": {"prepush_fails": false}}' > "$E2E_DIR/pass02.json"
 _fe_py_cmd fe_e "$E2E_DIR/pass02.json" run --until-idle --no-merge
 fe_person_terminal x "${FE_CMD[@]}"
 e2e_expect_equal 0 "$E2E_RC" "run --until-idle"
@@ -5157,9 +5157,9 @@ EX_FIXED_AT=2026-01-01T00:00:00Z
 # build only) and
 # the knobs given, a prompt template for each worker stage the path reaches,
 # and the drain's seam: the 1d-1g facts the path from queued to ready reads
-# (gate_pass, valid_review_at_head, ledger_passes, marker_agreement and
-# gate_at_head true, every other unbuilt fact false) and bodies for the gate
-# and sync directives (1e, 1g). askHoldPolls 300 (default 18, about 36 s of
+# (valid_review_at_head, ledger_passes and marker_agreement true, every other
+# unbuilt fact false), a body for the sync directive (1g), and B's gate
+# command list `true`, so the real gate directive passes (1e). askHoldPolls 300 (default 18, about 36 s of
 # the stand-in's one-second await calls), so a session answering under a
 # loaded machine reaches the held question before it parks on its poll
 # count (Inferred: no run at concurrency 1 used the default); a headless
@@ -5172,6 +5172,12 @@ EX_FIXED_AT=2026-01-01T00:00:00Z
 ex_drain_base() {
   local i acc=()
   ex_base
+  # B holds the gate's command list (design-step E-03), in the one commit made
+  # with EX_FIXED_AT, so B's SHA is the same on every run; without it every
+  # drain's gate ends gate_commands_missing and row 25e parks the job.
+  mkdir -p "$E2E_REPO/.claude"
+  printf '%s\n' '{"flow":{"factory":{"gate":{"commands":["true"]}}}}' > "$E2E_REPO/.claude/settings.flow.json"
+  _fe_in_scratch git add .claude/settings.flow.json || _e2e_result fail "added the gate settings to the scratch commit"
   _fe_in_scratch env GIT_AUTHOR_DATE="$EX_FIXED_AT" GIT_COMMITTER_DATE="$EX_FIXED_AT" \
     git commit -q --amend --no-edit --reset-author || _e2e_result fail "made the scratch commit again with fixed dates"
   fe_origin_local
@@ -5191,10 +5197,17 @@ ex_drain_base() {
   # verdict launch, more than the drains make.
   fe_verdict_says PASS PASS PASS PASS PASS PASS PASS PASS
   for i in spec build open_pr; do e2e_plugin_copy "templates/factory/$i.prompt.md" 'RUN: true'; done
+  # The gate directive runs for real (design-step E-19): the srt stand-in for
+  # its sandbox self-test and commands (E-09 step 5), and a risk check that
+  # prints RISK=normal (step 6). gate_pass and gate_at_head are built facts,
+  # computed from the gate record and the job's clone, remote branch and PR.
+  fe_sandbox_runner
+  e2e_plugin_copy bin/flow-risk-check.sh '#!/bin/sh
+echo STATE=ok
+echo RISK=normal'
   jq -n '{default_unbuilt: false,
-          unbuilt: {"*": {gate_pass: true, valid_review_at_head: true, ledger_passes: true,
-                          marker_agreement: true, gate_at_head: true}},
-          bodies: {"directive:gate": "succeeded", "directive:sync": "succeeded"},
+          unbuilt: {"*": {valid_review_at_head: true, ledger_passes: true, marker_agreement: true}},
+          bodies: {"directive:sync": "succeeded"},
           timeouts: {pass_seconds: 0.2}}' > "$E2E_DIR/drain.json"
   cp "$FE_FIXTURES/bin/timeout" "$E2E_BIN/timeout"
   fe_record_context launchd
@@ -5233,17 +5246,33 @@ ex_drain() {
     e2e_expect_equal 0 "$E2E_RC" "$1: run --until-idle --scheduled exit status ($E2E_ERR)"
   fi
 }
-# ex_rs_same <set a> <set b> — same when the two result sets are equal JSON.
-ex_rs_same() { if [ "$(printf '%s' "$1" | jq -cS . 2>&1)" = "$(printf '%s' "$2" | jq -cS . 2>&1)" ]; then printf same; else printf differ; fi; }
+# ex_rs_same <set a> <set b> — same when the two result sets are equal JSON,
+# a PR number read as "a PR": since phase 1e row 21 opens a draft PR
+# (design-step E-15), and the gh world numbers each new PR one above the
+# last, so the number depends on which job reached open_pr first, which the
+# two executors do not share (EX9h parks job 7 while job 8 goes on).
+ex_rs_same() {
+  local norm='if type == "object" and (.pr | type) == "number" and .pr > 0 then .pr = "a PR" else . end'
+  if [ "$(printf '%s' "$1" | jq -cS "$norm" 2>&1)" = "$(printf '%s' "$2" | jq -cS "$norm" 2>&1)" ]; then printf same; else printf differ; fi
+}
+# ex_push_pr <what> <n> — plan W5-1 (design-step E-12, E-15): a job the drain
+# took to ready pushed once (one push_started line), the bare origin's job
+# branch is its head_sha, and job.pr names one draft PR in the gh world.
+ex_push_pr() {
+  local br head pr
+  br=$(ex_job "$2" .branch); head=$(ex_job "$2" .head_sha); pr=$(ex_job "$2" .pr)
+  e2e_expect_equal "1 yes 1" "$(ex_ev_count "$2" '.type == "push_started"') $([ -n "$head" ] && [ "$(git --git-dir="$E2E_DIR/origin.git" rev-parse -q --verify "refs/heads/$br" 2>/dev/null)" = "$head" ] && echo yes || echo no) $(jq --arg p "$pr" '[.pulls[]? | select((.number | tostring) == $p and .draft == true)] | length' "$FE_WORLD" 2>&1)" \
+    "$1: job $2 pushed once, the bare origin's job branch is head_sha, and job.pr is one draft PR"
+}
 # ex_rs_check <what> <set> <n> — the set is not vacuous: in ready, a branch,
 # a head other than the base (a chain of at least one commit from the base;
 # fe_result_set's "unreadable: ..." string is not one), at least one worker
 # commit's tree (40 hex each), a list of at least one label (the
-# "unreadable: world" string is not one), and a pr null (no 1c code writes
-# one).
+# "unreadable: world" string is not one), and a PR number (row 21 opens the
+# draft PR since phase 1e, design-step E-15).
 ex_rs_check() {
-  e2e_expect_equal "ready yes yes yes yes null" \
-    "$(printf '%s' "$2" | jq -r '"\(.state) \(.branch | type == "string" and length > 0 | if . then "yes" else "no" end) \(.chain | type == "array" and length > 0 | if . then "yes" else "no" end) \(.worker_trees | type == "array" and length > 0 and all(.[]; test("^[0-9a-f]{40}$")) | if . then "yes" else "no" end) \(.labels | type == "array" and length > 0 | if . then "yes" else "no" end) \(.pr)"' 2>&1)" \
+  e2e_expect_equal "ready yes yes yes yes a PR" \
+    "$(printf '%s' "$2" | jq -r '"\(.state) \(.branch | type == "string" and length > 0 | if . then "yes" else "no" end) \(.chain | type == "array" and length > 0 | if . then "yes" else "no" end) \(.worker_trees | type == "array" and length > 0 and all(.[]; test("^[0-9a-f]{40}$")) | if . then "yes" else "no" end) \(.labels | type == "array" and length > 0 | if . then "yes" else "no" end) \(.pr | if type == "number" and . > 0 then "a PR" else tostring end)"' 2>&1)" \
     "$1: job $3's result set: state, a branch, a head other than the base, worker trees, labels, then pr"
 }
 # ex_drain_art <n> — a short record of job n into the artifact: its job.json
@@ -5289,7 +5318,7 @@ _flow_test_begin "runner: run --until-idle --scheduled drains two labelled issue
 fe_new ex-rn3-drain
 # Source: plan B19 RN3 and AC5; T:2 (sync_tick, slot free), T:66i (intake
 # judge), T:6 (ACCEPT), T:66 (prepare), T:11, T:66b (spec), T:13, T:66b
-# (build), T:20, T:66b (open_pr), T:21, T:66 (gate body), T:23 (gate_pass,
+# (build), T:20, T:66b (open_pr), T:21, T:66 (the gate directive, run for real), T:23 (gate_pass,
 # valid_review_at_head and ledger_passes true), T:66 (sync body), T:31
 # (base_moved false, marker_agreement, gate_at_head, valid_review_at_head and
 # ledger_passes true); plan B17 case (2) (a record keyed to the scheduled
@@ -5303,6 +5332,7 @@ e2e_expect_equal "ready ready" "$(ex_job 7 .state) $(ex_job 8 .state)" "both job
 for EX_N in 7 8; do
   e2e_expect_equal "2 66i 6 66 11 66b 13 66b 20 66b 21 66 23 66 31" "$(ex_rows "$EX_N" | tr ' ' '\n' | grep -vx 66w | tr '\n' ' ' | sed 's/ $//')" "job $EX_N's rows, without the slot waits"
   e2e_expect_equal 0 "$(ex_ev_count "$EX_N" '(.event // "") | startswith("person_")')" "job $EX_N's person events"
+  ex_push_pr RN3 "$EX_N"
 done
 # runner.log without its PASS lines, whose number depends on timing.
 ex_rlog | sed 's/^[^ ]* //' | grep -vE '^PASS p[0-9]+ ' | fe_art
@@ -5316,7 +5346,8 @@ fe_new ex-9h-headless
 # Source: plan B19 EX9 and AC8; design interactive_executor L32 (the result
 # set), L33 (what is removed before comparing), L34 (headless history 43
 # then 44, interactive neither); decisions "AC8's result set" (the fields
-# that exist in 1c; the PR number (1e) is null on both sides; the gate record
+# that exist in 1c; the PR number (1e) is a PR on both sides, compared as
+# "a PR" by ex_rs_same; the gate record
 # (1e), ledger (1f), spec_hash (1d) and decisions on a recommendation have no
 # key in the job schema yet, so they are not in the set); T:67b, T:43 (no
 # presence: await parks), T:44 (a trusted comment answer), T:67, T:67c (held,
@@ -5341,6 +5372,8 @@ EX_RS7H=$(fe_result_set 7 "$EX_BASE_SHA"); EX_RS8H=$(fe_result_set 8 "$EX_BASE_S
 printf 'headless result sets:\n7 %s\n8 %s\n' "$EX_RS7H" "$EX_RS8H" | fe_art
 ex_rs_check headless "$EX_RS7H" 7
 ex_rs_check headless "$EX_RS8H" 8
+ex_push_pr EX9h 7
+ex_push_pr EX9h 8
 e2e_expect_equal "[{\"answer\":\"5110\",\"id\":\"$EX_QA\",\"status\":\"answered\"}] []" \
   "$(printf '%s' "$EX_RS7H" | jq -c .answered) $(printf '%s' "$EX_RS8H" | jq -c .answered)" "headless: the answered questions of jobs 7 and 8"
 ex_clone_log 7
@@ -5393,6 +5426,8 @@ EX_RS7I=$(fe_result_set 7 "$EX_BASE_SHA"); EX_RS8I=$(fe_result_set 8 "$EX_BASE_S
 printf 'interactive result sets:\n7 %s\n8 %s\n' "$EX_RS7I" "$EX_RS8I" | fe_art
 ex_rs_check interactive "$EX_RS7I" 7
 ex_rs_check interactive "$EX_RS8I" 8
+ex_push_pr EX9i 7
+ex_push_pr EX9i 8
 e2e_expect_equal same "$(ex_rs_same "$EX_RS7H" "$EX_RS7I")" "job 7's result set, headless against interactive (headless $EX_RS7H, interactive $EX_RS7I)"
 e2e_expect_equal same "$(ex_rs_same "$EX_RS8H" "$EX_RS8I")" "job 8's result set, headless against interactive (headless $EX_RS8H, interactive $EX_RS8I)"
 e2e_describe "EX9-M: after the interactive run, issue 7 gets one more label in the world; job 7's result set read again compares different"

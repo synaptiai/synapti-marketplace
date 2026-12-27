@@ -783,7 +783,7 @@
         "factory": {
           "type": "object",
           "additionalProperties": false,
-          "description": "The factory engine (bin/flow-factory.sh): jobs that take labelled issues through the stages of references/factory-transitions.json. Every key except bootstrap.* is read from the user's settings or this plugin's defaults only (cascade-resolve.sh --no-repo-settings), so a repository's own settings cannot set any of them. bootstrap.* is the one exception: it is read from the repository's .claude/settings.flow.json at the job's base ref and from the user's settings, never from the local settings file.",
+          "description": "The factory engine (bin/flow-factory.sh): jobs that take labelled issues through the stages of references/factory-transitions.json. Every key except bootstrap.*, gate.* and protectedPaths is read from the user's settings or this plugin's defaults only (cascade-resolve.sh --no-repo-settings), so a repository's own settings cannot set any of them. bootstrap.*, gate.* and protectedPaths are read from the repository's .claude/settings.flow.json at the job's base ref and from the user's settings, never from the local settings file or the job's branch.",
           "properties": {
             "enabled": {
               "type": "boolean",
@@ -967,7 +967,7 @@
             "bootstrap": {
               "type": "object",
               "additionalProperties": false,
-              "description": "How the engine prepares a job's clone after making it. The one factory section read in view B: the repository's .claude/settings.flow.json at the base ref (refs/remotes/origin/<base> after the engine's fetch) and the user's settings, never the local settings file, the clone or the job branch; each array is the project's entries, then the user's, without duplicates. Not set by default.",
+              "description": "How the engine prepares a job's clone after making it. Read, as gate.* and protectedPaths are, from the repository's .claude/settings.flow.json at the base ref (refs/remotes/origin/<base> after the engine's fetch) and the user's settings, never the local settings file, the clone or the job branch; each array is the project's entries, then the user's, without duplicates. Not set by default.",
               "properties": {
                 "commands": {
                   "type": "array",
@@ -985,6 +985,30 @@
                   "description": "Globs of paths in the clone; a change to a matching file makes the engine run the bootstrap commands again before the next stage."
                 }
               }
+            },
+            "gate": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "The gate: the checks the engine runs on a job's branch before review. Read from the repository's .claude/settings.flow.json at the base ref (refs/remotes/origin/<base> in the main checkout) and from the user's settings, never from the local settings file, the job clone or the job branch, so a branch cannot change the commands that check it. Not set by default.",
+              "properties": {
+                "commands": {
+                  "type": "array",
+                  "items": { "type": "string", "minLength": 1 },
+                  "description": "Commands the gate runs in the job clone, in order, under the worker sandbox, stopping at the first that fails. The base branch's commands come first, then the user's, without duplicates. With no commands the gate records gate_commands_missing and the job waits for a person."
+                },
+                "timeoutSeconds": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 86400,
+                  "description": "How long each gate command may run, in seconds; the larger of the base branch's and the user's value. Unset means no per-command limit: only the gate's own run limit stops a command."
+                }
+              }
+            },
+            "protectedPaths": {
+              "type": "array",
+              "items": { "type": "string" },
+              "default": [],
+              "description": "Globs of repository paths a job's branch may not add, change, rename or delete, added to the plugin's own protected list (the union of the base branch's list and the user's). An entry that is empty, starts with / or ./, ends with /, holds a . or .. path segment, a comma, white space or a parenthesis, or starts with - makes the gate settings unreadable, and the engine then stops before any launch or push of the job."
             },
             "worker": {
               "type": "object",

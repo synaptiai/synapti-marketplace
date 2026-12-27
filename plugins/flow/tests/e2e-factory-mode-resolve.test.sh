@@ -510,9 +510,9 @@ e2e_expect_equal 1 "$(grep -c -F 'git commit -q --no-edit' "$MV_R")" "the merge 
 e2e_describe "the HUNK_FILE input: the example cuts the N-th region with the program the scenarios use, and a delete-modify conflict's empty file and key are named"
 MV_HF=$(grep -F -- '- `HUNK_FILE`:' "$MV_R")
 printf 'HUNK_FILE bullet:\n%s\n' "$MV_HF" | _e2e_art
-e2e_expect_equal yes "$(printf '%s' "$MV_HF" | grep -qF -- "awk -v n=<N> '$MV_CUT'" && echo yes || echo no)" "the HUNK_FILE example is MV_CUT with n=<N>"
-e2e_expect_equal no "$(printf '%s' "$MV_HF" | grep -qF -- "sed -n '/^<<<<<<< /,/^>>>>>>> /p'" && echo yes || echo no)" "the HUNK_FILE example is not the sed range, which prints every region"
-e2e_expect_equal yes "$(printf '%s' "$MV_HF" | grep -qF -- 'delete-modify' && printf '%s' "$MV_HF" | grep -qF -- 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' && echo yes || echo no)" "the HUNK_FILE bullet names the delete-modify case and the zero-byte hash"
+e2e_expect_equal yes "$(printf '%s' "$MV_HF" | grep -F -- "awk -v n=<N> '$MV_CUT'" >/dev/null && echo yes || echo no)" "the HUNK_FILE example is MV_CUT with n=<N>"
+e2e_expect_equal no "$(printf '%s' "$MV_HF" | grep -F -- "sed -n '/^<<<<<<< /,/^>>>>>>> /p'" >/dev/null && echo yes || echo no)" "the HUNK_FILE example is not the sed range, which prints every region"
+e2e_expect_equal yes "$(printf '%s' "$MV_HF" | grep -F -- 'delete-modify' >/dev/null && printf '%s' "$MV_HF" | grep -F -- 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' >/dev/null && echo yes || echo no)" "the HUNK_FILE bullet names the delete-modify case and the zero-byte hash"
 fi
 
 # An id that names no scenario is reported in a scenario of its own, so the

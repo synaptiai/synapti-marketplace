@@ -127,7 +127,9 @@ ${2:-}"
   fe_job_clone 7
   SP_F=$(fe_factory_dir); SP_J="$SP_F/jobs/issue-7"
   SP_WT=$(jq -r .worktree "$SP_J/job.json")
-  printf '%s\n' '{"default_unbuilt": false}' > "$E2E_DIR/seam.json"
+  # The prelaunch and pre-push checks are given as passing (design-step
+  # E-19): these jobs have a clone but no origin to fetch the base from.
+  printf '%s\n' '{"default_unbuilt": false, "built_inputs": {"prelaunch_protected_failed": false}, "derived_inputs": {"prepush_fails": false}}' > "$E2E_DIR/seam.json"
   SP_FIX="$E2E_DIR/seam.json"
 }
 
@@ -818,11 +820,15 @@ sp_built "d['state'] = 'rework'"
 SP_C2="$SP_CRIT
 - [ ] beta works"
 sp_spec_commit "$SP_SPEC" "$SP_C2" "$SP_DES"
-sp_event rework
+# Row 30 pushes for real (plan W5-1, design-step E-12): a local bare origin,
+# and the result's head is the clone's HEAD, as the launcher writes it.
+fe_origin_local
+sp_event rework "{\"head\": \"$(sp_head)\"}"
 sp_next
 e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
 e2e_expect_equal 1 "$(sp_rows | wc -w | tr -d ' ')" "one transition"
-e2e_expect_equal no "$(sp_rows | tr ' ' '\n' | grep -qx 20b && echo yes || echo no)" "not row 20b"
+e2e_expect_equal "$(sp_head)" "$(_fe_in_scratch git --git-dir="$E2E_DIR/origin.git" rev-parse -q --verify refs/heads/feature/issue-7-x-2)" "the clone's HEAD pushed to the bare origin's job branch"
+e2e_expect_equal no "$(sp_rows | tr ' ' '\n' | grep -x 20b >/dev/null && echo yes || echo no)" "not row 20b"
 e2e_expect_equal "$(sp_hash "$SP_SPEC" "$SP_C2" "$SP_DES") $(sp_head) true" "$(sp_jq '"\(.spec_hash) \(.spec_commit) \(.spec_changed_unapproved)"')" "the new hash recorded, spec_changed_unapproved"
 fe_art_state 7
 fi
@@ -840,7 +846,7 @@ sp_built "d['state'] = 'review'
 $SP_APPROVED"
 SP_D2="A spec the review changed."
 sp_spec_commit "$SP_D2" "$SP_CRIT" "$SP_DES"
-printf '%s\n' '{"default_unbuilt": false, "unbuilt": {"*": {"escalated": true}}}' > "$E2E_DIR/seam.json"
+printf '%s\n' '{"default_unbuilt": false, "unbuilt": {"*": {"escalated": true}}, "built_inputs": {"prelaunch_protected_failed": false}, "derived_inputs": {"prepush_fails": false}}' > "$E2E_DIR/seam.json"
 sp_event review
 sp_next
 e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
@@ -853,16 +859,16 @@ _flow_test_begin "a rework that an outranking row parks keeps the approved hash 
 sp_new sp-40-prepush
 # Source: T:21f (prepush_protected_failed, precedence 44 outranks 20b's 53);
 # D-29 (the approved hash is kept; spec_changed_unapproved set). Row 40 (a
-# confirm-tier push) cannot apply from rework in 1d: its hold handler records
-# no push intent until 1e (intent_kind_not_built), so the outranking row here
-# is 21f, which D-29 names beside it.
+# confirm-tier push) would now hold the push (design-step E-16), but the
+# pre-push failure (21f, precedence 44) outranks it as it outranks 20b, and
+# D-29 names 21f beside it, so the outranking row here is 21f.
 e2e_describe "approved high-risk job in rework; the rework changes ## Factory criteria; the pre-push check fails (seam)"
 sp_built "d['state'] = 'rework'
 $SP_APPROVED"
 SP_C2="$SP_CRIT
 - [ ] beta works"
 sp_spec_commit "$SP_SPEC" "$SP_C2" "$SP_DES"
-printf '%s\n' '{"default_unbuilt": false, "derived_inputs": {"prepush_fails": true}}' > "$E2E_DIR/seam.json"
+printf '%s\n' '{"default_unbuilt": false, "derived_inputs": {"prepush_fails": true}, "built_inputs": {"prelaunch_protected_failed": false}}' > "$E2E_DIR/seam.json"
 sp_event rework
 sp_next
 e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
@@ -1284,12 +1290,12 @@ SP_STEP=$(awk '/^[0-9]+\. \*\*A spec approval \(`spec <job>`\)/ { p = 1; print; 
 printf '%s\n' "$SP_STEP" | _e2e_art
 e2e_expect_equal 1 "$(grep -c '^   - `spec <job>`' "$SP_MD")" "step 1 lists the spec item"
 for SP_W in spec_hash spec_file approve redraft reject AskUserQuestion '[ask: decision]'; do
-  e2e_expect_equal yes "$(printf '%s\n' "$SP_STEP" | grep -qF -- "$SP_W" && echo yes || echo no)" "the spec step names $SP_W"
+  e2e_expect_equal yes "$(printf '%s\n' "$SP_STEP" | grep -F -- "$SP_W" >/dev/null && echo yes || echo no)" "the spec step names $SP_W"
 done
 SP_ASK=$(printf '%s\n' "$SP_STEP" | grep -n 'AskUserQuestion' | head -n 1 | cut -d: -f1)
 SP_RUN=$(printf '%s\n' "$SP_STEP" | grep -n '<FLOW_FACTORY> approve-spec <job> --spec-hash <spec_hash>' | head -n 1 | cut -d: -f1)
 e2e_expect_equal yes "$( [ -n "$SP_ASK" ] && [ -n "$SP_RUN" ] && [ "$SP_RUN" -gt "$SP_ASK" ] && echo yes || echo no)" "the approve command comes after the person's choice"
-e2e_expect_equal yes "$(printf '%s\n' "$SP_STEP" | grep -qF 'only when the person chose approve' && echo yes || echo no)" "it runs only after approve"
+e2e_expect_equal yes "$(printf '%s\n' "$SP_STEP" | grep -F 'only when the person chose approve' >/dev/null && echo yes || echo no)" "it runs only after approve"
 fi
 
 sp_mask_ids

@@ -193,7 +193,7 @@ MARKER_CYCLE=3
 RESOLUTION_CYCLE=4"
   for kv in "$@"; do
     k=${kv%%=*}
-    if printf '%s\n' "$lines" | grep -q "^$k="; then
+    if printf '%s\n' "$lines" | grep "^$k=" >/dev/null; then
       lines=$(printf '%s\n' "$lines" | K="$k" V="$kv" awk 'index($0, ENVIRON["K"] "=") == 1 { print ENVIRON["V"]; next } { print }')
     else
       lines="$lines
@@ -479,7 +479,7 @@ $MA_STOP" "$E2E_OUT" "stdout"
 e2e_expect_equal absent "$([ -e "$MA_WT/x" ] && echo present || echo absent)" "file x in the clone"
 e2e_describe "the prose after the fence says where factory mode takes the cycles from"
 e2e_expect_equal yes "$(awk '/^## Review Cycle Tracking/ { on = 1 } /^## Phase 2: PLAN/ { on = 0 } on' "$E2E_ACTIVE_PLUGIN/$MA_MD" \
-  | grep -F 'In factory mode (`FACTORY_MODE=on` above)' | grep -F 'REVIEW_CYCLE' | grep -qF 'RESOLUTION_CYCLE' && echo yes || echo no)" "the cycle prose's factory-mode sentence"
+  | grep -F 'In factory mode (`FACTORY_MODE=on` above)' | grep -F 'REVIEW_CYCLE' | grep -F 'RESOLUTION_CYCLE' >/dev/null && echo yes || echo no)" "the cycle prose's factory-mode sentence"
 fi
 
 # ---------------------------------------------------------------- MA-LOOK1
@@ -514,7 +514,7 @@ done
 e2e_expect_equal "" "$(ma_calls)" "gh calls"
 e2e_describe "the prose of the still-applies check says the comment is read from pr-feedback.md"
 e2e_expect_equal yes "$(awk '/^\*\*Still-applies check\*\*/ { on = 1 } /# STILL_APPLIES_BLOCK_BEGIN/ { on = 0 } on' "$E2E_ACTIVE_PLUGIN/$MA_MD" \
-  | grep -F 'In factory mode (`FACTORY_MODE=on`' | grep -qF 'pr-feedback.md' && echo yes || echo no)" "the still-applies factory-mode sentence"
+  | grep -F 'In factory mode (`FACTORY_MODE=on`' | grep -F 'pr-feedback.md' >/dev/null && echo yes || echo no)" "the still-applies factory-mode sentence"
 fi
 
 # ---------------------------------------------------------------- MA-OUT1
@@ -685,7 +685,7 @@ e2e_new ma-verify1-scan
 MA_V=$(awk '/^## Verify and Re-Request/ { on = 1; next } /^## / { on = 0 } on' "$E2E_PLUGIN_DIR/$MA_SKILL" | grep -F 'factory mode')
 printf 'factory-mode lines of Verify and Re-Request:\n%s\n' "$MA_V" | _e2e_art
 for MA_W in 'out/resolution.md' 'out/replies.jsonl' 'push' '`gh pr comment`' '`gh pr edit --add-reviewer`'; do
-  e2e_expect_equal yes "$(printf '%s' "$MA_V" | grep -qF -- "$MA_W" && echo yes || echo no)" "the factory-mode sentence names $MA_W"
+  e2e_expect_equal yes "$(printf '%s' "$MA_V" | grep -F -- "$MA_W" >/dev/null && echo yes || echo no)" "the factory-mode sentence names $MA_W"
 done
 e2e_describe "the skill's fences that run flow-worker-mode.sh: exactly the Collect fence, which MA-GH1 runs"
 e2e_expect_equal 1 "$("$(fe_python)" -I - "$E2E_PLUGIN_DIR/$MA_SKILL" <<'PY'
@@ -716,8 +716,8 @@ e2e_new ma-rules1-scan
 MA_STEP3=$(awk '/^## Fix Each Item/ { on = 1; next } /^## / { on = 0 } on' "$E2E_PLUGIN_DIR/$MA_SKILL" | grep -E '^3\. ')
 MA_PUSH=$(awk '/^## Pushback/ { on = 1; next } /^## / { on = 0 } on' "$E2E_PLUGIN_DIR/$MA_SKILL")
 printf 'step 3 of Fix Each Item:\n%s\nPushback:\n%s\n' "$MA_STEP3" "$MA_PUSH" | _e2e_art
-e2e_expect_equal yes "$(printf '%s' "$MA_STEP3" | grep -qF -- 'a reproducing test that fails on the current code for the intended reason' && echo yes || echo no)" "step 3 says the reproducing test fails on the current code for the intended reason"
-e2e_expect_equal yes "$(printf '%s' "$MA_PUSH" | grep -qF -- "preferences resolve in the reviewer's favor" && echo yes || echo no)" "the Pushback section says preferences resolve in the reviewer's favor"
+e2e_expect_equal yes "$(printf '%s' "$MA_STEP3" | grep -F -- 'a reproducing test that fails on the current code for the intended reason' >/dev/null && echo yes || echo no)" "step 3 says the reproducing test fails on the current code for the intended reason"
+e2e_expect_equal yes "$(printf '%s' "$MA_PUSH" | grep -F -- "preferences resolve in the reviewer's favor" >/dev/null && echo yes || echo no)" "the Pushback section says preferences resolve in the reviewer's favor"
 fi
 
 # ---------------------------------------------------------------- MA-SCOPE1
@@ -769,7 +769,7 @@ E2E_REPO="$MA_KEEP"
 e2e_expect_equal yes "$(grep -q '^issue create --title {title}' "$E2E_GH/calls.log" && echo yes || echo no)" "gh issue create called in off mode"
 e2e_describe "the minimal-scope prose names factory mode"
 e2e_expect_equal yes "$(awk '/^\*\*Minimal-scope mode/ { on = 1 } /^## Phase 4: VERIFY/ { on = 0 } on' "$E2E_ACTIVE_PLUGIN/$MA_MD" \
-  | grep -F 'In factory mode (`FACTORY_MODE=on`' | grep -qF 'minimalScope' && echo yes || echo no)" "the minimal-scope paragraph's factory-mode sentence"
+  | grep -F 'In factory mode (`FACTORY_MODE=on`' | grep -F 'minimalScope' >/dev/null && echo yes || echo no)" "the minimal-scope paragraph's factory-mode sentence"
 fi
 
 # ---------------------------------------------------------------- MA-DISM1
@@ -827,7 +827,7 @@ ma_part_has() {
   local part="$1" what="$2"; shift 2
   local lines w ok=yes
   lines=$(printf '%s\n' "$part" | grep -F 'In factory mode (`FACTORY_MODE=on`')
-  for w in "$@"; do printf '%s' "$lines" | grep -qF -- "$w" || ok=no; done
+  for w in "$@"; do printf '%s' "$lines" | grep -F -- "$w" >/dev/null || ok=no; done
   e2e_expect_equal yes "$ok" "$what: a factory-mode sentence naming $*"
 }
 ma_part_has "$(ma_part 'Then check out the PR branch' '**Agent(Explore)**')" "the checkout" 'gh pr checkout' 'not run'
@@ -836,7 +836,7 @@ ma_part_has "$(ma_part '8. **Reply' '9. **Post resolution')" "step 8, the replie
 ma_part_has "$(ma_part '9. **Post resolution' '10. **Update the PR body')" "step 9, the resolution comment" 'ADDRESS_FACTORY_RESOLUTION_BLOCK' 'out/resolution.md' 'RESOLUTION_CYCLE'
 ma_part_has "$(ma_part '10. **Update the PR body' '11. **TaskList')" "step 10, the body" 'gh pr edit' 'not run'
 ma_part_has "$(ma_part '12. **Conditional re-request' 'Display summary')" "step 12, the re-request" '--add-reviewer' 'not run'
-e2e_expect_equal yes "$(ma_part '## Phase 1: EXPLORE' 'Then check out the PR branch' | grep -F 'factory job ' | grep -qi 'stop' && echo yes || echo no)" "Phase 1: the stop rule for a factory job line"
+e2e_expect_equal yes "$(ma_part '## Phase 1: EXPLORE' 'Then check out the PR branch' | grep -F 'factory job ' | grep -i 'stop' >/dev/null && echo yes || echo no)" "Phase 1: the stop rule for a factory job line"
 e2e_describe "the new blocks sit in steps 8 and 9 and are fenced"
 for MA_B in ADDRESS_FACTORY_REPLIES_BLOCK ADDRESS_FACTORY_RESOLUTION_BLOCK; do
   e2e_expect_equal 1 "$(grep -c "^ *# ${MA_B}_BEGIN\$" "$E2E_PLUGIN_DIR/$MA_MD")" "$MA_B has one BEGIN line"
