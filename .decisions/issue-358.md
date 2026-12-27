@@ -967,6 +967,23 @@ artifacts:
   escalation_field: options
   outcome: Keep both rules as built
   question_id: q-20261227T131819Z-7cf22c
+- type: escalation-asked
+  captured_at: '2026-12-27T13:39:17Z'
+  question_id: q-20261227T133916Z-db506c
+  blocking: soft
+  class: permission
+  command: flow:start
+  situation:
+  - 'PR #389 body update (probe runs done'
+  - final test counts
+  - the symlink and push-limit decision
+  - the unchecked closing-reference limit) and a round-4 P3 listing comment are drafted
+    in the scratchpad.
+- type: escalation-resolved
+  captured_at: '2026-12-27T14:32:06Z'
+  escalation_field: options
+  outcome: Post both as shown
+  question_id: q-20261227T133916Z-db506c
 ---
 
 ## Design
