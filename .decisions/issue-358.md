@@ -989,6 +989,33 @@ artifacts:
   goal_id: issue-358
   result: active
   reason: resumed after review and probe runs
+- type: goal-evaluation
+  captured_at: '2026-12-27T16:03:41Z'
+  goal_id: issue-358
+  result: active
+  evidence_bundle: .flow/runs/2026-12-15T102456Z-issue-358
+  failures: none
+- type: escalation-asked
+  captured_at: '2026-12-27T16:03:42Z'
+  question_id: q-20261227T160341Z-004778
+  blocking: 'yes'
+  class: permission
+  command: flow:goal
+  situation:
+  - 'Goal issue-358: all 24 verification commands exit 0 at 6c352dbb (AC11 after CI
+    finished); CI on 16b02ba9 is green. One non-goal is not met as worded: it allows
+    one P15 run'
+  - one GitHub-write run and on
+- type: goal-evaluation
+  captured_at: '2026-12-27T17:13:45Z'
+  goal_id: issue-358
+  result: achieved
+  reason: user confirmed after all 24 checks passed
+- type: escalation-resolved
+  captured_at: '2026-12-27T17:13:53Z'
+  escalation_field: options
+  outcome: Confirm achieved
+  question_id: q-20261227T160341Z-004778
 ---
 
 ## Design

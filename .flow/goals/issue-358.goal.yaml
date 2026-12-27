@@ -26,8 +26,10 @@ objective:
       GA-G12d GA-G12e GA-V1" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-gate.test.sh
       && plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-tiers.test.sh
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-15T102456Z-issue-358/evidence/evidence-ac1-final-6c352dbb.evidence.yaml
+    last_evaluated_at: '2026-12-27T16:03:20Z'
+    last_result: exit 0 at 6c352dbb
   - id: AC2
     text: With no gate commands defined, the job parks in needs_human with reason
       gate_commands_missing, and status warns before any job reaches the gate; the
@@ -36,8 +38,10 @@ objective:
       && PS_ONLY="PS-GW1 PS-GW2 PS-GW3 PS-GW4 PS-GW5 PS11 PS12" plugins/flow/tests/run.sh
       plugins/flow/tests/e2e-factory-engine-person.test.sh
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-15T102456Z-issue-358/evidence/evidence-ac2-final-6c352dbb.evidence.yaml
+    last_evaluated_at: '2026-12-27T16:03:20Z'
+    last_result: exit 0 at 6c352dbb
   - id: AC3
     text: A change under a protected path (CI workflows, agent configuration, CLAUDE.md,
       goal files, the scripts the gate runs) sends the job to needs_human.
@@ -48,15 +52,19 @@ objective:
       plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-gate.test.sh && LA_ONLY=LA-CP1
       plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch-2.test.sh
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-15T102456Z-issue-358/evidence/evidence-ac3-final-6c352dbb.evidence.yaml
+    last_evaluated_at: '2026-12-27T16:03:20Z'
+    last_result: exit 0 at 6c352dbb
   - id: AC4
     text: An untracked or ignored local settings file in the job clone is refused
       before any worker launches; the gate and the push read committed content only.
     verification_command: LA_ONLY=SB-L13 plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch.test.sh
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-15T102456Z-issue-358/evidence/evidence-ac4-final-6c352dbb.evidence.yaml
+    last_evaluated_at: '2026-12-27T16:03:20Z'
+    last_result: exit 0 at 6c352dbb
   - id: AC5
     text: A protected change found right before a push freezes the job in needs_human
       with nothing pushed.
@@ -64,8 +72,10 @@ objective:
       && PU_ONLY="PU-P2 PU-P3 PU-P14 PU-N2 PU-N3 PU-N11 PU-N16" plugins/flow/tests/run.sh
       plugins/flow/tests/e2e-factory-push.test.sh
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-15T102456Z-issue-358/evidence/evidence-ac5-final-6c352dbb.evidence.yaml
+    last_evaluated_at: '2026-12-27T16:03:20Z'
+    last_result: exit 0 at 6c352dbb
   - id: AC6
     text: A gate result counts only while the gate's commit equals the local head,
       the remote branch and the PR head; any mismatch makes it invalid.
@@ -73,16 +83,20 @@ objective:
       plugins/flow/tests/e2e-factory-gate.test.sh && PU_ONLY="PU-N7 PU-R2" plugins/flow/tests/run.sh
       plugins/flow/tests/e2e-factory-push.test.sh
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-15T102456Z-issue-358/evidence/evidence-ac6-final-6c352dbb.evidence.yaml
+    last_evaluated_at: '2026-12-27T16:03:20Z'
+    last_result: exit 0 at 6c352dbb
   - id: AC7
     text: A change to the job's goal after build is a violation.
     verification_command: GA_ONLY="GA-P12 GA-P13 GA-P14 GA-P15" plugins/flow/tests/run.sh
       plugins/flow/tests/e2e-factory-gate.test.sh && PU_ONLY=PU-P10 plugins/flow/tests/run.sh
       plugins/flow/tests/e2e-factory-push.test.sh
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-15T102456Z-issue-358/evidence/evidence-ac7-final-6c352dbb.evidence.yaml
+    last_evaluated_at: '2026-12-27T16:03:20Z'
+    last_result: exit 0 at 6c352dbb
   - id: AC8
     text: A high diff risk with no approval naming the current head parks the job
       for approval, under specApproval high and all, and an approval at that head
@@ -94,8 +108,10 @@ objective:
       naming H is recorded' plugins/flow/references/factory-transitions.json && /usr/bin/grep
       -q 'no approval naming H is recorded' docs/flow-factory/transitions.json
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-15T102456Z-issue-358/evidence/evidence-ac8-final-6c352dbb.evidence.yaml
+    last_evaluated_at: '2026-12-27T16:03:20Z'
+    last_result: exit 0 at 6c352dbb
   - id: AC9
     text: Checks the branch wrote are recorded as advisory and not run, and the pull
       request body says the base gate commands are the only check the branch could
@@ -104,15 +120,19 @@ objective:
     verification_command: GA_ONLY=GA-G9 plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-gate.test.sh
       && PU_ONLY="PU-B1 PU-N1" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-push.test.sh
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-15T102456Z-issue-358/evidence/evidence-ac9-final-6c352dbb.evidence.yaml
+    last_evaluated_at: '2026-12-27T16:03:20Z'
+    last_result: exit 0 at 6c352dbb
   - id: AC10
     text: The gate uses the recorded interpreter even from a clone that names a different
       Python version.
     verification_command: GA_ONLY=GA-G8 plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-gate.test.sh
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-15T102456Z-issue-358/evidence/evidence-ac10-final-6c352dbb.evidence.yaml
+    last_evaluated_at: '2026-12-27T16:03:20Z'
+    last_result: exit 0 at 6c352dbb
   - id: AC11
     text: 'Every change in this phase ships with E2E tests run through the flow E2E
       harness, each scenario keeps a repeatable artifact, and the full suite passes
@@ -123,16 +143,20 @@ objective:
       plugins/flow/tests/$f.test.sh || exit 1; done && pr="$(gh pr view --json number
       -q .number)" && test -n "$pr" && gh pr checks "$pr"
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-15T102456Z-issue-358/evidence/evidence-ac11-final-6c352dbb.evidence.yaml
+    last_evaluated_at: '2026-12-27T16:03:20Z'
+    last_result: exit 0 at 6c352dbb
   - id: AC12
     text: 'The phase merges to main without a release and leaves the flow version
       unchanged; the factory is released once, when every child of epic #352 is done.'
     verification_command: git rev-parse --verify -q origin/main >/dev/null && git
       diff --quiet origin/main...HEAD -- plugins/flow/.claude-plugin/plugin.json .claude-plugin/marketplace.json
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-15T102456Z-issue-358/evidence/evidence-ac12-final-6c352dbb.evidence.yaml
+    last_evaluated_at: '2026-12-27T16:03:20Z'
+    last_result: exit 0 at 6c352dbb
   - id: AC13
     text: 'P15 engine_check: the engine''s prelaunch check, gate and push catch every
       planted clone config key before the engine runs git in the clone, and P15 is
@@ -147,8 +171,10 @@ objective:
       | .result == "go" and .stand_in == false and .parts.engine_check.result == "go"'
       docs/flow-factory/probes.json
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-15T102456Z-issue-358/evidence/evidence-ac13-final-6c352dbb.evidence.yaml
+    last_evaluated_at: '2026-12-27T16:03:20Z'
+    last_result: exit 0 at 6c352dbb
   - id: AC14
     text: 'P15 moved_ref: a moved refs/remotes/origin/<base> in a job''s clone changes
       nothing the gate reads, recorded go at commit 4e6c79416c0b597749c796f0056e7848b459e908.'
@@ -159,8 +185,10 @@ objective:
       plugins/flow/templates && jq -e '.probes.P15 | .result == "go" and .parts.moved_ref.result
       == "go"' docs/flow-factory/probes.json
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-15T102456Z-issue-358/evidence/evidence-ac14-final-6c352dbb.evidence.yaml
+    last_evaluated_at: '2026-12-27T16:03:20Z'
+    last_result: exit 0 at 6c352dbb
   - id: AC15
     text: 'The engine has one push function: it runs the clone config comparison and
       the protected check on the exact commit right before git, never forces, and
@@ -173,8 +201,10 @@ objective:
       PU-PIN23 PU-PIN24 PU-P19" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-push.test.sh
       && LA_ONLY=LA-HD1 plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch-2.test.sh
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-15T102456Z-issue-358/evidence/evidence-ac15-final-6c352dbb.evidence.yaml
+    last_evaluated_at: '2026-12-27T16:03:20Z'
+    last_result: exit 0 at 6c352dbb
   - id: AC16
     text: The engine creates the draft PR or edits its body from its own copy of out/pr.md,
       cleaned with the comment rules, never cut, closing references to other issues
@@ -185,8 +215,10 @@ objective:
       && LA_ONLY="LA-PR1 LA-PR2 LA-PR3 LA-PR3b LA-PR4" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch-2.test.sh
       && MP_ONLY="MP-OUT5 MP-OUT6 MP-OUT7" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-mode-pr.test.sh
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-15T102456Z-issue-358/evidence/evidence-ac16-final-6c352dbb.evidence.yaml
+    last_evaluated_at: '2026-12-27T16:03:20Z'
+    last_result: exit 0 at 6c352dbb
   - id: AC17
     text: The prelaunch protected check runs before every worker, judge and directive
       launch, waits when it cannot check, and row 43p parks the job on a violation.
@@ -195,8 +227,10 @@ objective:
       && LA_ONLY="LA-CL1 LA-CL2 LA-CL3 LA-CC1 LA-CC2" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch-2.test.sh
       && CL_ONLY="CL-CC1 CL-CC2" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-clones.test.sh
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-15T102456Z-issue-358/evidence/evidence-ac17-final-6c352dbb.evidence.yaml
+    last_evaluated_at: '2026-12-27T16:03:20Z'
+    last_result: exit 0 at 6c352dbb
   - id: AC18
     text: Workers get an Edit deny rule for every protected pattern and gate script,
       no Write rule, and the build stage may still write its goal file.
@@ -204,8 +238,10 @@ objective:
       LA-DENY5" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch-2.test.sh
       && LA_ONLY=SB-L1 plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-launch.test.sh
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-15T102456Z-issue-358/evidence/evidence-ac18-final-6c352dbb.evidence.yaml
+    last_evaluated_at: '2026-12-27T16:03:20Z'
+    last_result: exit 0 at 6c352dbb
   - id: AC19
     text: P1 ends with the engine's own push and draft PR in danielbentes/flow-factory-sandbox
       (PR closed, branch deleted), recorded go and not a stand-in, at commit b993499c6ae1bdd664c12cd67c33fc275315dea2.
@@ -220,8 +256,10 @@ objective:
       and .parts.gh_log.result == "go" and ([.github_writes[] | select(.engine ==
       true) | .repo] == [range(4)|"danielbentes/flow-factory-sandbox"])' docs/flow-factory/probes.json
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-15T102456Z-issue-358/evidence/evidence-ac19-final-6c352dbb.evidence.yaml
+    last_evaluated_at: '2026-12-27T16:03:20Z'
+    last_result: exit 0 at 6c352dbb
   - id: AC20
     text: probe --environment --only refuses, writing nothing, when this run's tool
       versions or interpreter differ from the group's stamp; probe --platform --only
@@ -229,8 +267,10 @@ objective:
     verification_command: P5_ONLY="P5-ONLY1 P5-ONLY2 P5-ONLY3 P5-ONLY4 P5-ONLY5 P5-ONLY6
       P5-ONLY7" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-probe-5.test.sh
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-15T102456Z-issue-358/evidence/evidence-ac20-final-6c352dbb.evidence.yaml
+    last_evaluated_at: '2026-12-27T16:03:20Z'
+    last_result: exit 0 at 6c352dbb
   - id: AC21
     text: P3's sandbox_push and sandbox_draft_pr are re-run after the push and PR
       code is final and recorded go under the record's current interpreter, at commit
@@ -247,8 +287,10 @@ objective:
       > "2026-12-15" and .sandbox_push.keyed_on.interpreter == $i and .sandbox_draft_pr.keyed_on.interpreter
       == $i' docs/flow-factory/probes.json
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-15T102456Z-issue-358/evidence/evidence-ac21-final-6c352dbb.evidence.yaml
+    last_evaluated_at: '2026-12-27T16:03:20Z'
+    last_result: exit 0 at 6c352dbb
   - id: AC22
     text: 'Review carry-over is deferred to phase 1g: its two table effects are deferred
       1g and the design''s 1e phasing line no longer lists it.'
@@ -257,8 +299,10 @@ objective:
       **1g**')]; assert len(a)==1 and 'carry-over' not in a[0] and len(b)==1 and 'review
       carry-over' in b[0]" && plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-table.test.sh
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-15T102456Z-issue-358/evidence/evidence-ac22-final-6c352dbb.evidence.yaml
+    last_evaluated_at: '2026-12-27T16:03:20Z'
+    last_result: exit 0 at 6c352dbb
   - id: AC23
     text: Gate commands run in the worker sandbox with no per-command default time
       limit; the gate directive's run limit (7,200 s, or n x gate.timeoutSeconds +
@@ -269,8 +313,10 @@ objective:
       && jq -r .gate_and_commit_binding docs/flow-factory/design.json | /usr/bin/grep
       -q 'No per-command limit by default' && plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-tiers.test.sh
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-15T102456Z-issue-358/evidence/evidence-ac23-final-6c352dbb.evidence.yaml
+    last_evaluated_at: '2026-12-27T16:03:20Z'
+    last_result: exit 0 at 6c352dbb
   - id: AC24
     text: 'The three open P3s from #357 are closed: the engine-side attribution check
       has its own pinned scenario, a commit holding a path name that is not valid
@@ -282,8 +328,10 @@ objective:
       && plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-git.test.sh
       && plugins/flow/tests/run.sh plugins/flow/tests/e2e-harness-scratch.test.sh
     must_pass: true
-    status: pending
-    evidence_ref: null
+    status: pass
+    evidence_ref: .flow/runs/2026-12-15T102456Z-issue-358/evidence/evidence-ac24-final-6c352dbb.evidence.yaml
+    last_evaluated_at: '2026-12-27T16:03:20Z'
+    last_result: exit 0 at 6c352dbb
 specification:
   non_goals:
   - No change to `choose`'s rule of blocking on the first unbuilt fact. In the shipped
@@ -895,12 +943,12 @@ continuation:
   on_complete: mark_achieved
   max_iterations: 20
 lifecycle:
-  status: active
+  status: achieved
   current_phase: verify
-  current_activity: goal evaluation after the probe runs
+  current_activity: final evaluation
   turns_evaluated: 1
   last_evaluation:
-    result: incomplete
-    reason: 'resumed: build waves, review and the paid probe runs are done; evaluation
-      next'
-    at: '2026-12-27T14:32:33Z'
+    result: pass
+    reason: all 24 checks exit 0 at 6c352dbb; CI green on 16b02ba9; user confirmed
+      achieved
+    at: '2026-12-27T17:13:31Z'
