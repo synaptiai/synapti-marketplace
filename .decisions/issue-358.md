@@ -952,6 +952,21 @@ artifacts:
   - writing only spend.cap_usd=55 in the main checkout's factory record
   - then runs P1
   question_id: q-20261227T095143Z-b7ad0f
+- type: escalation-asked
+  captured_at: '2026-12-27T13:18:20Z'
+  question_id: q-20261227T131819Z-7cf22c
+  blocking: soft
+  class: decision
+  command: flow:start
+  situation:
+  - 'Two rules were set during review fixes without asking: (1) a branch that adds
+    or changes a symlink reaching outside the repository is a protected finding'
+  - so the job stops for a person (needs_human);
+- type: escalation-resolved
+  captured_at: '2026-12-27T13:37:54Z'
+  escalation_field: options
+  outcome: Keep both rules as built
+  question_id: q-20261227T131819Z-7cf22c
 ---
 
 ## Design
