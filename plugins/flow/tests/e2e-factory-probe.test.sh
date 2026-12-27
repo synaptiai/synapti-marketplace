@@ -437,7 +437,8 @@ FP_S21=$(env -u GH_REPO -u GIT_DIR -u GIT_WORK_TREE -u GIT_CONFIG_PARAMETERS -u 
   python3 - "$E2E_ACTIVE_PLUGIN/bin/_flow_factory.py" "$(command -v git)" "$E2E_DIR" "$E2E_REPO" <<'PY'
 import importlib.util, json, os, subprocess, sys
 module, git, top, repo = sys.argv[1:5]
-# Source: docs/flow-factory/evidence/P1-9/pr/calls.jsonl lines 82, 83 and 87,
+# Source: docs/flow-factory/evidence/P1-9/pr/calls.jsonl as of commit 85465db5
+# (the P1-10 export removed the folder), lines 82, 83 and 87,
 # the "argv" list of each copied verbatim (line 88 is the same as line 87).
 # The log's argv starts with the tool's name, git, which the shim is not
 # given, so it is dropped below.

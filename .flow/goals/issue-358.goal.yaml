@@ -206,12 +206,12 @@ objective:
     evidence_ref: null
   - id: AC19
     text: P1 ends with the engine's own push and draft PR in danielbentes/flow-factory-sandbox
-      (PR closed, branch deleted), recorded go and not a stand-in, at commit C1_UNSET.
+      (PR closed, branch deleted), recorded go and not a stand-in, at commit b993499c6ae1bdd664c12cd67c33fc275315dea2.
     verification_command: P5_ONLY="P5-1a P5-1b P5-1c P5-1d P5-1e P5-1f P5-1g P5-1h
       P5-1i P5-1j" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-probe-5.test.sh
-      && git diff --quiet C1_UNSET HEAD -- plugins/flow/bin plugins/flow/commands
+      && git diff --quiet b993499c6ae1bdd664c12cd67c33fc275315dea2 HEAD -- plugins/flow/bin plugins/flow/commands
       plugins/flow/hooks plugins/flow/skills plugins/flow/templates && t=$(for d in
-      bin commands hooks skills templates; do git rev-parse C1_UNSET:plugins/flow/$d;
+      bin commands hooks skills templates; do git rev-parse b993499c6ae1bdd664c12cd67c33fc275315dea2:plugins/flow/$d;
       done | shasum -a 256 | cut -c1-64) && e=$(jq -r .probes.P1.evidence docs/flow-factory/probes.json)
       && jq -e --arg t "$t" '.plugin_tree == $t' "$e/facts.json" && jq -e '.probes.P1
       | .result == "go" and .stand_in == false and .parts.engine_pr.result == "go"
