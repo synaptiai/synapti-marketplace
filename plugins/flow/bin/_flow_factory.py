@@ -7068,14 +7068,24 @@ def p1_issue_md():
 
 
 def p1_review_inputs(io, head, base):
-    """in/review-context.env and in/pr-feedback.md for pull request 1 at
-    head (the HEAD after the start run) over base (the initial commit)."""
+    """in/review-context.env, in/review-route.env and in/pr-feedback.md for
+    pull request 1 at head (the HEAD after the start run) over base (the
+    initial commit). The cycles are 1, the least the engine writes (the
+    review's post block refuses 0); the route is the medium one at head,
+    since a review in factory mode stops without a route file."""
     import _flow_factory_text as ftext
     env = (("PR_NUM", "1"), ("PR_HEAD_OID", head), ("PR_BASE_REF", "main"), ("PR_BASE_OID", base),
-           ("LINKED_ISSUE", str(P1_ISSUE)), ("REVIEW_MODE", "self"), ("REVIEW_CYCLE", "0"), ("ROUTE_CYCLE", "1"),
-           ("MARKER_CYCLE", "0"), ("RESOLUTION_CYCLE", "0"))
+           ("LINKED_ISSUE", str(P1_ISSUE)), ("REVIEW_MODE", "self"), ("REVIEW_CYCLE", "1"), ("ROUTE_CYCLE", "1"),
+           ("MARKER_CYCLE", "1"), ("RESOLUTION_CYCLE", "1"))
     with open(os.path.join(io, "in", "review-context.env"), "w", encoding="utf-8") as f:
         f.write("".join(f"{k}={v}\n" for k, v in env))
+    route = (("ROUTE_RISK", "medium"), ("ROUTE_SURFACES", ""), ("ROUTE_CATEGORIES", ""),
+             ("MODEL_CODE_REVIEWER", "sonnet"), ("MODEL_CONVENTION_CHECKER", "sonnet"), ("MODEL_TEST_RUNNER", "sonnet"),
+             ("MODEL_ERROR_HANDLER_INSPECTOR", "sonnet"), ("MODEL_SECURITY_REVIEWER", "sonnet"),
+             ("MODEL_INTEGRATION_VERIFIER", "sonnet"), ("MODEL_FINDING_CRITIC", "sonnet"), ("SECURITY_RUNS", "1"),
+             ("INTEGRATION", "off"), ("CRITIC", "off"), ("ROUTE_HEAD", head), ("ROUTE_BASIS", "gate_record"))
+    with open(os.path.join(io, "in", "review-route.env"), "w", encoding="utf-8") as f:
+        f.write("".join(f"{k}={v}\n" for k, v in route))
     lines = [f"<!-- factory-pr-feedback pr=1 head={head} -->",
              f"### review {P1_PR_FEEDBACK_ID} by @{P1_GH_FIXTURES['api user']['login']} at 2026-12-04T00:00:00Z"]
     lines += ftext._fence(f"ITEM id={P1_PR_FEEDBACK_ID}", ftext._quote(P1_PR_FEEDBACK), prefix="UNTRUSTED_PR")

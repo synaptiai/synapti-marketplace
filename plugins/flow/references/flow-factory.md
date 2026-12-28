@@ -95,6 +95,7 @@ resume, `rewrite_in` (`bin/_flow_factory_launch.py`) makes `<io_dir>/in/` hold e
 | `in/stage-feedback.md` | `write_stage_feedback` (`bin/_flow_factory_launch.py`) at a relaunch while the stage's commits would fail `commit_attribution` or `stage_committed` (see *What the worker is told after a failed commit check*) | the fresh spec, build and open_pr prompts and the factory mode of the resolve, address, review, start and pr commands, which say to read it first; the resume prompt's feedback line |
 | `in/snapshot.md` | `snapshot_note` (`bin/_flow_factory_launch.py`) at a fresh launch whose directive names a snapshot ref (the launch's own snapshot of a dirty tree, or the job's last snapshot for a row 39d or 39ld relaunch): one line naming the ref; a fresh launch with no ref removes it, and a resume keeps the note of the fresh launch it continues. The stage prompt never names the ref: a fresh prompt is the template and nothing after its slash command | start.md (the factory-mode sentence after the `in/issue.md` one), address.md (Phase 1's checkout step), resolve.md (the factory-mode mode line) and the spec prompt (`templates/factory/spec.prompt.md`, step 1), which read it when it exists |
 | `in/review-context.env` | phase 1f (no engine writer in phase 1d; tests and the P1 probe write it by hand) | review.md: the PR context `!` fence (PR facts, linked issue, goal path, the exceptions base, Previous Reviews, Diff Files), `PREVIOUS_CYCLES_BLOCK` (cycles), `REVIEW_CHECKOUT_BLOCK` (`PR_HEAD_OID`), `REVIEW_MODE_BLOCK`, `REVIEW_CYCLE_MANIFEST_BLOCK` (`LINKED_ISSUE`); address.md: the Phase 1 `!` fence (PR facts, exceptions base), the Review Cycle `!` fence, `FINDING_DISMISSED_BLOCK` and `DISPUTED_ARRAY_BLOCK` (`LINKED_ISSUE`); `flow-pr-linked-issue.sh --linked-issue` is called by review.md's PR context fence and `REVIEW_CYCLE_MANIFEST_BLOCK`, and by address.md's `FINDING_DISMISSED_BLOCK` and `DISPUTED_ARRAY_BLOCK` |
+| `in/review-route.env` | phase 1f (the engine writes it before each review launch once its launch writer lands; tests and the P1 probe write it by hand) | review.md: `REVIEW_ROUTE_BLOCK` (the dispatch plan: each reviewer's model, the `security-reviewer` runs, `integration-verifier`, the critic) and the factory branch of the `GROUNDING_CRITIC` fence (`CRITIC`) |
 | `in/pr-feedback.md` | phase 1f (no engine writer in phase 1d; tests and the P1 probe write it by hand) | review.md: the PR context `!` fence (header check, Previous Reviews); address.md: the Phase 1 `!` fence (header check, the item rows, Review-Cycle Findings), `STILL_APPLIES_BLOCK` (an inline item by id); feedback-resolution's Collect fence (header check, then the file) |
 | `in/conflict-answers.md` | phase 1g (no engine writer in phase 1d; tests write it by hand) | resolve.md's `RESOLVE_FACTORY_ANSWER` block, which resolve.md's Phase 2 and Phase 3 and merge-conflict-resolution's pointer before *Resolve Each Hunk* run before any question |
 
@@ -139,6 +140,38 @@ The base and the linked issue reach the helper scripts only as flags, passed by 
 a fence after its mode call printed `on`: `flow-review-exceptions.sh --base-oid <oid> --base-ref
 <name>` and `flow-pr-linked-issue.sh --linked-issue <n>`. Neither script reads these values from the
 environment.
+
+### in/review-route.env
+
+UTF-8, LF ends, one `KEY=value` line per key, no quoting, no blank lines and no comments: the route
+the engine computed for the review of one head (phase 1f). The keys, in this order, each with the only
+shape a reader keeps:
+
+| Key | Shape | Meaning |
+|---|---|---|
+| `ROUTE_RISK` | `low`, `medium` or `high` | the risk level, which the models follow |
+| `ROUTE_SURFACES` | `^([a-z:-]+(,[a-z:-]+)*)?$` | the surfaces, `ui` and `security`, comma-separated; empty for none |
+| `ROUTE_CATEGORIES` | `^([a-z:-]+(,[a-z:-]+)*)?$` | the diff categories that hit, one that could not be read written `<name>:unavailable`; empty for none |
+| `MODEL_CODE_REVIEWER` | `haiku`, `sonnet`, `opus`, `fable` or `inherit` | the model of each `code-reviewer` dispatch; `inherit` passes none |
+| `MODEL_CONVENTION_CHECKER` | `haiku`, `sonnet`, `opus`, `fable` or `inherit` | the model of each `convention-checker` dispatch; `inherit` passes none |
+| `MODEL_TEST_RUNNER` | `haiku`, `sonnet`, `opus`, `fable` or `inherit` | the model of each `test-runner` dispatch; `inherit` passes none |
+| `MODEL_ERROR_HANDLER_INSPECTOR` | `haiku`, `sonnet`, `opus`, `fable` or `inherit` | the model of each `error-handler-inspector` dispatch; `inherit` passes none |
+| `MODEL_SECURITY_REVIEWER` | `haiku`, `sonnet`, `opus`, `fable` or `inherit` | the model of each `security-reviewer` dispatch; `inherit` passes none |
+| `MODEL_INTEGRATION_VERIFIER` | `haiku`, `sonnet`, `opus`, `fable` or `inherit` | the model of each `integration-verifier` dispatch; `inherit` passes none |
+| `MODEL_FINDING_CRITIC` | `haiku`, `sonnet`, `opus`, `fable` or `inherit` | the model of each `finding-critic` dispatch; `inherit` passes none |
+| `SECURITY_RUNS` | `1` or `2` | how many `security-reviewer` dispatches run |
+| `INTEGRATION` | `on` or `off` | whether `integration-verifier` is dispatched |
+| `CRITIC` | `on` or `off` | whether the grounding critic runs |
+| `ROUTE_HEAD` | `^[0-9a-f]{40}([0-9a-f]{24})?$` | the head the route is for |
+| `ROUTE_BASIS` | `gate_record` or `no_gate_record` | whether a gate record at that head gave the route, or none did and the route is the heaviest |
+
+**Reading it.** `REVIEW_ROUTE_BLOCK` reads the file with a `while IFS='=' read -r name value` loop
+and never `source`s or `eval`s it. Every key must be present with its shape, and `ROUTE_HEAD` must be
+both the `PR_HEAD_OID` of review-context.env and the clone's `HEAD`. Anything else prints
+`FACTORY_INPUT_MISSING=review-route.env` and the stop line, and the review stops; it never falls back
+to `PATH_B_MODEL`. The factory branch of the `GROUNDING_CRITIC` fence reads only `CRITIC`, and reads a
+missing file or a missing or misshapen value as `on`. A worker can rewrite the file inside its own
+stage, as it can every in/ file; removing it stops the review rather than making it lighter.
 
 ### in/pr-feedback.md
 
