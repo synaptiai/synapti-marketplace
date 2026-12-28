@@ -122,4 +122,37 @@ artifacts:
   - route in in/review-route.env
   - no PR body edit
   question_id: q-20261227T205339Z-4292f6
+- type: escalation-asked
+  captured_at: '2026-12-28T03:15:01Z'
+  question_id: q-20261228T031500Z-3ee836
+  blocking: 'yes'
+  class: permission
+  command: flow:start
+  situation:
+  - A macOS CI part is fixed by a test file's sorted position mod 17. With the name
+    e2e-factory-markers.test.sh
+  - two macOS parts come to about 77 and 67 minutes
+  - over the 60-minute job limit.
+- type: escalation-asked
+  captured_at: '2026-12-28T03:15:02Z'
+  question_id: q-20261228T031501Z-2a1453
+  blocking: 'no'
+  class: decision
+  command: flow:start
+  situation:
+  - The markers file is estimated at 30.4 Linux minutes
+  - 0.4 over the 30-minute bound
+  - on estimated rates.
+- type: escalation-resolved
+  captured_at: '2026-12-28T11:20:02Z'
+  escalation_field: options
+  outcome: Rename to e2e-factory-engine-markers.test.sh (no part known to be over
+    the limit)
+  question_id: q-20261228T031500Z-3ee836
+- type: escalation-resolved
+  captured_at: '2026-12-28T11:20:03Z'
+  escalation_field: options
+  outcome: Name the third file now in W0; create it only if the wave-5 measurement
+    is over the bound
+  question_id: q-20261228T031501Z-2a1453
 ---
