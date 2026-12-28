@@ -18,7 +18,7 @@ These are the results of the go/no-go probes for every platform behaviour the fa
 
 A probe recorded under other tool versions than its group's, or on another model, is out of date and has to be run again; `flow-factory.sh probe --verify-record` names each one. In this record it names P2, P4, P5, P10 and P16, recorded under older Claude Code, gh and git versions than their group's, which P1's run on 2026-12-27 restamped, and P13 and P14, which ran on 2.1.325 and were not run again. The engine re-runs the environment group itself when its tools change; after a Claude Code update, run the platform group again with `flow-factory.sh probe --platform`, and the GitHub write and interactive groups with `--github-write` and `--interactive`, before a phase depends on them.
 
-Model spend in the record is $34.69 of the $42 cap. A run that is killed reports no cost, so it is charged its whole budget limit; P5 kills its first session on purpose, so the figure is higher than what was spent. The interactive sessions run on the person's own Claude Code account and are not in the record.
+Model spend in the record is $48.691487 of the $55 cap. A run that is killed reports no cost, so it is charged its whole budget limit; P5 kills its first session on purpose, so the figure is higher than what was spent. The interactive sessions run on the person's own Claude Code account and are not in the record.
 
 ## What the writes check covers
 

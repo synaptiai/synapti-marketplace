@@ -110,8 +110,10 @@ Trust filter applied via jq's `index()` exact-match (no regex injection surface)
 
 ```bash
 PR_NUM=42
-# TRUST_LIST is a JSON array like ["OWNER","MEMBER","COLLABORATOR"], read by
-# the consumer from plugin settings.
+# TRUST_LIST is a JSON array like ["OWNER","MEMBER","COLLABORATOR"]. Each
+# consumer resolves it with its MARKERTRUST_GATE block: the first valid
+# merge.markerTrust.allowedAssociations of the local, project, user and
+# plugin settings files, else that default list.
 REVIEW_BODY=$(gh api --paginate "repos/$REPO/pulls/$PR_NUM/reviews" \
   | jq -s -r --argjson trust "$TRUST_LIST" \
       'add | [.[] | select((.author_association as $a | $trust | index($a)) and (.body | test("<!-- FLOW_REVIEW_CYCLE:[0-9]+ ")))] | last | .body // ""')
@@ -215,3 +217,4 @@ No open findings.
 
 - `commands/status.md` — Findings Ledger section in `/flow:status` output.
 - `commands/merge.md` — finding-ledger check in `/flow:merge`'s prerequisite gate (uses subset: ESCALATED non-empty, FINDINGS without matching RESOLVED).
+- `bin/_flow_factory_markers.py` — the factory engine (phase 1f): counts the latest engine-posted review and resolution markers as `/flow:merge` does (merge's extraction over the whole bodies and its multiset difference), and runs `commands/merge.md`'s own MARKERTRUST_GATE block from the engine's install to decide which markers `/flow:merge` would count.
