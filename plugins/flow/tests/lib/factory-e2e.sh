@@ -954,6 +954,84 @@ fe_world_knob() {
   _fe_world "fe_world_knob $*" --arg k "$1" --argjson v "$2" '.knobs[$k] = $v'
 }
 
+# The marker helpers below (plan 1f W1-3) add or change a review, a PR
+# conversation comment or an inline comment of PR <pr>. A new item gets the
+# world's next id (next_id, raised past every comment, review and inline id,
+# as the stub numbers what it stores), is stamped with the world's now (else
+# 2026-11-16T00:00:00Z), and its id is left in FE_WORLD_LAST_ID; like the
+# other helpers they print nothing, so call them outside $(...).
+_FE_WORLD_ID_DEFS='
+def next_item_id: ([(.next_id // 1)] + [(.comments // {})[][]?.id + 1] + [(.reviews // {})[][]?.id + 1]
+                   + [(.inline // {})[][]?.id + 1]) | max;
+def stamp: (.now // "2026-11-16T00:00:00Z");
+'
+_fe_world_next_id() {
+  FE_WORLD_LAST_ID=$(jq "$_FE_WORLD_ID_DEFS"'next_item_id' "$FE_WORLD" 2>/dev/null) || FE_WORLD_LAST_ID=""
+}
+
+# fe_world_review <pr> <login> <body> — a COMMENTED review of PR <pr> by
+# <login>.
+fe_world_review() {
+  _fe_world_next_id
+  _fe_world "fe_world_review $1 $2" --arg n "$1" --arg a "$2" --arg b "$3" "$_FE_WORLD_ID_DEFS"'
+    next_item_id as $id
+    | .reviews[$n] = ((.reviews[$n] // []) + [{id: $id, author: {login: $a, type: "User"}, body: $b,
+                                                state: "COMMENTED", submitted_at: stamp}])
+    | .next_id = $id + 1'
+}
+
+# fe_world_pr_comment <pr> <login> <body> — a conversation comment on PR <pr>
+# (kept with issue comments, under the PR number) by <login>.
+fe_world_pr_comment() {
+  _fe_world_next_id
+  _fe_world "fe_world_pr_comment $1 $2" --arg n "$1" --arg a "$2" --arg b "$3" "$_FE_WORLD_ID_DEFS"'
+    next_item_id as $id
+    | .comments[$n] = ((.comments[$n] // []) + [{id: $id, author: {login: $a, type: "User"}, created_at: stamp,
+                                                  updated_at: stamp, body: $b}])
+    | .next_id = $id + 1'
+}
+
+# fe_world_inline <pr> <login> <body> [path] [in_reply_to id] — an inline
+# review comment on PR <pr> by <login>, on <path> (default README.md), a
+# reply to the inline comment <in_reply_to id> when one is given.
+fe_world_inline() {
+  _fe_world_next_id
+  _fe_world "fe_world_inline $1 $2 ${4:-README.md} ${5:-}" --arg n "$1" --arg a "$2" --arg b "$3" \
+    --arg p "${4:-README.md}" --arg r "${5:-}" "$_FE_WORLD_ID_DEFS"'
+    next_item_id as $id
+    | .inline[$n] = ((.inline[$n] // []) + [{id: $id, author: {login: $a, type: "User"}, path: $p, body: $b,
+                                              in_reply_to_id: (if $r == "" then null else ($r | tonumber) end),
+                                              created_at: stamp, updated_at: stamp}])
+    | .next_id = $id + 1'
+}
+
+# fe_world_assoc <login> <association> — the author_association every
+# comment, review and inline comment by <login> is answered with (OWNER,
+# MEMBER, COLLABORATOR, CONTRIBUTOR, NONE and the rest). Without an entry
+# the engine login is OWNER and any other login NONE.
+fe_world_assoc() {
+  _fe_world "fe_world_assoc $*" --arg l "$1" --arg s "$2" '.associations[$l] = $s'
+}
+
+# fe_world_patch <review|comment|inline> <id> <body> — the stored body of
+# that item replaced, as an edit on GitHub would leave it (a person's edit;
+# the stub's own PUT and PATCH endpoints are the engine-side way).
+fe_world_patch() {
+  _fe_world "fe_world_patch $1 $2" --arg k "$1" --argjson id "$2" --arg b "$3" '
+    ({review: "reviews", comment: "comments", inline: "inline"})[$k] as $f
+    | if $f == null then error("fe_world_patch: unknown kind " + $k) else . end
+    | .[$f] |= ((. // {}) | map_values(map(if .id == $id then .body = $b else . end)))'
+}
+
+# fe_world_delete <review|comment|inline> <id> — that item removed from the
+# world (a review's stale case: GitHub's API deletes only pending reviews).
+fe_world_delete() {
+  _fe_world "fe_world_delete $1 $2" --arg k "$1" --argjson id "$2" '
+    ({review: "reviews", comment: "comments", inline: "inline"})[$k] as $f
+    | if $f == null then error("fe_world_delete: unknown kind " + $k) else . end
+    | .[$f] |= ((. // {}) | map_values(map(select(.id != $id))))'
+}
+
 # fe_world_posts — print every write the stub received, one JSON line each.
 fe_world_posts() {
   if [ -z "${FE_WORLD:-}" ] || [ ! -f "$FE_WORLD" ]; then
