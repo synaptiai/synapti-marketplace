@@ -87,6 +87,33 @@
 #        - bootstrap_settings ignores its at argument and reads the moved ref
 #        - protectedPaths is taken from the first file that has it, or the
 #          user list is dropped
+#   TR-AP (gate_settings' auth_paths, #359 design-step F-04; spec.md
+#        "Settings")
+#        - authPaths is read from the main checkout's local file
+#        - the first file with a list wins instead of the union, or the
+#          user's list comes first, or a repeat is kept
+#        - an authPaths entry with a shape protectedPaths refuses (a comma,
+#          a leading /, a trailing /, a .. segment), in either file, or a
+#          value that is not a list, is accepted
+#        - an unreadable result keeps an auth_paths list
+#   TR-RR (review_routing, #359 design-step F-05 and the answer Q1;
+#        spec.md "Settings" and the further mutant row "what can lighten
+#        the route")
+#        - review.routing is read from the project file, the main
+#          checkout's local file or a job clone's local file, or through
+#          cascade-resolve.sh's value mode (first source wins), so a
+#          branch-held file can lighten the route
+#        - a key the user file leaves out is not filled from the plugin's
+#          settings.json, or the defaults are written into the module
+#          instead of read from that file
+#        - a model name outside haiku, sonnet, opus, fable and inherit is
+#          passed through, or replaced with no warning
+#        - a user file that does not parse, a user settings path the
+#          cascade cannot give (it exits non-zero, or it ignores a
+#          FLOW_USER_SETTINGS that names a folder), or a review.routing that
+#          is not an object is read as no file, so the per-level defaults
+#          apply and can be lighter than what the user chose; every model
+#          must then be the plugin's strongest
 #
 # Every expected value is written out by hand from the design lines named in
 # each scenario's description; none comes from the module.
@@ -808,7 +835,7 @@ tr_gs_set() {
 
 _flow_test_begin "factory tiers: gate_settings is B's list then the user's, the larger timeout, never the local file (TR-GS1)"
 tr_start tr-gs1 "$(tr_gs_set '{"commands": ["exit 7"], "timeoutSeconds": 30}')"
-e2e_describe "E-03: B's project file lists [\"exit 7\"] with timeoutSeconds 30, the user file [\"exit 7\", \"true\"] with 60, the main checkout's local file [\"false\"] with 5 -> commands [\"exit 7\", \"true\"] (base then user, the later duplicate dropped, the local file not read), timeout 60 (the larger), no problem, blob the id of the file at B, and exactly the five keys of the interface contract"
+e2e_describe "E-03: B's project file lists [\"exit 7\"] with timeoutSeconds 30, the user file [\"exit 7\", \"true\"] with 60, the main checkout's local file [\"false\"] with 5 -> commands [\"exit 7\", \"true\"] (base then user, the later duplicate dropped, the local file not read), timeout 60 (the larger), no problem, blob the id of the file at B, and exactly the six keys of the interface contract (#358 E-03's five and #359 F-04's auth_paths)"
 tr_gs_user "$(tr_gs_set '{"commands": ["exit 7", "true"], "timeoutSeconds": 60}')"
 tr_gs_local "$(tr_gs_set '{"commands": ["false"], "timeoutSeconds": 5}')"
 TR_GS_BLOB=$(_fe_in_scratch git rev-parse refs/remotes/origin/main:.claude/settings.flow.json)
@@ -817,7 +844,7 @@ tr_gs "r = gs('gs1')
 print('gs1 keys=%s' % json.dumps(sorted(r)))"
 e2e_expect_line 'gs1 commands=["exit 7", "true"] timeout=60 protected=[] problem=None'
 e2e_expect_line "gs1 blob=$TR_GS_BLOB"
-e2e_expect_line 'gs1 keys=["blob", "commands", "problem", "protected_paths", "timeout_seconds"]'
+e2e_expect_line 'gs1 keys=["auth_paths", "blob", "commands", "problem", "protected_paths", "timeout_seconds"]'
 
 _flow_test_begin "factory tiers: gate_settings keeps B's list first and the larger timeout when B's is larger (TR-GS1b)"
 tr_start tr-gs1b "$(tr_gs_set '{"commands": ["a", "b"], "timeoutSeconds": 90}')"
@@ -933,3 +960,140 @@ e2e_describe "E-03 (union; no order given, so compared as a set): B's protectedP
 tr_gs_user '{"flow": {"factory": {"protectedPaths": ["b", "c/**"]}}}'
 tr_gs "gs('gs8')"
 e2e_expect_line 'gs8 commands=["x"] timeout=None protected=["a/**", "b", "c/**"] problem=None'
+
+# ---- gate_settings' auth_paths (#359 design-step F-04) --------------------
+# Expected values from F-04 ("flow.factory.authPaths ... read at B in the
+# main checkout as gate_settings reads protectedPaths, union with the user
+# file") and plan W1-2 (B's list first, then the user's, a later repeat
+# dropped; protectedPaths' shape rule). auth_paths is printed in its order.
+tr_ap() { tr_gs "r = gs('$1')
+print('$1 auth=%s' % json.dumps(r['auth_paths']))"; }
+
+_flow_test_begin "factory tiers: authPaths is B's list then the user's, never the local file (TR-AP1)"
+tr_start tr-ap1 '{"flow": {"factory": {"authPaths": ["svc/login/**"]}}}'
+e2e_describe "F-04: B's project file authPaths [svc/login/**], the user file [admin/**, svc/login/**], the main checkout's local file [zzz/**] -> auth_paths [svc/login/**, admin/**] in that order, problem None"
+tr_gs_user '{"flow": {"factory": {"authPaths": ["admin/**", "svc/login/**"]}}}'
+tr_gs_local '{"flow": {"factory": {"authPaths": ["zzz/**"]}}}'
+tr_ap ap1
+e2e_expect_line 'ap1 auth=["svc/login/**", "admin/**"]'
+e2e_expect_line 'ap1 commands=[] timeout=None protected=[] problem=None'
+
+_flow_test_begin "factory tiers: an authPaths entry protectedPaths would refuse makes the settings unreadable, in either file (TR-AP2)"
+tr_start tr-ap2 ''
+e2e_describe "F-04 and plan W1-2: B's authPaths holding, one per case, a,b / /x/** / x/ / a/../b, then a string instead of a list -> problem unreadable and auth_paths []; x/ in the user file only -> unreadable; svc/** at B -> read"
+TR_N=0
+for TR_V in '["a,b"]' '["/x/**"]' '["x/"]' '["a/../b"]' '"x/**"'; do
+  TR_N=$((TR_N + 1))
+  tr_gs_b "{\"flow\": {\"factory\": {\"gate\": {\"commands\": [\"x\"]}, \"authPaths\": $TR_V}}}"
+  tr_ap "ap2-$TR_N"
+  e2e_expect_line "ap2-$TR_N commands=[] timeout=None protected=[] problem=unreadable"
+  e2e_expect_line "ap2-$TR_N auth=[]"
+done
+tr_gs_b '{"flow": {"factory": {"gate": {"commands": ["x"]}, "authPaths": ["svc/**"]}}}'
+tr_ap ap2-ok
+e2e_expect_line 'ap2-ok auth=["svc/**"]'
+e2e_expect_line 'ap2-ok commands=["x"] timeout=None protected=[] problem=None'
+tr_gs_user '{"flow": {"factory": {"authPaths": ["x/"]}}}'
+tr_ap ap2-user
+e2e_expect_line 'ap2-user commands=[] timeout=None protected=[] problem=unreadable'
+e2e_expect_line 'ap2-user auth=[]'
+
+# ---- review_routing (#359 design-step F-05, the answer Q1) ----------------
+# rr(case) prints <case> <the result as sorted JSON>. Expected values: Q1's
+# plugin defaults (models.low haiku, models.medium sonnet, models.high opus,
+# strongest opus), F-05's rules for an unknown name and an unreadable file.
+read -r -d '' TR_RR_PRE <<'PY' || true
+import _flow_factory_jobs as jobs
+paths = jobs.resolve()
+def rr(case):
+    print('%s %s' % (case, json.dumps(R.review_routing(paths), sort_keys=True)))
+def user(text):
+    p = os.path.join(os.environ['HOME'], '.claude', 'settings.flow.json')
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    open(p, 'w').write(text)
+PY
+tr_rr() { tr_py "$TR_RR_PRE
+$1"; }
+TR_RR_DEFAULT='{"models": {"high": "opus", "low": "haiku", "medium": "sonnet"}, "strongest": "opus"}'
+TR_RR_HEAVY='{"models": {"high": "opus", "low": "opus", "medium": "opus"}, "strongest": "opus"}'
+
+_flow_test_begin "factory tiers: review.routing comes from the user file only, never the project, local or job clone file (TR-RR1)"
+tr_start tr-rr1 '{"review": {"routing": {"models": {"high": "haiku"}}}}'
+e2e_describe "F-05 (user file only) and spec.md's further mutant row: the project file at B and in the main checkout, and the main checkout's local file, set review.routing.models.high haiku, the user file sets nothing -> models.high opus (the plugin default); the same call with cwd a job clone whose .claude/settings.flow.local.json sets models.high haiku -> opus; then the user file sets models.medium opus -> medium opus, the rest the defaults"
+tr_gs_local '{"review": {"routing": {"models": {"high": "haiku"}}}}'
+tr_rr "rr('rr1-branch')
+clone = os.path.join(os.environ['E2E_DIR'], 'job-clone')
+os.makedirs(os.path.join(clone, '.claude'), exist_ok=True)
+import subprocess
+subprocess.run(['git', 'init', '-q', clone], check=True)
+open(os.path.join(clone, '.claude', 'settings.flow.local.json'), 'w').write('{\"review\": {\"routing\": {\"models\": {\"high\": \"haiku\"}}}}')
+os.chdir(clone)
+print('rr1 cwd %s' % (os.getcwd() == os.path.realpath(clone)))
+rr('rr1-clone')
+user('{\"review\": {\"routing\": {\"models\": {\"medium\": \"opus\"}}}}')
+rr('rr1-user')"
+e2e_expect_line "rr1-branch $TR_RR_DEFAULT"
+e2e_expect_line "rr1 cwd True"
+e2e_expect_line "rr1-clone $TR_RR_DEFAULT"
+e2e_expect_line 'rr1-user {"models": {"high": "opus", "low": "haiku", "medium": "opus"}, "strongest": "opus"}'
+e2e_expect_err_lacks "WARN review_routing"
+
+_flow_test_begin "factory tiers: with no user file review_routing gives the plugin defaults (TR-RR2)"
+tr_start tr-rr2 ''
+e2e_describe "Q1: no user file -> models low haiku, medium sonnet, high opus, strongest opus, and no warning"
+tr_rr "rr('rr2')"
+e2e_expect_line "rr2 $TR_RR_DEFAULT"
+e2e_expect_err_lacks "WARN review_routing"
+
+_flow_test_begin "factory tiers: a model name outside the five is the plugin default, with a warning (TR-RR3)"
+tr_start tr-rr3 ''
+e2e_describe "F-05: the user file sets models.low gpt -> models.low haiku and WARN review_routing_invalid key=models.low value=gpt on stderr; then strongest gpt-9 and models.high fable -> strongest opus with WARN key=strongest value=gpt-9, high fable kept (one of the five names)"
+tr_rr "user('{\"review\": {\"routing\": {\"models\": {\"low\": \"gpt\"}}}}')
+rr('rr3-low')"
+e2e_expect_line "rr3-low $TR_RR_DEFAULT"
+e2e_expect_err "WARN review_routing_invalid key=models.low value=gpt"
+tr_rr "user('{\"review\": {\"routing\": {\"models\": {\"high\": \"fable\"}, \"strongest\": \"gpt-9\"}}}')
+rr('rr3-strongest')"
+e2e_expect_line 'rr3-strongest {"models": {"high": "fable", "low": "haiku", "medium": "sonnet"}, "strongest": "opus"}'
+e2e_expect_err "WARN review_routing_invalid key=strongest value=gpt-9"
+
+_flow_test_begin "factory tiers: a user settings file that cannot be read gives every model the strongest (TR-RR4)"
+tr_start tr-rr4 ''
+e2e_describe "F-05: the user file is '{' (does not parse); FLOW_USER_SETTINGS names a folder; review.routing is a number (inferred: a file whose routing cannot be read is read as unreadable, the heavier choice); the plugin copy's cascade-resolve.sh exits 1 for --user-settings-path -> each: every model opus (the plugin's strongest) and WARN review_routing_unreadable on stderr"
+tr_rr "user('{')
+rr('rr4-json')"
+e2e_expect_line "rr4-json $TR_RR_HEAVY"
+e2e_expect_err "WARN review_routing_unreadable why="
+tr_rr "d = os.path.join(os.environ['E2E_DIR'], 'settings-folder')
+os.makedirs(d, exist_ok=True)
+os.environ['FLOW_USER_SETTINGS'] = d
+rr('rr4-folder')"
+e2e_expect_line "rr4-folder $TR_RR_HEAVY"
+e2e_expect_err "WARN review_routing_unreadable why="
+tr_rr "user('{\"review\": {\"routing\": 5}}')
+rr('rr4-type')"
+e2e_expect_line "rr4-type $TR_RR_HEAVY"
+e2e_expect_err "WARN review_routing_unreadable why="
+e2e_plugin_copy bin/cascade-resolve.sh '#!/usr/bin/env bash
+real="$(dirname "$0")/cascade-resolve-real.sh"
+case "${1:-}" in
+  --user-settings-path) "$real" "$@"; exit 1 ;;
+esac
+exec "$real" "$@"'
+cp "$E2E_PLUGIN_DIR/bin/cascade-resolve.sh" "$E2E_ACTIVE_PLUGIN/bin/cascade-resolve-real.sh" \
+  || _e2e_result fail "copied the real cascade-resolve.sh beside the stand-in"
+tr_rr "user('{\"review\": {\"routing\": {\"models\": {\"high\": \"haiku\"}}}}')
+rr('rr4-cascade')"
+e2e_expect_line "rr4-cascade $TR_RR_HEAVY"
+e2e_expect_err "WARN review_routing_unreadable why="
+
+_flow_test_begin "factory tiers: the defaults come from the plugin's settings.json (TR-RR5)"
+tr_start tr-rr5 ''
+e2e_describe "plan W1-2 (each missing key filled from the plugin's settings.json): a plugin copy whose settings.json sets review.routing models.low sonnet, no user file -> models.low sonnet; then a plugin copy whose settings.json has no review.routing -> every model opus with WARN review_routing_unreadable (inferred: with no default to fall back to, the heaviest)"
+e2e_plugin_copy settings.json "$(jq '.review.routing.models.low = "sonnet"' "$E2E_PLUGIN_DIR/settings.json")"
+tr_rr "rr('rr5-plugin')"
+e2e_expect_line 'rr5-plugin {"models": {"high": "opus", "low": "sonnet", "medium": "sonnet"}, "strongest": "opus"}'
+e2e_plugin_copy settings.json "$(jq 'del(.review.routing)' "$E2E_PLUGIN_DIR/settings.json")"
+tr_rr "rr('rr5-none')"
+e2e_expect_line "rr5-none $TR_RR_HEAVY"
+e2e_expect_err "WARN review_routing_unreadable why="

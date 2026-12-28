@@ -68,6 +68,17 @@
 #      refuses, or the descriptions still call bootstrap the one view-B
 #      section
 #
+#   S19 a phase 1f record shape (#359 design-step F-04, F-13; plan W1-2)
+#      takes a value it should refuse, or refuses one it should take: the
+#      gate record's categories (a name outside the ten, a hit other than
+#      true, false or "unavailable", an extra key) and categories_sha256 (64
+#      hex), both optional so a 1e record still validates; the ledger entry
+#      (closed; kind review or resolution; a review with a null route or a
+#      resolution with a route; a sha256 that is not 64 hex; a round below 0
+#      or a cycle below 1; a route with an extra key or security_runs 3),
+#      while repeated findings are kept; or the ledger's copied id patterns
+#      drift from the directive and outbox schemas'
+#
 # The stdlib validator has no propertyNames, patternProperties, minItems or
 # if/then, so three rules of plan 2.2 and 5.3 are not in the schemas and are
 # checked by the code that writes the record: the comment id keys of
@@ -367,9 +378,9 @@ e2e_expect_equal "SchemaUnsupported(uniqueItems)" "$FS_OUT" "load result"
 
 _flow_test_begin "factory schema: the shipped schemas load under the validator's keyword subset (S3)"
 e2e_new fs-shipped-load
-e2e_describe "the job, directive and outbox item schemas use only keywords the stdlib validator implements"
+e2e_describe "the job, directive, outbox item and ledger schemas use only keywords the stdlib validator implements"
 cd "$E2E_DIR" || exit 1
-for FS_S in factory-job.schema.json factory-directive.schema.json factory-outbox.schema.json; do
+for FS_S in factory-job.schema.json factory-directive.schema.json factory-outbox.schema.json factory-ledger.schema.json; do
   FS_OUT=$(_fs_stdlib load "$FS_SCHEMAS/$FS_S" 2>&1)
   printf '%s: %s\n' "$FS_S" "$FS_OUT" >> "$E2E_ARTIFACT"
   e2e_expect_equal "ok" "$FS_OUT" "load of $FS_S"
@@ -1014,6 +1025,124 @@ else
   _flow_test_begin "factory schema: the phase 1d settings keys, their defaults and the values schema.json refuses (S16)"
   _flow_assert_pass "SKIP: python3 has no jsonschema; CI installs it from plugins/flow/requirements.txt"
 fi
+
+_flow_test_begin "factory schema: the phase 1f gate record categories and the finding ledger (S19)"
+e2e_new fs-1f-records
+# Source of every expected verdict: #359 design-step F-04 (the ten category
+# names, hit true, false or "unavailable", categories_sha256) and F-13 (the
+# ledger entry's fields), and plan W1-2 (closed entries, route required
+# non-null for review and null for resolution, repeated findings kept,
+# both gate record fields optional).
+e2e_describe "gate record: ten categories valid, hit unavailable valid, hit maybe invalid, hit 1 invalid, name infra invalid, a category with an extra key invalid, categories_sha256 of 63 hex invalid, a 1e record with neither field valid; ledger: a review entry with a route and a resolution entry with route null valid, findings [F1, F1] valid, the empty ledger valid, a review with route null invalid, a resolution with a route invalid, sha256 of 63 hex invalid, an extra key invalid, kind approve invalid, round -1 invalid, cycle 0 invalid, a route with an extra key invalid, security_runs 3 invalid, head_end of 64 hex valid; the ledger's directive and intent id patterns equal the directive and outbox schemas'. Both the stdlib validator and jsonschema; a gate record error is at the path written beside it"
+cat > "$E2E_DIR/cases.py" <<'PY'
+import copy, json, os, sys
+mode, fix, schemas = sys.argv[1:4]
+if mode == "stdlib":
+    sys.path.insert(0, sys.argv[4])
+    import _flow_factory_schema as fs
+else:
+    sys.path[:] = [p for p in sys.path if p and os.path.isabs(p) and os.path.realpath(p) != os.path.realpath(os.getcwd())]
+    import jsonschema
+H40 = "a" * 40
+RECORD = {
+    "head_sha": H40, "base_sha": "d" * 40, "merge_base": "e" * 40,
+    "gate_def_ref": "refs/remotes/origin/main@" + "d" * 40 + " none",
+    "interpreter": "/usr/local/bin/python3.14",
+    "commands": [{"command": "true", "run": True, "exit": 0, "seconds": 0.1, "timed_out": False,
+                  "output": "round-0/gate-" + H40 + "-1.out"}],
+    "advisory_checks": [], "protected_violations": [], "goal_status": "active", "goal_hash_ok": True,
+    "diff_risk": {"level": "normal"}, "timeout_seconds": None, "round": 0, "ran_at": "2026-12-28T10:00:00Z",
+    "reused_from": None, "definition_sha256": "0" * 64, "result": "pass"}
+NAMES = ["ci", "deploy", "auth", "migration", "dependency", "protected", "codeowners", "flow-config", "gate-config", "riskarea"]
+def cats(**first):
+    out = [{"name": n, "hit": False, "paths": [], "detail": ""} for n in NAMES]
+    out[0].update(first)
+    return out
+with open(os.path.join(fix, "result-valid-completed.json"), encoding="utf-8") as f:
+    RESULT = json.load(f)
+def result(**gate):
+    d = copy.deepcopy(RESULT)
+    d.update(directive="issue-12-j2-gate-1", session_id=None, gate=dict(RECORD, **gate))
+    return d
+ROUTE = {"risk": "high", "security_runs": 2, "integration": False, "critic": True, "head": H40, "basis": "gate_record"}
+REVIEW = {"kind": "review", "stage": "review", "round": 0, "directive": "issue-12-j2-review-1",
+          "intent": "issue-12-j2-26-3", "id": 4100, "head_end": H40, "sha256": "f" * 64, "cycle": 1,
+          "findings": ["F1", "F2"], "resolved": [], "escalated": [], "disputed": [], "route": ROUTE}
+RESOLUTION = dict(REVIEW, kind="resolution", intent="issue-12-j2-26-4", id=4101, findings=[], resolved=["F1", "F2"],
+                  route=None)
+def rv(**kw):
+    return [dict(REVIEW, **kw)]
+CASES = [
+    ("gate-ten", "result", result(categories=cats(hit=True, paths=[".github/workflows/ci.yml"]), categories_sha256="1" * 64)),
+    ("gate-unavailable", "result", result(categories=cats(hit="unavailable", detail="flow-dep-diff.sh exit 2"))),
+    ("gate-hit-maybe", "result", result(categories=cats(hit="maybe"))),
+    ("gate-hit-1", "result", result(categories=cats(hit=1))),
+    ("gate-name-infra", "result", result(categories=cats(name="infra"))),
+    ("gate-cat-extra", "result", result(categories=cats(extra=1))),
+    ("gate-sha-63", "result", result(categories=cats(), categories_sha256="1" * 63)),
+    ("gate-1e", "result", result()),
+    ("ledger-pair", "ledger", [REVIEW, RESOLUTION]),
+    ("ledger-repeats", "ledger", rv(findings=["F1", "F1"])),
+    ("ledger-empty", "ledger", []),
+    ("ledger-review-null-route", "ledger", rv(route=None)),
+    ("ledger-resolution-route", "ledger", [dict(RESOLUTION, route=ROUTE)]),
+    ("ledger-sha-63", "ledger", rv(sha256="f" * 63)),
+    ("ledger-extra", "ledger", rv(extra=1)),
+    ("ledger-kind-approve", "ledger", rv(kind="approve")),
+    ("ledger-round-neg", "ledger", rv(round=-1)),
+    ("ledger-cycle-0", "ledger", rv(cycle=0)),
+    ("ledger-route-extra", "ledger", rv(route=dict(ROUTE, extra=1))),
+    ("ledger-runs-3", "ledger", rv(route=dict(ROUTE, security_runs=3))),
+    ("ledger-head-64", "ledger", rv(head_end="b" * 64)),
+]
+FILES = {"result": ("factory-directive.schema.json", "result"), "ledger": ("factory-ledger.schema.json", None)}
+for label, shape, inst in CASES:
+    sfile, d = FILES[shape]
+    path = os.path.join(schemas, sfile)
+    if mode == "stdlib":
+        errs = fs.validate(inst, path, d)
+        print("%s %s%s" % (label, "invalid" if errs else "valid", (" " + errs[0].split(": ")[0] + " n=%d" % len(errs)) if errs else ""))
+    else:
+        with open(path, encoding="utf-8") as f:
+            s = json.load(f)
+        if d:
+            s = {"$schema": s["$schema"], "$ref": "#/$defs/" + d, "$defs": s["$defs"]}
+        print("%s %s" % (label, "valid" if jsonschema.Draft202012Validator(s).is_valid(inst) else "invalid"))
+PY
+cd "$E2E_DIR" || exit 1
+FS_STD=$(python3 -I -S "$E2E_DIR/cases.py" stdlib "$FS_FIX" "$FS_SCHEMAS" "$FS_BIN" 2>&1); FS_STD_RC=$?
+printf 'stdlib:\n%s\n' "$FS_STD" >> "$E2E_ARTIFACT"
+e2e_expect_equal 0 "$FS_STD_RC" "stdlib run exit status"
+if [ "$FS_HAVE_JSONSCHEMA" = 1 ]; then
+  FS_REF=$(python3 "$E2E_DIR/cases.py" reference "$FS_FIX" "$FS_SCHEMAS" 2>&1); FS_REF_RC=$?
+  printf 'jsonschema:\n%s\n' "$FS_REF" >> "$E2E_ARTIFACT"
+  e2e_expect_equal 0 "$FS_REF_RC" "jsonschema run exit status"
+fi
+cd "$REPO_ROOT" || exit 1
+# <label> <verdict> [<path of the one stdlib error>]
+for FS_CASE in "gate-ten valid" "gate-unavailable valid" "gate-hit-maybe invalid gate.categories[0].hit" \
+    "gate-hit-1 invalid gate.categories[0].hit" "gate-name-infra invalid gate.categories[0].name" \
+    "gate-cat-extra invalid gate.categories[0].extra" "gate-sha-63 invalid gate.categories_sha256" "gate-1e valid" \
+    "ledger-pair valid" "ledger-repeats valid" "ledger-empty valid" "ledger-review-null-route invalid" \
+    "ledger-resolution-route invalid" "ledger-sha-63 invalid" "ledger-extra invalid" "ledger-kind-approve invalid" \
+    "ledger-round-neg invalid" "ledger-cycle-0 invalid" "ledger-route-extra invalid" "ledger-runs-3 invalid" \
+    "ledger-head-64 valid"; do
+  set -- $FS_CASE
+  FS_GOT=$(printf '%s\n' "$FS_STD" | awk -v l="$1" '$1 == l { print $2 }')
+  e2e_expect_equal "$2" "$FS_GOT" "stdlib verdict on $1"
+  if [ -n "${3:-}" ]; then
+    e2e_expect_equal "$3 n=1" "$(printf '%s\n' "$FS_STD" | awk -v l="$1" '$1 == l { print $3, $4 }')" "the one stdlib error on $1 and its path"
+  fi
+  if [ "$FS_HAVE_JSONSCHEMA" = 1 ]; then
+    e2e_expect_equal "$2" "$(printf '%s\n' "$FS_REF" | awk -v l="$1" '$1 == l { print $2 }')" "jsonschema verdict on $1"
+  fi
+done
+set --
+FS_LEDGER="$FS_SCHEMAS/factory-ledger.schema.json"
+e2e_expect_equal "$(jq -c '."$defs".directive_id' "$FS_SCHEMAS/factory-directive.schema.json")" "$(jq -c '."$defs".directive_id' "$FS_LEDGER" 2>/dev/null)" \
+  "the ledger's directive id is the directive schema's"
+e2e_expect_equal "$(jq -c '."$defs".job_intent_id' "$FS_SCHEMAS/factory-outbox.schema.json")" "$(jq -c '."$defs".job_intent_id' "$FS_LEDGER" 2>/dev/null)" \
+  "the ledger's intent id is the outbox item's job intent id"
 
 # _fs_user_only_reads <plugin dir> — one line per place in <plugin dir>/bin
 # and hooks/ that names a phase 1c user-only key as a settings path (a string
