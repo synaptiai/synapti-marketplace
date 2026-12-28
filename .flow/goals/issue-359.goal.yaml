@@ -1,0 +1,951 @@
+apiVersion: flow.synapti.ai/v1
+kind: FlowGoal
+metadata:
+  id: issue-359
+  created_at: '2026-12-28T16:10:57Z'
+  created_by: /flow:start
+  owner: '@me'
+scope:
+  repo: synaptiai/synapti-marketplace
+  branch: feature/issue-359-factory-review-routing
+  issue: 359
+  journal: .decisions/issue-359.md
+  run_id: 2026-12-27T192728Z-issue-359
+objective:
+  outcome: 'Issue #359 is implemented and verified.'
+  source:
+    type: github_issue
+    number: 359
+    title: 'flow factory: reviews routed by risk and surface, with markers /flow:merge
+      accepts'
+  acceptance_criteria:
+  - id: AC1
+    text: Each category is detected on a fixture diff that touches it, and recorded
+      with the round.
+    verification_command: RT_ONLY="RT-C1 RT-C2 RT-C3 RT-C3b RT-C4 RT-C5 RT-C5b RT-C5c
+      RT-C5d RT-C6 RT-C7 RT-C8 RT-C9 RT-C10 RT-C11 RT-G1 RT-G2 RT-G3" plugins/flow/tests/run.sh
+      plugins/flow/tests/e2e-factory-route.test.sh && plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-tiers.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC2
+    text: Low risk uses the cheaper reviewer models, high risk adds the grounding
+      critic, a UI surface adds integration verification, and an auth or dependency
+      change runs the security reviewer twice on the strongest model.
+    verification_command: RT_ONLY="RT-R1 RT-R2 RT-R3 RT-R3b RT-R4 RT-R5 RT-R5b RT-R6
+      RT-R7 RT-R8 RT-R9 RT-R10 RT-R11 RT-R12 RT-K1 RT-K1b RT-K2 RT-L1 RT-F1 RT-F2"
+      plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-route.test.sh && MR_ONLY="MR-ROUTE1
+      MR-ROUTE2 MR-ROUTE3 MR-ROUTE4 MR-CRIT1 MR-PATHB1" plugins/flow/tests/run.sh
+      plugins/flow/tests/e2e-factory-mode-review.test.sh && plugins/flow/tests/run.sh
+      plugins/flow/tests/e2e-factory-tiers.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC3
+    text: The engine posts each review marker as a PR review and each resolution marker
+      as an issue comment, and records their ids against the head commit.
+    verification_command: MK_ONLY="MK-W1 MK-W2 MK-W3 MK-W5 MK-W6 MK-W7 MK-W8 MK-W9
+      MK-W10 MK-B1 MK-B3 MK-B4 MK-V6 MK-L1" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-markers.test.sh
+      && SO_ONLY="SG-RO1 SG-RO2 SG-RO3 SG-RO4 SG-RO5 SG-RO6 SG-RO7 SG-RO8 SG-RO9 SG-RO10
+      SG-RO11 SG-RO12 SG-RO13 SG-REV1" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-stage-outputs.test.sh
+      && plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-github.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC4
+    text: /flow:merge run on a factory PR finds the latest markers and passes its
+      ledger check.
+    verification_command: MK_ONLY="MK-C1 MK-C2 MK-C3 MK-C4 MK-C5 MK-C6 MK-V1 MK-V2
+      MK-V5 MK-V7 MK-V8 MK-V9 MK-V9b MK-V10 MK-V11 MK-W1 MK-W2" plugins/flow/tests/run.sh
+      plugins/flow/tests/e2e-factory-engine-markers.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC5
+    text: An outsider's marker (association NONE) on a ready job is ignored, and the
+      job stays ready.
+    verification_command: MK_ONLY="MK-A2 MK-A8 MK-A10 MK-D1 MK-S1" plugins/flow/tests/run.sh
+      plugins/flow/tests/e2e-factory-engine-markers.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC6
+    text: A marker from an association on the trust list that the engine did not post
+      moves the job to needs_human; so does an engine marker whose body was edited
+      later.
+    verification_command: MK_ONLY="MK-A1 MK-A3 MK-A4 MK-A5 MK-A6 MK-A7 MK-A9 MK-A11
+      MK-A12 MK-S1b MK-S1c MK-S2 MK-S3 MK-S4 MK-S12" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-markers.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC7
+    text: The trust list resolves the same way as /flow:merge's on the same fixtures,
+      including skipped sources and the default list, and never from the job clone.
+    verification_command: MK_ONLY="MK-T1 MK-T2 MK-T3 MK-T3b MK-T4 MK-T4b MK-T4c MK-T5
+      MK-T6 MK-T7 MK-T8 MK-T9 MK-T9b MK-M1 MK-M2" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-markers.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC8
+    text: A gh failure while reading markers fails the stage and is not counted as
+      disagreement.
+    verification_command: MK_ONLY="MK-R1 MK-S5 MK-S5b MK-S6 MK-S7 MK-S7b MK-S7e MK-S8
+      MK-S8b MK-S8c MK-S10" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-markers.test.sh
+      && PS_ONLY="PS-MT4 PS-MT5" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-person.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC9
+    text: 'Every change in this phase ships with E2E tests run through the flow E2E
+      harness, each scenario keeps a repeatable artifact, and the full suite passes
+      before the push: it runs in CI on the pushed branch and is green before merge,
+      with only changed test files run locally.'
+    verification_command: for f in e2e-factory-route e2e-factory-engine-markers; do
+      /usr/bin/grep -qE '^[[:space:]]*(&&[[:space:]]*)?source "\$REPO_ROOT/plugins/flow/tests/lib/e2e\.sh"'
+      plugins/flow/tests/$f.test.sh || exit 1; done && pr="$(gh pr view --json number
+      -q .number)" && test -n "$pr" && gh pr checks "$pr"
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC10
+    text: 'The phase merges to main without a release and leaves the flow version
+      unchanged; the factory is released once, when every child of epic #352 is done.'
+    verification_command: git rev-parse --verify -q origin/main >/dev/null && git
+      diff --quiet origin/main...HEAD -- plugins/flow/.claude-plugin/plugin.json .claude-plugin/marketplace.json
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC11
+    text: 'P6 marker read by /flow:merge: /flow:merge reads the engine''s marker as
+      a trusted review marker; P6 merge_reads_marker is recorded go in the sandbox
+      run at commit C6_UNSET.'
+    verification_command: P5_ONLY="P5-6a P5-6b P5-6c P5-6d P5-6e P5-6f P5-6g P5-6h
+      P5-6i" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-probe-5.test.sh
+      && git diff --quiet C6_UNSET HEAD -- plugins/flow/bin plugins/flow/commands
+      plugins/flow/hooks plugins/flow/skills plugins/flow/templates && t=$(for d in
+      bin commands hooks skills templates; do git rev-parse C6_UNSET:plugins/flow/$d;
+      done | shasum -a 256 | cut -c1-64) && e=$(jq -r .probes.P3.parts.sandbox_push.evidence
+      docs/flow-factory/probes.json) && jq -e --arg t "$t" '.plugin_tree == $t' "$e/facts.json"
+      && jq -e '.probes.P3.parts.sandbox_push.ran_at as $p3 | .probes.P6 | .ran_at
+      >= $p3 and .result == "go" and .ran_at > "2026-12-28" and .parts.merge_reads_marker.result
+      == "go" and (.parts.marker_lookup | has("deferred_to") | not) and (.github_writes
+      | length) == 8' docs/flow-factory/probes.json
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC12
+    text: A rework result posts its resolution marker as an issue comment and replies
+      only to inline comments its launch listed as trusted.
+    verification_command: MK_ONLY="MK-W4 MK-W4b MK-W4c MK-H3" plugins/flow/tests/run.sh
+      plugins/flow/tests/e2e-factory-engine-markers.test.sh && SO_ONLY="SG-RO9 SG-RO13"
+      plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-stage-outputs.test.sh
+      && plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-github.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC13
+    text: A ready job's markers join the sync fingerprint, so a new or edited marker
+      raises github_change; a lasting marker read failure waits with no bound and
+      prints MARKER_READ_FAILED on each pass and in status.
+    verification_command: MK_ONLY="MK-D1 MK-S1 MK-S1b MK-S1c MK-S2 MK-S3 MK-S7 MK-S7b
+      MK-S7c MK-S7d MK-S8c MK-S9 MK-S10 MK-S10b MK-S10c MK-S11 MK-S12 MK-S13b" plugins/flow/tests/run.sh
+      plugins/flow/tests/e2e-factory-engine-markers.test.sh && PS_ONLY=PS-MT5 plugins/flow/tests/run.sh
+      plugins/flow/tests/e2e-factory-engine-person.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC14
+    text: flow-factory.sh status names the flow install and user settings file the
+      engine's trust lookup resolved (and runner.log names them), the engine marker's
+      association, and merge's high-risk warning, with no network call.
+    verification_command: PS_ONLY="PS-MT1 PS-MT2 PS-MT3 PS-MT4 PS-MT8 PS-MT9 PS-MT10"
+      plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-person.test.sh
+      && MK_ONLY=MK-T10 plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-markers.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC15
+    text: The design text states the latest-marker rule, the shipped out-file names
+      and keys with the route in in/review-route.env, the unchecked model half, setup
+      in 1h for the trust paths, and rework replies in 1f.
+    verification_command: python3 -I -c "import json; d=json.load(open('docs/flow-factory/design.json'));
+      r=d['review_routing_and_markers']; s=d['stages']; p=[l for l in d['phasing'].splitlines()
+      if l.startswith('- **1f')]; assert 'the latest engine-posted resolution marker,
+      the one /flow:merge reads' in r and 'not checked against Claude Code' in r and
+      'setup in phase 1h' in r and 'later engine-posted' not in r; assert all(x in
+      s for x in ('review-route.env','review-body.md','resolution-marker.md','no PR
+      body edit','PR_NUM','PR_HEAD_OID','PR_BASE_REF','PR_BASE_OID','LINKED_ISSUE','REVIEW_MODE','REVIEW_CYCLE','ROUTE_CYCLE','MARKER_CYCLE','RESOLUTION_CYCLE'));
+      assert not any(x in s for x in ('PREVIOUS_REVIEW_CYCLES','MODEL_<agent>','out/review.md'));
+      assert len(p)==1 and 'replies' in p[0]"
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC16
+    text: /flow:merge, /flow:status and /flow:address are unchanged, and /flow:review
+      changes only in factory mode.
+    verification_command: git diff --quiet origin/main...HEAD -- plugins/flow/commands/merge.md
+      plugins/flow/commands/status.md plugins/flow/commands/address.md && MR_ONLY="MR-ROUTE5
+      MR-RES1 MR-CYC1" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-mode-review.test.sh
+      && plugins/flow/tests/run.sh plugins/flow/tests/e2e-merge-gates.test.sh && FM_ONLY=FM-OFF1
+      plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-mode.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+  - id: AC17
+    text: The engine writes review-context.env and pr-feedback.md with the engine's
+      base, an escalated review that changed the spec leaves needs_human only through
+      a new approval, and a confirm-tier marker write is held once and released once.
+    verification_command: RT_ONLY="RT-L2 RT-L3 RT-L4 RT-L5 RT-L6 RT-L7 RT-L8 RT-L9"
+      plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-route.test.sh && MK_ONLY="MK-X1
+      MK-X2 MK-V3 MK-H1 MK-H2 MK-H4 MK-H5 MK-H6" plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-engine-markers.test.sh
+      && PU_ONLY=PU-N26 plugins/flow/tests/run.sh plugins/flow/tests/e2e-factory-push.test.sh
+    must_pass: true
+    status: pending
+    evidence_ref: null
+specification:
+  non_goals:
+  - No change to `commands/merge.md`, `commands/status.md` or `commands/address.md`,
+    and no change to `/flow:review` outside factory mode. The engine runs merge.md's
+    own trust block and Finding-Ledger fence; it does not edit them (F-15, F-19, F-20).
+  - No sync directive, sync branch move or base merge, and no `base_moved`, `merge_conflict`,
+    `conflict_protected`, `ready_mark_missing`, `trusted_changes_requested`, `cost_cap_reached`
+    or `pending_undo_ready` (1g). Rows 31b and 38 and the sync stage failure run only
+    through `engine_under_test.py` with those facts as seam values; every launch-time
+    step (route, in/ writers, a real gate run) is reached only with `cost_cap_reached`
+    seamed or by calling the module functions.
+  - No change to `choose`'s rule of blocking a pair on its first unbuilt fact or to
+    its eager computation of every fact a pair reads, and no row, guard, precedence
+    or effect text change in `references/factory-transitions.json`. Row 27g stays;
+    in 1f a review result reaches it only when the review ran at a head no gate ran
+    at (rows 29 or 29r, then 44r) and ends clean with no head move (F-14).
+  - No review carry-over (1g); in 1f a base merge always sends the job back through
+    review.
+  - No ready mark, ready summary or undo (1g); row 38's undo effect stays deferred
+    to 1g.
+  - No `/flow:factory setup` and no recorded install or user-settings path for the
+    trust list (1h; Q3). The engine uses its own lookup (`CLAUDE_PLUGIN_ROOT` = its
+    own install, its own `HOME`), and `flow-factory.sh status` and runner.log name
+    the install and user file it resolved; the design text says recording the person's
+    paths comes with setup in 1h.
+  - No settings for the `ci`, `deploy`, `migration`, `codeowners`, `flow-config` and
+    `gate-config` lists; only `flow.factory.authPaths` (B, union) and `review.routing.models.low|medium|high`
+    and `review.routing.strongest` (user file only).
+  - 'No new review-context.env keys: the ten shipped keys stay, and the route goes
+    in `in/review-route.env` (Q7).'
+  - No per-stage worker model and no change to `flow.factory.worker.model` or the
+    directive's model.
+  - No PR body edit from review or rework (Q7).
+  - No bound after which a lasting marker read failure in ready parks the job (Q6).
+  - No network call added to `flow-factory.sh status`.
+  - No change to `worker_sandbox_settings` or its fingerprint, so no P16 re-run.
+  - 'No paid probe run (Q2): the model half of routing is built and documented as
+    not checked against Claude Code. One `probe --github-write --sandbox danielbentes/flow-factory-sandbox`
+    run (P3''s sandbox parts and P6 with its new part; 10 GitHub writes, no model
+    cost) after review of the branch converges and the marker code is final, asked
+    again right before it with the exact command; it blocks the merge, not the build
+    (Q5).'
+  - No release, tag or version change; the flow version and the marketplace version
+    stay as at origin/main.
+  failure_modes:
+  - '**Timeouts** — Every marker and reply post runs inline through `run_recorded`
+    with gh''s existing limit (`GH_TIMEOUT` 15 s, github.py:142). A post that gets
+    no answer is `write_failed`: the decision''s outbox items are dropped, the decision
+    fails as `EFFECT_FAILED`, the pending result is kept under a lease marked `revoked_holding_result`,
+    and the next pass replays it; the ledger skips posted markers and look-first finds
+    a post whose answer or ledger write was lost (any recorded intent of the same
+    kind, directive and marker, by the engine login, adopted only when its bytes after
+    line 1 equal the assembled body''s), so exactly one review and one resolution
+    marker exist per review result. A 403 is treated as 429 and replayed when any
+    line of gh''s standard error matches `rate limit` case-insensitively (GitHub''s
+    "API rate limit exceeded" and "secondary rate limit" messages;'
+  - '(continued) inferred), for the three marker kinds and for `pr_create` and `pr_edit`;
+    a 403 without that text stays a refusal (`marker_write_refused 403`, or 1e''s
+    `pr_write_refused 403`). The push step keeps 1e''s rule (`push_failed no_answer`
+    replays; `ls-remote` skips a landed push). Each of the two gh calls of a marker
+    read (`read_markers`) computes its limit just before it starts from the `deadline`
+    its caller passes: in `Pass.sync`, the pass''s deadline, giving `Pass.gh`''s limit
+    `min(GH_TIMEOUT, left - 2)` (next.py:575), a limit under 1 s being a budget skip
+    (`MarkerReadSkipped`) and not a read failure; in `marker_agreement`''s own phase-B
+    read, no deadline, so `GH_TIMEOUT` (inferred). A marker read that gets no answer
+    is `MarkerReadFailed`: in sync the result becomes `stage_failed marker_read_failed`
+    (rows 39, 43a; for a replayed held sync result, `held_stage_failed`);'
+  - (continued) in ready the event waits with no bound (Q6), each `next` pass prints
+    `MARKER_READ_FAILED job=<key> since=<time> why=<why>` (from the failing fact,
+    or, on a pass that makes no marker read, from the job's latest marker read line)
+    and `flow-factory.sh status` shows the same line while the job is in `ready`,
+    the failure never marks the sync incomplete (new jobs are still created and `last_sync_at`
+    advances), and a person's close or merge of the PR on GitHub waits with it while
+    `person_*` events still act. A look-first read that fails inside the stage's writes
+    is `write_failed` and replays. The trust block runs under `min(TRUST_SECONDS,
+    deadline - now - 2)` (`TRUST_SECONDS` 30 s, a module constant read at call time;
+  - '(continued) inferred: it reads local files only), where `deadline` is the pass''s
+    own (next.py:388) for every engine call through `Pass.trust()` (`Pass.sync` in
+    `next` and in `wait`, a phase-B fact, the launch), and `TRUST_SECONDS` alone when
+    there is none (status, the P6 part), so the block never runs past a pass''s budget,
+    as no sync gh call does (next.py:7-15, :574-577). A limit under 1 s runs nothing,
+    and a run killed at a limit the deadline set (smaller than `TRUST_SECONDS`) is
+    a budget skip, `TrustSkipped`, never a failure: `Pass.trust()` does not keep it
+    for the pass; in `Pass.sync` a ready job then gets no fingerprint and no marker
+    read line, as on a `MarkerReadSkipped`, and joins `wait`''s set of jobs with no
+    start-read result; a phase-B fact raises `FactFailed` (a sync result waits for
+    the next pass, not `stage_failed`; a ready job gets no `marker_read_failed` line);'
+  - '(continued) a launch waits with `LAUNCH_WAIT job=<key> reason=budget`; and the
+    pass records nothing for it. A kill at `TRUST_SECONDS` itself is `trust_block_unreadable
+    timeout`, handled as a read failure. The resolver''s exit (`$FLOW_INSTALL/bin/cascade-resolve.sh
+    --user-settings-path`, which the block discards, merge.md:302) is read from a
+    second call made inside the same `bash -c` script after the block, so it runs
+    in the block''s environment, cwd and time limit. A residual (inferred): a block
+    stuck on every pass whose time left at the call is under `TRUST_SECONDS + 2` is
+    skipped on each such pass and named only by `flow-factory.sh status`, whose own
+    lookup runs under `TRUST_SECONDS` and reports the time-out.'
+  - '(continued) The category helpers (`flow-dep-diff.sh`, `flow-contract-files.sh`,
+    run from the engine''s install) each run under the smaller of `HELPER_SECONDS`
+    (a module constant read at call time) and the time left before the gate''s run
+    deadline; one that does not finish is killed and is `"unavailable"`, which counts
+    as a hit for the route. At its limit each is killed with every process it started,
+    so no child outlives the call: the trust block through `ff.run_cmd` (_flow_factory.py:3232-3261;
+    under a probe that set `--call-timeout-seconds` it takes that limit instead, :3238),
+    and the helpers through the categories module''s own runner (a stdin pipe for
+    `flow-contract-files.sh`''s paths, `start_new_session=True` and `ff.kill_group`,
+    _flow_factory.py:3221), since `ff.run_cmd` gives every command an empty standard
+    input (:3240). Up to 1,000 replies of one rework post inline under the job lock;'
+  - (continued) their look-first reads the PR-comments list once per decision, not
+    once per reply.
+  - '**Partial failures** — Every body of a decision (review marker, resolution marker,
+    replies) is assembled and checked after line 1 before the push and before any
+    intent is recorded; a body over the size bound (`marker_too_large`) or with a
+    ledger token count other than one (`marker_body_invalid`) fails the stage with
+    nothing pushed or posted (for rows 30 and 34, whose push ran first, nothing posted).
+    A crash between a post and its ledger entry: the replay''s look-first finds the
+    post and the ledger entry is written from its listed body. A crash between the
+    review marker and the resolution marker: the replay posts only the resolution
+    marker. A push that lands followed by a post that fails: `head_sha` and `push_pending`
+    follow 1e (`keep_kill` keeps them), and the replay pushes nothing.'
+  - '(continued) GitHub refuses a post (a 400-499 status other than 408 and 429):
+    `StageFails("marker_write_refused <status>")` replaces the stored result with
+    `stage_failed`, counted once by rows 39 and 43a; when that was the resolution
+    marker, the review marker already posted stays on the PR and in the ledger, the
+    relaunch posts a new pair, and until then a person running `/flow:merge` by hand
+    reads the new review with the older resolution (a stated residual). A found item
+    of the right intent whose bytes differ: `marker_adopt_refused`, the same path.
+    A held marker released by row 41 is recorded, before the replay, by the same helper
+    as a `stage_writes` post (`JobPass.record_marker`: the ledger entry from the body
+    gh returned, then its `marker_posted` line, so `rebuild` of a lost ledger file
+    keeps it), so the replay does not park again for it;'
+  - '(continued) a release whose ledger write a crash lost is still covered by its
+    sent item. A rework with no reply to post does not park again after its one confirm
+    (the write kind `replies` is covered when the set of replies to post is empty).
+    A listed inline comment deleted between the launch and its reply''s post makes
+    GitHub refuse the reply (404, inferred): `marker_write_refused 404` fails the
+    stage after its resolution marker was posted, and the relaunch no longer lists
+    the comment and posts a new resolution marker (a stated residual). A reply to
+    a comment id the engine did not list as a top-level inline item (the ids are read
+    from the engine-only `J/round-<k>/feedback-<directive id>.json`, never from `pr-feedback.md`)
+    is skipped with `reply_skipped`, and the stage still succeeds.'
+  - '(continued) A crash between a post and its ledger entry, replayed when the intent
+    already has a `write_recorded` line: the body is read again from the kind''s list
+    by the effect''s id, and a read that fails is `write_failed`; a read that works
+    but holds no item with that id (a person deleted the marker in that window) is
+    `StageFails("marker_adopt_refused <id> missing")`, the stage fails once and the
+    relaunch posts a new pair, since a deleted item stays missing and a replayed `write_failed`
+    would fail on every pass; a listed body whose bytes after line 1 differ from the
+    item''s body file (a person edited the marker in that window, or GitHub stored
+    different bytes than were sent) is `marker_adopt_refused`, the stage fails once
+    and the relaunch posts a new pair (a stated residual). A process that dies between
+    recording a marker intent and running it leaves an unsent item that no drain runs;'
+  - (continued) the replay drops it when it records the new intent. An `intent_recorded`
+    line written before 1f, which holds no `directive` or `marker` key, still matches
+    its item (both read as null). A ledger file that does not parse makes the fact
+    callables raise, so the event waits; `flow-factory.sh rebuild` rewrites missing
+    ledger files from `marker_posted` lines, which carry every ledger field.
+  - '**Invalid input** — A review stage that leaves `review-body.md` or `resolution-marker.md`
+    missing, or either with no cycle marker, more than one, a cycle number other than
+    the engine''s (`MARKER_CYCLE` from `J/in-copies/review-context.env`), or a row
+    with a field outside its allowlist (5 or 7 fields; ID `[A-Za-z][A-Za-z0-9_-]*`,
+    priority `P1|P2|P3`, category and location only `[A-Za-z0-9._~/:@+= %-]`, status
+    `open`, confidence and disposition from their fixed vocabularies; references/finding-ledger-parser.md:24-49),
+    since the cycle line is posted as engine text without cleaning, or a `RESOLVED`,
+    `ESCALATED` or `DISPUTED` id outside the same ID allowlist `[A-Za-z][A-Za-z0-9_-]*`
+    (an empty array is allowed;'
+  - (continued) an id such as `F1 --> @x <!--`, which the shipped checker's `[^]]*`
+    accepts, flow-check-resolution-body.sh:79, would close the engine's comment early
+    on GitHub and post a live mention), or a FINDINGS ID that occurs on two rows of
+    the cycle line (`duplicate_finding_id`; merge counts FINDINGS minus RESOLVED as
+    a multiset, merge.md:425, :436), fails as `review_out_invalid <file> <why>`; a
+    rework `resolution.md` with a cycle other than `RESOLUTION_CYCLE` likewise. Spaces
+    before `-->`, a marker that shares its line with other text, and spaces after
+    commas in ids are accepted, as `flow-check-resolution-body.sh` accepts them; the
+    engine posts its own canonical line. Worker text holding `<!--`, `FINDINGS:[`,
+    `RESOLVED:[`, `ESCALATED:[` or `DISPUTED:[` outside its cycle marker is broken,
+    never posted as a marker or token;
+  - '(continued) a reply''s text gets the same breaking and `clean_post` (it has no
+    cycle line). A rework `replies.jsonl` naming one `comment_id` on two lines fails
+    as `review_out_invalid replies.jsonl duplicate_comment_id`. A trusted marker the
+    engine did not post that is the latest of its kind, an engine marker whose body
+    hash changed, an older engine marker that is the last trusted one, a ledger marker
+    that is not a trusted marker on GitHub (the engine''s own association off the
+    list, or the marker deleted), or an item whose body is not a string (merge''s
+    jq aborts on it) is disagreement: row 31b (sync) or row 38 (ready) parks with
+    `marker_disagreement` and the foreign markers listed. A trusted foreign marker
+    posted before the engine''s latest of its kind is not disagreement, since merge
+    never reads it. A marker by an author whose `author_association` is not on the
+    list, or absent, is ignored.'
+  - (continued) A settings source that does not parse, or holds a value that is not
+    a non-empty array of strings, is skipped with merge's own warning and the next
+    source is read; no valid source gives `["OWNER","MEMBER","COLLABORATOR"]`. A `flow.factory.authPaths`
+    entry of a shape 1e's `protectedPaths` refuses makes the settings at B unreadable
+    (the gate records `gate_commands_missing`, as 1e). `review.routing` in a project,
+    local or clone settings file is never read. An intake surface other than `ui`
+    or `security` adds nothing. A review that fixes forward into a heavier category
+    is not valid at its head for the gate (row 22).
+  - '**Missing context** — No PR recorded for the job: no marker is posted and the
+    stage-writes step raises `Refused("marker_no_pr")`, an effect failure (inferred:
+    unreachable, since review is entered only after open_pr). No `pr` or `head_sha`
+    on the job when row 22 writes `review-context.env` or a review or rework launches:
+    `review_context_text` refuses `review_context_no_pr`, row 22 writes nothing, prints
+    `WARN review_context_skipped job=<key> reason=no_pr` and still applies, and the
+    launch waits with `LAUNCH_WAIT job=<key> reason=no_pr`, no attempt counted and
+    no list read (inferred: unreachable in the shipped engine; test seeds reach row
+    22 without a PR). No gate record at the launch head (after rows 29 or 29r pushed
+    the review''s commits and row 44r resumed into review): the launch does not wait;'
+  - '(continued) the route is the heaviest (`ROUTE_BASIS=no_gate_record`) and `PR_BASE_OID`
+    is the newest gate record''s B, or the B the gate would read when the job has
+    none. `pr-feedback.md` lists that cannot be read: the launch waits (`LAUNCH_WAIT
+    reason=pr_feedback_unreadable`). `in/review-route.env` missing, misshapen or with
+    a `ROUTE_HEAD` other than `PR_HEAD_OID` and the clone''s HEAD inside a factory
+    review: `FACTORY_INPUT_MISSING=review-route.env` and the review stops. `review.routing`
+    absent from the user file: the plugin defaults apply. The user settings file unreadable
+    or not parseable: every model is the plugin''s `review.routing.strongest` default,
+    with `WARN review_routing_unreadable why=<why>`. A gate record at the launch head
+    with no `categories` list or no `diff_risk.level` (a record written before 1f):
+    treated as no gate record, the heaviest route.'
+  - '(continued) No `spec_risk` on the job, or an `effective` other than `normal`:
+    counted as `high`. merge.md''s trust markers missing or repeated in the engine''s
+    install, or `jq` or `git` missing, a `jq exit=126|127` warning, or the install''s
+    `cascade-resolve.sh --user-settings-path` exiting non-zero: `trust_block_unreadable`,
+    handled as a read failure (sync: stage fails; ready: waits; status: a `WARN marker_trust_unavailable`
+    line). No flow install outside the repository for merge''s lookup: the block reads
+    only the two repository files, as merge does, runner.log carries merge''s warning,
+    and with no valid repository file the list is merge''s default with no source;
+    the `TRUST` lines print `install=none` and `source=none`, and nothing waits or
+    fails for it.'
+  interface_contracts:
+  - 'Settings (schema.json, settings.json, references/gate-configuration.md, CHANGELOG
+    Unreleased): `flow.factory.authPaths` (array of repository-relative globs in 1e''s
+    E-05 dialect, read at B in the main checkout plus the user file, union, default
+    `[]`); `review.routing.models.low|medium|high` (each one of `haiku`, `sonnet`,
+    `opus`, `fable`, `inherit`) and `review.routing.strongest` (same vocabulary),
+    read from the user settings file only (`ftiers._user_path`, never `jobs.setting`
+    or `cascade-resolve.sh` value mode); plugin defaults (Q1): `models.low` `haiku`,
+    `models.medium` `sonnet`, `models.high` `opus`, `strongest` `opus`.'
+  - '`_flow_factory_categories.categories(paths, job, view, merge_base, risk, settings)`
+    → `[{name, hit: true|false|"unavailable", paths: [...], detail}]` for the ten
+    names `ci`, `deploy`, `auth`, `migration`, `dependency`, `protected`, `codeowners`,
+    `flow-config`, `gate-config`, `riskarea`; reads only the main checkout (trees
+    at B and H, M..H, CODEOWNERS at B) and runs `flow-dep-diff.sh --base <M> --head
+    <H>` and `flow-contract-files.sh` from `ff.PLUGIN_ROOT/bin` with cwd the main
+    checkout. Recorded in the gate record as `categories` with `categories_sha256`
+    (which covers both helpers'' sha256) and in `J/round-<k>/categories-<H>.json`.'
+  - '`_flow_factory_categories.route(job, gate_record, user_routing, previous)` →
+    `{risk: low|medium|high, surfaces, categories, models: {agent: model}, security_runs:
+    1|2, integration: bool, critic: bool, head, basis}` for the launch head L = `job.head_sha`:
+    from the gate record at L, or the heaviest route (`basis: no_gate_record`) when
+    there is none; then the axis-by-axis maximum with `previous`, the route of the
+    round''s latest review entry (axes risk low < medium < high, security runs, integration,
+    critic).'
+  - '(continued) `route_env_text(route)` → the text of `J/round-<k>/route.env` and
+    `J/in-copies/review-route.env`: one `KEY=value` per line, keys `ROUTE_RISK`, `ROUTE_SURFACES`,
+    `ROUTE_CATEGORIES`, `MODEL_CODE_REVIEWER`, `MODEL_CONVENTION_CHECKER`, `MODEL_TEST_RUNNER`,
+    `MODEL_ERROR_HANDLER_INSPECTOR`, `MODEL_SECURITY_REVIEWER`, `MODEL_INTEGRATION_VERIFIER`,
+    `MODEL_FINDING_CRITIC`, `SECURITY_RUNS`, `INTEGRATION`, `CRITIC`, `ROUTE_HEAD`,
+    `ROUTE_BASIS`. Risk `high` when the gate''s `diff_risk.level` is `high` or `unknown`
+    or `spec_risk.effective` is not `normal` (absent included); `low` when both are
+    normal and no category is a hit or `"unavailable"`; `medium` otherwise. A gate
+    record with no `categories` or no `diff_risk.level` is read as no gate record.
+    `ftiers.review_routing(paths)` → `{models: {low, medium, high}, strongest}` from
+    the user file over the plugin defaults;'
+  - (continued) an unknown value is the plugin default with `WARN review_routing_invalid
+    key=<key> value=<value>`; an unreadable or unparsable user file gives the plugin
+    `strongest` for every model with `WARN review_routing_unreadable why=<why>`.
+  - '`in/review-context.env`: the ten shipped keys and shapes (references/flow-factory.md:106-128),
+    written by the engine to `J/in-copies/` before every review and rework launch
+    (and `review-context.env` alone by row 22''s handler): `PR_NUM`=job.pr, `PR_HEAD_OID`=job.head_sha,
+    `PR_BASE_REF`=job.base, `PR_BASE_OID`=the newest gate record''s base (or the B
+    the gate would read), `LINKED_ISSUE`=job.issue, `REVIEW_MODE=self`, `REVIEW_CYCLE`=the
+    larger of job.round (null as 0) and 1, `ROUTE_CYCLE=1`, `MARKER_CYCLE`=engine
+    review markers + 1, `RESOLUTION_CYCLE`=engine resolution markers + 1. review.md''s
+    factory sentence for a follow-up review reads `MARKER_CYCLE` above 1.'
+  - '`in/pr-feedback.md`: the shipped format (references/flow-factory.md:137-174),
+    written by the launch step only; items = the PR title and body, then every review,
+    inline comment and conversation comment whose `author_association` is on the trust
+    list or that the engine posted, matched per endpoint (a review by a `review` ledger
+    entry''s id, a conversation comment by a `resolution` entry''s id, an inline comment
+    by a sent `pr_reply` item''s `comment_id`; never across endpoints). `pr_feedback_text`
+    also returns the ids of the listed top-level inline comments (`in_reply_to_id`
+    null; a listed reply, the engine''s own included, is not a reply target, since
+    GitHub''s replies endpoint takes only a top-level comment, inferred), which the
+    launch writes to the engine-only `J/round-<k>/feedback-<directive id>.json` with
+    `fmarkers.feedback_ids_text` (`{"inline": [<id>, ...]}`, not copied to `in/`).'
+  - (continued) The launch computes all its texts before writing any, so a launch
+    that waits (`LAUNCH_WAIT`) writes none, and every launch other than review removes
+    `J/in-copies/review-route.env`.
+  - '`commands/review.md` `REVIEW_ROUTE_BLOCK` (factory mode only, `# factory-mode:
+    read-only`): finds factory mode itself (review.md:86-94''s lines, install-preferring
+    resolver form), reads `PR_HEAD_OID` and `REVIEW_MODE` from `in/review-context.env`
+    with the ten-key reader''s shapes, derives `REVIEW_RUN_PR_COMMANDS` as review.md:826-827
+    does (`yes` when `REVIEW_MODE=self` or `FLOW_REVIEW_RUN_PR_COMMANDS=1`), and prints
+    `ROUTE_STATE=ok`, one `DISPATCH=<agent> model=<model> run=<k>` line per dispatch
+    (with `CRITIC=on`, the last is `DISPATCH=finding-critic model=<MODEL_FINDING_CRITIC>
+    run=1`, and the factory Path B paragraph dispatches the critic on that model;
+    the shared `GROUNDING_PASS_SHARED` text is not edited), and `CRITIC=on|off`;'
+  - (continued) a missing file, a missing or misshapen value, or a `ROUTE_HEAD` other
+    than `PR_HEAD_OID` and the clone's HEAD prints `FACTORY_INPUT_MISSING=review-route.env`
+    (or `=review-context.env`) and stops. Path B dispatches exactly the `DISPATCH=`
+    lines; `Skill(holdout-validation)` and the main thread's requirements map run
+    as in ordinary mode. The `GROUNDING_CRITIC` fence keeps its `GROUNDING_CRITIC_BEGIN`..`END`
+    block byte for byte and gains, after `# GROUNDING_CRITIC_END`, a factory-only
+    branch that reads `CRITIC` from `in/review-route.env` and prints a second `GROUNDING_CRITIC=`
+    line (`on` exactly when `CRITIC=on`; `on` when the file is missing or misshapen),
+    the last such line counting in factory mode. In factory mode review.md always
+    writes `out/resolution-marker.md`, with `RESOLVED:[] ESCALATED:[] DISPUTED:[]`
+    when there are no findings.
+  - 'Out files and engine copies: review requires `out/review-body.md` and `out/resolution-marker.md`;
+    rework requires `out/resolution.md`, `out/replies.jsonl` optional. `flaunch.check_review_out(paths,
+    job, directive_id)` checks one cycle marker per file (`<!-- FLOW_REVIEW_CYCLE:<N>
+    FINDINGS:[<rows>] *-->` with N = `MARKER_CYCLE`; `<!-- FLOW_RESOLUTION_CYCLE:<N>
+    RESOLVED:[..] ESCALATED:[..] DISPUTED:[..] *-->` with N = `MARKER_CYCLE` for review
+    and `RESOLUTION_CYCLE` for rework; found anywhere on a line; ids split at `,`
+    with spaces removed, each id of every array matching `[A-Za-z][A-Za-z0-9_-]*`;'
+  - '(continued) rows of 5 or 7 fields) no FINDINGS ID on two rows of one cycle line
+    (`duplicate_finding_id`), and, for rework, one `replies.jsonl` line per `comment_id`,
+    refuses `review_out_invalid <file> <why>`, and keeps the bytes it checked as `J/review/<directive
+    id>/`: it reads each out file once (for rework, the `replies.jsonl` bytes are
+    parsed with the reader''s line rules, at most 1,000 lines, before any reply body
+    is read, then `jobs.real_dir_or_refuse(<out>/replies, <out>)` runs before each
+    body read, so `out/replies` as a link to a folder outside the job is refused,
+    and each distinct named body is read once), writes the bytes into a temporary
+    folder under `J/review/`, runs every check on that folder (never on out/), and
+    renames it to `J/review/<directive id>/` only when every check passes, removing
+    it on a refusal (`check_pr_md`''s order, launch.py:994-1028). `next` reads only
+    those copies;'
+  - (continued) tests make them only through `check_review_out`.
+  - '`fmarkers.check_bodies(...)` assembles every body of a decision after line 1
+    and raises `StageFails("marker_body_invalid")` unless each of `FINDINGS:[`, `RESOLVED:[`,
+    `ESCALATED:[`, `DISPUTED:[` that the kind carries occurs exactly once (in the
+    cycle line) and no other occurs, and `StageFails("marker_too_large")` when the
+    cycle line leaves no room; it runs before the push and before any intent, and
+    it assembles each body through `marker_body` and `reply_body`. `fmarkers.marker_body(mark,
+    worker_text, cycle_line)` → `mark`, LF, `clean_post(<worker text without its cycle
+    marker, ledger tokens broken>, limit = 65,536 − 200 − len(cycle_line) − 2)`, LF,
+    the canonical `cycle_line`; when that limit is below 0 it raises `StageFails("marker_too_large")`
+    and never calls `clean_post` (whose `_cap` would cut from the end, github.py:220-236).'
+  - (continued) `fmarkers.reply_body(mark, text)` → `mark`, LF, `clean_post(<text,
+    ledger tokens broken>, limit = 65,536 − 200)`; `check_bodies` and `stage_writes`
+    both build replies with it. `check_bodies` runs in `stage_writes` as step 0; for
+    review rows the review-state facts have already run it, and for rework rows (30,
+    and 20b from rework), which read no body fact, step 0 and the build of the resolution
+    marker are the only size checks before the post.
+  - Outbox kinds (KINDS, BODY_KINDS, factory-outbox.schema.json kind enum, `_target`,
+    `_write_intent`, `_look`, `_run_answer`, `HEAD_BOUND_KINDS`), each with number
+    = job.pr, `ref=None`, a body that `record_job_intent` builds after it computes
+    the intent id, as `marker(job_key, iid)`, LF, then the `rest` its caller passes
+    (`fmarkers.marker_rest` or `fmarkers.reply_rest`, the bytes after line 1, which
+    do not depend on the id;
+  - '(continued) `marker_body` and `reply_body` are the mark, LF, then these), item
+    fields `directive` and `marker` (also in `RECORD_FIELDS`, so on the `intent_recorded`
+    line, compared by `_checked` with an absent key read as null on the line and on
+    the item, and optional, string or null, in the outbox schema, so pre-1f lines
+    and items stay valid), tier key `issueUpdate`: `pr_review` = `gh api --method
+    POST repos/<r>/pulls/<pr>/reviews -f event=COMMENT -F body=@<file>`, effect `{"review_id":
+    id}` (`$defs.effect` gains `review_id`); `pr_comment` = `gh api --method POST
+    repos/<r>/issues/<pr>/comments -F body=@<file>`, effect `{"comment_id": id}`;
+    `pr_reply` = `gh api --method POST repos/<r>/pulls/<pr>/comments/<id>/replies
+    -F body=@<file>`, effect `{"comment_id": id}`. `_run_answer` also returns the
+    answer''s `body` for these kinds;'
+  - (continued) `run_recorded` and `run_literal` take an optional `answer` dict, filled
+    on every path with `body` and `author_association` (null when the item has none)
+    from the POST answer, from the found item on an adoption (`_look` returns its
+    body), or, for an intent already recorded as sent, from a read of the kind's list
+    by the effect's id (`write_failed` when that read fails; `StageFails("marker_adopt_refused
+    <id> missing")` when it works and holds no such id; accepted only when the listed
+    body's bytes after line 1 equal the item's body file's, else `StageFails("marker_adopt_refused
+    <id>")`, so a person's edit made between the post and the ledger write is never
+    recorded as the engine's body), and an optional `lists` cache that keeps one read
+    of the PR-comments list for every `pr_reply` of a decision. A POST answer body
+    that differs from the bytes sent is accepted and is what the ledger records.
+  - '(continued) Look first: every page of the kind''s list, an item by the engine
+    login whose line 1 is a `FLOW_FACTORY` marker of this job naming an intent recorded
+    with the same kind, directive and marker; adopted only when its bytes after line
+    1 equal the assembled body''s, else `StageFails("marker_adopt_refused <id>")`.
+    A 400-499 status other than 408, 429 and a 403 whose standard error matches `rate
+    limit` raises `StageFails("marker_write_refused <status>")`. The three kinds run
+    only inline (`stage_writes`) or on row 41''s release: `drain` skips them as it
+    skips `PR_KINDS` (github.py:1149-1154), and `record_job_intent` drops an earlier
+    unsent, undropped item of the job with the same kind, directive and marker (and
+    comment id for `pr_reply`), other than the pending intent, before recording a
+    new one, as `_drop_pr_leftovers` does (github.py:574-593); look-first still matches
+    dropped intents.'
+  - 'Stage-writes step: for a `stage_succeeded` from review, rework or resolve whose
+    chosen row (not 40, not 21f) has non-empty `writes`, run in `caller_effects` right
+    after `push_effects`: `check_bodies`, push (rows without a `push` effect; rows
+    30 and 34 were pushed by `push_effects` already), then review marker, then resolution
+    marker, then replies to the top-level inline ids listed in that launch''s engine-only
+    `J/round-<k>/feedback-<directive id>.json` (none when it is missing), each skipped
+    when the ledger (or, for replies, a sent item) already holds it, each followed
+    by its ledger entry and then its `marker_posted` line under the job lock, both
+    written by one helper, `JobPass.record_marker`, which row 41''s release also calls
+    and nothing else writes either record.'
+  - 'Ledger `J/round-<k>/ledger.json` (schemas/v1/factory-ledger.schema.json): a list
+    in post order of `{kind: "review"|"resolution", stage, round, directive, intent,
+    id, head_end, sha256, cycle, findings, resolved, escalated, disputed, route}`;
+    k and `round` are the producing stage''s round (`self.job["round"]` before the
+    row''s effects, null as 0); `sha256` and the four lists come from the body GitHub
+    returned; `route` (review entries only) is `{risk, security_runs, integration,
+    critic, head, basis}`; event line `marker_posted` with every field; `rebuild`
+    rewrites missing files from those lines.'
+  - '`fmarkers.merge_count(review_body, resolution_body)` → `{findings, resolved,
+    escalated, unresolved}` with merge.md''s extraction (merge.md:379, :425-439) over
+    the whole bodies, line by line (`[^]\n]*`), and merge''s multiset difference (both
+    lists sorted without `-u` and paired by `comm -23`, :425, :428, :436: an id listed
+    twice in FINDINGS needs two `RESOLVED` occurrences). `fmarkers.latest_pair(entries)`
+    → the last `review` and the last `resolution` entry in ledger order; `ledger_passes`
+    and `agreement` choose their pair with it, never a union of resolutions.'
+  - 'Facts (`_BUILT_BY_CALLER_1F`, `SEAM_BUILT` gains all six): `valid_review_at_head`
+    (the latest engine review entry has round == job.round and head_end == H; the
+    latest ledger entry is not a rework resolution after it; a gate record exists
+    at H and the entry''s route is at least as heavy on every axis as the route from
+    it; false, not an error, with no record; the gate record at H is `gate_record(result)`
+    in the gate state, and in the review and sync states and at a launch the file
+    `J/round-<k>/gate-<H>.json` of the highest round k holding one, chosen by one
+    helper `JobPass.gate_record_at(head)` that the facts and the launch route both
+    call, never `job.gate`); `ledger_passes` (that, and `merge_count` of the latest
+    engine review and resolution bodies has no unresolved id and an empty ESCALATED;
+    in the review state computed on the bodies `check_bodies` assembles from the result''s
+    copies;'
+  - (continued) in every other state counted from the stored lists of `latest_pair`'s
+    two entries, `findings` with its repeats, which the ledger extracted with `merge_count`
+    from the bodies GitHub returned, with no GitHub read); `escalated` and `unresolved_findings`
+    (`merge_count` of those assembled bodies; a body `check_bodies` refuses raises
+    `StageFails` with its detail, handled by `decide` as for `marker_read_failed`);
+    `head_moved` (the result's `head` differs from the stage-start head); `marker_agreement`
+    (F-16).
+  - '`fmarkers.trust_list(paths, deadline=None)` → `{list, source, install, user_settings,
+    warnings}` (`source`, `install` and `user_settings` None when the block leaves
+    `TRUST_SOURCE`, `FLOW_INSTALL` or `USER_SETTINGS` empty;'
+  - '(continued) merge''s default case, no install outside the repository or no source
+    with a valid list, gives `["OWNER","MEMBER","COLLABORATOR"]` with `source` None
+    and is an answer, never a failure, merge.md:283-284, :298): checks `jq` and `git`
+    on the engine''s PATH, then runs the lines strictly between the single `# MARKERTRUST_GATE_BEGIN`
+    and `# MARKERTRUST_GATE_END` of `ff.PLUGIN_ROOT/commands/merge.md` with bash,
+    cwd = `paths.main`, `CLAUDE_PLUGIN_ROOT=ff.PLUGIN_ROOT`, `CLAUDE_PROJECT_DIR=paths.main`,
+    then, in the same script and only when `FLOW_INSTALL` is not empty, calls `"$FLOW_INSTALL/bin/cascade-resolve.sh"
+    --user-settings-path` once more and keeps its exit, and prints `TRUST_LIST`, `TRUST_SOURCE`,
+    `FLOW_INSTALL`, `USER_SETTINGS` and `USER_SETTINGS_EXIT`; the run''s limit is
+    `min(TRUST_SECONDS, deadline - now - 2)`, or `TRUST_SECONDS` with no deadline
+    ("Timeouts");'
+  - (continued) raises `TrustSkipped` when that limit is under 1 s (nothing runs)
+    or the run is killed at a limit the deadline set, and `TrustUnavailable("trust_block_unreadable
+    <why>")` for a missing tool, a `jq exit=126|127` warning, a `USER_SETTINGS_EXIT`
+    other than 0 (an empty answer with exit 0 means no user file and is not a failure),
+    a kill at `TRUST_SECONDS`, or a list that is not a JSON array of strings. `fmarkers.run_merge_fence(plugin_root,
+    pr, cwd, env, limit)` → `(exit, stdout, stderr)` of merge.md's Finding-Ledger
+    fence (taken by `merge_fence` from `<plugin_root>/commands/merge.md`, `merge_fence_unreadable`
+    before anything runs) run under `bash -c` through `ff.run_cmd` with `env` plus
+    `ARGUMENTS=<pr>`; exit None when it got no answer.
+  - (continued) These two are the only places shipped code runs merge's text, each
+    named in the E-14 scan's `ARGV_PLACES`, and neither is ever moved into a temporary
+    file run as `bash <file>`. `trust_list` prints and records nothing; the engine
+    calls it only through `Pass.trust()`, which runs it at most once per pass, keeps
+    the answer or the failure for the pass, and itself prints and writes nothing,
+    so `wait`'s read-only pass and `Pass.sync` write nothing.
+  - '(continued) `next_pass` alone records the pass''s lookup, once, after phase C,
+    through `Pass.record_trust()`: the status line `TRUST install=<path or none> user_settings=<path
+    or none> source=<path or none>` (`none` for a None value) and one `TRUST_WARN
+    <line>` per warning (the runner appends status lines to runner.log), the answer
+    in `F/trust-resolved.json` (`{install, user_settings, source, list, changed_at}`,
+    the first three null when None, written atomically only when one of the first
+    four changes, so `changed_at` is when the answer last changed), or `WARN marker_trust_unavailable
+    why=<why>` on a failure.'
+  - '(continued) Status prints, in default and `--json` (not `--brief` or `--jobs-only`):
+    `WARN marker_trust_high_risk source=<path> values=[...]`, the engine''s last lookup
+    from `F/trust-resolved.json` (`TRUST by=engine install=<path or none> user_settings=<path
+    or none> source=<path or none> list=<json> changed_at=<time>`, or `TRUST by=engine
+    none` when the file is absent, which in the shipped 1f engine it always is), its
+    own lookup run from its install in its own environment (`TRUST by=status install=...
+    user_settings=... source=... list=...`, `none` for each None value), `WARN marker_trust_differs`
+    when the install, the user file or the list differ, the engine marker''s `author_association`
+    (`TRUST_ENGINE association=<a> job=<key>`, from the latest `marker_posted` line
+    of any job), and `WARN marker_trust_engine_untrusted association=<a>` when it
+    is off the list.'
+  - '`fmarkers.read_state(events)` → the job''s latest marker read line (event lines,
+    below) or None. `fmarkers.read_markers(gh_real, repo, pr, cwd, deadline)` → `(comments,
+    reviews)`, `MarkerReadFailed` (gh failure, no answer, not a list of pages) or
+    `MarkerReadSkipped` (a call''s limit under 1 s; a budget skip); each call through
+    `ff.run_cmd` with the environment `_gh` builds, every `FLOW_TIER_*` variable removed
+    and `GH_PROMPT_DISABLED=1` (github.py:812-813), its limit `min(GH_TIMEOUT, deadline
+    - now - 2)` computed just before it, or `GH_TIMEOUT` when `deadline` is None,
+    never the github module''s `_gh`, which always takes `GH_TIMEOUT`, github.py:810-816;'
+  - '(continued) an item inside a page that is not a JSON object is returned as it
+    is: `markers_digest` counts it as (endpoint, null, null, null), `agreement` makes
+    that endpoint''s kind `unparseable` (merge''s jq aborts on it, so merge blocks,
+    merge.md:401-402), `pr_feedback_text` and look-first skip it, and none of them
+    calls a method on it; `fmarkers.agreement(paths, job, comments, reviews, trust)`
+    → `{agree: bool, review: {...}, resolution: {...}}` with per-kind reason `foreign|edited|stale|missing|unparseable`
+    on disagreement; it selects markers with `fmarkers.is_marker(body, kind)`, merge''s
+    own patterns (`<!-- FLOW_REVIEW_CYCLE:[0-9]+ `, `<!-- FLOW_RESOLUTION_CYCLE:[0-9]+
+    `, ASCII digits, anywhere in the body, merge.md:373, :385), which `markers_digest`
+    also uses, never the cycle-line parser. `marker_agreement` judges the pass''s
+    sync read for a ready job (F-24), else reads itself;'
+  - (continued) raises `FactFailed` on a read or trust failure in ready (with the
+    `MARKER_READ_FAILED` line), and `StageFails("marker_read_failed <why>")` in sync,
+    which `decide` catches after `choose` (a new `except StageFails` beside `except
+    FactFailed`, next.py:2075) and hands to `stage_fails`' replay branch when replaying,
+    else, for a stored `stage_succeeded` result, to `replace_result(event, did, detail)`,
+    the decision-free helper that steps (i)-(iii) of `stage_fails` (next.py:3274)
+    move into; `STAGE_FAILS_DETAILS` gains `marker_write_refused`, `marker_adopt_refused`,
+    `marker_body_invalid`, `marker_too_large`, `marker_read_failed`.
+  - 'Ready change detection (F-24): `Pass.sync` reads the markers of every job in
+    `ready` with a PR (no other state) within the pass''s time budget, after the PR
+    reads, every issue read and the labelled-issue listing with `create_jobs` (next.py:640-651),
+    once `complete` is decided, so the time they take never changes `complete`, job
+    creation, `last_sync_at` or `wake_issues`, and keeps each outcome in memory, writing
+    nothing, and calls `Pass.trust()` once, with the marker reads after `create_jobs`
+    so the lookup''s time never delays job creation, in a pass that has at least one
+    such job, never in a pass with none (which also writes and prints nothing; `wait`''s
+    read-only sync never records the lookup, while its fingerprint''s `trust` key
+    is computed from the same list as `next`''s); a marker read or trust-block failure
+    is kept per job and never makes the sync incomplete;'
+  - (continued) a ready job whose read the budget left no time for, or whose trust
+    lookup the budget cut (`TrustSkipped`, "Timeouts"), gets no fingerprint in that
+    pass (`sync_fingerprint` returns None, next.py:3589-3591), so no event is raised
+    for it from the fingerprint and no marker read line is written. `JobPass.events`
+    (phase B, under the job lock) appends `marker_read_ok` for a ready job whose kept
+    lists read and the pass's `Pass.trust()` both succeeded and whose latest marker
+    read line is `marker_read_failed`; `wait`'s read-only sync appends no marker read
+    line.
+  - (continued) `sync_fingerprint` adds, for a job in `ready` only, `markers` = `fmarkers.markers_digest(...)`,
+    the sorted (endpoint, id, `author_association` or null, body sha256) of every
+    item for which `is_marker` holds, from any author, plus (endpoint, id, `author_association`
+    or null, null) for every item whose body is not a string, or `unreadable`, and
+    `trust` = the sha256 of the list `Pass.trust()` resolved in the pass, or `unreadable`;
+    every other job's fingerprint is today's; `wait`'s read-only sync makes the same
+    reads, and gives a ready job whose marker lists or trust list failed in its read
+    no fingerprint for that read (as for a job whose issue reads did not answer),
+    so a lasting failure does not wake `wait` at every due read;
+  - (continued) a ready job with a PR that got no fingerprint at `wait`'s start read,
+    for a marker read failure or the time budget, takes at its first later read that
+    gives it one the baseline a start read takes (its `sync_seen` when `next` rewrites
+    it), so a marker change made during the failure or the skip wakes `wait` and a
+    read with no change does not.
+  - 'Event lines (this plan''s, keeping `since` and the status lines without a job.json
+    field): "the job''s latest marker read line" is the last `marker_read_failed`
+    or `marker_read_ok` line after the job''s last `transition` line whose `to` is
+    `ready` (`fmarkers.read_state`), none when there is no such read line, so a job
+    that left ready during a failure and came back starts its stay with none; when
+    the events file holds no `transition` line into `ready` (a job seeded straight
+    into `ready`), the read lines of the whole file are counted; `marker_read_failed
+    {why, since}`, appended only when the job''s latest marker read line is not already
+    `marker_read_failed`; `marker_read_ok {}`, appended only when both the marker
+    lists and the trust list were read; `marker_posted` with every ledger field plus
+    `author_association` from `run_recorded`''s or `run_literal`''s `answer`;'
+  - (continued) `foreign_markers {review, resolution}`, written once per park and
+    never by `rebuild`; `reply_skipped {comment_id}`. Status reads these lines as
+    their writers write them.
+  - 'Effects handled (from `(''deferred'',''1f'')`): "from review, rework or resolve:
+    the stage''s writes are made first", "write review-context.env and pr-feedback.md"
+    (row 22 writes `review-context.env`; `pr-feedback.md` is written at launch), "record
+    the markers with head_end == HEAD", "record the markers", "post the resolution
+    marker and replies to trusted ids", "list the foreign markers" (event line `foreign_markers
+    {review, resolution}` with id, login, association and reason, and a status line
+    naming rows 44r and 45 as the exits; the one writer is a caller-side step in `caller_effects`,
+    after `ftable.apply` and as the last step of `caller_effects`, after every step
+    that can raise, for a decision whose effects hold `reason marker_disagreement`,
+    which rows 31b and 38 both carry; not the `reason` job handler, which runs inside
+    `apply` with no `JobPass` and again on `rebuild`;'
+  - (continued) "list the foreign markers" is a handled name that runs nothing of
+    its own, so each park writes exactly one line). Row 38's "gh pr ready --undo and
+    remove the flow:ready label" stays in `('deferred','1g')` and is listed in `effects_deferred`.
+  - 'Holds: for every row whose `writes` list `push` (20b, 26, 27, 27g, 28, 29, 29r),
+    as for the rows with the `push` effect (21, 30, 34), row 40 reads H and holds
+    the push first whatever `tiers.push` resolves to, unless the push credit covers
+    H (1e E-16); row 41k releases it with no confirmation when `tiers.push` is not
+    confirm; only once the push is covered is the first confirm-tier marker or reply
+    held, in the step''s order. `confirm_writes` and `_covered` take the decided result''s
+    directive. A held marker released by row 41 (a confirm) or row 41k (its tier key
+    no longer confirm) is run by `run_literal` in the branch of `effect_write` the
+    two rows share (next.py:2896-2915) and recorded there, before the replay, through
+    `JobPass.record_marker` (ledger entry, then `marker_posted` line), keyed on the
+    item''s kind, not on the row;'
+  - (continued) row 41e records an observed effect with no `answer` and leaves the
+    posted item to the replay's look-first adoption (a stated residual). A marker
+    kind is covered when the ledger holds that kind for the directive or a sent item
+    of that kind, directive and marker exists. The write kind `replies` stands for
+    the replies the step would post (the copied `replies.jsonl` lines whose `comment_id`
+    is in the launch's feedback ids); it is covered when that set is empty or every
+    member has a sent `pr_reply` for the directive and that comment id.
+  - 'P6 part `merge_reads_marker`: a scratch job under a `Paths` in the probe''s temp
+    folder (the run changes nothing under the main checkout''s `.flow/factory` but
+    `probes.json`, `probes.lock` and the new P3 and P6 evidence folders its record
+    names; no `jobs/`, outbox or `state.json` path), `marker_lookup`''s `merge_note`
+    and P6''s probe-level reason no longer saying the check happens in phase 1f, and
+    a new checkout `scratch/merge-reads-marker` made with `git init` and `git remote
+    add origin <the sandbox URL P3 pushed to>` (P3''s `sandbox-branch` has no origin,
+    `_flow_factory.py`:10055-10082) (its `gh repo view --json nameWithOwner` equal
+    to the approved sandbox, checked before any write, `GH_REPO` and `GH_HOST` removed);'
+  - (continued) the engine posts one review marker (`FINDINGS` with `F1`) and one
+    resolution marker (`RESOLVED:[F1] ESCALATED:[] DISPUTED:[]`) under the scratch
+    job's lock, with `Paths(main=<the scratch checkout>, fdir=<scratch>/factory, plugin=ff.PLUGIN_ROOT)`,
+    `gh_real` = the P6 shim's `gh` and `tiers=None`, then merge.md's Finding-Ledger
+    fence, extracted by `fmarkers.merge_fence` (the single ```` ```! ```` fence after
+    `### Finding-Ledger Check`), runs through `fmarkers.run_merge_fence` with `ARGUMENTS=<pr>`
+    there, `GH_REPO` and `GH_HOST` removed, `CLAUDE_PLUGIN_ROOT=ff.PLUGIN_ROOT`, the
+    engine's `HOME`, `CLAUDE_CONFIG_DIR` and `FLOW_USER_SETTINGS` (the environment
+    `trust_list` gives the block, so both resolve the same install and read the sandbox
+    PR), and the P6 shim folder first on `PATH`,
+  - '(continued) and `trust_list` runs with the scratch checkout as its main (the
+    part records its `install` and `source` and the fence''s stderr lines); go when
+    it prints `LEDGER_GATE_STATE=ok` with no `FINDING_LEDGER_BLOCK`, agreement holds,
+    the last trusted markers are the engine''s ids, and each returned body equals
+    the sent body after line 1. `marker_lookup` loses `deferred_to`; `P6_FALLBACKS`
+    gains the part. The part runs only when `comment_review` and `marker_lookup` are
+    go (else `not_run`, `prerequisite: <part> <result>`, nothing posted); a call that
+    gets no answer or a read that fails makes it `not_run`, never no-go (probe-2''s
+    G14); only a wrong repository, `merge_fence_unreadable`, a fence that blocks for
+    a reason other than a failed read, a disagreement, a returned body that differs,
+    or a refused post makes it no-go (inferred).'
+  - '(continued) merge''s fence prints its own block line for a failed list read (`FINDING_LEDGER_BLOCK:
+    gh API unavailable`, merge.md:391-393, also when an empty `REPO` makes both lists
+    fail, merge.md:270), so its output is judged in order: no answer from `run_merge_fence`
+    → `not_run`; a `gh API unavailable` line → `not_run` naming the fence''s read,
+    whatever else it printed; any other `FINDING_LEDGER_BLOCK` (`markers could not
+    be parsed` among them) or no `LEDGER_GATE_STATE=ok` → no-go. The run makes 10
+    GitHub writes (8 today + 2). P1''s `p1_review_inputs` writes `MARKER_CYCLE=1`
+    and a route file.'
+  risk_map:
+  - area: how the factory counts the ledger
+    plausible_wrong_version: resolves findings across every later resolution marker
+      (design item 4 as written), parses only the cycle line, counts the raw copies
+      rather than the assembled bodies, lets a pattern cross a line end, or takes
+      FINDINGS minus RESOLVED as a set difference
+    discriminating_check: 'six fixtures, each run through merge.md''s Finding-Ledger
+      fence against the gh world and through `merge_count` (fixture (a) also through
+      `latest_pair` on a schema-valid ledger of the same three markers, since no engine
+      path writes that ledger before a gate, F-14): (a) review `FINDINGS:[F1|P1|..,F2|P2|..]`,
+      an earlier resolution `RESOLVED:[F1]` and a later one `RESOLVED:[F2]`; (b) a
+      resolution with `ESCALATED:[F3]`, then a clean review with `FINDINGS:[]` and
+      its own empty resolution; (c) worker prose in the resolution holding `RESOLVED:[F9]`
+      beside a cycle line resolving nothing, for a review with F9; (e) a resolution
+      whose `RESOLVED:[F1` and `]` are on two lines; (f) a review whose FINDINGS lists
+      `F1` on two rows, with `RESOLVED:[F1]`; (Shortened; the full text is row 1 of
+      the Risk map in .decisions/issue-359.md.)'
+  - area: which review counts at the gate
+    plausible_wrong_version: a review valid at H by round and head only; (c) read
+      from recorded gate records only (the pending gate result missed), from `job.gate`,
+      or from the oldest record of H
+    discriminating_check: '(a) a low-route review fixes forward and commits under
+      `auth/` (row 26) → right: the gate takes row 22 and the next launch has `SECURITY_RUNS=2`;
+      wrong: row 23. (b) review with findings (row 28), a rework that makes no commit,
+      gate at the same H → right: row 22; wrong: row 23c. (c) row 29, row 45, a rework
+      with no commit writing `RESOLVED:[all] ESCALATED:[]` → right: row 22; wrong:
+      row 23. (d) row 29, row 44r, a clean review with no head move → right: row 27g,
+      then a gate run at that head, then row 23; wrong: row 27 to sync with no gate
+      at that head, or the event waits on a fact that raised. (e) a ledger review
+      entry at H in the job''s round whose resolution resolves every finding, and
+      a gate pass at H being decided whose categories give a route no heavier than
+      the entry''s → right: row 23; (Shortened; the full text is row 2 of the Risk
+      map in .decisions/issue-359.md.)'
+  - area: what marker agreement compares
+    plausible_wrong_version: an id match only, or any recorded engine id rather than
+      the ledger's latest, or outsiders counted, or every trusted foreign marker counted,
+      or markers selected with the strict cycle-line parser (or Python's `\d`) instead
+      of merge's prefix pattern
+    discriminating_check: '(a) edit the engine''s latest review body (GitHub''s `PUT`
+      on the review) → right: row 38 (ready) and 31b (sync) park with reason `edited`;
+      wrong: stays ready. (b) a `NONE` resolution marker after the engine''s → right:
+      stays ready, no `foreign_markers` line. (c) a `MEMBER` resolution marker not
+      in the ledger → right: needs_human `foreign`. (d) delete the engine''s newest
+      resolution marker so an older engine one is the last trusted → right: `stale`;
+      wrong (any recorded id): agrees while merge reads the older body. (e) a `MEMBER`
+      marker, then a newer engine marker → right: agreement; wrong: `foreign`. (f)
+      an item with a null body → right: `unparseable`; wrong: the event waits while
+      merge blocks. (Shortened; the full text is row 3 of the Risk map in .decisions/issue-359.md.)'
+  - area: whether a ready job sees a marker change
+    plausible_wrong_version: the fingerprint left as today, a digest without each
+      item's `author_association`, a fingerprint without the trust list's hash, or
+      a digest that skips items whose body is not a string
+    discriminating_check: 'pass 1 with agreement stores `sync_seen`; the world edits
+      the engine marker (or adds a `MEMBER` marker, or a `MEMBER` comment `<!-- FLOW_RESOLUTION_CYCLE:9
+      ESCALATED:[F1]` that merge selects and the cycle-line grammar refuses) → right:
+      pass 2 moves the job to needs_human; wrong: pass 2 applies nothing. Pass 1 with
+      a `NONE` marker after the engine''s (stays ready), then that login becomes `COLLABORATOR`
+      with the same id and body → right: pass 2 row 38 `foreign`; wrong: pass 2 applies
+      nothing. The same `NONE` marker with no change on GitHub while the main checkout''s
+      project settings add `NONE` to `merge.markerTrust.allowedAssociations` → right:
+      pass 2 row 38 `foreign`; wrong: pass 2 applies nothing. Pass 1 with agreement,
+      then the world serves a comment with a null body → right: pass 2 row 38 `unparseable`,
+      with no traceback (merge''s fence blocks on it); (Shortened; the full text is
+      row 4 of the Risk map in .decisions/issue-359.md.)'
+  - area: where the trust list comes from
+    plausible_wrong_version: 'read through `cascade-resolve.sh` value mode or a Python
+      copy; or merge''s block run in the job clone, without the engine''s `HOME`,
+      `CLAUDE_CONFIG_DIR`, `FLOW_USER_SETTINGS` or `CLAUDE_PLUGIN_ROOT` (`CLAUDE_PROJECT_DIR`
+      is passed but not tested: with cwd the main checkout''s top it changes nothing
+      a fixture can see, design-step F-15), from a wrong slice of merge.md, or with
+      a missing jq left to skip every source'
+    discriminating_check: 'each fixture runs merge.md''s whole Finding-Ledger fence
+      in the main checkout against a world whose only marker has association `NONE`,
+      so merge prints its resolved list in the untrusted-only line (merge.md:417-422),
+      and that list and merge''s stderr source warnings are compared with `trust_list`''s
+      list and runner.log lines: a local file that does not parse plus a project file
+      `["CONTRIBUTOR"]`; a local file `[]` plus the plugin default; a user file `["MEMBER"]`
+      only; a user file named by `FLOW_USER_SETTINGS` outside HOME; the engine''s
+      install inside the repository and a cache install under a scratch `CLAUDE_CONFIG_DIR`;
+      no install outside the repository; a job clone whose `.claude/settings.flow.local.json`
+      lists `["NONE"]`. (Shortened; the full text is row 5 of the Risk map in .decisions/issue-359.md.)'
+  - area: holds of marker writes
+    plausible_wrong_version: the push held only when `tiers.push` is confirm, so a
+      held marker released by row 41 is posted before the push; a release that records
+      nothing, so the replay parks again; the write kind `replies` covered only by
+      a sent reply (a rework with no reply to post parks again after its one confirm);
+      any sent reply covering the kind (a second listed reply posts with no confirm);
+      a marker kind covered only by its ledger entry (a released marker whose ledger
+      write was lost is held again)
+    discriminating_check: '`tiers.issueUpdate=confirm` and `tiers.push` not confirm
+      on a head-moved review: right: row 40 holds the push first and row 41k releases
+      it with no confirm, and when the world first holds an engine review the origin''s
+      job branch already equals the result head; wrong: the review marker on the PR
+      while the branch is behind. Then row 40 holds the review marker; a confirm,
+      row 41 posts it, one ledger entry, the replay holds the resolution marker; a
+      second confirm posts it and row 26, 27 or 28 applies → wrong: the replay parks
+      again for the review marker, or posts it twice. A rework with no `replies.jsonl`,
+      and one whose one reply names an unlisted id → right: one hold (the resolution
+      marker), one confirm, row 30 applies, no `pending_intent` left; wrong: a second
+      park. (Shortened; the full text is row 6 of the Risk map in .decisions/issue-359.md.)'
+constraints:
+  tdd_required: true
+  require_all_pass: true
+  no_calendar_estimates: true
+  no_tier3_without_confirmation: true
+evaluator:
+  type: deterministic
+  command: /flow:goal evaluate
+  judge_agent: goal-evaluator-judge
+  evidence_bundle_format: plugins/flow/references/evidence-bundle-format.md
+  denied_context:
+  - implementation_rationale
+  - self_review_findings
+continuation:
+  mode: flow_managed
+  on_incomplete: continue_next_activity
+  on_blocked: six_field_escalation
+  on_complete: mark_achieved
+  max_iterations: 20
+lifecycle:
+  status: active
+  current_phase: code
+  current_activity: wave 1
+  turns_evaluated: 0
+  last_evaluation:
+    result: incomplete
+    reason: specification captured, plan passed the Stranger Test
+    at: '2026-12-28T16:11:28Z'

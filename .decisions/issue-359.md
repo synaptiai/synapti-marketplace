@@ -200,6 +200,10 @@ artifacts:
   captured_at: '2026-12-28T16:08:39Z'
   result: PASS
   task_count: 17
+- type: goal-created
+  captured_at: '2026-12-28T16:11:50Z'
+  goal_id: issue-359
+  source: start
 ---
 
 ## Design
