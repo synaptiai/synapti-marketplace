@@ -471,11 +471,11 @@ fi
 # ---------------------------------------------------------------- MK-C4
 if mk_run MK-C4; then
 _flow_test_begin "factory markers: fixture (e), RESOLVED:[F1 and ] on two lines resolve nothing: both block on F1 (MK-C4)"
-mk_world mk-c4-two-lines "spec.md risk row (e): a resolution whose RESOLVED:[F1 and ] are on two lines -> merge's grep -o reads line by line and matches nothing, so its fence prints FINDING_LEDGER_BLOCK: Unresolved findings: F1 (merge.md:436-438), and merge_count gives unresolved [F1]"
+mk_world mk-c4-two-lines "spec.md risk row (e): a resolution whose RESOLVED:[F1, and ] are on two lines (the comma keeps the line break out of the id, so a pattern that crosses the line end would read F1 as resolved) -> merge's grep -o reads line by line and matches nothing, so its fence prints FINDING_LEDGER_BLOCK: Unresolved findings: F1 (merge.md:436-438), and merge_count gives unresolved [F1]"
 fe_world_review 7 flow-e2e-engine "$MK_MARK_R
 <!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[F1|P1|logic|a.py:1|open] -->"
 fe_world_pr_comment 7 flow-e2e-engine "$MK_MARK_S
-<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[F1
+<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[F1,
 ] ESCALATED:[] DISPUTED:[] -->"
 mk_fence
 e2e_expect_line "LEDGER_GATE_STATE=blocked"
