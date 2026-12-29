@@ -27,6 +27,23 @@ bin/_flow_factory_github.py):
   gh api --method PATCH repos/<repo>/pulls/<n> -f state=closed
   gh api graphql -f query=Q -f owner=O -f name=N -F number=<n>
          (closingIssuesReferences, from gh-closing.json)
+and the marker calls of phase 1f (the engine's review and resolution markers
+and /flow:merge's own reads of them, commands/merge.md):
+  gh repo view --json <fields> [--jq <.path>]   with no repository: GH_REPO
+         when it is set (as gh resolves it, inferred), else the cwd's origin
+         URL read from the repository's config file (no git is run); exits 1
+         when neither names a GitHub repository or repo_view_fails is set
+  gh api --include --method POST repos/<repo>/pulls/<n>/reviews -f event=E
+         -F body=@-   and   ... repos/<repo>/issues/<n>/comments -F body=@-
+         (the body on standard input; the answer carries the stored body)
+  gh api --paginate [--slurp] repos/<repo>/pulls/<n>/reviews[?per_page=&page=]
+  gh api --paginate [--slurp] repos/<repo>/issues/<n>/comments[?per_page=&page=]
+         the items posted on PR <n> (an item seeded in gh-state.json with no
+         pr_of entry is listed for every PR), paged as GitHub pages (per_page
+         default 30): with --slurp one outer array of the pages, without it
+         the pages one after another, as gh 2.101.0 prints them
+Every POST records the PR it names in gh-state.json's pr_of ({id: n}); the
+shipped answers and the ?per_page=100 lists are unchanged by it.
 Any other call is logged to gh-unhandled.log and exits 99. Every call but
 --version is logged to gh-calls.jsonl, as a bare JSON list of its arguments,
 and to gh-host.jsonl as {"argv": [...], "gh_host_set": true|false}, which
@@ -72,6 +89,24 @@ gh-config.json beside it (every key optional):
                         is run, so a git stand-in's log holds no call of its)
   body_differs          gh api repos/<repo>/pulls/<n> answers with the body's
                         last character changed
+  associations          {login: author_association}: what a posted item and
+                        an item the --paginate lists answer carry for that
+                        login (default: association, or the stored value)
+  store_body_changed    a review or comment POST stores, and answers, its
+                        body with the last character changed (to x, or y
+                        when it is x)
+  resolution_stores_empty_resolved
+                        a comment POST whose body holds
+                        <!-- FLOW_RESOLUTION_CYCLE: stores, and answers, it
+                        with its RESOLVED list emptied (RESOLVED:[])
+  fence_list_fails_once the first plain --paginate read (no --slurp) of a
+                        PR's conversation-comments list made after a comment
+                        holding <!-- FLOW_RESOLUTION_CYCLE: was stored for
+                        that PR exits 1 with GitHub's 502, as list_fails
+                        does; every later read answers (the spent state is
+                        kept in gh-state.json as fence_list_failed); a
+                        --paginate --slurp read and a plain gh api read are
+                        always answered
 
 gh-issues.json beside it: the open issues the issues list answers (default:
 issue 1, P1's job issue, and issue 2). gh-closing.json beside it: the issue
@@ -151,6 +186,126 @@ def typed(v):
     if re.fullmatch(r"-?[0-9]+", v):
         return int(v)
     return v
+
+
+def origin_repo():
+    """owner/name of the GitHub repository the cwd's origin URL names, read
+    from the repository's config file; None when there is none."""
+    d = os.getcwd()
+    while True:
+        dot = os.path.join(d, ".git")
+        if os.path.exists(dot):
+            break
+        parent = os.path.dirname(d)
+        if parent == d:
+            return None
+        d = parent
+    git_dir = dot
+    try:
+        if os.path.isfile(dot):
+            with open(dot, encoding="utf-8") as f:
+                line = f.read().strip()
+            if not line.startswith("gitdir:"):
+                return None
+            git_dir = os.path.join(d, line[len("gitdir:"):].strip())
+        common = os.path.join(git_dir, "commondir")
+        if os.path.isfile(common):
+            with open(common, encoding="utf-8") as f:
+                git_dir = os.path.join(git_dir, f.read().strip())
+        with open(os.path.join(git_dir, "config"), encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return None
+    url, inside = None, False
+    for line in text.splitlines():
+        if re.match(r"\s*\[", line):
+            inside = re.fullmatch(r'\s*\[\s*remote\s+"origin"\s*\]\s*', line) is not None
+        elif inside:
+            m = re.fullmatch(r"\s*url\s*=\s*(\S+)\s*", line)
+            if m and url is None:
+                url = m.group(1)
+    if url is None:
+        return None
+    for pat in (r"(?:https?|ssh|git)://(?:[^@/]+@)?github\.com(?::\d+)?/([^/]+)/([^/]+?)(?:\.git)?/?",
+                r"(?:[^@/]+@)?github\.com:([^/]+)/([^/]+?)(?:\.git)?/?"):
+        m = re.fullmatch(pat, url)
+        if m:
+            return f"{m.group(1)}/{m.group(2)}"
+    return None
+
+
+def repo_view_here(args, cfg):
+    """gh repo view --json <fields> [--jq <.path>] with no repository named."""
+    want, jq = None, None
+    i = 2
+    while i < len(args):
+        if args[i] == "--json" and i + 1 < len(args):
+            want = [x for x in args[i + 1].split(",") if x]
+            i += 2
+        elif args[i] in ("--jq", "-q") and i + 1 < len(args):
+            jq = args[i + 1]
+            i += 2
+        else:
+            return unhandled(args)
+    env = os.environ.get("GH_REPO")
+    if env:
+        parts = env.strip("/").split("/")
+        repo = "/".join(parts[-2:]) if len(parts) >= 2 else None
+    else:
+        repo = origin_repo()
+    if cfg.get("repo_view_fails") or not repo:
+        print("none of the git remotes configured for this repository point to a known GitHub host. "
+              "To tell gh about a new GitHub host, please use `gh auth login`", file=sys.stderr)
+        return 1
+    full = {"nameWithOwner": repo, "defaultBranchRef": {"name": cfg.get("default_branch", "main")},
+            "url": f"https://github.com/{repo}", "visibility": "PUBLIC"}
+    if not want or any(w not in full for w in want):
+        return unhandled(args)
+    out = {w: full[w] for w in want}
+    if jq is None:
+        print(json.dumps(out))
+        return 0
+    if not re.fullmatch(r"(\.[A-Za-z_][A-Za-z0-9_]*)+", jq):
+        return unhandled(args)
+    v = out
+    for k in jq[1:].split("."):
+        v = v.get(k) if isinstance(v, dict) else None
+    print(v if isinstance(v, str) else json.dumps(v))
+    return 0
+
+
+def marker_list(args, cfg, repo, state, kind, n, query):
+    """A --paginate read of PR n's reviews or conversation comments."""
+    if cfg.get("list_fails"):
+        print("gh: Bad Gateway (HTTP 502)", file=sys.stderr)
+        return 1
+    pr_of = state.get("pr_of") or {}
+    items = state["reviews"] if kind == "reviews" else state["comments"]
+    items = [i for i in items if pr_of.get(str(i.get("id")), n) == n]
+    if kind == "comments" and "--slurp" not in args and cfg.get("fence_list_fails_once") \
+            and not state.get("fence_list_failed") \
+            and any("<!-- FLOW_RESOLUTION_CYCLE:" in str(i.get("body") or "") for i in items):
+        state["fence_list_failed"] = True
+        save_state(state)
+        print("gh: Bad Gateway (HTTP 502)", file=sys.stderr)
+        return 1
+    if cfg.get("lookup_loses"):
+        items = []
+    table = cfg.get("associations") or {}
+    items = [dict(i, author_association=table[(i.get("user") or {}).get("login")])
+             if (i.get("user") or {}).get("login") in table else i for i in items]
+    q = dict(x.split("=", 1) for x in query.split("&") if "=" in x) if query else {}
+    per = int(q["per_page"]) if q.get("per_page", "").isdigit() else 30
+    per = max(1, min(100, per))
+    page = int(q["page"]) if q.get("page", "").isdigit() and int(q["page"]) > 0 else 1
+    last = max(1, -(-len(items) // per))
+    pages = [items[(k - 1) * per:k * per] for k in range(page, last + 1)] or [[]]
+    if "--slurp" in args:
+        print(json.dumps(pages))
+    else:
+        for chunk in pages:
+            print(json.dumps(chunk))
+    return 0
 
 
 def head_sha(cfg, branch):
@@ -270,6 +425,8 @@ def main(args):
             return 1
         print("github.com\n  Logged in to github.com account probe-owner (keyring)")
         return 0
+    if args[:2] == ["repo", "view"] and (len(args) == 2 or args[2].startswith("-")):
+        return repo_view_here(args, cfg)
     if args[:2] == ["repo", "view"] and len(args) > 2:
         if args[2] != repo or cfg.get("repo_view_fails"):
             print(f"GraphQL: Could not resolve to a Repository with the name '{args[2]}'. (repository)",
@@ -307,16 +464,32 @@ def main(args):
             return handled
         endpoint = next((w for w in words[1:] if w.startswith("repos/")), "")
         method = (option(args, "--method") or "GET").upper()
+        lm = re.fullmatch(rf"repos/{re.escape(repo)}/(?:(pulls)/(\d+)/reviews|(issues)/(\d+)/comments)(?:\?(.*))?",
+                          endpoint)
+        if lm and method == "GET" and "--paginate" in args:
+            kind = "reviews" if lm.group(1) else "comments"
+            return marker_list(args, cfg, repo, state, kind, int(lm.group(2) or lm.group(4)), lm.group(5))
         m = re.fullmatch(rf"repos/{re.escape(repo)}/(pulls|issues)/(\d+)/(reviews|comments)(\?per_page=100)?",
                          endpoint)
         if m and method == "POST" and "--include" in args and not m.group(4):
             kind, f = m.group(1, 3), fields(args)
+            if any(a in ("-F", "--field") and args[i + 1:i + 2] == ["body=@-"] for i, a in enumerate(args)):
+                f["body"] = sys.stdin.buffer.read().decode("utf-8")
+            body = f.get("body", "")
+            if kind == ("issues", "comments") and cfg.get("resolution_stores_empty_resolved") \
+                    and "<!-- FLOW_RESOLUTION_CYCLE:" in body:
+                body = re.sub(r"(?<![A-Z])RESOLVED:\[[^\]]*\]", "RESOLVED:[]", body, count=1)
+            if cfg.get("store_body_changed") and body:
+                body = body[:-1] + ("x" if body[-1] != "x" else "y")
+            f["body"] = body
+            assoc = (cfg.get("associations") or {}).get("probe-owner", assoc)
             if kind == ("pulls", "reviews"):
                 event = f.get("event", "")
                 status = cfg.get(f"status_{event}", 200 if event == "COMMENT" else 422)
                 if 200 <= status < 300:
                     item = {"id": state["next_id"], "body": f.get("body", ""), "state": event,
                             "author_association": assoc, "user": {"login": "probe-owner"}}
+                    state.setdefault("pr_of", {})[str(item["id"])] = int(m.group(2))
                     state["next_id"] += 1
                     state["reviews"].append(item)
                     save_state(state)
@@ -333,6 +506,7 @@ def main(args):
                 if 200 <= status < 300:
                     item = {"id": state["next_id"], "body": f.get("body", ""), "author_association": assoc,
                             "user": {"login": "probe-owner"}}
+                    state.setdefault("pr_of", {})[str(item["id"])] = int(m.group(2))
                     state["next_id"] += 1
                     state["comments"].append(item)
                     save_state(state)
