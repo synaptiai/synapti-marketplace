@@ -78,6 +78,13 @@
 #      or a cycle below 1; a route with an extra key or security_runs 3),
 #      while repeated findings are kept; or the ledger's copied id patterns
 #      drift from the directive and outbox schemas'
+#   S20 a phase 1f outbox shape (#359 design-step F-11; plan W2-3): a
+#      marker kind (pr_review, pr_comment, pr_reply) missing from the
+#      outbox's kind enum or the job's pending_intent.kind; the effect's
+#      review_id with no oneOf branch of its own (so {review_id} matches
+#      none) or taken beside comment_id; directive and marker required (so
+#      a 1e item no longer validates), or taking a value other than a
+#      string or null
 #
 # The stdlib validator has no propertyNames, patternProperties, minItems or
 # if/then, so three rules of plan 2.2 and 5.3 are not in the schemas and are
@@ -424,9 +431,10 @@ e2e_expect_equal "$FS_TIER_KEYS" "$(jq -c '."$defs".tier_key.enum | sort' "$FS_J
 e2e_expect_equal '{"$ref":"#/$defs/tier_key"}' "$(jq -c '.properties.pending_keys.items' "$FS_JOB")" "job pending_keys items"
 e2e_expect_equal '{"$ref":"#/$defs/tier_key"}' "$(jq -c '.properties.pending_intent.properties.key.items' "$FS_JOB")" "job pending_intent.key items"
 e2e_expect_equal "$FS_TIER_KEYS" "$(jq -c '."$defs".tier_key.enum | sort' "$FS_OUT_SCHEMA")" "outbox key items"
-# Source: plan 2.2 outbox kinds, and design-step E-15, which adds pr_create
-# and pr_edit (spec.md "Outbox kinds").
-e2e_expect_equal '["comment","label_add","label_remove","assign_label","pr_close","pr_create","pr_edit"]' "$(jq -c '.properties.kind.enum' "$FS_OUT_SCHEMA")" "outbox kinds"
+# Source: plan 2.2 outbox kinds, design-step E-15, which adds pr_create and
+# pr_edit (spec.md "Outbox kinds"), and #359 design-step F-11, which adds
+# pr_review, pr_comment and pr_reply.
+e2e_expect_equal '["comment","label_add","label_remove","assign_label","pr_close","pr_create","pr_edit","pr_review","pr_comment","pr_reply"]' "$(jq -c '.properties.kind.enum' "$FS_OUT_SCHEMA")" "outbox kinds"
 # Source: design-step E-16: a held push is not an outbox item, so the job's
 # pending intent kinds are the outbox kinds plus push.
 e2e_expect_equal "$(jq -c '.properties.kind.enum + ["push"] | sort' "$FS_OUT_SCHEMA")" "$(jq -c '.properties.pending_intent.properties.kind.enum | sort' "$FS_JOB")" \
@@ -1200,6 +1208,84 @@ for top in ("bin", "hooks"):
                         print("%s:%d %s" % (rel, n, line.strip()))
 PY
 }
+
+_flow_test_begin "factory schema: the phase 1f outbox kinds, the review_id effect, directive and marker (S20)"
+e2e_new fs-1f-outbox
+# Source of every expected verdict: #359 design-step F-11 and spec.md's
+# outbox kinds contract (three kinds, effect review_id, directive and marker
+# optional string or null; the job's pending intent kinds are the outbox
+# kinds plus push, design-step F-17). Each instance is an existing valid
+# fixture with one change.
+e2e_describe "outbox: kinds pr_review, pr_comment and pr_reply valid; effect {review_id: 5} valid, {review_id: 0} invalid, {review_id: 5, comment_id: 3} invalid (two oneOf branches); directive and marker strings valid, both null valid, both absent valid (the 1e fixture), directive 5 invalid, marker 5 invalid; job: a pending pr_review, pr_comment and pr_reply valid. Both the stdlib validator and jsonschema"
+cat > "$E2E_DIR/cases.py" <<'PY'
+import json, os, sys
+mode, fix, schemas = sys.argv[1:4]
+if mode == "stdlib":
+    sys.path.insert(0, sys.argv[4])
+    import _flow_factory_schema as fs
+else:
+    sys.path[:] = [p for p in sys.path if p and os.path.isabs(p) and os.path.realpath(p) != os.path.realpath(os.getcwd())]
+    import jsonschema
+FILES = {"job": "factory-job.schema.json", "outbox": "factory-outbox.schema.json"}
+def load(name):
+    with open(os.path.join(fix, name), encoding="utf-8") as f:
+        return json.load(f)
+def outbox(**kw):
+    d = load("outbox-valid-note-sent.json")
+    d.update(kw)
+    return d
+def pending(kind):
+    d = load("job-valid-1d-fields.json")
+    d.update(state="waiting_operator", resume_state="review",
+             pending_intent={"id": "issue-12-j2-40-3", "kind": kind, "key": ["issueUpdate"]})
+    return d
+M = dict(ref=None, directive="issue-12-j2-review-1")
+CASES = [
+    ("outbox-pr-review", "outbox", outbox(kind="pr_review", marker="review", effect={"review_id": 5}, **M)),
+    ("outbox-pr-comment", "outbox", outbox(kind="pr_comment", marker="resolution", effect={"comment_id": 6}, **M)),
+    ("outbox-pr-reply", "outbox", outbox(kind="pr_reply", marker="reply", effect=None, **M)),
+    ("outbox-review-id-0", "outbox", outbox(kind="pr_review", marker="review", effect={"review_id": 0}, **M)),
+    ("outbox-review-and-comment", "outbox", outbox(kind="pr_review", marker="review",
+                                                  effect={"review_id": 5, "comment_id": 3}, **M)),
+    ("outbox-null-marker", "outbox", outbox(directive=None, marker=None)),
+    ("outbox-no-marker", "outbox", outbox()),
+    ("outbox-directive-int", "outbox", outbox(directive=5, marker=None)),
+    ("outbox-marker-int", "outbox", outbox(directive=None, marker=5)),
+    ("job-pending-pr-review", "job", pending("pr_review")),
+    ("job-pending-pr-comment", "job", pending("pr_comment")),
+    ("job-pending-pr-reply", "job", pending("pr_reply")),
+]
+for label, shape, inst in CASES:
+    path = os.path.join(schemas, FILES[shape])
+    if mode == "stdlib":
+        errs = fs.validate(inst, path)
+        print("%s %s" % (label, "invalid" if errs else "valid"))
+    else:
+        with open(path, encoding="utf-8") as f:
+            s = json.load(f)
+        print("%s %s" % (label, "valid" if jsonschema.Draft202012Validator(s).is_valid(inst) else "invalid"))
+PY
+cd "$E2E_DIR" || exit 1
+FS_STD=$(python3 -I -S "$E2E_DIR/cases.py" stdlib "$FS_FIX" "$FS_SCHEMAS" "$FS_BIN" 2>&1); FS_STD_RC=$?
+printf 'stdlib:\n%s\n' "$FS_STD" >> "$E2E_ARTIFACT"
+e2e_expect_equal 0 "$FS_STD_RC" "stdlib run exit status"
+if [ "$FS_HAVE_JSONSCHEMA" = 1 ]; then
+  FS_REF=$(python3 "$E2E_DIR/cases.py" reference "$FS_FIX" "$FS_SCHEMAS" 2>&1); FS_REF_RC=$?
+  printf 'jsonschema:\n%s\n' "$FS_REF" >> "$E2E_ARTIFACT"
+  e2e_expect_equal 0 "$FS_REF_RC" "jsonschema run exit status"
+fi
+cd "$REPO_ROOT" || exit 1
+for FS_CASE in "outbox-pr-review valid" "outbox-pr-comment valid" "outbox-pr-reply valid" \
+    "outbox-review-id-0 invalid" "outbox-review-and-comment invalid" "outbox-null-marker valid" \
+    "outbox-no-marker valid" "outbox-directive-int invalid" "outbox-marker-int invalid" \
+    "job-pending-pr-review valid" "job-pending-pr-comment valid" "job-pending-pr-reply valid"; do
+  set -- $FS_CASE
+  e2e_expect_equal "$2" "$(printf '%s\n' "$FS_STD" | awk -v l="$1" '$1 == l { print $2 }')" "stdlib verdict on $1"
+  if [ "$FS_HAVE_JSONSCHEMA" = 1 ]; then
+    e2e_expect_equal "$2" "$(printf '%s\n' "$FS_REF" | awk -v l="$1" '$1 == l { print $2 }')" "jsonschema verdict on $1"
+  fi
+done
+set --
 
 _flow_test_begin "factory schema: every phase 1c user-only key is read only through jobs.setting (S13)"
 e2e_new fs-user-only-reads

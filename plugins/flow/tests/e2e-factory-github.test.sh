@@ -126,6 +126,30 @@
 #        recorded for ever because no later record drops it; or the next
 #        pull request write drops the job's pending intent, a write of
 #        another kind, or nothing
+#   GH42-GH53 (plan 1f W2-3; design-step F-11; spec.md further mutant row
+#        "a post after a lost answer"), the three marker kinds pr_review,
+#        pr_comment and pr_reply: the literal is not the F-11 form, or
+#        -f event=COMMENT is dropped when the body pair is rewritten to
+#        body=@- at run time; the body's line 1 is not this intent's marker,
+#        or the bytes after it are not the rest the caller passed; the
+#        intent_recorded line has no directive or marker; look-first
+#        matches only the replay's own intent id (a second review after a
+#        lost answer), or any engine marker of the job and kind (round 1's
+#        review adopted for round 2), or adopts without comparing the bytes
+#        after line 1; a failed look-first read taken as "not found" (a
+#        second POST); `comment` widened to the PR's number; a 422 replayed
+#        for ever as write_failed; a 403 rate limit made a stage failure,
+#        for a marker kind or for pr_create and pr_edit; an
+#        intent_recorded line written before 1f refused as IntentChanged; a
+#        sent short-circuit returning no body or association, or a body a
+#        person edited since the post with no byte check; a sent item a
+#        person deleted since the post read as write_failed (replayed on
+#        every pass with no end); a list item that is not a JSON object read
+#        with .get (a crash); an answer without the association on an
+#        adoption or the short-circuit; the PR's inline comment list read
+#        once per reply instead of once per decision; a drain that posts a
+#        leftover marker item with no ledger entry; leftover items never
+#        dropped
 #   GH22 (design new_files L11) the breadcrumb goes to the trail of the
 #        branch the main checkout has checked out instead of issue N's; a
 #        repository with no journal folder gets one
@@ -1936,3 +1960,459 @@ e2e_expect_line "edit issue-7-j1-21-2 dropped ['issue-7-j1-21-1'] create status 
 e2e_expect_line "drain edit 0 [] 0 status recorded posts 0"
 e2e_expect_line "comment issue-7-j1-4-3 parked issue-7-j1-40-4 dropped ['issue-7-j1-21-1'] edit recorded comment recorded"
 e2e_expect_line "new issue-7-j1-21-5 dropped ['issue-7-j1-21-1', 'issue-7-j1-21-2', 'issue-7-j1-40-4'] comment recorded"
+
+# The three marker kinds (plan 1f W2-3, design-step F-11). gw_pr <name> — a
+# gw_start scenario whose job issue-7-j1 is in review with PR 12, and the
+# world's open PR 12 by the engine login.
+gw_pr() {
+  gw_start "$1" review "d['pr'] = 12"
+  fe_world_pull 12 feature/issue-7-x-2 flow-e2e-engine write "Closes #7"
+}
+
+# The Python the marker scenarios add after GW_PRE. The literals are written
+# here from design-step F-11, never built by the module.
+read -r -d '' GW_MK <<'PY' || true
+D1 = 'issue-7-j1-review-1'
+D2 = 'issue-7-j1-review-2'
+LIT = {'pr_review': ['gh', 'api', '--method', 'POST', 'repos/flow-e2e/scratch/pulls/12/reviews', '-f', 'event=COMMENT'],
+       'pr_comment': ['gh', 'api', '--method', 'POST', 'repos/flow-e2e/scratch/issues/12/comments']}
+def reply_lit(cid):
+    return ['gh', 'api', '--method', 'POST', 'repos/flow-e2e/scratch/pulls/12/comments/%d/replies' % cid]
+MK = {'pr_review': 'review', 'pr_comment': 'resolution', 'pr_reply': 'reply'}
+CALLS = os.path.join(BIN, 'fe-gh-calls.log')
+def mrecord(job, kind, rest, directive=D1, argv=None, row='26'):
+    with jobs.job_lock(P, 7):
+        return G.record_job_intent(P, job, row, kind, argv or LIT[kind], None, ['issueUpdate'], True, repo=REPO,
+                                   directive=directive, marker_kind=MK[kind], rest=rest)
+def mrun(job, iid, answer=None, lists=None):
+    with jobs.job_lock(P, 7):
+        try:
+            return 'effect %s' % json.dumps(G.run_recorded(P, job, iid, GH, LOGIN, answer=answer, lists=lists),
+                                            sort_keys=True)
+        except Exception as e:
+            return '%s %s' % (type(e).__name__, str(e).split(':')[0])
+def knob(name, value):
+    w = world()
+    w['knobs'][name] = value
+    with open(os.environ['FE_WORLD'], 'w', encoding='utf-8') as fh:
+        json.dump(w, fh)
+def reviews():
+    return world().get('reviews', {}).get('12', [])
+def review_posts():
+    return [p for p in posts() if p['path'].endswith('/pulls/12/reviews')]
+def rest_of(b):
+    return b.split(b'\n', 1)[1]
+def calls(part):
+    try:
+        with open(CALLS, encoding='utf-8') as fh:
+            return sum(1 for ln in fh if part in ln)
+    except OSError:
+        return 0
+def stub_fail(argv, text):
+    # The gh stand-in's fixture for the call run_recorded makes: the item's
+    # argv after gh, its body pair rewritten to body=@- (F-11), as the key
+    # tests/fixtures/factory/engine/gh builds from it.
+    args = argv[1:-1] + ['body=@-']
+    key = ' '.join(args).replace('/', '_').replace(' ', '_')
+    os.makedirs(os.path.join(BIN, 'fe-gh'), exist_ok=True)
+    path = os.path.join(BIN, 'fe-gh', key + '.json')
+    with open(path, 'w', encoding='utf-8') as fh:
+        fh.write('fail 1 ' + text + '\n')
+    return path
+PY
+
+# gw_mk <code> — gw_py with GW_MK before the code.
+gw_mk() { gw_py "$GW_MK
+$1"; }
+
+_flow_test_begin "factory github: the argv, body and record of the three marker kinds (GH42)"
+gw_pr gh42-marker-argv
+e2e_describe "design-step F-11 and spec.md contracts: for a job with PR 12, pr_review is gh api --method POST repos/O/R/pulls/12/reviews -f event=COMMENT -F body=@<file>, pr_comment is gh api --method POST repos/O/R/issues/12/comments -F body=@<file>, and pr_reply to inline comment 77 is gh api --method POST repos/O/R/pulls/12/comments/77/replies -F body=@<file>, the body pair last; each item validates against the outbox schema with ref null, directive issue-7-j1-review-1 and marker review, resolution or reply; the body file's line 1 is <!-- FLOW_FACTORY job=issue-7-j1 event=<the recorded id> --> and the bytes after it are the rest passed in; the intent_recorded line holds directive and marker; nothing posted"
+read -r -d '' GW_CODE <<'PY' || true
+job = J()
+for kind, rest, argv in (('pr_review', 'Review text.\n<!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[] -->', None),
+                         ('pr_comment', 'Resolution.\n<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[] ESCALATED:[] DISPUTED:[] -->', None),
+                         ('pr_reply', 'Fixed in the last commit.', reply_lit(77))):
+    i = mrecord(job, kind, rest, argv=argv)
+    it = check(i)
+    full = (argv or LIT[kind]) + ['-F', 'body=@' + os.path.join(OUT, i + '.body.md')]
+    b = body_of(it)
+    rec = [d for d in events('intent_recorded') if d['id'] == i][0]
+    print('%s argv %s ref %s directive %s marker %s' % (kind, it['argv'] == full, it['ref'], it['directive'], it['marker']))
+    print('%s line1 %s' % (kind, b.split(b'\n', 1)[0] == ('<!-- FLOW_FACTORY job=issue-7-j1 event=%s -->' % i).encode()))
+    print('%s rest %s' % (kind, rest_of(b) == rest.encode('utf-8')))
+    print('%s record %s %s %s' % (kind, rec['directive'], rec['marker'], rec['sha256'] == want(full, b)))
+print('posts %d' % len(posts()))
+PY
+gw_mk "$GW_CODE"
+e2e_expect_line "valid issue-7-j1-26-1 []"
+e2e_expect_line "pr_review argv True ref None directive issue-7-j1-review-1 marker review"
+e2e_expect_line "pr_review line1 True"
+e2e_expect_line "pr_review rest True"
+e2e_expect_line "pr_review record issue-7-j1-review-1 review True"
+e2e_expect_line "valid issue-7-j1-26-2 []"
+e2e_expect_line "pr_comment argv True ref None directive issue-7-j1-review-1 marker resolution"
+e2e_expect_line "pr_comment line1 True"
+e2e_expect_line "pr_comment rest True"
+e2e_expect_line "pr_comment record issue-7-j1-review-1 resolution True"
+e2e_expect_line "valid issue-7-j1-26-3 []"
+e2e_expect_line "pr_reply argv True ref None directive issue-7-j1-review-1 marker reply"
+e2e_expect_line "pr_reply line1 True"
+e2e_expect_line "pr_reply rest True"
+e2e_expect_line "pr_reply record issue-7-j1-review-1 reply True"
+e2e_expect_line "posts 0"
+
+_flow_test_begin "factory github: a posted pr_review returns review_id, and answer holds the stored body and association (GH43)"
+gw_pr gh43-review-post
+e2e_describe "design-step F-11: run_recorded of a pr_review posts one review on PR 12 with event COMMENT (the -f event=COMMENT pair kept by the body=@- rewrite) and returns {review_id: <the world's review id>}; answer holds body equal to the stored review's body (the body file's bytes, as the world stores what it is sent) and author_association OWNER (the world answers OWNER for the engine login, gh_world.py associations); the write_recorded line holds the effect"
+read -r -d '' GW_CODE <<'PY' || true
+job = J()
+i = mrecord(job, 'pr_review', 'Review text.\n<!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[] -->')
+ans = {}
+got = mrun(job, i, answer=ans)
+r = reviews()
+print('reviews %d' % len(r))
+print('got is review id %s' % (got == 'effect ' + json.dumps({'review_id': r[0]['id']})))
+print('stored is body file %s' % (r[0]['body'].encode('utf-8') == body_of(items()[i])))
+print('answer body %s association %s keys %s' % (ans.get('body') == r[0]['body'], ans.get('author_association'), sorted(ans)))
+p = review_posts()
+print('posts %d event %s' % (len(p), p[0]['fields'].get('event') if p else None))
+w = [d for d in events('write_recorded') if d['id'] == i]
+print('write_recorded %d %s' % (len(w), w[0]['effect'] == {'review_id': r[0]['id']} if w else None))
+PY
+gw_mk "$GW_CODE"
+e2e_expect_line "reviews 1"
+e2e_expect_line "got is review id True"
+e2e_expect_line "stored is body file True"
+e2e_expect_line "answer body True association OWNER keys ['author_association', 'body']"
+e2e_expect_line "posts 1 event COMMENT"
+e2e_expect_line "write_recorded 1 True"
+
+_flow_test_begin "factory github: a review whose answer was lost is adopted by the replay under a new id (GH44)"
+gw_pr gh44-lost-answer
+e2e_describe "design-step F-11 look-first and spec.md further mutant row 'a post after a lost answer' (a): the world stores the first review POST and drops its answer (drop-answer-once), so run_recorded raises write_failed; the replay records a new intent id with the same kind, directive and marker, and its run_recorded posts nothing: the review is adopted (effect {review_id: the stored id}), exactly one review in the world and one review POST, and answer holds the found review's body and its author_association OWNER"
+read -r -d '' GW_CODE <<'PY' || true
+job = J()
+rest = 'Review text.\n<!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[] -->'
+knob('drop-answer-once', True)
+a = mrecord(job, 'pr_review', rest)
+print('first %s' % mrun(job, a))
+b = mrecord(job, 'pr_review', rest)
+ans = {}
+got = mrun(job, b, answer=ans)
+r = reviews()
+print('ids differ %s' % (a != b))
+print('reviews %d posts %d' % (len(r), len(review_posts())))
+print('adopted %s' % (got == 'effect ' + json.dumps({'review_id': r[0]['id']})))
+print('answer body %s association %s' % (ans.get('body') == r[0]['body'], ans.get('author_association')))
+PY
+gw_mk "$GW_CODE"
+e2e_expect_line "first Refused write_failed issue-7-j1-26-1"
+e2e_expect_line "ids differ True"
+e2e_expect_line "reviews 1 posts 1"
+e2e_expect_line "adopted True"
+e2e_expect_line "answer body True association OWNER"
+
+_flow_test_begin "factory github: a found review whose body differs is not adopted (GH45)"
+gw_pr gh45-changed-body
+e2e_describe "design-step F-11 adoption byte check and spec.md further mutant row (c): the world stores the first review POST with its last character changed (store-body-changed-once) and drops the answer; the replay under a new intent id finds that review, of the same kind, directive and marker, whose bytes after line 1 differ from its own body's, and raises StageFails marker_adopt_refused <the stored review's id>; no second POST"
+read -r -d '' GW_CODE <<'PY' || true
+job = J()
+rest = 'Review text.\n<!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[] -->'
+knob('drop-answer-once', True)
+knob('store-body-changed-once', True)
+a = mrecord(job, 'pr_review', rest)
+print('first %s' % mrun(job, a))
+b = mrecord(job, 'pr_review', rest)
+ans = {}
+got = mrun(job, b, answer=ans)
+print('replay is refusal of the stored id %s' % (got == 'StageFails marker_adopt_refused %d' % reviews()[0]['id']))
+print('replay %s' % got.split(' ')[:2])
+print('reviews %d posts %d answer %s' % (len(reviews()), len(review_posts()), ans))
+PY
+gw_mk "$GW_CODE"
+e2e_expect_line "first Refused write_failed issue-7-j1-26-1"
+e2e_expect_line "replay is refusal of the stored id True"
+e2e_expect_line "reviews 1 posts 1 answer {}"
+
+_flow_test_begin "factory github: round 1's review is not adopted for round 2's directive (GH46)"
+gw_pr gh46-two-directives
+e2e_describe "design-step F-11 (the directive filter) and spec.md further mutant row (b): two pr_review intents of directives issue-7-j1-review-1 and issue-7-j1-review-2 with the same rest, each run: two reviews in the world and two review POSTs, two different review ids"
+read -r -d '' GW_CODE <<'PY' || true
+job = J()
+rest = 'Review text.\n<!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[] -->'
+a = mrecord(job, 'pr_review', rest, directive=D1)
+ga = mrun(job, a)
+b = mrecord(job, 'pr_review', rest, directive=D2)
+gb = mrun(job, b)
+print('reviews %d posts %d differ %s' % (len(reviews()), len(review_posts()), ga != gb))
+PY
+gw_mk "$GW_CODE"
+e2e_expect_line "reviews 2 posts 2 differ True"
+
+_flow_test_begin "factory github: which refusals fail the stage and which are replayed (GH47)"
+gw_pr gh47-refusals
+e2e_describe "design-step F-11 'Refusals': for a pr_review, a 422 is StageFails marker_write_refused 422; 408 and 429 are write_failed; a 403 whose gh standard error says 'API rate limit exceeded for user' is write_failed, and one that says 'Resource not accessible by integration' is StageFails marker_write_refused 403; for pr_edit a 403 with 'You have exceeded a secondary rate limit' is write_failed and a plain 403 stays pr_write_refused 403 (1e); for pr_create a 403 with 'API rate limit exceeded' is write_failed and a plain 403 pr_write_refused 403. The 4xx statuses come from the world's answer-status-once; the 403 texts from a gh stand-in fixture that prints gh's line 'gh: <message> (HTTP 403)'. Nothing is stored in the world"
+read -r -d '' GW_CODE <<'PY' || true
+job = J()
+r = mrecord(job, 'pr_review', 'Review text.\n<!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[] -->')
+for code in (422, 408, 429):
+    knob('answer-status-once', code)
+    print('review %d %s' % (code, mrun(job, r)))
+argv = items()[r]['argv']
+for text in ('gh: API rate limit exceeded for user ID 1. (HTTP 403)',
+             'gh: Resource not accessible by integration (HTTP 403)'):
+    f = stub_fail(argv, text)
+    print('review 403 %s: %s' % (text.split(' ')[1], mrun(job, r)))
+    os.remove(f)
+e = record(job, '21', 'pr_edit', G.literal_pr_edit(REPO, 12), 'Closes #7', ['issueUpdate'], True)
+eargv = items()[e]['argv']
+for text in ('gh: You have exceeded a secondary rate limit. (HTTP 403)', 'gh: Forbidden (HTTP 403)'):
+    f = stub_fail(eargv, text)
+    print('pr_edit 403 %s: %s' % (text.split(' ')[1], mrun(job, e)))
+    os.remove(f)
+# Another branch than PR 12's, so the look-first finds no open PR there.
+nopr = dict(job, pr=None, branch='feature/issue-7-y')
+c = record(nopr, '21', 'pr_create', G.literal_pr_create(REPO, nopr['branch'], job['base'], 'Add a port setting'),
+           'Closes #7', ['prCreate'], True)
+cargv = items()[c]['argv']
+for text in ('gh: API rate limit exceeded for user ID 1. (HTTP 403)', 'gh: Forbidden (HTTP 403)'):
+    f = stub_fail(cargv, text)
+    print('pr_create 403 %s: %s' % (text.split(' ')[1], mrun(nopr, c)))
+    os.remove(f)
+print('reviews %d' % len(reviews()))
+PY
+gw_mk "$GW_CODE"
+e2e_expect_line "review 422 StageFails marker_write_refused 422"
+e2e_expect_line "review 408 Refused write_failed issue-7-j1-26-1"
+e2e_expect_line "review 429 Refused write_failed issue-7-j1-26-1"
+e2e_expect_line "review 403 API: Refused write_failed issue-7-j1-26-1"
+e2e_expect_line "review 403 Resource: StageFails marker_write_refused 403"
+e2e_expect_line "pr_edit 403 You: Refused write_failed issue-7-j1-21-2"
+e2e_expect_line "pr_edit 403 Forbidden: StageFails pr_write_refused 403"
+e2e_expect_line "pr_create 403 API: Refused write_failed issue-7-j1-21-3"
+e2e_expect_line "pr_create 403 Forbidden: StageFails pr_write_refused 403"
+e2e_expect_line "reviews 0"
+
+_flow_test_begin "factory github: pr_comment posts on the PR; comment still acts only on the issue (GH48)"
+gw_pr gh48-pr-comment
+e2e_describe "design-step F-11: a pr_comment posts to repos/O/R/issues/12/comments (the PR's conversation, kept by GitHub under the PR number) and returns {comment_id}; a pr_comment literal naming issue 7 is refused (ValueError: the literal acts on the job's PR 12); a comment literal naming 12 is still refused (ValueError: it acts only on the job's issue 7, github.py:465)"
+read -r -d '' GW_CODE <<'PY' || true
+job = J()
+i = mrecord(job, 'pr_comment', 'Resolution.\n<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[] ESCALATED:[] DISPUTED:[] -->')
+got = mrun(job, i)
+p = posts()
+cs = world()['comments'].get('12', [])
+print('posts %d path %s' % (len(p), p[0]['path'] if p else None))
+print('comment on 12 %d effect is its id %s' % (len(cs), got == 'effect ' + json.dumps({'comment_id': cs[0]['id']}) if cs else None))
+for name, kind, argv in (('pr_comment on 7', 'pr_comment', G.literal_comment(REPO, 7)),):
+    try:
+        mrecord(job, kind, 'x', argv=argv)
+        print('%s recorded' % name)
+    except ValueError as e:
+        print('%s ValueError %s' % (name, e))
+try:
+    record(job, '4', 'comment', G.literal_comment(REPO, 12), 'Not on the PR.', ['issueUpdate'], False)
+    print('comment on 12 recorded')
+except ValueError as e:
+    print('comment on 12 ValueError %s' % e)
+PY
+gw_mk "$GW_CODE"
+e2e_expect_line "posts 1 path repos/flow-e2e/scratch/issues/12/comments"
+e2e_expect_line "comment on 12 1 effect is its id True"
+e2e_expect_line "pr_comment on 7 ValueError literal for #7, not the job's #12"
+e2e_expect_line "comment on 12 ValueError literal for #12, not the job's #7"
+
+_flow_test_begin "factory github: a reply goes to its inline comment, is adopted by in_reply_to_id, and one lists dict reads the list once (GH49)"
+gw_pr gh49-replies
+e2e_describe "design-step F-11: a pr_reply to inline comment 77 posts to repos/O/R/pulls/12/comments/77/replies and returns {comment_id}; with its answer dropped, the replay under a new id adopts the reply whose in_reply_to_id is 77 (one reply POST, not two), while a reply of the same directive to comment 78 is not taken for it; three replies (to 78, 79 and 80) run with one lists dict read repos/O/R/pulls/12/comments once (the gh stand-in's call log)"
+read -r -d '' GW_CODE <<'PY' || true
+job = J()
+w = world()
+w['inline'] = {'12': [{'id': n, 'author': {'login': 'reviewer', 'type': 'User'}, 'path': 'README.md',
+                       'body': 'Please fix %d.' % n, 'in_reply_to_id': None, 'created_at': '2026-11-16T00:00:00Z',
+                       'updated_at': '2026-11-16T00:00:00Z'} for n in (77, 78, 79, 80)]}
+w['next_id'] = 100
+with open(os.environ['FE_WORLD'], 'w', encoding='utf-8') as fh:
+    json.dump(w, fh)
+knob('drop-answer-once', True)
+a = mrecord(job, 'pr_reply', 'Fixed.', argv=reply_lit(77))
+print('first %s' % mrun(job, a))
+p = posts()
+print('posts %d path %s' % (len(p), p[0]['path']))
+b = mrecord(job, 'pr_reply', 'Fixed.', argv=reply_lit(77))
+got = mrun(job, b)
+mine = [c for c in world()['inline']['12'] if c['in_reply_to_id'] == 77]
+print('replay adopted %s replies to 77 %d posts %d' % (got == 'effect ' + json.dumps({'comment_id': mine[0]['id']}), len(mine), len(posts())))
+open(CALLS, 'w').close()
+lists = {}
+for n in (78, 79, 80):
+    i = mrecord(job, 'pr_reply', 'Fixed %d.' % n, argv=reply_lit(n))
+    print('reply %d %s' % (n, mrun(job, i, lists=lists).split(' ')[0]))
+print('list reads %d' % calls('repos/flow-e2e/scratch/pulls/12/comments?'))
+print('replies %d posts %d' % (len([c for c in world()['inline']['12'] if c['in_reply_to_id']]), len(posts())))
+PY
+gw_mk "$GW_CODE"
+e2e_expect_line "first Refused write_failed issue-7-j1-26-1"
+e2e_expect_line "posts 1 path repos/flow-e2e/scratch/pulls/12/comments/77/replies"
+e2e_expect_line "replay adopted True replies to 77 1 posts 1"
+e2e_expect_line "reply 78 effect"
+e2e_expect_line "reply 79 effect"
+e2e_expect_line "reply 80 effect"
+e2e_expect_line "list reads 1"
+e2e_expect_line "replies 4 posts 4"
+
+_flow_test_begin "factory github: the sent short-circuit reads the stored review back (GH50)"
+gw_pr gh50-short-circuit
+e2e_describe "design-step F-11 (the body reaches the ledger on every path): a pr_review posted, then run_recorded again for the same intent (it has a write_recorded line): no POST, the effect, answer body equal to the stored review's body and author_association OWNER; with the reviews list failing (reviews_list_fails [12]) Refused write_failed; with the stored review's text after line 1 edited (as fe_world_patch leaves it) StageFails marker_adopt_refused <id> and answer left empty; with the review deleted (fe_world_delete review <id>) StageFails marker_adopt_refused <id> missing, no POST and answer left empty"
+read -r -d '' GW_CODE <<'PY' || true
+job = J()
+i = mrecord(job, 'pr_review', 'Review text.\n<!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[] -->')
+first = mrun(job, i)
+rid = reviews()[0]['id']
+ans = {}
+again = mrun(job, i, answer=ans)
+print('again same %s posts %d' % (again == first, len(review_posts())))
+print('answer body %s association %s' % (ans.get('body') == reviews()[0]['body'], ans.get('author_association')))
+knob('reviews_list_fails', [12])
+print('list fails %s' % mrun(job, i, answer={}))
+knob('reviews_list_fails', [])
+w = world()
+w['reviews']['12'][0]['body'] = w['reviews']['12'][0]['body'].split('\n', 1)[0] + '\nA person edited this.'
+with open(os.environ['FE_WORLD'], 'w', encoding='utf-8') as fh:
+    json.dump(w, fh)
+ans = {}
+got = mrun(job, i, answer=ans)
+print('edited is refusal %s answer %s' % (got == 'StageFails marker_adopt_refused %d' % rid, ans))
+with open(os.path.join(E2E, 'rid'), 'w') as fh:
+    fh.write(str(rid))
+PY
+gw_mk "E2E = '$E2E_DIR'
+$GW_CODE"
+e2e_expect_line "again same True posts 1"
+e2e_expect_line "answer body True association OWNER"
+e2e_expect_line "list fails Refused write_failed issue-7-j1-26-1"
+e2e_expect_line "edited is refusal True answer {}"
+fe_world_delete review "$(cat "$E2E_DIR/rid")"
+read -r -d '' GW_CODE <<'PY' || true
+job = J()
+ans = {}
+got = mrun(job, 'issue-7-j1-26-1', answer=ans)
+with open(os.path.join(E2E, 'rid')) as fh:
+    rid = fh.read()
+print('deleted is missing refusal %s answer %s posts %d reviews %d' % (got == 'StageFails marker_adopt_refused %s missing' % rid, ans, len(review_posts()), len(reviews())))
+PY
+gw_mk "E2E = '$E2E_DIR'
+$GW_CODE"
+e2e_expect_line "deleted is missing refusal True answer {} posts 1 reviews 0"
+
+_flow_test_begin "factory github: a list item that is not an object is skipped by the look-first read (GH50b)"
+gw_pr gh50b-null-item
+e2e_describe "design-step F-11 (a list item that is not a JSON object is skipped, as _look's comment branch skips one, github.py:955-957): the world stores the first review POST and drops its answer; the scenario reads the reviews list through the gh stand-in once (the world's answer), puts null first in its first page and writes that as the stand-in's fixture for the look-first call; the replay under a new id adopts the stored review, with no second POST and no exception"
+read -r -d '' GW_CODE <<'PY' || true
+import subprocess
+job = J()
+rest = 'Review text.\n<!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[] -->'
+knob('drop-answer-once', True)
+a = mrecord(job, 'pr_review', rest)
+print('first %s' % mrun(job, a))
+args = ['api', '--paginate', '--slurp', 'repos/flow-e2e/scratch/pulls/12/reviews?per_page=100']
+pages = json.loads(subprocess.run([GH] + args, capture_output=True, text=True, check=True).stdout)
+pages[0].insert(0, None)
+key = ' '.join(args).replace('/', '_').replace(' ', '_')
+os.makedirs(os.path.join(BIN, 'fe-gh'), exist_ok=True)
+with open(os.path.join(BIN, 'fe-gh', key + '.json'), 'w', encoding='utf-8') as fh:
+    json.dump(pages, fh)
+b = mrecord(job, 'pr_review', rest)
+got = mrun(job, b)
+print('adopted %s reviews %d posts %d' % (got == 'effect ' + json.dumps({'review_id': reviews()[0]['id']}), len(reviews()), len(review_posts())))
+PY
+gw_mk "$GW_CODE"
+e2e_expect_line "first Refused write_failed issue-7-j1-26-1"
+e2e_expect_line "adopted True reviews 1 posts 1"
+
+_flow_test_begin "factory github: an outbox item and line written before 1f still run; a directive the line lacks is refused (GH51)"
+gw_pr gh51-old-lines
+e2e_describe "design-step F-11 (_checked reads an absent directive or marker as null on the line and on the item): a comment item whose file and intent_recorded line both lack directive and marker (as 1e wrote them) validates against the outbox schema and the drain sends it; a pr_review item whose directive is set, against an intent_recorded line with the directive key removed, raises IntentChanged field=directive"
+read -r -d '' GW_CODE <<'PY' || true
+job = J()
+c = record(job, '4', 'comment', G.literal_comment(REPO, 7), 'Please answer NI-1.', ['issueUpdate'], False)
+r = mrecord(job, 'pr_review', 'Review text.\n<!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[] -->')
+it = items()[c]
+it.pop('directive', None)
+it.pop('marker', None)
+put(it)
+lines = []
+with open(os.path.join(JD, 'events.jsonl'), encoding='utf-8') as fh:
+    for ln in fh:
+        d = json.loads(ln)
+        if d.get('type') == 'intent_recorded' and d['id'] == c:
+            d.pop('directive', None)
+            d.pop('marker', None)
+        if d.get('type') == 'intent_recorded' and d['id'] == r:
+            d.pop('directive', None)
+        lines.append(json.dumps(d))
+with open(os.path.join(JD, 'events.jsonl'), 'w', encoding='utf-8') as fh:
+    fh.write('\n'.join(lines) + '\n')
+print('old keys %s' % sorted(k for k in items()[c] if k in ('directive', 'marker')))
+check(c)
+drain(job, tiers())
+print('comment %s' % items()[c]['status'])
+with jobs.job_lock(P, 7):
+    try:
+        G.run_recorded(P, job, r, GH, LOGIN)
+        print('review ran')
+    except G.IntentChanged as e:
+        print('review %s' % e.line.split(' ')[-1])
+print('reviews %d' % len(reviews()))
+PY
+gw_mk "$GW_CODE"
+e2e_expect_line "old keys []"
+e2e_expect_line "valid issue-7-j1-4-1 []"
+e2e_expect_line "line WRITE_SENT job=issue-7-j1 intent=issue-7-j1-4-1 kind=comment"
+e2e_expect_line "comment sent"
+e2e_expect_line "review field=directive"
+e2e_expect_line "reviews 0"
+
+_flow_test_begin "factory github: a failed look-first read after a lost answer is write_failed, never a second POST (GH52)"
+gw_pr gh52-read-fails
+e2e_describe "design-step F-11 and F-12 ('A failed look-first read inside these writes is write_failed'): the world stores the first review POST and drops its answer; the replay under a new intent id with the reviews list failing (reviews_list_fails [12]) raises write_failed, with no second POST and exactly one review in the world"
+read -r -d '' GW_CODE <<'PY' || true
+job = J()
+rest = 'Review text.\n<!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[] -->'
+knob('drop-answer-once', True)
+a = mrecord(job, 'pr_review', rest)
+print('first %s' % mrun(job, a))
+knob('reviews_list_fails', [12])
+b = mrecord(job, 'pr_review', rest)
+print('replay %s' % mrun(job, b))
+print('reviews %d posts %d' % (len(reviews()), len(review_posts())))
+PY
+gw_mk "$GW_CODE"
+e2e_expect_line "first Refused write_failed issue-7-j1-26-1"
+e2e_expect_line "replay Refused write_failed issue-7-j1-26-2"
+e2e_expect_line "reviews 1 posts 1"
+
+_flow_test_begin "factory github: a marker item left recorded is not drained, and the next one of its kind, directive and marker drops it (GH53)"
+gw_pr gh53-leftover
+e2e_describe "design-step F-11 ('Who runs them'): a pr_review recorded and never run (a process that died before run_recorded): the drain makes no POST and leaves it recorded; a pr_review of another directive is recorded; a new pr_review of the first one's kind, directive and marker writes one intent_dropped line, naming the leftover only, and its run posts exactly one review"
+read -r -d '' GW_CODE <<'PY' || true
+job = J()
+rest = 'Review text.\n<!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[] -->'
+a = mrecord(job, 'pr_review', rest)
+drain(job, tiers())
+print('after drain posts %d status %s' % (len(posts()), items()[a]['status']))
+other = mrecord(job, 'pr_review', rest, directive=D2)
+b = mrecord(job, 'pr_review', rest)
+print('dropped %s' % [d['id'] for d in events('intent_dropped')])
+print('status %s %s' % (items()[a]['status'], items()[other]['status']))
+print('run %s' % mrun(job, b).split(' ')[0])
+print('reviews %d posts %d' % (len(reviews()), len(review_posts())))
+PY
+gw_mk "$GW_CODE"
+e2e_expect_line "lines 0"
+e2e_expect_line "after drain posts 0 status recorded"
+e2e_expect_line "dropped ['issue-7-j1-26-1']"
+e2e_expect_line "status dropped recorded"
+e2e_expect_line "run effect"
+e2e_expect_line "reviews 1 posts 1"
