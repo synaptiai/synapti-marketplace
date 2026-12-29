@@ -2232,7 +2232,7 @@ print("review-route.env values: " + " ".join("%s=%s" % kv for kv in v.items()))
 PY
 FM_ENV_OUT=$(cat "$E2E_DIR/env.out")
 printf '%s\n' "$FM_ENV_OUT" | _e2e_art
-e2e_expect_equal "env files written: job.env review-context.env review-route.env
+e2e_expect_equal "env files written: job.env review-context.env review-route.env route.env
 job.env names in the reference: FLOW_FACTORY_JOB_KEY FLOW_FACTORY_ISSUE FLOW_FACTORY_BRANCH FLOW_FACTORY_GOAL_ID
 job.env, a job with a goal id: ok
 job.env values: FLOW_FACTORY_JOB_KEY=issue-7-j1 FLOW_FACTORY_ISSUE=7 FLOW_FACTORY_BRANCH=feature/issue-7-x-2 FLOW_FACTORY_GOAL_ID=issue-7-f2

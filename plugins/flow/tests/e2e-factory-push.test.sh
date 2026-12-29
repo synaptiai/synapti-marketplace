@@ -4562,7 +4562,7 @@ for _pu_m in _flow_factory _flow_factory_next _flow_factory_launch _flow_factory
     _flow_factory_gate; do
   pu_pin_module "$_pu_m"
 done
-e2e_expect_line "scripts: cascade-resolve.sh flow-factory.sh flow-goal-record.sh flow-goal-trust.sh flow-judge.sh flow-question.sh flow-risk-check.sh flow-runtime-dir.sh flow-tier-crumb.sh flow-worker-mode.sh journal-dir.sh"
+e2e_expect_line "scripts: cascade-resolve.sh flow-contract-files.sh flow-dep-diff.sh flow-factory.sh flow-goal-record.sh flow-goal-trust.sh flow-judge.sh flow-question.sh flow-risk-check.sh flow-runtime-dir.sh flow-tier-crumb.sh flow-worker-mode.sh journal-dir.sh"
 fi
 
 if pu_run PU-PIN2; then
