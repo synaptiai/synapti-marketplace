@@ -1216,7 +1216,7 @@ e2e_new fs-1f-outbox
 # optional string or null; the job's pending intent kinds are the outbox
 # kinds plus push, design-step F-17). Each instance is an existing valid
 # fixture with one change.
-e2e_describe "outbox: kinds pr_review, pr_comment and pr_reply valid; effect {review_id: 5} valid, {review_id: 0} invalid, {review_id: 5, comment_id: 3} invalid (two oneOf branches); directive and marker strings valid, both null valid, both absent valid (the 1e fixture), directive 5 invalid, marker 5 invalid; job: a pending pr_review, pr_comment and pr_reply valid. Both the stdlib validator and jsonschema"
+e2e_describe "outbox: kinds pr_review, pr_comment and pr_reply valid; effect {review_id: 5} valid, {review_id: 0} invalid, {review_id: 5, comment_id: 3} invalid (two oneOf branches); directive and marker strings valid, both null valid, both absent valid (the 1e fixture), directive 5 invalid, marker 5 invalid, a directive that is not a directive id (review-1) invalid, marker note invalid (the outbox schema takes the directive schema's id pattern and the three marker names); job: a pending pr_review, pr_comment and pr_reply valid. Both the stdlib validator and jsonschema"
 cat > "$E2E_DIR/cases.py" <<'PY'
 import json, os, sys
 mode, fix, schemas = sys.argv[1:4]
@@ -1251,6 +1251,8 @@ CASES = [
     ("outbox-no-marker", "outbox", outbox()),
     ("outbox-directive-int", "outbox", outbox(directive=5, marker=None)),
     ("outbox-marker-int", "outbox", outbox(directive=None, marker=5)),
+    ("outbox-directive-not-an-id", "outbox", outbox(directive="review-1", marker=None)),
+    ("outbox-marker-other", "outbox", outbox(directive=None, marker="note")),
     ("job-pending-pr-review", "job", pending("pr_review")),
     ("job-pending-pr-comment", "job", pending("pr_comment")),
     ("job-pending-pr-reply", "job", pending("pr_reply")),
@@ -1278,6 +1280,7 @@ cd "$REPO_ROOT" || exit 1
 for FS_CASE in "outbox-pr-review valid" "outbox-pr-comment valid" "outbox-pr-reply valid" \
     "outbox-review-id-0 invalid" "outbox-review-and-comment invalid" "outbox-null-marker valid" \
     "outbox-no-marker valid" "outbox-directive-int invalid" "outbox-marker-int invalid" \
+    "outbox-directive-not-an-id invalid" "outbox-marker-other invalid" \
     "job-pending-pr-review valid" "job-pending-pr-comment valid" "job-pending-pr-reply valid"; do
   set -- $FS_CASE
   e2e_expect_equal "$2" "$(printf '%s\n' "$FS_STD" | awk -v l="$1" '$1 == l { print $2 }')" "stdlib verdict on $1"

@@ -2027,7 +2027,7 @@ $1"; }
 
 _flow_test_begin "factory github: the argv, body and record of the three marker kinds (GH42)"
 gw_pr gh42-marker-argv
-e2e_describe "design-step F-11 and spec.md contracts: for a job with PR 12, pr_review is gh api --method POST repos/O/R/pulls/12/reviews -f event=COMMENT -F body=@<file>, pr_comment is gh api --method POST repos/O/R/issues/12/comments -F body=@<file>, and pr_reply to inline comment 77 is gh api --method POST repos/O/R/pulls/12/comments/77/replies -F body=@<file>, the body pair last; each item validates against the outbox schema with ref null, directive issue-7-j1-review-1 and marker review, resolution or reply; the body file's line 1 is <!-- FLOW_FACTORY job=issue-7-j1 event=<the recorded id> --> and the bytes after it are the rest passed in; the intent_recorded line holds directive and marker; nothing posted"
+e2e_describe "design-step F-11 and spec.md contracts: for a job with PR 12, pr_review is gh api --method POST repos/O/R/pulls/12/reviews -f event=COMMENT -F body=@<file>, pr_comment is gh api --method POST repos/O/R/issues/12/comments -F body=@<file>, and pr_reply to inline comment 77 is gh api --method POST repos/O/R/pulls/12/comments/77/replies -F body=@<file>, the body pair last; each item validates against the outbox schema with ref null, directive issue-7-j1-review-1 and marker review, resolution or reply; the body file's line 1 is <!-- FLOW_FACTORY job=issue-7-j1 event=<the recorded id> --> and the bytes after it are the rest passed in; the intent_recorded line holds directive and marker; nothing posted; the module's builders literal_pr_review, literal_pr_comment and literal_pr_reply give the same three literals"
 read -r -d '' GW_CODE <<'PY' || true
 job = J()
 for kind, rest, argv in (('pr_review', 'Review text.\n<!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[] -->', None),
@@ -2043,8 +2043,11 @@ for kind, rest, argv in (('pr_review', 'Review text.\n<!-- FLOW_REVIEW_CYCLE:1 F
     print('%s rest %s' % (kind, rest_of(b) == rest.encode('utf-8')))
     print('%s record %s %s %s' % (kind, rec['directive'], rec['marker'], rec['sha256'] == want(full, b)))
 print('posts %d' % len(posts()))
+print('builders %s %s %s' % (G.literal_pr_review(REPO, 12) == LIT['pr_review'], G.literal_pr_comment(REPO, 12) == LIT['pr_comment'],
+                             G.literal_pr_reply(REPO, 12, 77) == reply_lit(77)))
 PY
 gw_mk "$GW_CODE"
+e2e_expect_line "builders True True True"
 e2e_expect_line "valid issue-7-j1-26-1 []"
 e2e_expect_line "pr_review argv True ref None directive issue-7-j1-review-1 marker review"
 e2e_expect_line "pr_review line1 True"
@@ -2325,10 +2328,12 @@ with open(os.path.join(BIN, 'fe-gh', key + '.json'), 'w', encoding='utf-8') as f
     json.dump(pages, fh)
 b = mrecord(job, 'pr_review', rest)
 got = mrun(job, b)
+print('replay %s' % got.split(' ')[0])
 print('adopted %s reviews %d posts %d' % (got == 'effect ' + json.dumps({'review_id': reviews()[0]['id']}), len(reviews()), len(review_posts())))
 PY
 gw_mk "$GW_CODE"
 e2e_expect_line "first Refused write_failed issue-7-j1-26-1"
+e2e_expect_line "replay effect"
 e2e_expect_line "adopted True reviews 1 posts 1"
 
 _flow_test_begin "factory github: an outbox item and line written before 1f still run; a directive the line lacks is refused (GH51)"
