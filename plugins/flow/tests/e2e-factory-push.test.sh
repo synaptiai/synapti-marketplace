@@ -3246,6 +3246,7 @@ WRAPPERS = [
     ("_flow_factory.py", "p15_job_clone.run", "args", "git", "probe P15: one git step in the job clone"),
     ("_flow_factory.py", "p15_moved_ref.read", "args", "git", "probe P15: one git read"),
     ("_flow_factory_caller.py", "_git_line", "args", "git", "the first line of one git read"),
+    ("_flow_factory_categories.py", "_run_helper", "argv", "argv", "runs flow-dep-diff.sh or flow-contract-files.sh from the engine's install with standard input"),
     ("_flow_factory_github.py", "_gh", "args", "gh", "the engine's gh runner"),
     ("_flow_factory_github.py", "_read", "args", "gh", "one gh read through _gh()"),
     ("_flow_factory_github.py", "_run_input", "cmd", "argv", "_gh()'s runner with standard input"),
