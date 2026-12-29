@@ -23,7 +23,7 @@ API:
   NAMES                                   the ten category names, in order
   HELPER_SECONDS                          the longest a helper may run
   categories(paths, job, view, merge_base, risk, settings, deadline=None,
-             clock=time.monotonic) -> [{name, hit, paths, detail}, ...]
+             clock=time.monotonic, bin_dir=None) -> [{name, hit, paths, detail}, ...]
   categories_sha256(paths, settings, base_sha) -> hex
   route(job, gate_record, user_routing, previous) -> route dict
   route_env_text(route) -> text
@@ -110,15 +110,19 @@ def _limit(deadline, clock):
     return limit
 
 
-def _run_helper(argv, stdin_text, limit, cwd=None):
+def _run_helper(argv, stdin_text, limit, cwd=None, bin_dir=None):
     """(exit status or None, stdout text) of one helper run in cwd, in a
-    process group of its own, with stdin_text on standard input. At limit
-    seconds the whole group is killed (ff.kill_group), so a process the
-    helper started does not outlive the call, and the status is None, as it
-    is when the helper cannot start or limit has already passed."""
+    process group of its own, with stdin_text on standard input, and bin_dir
+    (the gate's J/gate-bin, whose python3 is the recorded interpreter) first
+    on PATH when given, so a python3 shim on the caller's PATH is not run.
+    At limit seconds the whole group is killed (ff.kill_group), so a process
+    the helper started does not outlive the call, and the status is None, as
+    it is when the helper cannot start or limit has already passed."""
     if limit <= 0:
         return None, ""
     env = {k: v for k, v in os.environ.items() if k not in ("FLOW_TIER_DIR", "FLOW_TIER_CALL")}
+    if bin_dir:
+        env["PATH"] = bin_dir + os.pathsep + env.get("PATH", "")
     try:
         proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, start_new_session=True)
@@ -142,7 +146,7 @@ def _auth_segment(rel):
     return any(w in AUTH_WORDS for seg in rel.split("/") for w in re.split(r"[._-]", fold(seg)))
 
 
-def _migration(rels, main, deadline, clock):
+def _migration(rels, main, deadline, clock, bin_dir):
     """The migration entry: the built-in globs, and the lines of
     flow-contract-files.sh (run from the engine's install with the changed
     paths on standard input, one per line) whose kind is migration. Its exit
@@ -151,7 +155,7 @@ def _migration(rels, main, deadline, clock):
     hits = _matching(MIGRATION, rels)
     sent = [r for r in rels if "\n" not in r and "\r" not in r]
     rc, text = _run_helper([os.path.join(ff.PLUGIN_ROOT, "bin", "flow-contract-files.sh")],
-                           "".join(r + "\n" for r in sent), _limit(deadline, clock), cwd=main)
+                           "".join(r + "\n" for r in sent), _limit(deadline, clock), cwd=main, bin_dir=bin_dir)
     if rc == 0:
         for line in text.splitlines():
             if line.startswith("CONTRACT_FILE="):
@@ -168,14 +172,14 @@ def _migration(rels, main, deadline, clock):
     return _entry("migration", UNAVAILABLE, (), detail)
 
 
-def _dependency(main, merge_base, head, deadline, clock):
+def _dependency(main, merge_base, head, deadline, clock, bin_dir):
     """The dependency entry: flow-dep-diff.sh --base M --head H, run from the
     engine's install with cwd the main checkout. A DEP_ADDED, DEP_CHANGED,
     DEP_INSTALL_HOOK or DEP_REPLACED line is a hit, its manifest path in
     paths and the lines in detail; a non-zero exit, a time-out, no STATE
     line or STATE=unavailable is "unavailable"."""
     rc, text = _run_helper([os.path.join(ff.PLUGIN_ROOT, "bin", "flow-dep-diff.sh"), "--base", merge_base,
-                            "--head", head], "", _limit(deadline, clock), cwd=main)
+                            "--head", head], "", _limit(deadline, clock), cwd=main, bin_dir=bin_dir)
     if rc is None:
         return _entry("dependency", UNAVAILABLE, (), "flow-dep-diff.sh timeout_or_no_answer")
     lines = text.splitlines()
@@ -293,12 +297,13 @@ def _unreadable(settings):
     return isinstance(problem, str) and problem.startswith("unreadable")
 
 
-def categories(paths, job, view, merge_base, risk, settings, deadline=None, clock=time.monotonic):
+def categories(paths, job, view, merge_base, risk, settings, deadline=None, clock=time.monotonic, bin_dir=None):
     """The ten categories (design-step F-04) of the committed change M..H,
     read in the main checkout: view is main_view's result (B and H),
     merge_base is M, risk the gate record's diff_risk, settings the
     gate_settings at B (auth_paths and commands). deadline, on clock's
-    scale, bounds each helper with HELPER_SECONDS. Returns one
+    scale, bounds each helper with HELPER_SECONDS; bin_dir goes first on the
+    helpers' PATH (_run_helper). Returns one
     {name, hit, paths, detail} per name of NAMES, in that order; hit is
     true, false or "unavailable". Raises CannotCheck when the change itself
     cannot be read."""
@@ -317,8 +322,8 @@ def categories(paths, job, view, merge_base, risk, settings, deadline=None, cloc
     out = [_entry("ci", bool(_matching(CI, rels)), _matching(CI, rels)),
            _entry("deploy", bool(_matching(DEPLOY, rels)), _matching(DEPLOY, rels)),
            auth_entry,
-           _migration(rels, main, deadline, clock),
-           _dependency(main, merge_base, head, deadline, clock),
+           _migration(rels, main, deadline, clock, bin_dir),
+           _dependency(main, merge_base, head, deadline, clock, bin_dir),
            _protected(paths, job, base, head, rels),
            _codeowners(paths, base, rels),
            _entry("flow-config", bool(_matching(FLOW_CONFIG, rels)), _matching(FLOW_CONFIG, rels)),

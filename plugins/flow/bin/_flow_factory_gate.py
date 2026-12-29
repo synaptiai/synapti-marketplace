@@ -948,12 +948,14 @@ def _risk(paths, job, rdir, head, base, files, on_child):
     return {"level": level, "high": level != "normal", "reason": "; ".join(reasons) or None, "files": files}
 
 
-def _categories(paths, job, view, merge_base, diff_risk, base, deadline, clock):
+def _categories(paths, job, view, merge_base, diff_risk, base, deadline, clock, gbin):
     """(categories, categories_sha256) of the gate's category step (#359
     design-step F-04): fcat.categories over M..H with the settings at B,
-    each helper bounded by the run deadline too."""
+    each helper bounded by the run deadline too, with J/gate-bin first on
+    its PATH, so its python3 is the recorded interpreter (E-09 step 7)."""
     settings = ftiers.gate_settings(paths, base)
-    return (fcat.categories(paths, job, view, merge_base, diff_risk, settings, deadline=deadline, clock=clock),
+    return (fcat.categories(paths, job, view, merge_base, diff_risk, settings, deadline=deadline, clock=clock,
+                            bin_dir=gbin),
             fcat.categories_sha256(paths, settings, base))
 
 
@@ -1108,7 +1110,8 @@ def _gate(paths, fdir, job, record, deadline, lock, on_child, clock):
         if prior.get("categories_sha256") == csha and isinstance(prior.get("categories"), list):
             categories = (prior["categories"], csha)
         else:
-            categories = _categories(paths, job, view, merge_base, rec["diff_risk"], base, deadline, clock)
+            categories = _categories(paths, job, view, merge_base, rec["diff_risk"], base, deadline, clock,
+                                     _gate_bin(paths, jdir, interpreter))
     elif rec["result"] is None and not definition["commands"]:
         # 4. No command list.
         rec["result"] = "gate_commands_missing"
@@ -1123,7 +1126,7 @@ def _gate(paths, fdir, job, record, deadline, lock, on_child, clock):
         settings, runner = _sandbox(paths, job, record, env)
         rec["diff_risk"] = _risk(paths, job, rdir, head, base, files, on_child)
         # The category step (#359 F-04), after the risk check.
-        categories = _categories(paths, job, view, merge_base, rec["diff_risk"], base, deadline, clock)
+        categories = _categories(paths, job, view, merge_base, rec["diff_risk"], base, deadline, clock, gbin)
         rec["commands"], failed = _commands(job, rdir, head, definition, deadline, settings, runner, env,
                                             on_child, clock)
         rec["result"] = "fail" if failed else "pass"
