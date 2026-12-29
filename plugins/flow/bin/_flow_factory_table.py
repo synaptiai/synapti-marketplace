@@ -212,9 +212,10 @@ def _park_tier_confirm(ctx, job):
 
 # The pending intent kinds tied to a head (T:facts.pending_intent_stale: a
 # push, or a marker, reply or comment written for the head before a foreign
-# push). Markers and replies are outbox comments; push is the engine push's
+# push). Markers and replies are outbox comments, of the kinds pr_review,
+# pr_comment and pr_reply (#359 design-step F-11); push is the engine push's
 # kind (design-step E-16).
-HEAD_BOUND_KINDS = ("push", "comment")
+HEAD_BOUND_KINDS = ("push", "comment", "pr_review", "pr_comment", "pr_reply")
 
 
 def _pending_intent_stale(ctx, job):

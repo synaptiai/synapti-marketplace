@@ -44,7 +44,14 @@ fence.
 record_job_intent adds the marker and that argument itself, since both need
 the id it makes. The pull request writes pr_create (a draft) and pr_edit
 (the body only) store their body the same way, assembled by pr_body, and
-are recorded with no ref (design-step E-15).
+are recorded with no ref (design-step E-15). The marker kinds pr_review,
+pr_comment and pr_reply (#359 design-step F-11) act on the job's PR: the
+review marker, the resolution marker and a reply to an inline comment.
+record_job_intent builds their body from the rest its caller passes, and
+their items and intent_recorded lines also hold directive and marker. Like
+the PR kinds they run only inline or on row 41's release, never in the
+drain; their look-first adopts a post of the same kind, directive and
+marker only when its bytes after line 1 are this body's.
 
 API:
   intent_digest(argv, body: bytes) -> hex
@@ -56,22 +63,29 @@ API:
   literal_comment(repo, n), literal_label_add(repo, n, label),
   literal_label_remove(repo, n, label),
   literal_assign_label(repo, n, login, label), literal_pr_close(repo, pr),
-  literal_pr_create(repo, head, base, title), literal_pr_edit(repo, pr)
-      -> argv (the body argument of a comment or a PR write is added when
-      it is recorded, as the last two elements)
+  literal_pr_create(repo, head, base, title), literal_pr_edit(repo, pr),
+  literal_pr_review(repo, pr), literal_pr_comment(repo, pr),
+  literal_pr_reply(repo, pr, comment_id)
+      -> argv (the body argument of a comment, a PR write or a marker
+      write is added when it is recorded, as the last two elements)
   pr_body(job, id, text, *, repo) -> the PR body: the marker, the worker's
       body cleaned with clean_pr_text (bin/_flow_factory_pr_text.py, where
       the comment cleaning rules also live) and never cut, the fixed
       sentence; StageFails("pr_md_invalid too_large") over 65,536
       characters
   record_job_intent(paths, job, row, kind, argv, body, key, blocking, ref=None,
-                    state=None, *, repo) -> id, or None for a pr_close on a job
-                    with no PR; repo is the pass's repository
+                    state=None, *, repo, directive=None, marker_kind=None,
+                    rest=None) -> id, or None for a pr_close on a job
+                    with no PR; repo is the pass's repository; the last
+                    three for a marker kind only
   record_probe_intent(folder, n, argv, body) -> "probe-p9-<n>"
   drain(paths, job, gh_real, tiers, login, enough=None) -> [status line]
-  run_literal(paths, job, id, gh_real, login, tiers=None, lines=None) -> effect
-  run_recorded(paths, job, id, gh_real, login, tiers=None, lines=None) -> effect
-      (run_literal with no pending-intent check: the inline PR write)
+  run_literal(paths, job, id, gh_real, login, tiers=None, lines=None,
+              answer=None, lists=None) -> effect
+  run_recorded(paths, job, id, gh_real, login, tiers=None, lines=None,
+               answer=None, lists=None) -> effect
+      (run_literal with no pending-intent check: the inline PR or marker
+      write; answer gets a marker's body and author_association)
   drop_intent(paths, job, id) -> None (the item becomes dropped)
   lookup(gh_real, job, id, login, paths=None) -> effect or None
   check_item(events_path, item) -> None or IntentChanged
@@ -81,9 +95,11 @@ API:
 
 record_job_intent, drain, run_literal and drop_intent need the job's lock (the caller
 holds it); record_probe_intent takes no lock. An effect is one of
-{comment_id}, {label}, {pr} or {pr, head}: the label for label_add,
-label_remove and assign_label, the PR number for pr_close, and the PR
-number and its head commit for pr_create and pr_edit (design-step E-15).
+{comment_id}, {review_id}, {label}, {pr} or {pr, head}: the label for
+label_add, label_remove and assign_label, the PR number for pr_close, the
+PR number and its head commit for pr_create and pr_edit (design-step E-15),
+the review's id for pr_review and the comment's for pr_comment and pr_reply
+(design-step F-11).
 """
 
 # The guard below must stay verbatim (tests/syspath-guard.test.sh matches it)
@@ -116,12 +132,21 @@ from _flow_factory_pr_text import (_MENTION, _MENTION_AT, _TICKS, _code, _fences
 from _journal_atomic import JournalAtomicError, _atomic_write
 
 OUTBOX_SCHEMA = os.path.join(ff.PLUGIN_ROOT, "schemas", "v1", "factory-outbox.schema.json")
-KINDS = ("comment", "label_add", "label_remove", "assign_label", "pr_close", "pr_create", "pr_edit")
+KINDS = ("comment", "label_add", "label_remove", "assign_label", "pr_close", "pr_create", "pr_edit",
+         "pr_review", "pr_comment", "pr_reply")
 # The kinds whose literal ends in -F body=@<J/outbox/<id>.body.md>, posted
-# from standard input; the two PR kinds are also the ones a 4xx answer fails
-# the stage for (run_recorded).
-BODY_KINDS = ("comment", "pr_create", "pr_edit")
+# from standard input; the PR kinds and the marker kinds are also the ones a
+# 4xx answer fails the stage for (run_recorded).
+BODY_KINDS = ("comment", "pr_create", "pr_edit", "pr_review", "pr_comment", "pr_reply")
 PR_KINDS = ("pr_create", "pr_edit")
+# The marker kinds (design-step F-11), each acting on the job's PR: the
+# review marker (a PR review), the resolution marker (a PR conversation
+# comment) and a reply to an inline comment. Like the PR kinds they run only
+# where they are recorded (stage_writes) or released (row 41), never in the
+# drain.
+MARKER_KINDS = ("pr_review", "pr_comment", "pr_reply")
+# The item's marker field for each marker kind.
+MARKER_OF = {"pr_review": "review", "pr_comment": "resolution", "pr_reply": "reply"}
 # GitHub's body limit, in characters (inferred from GitHub's documentation,
 # not checked; design-step E-15 "Size").
 PR_BODY_MAX = 65536
@@ -142,7 +167,11 @@ CRUMB = os.path.join(ff.PLUGIN_ROOT, "bin", "flow-tier-crumb.sh")
 GH_TIMEOUT = 15
 # The item fields the intent_recorded line holds besides the hash; the drain,
 # run_literal and lookup act on none of them until they equal the line's.
-RECORD_FIELDS = ("job", "row", "state_at_write", "ref", "kind", "blocking", "key")
+# directive and marker (1f, design-step F-11) are null for every kind but
+# the marker kinds, and a line or item written before 1f has neither key:
+# _checked reads an absent one as null on both sides.
+RECORD_FIELDS = ("job", "row", "state_at_write", "ref", "kind", "blocking", "key", "directive", "marker")
+NULLABLE_FIELDS = ("directive", "marker")
 
 _ROW = re.compile(r"^[0-9]+[a-z]*\Z")
 _REPO = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
@@ -150,10 +179,16 @@ _ISSUE_PATH = re.compile(r"^repos/(" + _REPO + r")/issues/([1-9][0-9]*)/(comment
 _LABEL_PATH = re.compile(r"^repos/(" + _REPO + r")/issues/([1-9][0-9]*)/labels/([^/\s]+)\Z")
 _PULL_PATH = re.compile(r"^repos/(" + _REPO + r")/pulls/([1-9][0-9]*)\Z")
 _PULLS_PATH = re.compile(r"^repos/(" + _REPO + r")/pulls\Z")
+_REVIEWS_PATH = re.compile(r"^repos/(" + _REPO + r")/pulls/([1-9][0-9]*)/reviews\Z")
+_REPLY_PATH = re.compile(r"^repos/(" + _REPO + r")/pulls/([1-9][0-9]*)/comments/([1-9][0-9]*)/replies\Z")
 _MARKER = re.compile(r"<!-- FLOW_FACTORY job=(\S+) event=(\S+) -->\Z")
 _HEX = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
 # gh's error line for an answer GitHub gave: "... (HTTP <status>)".
 _HTTP_STATUS = re.compile(r"\(HTTP ([0-9]{3})\)")
+# GitHub answers some rate limits with 403 and one of the messages "API rate
+# limit exceeded ..." or "You have exceeded a secondary rate limit ...",
+# which gh prints beside the status (inferred, not checked against GitHub).
+_RATE_LIMIT = re.compile(r"rate limit", re.IGNORECASE)
 
 
 class IntentNotPending(Refused):
@@ -345,6 +380,30 @@ def literal_pr_edit(repo, pr):
     return ["gh", "api", "--method", "PATCH", f"repos/{repo}/pulls/{pr}"]
 
 
+def literal_pr_review(repo, pr):
+    """The review marker on the job's PR: a COMMENT review, whose answer
+    names its id (gh pr review --comment prints none; design-step F-11). The
+    body pair is added when the intent is recorded, as the last two
+    elements, so -f event=COMMENT stays before it."""
+    _repo_n(repo, pr)
+    return ["gh", "api", "--method", "POST", f"repos/{repo}/pulls/{pr}/reviews", "-f", "event=COMMENT"]
+
+
+def literal_pr_comment(repo, pr):
+    """The resolution marker: a conversation comment on the job's PR (a
+    kind of its own, so comment keeps acting only on the job's issue)."""
+    _repo_n(repo, pr)
+    return ["gh", "api", "--method", "POST", f"repos/{repo}/issues/{pr}/comments"]
+
+
+def literal_pr_reply(repo, pr, comment_id):
+    """A reply to the inline comment comment_id of the job's PR."""
+    _repo_n(repo, pr)
+    _need(isinstance(comment_id, int) and not isinstance(comment_id, bool) and comment_id > 0,
+          f"comment id {comment_id!r}")
+    return ["gh", "api", "--method", "POST", f"repos/{repo}/pulls/{pr}/comments/{comment_id}/replies"]
+
+
 def _target(kind, argv):
     """What the literal acts on, from its exact form: {repo, n} plus label,
     login or the body path; ValueError for any other form."""
@@ -357,11 +416,22 @@ def _target(kind, argv):
         return {"repo": argv[5], "n": int(argv[3]), "login": argv[7], "label": argv[9]}
     _need(argv[1:3] == ["api", "--method"] and len(argv) >= 5, f"literal {argv!r}")
     method, path, rest = argv[3], argv[4], argv[5:]
-    if kind == "comment":
+    if kind in ("comment", "pr_comment"):
         m = _ISSUE_PATH.match(path)
         _need(method == "POST" and m and m.group(3) == "comments" and len(rest) == 2 and rest[0] == "-F"
               and rest[1].startswith("body=@"), f"literal {argv!r}")
         return {"repo": m.group(1), "n": int(m.group(2)), "body": rest[1][len("body=@"):]}
+    if kind == "pr_review":
+        m = _REVIEWS_PATH.match(path)
+        _need(method == "POST" and m and rest[:3] == ["-f", "event=COMMENT", "-F"] and len(rest) == 4
+              and rest[3].startswith("body=@"), f"literal {argv!r}")
+        return {"repo": m.group(1), "n": int(m.group(2)), "body": rest[3][len("body=@"):]}
+    if kind == "pr_reply":
+        m = _REPLY_PATH.match(path)
+        _need(method == "POST" and m and len(rest) == 2 and rest[0] == "-F" and rest[1].startswith("body=@"),
+              f"literal {argv!r}")
+        return {"repo": m.group(1), "n": int(m.group(2)), "comment": int(m.group(3)),
+                "body": rest[1][len("body=@"):]}
     if kind == "label_add":
         m = _ISSUE_PATH.match(path)
         _need(method == "POST" and m and m.group(3) == "labels" and len(rest) == 2 and rest[0] == "-f"
@@ -445,14 +515,18 @@ def _write_intent(outbox, events_path, iid, mark, fields, argv, body, append, nu
     literal fields (head, base), each must equal the literal's. A comment's
     body goes to clean_post as the caller passed it, so an EngineText keeps
     its mark; a pull request write's body is already assembled (pr_body),
-    its line 1 this intent's marker. Each of those kinds gets the body pair
-    -F body=@<body file> as the literal's last two elements."""
+    and so is a marker kind's (record_job_intent: the marker, LF, the rest
+    its caller passed), its line 1 this intent's marker. Each of those kinds
+    gets the body pair -F body=@<body file> as the literal's last two
+    elements. A field of RECORD_FIELDS that fields lacks is written as null
+    on the line (the P9 probe intent has no directive or marker)."""
     text, body_bytes, body_file, body_path = None, b"", None, None
     if fields["kind"] == "comment":
         _need(isinstance(body, str), "a comment needs its text")
         text = mark + "\n" + clean_post(body, POST_LIMIT - len(mark) - 1)
-    elif fields["kind"] in PR_KINDS:
-        _need(isinstance(body, str) and body.startswith(mark + "\n"), "a pull request write needs its assembled body")
+    elif fields["kind"] in PR_KINDS + MARKER_KINDS:
+        _need(isinstance(body, str) and body.startswith(mark + "\n"),
+              f"a {fields['kind']} write needs its assembled body")
         text = body
     if text is not None:
         body_bytes = text.encode("utf-8")
@@ -479,7 +553,7 @@ def _write_intent(outbox, events_path, iid, mark, fields, argv, body, append, nu
             made.append(body_path)
         where = events_path
         line = {"type": "intent_recorded", "job": fields["job"], "time": ff.utc_now(), "id": iid, "sha256": sha}
-        line.update({f: fields[f] for f in RECORD_FIELDS if f != "job"})
+        line.update({f: fields.get(f) for f in RECORD_FIELDS if f != "job"})
         append(line)
         where = item_path
         _atomic_write(item_path, json.dumps(item, indent=1, sort_keys=True) + "\n", exclusive=True)
@@ -501,7 +575,8 @@ def _check_fields(kind, key, blocking, ref):
     _need(ref is None or (isinstance(ref, int) and not isinstance(ref, bool) and ref > 0), f"ref {ref!r}")
 
 
-def record_job_intent(paths, job, row, kind, argv, body, key, blocking, ref=None, state=None, *, repo):
+def record_job_intent(paths, job, row, kind, argv, body, key, blocking, ref=None, state=None, *, repo,
+                      directive=None, marker_kind=None, rest=None):
     """Record one write of the job and return its intent id (plan 2.2): k is
     1 + the larger of job.json write_seq and the largest k of the job's items
     in J/outbox, and job["write_seq"] is set to it (the caller writes
@@ -515,12 +590,21 @@ def record_job_intent(paths, job, row, kind, argv, body, key, blocking, ref=None
     ignoring case as GitHub does), else ValueError. A pr_close on a job with
     no PR records nothing and returns None. A pr_create or pr_edit first
     drops the job's earlier PR writes that never ran (_drop_pr_leftovers).
-    Raises Refused("outbox_unwritable ...") for
+    A marker kind (pr_review, pr_comment, pr_reply; design-step F-11) acts
+    on the job's PR, with no ref and body None: it takes directive (the
+    result's directive id), marker_kind (review, resolution or reply, the
+    one MARKER_OF names for the kind; the item's field is marker) and rest,
+    the body after line 1 (str, or UTF-8 bytes), and builds the body as
+    marker(job key, id), LF, rest once it has the id, so no caller predicts
+    the id; it first drops the job's earlier items of the same kind,
+    directive and marker (and, for pr_reply, the same comment id) that
+    never ran (_drop_marker_leftovers). Every other kind takes none of the
+    three. Raises Refused("outbox_unwritable ...") for
     any failure to write, the job lock not held included."""
     _check_fields(kind, key, blocking, ref)
     # A ref lookup returns a dropped item too, which run_literal then refuses
     # on every pass, so the PR writes are recorded with no ref (E-15).
-    _need(kind not in PR_KINDS or ref is None, f"a {kind} is recorded with no ref")
+    _need(kind not in PR_KINDS + MARKER_KINDS or ref is None, f"a {kind} is recorded with no ref")
     _need(isinstance(repo, str) and re.fullmatch(_REPO, repo), f"repository {repo!r}")
     n, job_key = job.get("issue"), job.get("key")
     _need(isinstance(job_key, str) and re.fullmatch(r"issue-[1-9][0-9]*-j[1-9][0-9]*", job_key)
@@ -528,11 +612,25 @@ def record_job_intent(paths, job, row, kind, argv, body, key, blocking, ref=None
     word = "note" if row in (None, "note") else row
     _need(word == "note" or (isinstance(word, str) and _ROW.match(word)), f"row {row!r}")
     item_row = None if word == "note" else word
+    reply_to = None
+    if kind in MARKER_KINDS:
+        _need(body is None, f"a {kind} takes its text as rest, not body")
+        if isinstance(rest, bytes):
+            rest = rest.decode("utf-8")
+        _need(isinstance(rest, str), f"a {kind} needs its rest")
+        _need(marker_kind == MARKER_OF[kind], f"marker {marker_kind!r} for a {kind}")
+        _need(isinstance(directive, str) and directive.startswith(job_key + "-"), f"directive {directive!r}")
+        if kind == "pr_reply":
+            # The body pair is not there yet; _target needs one to read the form.
+            reply_to = _target(kind, list(argv) + ["-F", "body=@"])["comment"]
+    else:
+        _need(directive is None and marker_kind is None and rest is None,
+              f"a {kind} takes no directive, marker or rest")
     number, pr_fields = n, None
-    if kind in ("pr_close", "pr_edit"):
+    if kind in ("pr_close", "pr_edit") + MARKER_KINDS:
         pr = job.get("pr")
         if not isinstance(pr, int) or isinstance(pr, bool) or pr < 1:
-            _need(kind == "pr_close", "a pr_edit needs the job's PR")
+            _need(kind == "pr_close", f"a {kind} needs the job's PR")
             return None
         number = pr
     elif kind == "pr_create":
@@ -560,11 +658,14 @@ def record_job_intent(paths, job, row, kind, argv, body, key, blocking, ref=None
     k = 1 + max([seq] + [x[0] for x in found])
     iid = f"{job_key}-{word}-{k}"
     fields = {"job": job_key, "row": item_row, "state_at_write": state or job.get("state"), "ref": ref,
-              "kind": kind, "blocking": blocking, "key": list(key)}
+              "kind": kind, "blocking": blocking, "key": list(key), "directive": directive, "marker": marker_kind}
     if kind in PR_KINDS:
         # Raises StageFails("pr_md_invalid too_large") before anything is written.
         body = pr_body(job, iid, body, repo=repo)
         _drop_pr_leftovers(paths, job, events_path, found)
+    elif kind in MARKER_KINDS:
+        body = marker(job_key, iid) + "\n" + rest
+        _drop_marker_leftovers(paths, job, events_path, found, kind, directive, marker_kind, reply_to)
     _write_intent(outbox, events_path, iid, marker(job_key, iid), fields, argv, body,
                   lambda line: jobs.append_event(paths, n, line), number=number, repo=repo, pr=pr_fields)
     job["write_seq"] = k
@@ -589,6 +690,41 @@ def _drop_pr_leftovers(paths, job, events_path, found):
         if iid == keep or not isinstance(d, dict) or d.get("job") != job.get("key") \
                 or d.get("kind") not in PR_KINDS:
             continue
+        try:
+            drop_intent(paths, job, iid)
+        except (Refused, OSError) as e:
+            raise _unwritable(events_path, e)
+
+
+def _drop_marker_leftovers(paths, job, events_path, found, kind, directive, mark, reply_to):
+    """Before a new marker item of the job is recorded: drop each item in
+    J/outbox (found) whose intent_recorded line has the same job, kind,
+    directive and marker, that neither ran nor was dropped, except the job's
+    pending intent (row 41 releases it), as _drop_pr_leftovers does for the
+    PR kinds (design-step F-11). For pr_reply the item must also answer the
+    same inline comment (reply_to): the line does not hold the comment id,
+    so it is read from the item's argv once check_item accepts the item
+    (an edited item never runs anyway). The drain never runs a marker kind,
+    so a leftover would otherwise stay recorded for ever; a dropped one that
+    did post before its process died is still adopted by the look-first
+    (_recorded_ids reads dropped ids too)."""
+    pending = job.get("pending_intent")
+    keep = pending.get("id") if isinstance(pending, dict) else None
+    recs = _records(events_path)
+    for _, path, item in found:
+        iid = os.path.basename(path)[:-len(".json")]
+        d = recs.get(iid)
+        if iid == keep or not isinstance(d, dict) or d.get("job") != job.get("key") or d.get("kind") != kind \
+                or d.get("directive") != directive or d.get("marker") != mark:
+            continue
+        if kind == "pr_reply":
+            if not isinstance(item, dict) or item.get("id") != iid or _checked(events_path, item)[0] is not None:
+                continue
+            try:
+                if _target(kind, item.get("argv")).get("comment") != reply_to:
+                    continue
+            except ValueError:
+                continue
         try:
             drop_intent(paths, job, iid)
         except (Refused, OSError) as e:
@@ -766,7 +902,10 @@ def _checked(events_path, item):
     if recorded is None or current is None or recorded != current:
         return IntentChanged(iid, recorded, current), None, h
     for f in RECORD_FIELDS:
-        if f not in rec or not _same(rec[f], item.get(f)):
+        # directive and marker: a line or item written before 1f has neither
+        # key, read as null on both sides (design-step F-11); every older
+        # field must be on the line.
+        if (f not in rec and f not in NULLABLE_FIELDS) or not _same(rec.get(f), item.get(f)):
             return IntentChanged(iid, recorded, current, field=f), None, h
     status = item.get("status")
     if h["sent"]:
@@ -866,10 +1005,14 @@ def _recorded_ids(item, t, kind):
     """The ids of the intents of item's job and of kind that an
     intent_recorded line names, dropped or not, read from the events file
     of the job folder the item's body file sits in (J/outbox/<id>.body.md,
-    a path the item's hash covers)."""
+    a path the item's hash covers). For a marker kind, only those whose line
+    also names item's directive and marker (design-step F-11: round 1's
+    review is never adopted for round 2's directive)."""
     jdir = os.path.dirname(os.path.dirname(t["body"]))
     return {i for i, d in _records(os.path.join(jdir, "events.jsonl")).items()
-            if d.get("job") == item.get("job") and d.get("kind") == kind}
+            if d.get("job") == item.get("job") and d.get("kind") == kind
+            and (kind not in MARKER_KINDS
+                 or (d.get("directive") == item.get("directive") and d.get("marker") == item.get("marker")))}
 
 
 def _marker_names(body, job_key, ids):
@@ -934,12 +1077,114 @@ def _look_pr(gh_real, item, login, cwd, t, job):
     return found
 
 
-def _look(gh_real, item, login, cwd, job=None):
+def _list_url(kind, t):
+    """The list a marker kind's item is found in (design-step F-11)."""
+    path = {"pr_review": "pulls/{n}/reviews", "pr_comment": "issues/{n}/comments",
+            "pr_reply": "pulls/{n}/comments"}[kind].format(n=t["n"])
+    return f"repos/{t['repo']}/{path}?per_page=100"
+
+
+def _list_items(gh_real, kind, t, cwd, lists=None):
+    """Every item of every page of the marker kind's list that is a JSON
+    object (any other item is skipped, as the comment look-first skips one).
+    lists, when given, is a cache keyed by the list's URL: a list read once
+    is not read again through it (the replies of one decision, F-11).
+    ReadFailed when the read does not answer or is not a list of pages."""
+    url = _list_url(kind, t)
+    if lists is not None and url in lists:
+        pages = lists[url]
+    else:
+        pages = _read(gh_real, ["api", "--paginate", "--slurp", url], cwd)
+        if not isinstance(pages, list) or not all(isinstance(p, list) for p in pages):
+            raise ReadFailed("the list is not a list of pages")
+        if lists is not None:
+            lists[url] = pages
+    return [x for page in pages for x in page if isinstance(x, dict)]
+
+
+def _rest(b):
+    """The bytes after line 1 (line 1 ends at the first LF)."""
+    return b.partition(b"\n")[2]
+
+
+def _marker_effect(kind, xid):
+    return {"review_id": xid} if kind == "pr_review" else {"comment_id": xid}
+
+
+def _id_ok(x):
+    return isinstance(x, int) and not isinstance(x, bool) and x > 0
+
+
+def _answer_fields(x):
+    """{body, author_association} of a GitHub item or answer, each null
+    when it is missing or not a string."""
+    body, assoc = x.get("body"), x.get("author_association")
+    return {"body": body if isinstance(body, str) else None,
+            "author_association": assoc if isinstance(assoc, str) else None}
+
+
+def _look_marker(gh_real, item, login, cwd, t, found=None, lists=None):
+    """The look-first of the marker kinds (design-step F-11): every page of
+    the kind's list, an item by login whose line 1 is this job's marker
+    naming an intent recorded with the item's kind, directive and marker
+    (dropped or not: the replay after a lost answer has a new id), and for
+    pr_reply whose in_reply_to_id is the literal's comment. It is adopted
+    only when its bytes after line 1 equal the item's body file's after its
+    line 1; any such item whose bytes differ raises
+    StageFails("marker_adopt_refused <its id>"). found, when given, gets
+    the adopted item's body and author_association."""
+    kind = item["kind"]
+    mine = _body(item)
+    if mine is None:
+        raise ReadFailed("the body file cannot be read")
+    ids = _recorded_ids(item, t, kind)
+    hit = None
+    for x in _list_items(gh_real, kind, t, cwd, lists):
+        user, xid, text = x.get("user"), x.get("id"), x.get("body")
+        if not (isinstance(user, dict) and user.get("login") == login and _id_ok(xid) and isinstance(text, str)
+                and _marker_names(text, item.get("job"), ids)):
+            continue
+        if kind == "pr_reply" and x.get("in_reply_to_id") != t["comment"]:
+            continue
+        if _rest(text.encode("utf-8")) != _rest(mine):
+            raise StageFails(f"marker_adopt_refused {xid}")
+        hit = hit or x
+    if hit is None:
+        return None
+    if found is not None:
+        found.update(_answer_fields(hit))
+    return _marker_effect(kind, hit["id"])
+
+
+def _sent_answer(gh_real, item, body, effect, cwd, lists=None):
+    """For a marker intent that a write_recorded line names (a process that
+    died between the post and the ledger write): {body, author_association}
+    of the item the effect names, read again from the kind's list. Raises
+    ReadFailed when the read fails, StageFails("marker_adopt_refused <id>
+    missing") when it works and holds no such item (a person deleted it; a
+    replay could never find it), and StageFails("marker_adopt_refused <id>")
+    when its bytes after line 1 differ from the body's (a person's edit is
+    never recorded as the engine's own body; design-step F-11)."""
+    kind = item["kind"]
+    xid = (effect or {}).get("review_id" if kind == "pr_review" else "comment_id")
+    t = _target(kind, item["argv"])
+    hit = next((x for x in _list_items(gh_real, kind, t, cwd, lists) if _id_ok(x.get("id")) and x["id"] == xid),
+               None)
+    if hit is None:
+        raise StageFails(f"marker_adopt_refused {xid} missing")
+    text = hit.get("body")
+    if not isinstance(text, str) or _rest(text.encode("utf-8")) != _rest(body or b""):
+        raise StageFails(f"marker_adopt_refused {xid}")
+    return _answer_fields(hit)
+
+
+def _look(gh_real, item, login, cwd, job=None, found=None, lists=None):
     """The write's effect when it is already on GitHub, else None; ReadFailed
     when a read does not answer or there is no engine login. For pr_create,
     job is the job whose head_sha is the pushed commit (ReadFailed without
     it), and an open PR on the branch that is not the engine's own raises
-    StageFails (_look_pr)."""
+    StageFails (_look_pr). A marker kind is _look_marker, with found and
+    lists passed on."""
     if not isinstance(login, str) or not login:
         raise ReadFailed("engine_login_unknown")
     kind = item["kind"]
@@ -947,6 +1192,8 @@ def _look(gh_real, item, login, cwd, job=None):
     repo, n = t["repo"], t["n"]
     if kind in PR_KINDS:
         return _look_pr(gh_real, item, login, cwd, t, job)
+    if kind in MARKER_KINDS:
+        return _look_marker(gh_real, item, login, cwd, t, found, lists)
     if kind == "comment":
         mark = marker(item.get("job") or PROBE_JOB, item["id"])
         pages = _read(gh_real, ["api", "--paginate", "--slurp", f"repos/{repo}/issues/{n}/comments?per_page=100"], cwd)
@@ -988,8 +1235,10 @@ def _run(gh_real, item, body, cwd):
 
 
 def _run_answer(gh_real, item, body, cwd):
-    """_run's (effect, why) and, third, gh's standard error when it failed
-    (else None), which run_recorded reads for GitHub's HTTP status."""
+    """_run's (effect, why), third, gh's standard error when it failed
+    (else None), which run_recorded reads for GitHub's HTTP status, and
+    fourth, for a marker kind, the answer GitHub gave (a dict, whose body
+    and author_association run_recorded hands back), else None."""
     kind = item["kind"]
     t = _target(kind, item["argv"])
     if kind in BODY_KINDS:
@@ -997,7 +1246,16 @@ def _run_answer(gh_real, item, body, cwd):
     else:
         rc, out, err = _gh(gh_real, item["argv"][1:], cwd)
     if rc != 0:
-        return None, _why(rc, err), err or ""
+        return None, _why(rc, err), err or "", None
+    if kind in MARKER_KINDS:
+        try:
+            got = json.loads(out)
+        except ValueError:
+            got = None
+        xid = got.get("id") if isinstance(got, dict) else None
+        if not _id_ok(xid):
+            return None, f"gh printed no {'review' if kind == 'pr_review' else 'comment'} id", None, None
+        return _marker_effect(kind, xid), None, None, got
     if kind in PR_KINDS:
         try:
             pull = json.loads(out)
@@ -1005,19 +1263,19 @@ def _run_answer(gh_real, item, body, cwd):
             pull = None
         n = pull.get("number") if isinstance(pull, dict) else None
         if not isinstance(n, int) or isinstance(n, bool) or n < 1 or (t["n"] is not None and n != t["n"]):
-            return None, "gh printed no pull request number", None
-        return _pr_effect(pull, n), None, None
+            return None, "gh printed no pull request number", None, None
+        return _pr_effect(pull, n), None, None, None
     if kind == "comment":
         try:
             cid = json.loads(out).get("id")
         except (ValueError, AttributeError):
             cid = None
         if not isinstance(cid, int) or isinstance(cid, bool) or cid < 1:
-            return None, "gh printed no comment id", None
-        return {"comment_id": cid}, None, None
+            return None, "gh printed no comment id", None, None
+        return {"comment_id": cid}, None, None, None
     if kind == "pr_close":
-        return {"pr": t["n"]}, None, None
-    return {"label": t["label"]}, None, None
+        return {"pr": t["n"]}, None, None, None
+    return {"label": t["label"]}, None, None, None
 
 
 def _found_text(effect):
@@ -1080,7 +1338,8 @@ def drain(paths, job, gh_real, tiers, login, enough=None):
     item is dropped; a notice waiting for a confirm whose job has left its
     state is dropped (B6 step 7). A pr_create or pr_edit is never run or
     looked up here (it runs inline, design-step E-15; record_job_intent
-    drops one left behind). Then the effect is looked for, and a write
+    drops one left behind), nor is a pr_review, pr_comment or pr_reply
+    (design-step F-11). Then the effect is looked for, and a write
     found is recorded with no run and no breadcrumb (design
     github_writes_and_tiers L50: the breadcrumb goes with the run). Then the
     keys decide: all autonomous or journal runs it (one breadcrumb per
@@ -1146,12 +1405,15 @@ def drain(paths, job, gh_real, tiers, login, enough=None):
             _drop(paths, n, job_key, iid, path, item)
             lines.append(f"WRITE_DROPPED job={job_key} intent={iid} state_at_write={at} state={state}")
             continue
-        if item["kind"] in PR_KINDS:
+        if item["kind"] in PR_KINDS + MARKER_KINDS:
             # A pull request write runs only where it is recorded (pr_write)
             # or released (row 41), whose "After the write" steps set
-            # job.pr and check the head. One left here by a process that
-            # died is dropped when the job's next PR write is recorded
-            # (record_job_intent); the drain never runs or looks it up.
+            # job.pr and check the head; a marker write only where it is
+            # recorded (stage_writes) or released (row 41), whose ledger
+            # entry needs the answer the drain has no place for. One left
+            # here by a process that died is dropped when the job's next
+            # write of its kind is recorded (record_job_intent); the drain
+            # never runs or looks it up.
             continue
         deferred = f"WRITE_DEFERRED job={job_key} intent={iid} reason=budget"
         if enough is not None and not enough():
@@ -1190,19 +1452,19 @@ def drain(paths, job, gh_real, tiers, login, enough=None):
     return lines
 
 
-def run_literal(paths, job, iid, gh_real, login, tiers=None, lines=None):
+def run_literal(paths, job, iid, gh_real, login, tiers=None, lines=None, answer=None, lists=None):
     """Run the job's pending intent (rows 41 and 41k) and return its effect:
     raises IntentNotPending unless iid is job.pending_intent.id, then does
-    what run_recorded does."""
+    what run_recorded does, answer and lists included."""
     jobs._need_job_lock(job["issue"])
     pending = job.get("pending_intent")
     pending_id = pending.get("id") if isinstance(pending, dict) else None
     if iid != pending_id:
         raise IntentNotPending(iid, pending_id)
-    return run_recorded(paths, job, iid, gh_real, login, tiers, lines)
+    return run_recorded(paths, job, iid, gh_real, login, tiers, lines, answer=answer, lists=lists)
 
 
-def run_recorded(paths, job, iid, gh_real, login, tiers=None, lines=None):
+def run_recorded(paths, job, iid, gh_real, login, tiers=None, lines=None, answer=None, lists=None):
     """Run the job's recorded intent iid now and return its effect, whether
     or not it is the job's pending intent (design-step E-15: the inline PR
     write). Raises IntentChanged when the item's hash is not the recorded
@@ -1215,10 +1477,32 @@ def run_recorded(paths, job, iid, gh_real, login, tiers=None, lines=None):
     Refused("intent_dropped ..."). A failed lookup or run raises
     Refused("write_failed ..."), except that a pr_create or pr_edit that gh
     says GitHub answered with an HTTP status from 400 to 499 other than 408
-    and 429 raises StageFails("pr_write_refused <status>"), and a pr_create
+    and 429 (and other than a 403 for a rate limit, _refused_status) raises
+    StageFails("pr_write_refused <status>"), a marker kind
+    StageFails("marker_write_refused <status>"), and a pr_create
     whose look-first finds an open PR on the branch that is not the
     engine's own raises StageFails("pr_adopt_refused <n>"); no engine login
-    raises Refused("engine_login_unknown")."""
+    raises Refused("engine_login_unknown").
+
+    For a marker kind (design-step F-11), answer, when given, is filled
+    with body and author_association (each null when the source has none):
+    from GitHub's answer to the POST, from the item the look-first adopted,
+    or, for an intent a write_recorded line names, from the item the effect
+    names, read again from the kind's list (_sent_answer: a failed read is
+    write_failed; a missing item or one whose bytes after line 1 differ
+    raises StageFails marker_adopt_refused, and answer is left as it was).
+    lists, when given, caches the list reads of the look-first, so the
+    replies of one decision read the PR's inline comment list once; it is
+    emptied when the write fails."""
+    try:
+        return _run_recorded(paths, job, iid, gh_real, login, tiers, lines, answer, lists)
+    except (Refused, StageFails):
+        if lists is not None:
+            lists.clear()
+        raise
+
+
+def _run_recorded(paths, job, iid, gh_real, login, tiers, lines, answer, lists):
     n, job_key = job["issue"], job["key"]
     jobs._need_job_lock(n)
     jdir = jobs.job_dir(paths, n)
@@ -1230,29 +1514,44 @@ def run_recorded(paths, job, iid, gh_real, login, tiers=None, lines=None):
     changed, body, h = _checked(os.path.join(jdir, "events.jsonl"), item)
     if changed:
         raise changed
+    marker_kind = item["kind"] in MARKER_KINDS
     if h["sent"]:
         _resent(path, item, h)
+        if marker_kind:
+            try:
+                got = _sent_answer(gh_real, item, body, h["effect"], paths.main, lists)
+            except ReadFailed as e:
+                raise Refused(f"write_failed {iid}: lookup: {e}")
+            if answer is not None:
+                answer.update(got)
         return h["effect"]
     if h["dropped"]:
         raise Refused(f"intent_dropped {iid}")
     if not isinstance(login, str) or not login:
         raise Refused("engine_login_unknown")
+    found = {}
     try:
-        effect = _look(gh_real, item, login, paths.main, job)
+        effect = _look(gh_real, item, login, paths.main, job, found=found, lists=lists)
     except ReadFailed as e:
         raise Refused(f"write_failed {iid}: lookup: {e}")
     if effect:
         _sent(paths, n, path, item, effect)
+        if marker_kind and answer is not None:
+            answer.update(found)
         if lines is not None:
             lines.append(f"WRITE_SKIPPED job={job_key} intent={iid} found={_found_text(effect)}")
         return effect
-    effect, why, err = _run_answer(gh_real, item, body, paths.main)
+    effect, why, err, got = _run_answer(gh_real, item, body, paths.main)
     if effect is None:
-        status = _refused_status(err) if item["kind"] in PR_KINDS else None
+        status = _refused_status(err) if item["kind"] in PR_KINDS + MARKER_KINDS else None
         if status is not None:
-            raise StageFails(f"pr_write_refused {status}")
+            raise StageFails(f"{'marker' if marker_kind else 'pr'}_write_refused {status}")
         raise Refused(f"write_failed {iid}: {why}")
     _sent(paths, n, path, item, effect)
+    if marker_kind and answer is not None:
+        # GitHub's answer, even when its body differs from the bytes sent:
+        # the ledger records the body merge reads (design-step F-11, F-13).
+        answer.update(_answer_fields(got))
     if tiers is not None:
         _crumbs(paths.main, n, item, tiers)
     return effect
@@ -1262,9 +1561,13 @@ def _refused_status(err):
     """The HTTP status of a refusal GitHub gave, read from gh's standard
     error ("(HTTP <status>)" on any line): a status from 400 to 499 other
     than 408 (timeout) and 429 (rate limit), else None (no answer, a server
-    error, or a status worth retrying)."""
+    error, or a status worth retrying). A 403 counts as a rate limit, like
+    429, when any line of the standard error says "rate limit" in any case
+    (GitHub answers some rate limits with 403; design-step F-11)."""
     for m in _HTTP_STATUS.finditer(err or ""):
         status = int(m.group(1))
+        if status == 403 and _RATE_LIMIT.search(err):
+            continue
         if 400 <= status <= 499 and status not in (408, 429):
             return status
     return None

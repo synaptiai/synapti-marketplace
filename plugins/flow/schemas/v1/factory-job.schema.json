@@ -239,7 +239,8 @@
         "kind": {
           "description": "An outbox item's kind, or push for a held push, which is not an outbox item.",
           "type": "string",
-          "enum": ["comment", "label_add", "label_remove", "assign_label", "pr_close", "pr_create", "pr_edit", "push"]
+          "enum": ["comment", "label_add", "label_remove", "assign_label", "pr_close", "pr_create", "pr_edit",
+                   "pr_review", "pr_comment", "pr_reply", "push"]
         },
         "key": { "type": "array", "items": { "$ref": "#/$defs/tier_key" } },
         "sha": {
