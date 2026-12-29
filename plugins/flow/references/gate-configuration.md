@@ -140,7 +140,7 @@ One row per setting. The default is the value in the plugin's `settings.json` (o
 | `conventions.branchPatterns.release` | not set; `/flow:release` uses `chore/release-{version}` | `/flow:release` Phase 2 |
 | `merge.strategy` | `squash` | `/flow:merge` |
 | `merge.deleteBranch` | `true` | `/flow:merge` |
-| `merge.markerTrust.allowedAssociations` | `["OWNER","MEMBER","COLLABORATOR"]` | `/flow:merge`, `/flow:status` (finding-ledger marker filter) |
+| `merge.markerTrust.allowedAssociations` | `["OWNER","MEMBER","COLLABORATOR"]` | `/flow:merge`, `/flow:status` (finding-ledger marker filter), and the factory engine, which runs `/flow:merge`'s own trust block from its own install in the main checkout |
 | `conflictResolution.autoResolveTrivial` | `true` | `/flow:resolve`, `merge-conflict-resolution` skill |
 | `conflictResolution.maxConflictFiles` | `20` | `/flow:resolve`, `merge-conflict-resolution` skill |
 | `release.tagPrefix` | `v` | `/flow:release` Phase 2 |
@@ -158,7 +158,11 @@ One row per setting. The default is the value in the plugin's `settings.json` (o
 | `verdict.requireAllPass` | `true` | `/flow:start` Phase 4 (NEEDS-HUMAN-REVIEW handling) |
 | `verdict.model` | `""` (no `--model`; the claude CLI's default) | `bin/flow-judge.sh --judge verdict`; allowed `haiku`, `sonnet`, `opus` |
 | `verdict.timeoutSeconds` | `300` | `bin/flow-judge.sh --judge verdict`; a whole number from 5 to 600, otherwise the default |
-| `review.groundingCritic` | `off` | `/flow:review` (Path B), `/flow:pr` (user settings and plugin default only) |
+| `review.groundingCritic` | `off` | `/flow:review` (Path B), `/flow:pr` (user settings and plugin default only). A factory review does not read it: its route turns the grounding critic on for a high-risk diff and off otherwise |
+| `review.routing.models.low` | `haiku` | `bin/_flow_factory_tiers.py` (`review_routing`): the model of every reviewer dispatch of a low-risk factory review (normal diff and spec risk, no diff category hit). Read from the user settings file and the plugin default only, never from a repository's settings files or a job clone; one of `haiku`, `sonnet`, `opus`, `fable`, `inherit`, any other value being replaced by the default with `WARN review_routing_invalid` |
+| `review.routing.models.medium` | `sonnet` | `bin/_flow_factory_tiers.py` (`review_routing`): the model of every reviewer dispatch of a medium-risk factory review (neither low nor high), read as `review.routing.models.low` is |
+| `review.routing.models.high` | `opus` | `bin/_flow_factory_tiers.py` (`review_routing`): the model of every reviewer dispatch of a high-risk factory review (the diff risk high or unknown, or the spec risk high), read as `review.routing.models.low` is |
+| `review.routing.strongest` | `opus` | `bin/_flow_factory_tiers.py` (`review_routing`): the model of the security reviewer's two dispatches when a factory diff touches an auth or dependency path or names the security surface, read as `review.routing.models.low` is. When the user settings file cannot be read, every level takes this model and `WARN review_routing_unreadable` is printed |
 | `systemOne.provider`, `baseUrl`, `model`, `apiKeyEnv`, `timeoutMs`, `stateTokenCap` | `none`, `""`, `""`, `""`, `3000`, `0` | `bin/_flow_s1.py`, `bin/flow-s1-mode.sh` (user settings and plugin default only); see [System One](system-one.md#configure-it) |
 | `systemOne.batch` | `off` | `bin/flow-s1.sh` (user settings and plugin default only) |
 | `systemOne.uses.<site>` | `off` for every site | `bin/flow-s1-mode.sh`, `hooks/scripts/lib/s1-guard.sh`; a repository can only lower your mode |
@@ -247,6 +251,7 @@ One row per setting. The default is the value in the plugin's `settings.json` (o
 | `flow.factory.gate.commands` | not set | `bin/_flow_factory_tiers.py` (`gate_settings`): the commands the gate runs in the job clone, in order, under the worker sandbox (no GitHub token or SSH agent, the job slot's `PORT`), stopping at the first that fails. Read from the repository's `.claude/settings.flow.json` at the base commit (`refs/remotes/origin/<base>` in the main checkout) and from the user settings, never from the local settings file, the job clone or the job's branch, so a branch cannot change the commands that check it. The project's entries come first, then the user's, without duplicates. With no commands the gate records `gate_commands_missing` and the job waits for a person. When either file cannot be read (a value of the wrong type, a file that is not JSON or not a regular file at the base commit) the list is empty and the engine does not launch, gate or push the job until the file is fixed |
 | `flow.factory.gate.timeoutSeconds` | not set | `bin/_flow_factory_tiers.py` (`gate_settings`): how long each gate command may run, in seconds, 1 to 86,400; the larger of the project's and the user's value, read as `flow.factory.gate.commands` is. A command stopped at this limit counts as a failed command. When neither file sets it, a gate command has no limit of its own, and only the gate's run limit (two hours, or the number of commands times this value plus ten minutes when it is set) stops it |
 | `flow.factory.protectedPaths` | `[]` | `bin/_flow_factory_tiers.py` (`gate_settings`): globs of repository paths (in the dialect of Python's `glob.translate`, so `**` matches across folders) that a job's branch may not add, change, rename or delete, added to the plugin's own protected list. The project's list and the user's are joined, read as `flow.factory.gate.commands` is. An entry in either file makes the settings unreadable, and the job waits until it is fixed, when it holds a character that cannot go into a worker's `Edit(...)` deny rule (a comma, white space, a parenthesis, or a leading `-`), or has a shape that never matches a repository path (empty, starting with `/` or `./`, ending with `/`, or holding a `.` or `..` path segment): write `secret/**`, not `secret/` or `/secret/**` |
+| `flow.factory.authPaths` | `[]` | `bin/_flow_factory_tiers.py` (`gate_settings`): globs of repository paths, in `flow.factory.protectedPaths`' dialect, that count as auth code when the factory routes a review; a change to one is an `auth` category hit, which runs the security reviewer twice on `review.routing.strongest`. The project's list, then the user's, a later repeat dropped, read as `flow.factory.gate.commands` is (never the local settings file or the job branch). An entry `flow.factory.protectedPaths` would refuse makes the gate settings unreadable in the same way |
 | `replyStyle.enabled`, `constructions`, `extraPatterns` | `false`, not set, not set | `hooks/scripts/reply-style-check.sh` |
 
 ## Quality Gates
@@ -313,7 +318,7 @@ Reads the `FLOW_REVIEW_CYCLE` and `FLOW_RESOLUTION_CYCLE` markers from the pull 
 
 | Setting | Default | Notes |
 |---------|---------|-------|
-| `merge.markerTrust.allowedAssociations` | `["OWNER","MEMBER","COLLABORATOR"]` | Read from the standard cascade (see "Settings Cascade" below). Used by `commands/merge.md` and `commands/status.md` to filter forgeable `FLOW_REVIEW_CYCLE` / `FLOW_RESOLUTION_CYCLE` markers by GitHub `author_association`. |
+| `merge.markerTrust.allowedAssociations` | `["OWNER","MEMBER","COLLABORATOR"]` | Read from the standard cascade (see "Settings Cascade" below). Used by `commands/merge.md` and `commands/status.md` to filter forgeable `FLOW_REVIEW_CYCLE` / `FLOW_RESOLUTION_CYCLE` markers by GitHub `author_association`, and by the factory engine, which runs `commands/merge.md`'s own trust block from its own install in the main checkout, so it counts the same markers. |
 
 ### 9. Task-Completion Quality Ledger (every session)
 
@@ -364,7 +369,7 @@ Flow follows the standard Claude Code settings precedence (highest first):
 
 **First non-empty value wins.** A user setting `agentTeams: true` in `.claude/settings.flow.local.json` overrides the same key in `.claude/settings.flow.json`, which overrides the user settings file, which overrides the plugin default.
 
-Most settings follow this order. A few are read only from the user settings file and the plugin default, because a repository must not choose them: the System One provider settings and whether a System One site is `on`, `review.groundingCritic` during a review, and `learning.proposalDir` and `learning.transcriptDir` (where `/flow:learn` writes proposals and which transcripts it reads). For the rest, the threat model relies on Claude Code's standard review surface: changes to `.claude/settings.flow.json` appear in the PR diff like any other repo file, and reviewers can spot a permissive `merge.markerTrust.allowedAssociations` or a flipped `agentTeams: true` in normal review.
+Most settings follow this order. A few are read only from the user settings file and the plugin default, because a repository must not choose them: the System One provider settings and whether a System One site is `on`, `review.groundingCritic` during a review, the `review.routing` models of a factory review, and `learning.proposalDir` and `learning.transcriptDir` (where `/flow:learn` writes proposals and which transcripts it reads). For the rest, the threat model relies on Claude Code's standard review surface: changes to `.claude/settings.flow.json` appear in the PR diff like any other repo file, and reviewers can spot a permissive `merge.markerTrust.allowedAssociations` or a flipped `agentTeams: true` in normal review.
 
 #### Persistent personal opt-in
 

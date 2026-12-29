@@ -27,7 +27,8 @@ API:
   bootstrap_settings(paths, base, at=None) -> {"commands", "copy", "rerunOn": [str]}
       (BootstrapUnreadable)
   gate_settings(paths, base_sha) -> {"commands", "timeout_seconds",
-      "protected_paths", "blob", "problem"}
+      "protected_paths", "auth_paths", "blob", "problem"}
+  review_routing(paths) -> {"models": {"low", "medium", "high"}, "strongest"}
   resolver(main, base_ref, fdir=None) -> Tiers, a callable tiers(key) with
       .base_problem: None, "no_base", "ref_unresolved <ref>" or
       "project_unreadable <reason>" (the caller prints BASE_REF_UNRESOLVED or
@@ -446,36 +447,41 @@ def gate_settings(paths, base_sha):
     """The gate settings of view B (design-step E-03): the project file at
     the commit base_sha in the main checkout (read_at) and the user file,
     never the local file, the clone or the job branch. Returns
-    {"commands", "timeout_seconds", "protected_paths", "blob", "problem"}:
+    {"commands", "timeout_seconds", "protected_paths", "auth_paths", "blob",
+    "problem"}:
     - commands: the project's gate.commands, then the user's, a later
       duplicate dropped;
     - timeout_seconds: the larger of the two gate.timeoutSeconds, None when
       neither sets it (no default: unset means no per-command limit);
     - protected_paths: the project's protectedPaths and the user's, joined,
       each once;
+    - auth_paths: the project's authPaths, then the user's, a later
+      duplicate dropped (#359 design-step F-04; the auth category's paths);
     - blob: the blob id of the project file at base_sha, or "none";
     - problem: None; "absent" when base_sha has no project file (the user
       file's values are kept); or "unreadable <why>" when base_sha is not a
       commit SHA or does not resolve, read_at refuses the file (a git
       failure, an entry that is not a regular file), either file is not
-      JSON, a value has the wrong type, or a protectedPaths entry in either
-      file is refused (_pattern_problem). With "unreadable" every list is
+      JSON, a value has the wrong type, or a protectedPaths or authPaths
+      entry in either file is refused (_pattern_problem). With "unreadable"
+      every list is
       empty, timeout_seconds is None and blob is "none": an unreadable file
       never gives a smaller protected set, since protected_sets raises on
       it."""
     # The settings read here, by their full names (the one place in bin/
     # that names them; references/gate-configuration.md lists them).
-    names = ("flow.factory.gate.commands", "flow.factory.gate.timeoutSeconds", "flow.factory.protectedPaths")
+    names = ("flow.factory.gate.commands", "flow.factory.gate.timeoutSeconds", "flow.factory.protectedPaths",
+             "flow.factory.authPaths")
 
     def unreadable(why):
-        return {"commands": [], "timeout_seconds": None, "protected_paths": [], "blob": "none",
+        return {"commands": [], "timeout_seconds": None, "protected_paths": [], "auth_paths": [], "blob": "none",
                 "problem": f"unreadable {why}"}
 
     class _Bad(Exception):
         pass
 
     def section(text, src):
-        """(commands, timeout or None, protected) of one file's text."""
+        """(commands, timeout or None, protected, auth) of one file's text."""
         try:
             doc = json.loads(text)
         except ValueError as e:
@@ -486,11 +492,12 @@ def gate_settings(paths, base_sha):
                 raise _Bad(f"{src}: not a JSON object at {name}")
             node = node.get(name)
             if node is None:
-                return [], None, []
+                return [], None, [], []
         if not isinstance(node, dict):
             raise _Bad(f"{src}: flow.factory is not an object")
         gate = node.get(names[0].split(".")[2])
         protected = node.get(names[2].rsplit(".", 1)[1])
+        auth = node.get(names[3].rsplit(".", 1)[1])
         commands, timeout = [], None
         if gate is not None:
             if not isinstance(gate, dict):
@@ -506,15 +513,18 @@ def gate_settings(paths, base_sha):
             if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, int)
                                         or not 1 <= timeout <= 86400):
                 raise _Bad(f"{src}: gate.timeoutSeconds is not a whole number from 1 to 86400")
-        if protected is None:
-            protected = []
-        if not isinstance(protected, list):
-            raise _Bad(f"{src}: protectedPaths is not a list")
-        for entry in protected:
-            why = _pattern_problem(entry)
-            if why:
-                raise _Bad(f"{src}: protectedPaths entry {entry!r} {why}")
-        return commands, timeout, protected
+        lists = []
+        for key, value in (("protectedPaths", protected), ("authPaths", auth)):
+            if value is None:
+                value = []
+            if not isinstance(value, list):
+                raise _Bad(f"{src}: {key} is not a list")
+            for entry in value:
+                why = _pattern_problem(entry)
+                if why:
+                    raise _Bad(f"{src}: {key} entry {entry!r} {why}")
+            lists.append(value)
+        return commands, timeout, lists[0], lists[1]
 
     if not (isinstance(base_sha, str) and _HEX_SHA.fullmatch(base_sha)):
         return unreadable(f"base_sha_invalid {base_sha!r}")
@@ -527,7 +537,7 @@ def gate_settings(paths, base_sha):
         return unreadable(problem)
     try:
         if data is None:
-            project = ([], None, [])
+            project = ([], None, [], [])
         else:
             try:
                 project = section(data.decode("utf-8"), src)
@@ -537,7 +547,7 @@ def gate_settings(paths, base_sha):
             user_path = _user_path(paths.main)
         except _Unreadable as e:
             raise _Bad(str(e))
-        user = ([], None, [])
+        user = ([], None, [], [])
         if user_path and os.path.lexists(user_path):
             try:
                 with open(user_path, encoding="utf-8") as f:
@@ -563,8 +573,135 @@ def gate_settings(paths, base_sha):
         algo = hashlib.sha1 if len(base_sha) == 40 else hashlib.sha256
         blob = algo(b"blob %d\0" % len(data) + data).hexdigest()
     return {"commands": joined(project[0], user[0]), "timeout_seconds": max(timeouts) if timeouts else None,
-            "protected_paths": joined(project[2], user[2]), "blob": blob,
+            "protected_paths": joined(project[2], user[2]), "auth_paths": joined(project[3], user[3]), "blob": blob,
             "problem": "absent" if data is None else None}
+
+
+# The model names a review dispatch takes (commands/review.md accepts these
+# five for an Agent dispatch's model).
+ROUTING_MODELS = ("haiku", "sonnet", "opus", "fable", "inherit")
+_ROUTING_LEVELS = ("low", "medium", "high")
+# A value a WARN line can carry as it is; any other value is shown as JSON,
+# so a value cannot start a line of its own.
+_PLAIN_VALUE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+
+
+def _shown(value):
+    return value if isinstance(value, str) and _PLAIN_VALUE.fullmatch(value) else json.dumps(value)
+
+
+def review_routing(paths):
+    """The review.routing settings (#359 design-step F-05): read from the
+    user settings file only (_user_path), never from the main checkout's
+    project or local file, a job clone's files, jobs.setting or the
+    cascade's value mode, since only the user may make a review lighter.
+    Returns {"models": {"low", "medium", "high"}, "strongest"}, each a name
+    of ROUTING_MODELS.
+
+    A key the user file leaves out (or sets to null) takes the plugin's
+    settings.json value. A value that is not one of ROUTING_MODELS takes the
+    plugin's value, and "WARN review_routing_invalid key=<key> value=<value>"
+    goes to stderr (a key review.routing does not have gets the same line
+    and is not used). When the user file cannot be read (cascade-resolve.sh
+    fails, it does not give back a FLOW_USER_SETTINGS that is set, the file
+    is not UTF-8 JSON, or review, routing or models is not an object) or the
+    plugin's own values cannot be read, every model is the plugin's
+    strongest ("opus" when the plugin file gives none) and "WARN
+    review_routing_unreadable why=<why>" goes to stderr: an unreadable file
+    must never give a lighter review than the one the user chose."""
+    # The settings read here, by their full names (the one place in bin/
+    # that names them; references/gate-configuration.md lists them).
+    names = ("review.routing.models.low", "review.routing.models.medium", "review.routing.models.high",
+             "review.routing.strongest")
+    keys = tuple(x.split(".", 2)[2] for x in names)
+
+    class _Bad(Exception):
+        pass
+
+    def routing_of(doc, src):
+        """The review.routing object of one settings document, {} when it
+        has none; _Bad when a level on the way is not an object."""
+        if not isinstance(doc, dict):
+            raise _Bad(f"{src}_not_object")
+        node = doc
+        for name in ("review", "routing"):
+            node = node.get(name)
+            if node is None:
+                return {}
+            if not isinstance(node, dict):
+                raise _Bad(f"{src}_{name}_not_object")
+        models = node.get("models")
+        if models is not None and not isinstance(models, dict):
+            raise _Bad(f"{src}_models_not_object")
+        return node
+
+    def flat(node):
+        """{key: value} for the keys of names a routing object sets (a null
+        value counts as not set), and the keys it holds that are not
+        settings, as [(key, value)]."""
+        got, extra = {}, []
+        for k, v in node.items():
+            if k == "models":
+                for m, mv in (v or {}).items():
+                    key = f"models.{m}"
+                    if key not in keys:
+                        extra.append((key, mv))
+                    elif mv is not None:
+                        got[key] = mv
+            elif k not in keys:
+                extra.append((k, v))
+            elif v is not None:
+                got[k] = v
+        return got, extra
+
+    def heaviest(why, strongest):
+        print(f"WARN review_routing_unreadable why={why}", file=sys.stderr)
+        return {"models": {level: strongest for level in _ROUTING_LEVELS}, "strongest": strongest}
+
+    try:
+        with open(os.path.join(ff.PLUGIN_ROOT, "settings.json"), encoding="utf-8") as f:
+            plugin, _ = flat(routing_of(json.load(f), "plugin"))
+        if any(plugin.get(k) not in ROUTING_MODELS for k in keys):
+            raise _Bad("plugin_defaults_missing")
+    except (OSError, UnicodeDecodeError, ValueError, _Bad) as e:
+        why = str(e) if isinstance(e, _Bad) else f"plugin_{type(e).__name__}"
+        return heaviest(why, "opus")
+    strongest = plugin["strongest"]
+    try:
+        try:
+            user_path = _user_path(paths.main)
+        except _Unreadable:
+            raise _Bad("user_path_unreadable")
+        named = os.environ.get("FLOW_USER_SETTINGS")
+        if named and not (user_path and os.path.realpath(user_path) == os.path.realpath(named)):
+            # The cascade ignored the file the person named (a folder, a
+            # relative path, a path inside the repository), so the file it
+            # would read is not the one they meant.
+            raise _Bad("user_settings_ignored")
+        user = {}
+        if user_path and os.path.lexists(user_path):
+            try:
+                with open(user_path, encoding="utf-8") as f:
+                    text = f.read()
+            except (OSError, UnicodeDecodeError) as e:
+                raise _Bad(f"user_{type(e).__name__}")
+            try:
+                doc = json.loads(text)
+            except ValueError:
+                raise _Bad("user_not_json")
+            user, extra = flat(routing_of(doc, "user"))
+            for k, v in extra:
+                print(f"WARN review_routing_invalid key={_shown(k)} value={_shown(v)}", file=sys.stderr)
+    except _Bad as e:
+        return heaviest(str(e), strongest)
+    out = {}
+    for k in keys:
+        value = user.get(k, plugin[k])
+        if value not in ROUTING_MODELS:
+            print(f"WARN review_routing_invalid key={k} value={_shown(value)}", file=sys.stderr)
+            value = plugin[k]
+        out[k] = value
+    return {"models": {level: out[f"models.{level}"] for level in _ROUTING_LEVELS}, "strongest": out["strongest"]}
 
 
 class Tiers:

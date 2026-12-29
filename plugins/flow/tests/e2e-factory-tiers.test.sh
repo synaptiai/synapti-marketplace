@@ -1064,7 +1064,10 @@ tr_rr "user('{')
 rr('rr4-json')"
 e2e_expect_line "rr4-json $TR_RR_HEAVY"
 e2e_expect_err "WARN review_routing_unreadable why="
-tr_rr "d = os.path.join(os.environ['E2E_DIR'], 'settings-folder')
+# The home file is made readable and lighter first, so a FLOW_USER_SETTINGS
+# the cascade ignores cannot pass by falling back to the broken file above.
+tr_rr "user('{\"review\": {\"routing\": {\"models\": {\"high\": \"haiku\"}}}}')
+d = os.path.join(os.environ['E2E_DIR'], 'settings-folder')
 os.makedirs(d, exist_ok=True)
 os.environ['FLOW_USER_SETTINGS'] = d
 rr('rr4-folder')"

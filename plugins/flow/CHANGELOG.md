@@ -130,6 +130,18 @@ settings cannot turn it on.
 - The platform probes gain parts for the worker sandbox, the read-only
   token, the launch context of a scheduled runner, a worker waiting on a
   question, and the interactive executor (#356).
+- Factory reviews routed by risk and surface (#359): each factory review
+  gets a route from the diff's risk, its categories and its surfaces, which
+  picks the reviewer models, adds the grounding critic for a high-risk
+  diff and integration verification for a UI change, and runs the security
+  reviewer twice on the strongest model for an auth or dependency change.
+  The engine posts its own review and resolution markers, keeps a finding
+  ledger of them, and checks that it counts them as `/flow:merge` does
+  (marker agreement). New settings: `authPaths` (`flow.factory.authPaths`,
+  extra auth paths, read as `protectedPaths` is),
+  `review.routing.models.low`, `review.routing.models.medium`,
+  `review.routing.models.high` and `review.routing.strongest` (read from
+  your user settings only).
 
 ### Changed
 

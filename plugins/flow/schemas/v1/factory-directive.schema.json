@@ -317,7 +317,30 @@
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
         },
-        "result": { "type": "string", "enum": ["pass", "fail", "protected", "gate_commands_missing"] }
+        "result": { "type": "string", "enum": ["pass", "fail", "protected", "gate_commands_missing"] },
+        "categories": {
+          "description": "The diff categories over merge_base..head_sha (#359 design-step F-04), one entry per category; hit \"unavailable\" when a helper did not answer. Absent in a record written before they existed, and in one whose gate stopped before the category step.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "hit", "paths", "detail"],
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "enum": ["ci", "deploy", "auth", "migration", "dependency", "protected", "codeowners", "flow-config",
+                         "gate-config", "riskarea"]
+              },
+              "hit": { "enum": [true, false, "unavailable"] },
+              "paths": { "type": "array", "items": { "type": "string" } },
+              "detail": { "type": "string" }
+            }
+          }
+        },
+        "categories_sha256": {
+          "description": "sha256 of the canonical JSON of the category inputs, so a reused record whose inputs changed gets its categories computed again.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
       }
     },
     "judge": {
