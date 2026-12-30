@@ -2253,6 +2253,7 @@ fi
 mk_ready() {
   mk_eng "$1" "$2" ready
   fe_ready_sync 7 12 "$MK_H" ${3:-}
+  MK_EVREADS=0
 }
 # mk_sync_checks <pass label> <decided: yes|no> — after a pass under the
 # ready-sync setup: the gh call log gained a read of issue 7's events in

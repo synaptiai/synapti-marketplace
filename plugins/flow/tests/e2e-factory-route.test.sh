@@ -998,7 +998,9 @@ jq -n --argjson p "$RT_DEAD" '{directive: "issue-7-j1-gate-1", kind: "directive"
 jq -n '{event: "stage_succeeded", args: {directive: "issue-7-j1-gate-1"}, channel: "launcher",
   caller: {pid: 4242, start: "Mon Nov 16 00:00:00 2026", ancestry: [4242, 1]}, facts: {},
   raised_at: "2026-11-16T00:00:00Z"}' > "$RT_J/pending/00000000000000000001-stage_succeeded.json"
-printf '%s\n' '{"default_unbuilt": false}' > "$E2E_DIR/seam.json"
+# An empty seam: no fact of the pair is given, so an unbuilt fact blocks the
+# pair instead of reading false (which would give row 22 for any reason).
+printf '%s\n' '{}' > "$E2E_DIR/seam.json"
 fe_e "$E2E_DIR/seam.json" next --executor headless
 e2e_expect_equal 0 "$E2E_RC" "the pass's exit status ($E2E_ERR)"
 e2e_expect_equal "22 review" "$(jq -r 'select(.type == "transition") | .row' "$RT_J/events.jsonl" 2>/dev/null | tr '\n' ' ')$(jq -r .state "$RT_J/job.json")" "the row and the state"
