@@ -2148,10 +2148,10 @@ class JobPass:
         if review is None or review.get("round") != self.fact_round() or not fgit._hex_sha(head) \
                 or review.get("head_end") != head:
             return False
+        # (b): the latest entry, when it is not the review itself, comes after
+        # it; a rework resolution there ends the review's validity.
         last = entries[-1]
-        after = [i for i, e in enumerate(entries) if e is review]
-        if last is not review and last.get("kind") == "resolution" and last.get("stage") == "rework" \
-                and after and entries.index(last) > after[-1]:
+        if last is not review and last.get("kind") == "resolution" and last.get("stage") == "rework":
             return False
         if record is None:
             return False
