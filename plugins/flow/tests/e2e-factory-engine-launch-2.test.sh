@@ -555,7 +555,8 @@ fi
 # (:125-150), copied: the main checkout holding README.md, src/x.txt and
 # src/a.txt, the probe record, the factory enabled, job issue-7-j1 in
 # <stage> whose current directive is issue-7-j1-<stage>-1, its clone and that
-# directive. Sets LA_SID, LA_F, LA_J and LA_WT.
+# directive, and for review or rework J/in-copies/review-context.env
+# (la_review_context). Sets LA_SID, LA_F, LA_J and LA_WT.
 la_stage_seed() {
   LA_SID="issue-7-j1-$1-1"
   e2e_repo main
@@ -570,6 +571,7 @@ ${2:-}"
   LA_F=$(fe_factory_dir)
   LA_J="$LA_F/jobs/issue-7"
   LA_WT=$(la_jq "$LA_J/job.json" .worktree)
+  case "$1" in review|rework) la_review_context "$LA_J" ;; esac
 }
 la_wt_git() { _fe_in_scratch git -C "$LA_WT" "$@"; }
 # la_res <jq> [id] — one value of the stage result.

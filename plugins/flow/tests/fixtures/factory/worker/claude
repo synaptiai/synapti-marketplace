@@ -116,8 +116,20 @@
 #            out/verdict-bundle.md with one `## Criterion 1:` section and
 #            out/verdict-holdout.md holding `none`
 #   open_pr  out/pr.md (the D-10 shape)
-#   review   out/review-body.md
-#   rework   out/resolution.md
+#   review   out/review-body.md and out/resolution-marker.md, each a line of
+#            text then one cycle line (phase 1f, #359 design-step F-09):
+#            <!-- FLOW_REVIEW_CYCLE:<M> FINDINGS:[] --> and
+#            <!-- FLOW_RESOLUTION_CYCLE:<M> RESOLVED:[] ESCALATED:[] DISPUTED:[] -->,
+#            M the MARKER_CYCLE line of $FLOW_FACTORY_IO/in/review-context.env
+#   rework   out/resolution.md, a line of text then the resolution cycle line
+#            with RESOLUTION_CYCLE of the same file
+#            With no such line in the file (or no file) the cycle line is left
+#            out, so the engine's check refuses the file.
+#   worker-review-line      the whole text written in place of the review
+#                    cycle line (every line of the file, so a scenario can
+#                    give a wrong cycle, a bad row or two markers)
+#   worker-resolution-line  the same for the resolution cycle line, in review's
+#                    out/resolution-marker.md and rework's out/resolution.md
 #
 # The verdict judge (bin/flow-judge.sh --judge verdict, started by the
 # factory launcher's verdict step): a launch whose arguments hold
@@ -339,10 +351,38 @@ $body" >&2; then
     open_pr)
       printf '<!-- factory-pr job=%s -->\n# The stand-in PR\n\nCloses #%s\n' "$key" "$issue" > "$out/pr.md" ;;
     review)
-      printf 'The stand-in reviewed the PR.\n' > "$out/review-body.md" ;;
+      fe_cycle_line review MARKER_CYCLE
+      printf 'The stand-in reviewed the PR.\n%s' "$L" > "$out/review-body.md"
+      fe_cycle_line resolution MARKER_CYCLE
+      printf 'The stand-in resolved nothing.\n%s' "$L" > "$out/resolution-marker.md" ;;
     rework)
-      printf 'The stand-in addressed the review.\n' > "$out/resolution.md" ;;
+      fe_cycle_line resolution RESOLUTION_CYCLE
+      printf 'The stand-in addressed the review.\n%s' "$L" > "$out/resolution.md" ;;
   esac
+}
+
+# fe_cycle_line <review|resolution> <variable> — set L to the cycle line of
+# that kind, with a line end: the worker-<kind>-line knob's whole text when
+# it applies, else the default line with the variable's value read from
+# $FLOW_FACTORY_IO/in/review-context.env, else nothing.
+fe_cycle_line() {
+  local n=""
+  L=""
+  if knob "worker-$1-line"; then
+    L=$(cat "$K")
+    L="$L
+"
+    return 0
+  fi
+  [ -f "$FLOW_FACTORY_IO/in/review-context.env" ] && n=$(sed -n "s/^$2=//p" "$FLOW_FACTORY_IO/in/review-context.env" | head -n 1)
+  [ -n "$n" ] || return 0
+  if [ "$1" = review ]; then
+    L="<!-- FLOW_REVIEW_CYCLE:$n FINDINGS:[] -->
+"
+  else
+    L="<!-- FLOW_RESOLUTION_CYCLE:$n RESOLVED:[] ESCALATED:[] DISPUTED:[] -->
+"
+  fi
 }
 
 # fe_finish <continue|exit> — end the run. continue prints the worker-result

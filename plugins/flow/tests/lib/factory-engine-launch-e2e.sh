@@ -33,7 +33,9 @@ la_settings() {
 
 # la_seed [job edits] [directive edits] — the scenario's main checkout, probe
 # record (LA_RECORD_EDITS), enabled factory, job issue-7-j1 in build whose
-# current directive is LA_ID, its clone, and the directive.
+# current directive is LA_ID, its clone, and the directive. A job the edits
+# put in review or rework also gets J/in-copies/review-context.env
+# (la_review_context).
 la_seed() {
   e2e_repo main
   fe_record "${LA_RECORD_EDITS:-}"
@@ -44,6 +46,21 @@ ${1:-}"
   fe_directive "$LA_ID" "${2:-}"
   LA_F=$(fe_factory_dir)
   LA_J="$LA_F/jobs/issue-7"
+  case "$(jq -r .state "$LA_J/job.json")" in review|rework) la_review_context "$LA_J" ;; esac
+}
+
+# la_review_context <job folder> [marker cycle] [resolution cycle] — write
+# <job folder>/in-copies/review-context.env with the ten keys of
+# references/flow-factory.md (cycles 1 by default). A review or rework stage's
+# end reads MARKER_CYCLE or RESOLUTION_CYCLE from it (#359 design-step F-09),
+# and a launch made directly by a test never passes through the launch step
+# of `next` that writes it; the launcher copies it to in/, where the worker
+# stand-in reads the same values.
+la_review_context() {
+  mkdir -p "$1/in-copies"
+  printf '%s\n' PR_NUM=12 PR_HEAD_OID=1111111111111111111111111111111111111111 PR_BASE_REF=main \
+    PR_BASE_OID=2222222222222222222222222222222222222222 LINKED_ISSUE=7 REVIEW_MODE=self REVIEW_CYCLE=1 \
+    ROUTE_CYCLE=1 "MARKER_CYCLE=${2:-1}" "RESOLUTION_CYCLE=${3:-1}" > "$1/in-copies/review-context.env"
 }
 
 # la_next_directive <id> [edits] — another directive of the job, made current.
