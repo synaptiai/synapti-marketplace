@@ -1275,7 +1275,7 @@ fi
 # ---------------------------------------------------------------- MK-T6
 if mk_run MK-T6; then
 _flow_test_begin "factory markers: a jq that cannot run fails trust_list, where merge's block would fall back silently (MK-T6)"
-mk_trust_world mk-t6-no-jq "plan W3-2 MK-T6: a project file listing [CONTRIBUTOR]; (1) a PATH with no jq -> merge's trust block run alone leaves TRUST_LIST the plugin default and prints WARN: failed to parse .claude/settings.flow.json (jq exit=127 (merge.md:307-317), and trust_list raises trust_block_unreadable; (2) a jq first on PATH that exits 127 only for the block's .merge.markerTrust filter and runs the real jq otherwise -> the same pair (the check reads the block's stderr, not only command -v jq)"
+mk_trust_world mk-t6-no-jq "plan W3-2 MK-T6: a project file listing [CONTRIBUTOR]; (1) a PATH with no jq -> merge's trust block run alone leaves TRUST_LIST the plugin default and prints WARN: failed to parse .claude/settings.flow.json (jq exit=127 (merge.md:307-317), and trust_list raises trust_block_unreadable; (2) a jq first on PATH that exits 127 only for the block's .merge.markerTrust filter and runs the real jq otherwise -> the same pair (the check reads the block's stderr, not only command -v jq); the reason is missing_tool jq in (1) and jq exit=127 in (2); (3) a PATH with no git -> trust_list raises trust_block_unreadable missing_tool git"
 mk_settings .claude/settings.flow.json '["CONTRIBUTOR"]'
 MK_NOJQ=$(e2e_path_without jq)
 MK_REAL_JQ=$(command -v jq)
@@ -1302,9 +1302,22 @@ for MK_CASE in nojq wrapper; do
   mk_tr_py "os.environ['PATH'] = '$MK_P'
 tl(merge=False)"
   e2e_expect_equal 0 "$E2E_RC" "the exit status ($E2E_ERR)"
-  e2e_expect_out "trust_list TrustUnavailable trust_block_unreadable"
+  if [ "$MK_CASE" = nojq ]; then
+    e2e_expect_out "trust_list TrustUnavailable trust_block_unreadable missing_tool jq"
+  else
+    e2e_expect_out "trust_list TrustUnavailable trust_block_unreadable jq exit=127"
+  fi
   e2e_expect_no_out "trust_list list"
 done
+# (3) A PATH with no git: trust_list refuses before running the block, naming
+# the missing tool (plan W3-2: a missing jq or git is TrustUnavailable).
+MK_NOGIT=$(e2e_path_without git)
+printf 'case nogit\n' | _e2e_art
+mk_tr_py "os.environ['PATH'] = '$MK_NOGIT'
+tl(merge=False)"
+e2e_expect_equal 0 "$E2E_RC" "the exit status ($E2E_ERR)"
+e2e_expect_out "trust_list TrustUnavailable trust_block_unreadable missing_tool git"
+e2e_expect_no_out "trust_list list"
 fi
 
 # ---------------------------------------------------------------- MK-T7
