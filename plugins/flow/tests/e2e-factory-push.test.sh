@@ -3268,6 +3268,9 @@ ARGV_PLACES = [
     ("_flow_factory.py", "p15_job_clone", "probe P15: its literal git steps, SIDE replaced by the side commit"),
     ("_flow_factory_github.py", "_run_answer", "runs a recorded GitHub write literal that check_item checked (E-14)"),
     ("_flow_factory_launch.py", "_spawn", "execs the recorded Python interpreter, a parameter, on the launcher"),
+    ("_flow_factory_markers.py", "trust_list", "runs merge's MARKERTRUST block, read from the engine's install, under bash -c"),
+    ("_flow_factory_markers.py", "run_merge_fence", "runs merge's Finding-Ledger fence, read from the engine's install, "
+     "under bash -c"),
     ("_flow_factory_launch.py", "Launcher.run_worker", "runs the worker command worker_command() builds (claude)"),
     ("_flow_factory_sandbox.py", "_srt", "runs srt, the sandbox runner, with the sandboxed command as one string"),
 ]

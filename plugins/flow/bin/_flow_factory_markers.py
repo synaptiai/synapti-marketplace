@@ -41,6 +41,18 @@ API:
                                       association}
   ledger_entries(paths, job), ledger_text(entries),
   ledger_append(paths, job, round, entry)
+  trust_list(paths, deadline=None) -> {list, source, install,
+                                      user_settings, warnings}: merge's own
+                                      trust block, run from the engine's
+                                      install in the main checkout;
+                                      TrustUnavailable or TrustSkipped
+  merge_fence(text) -> the Finding-Ledger fence of merge's command file
+  run_merge_fence(plugin_root, pr, cwd, env, limit) -> (exit, stdout,
+                                      stderr), exit None with no answer
+  review_context_text(paths, job) -> the ten keys of in/review-context.env
+  pr_feedback_text(paths, job, gh_real, repo, trust) -> (text, inline ids)
+  render_pr_feedback(pr, head, title, body, items) -> text
+  feedback_ids_text(ids) -> the bytes of J/round-<k>/feedback-<id>.json
 """
 
 # The guard below must stay verbatim (tests/syspath-guard.test.sh matches it)
@@ -63,6 +75,7 @@ import time
 from collections import Counter
 
 import _flow_factory as ff
+import _flow_factory_git as fgit
 import _flow_factory_github as fgithub
 import _flow_factory_jobs as jobs
 import _flow_factory_schema as schema
@@ -464,3 +477,330 @@ def ledger_append(paths, job, round, entry):
     jobs._ensure(paths, rdir)
     jatomic._atomic_write(path, ledger_text(entries))
     return entries
+
+
+# the trust list ---------------------------------------------------------------
+# The engine resolves the marker trust list by running merge's own trust
+# block, read from its own install, in the main checkout (design-step F-15).
+# Nothing here copies the block's rules.
+TRUST_SECONDS = 30
+TRUST_BEGIN = "# MARKERTRUST_GATE_BEGIN"
+TRUST_END = "# MARKERTRUST_GATE_END"
+# Run after the block in the same shell, environment, folder and time limit:
+# the resolver's second call keeps the exit status the block throws away,
+# then the five values are printed, one per line.
+TRUST_TAIL = (
+    '__use=\n'
+    'if [ -n "$FLOW_INSTALL" ]; then "$FLOW_INSTALL/bin/cascade-resolve.sh" --user-settings-path >/dev/null 2>&1; '
+    '__use=$?; fi\n'
+    'printf "TRUST_LIST=%s\\nTRUST_SOURCE=%s\\nFLOW_INSTALL=%s\\nUSER_SETTINGS=%s\\nUSER_SETTINGS_EXIT=%s\\n" '
+    '"$TRUST_LIST" "${TRUST_SOURCE:-}" "$FLOW_INSTALL" "$USER_SETTINGS" "$__use"\n')
+TRUST_KEYS = ("TRUST_LIST", "TRUST_SOURCE", "FLOW_INSTALL", "USER_SETTINGS", "USER_SETTINGS_EXIT")
+# The block's warning for a settings file jq could not run on.
+JQ_CANNOT_RUN = re.compile(r"^WARN: failed to parse .* \(jq exit=(126|127), ")
+
+
+class TrustUnavailable(Exception):
+    """The trust list could not be resolved: trust_block_unreadable <why>."""
+
+
+class TrustSkipped(Exception):
+    """The trust lookup was left out, or cut, for the caller's time budget:
+    never a failure."""
+
+
+def _merge_text(plugin_root):
+    with open(os.path.join(plugin_root, "commands", "merge.md"), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def _trust_block(text):
+    """The lines strictly between the one BEGIN and the one END marker (a
+    marker line may be indented), as flow_block cuts them; None when either
+    marker is missing or repeated, END comes first, or nothing but blank
+    lines lies between them."""
+    lines = text.split("\n")
+    begins = [i for i, x in enumerate(lines) if x.lstrip(" \t") == TRUST_BEGIN]
+    ends = [i for i, x in enumerate(lines) if x.lstrip(" \t") == TRUST_END]
+    if len(begins) != 1 or len(ends) != 1 or ends[0] < begins[0]:
+        return None
+    body = lines[begins[0] + 1:ends[0]]
+    if not any(x.strip() for x in body):
+        return None
+    return "\n".join(body) + "\n"
+
+
+def _unreadable(why):
+    return TrustUnavailable(f"trust_block_unreadable {why}")
+
+
+def trust_list(paths, deadline=None):
+    """merge's marker trust list as merge resolves it (design-step F-15):
+    the trust block of the engine's own install, run with bash in the main
+    checkout with the engine's HOME, PATH, CLAUDE_CONFIG_DIR and
+    FLOW_USER_SETTINGS, CLAUDE_PLUGIN_ROOT the engine's install and
+    CLAUDE_PROJECT_DIR the main checkout, under min(TRUST_SECONDS, deadline
+    - now - 2) or TRUST_SECONDS with no deadline. Returns {list, source,
+    install, user_settings, warnings}, the first four None where the block
+    left them empty (merge's default case is an answer). TrustSkipped when
+    the limit is under 1 s (nothing runs) or the run was killed at a limit
+    the deadline set; TrustUnavailable for a missing jq or git, a jq that
+    could not run, a failing user-settings resolver, a time-out at
+    TRUST_SECONDS, or an answer that is not a list of strings. Prints and
+    records nothing."""
+    for tool in ("jq", "git"):
+        if not ff.which_real(tool):
+            raise _unreadable(f"missing_tool {tool}")
+    try:
+        block = _trust_block(_merge_text(ff.PLUGIN_ROOT))
+    except (OSError, UnicodeDecodeError) as e:
+        raise _unreadable(f"merge_unreadable {type(e).__name__}")
+    if block is None:
+        raise _unreadable("markers")
+    env = {"CLAUDE_PLUGIN_ROOT": ff.PLUGIN_ROOT, "CLAUDE_PROJECT_DIR": paths.main}
+    for name in ("HOME", "PATH", "CLAUDE_CONFIG_DIR", "FLOW_USER_SETTINGS"):
+        if name in os.environ:
+            env[name] = os.environ[name]
+    full = TRUST_SECONDS
+    limit = full if deadline is None else min(full, deadline - time.time() - 2)
+    if limit < 1:
+        raise TrustSkipped("budget")
+    rc, out, err = ff.run_cmd(["bash", "-c", block + TRUST_TAIL], paths.main, env, timeout=limit)
+    if rc is None:
+        if str(err).startswith(ff.TIMED_OUT):
+            if limit < full:
+                raise TrustSkipped("budget")
+            raise _unreadable("timeout")
+        raise _unreadable(f"no_start {err}")
+    if rc != 0:
+        raise _unreadable(f"exit={rc}")
+    lines = out.split("\n")
+    if len(lines) != len(TRUST_KEYS) + 1 or lines[-1] != "":
+        raise _unreadable("output")
+    vals = {}
+    for key, line in zip(TRUST_KEYS, lines):
+        if not line.startswith(key + "="):
+            raise _unreadable("output")
+        vals[key] = line[len(key) + 1:]
+    warnings = [x for x in err.split("\n") if x.strip()]
+    for w in warnings:
+        m = JQ_CANNOT_RUN.match(w)
+        if m:
+            raise _unreadable(f"jq exit={m.group(1)}")
+    if vals["FLOW_INSTALL"] and vals["USER_SETTINGS_EXIT"] != "0":
+        raise _unreadable(f"user_settings_exit={vals['USER_SETTINGS_EXIT'] or 'none'}")
+    try:
+        lst = json.loads(vals["TRUST_LIST"])
+    except ValueError:
+        raise _unreadable("list")
+    if not isinstance(lst, list) or not all(isinstance(x, str) for x in lst):
+        raise _unreadable("list")
+    return {"list": lst, "source": vals["TRUST_SOURCE"] or None, "install": vals["FLOW_INSTALL"] or None,
+            "user_settings": vals["USER_SETTINGS"] or None, "warnings": warnings}
+
+
+# merge's Finding-Ledger fence ---------------------------------------------------
+LEDGER_HEADING = "### Finding-Ledger Check"
+LEDGER_GATE_LINE = "printf '%s\\n' \"### Finding-Ledger Gate\""
+
+
+def merge_fence(text):
+    """The text of the one ```! fence that follows the line ### Finding-Ledger
+    Check, up to the next line that is exactly ```, each line ending in LF.
+    Refused merge_fence_unreadable unless the heading occurs once, a ```!
+    fence follows it and closes, and the fence holds the printf of
+    ### Finding-Ledger Gate (design-step F-20 step 3)."""
+    lines = text.split("\n")
+    heads = [i for i, x in enumerate(lines) if x == LEDGER_HEADING]
+    if len(heads) != 1:
+        raise ff.Refused(f"merge_fence_unreadable heading_count {len(heads)}")
+    i = heads[0] + 1
+    while i < len(lines) and not lines[i].startswith("```"):
+        i += 1
+    if i >= len(lines) or lines[i].rstrip() != "```!":
+        raise ff.Refused("merge_fence_unreadable no_fence")
+    body = []
+    for x in lines[i + 1:]:
+        if x == "```":
+            break
+        body.append(x)
+    else:
+        raise ff.Refused("merge_fence_unreadable not_closed")
+    if LEDGER_GATE_LINE not in body:
+        raise ff.Refused("merge_fence_unreadable no_gate_line")
+    return "".join(x + "\n" for x in body)
+
+
+def run_merge_fence(plugin_root, pr, cwd, env, limit):
+    """merge's Finding-Ledger fence, read from plugin_root's command file
+    and checked by merge_fence before anything runs, run with bash -c in
+    cwd with env plus ARGUMENTS=<pr>, under limit: ff.run_cmd's (exit,
+    stdout, stderr), exit None when the fence got no answer."""
+    try:
+        text = _merge_text(plugin_root)
+    except (OSError, UnicodeDecodeError) as e:
+        raise ff.Refused(f"merge_fence_unreadable {type(e).__name__}")
+    fence = merge_fence(text)
+    run_env = dict(env)
+    run_env["ARGUMENTS"] = str(pr)
+    return ff.run_cmd(["bash", "-c", fence], cwd, run_env, timeout=limit)
+
+
+# the in/ texts ------------------------------------------------------------------
+_GATE_RECORD = re.compile(r"gate-([0-9a-f]{40}|[0-9a-f]{64})\.json")
+
+
+def _pos_int(x):
+    return isinstance(x, int) and not isinstance(x, bool) and x > 0
+
+
+def _need_pr(job):
+    head = job.get("head_sha")
+    if not _pos_int(job.get("pr")) or not isinstance(head, str) or not fgit._hex_sha(head):
+        raise ff.Refused("review_context_no_pr")
+
+
+def newest_gate_base(paths, job):
+    """The base_sha of the job's newest gate record: the record file
+    J/round-<k>/gate-<head>.json with the latest ran_at in the highest
+    round k that holds one (design-step F-06); None when there is none."""
+    jdir = jobs.job_dir(paths, job["issue"])
+    try:
+        names = os.listdir(jdir)
+    except FileNotFoundError:
+        return None
+    for k in sorted((int(m.group(1)) for m in map(_ROUND.fullmatch, names) if m), reverse=True):
+        rdir = os.path.join(jdir, f"round-{k}")
+        if not os.path.isdir(rdir):
+            continue
+        found = []
+        for f in sorted(os.listdir(rdir)):
+            if not _GATE_RECORD.fullmatch(f):
+                continue
+            try:
+                with open(os.path.join(rdir, f), encoding="utf-8") as fh:
+                    rec = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            if isinstance(rec, dict) and isinstance(rec.get("ran_at"), str) and isinstance(rec.get("base_sha"), str) \
+                    and fgit._hex_sha(rec["base_sha"]):
+                found.append((rec["ran_at"], f, rec["base_sha"]))
+        if found:
+            return max(found)[2]
+    return None
+
+
+def review_context_text(paths, job):
+    """in/review-context.env (design-step F-06): the ten keys in the order
+    of the reference, from the job, the newest gate record's base (or, with
+    none, the commit of refs/remotes/origin/<base> in the main checkout, the
+    base the gate reads) and the ledger's counts. Refused
+    review_context_no_pr when the job has no PR or no head."""
+    _need_pr(job)
+    base = newest_gate_base(paths, job)
+    if base is None:
+        base = fgit._commit_in(paths.fdir, paths.main, f"refs/remotes/origin/{job.get('base')}") \
+            if fgit.branch_ok(job.get("base")) else None
+    if base is None:
+        raise ff.Refused("review_context_no_base")
+    entries = ledger_entries(paths, job)
+    reviews = sum(1 for e in entries if e.get("kind") == "review")
+    resolutions = sum(1 for e in entries if e.get("kind") == "resolution")
+    rnd = job.get("round") or 0
+    pairs = (("PR_NUM", job["pr"]), ("PR_HEAD_OID", job["head_sha"]), ("PR_BASE_REF", job["base"]),
+             ("PR_BASE_OID", base), ("LINKED_ISSUE", job["issue"]), ("REVIEW_MODE", "self"),
+             ("REVIEW_CYCLE", max(rnd, 1)), ("ROUTE_CYCLE", 1), ("MARKER_CYCLE", reviews + 1),
+             ("RESOLUTION_CYCLE", resolutions + 1))
+    return "".join(f"{k}={v}\n" for k, v in pairs)
+
+
+def _word(x):
+    """A heading field: one line, no spaces, never empty."""
+    text = "".join(ftext._neutralise(ftext._one_line(x)).split()) if isinstance(x, str) else ""
+    return text or "unknown"
+
+
+def render_pr_feedback(pr, head, title, body, items):
+    """in/pr-feedback.md: the header, the PR title and body, then one block
+    per item (references/flow-factory.md, in/pr-feedback.md). items are
+    dicts {kind, id, login, at, text} and, for inline, {path, line}; every
+    text is quoted with the engine's untrusted fence, prefix UNTRUSTED_PR."""
+    out = [f"<!-- factory-pr-feedback pr={pr} head={head} -->"]
+    out += ftext._fence("TITLE", ["> " + ftext._neutralise(ftext._one_line(title or ""))], prefix="UNTRUSTED_PR")
+    out += ftext._fence("BODY", ftext._quote(body or ""), prefix="UNTRUSTED_PR")
+    for it in items:
+        out.append(f"### {it['kind']} {it['id']} by @{_word(it['login'])} at {_word(it['at'])}")
+        if it["kind"] == "inline" and isinstance(it.get("path"), str) and _pos_int(it.get("line")):
+            out.append(f"path: {ftext._neutralise(ftext._one_line(it['path']))} line: {it['line']}")
+        out += ftext._fence(f"ITEM id={it['id']}", ftext._quote(it["text"]), prefix="UNTRUSTED_PR")
+    return "\n".join(out) + "\n"
+
+
+def _reply_ids(paths, job):
+    """The comment ids of the job's sent pr_reply items: the effect of the
+    write_recorded line of each item the outbox check accepts as sent."""
+    jdir = jobs.job_dir(paths, job["issue"])
+    outbox = os.path.join(jdir, "outbox")
+    if not os.path.isdir(outbox):
+        return set()
+    out = set()
+    for _, _, item in fgithub._job_items(outbox, job["key"]):
+        if not isinstance(item, dict) or item.get("kind") != "pr_reply" or not isinstance(item.get("id"), str):
+            continue
+        if fgithub.sent_item(jdir, item["id"], job["key"]) is None:
+            continue
+        effect = fgithub._history(os.path.join(jdir, "events.jsonl"), item["id"])["effect"]
+        cid = effect.get("comment_id") if isinstance(effect, dict) else None
+        if _pos_int(cid):
+            out.add(cid)
+    return out
+
+
+def pr_feedback_text(paths, job, gh_real, repo, trust):
+    """in/pr-feedback.md for the job's PR (design-step F-07): the title and
+    body, then every review, inline comment and conversation comment, every
+    page, whose author_association is on trust["list"] or that the engine
+    posted, matched per endpoint (a review by a review entry of the ledger,
+    a conversation comment by a resolution entry, an inline comment by a
+    sent pr_reply's comment_id). Returns (text, the ids of the listed
+    inline comments that are not replies). A list item that is not an
+    object is skipped. Refused review_context_no_pr with no PR or head;
+    fgithub.ReadFailed when a read fails or gets no answer."""
+    _need_pr(job)
+    pr, cwd = job["pr"], paths.main
+    pull = fgithub._read(gh_real, ["api", f"repos/{repo}/pulls/{pr}"], cwd)
+    if not isinstance(pull, dict):
+        raise fgithub.ReadFailed("the pull request is not an object")
+    t, lists = {"n": pr, "repo": repo}, {}
+    entries = ledger_entries(paths, job)
+    engine = {"pr_review": {e.get("id") for e in entries if e.get("kind") == "review"},
+              "pr_comment": {e.get("id") for e in entries if e.get("kind") == "resolution"},
+              "pr_reply": _reply_ids(paths, job)}
+    trusted = [x for x in (trust or {}).get("list") or [] if isinstance(x, str)]
+    items, inline_ids = [], []
+    for kind, label, at in (("pr_review", "review", "submitted_at"), ("pr_reply", "inline", "created_at"),
+                            ("pr_comment", "conversation", "created_at")):
+        for x in fgithub._list_items(gh_real, kind, t, cwd, lists):
+            xid = x.get("id")
+            if not _pos_int(xid):
+                continue
+            assoc = x.get("author_association")
+            if not ((isinstance(assoc, str) and assoc in trusted) or xid in engine[kind]):
+                continue
+            user = x.get("user")
+            body = x.get("body")
+            line = x.get("line") if _pos_int(x.get("line")) else x.get("original_line")
+            items.append({"kind": label, "id": xid, "login": user.get("login") if isinstance(user, dict) else None,
+                          "at": x.get(at), "text": body if isinstance(body, str) else "",
+                          "path": x.get("path"), "line": line})
+            if label == "inline" and x.get("in_reply_to_id") is None:
+                inline_ids.append(xid)
+    text = render_pr_feedback(pr, job["head_sha"], pull.get("title") if isinstance(pull.get("title"), str) else "",
+                              pull.get("body") if isinstance(pull.get("body"), str) else "", items)
+    return text, inline_ids
+
+
+def feedback_ids_text(ids):
+    """The canonical bytes of J/round-<k>/feedback-<directive id>.json:
+    {"inline": [<id>, ...]} in ledger_text's form."""
+    return ledger_text({"inline": list(ids)})
