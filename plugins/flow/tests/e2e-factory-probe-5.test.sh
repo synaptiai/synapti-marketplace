@@ -639,6 +639,310 @@ e2e_expect_equal "go go" "$(_fp_p '"%s %s" % (p["parts"]["sandbox_push"]["result
 _p5_plugin_tree "$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]' P3)/facts.json"
 fi
 
+# P6's part merge_reads_marker (#359 design-step F-20; plan W4-2): on the
+# probe's draft pull request the engine posts a review marker and a
+# resolution marker through its own outbox, records them in a scratch
+# ledger, and runs /flow:merge's own Finding-Ledger fence on the pull
+# request. Ways the part can be wrong, written down before the checks:
+#   M1 a write comes before the repository check, or the check reads
+#      another repository and still posts (P5-6d)
+#   M2 a post goes through the real gh instead of the P6 shim's, so P6's
+#      github_writes misses it (P5-6a: 8 writes)
+#   M3 a breadcrumb or anything else lands under the main checkout's
+#      .flow/factory: the scratch job's jobs/, outbox or events, state.json
+#      (P5-6e, and the listing check of every scenario that runs the part)
+#   M4 the record still says the check happens in phase 1f, or marker_lookup
+#      is still deferred (P5-6a)
+#   M5 the fence is cut from another install than the engine's, or GH_REPO
+#      steers the fence to another repository (P5-6a install, P5-6d)
+#   M6 go when merge blocks: the part judged on the fence's exit status
+#      (P5-6b)
+#   M7 go when GitHub stored other bytes than the engine sent (P5-6c)
+#   M8 the part posts when comment_review or marker_lookup was not go
+#      (P5-6g)
+#   M9 a post or a fence list read that got no answer or failed is recorded
+#      no-go with the fallback, a false statement about merge made from a
+#      network hiccup (P5-6h, P5-6i; probe-2's G14)
+#   M10 a merge.md whose Finding-Ledger fence cannot be cut is posted to
+#      anyway, or not reported (P5-6f)
+# The values compared come from F-20 and the plan's W4-2: the review row
+# F1|P2|test|a.py:1|open|HIGH|consensus, the resolution RESOLVED:[F1]
+# ESCALATED:[] DISPUTED:[], round 0, stage review, cycle 1, the heaviest
+# route with basis no_gate_record. The scratch job's key issue-1-j1 and its
+# directive issue-1-j1-review-1 are the fixed values the engine's own checks
+# take (record_job_intent requires a directive that starts with the job key,
+# and the outbox and ledger schemas require issue-N-jM-<stage>-K); the
+# intents issue-1-j1-note-1 and issue-1-j1-note-2 are the job's first and
+# second writes, made by no state table row (record_job_intent, plan 2.2).
+P56_DIRECTIVE="issue-1-j1-review-1"
+P56_REVIEW_LINE="<!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[F1|P2|test|a.py:1|open|HIGH|consensus] -->"
+P56_RESOLUTION_LINE="<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[F1] ESCALATED:[] DISPUTED:[] -->"
+P56_FALLBACK="/flow:merge does not read the engine's markers; markers stay a factory record and the person merges by hand"
+
+# _p56_part <python expression on m, P6's merge_reads_marker part> — its
+# value ({} when the part is missing).
+_p56_part() { _fp_p "(lambda m: $1)(p.get('parts', {}).get('merge_reads_marker') or {})" P6; }
+
+# _p56_facts <python expression on m, the part's facts in P6's facts.json>
+_p56_facts() {
+  _fp_get "$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]' P6)/facts.json" \
+    "(lambda m: $1)(d.get('merge_reads_marker') or {})"
+}
+
+# _p56_tree — every folder and file under the main checkout's .flow/factory:
+# "d <path>" or "f <path> <size> <sha256>", sorted.
+_p56_tree() {
+  python3 - "$E2E_REPO/.flow/factory" <<'PY'
+import hashlib, os, sys
+top = sys.argv[1]
+out = []
+for d, dirs, files in os.walk(top):
+    for x in dirs:
+        out.append("d " + os.path.relpath(os.path.join(d, x), top))
+    for x in files:
+        p = os.path.join(d, x)
+        data = open(p, "rb").read()
+        out.append("f %s %d %s" % (os.path.relpath(p, top), len(data), hashlib.sha256(data).hexdigest()))
+print("\n".join(sorted(out)))
+PY
+}
+
+# _p56_tree_changed — the paths of the listing that differ from the one
+# taken before the run, other than probes.json, probes.lock, the record's
+# credential scan (credential-scan.json, written for the evidence folders by
+# every probe run that records one, scan_evidence_credentials) and the P3 and
+# P6 evidence folders the record names (and what they hold).
+_p56_tree_changed() {
+  python3 - "$P56_TREE_BEFORE" "$(_p56_tree)" "$(_fp_p 'p["evidence"]' P3)" "$(_fp_p 'p["evidence"]' P6)" <<'PY'
+import sys
+before, after = set(sys.argv[1].splitlines()), set(sys.argv[2].splitlines())
+allowed = ("probes.json", "probes.lock", "credential-scan.json")
+ev = [e for e in sys.argv[3:5] if e]
+bad = []
+for line in sorted(before ^ after):
+    path = line.split(" ")[1]
+    if path in allowed or any(path == e or path.startswith(e + "/") for e in ev):
+        continue
+    bad.append(line)
+print(" | ".join(bad))
+PY
+}
+
+# _p56_marker_posts — the engine's marker POSTs the sandbox stand-in got
+# (gh api --method POST ..., which P6's own --include POSTs are not).
+_p56_marker_posts() {
+  python3 - "$E2E_BIN/gh-calls.jsonl" <<'PY'
+import json, os, sys
+l = [json.loads(x) for x in open(sys.argv[1], encoding="utf-8")] if os.path.isfile(sys.argv[1]) else []
+print(len([c for c in l if c[:3] == ["api", "--method", "POST"]]))
+PY
+}
+
+# _p56_run [NAME=value ...] -- [probe arguments] — probe --github-write
+# against the sandbox stand-ins, with the main checkout's .flow/factory
+# listed before and after (P5-6e: every scenario that runs the part checks
+# the listing). The factory folder, its .gitignore and evidence/ are made
+# before the first listing, as an earlier probe run leaves them.
+_p56_run() {
+  local envs=()
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
+  [ "${1:-}" = -- ] && shift
+  mkdir -p "$E2E_REPO/.flow/factory/evidence"
+  [ -f "$E2E_REPO/.flow/factory/.gitignore" ] || printf '*\n' > "$E2E_REPO/.flow/factory/.gitignore"
+  P56_TREE_BEFORE=$(_p56_tree)
+  local start; start=$(date +%s)
+  e2e_run_bin ${envs[@]+"${envs[@]}"} bin/flow-factory.sh probe --github-write --sandbox "$FP_GW_SANDBOX" \
+    --ci-wait-seconds 0 "$@"
+  P56_SECONDS=$(( $(date +%s) - start ))
+  e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
+  e2e_expect_equal "" "$(_p56_tree_changed)" \
+    "paths under the main checkout's .flow/factory created or changed, other than probes.json, probes.lock, credential-scan.json and the run's P3 and P6 evidence folders (P5-6e)"
+  P56_HEAD=$( (cd "$E2E_DIR/sandbox.git" && command git for-each-ref --format='%(objectname)' 'refs/heads/flow-factory-probe-*') )
+  [ -n "$P56_HEAD" ] && fe_mask_text "$P56_HEAD" '<P3 head>'
+  printf 'merge_reads_marker: %s\n' "$(_p56_part 'm')" | _e2e_art
+}
+
+# _p56_not_nogo — P6 not no-go and no fallback (probe-2's G14).
+_p56_not_nogo() {
+  e2e_expect_equal "not no-go, no fallback" "$(_fp_p '"%s, %s" % ("no-go" if p["result"] == "no-go" else "not no-go",
+    "a fallback" if p.get("fallback") else "no fallback")' P6)" "P6 result and fallback"
+}
+
+if p5_run P5-6a; then
+_flow_test_begin "P6 merge_reads_marker: the engine posts a review and a resolution marker and /flow:merge's fence reads them; the part is go and nothing defers to phase 1f (P5-6a)"
+FP_D="probe --github-write against the sandbox stand-ins: merge_reads_marker go; marker_lookup has no deferred_to;"
+FP_D+=" no part reason and no P6 reason says checked in phase 1f; P6's github_writes holds 8 entries (its six and the"
+FP_D+=" two marker posts); the bodies the stand-in stored after line 1 are the bodies sent (line 1 the intent's marker,"
+FP_D+=" the last line the canonical cycle line); the part's evidence holds trust_list's install (the plugin under"
+FP_D+=" test), the fence's stderr lines and stdout ending LEDGER_GATE_STATE=ok, and the scratch ledger, valid against"
+FP_D+=" the ledger schema, with two round 0 entries carrying F-20's values"
+_fp_gw_scenario p5-6a-merge-reads-marker "$FP_D" '{"ready_starts_run": true, "undo_cancels": true}'
+_p56_run --
+e2e_expect_equal "go" "$(_p56_part 'm.get("result")')" "merge_reads_marker"
+e2e_expect_equal "go absent" "$(_fp_p '"%s %s" % (p["parts"]["marker_lookup"]["result"], p["parts"]["marker_lookup"].get("deferred_to", "absent"))' P6)" \
+  "marker_lookup's result and deferred_to"
+e2e_expect_equal "[]" "$(_fp_p '[k for k, v in p["parts"].items() if "phase 1f" in v["reason"]] + (["P6"] if "phase 1f" in p["reason"] else [])' P6)" \
+  "reasons that say the check happens in phase 1f"
+e2e_expect_equal "go" "$(_fp_p 'p["result"]' P6)" "P6"
+e2e_expect_equal "8" "$(_fp_p 'len(p["github_writes"])' P6)" "P6's github_writes"
+e2e_expect_equal "2" "$(_fp_p 'len([w for w in p["github_writes"] if w["call"] in ("POST repos/probe-fixture/sandbox/pulls/7/reviews", "POST repos/probe-fixture/sandbox/issues/7/comments") and w["repo"] == "probe-fixture/sandbox" and not w.get("refused")]) - 4' P6)" \
+  "P6's review and comment POST entries beyond its own four (three reviews and a comment): the engine's two markers"
+e2e_expect_equal "2" "$(_p56_marker_posts)" "the engine's marker POSTs the stand-in got"
+P56_STORED='[i for i in d["reviews"] + d["comments"] if "_CYCLE:" in i["body"]]'
+e2e_expect_equal "$(printf '%s\n%s' "<!-- FLOW_FACTORY job=issue-1-j1 event=issue-1-j1-note-1 --> $P56_REVIEW_LINE" "<!-- FLOW_FACTORY job=issue-1-j1 event=issue-1-j1-note-2 --> $P56_RESOLUTION_LINE")" \
+  "$(_fp_get "$E2E_BIN/gh-state.json" '"\n".join(i["body"].split("\n")[0] + " " + i["body"].split("\n")[-1] for i in '"$P56_STORED"')')" \
+  "line 1 and the last line of each marker the stand-in stored"
+e2e_expect_equal "true true" "$(_p56_facts '"%s %s" % tuple(str(m["posts"][k]["returned_equal"]).lower() for k in ("review", "resolution"))')" \
+  "the part's comparison of each returned body with the sent one after line 1"
+P56_PLUGIN=$(cd "${E2E_ACTIVE_PLUGIN:-$E2E_PLUGIN_DIR}" && pwd -P)
+e2e_expect_equal "$P56_PLUGIN" "$(_p56_facts 'm["trust"]["install"]')" "trust_list's install"
+e2e_expect_equal "LEDGER_GATE_STATE=ok" "$(_p56_facts 'm["fence"]["stdout"].rstrip("\n").split("\n")[-1]')" "the fence's last line"
+e2e_expect_equal "list" "$(_p56_facts 'type(m["fence"]["stderr_lines"]).__name__')" "the fence's stderr lines are kept"
+printf 'fence stderr lines: %s\ntrust source: %s\nscratch ledger:\n%s\n' "$(_p56_facts 'm["fence"]["stderr_lines"]')" \
+  "$(_p56_facts 'm["trust"]["source"]')" "$(_p56_facts 'm["ledger"]')" | _e2e_art
+_p56_facts 'm["ledger"]' > "$E2E_DIR/ledger.json"
+e2e_expect_equal "ok" "$(python3 - "$E2E_DIR/ledger.json" "$REPO_ROOT/plugins/flow/schemas/v1/factory-ledger.schema.json" <<'PY'
+import json, sys, jsonschema
+errs = list(jsonschema.Draft202012Validator(json.load(open(sys.argv[2]))).iter_errors(json.load(open(sys.argv[1]))))
+print("ok" if not errs else errs[0].message)
+PY
+)" "the scratch ledger against the ledger schema"
+P56_ROUTE='{"basis": "no_gate_record", "critic": true, "head": "'"$P56_HEAD"'", "integration": true, "risk": "high", "security_runs": 2}'
+e2e_expect_equal "[{\"cycle\": 1, \"directive\": \"$P56_DIRECTIVE\", \"disputed\": [], \"escalated\": [], \"findings\": [\"F1\"], \"head_end\": \"$P56_HEAD\", \"kind\": \"review\", \"resolved\": [], \"round\": 0, \"route\": $P56_ROUTE, \"stage\": \"review\"}, {\"cycle\": 1, \"directive\": \"$P56_DIRECTIVE\", \"disputed\": [], \"escalated\": [], \"findings\": [], \"head_end\": \"$P56_HEAD\", \"kind\": \"resolution\", \"resolved\": [\"F1\"], \"round\": 0, \"route\": null, \"stage\": \"review\"}]" \
+  "$(_fp_get "$E2E_DIR/ledger.json" '[{k: v for k, v in sorted(e.items()) if k not in ("id", "intent", "sha256")} for e in d]')" \
+  "the scratch ledger's entries"
+e2e_expect_equal "yes yes" "$(python3 - "$E2E_DIR/ledger.json" "$E2E_BIN/gh-state.json" <<'PY'
+import hashlib, json, sys
+led = json.load(open(sys.argv[1]))
+st = json.load(open(sys.argv[2]))
+items = {i["id"]: i["body"] for i in st["reviews"] + st["comments"]}
+print(" ".join("yes" if e["id"] in items and hashlib.sha256(items[e["id"]].encode()).hexdigest() == e["sha256"] else "no"
+               for e in led))
+PY
+)" "each ledger sha256 is that of the body the stand-in stored under the entry's id"
+fi
+
+if p5_run P5-6b; then
+_flow_test_begin "P6 merge_reads_marker: a resolution stored with RESOLVED:[] makes merge's fence block; the part is no-go and P6's fallback names it (P5-6b)"
+FP_D="the stand-in stores the resolution marker with RESOLVED:[]: the fence prints FINDING_LEDGER_BLOCK: Unresolved"
+FP_D+=" findings: F1 and LEDGER_GATE_STATE=blocked, the part is no-go naming that block line, P6 is no-go and its"
+FP_D+=" fallback names /flow:merge not reading the engine's markers"
+_fp_gw_scenario p5-6b-fence-blocks "$FP_D" '{"resolution_stores_empty_resolved": true}'
+_p56_run --
+e2e_expect_equal "no-go" "$(_p56_part 'm.get("result")')" "merge_reads_marker"
+e2e_expect_equal "yes" "$(_p5_has "$(_p56_part 'm.get("reason")')" "FINDING_LEDGER_BLOCK: Unresolved findings: F1")" \
+  "the part's reason names the fence's block line"
+e2e_expect_equal "no-go" "$(_fp_p 'p["result"]' P6)" "P6"
+e2e_expect_equal "yes" "$(_p5_has "$(_fp_p 'p.get("fallback")' P6)" "$P56_FALLBACK")" "P6's fallback"
+fi
+
+if p5_run P5-6c; then
+_flow_test_begin "P6 merge_reads_marker: GitHub storing other bytes than the engine sent is no-go naming the returned body (P5-6c)"
+FP_D="the stand-in stores, and answers, each POSTed body with its last character changed: merge's fence still"
+FP_D+=" passes, and the part is no-go, its reason naming the body GitHub returned for each marker"
+_fp_gw_scenario p5-6c-body-changed "$FP_D" '{"store_body_changed": true}'
+_p56_run --
+e2e_expect_equal "no-go" "$(_p56_part 'm.get("result")')" "merge_reads_marker"
+e2e_expect_equal "yes" "$(_p5_has "$(_p56_part 'm.get("reason")')" "the body GitHub returned for the review marker differs from the body sent after line 1")" \
+  "the part's reason names the returned review body"
+e2e_expect_equal "LEDGER_GATE_STATE=ok" "$(_p56_facts 'm["fence"]["stdout"].rstrip("\n").split("\n")[-1]')" "the fence's last line"
+fi
+
+if p5_run P5-6d; then
+_flow_test_begin "P6 merge_reads_marker: a scratch checkout gh repo view names another repository is no-go with nothing posted; GH_REPO in the probe's environment steers nothing (P5-6d)"
+FP_D="the stand-in's gh repo view with no repository names other/elsewhere: the part is no-go naming it, and the"
+FP_D+=" stand-in got no marker POST"
+_fp_gw_scenario p5-6d-other-repo "$FP_D" '{"repo_view_names": "other/elsewhere"}'
+_p56_run --
+e2e_expect_equal "no-go" "$(_p56_part 'm.get("result")')" "merge_reads_marker"
+e2e_expect_equal "yes" "$(_p5_has "$(_p56_part 'm.get("reason")')" "other/elsewhere")" "the part's reason names the other repository"
+e2e_expect_equal "0" "$(_p56_marker_posts)" "the engine's marker POSTs the stand-in got"
+FP_D="the probe run with GH_REPO=other/elsewhere in its environment: the part still goes, and no gh call the stand-in"
+FP_D+=" got names other/elsewhere, while every call naming a repos/ path names the sandbox"
+_fp_gw_scenario p5-6d-gh-repo-set "$FP_D" '{}'
+_p56_run GH_REPO=other/elsewhere --
+e2e_expect_equal "go" "$(_p56_part 'm.get("result")')" "merge_reads_marker"
+e2e_expect_equal "2" "$(_p56_marker_posts)" "the engine's marker POSTs the stand-in got"
+e2e_expect_equal "0 0" "$(python3 - "$E2E_BIN/gh-calls.jsonl" <<'PY'
+import json, sys
+l = [json.loads(x) for x in open(sys.argv[1], encoding="utf-8")]
+other = [c for c in l if any("other/elsewhere" in a for a in c)]
+elsewhere = [c for c in l if any(a.startswith("repos/") and not a.startswith("repos/probe-fixture/sandbox/") for a in c)]
+print(len(other), len(elsewhere))
+PY
+)" "calls naming other/elsewhere, and calls whose repos/ path is not the sandbox's"
+e2e_expect_equal "LEDGER_GATE_STATE=ok" "$(_p56_facts 'm["fence"]["stdout"].rstrip("\n").split("\n")[-1]')" "the fence's last line"
+fi
+
+if p5_run P5-6e; then
+_flow_test_begin "P6 merge_reads_marker: nothing is made or changed under the main checkout's .flow/factory but the record, its lock and the run's evidence; the scratch job sits in the probe's temp folder (P5-6e)"
+FP_D="a go run: the listing of .flow/factory before and after differs only in probes.json, probes.lock and the P3 and"
+FP_D+=" P6 evidence folders the record names (no jobs/, outbox, state.json or other path); the part's scratch job"
+FP_D+=" folder is under the probe's temp folder flow-factory-probe-*, not under the scratch repository"
+_fp_gw_scenario p5-6e-main-untouched "$FP_D" '{}'
+_p56_run --
+e2e_expect_equal "go" "$(_p56_part 'm.get("result")')" "merge_reads_marker"
+P56_REPO_REAL=$(cd "$E2E_REPO" && pwd -P)
+e2e_expect_equal "yes no" "$(_p56_facts '"%s %s" % ("yes" if "/flow-factory-probe-" in m["job_dir"] else m["job_dir"], "yes" if m["job_dir"].startswith("'"$P56_REPO_REAL"'/") else "no")')" \
+  "the scratch job folder is in the probe's temp folder, and under the scratch repository"
+e2e_expect_equal "[]" "$(_p56_tree | python3 -c 'import sys; print([l for l in sys.stdin.read().split() if l.startswith("jobs") or "outbox" in l or l.endswith("state.json")])')" \
+  "jobs/, outbox or state.json paths under .flow/factory"
+fi
+
+if p5_run P5-6f; then
+_flow_test_begin "P6 merge_reads_marker: an engine install whose merge.md has no ### Finding-Ledger Check is no-go merge_fence_unreadable with nothing posted (P5-6f)"
+FP_D="a plugin copy whose commands/merge.md has the heading ### Finding Ledger Check instead: the part is no-go"
+FP_D+=" naming merge_fence_unreadable, and the stand-in got no marker POST"
+_fp_gw_scenario p5-6f-fence-unreadable "$FP_D" '{}'
+_p5_copy_edit commands/merge.md '### Finding-Ledger Check' '### Finding Ledger Check'
+_p56_run --
+e2e_expect_equal "no-go" "$(_p56_part 'm.get("result")')" "merge_reads_marker"
+e2e_expect_equal "yes" "$(_p5_has "$(_p56_part 'm.get("reason")')" "merge_fence_unreadable")" "the part's reason"
+e2e_expect_equal "0" "$(_p56_marker_posts)" "the engine's marker POSTs the stand-in got"
+fi
+
+if p5_run P5-6g; then
+_flow_test_begin "P6 merge_reads_marker: with comment_review not go the part is not run and posts nothing; P6 is not no-go (P5-6g)"
+FP_D="P6's own --include POSTs get no answer (probe --call-timeout-seconds 3): comment_review not_run,"
+FP_D+=" merge_reads_marker not_run with a reason starting prerequisite: comment_review, no marker POST, P6 not"
+FP_D+=" no-go and no fallback"
+_fp_gw_scenario p5-6g-prerequisite "$FP_D" '{"no_answer": ["api --include --method POST"]}'
+_p56_run -- --call-timeout-seconds 3
+e2e_expect_equal "not_run not_run" "$(_fp_p '"%s %s" % (p["parts"]["comment_review"]["result"], p["parts"].get("merge_reads_marker", {}).get("result"))' P6)" \
+  "comment_review and merge_reads_marker"
+e2e_expect_equal "prerequisite: comment_review" "$(_p56_part 'str(m.get("reason"))[:28]')" "the part's reason"
+e2e_expect_equal "0" "$(_p56_marker_posts)" "the engine's marker POSTs the stand-in got"
+_p56_not_nogo
+fi
+
+if p5_run P5-6h; then
+_flow_test_begin "P6 merge_reads_marker: an engine marker POST that gets no answer is not_run naming the post; P6 is not no-go and the run ends within a minute (P5-6h)"
+FP_D="the engine's marker POSTs (gh api --method POST, with no --include) get no answer; probe --call-timeout-seconds"
+FP_D+=" 3: comment_review and marker_lookup go, merge_reads_marker not_run naming the review marker post, P6 not"
+FP_D+=" no-go and no fallback, the run under 60 s"
+_fp_gw_scenario p5-6h-post-no-answer "$FP_D" '{"no_answer": ["api --method POST"]}'
+_p56_run -- --call-timeout-seconds 3
+e2e_expect_equal "go go not_run" "$(_fp_p '"%s %s %s" % tuple(p["parts"].get(k, {}).get("result") for k in ("comment_review", "marker_lookup", "merge_reads_marker"))' P6)" \
+  "comment_review, marker_lookup and merge_reads_marker"
+e2e_expect_equal "yes" "$(_p5_has "$(_p56_part 'm.get("reason")')" "the review marker post")" "the part's reason names the post"
+_p56_not_nogo
+e2e_expect_equal "yes" "$([ "$P56_SECONDS" -lt 60 ] && echo yes || echo "no: $P56_SECONDS s")" "the run ended in under 60 s"
+fi
+
+if p5_run P5-6i; then
+_flow_test_begin "P6 merge_reads_marker: a fence list read that fails is not_run naming the read, never no-go (P5-6i)"
+FP_D="the stand-in fails the first plain --paginate read of the PR's comments after the resolution marker is stored:"
+FP_D+=" both marker posts land (P6 has 8 writes), the fence prints FINDING_LEDGER_BLOCK: gh API unavailable, the part"
+FP_D+=" is not_run naming the fence's list read, P6 not no-go and no fallback"
+_fp_gw_scenario p5-6i-fence-read-fails "$FP_D" '{"fence_list_fails_once": true}'
+_p56_run --
+e2e_expect_equal "8" "$(_fp_p 'len(p["github_writes"])' P6)" "P6's github_writes"
+e2e_expect_equal "yes" "$(_p5_has "$(_p56_facts 'm["fence"]["stdout"]')" "FINDING_LEDGER_BLOCK: gh API unavailable")" "the fence's output"
+e2e_expect_equal "not_run" "$(_p56_part 'm.get("result")')" "merge_reads_marker"
+e2e_expect_equal "yes" "$(_p5_has "$(_p56_part 'm.get("reason")')" "the fence's list read failed")" "the part's reason names the fence's list read"
+_p56_not_nogo
+fi
+
 # P1's engine step (design-step E-21). The values the checks below compare
 # with come from E-21 and E-15 and spec.md ("PR body bytes"), never from the
 # probe: the sandbox name, the address sandbox_url gives for an origin that

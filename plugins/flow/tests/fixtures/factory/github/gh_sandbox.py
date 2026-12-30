@@ -36,6 +36,12 @@ and /flow:merge's own reads of them, commands/merge.md):
   gh api --include --method POST repos/<repo>/pulls/<n>/reviews -f event=E
          -F body=@-   and   ... repos/<repo>/issues/<n>/comments -F body=@-
          (the body on standard input; the answer carries the stored body)
+  gh api --method POST repos/<repo>/pulls/<n>/reviews -f event=COMMENT
+         -F body=@-   and   ... repos/<repo>/issues/<n>/comments -F body=@-
+         the engine's marker posts (literal_pr_review, literal_pr_comment):
+         the same, with no --include, so gh prints only the answer's JSON;
+         an error status prints the JSON, says the status on standard error
+         and exits 1, as gh does
   gh api --paginate [--slurp] repos/<repo>/pulls/<n>/reviews[?per_page=&page=]
   gh api --paginate [--slurp] repos/<repo>/issues/<n>/comments[?per_page=&page=]
          the items posted on PR <n> (an item seeded in gh-state.json with no
@@ -55,6 +61,8 @@ gh-config.json beside it (every key optional):
   association           author_association of what is posted (default OWNER)
   auth_fails            gh auth status exits 1
   repo_view_fails       gh repo view exits 1, as for a repository not found
+  repo_view_names       an owner/repo that gh repo view with no repository
+                        names, whatever GH_REPO and the origin URL say
   pr_number             the number pr create gives (default 7)
   status_COMMENT, status_APPROVE, status_REQUEST_CHANGES
                         the HTTP status of each review event (defaults 200,
@@ -248,7 +256,9 @@ def repo_view_here(args, cfg):
         else:
             return unhandled(args)
     env = os.environ.get("GH_REPO")
-    if env:
+    if cfg.get("repo_view_names"):
+        repo = cfg["repo_view_names"]
+    elif env:
         parts = env.strip("/").split("/")
         repo = "/".join(parts[-2:]) if len(parts) >= 2 else None
     else:
@@ -271,6 +281,19 @@ def repo_view_here(args, cfg):
     for k in jq[1:].split("."):
         v = v.get(k) if isinstance(v, dict) else None
     print(v if isinstance(v, str) else json.dumps(v))
+    return 0
+
+
+def answer(args, status, body):
+    """http() for a call with --include; without it, as gh api prints an
+    answer: the JSON alone, and on an error status gh's message on standard
+    error and exit 1."""
+    if "--include" in args:
+        return http(status, body)
+    print(json.dumps(body))
+    if status >= 400:
+        print(f"gh: {body.get('message', 'error')} (HTTP {status})", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -471,9 +494,10 @@ def main(args):
             return marker_list(args, cfg, repo, state, kind, int(lm.group(2) or lm.group(4)), lm.group(5))
         m = re.fullmatch(rf"repos/{re.escape(repo)}/(pulls|issues)/(\d+)/(reviews|comments)(\?per_page=100)?",
                          endpoint)
-        if m and method == "POST" and "--include" in args and not m.group(4):
+        stdin_body = any(a in ("-F", "--field") and args[i + 1:i + 2] == ["body=@-"] for i, a in enumerate(args))
+        if m and method == "POST" and ("--include" in args or stdin_body) and not m.group(4):
             kind, f = m.group(1, 3), fields(args)
-            if any(a in ("-F", "--field") and args[i + 1:i + 2] == ["body=@-"] for i, a in enumerate(args)):
+            if stdin_body:
                 f["body"] = sys.stdin.buffer.read().decode("utf-8")
             body = f.get("body", "")
             if kind == ("issues", "comments") and cfg.get("resolution_stores_empty_resolved") \
@@ -493,14 +517,14 @@ def main(args):
                     state["next_id"] += 1
                     state["reviews"].append(item)
                     save_state(state)
-                    return http(status, item)
+                    return answer(args, status, item)
                 if status != 422:
-                    return http(status, {"message": cfg.get(f"message_{event}", "error")})
+                    return answer(args, status, {"message": cfg.get(f"message_{event}", "error")})
                 body = {"message": "Unprocessable Entity"}
                 errors = cfg.get(f"errors_{event}", [OWN_PR_ERRORS.get(event, "error")])
                 if errors is not None:
                     body["errors"] = errors
-                return http(status, body)
+                return answer(args, status, body)
             if kind == ("issues", "comments"):
                 status = cfg.get("status_comment", 201)
                 if 200 <= status < 300:
@@ -510,8 +534,8 @@ def main(args):
                     state["next_id"] += 1
                     state["comments"].append(item)
                     save_state(state)
-                    return http(status, item)
-                return http(status, {"message": "Validation Failed"})
+                    return answer(args, status, item)
+                return answer(args, status, {"message": "Validation Failed"})
         if m and method == "GET" and m.group(4):
             if cfg.get("list_fails"):
                 print("gh: Bad Gateway (HTTP 502)", file=sys.stderr)
