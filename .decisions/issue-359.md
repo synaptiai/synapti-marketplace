@@ -204,6 +204,11 @@ artifacts:
   captured_at: '2026-12-28T16:11:50Z'
   goal_id: issue-359
   source: start
+- type: stranger-test
+  captured_at: '2026-12-30T14:50:37Z'
+  result: PASS
+  task_count: 8
+  note: reuses-added-before-wave-3
 ---
 
 ## Design
@@ -571,4 +576,6 @@ _Captured by specification-capture skill on 2026-12-27. Source: mixed (from-desi
 
 ## Stranger Test
 
-PASS — 17 tasks reviewed: the lead's wave 0, six build waves of 15 agent tasks (W1-1 to W6-2) and the lead's wave 7 (W7-1, W7-2). The design went through one critique round and the plan through ten, each by two critics (safety and coverage); every finding of every round was fixed, and the user chose to start the build after round 10 (q-20261228T150350Z-6346d9). Every build task names its criteria, files, approach, failure modes (with the risk-map rows it touches), red-first scenarios with sourced expected values, the code that turns them green and its exact local command; every task but W1-1 and W1-3 also lists its mutants (W1-1 changes text only; W1-3 builds test stand-ins that later tasks' scenarios exercise). Reuse is stated inside each task's approach (the existing function each new one follows or calls) rather than in a separate field. Plan files: ~/.claude/plans/factory-1f/plan.md, design-step.md, spec.md, goal-acs.json; the critiques and fixes are in the same folder.
+PASS — 17 tasks reviewed: the lead's wave 0, six build waves of 15 agent tasks (W1-1 to W6-2) and the lead's wave 7 (W7-1, W7-2). The design went through one critique round and the plan through ten, each by two critics (safety and coverage); every finding of every round was fixed, and the user chose to start the build after round 10 (q-20261228T150350Z-6346d9). Every build task names its criteria, files, approach, failure modes (with the risk-map rows it touches), red-first scenarios with sourced expected values, the code that turns them green and its exact local command; every task but W1-1 and W1-3 also lists its mutants (W1-1 changes text only; W1-3 builds test stand-ins that later tasks' scenarios exercise). Reuse is stated inside each task's approach (the existing function each new one follows or calls) rather than in a separate field.
+
+Correction (2026-12-30, before wave 3): the PASS above was self-graded, and no task had the `Reuses:` line the gate asks for. Waves 1 and 2 were built without one. A reuse search over the code at dff20e37 then gave each of W3-1 to W6-2 a `Reuses:` line in plan.md, naming the existing symbol each new one calls or follows, or the search terms and candidates behind a `none`. It found that several planned helpers would duplicate existing ones, and the tasks now call those instead: `p1_engine_factory` for P6's scratch checkout, `_list_items` for the PR list reads, `p1_review_inputs` moved onto the new in/ text writers, `_kind_agreement` for foreign markers, `ledger_append` for rebuild, and one shared `read_env_file`. The marker read state is named `marker_read_state`, because `jobs.read_state` already exists. Result after the fix: PASS, 8 remaining tasks reviewed. Plan files: ~/.claude/plans/factory-1f/plan.md, design-step.md, spec.md, goal-acs.json; the critiques and fixes are in the same folder.
