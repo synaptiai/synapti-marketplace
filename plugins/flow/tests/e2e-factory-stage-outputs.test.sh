@@ -393,7 +393,7 @@ for k in range(1, ${SO_CALLS:-1} + 1):
         print('call %d: OK' % k)
     except ff.Refused as e:
         print('call %d: REFUSED %s' % (k, e))
-    print('call %d: reads under out/replies: %d%s' % (k, len(reads), (' ' + ' '.join(reads)) if len(reads) <= 5 else ''))"
+    print('call %d: reads under out/replies: %d%s' % (k, len(reads), (' ' + ' '.join(reads)) if 0 < len(reads) <= 5 else ''))"
 }
 
 # ---------------------------------------------------------------- SG-RISK1
