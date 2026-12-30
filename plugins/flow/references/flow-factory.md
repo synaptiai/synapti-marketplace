@@ -335,7 +335,7 @@ removed for a resume, the resume prompt says which ones and that they must be wr
 | spec | `files.txt` |
 | build | `verdict-bundle.md`, `verdict-holdout.md` |
 | open_pr | `pr.md` |
-| review | `review-body.md` (and `resolution-marker.md`, removed only) |
+| review | `review-body.md`, `resolution-marker.md` |
 | rework | `resolution.md`, and `replies.jsonl` with the folder `replies/` when present |
 | resolve | none |
 
@@ -356,12 +356,13 @@ removed for a resume, the resume prompt says which ones and that they must be wr
   adds (`too_large`); or when the title or body holds an attribution line (`attribution`). GitHub's
   title limit of 256 characters and its body limit of 65,536, and whether GitHub counts the body in
   characters or bytes, are inferred from GitHub's documentation, not checked.
-- **`out/review-body.md`** (review) and **`out/resolution.md`** (rework): UTF-8, at most 65,536 bytes,
-  one or more non-blank lines.
+- **`out/review-body.md`** and **`out/resolution-marker.md`** (review) and **`out/resolution.md`**
+  (rework): UTF-8, at most 65,536 bytes, one or more non-blank lines, and exactly one cycle marker of
+  the file's kind (see [The review and rework checks](#the-review-and-rework-checks)).
 - **`out/replies.jsonl`** (rework, optional): at most 1,000 lines and 256 KiB; each line one JSON
-  object `{"comment_id": <positive integer>, "body_file": "replies/<name>"}`. The body file is a
-  regular file directly under `out/replies/`, UTF-8, at most 65,536 bytes, with one or more non-blank
-  lines.
+  object `{"comment_id": <positive integer>, "body_file": "replies/<name>"}`, each `comment_id` on
+  one line only. The body file is a regular file directly under `out/replies/`, a real folder and not
+  a link, UTF-8, at most 65,536 bytes, with one or more non-blank lines.
 - **`out/verdict-bundle.md`** (build): the shape of `references/evidence-bundle-format.md`; UTF-8, at
   most 262,144 bytes, one or more lines that start with `## Criterion `.
 - **`out/verdict-holdout.md`** (build): the holdout-validation output, or the one word `none`; UTF-8,
@@ -370,8 +371,53 @@ removed for a resume, the resume prompt says which ones and that they must be wr
   file await writes, and the launcher does not remove it.
 
 A missing or invalid file fails the stage with the file's own detail, for example `files_txt_missing`,
-`files_txt_invalid line=<n>`, `pr_md_missing`, `pr_md_invalid <why>`, `verdict_bundle_missing` or
-`replies_invalid line=<n>`.
+`files_txt_invalid line=<n>`, `pr_md_missing`, `pr_md_invalid <why>` or `verdict_bundle_missing`; a
+review or rework file fails it as `review_out_invalid <file> <why>`, for example
+`review_out_invalid resolution-marker.md missing` or
+`review_out_invalid replies.jsonl replies_invalid line=<n>`.
+
+### The review and rework checks
+
+At the end of a review or rework stage the launcher checks its out files in this order, so that what
+it checks is exactly what it keeps:
+
+1. It reads each out file once, without following a link: `review-body.md` and
+   `resolution-marker.md` for review; `resolution.md`, then, when present, `replies.jsonl` for
+   rework. The `replies.jsonl` bytes must pass the line rules above (at most 1,000 lines, each line's
+   shape) before any reply body is read. Before each body read `out/replies` and every folder above
+   it up to `out/` must be a real folder, not a link (`replies_folder=<why>`), and each body named on
+   several lines is read once.
+2. It writes those bytes into a new temporary folder under `J/review/`.
+3. It runs every check on that folder, never on `out/`:
+   - `review-body.md` holds exactly one marker
+     `<!-- FLOW_REVIEW_CYCLE:<N> FINDINGS:[<rows>] -->`; `resolution-marker.md` (review) and
+     `resolution.md` (rework) each hold exactly one marker
+     `<!-- FLOW_RESOLUTION_CYCLE:<N> RESOLVED:[<ids>] ESCALATED:[<ids>] DISPUTED:[<ids>] -->`. A
+     marker may share its line with other text, and any number of spaces may stand before `-->`.
+   - `<N>` is `MARKER_CYCLE` for both review files and `RESOLUTION_CYCLE` for rework, read from the
+     engine's own `J/in-copies/review-context.env`, never from the worker's copy
+     (`cycle_mismatch`; `review_out_invalid review-context.env <why>` when that file is missing or
+     does not hold the value).
+   - Each FINDINGS row has 5 or 7 fields separated by `|` (`references/finding-ledger-parser.md`),
+     each on its allowlist: the ID `[A-Za-z][A-Za-z0-9_-]*`, the priority `P1`, `P2` or `P3`, the
+     category and the location only the characters `A-Z a-z 0-9 . _ ~ / : @ + = %`, space and `-`,
+     the status `open`, the confidence `HIGH`, `MEDIUM` or `LOW`, and the disposition one of
+     `consensus`, `validated`, `refined`, `kept` or `unchallenged`. Every id of the three resolution
+     arrays matches the same ID pattern, spaces after commas removed; an empty array is allowed. The
+     cycle line is posted as engine text that is never cleaned, so no field can carry `-->`, `<`,
+     `>`, a backtick or a line break.
+   - No FINDINGS ID stands on two rows of the one cycle line (`duplicate_finding_id`): merge counts
+     the findings left open as a multiset.
+   - For rework, `replies.jsonl` passes the reader's rules again on the copy, and no `comment_id`
+     stands on two lines (`duplicate_comment_id`).
+4. Only when every check passes it renames the temporary folder to `J/review/<directive id>/`
+   (`review-body.md` and `resolution-marker.md`, or `resolution.md`, `replies.jsonl` and
+   `replies/<name>`). On a refusal the temporary folder is removed, so no copy is left.
+
+These copies are the only out files the engine reads after the stage: a later write to `out/` changes
+nothing. When the engine posts a marker it takes the matched marker out of the worker's text and
+appends its own canonical cycle line rebuilt from the parsed fields (one space before `-->`, ids
+joined by `,` with no space), so the cycle line GitHub shows is always the engine's.
 
 ## Paths a worker stage may leave changed
 
