@@ -4,7 +4,7 @@ resolved (Python 3.14 or later, -E).
 `probe` runs here; main() hands the other engine subcommands to their modules.
 
 The probes record results for this repository's factory epic: the phase
-issues a deferred check names (ISSUE_1B to ISSUE_1F, ISSUE_2) are issues of
+issues a deferred check names (ISSUE_1B to ISSUE_1E, ISSUE_2) are issues of
 synaptiai/synapti-marketplace, and the sandbox the GitHub write group may
 write to is approved in that epic's decision journal, <journal
 dir>/issue-353.md (APPROVAL_JOURNAL). Every probe mode but --verify-record,
@@ -464,8 +464,18 @@ call names the sandbox.
     marker comment, and the review's marker, must be found again by their
     key; gh pr ready and --undo must succeed. Whether they started or
     cancelled workflow runs, read --ci-wait-seconds after each, is recorded
-    in the facts and decides nothing. Whether /flow:merge reads the engine's
-    marker is carried to phase 1f on the marker part. A review, comment or
+    in the facts and decides nothing. Then merge_reads_marker, only when
+    the COMMENT review and the marker lookup are go: from a scratch
+    checkout whose gh repo view names the sandbox, and a scratch job in the
+    probe's temp folder, the engine posts a review marker (one finding F1)
+    and its resolution marker through its own outbox and P6's shim, records
+    them in the scratch ledger, and runs /flow:merge's own Finding-Ledger
+    fence, cut from the engine's install, on the pull request. It is go when
+    the fence prints LEDGER_GATE_STATE=ok and no FINDING_LEDGER_BLOCK, the
+    engine's agreement holds, the last trusted markers are the ledger's and
+    GitHub returned the bytes sent after line 1; a post or a read that got
+    no answer or failed (the fence's "gh API unavailable" line among them)
+    is not_run, never no-go. A review, comment or
     gh pr ready that got no answer leaves its part not_run, and so does a
     list call the lookup could not read, with gh's error in the facts; a
     git fetch, push or gh pr create of P3's sandbox parts that got no
@@ -7073,7 +7083,7 @@ def p1_review_inputs(io, head, base):
     initial commit). The cycles are 1, the least the engine writes (the
     review's post block refuses 0); the route is the medium one at head,
     since a review in factory mode stops without a route file."""
-    import _flow_factory_text as ftext
+    import _flow_factory_markers as fmarkers
     env = (("PR_NUM", "1"), ("PR_HEAD_OID", head), ("PR_BASE_REF", "main"), ("PR_BASE_OID", base),
            ("LINKED_ISSUE", str(P1_ISSUE)), ("REVIEW_MODE", "self"), ("REVIEW_CYCLE", "1"), ("ROUTE_CYCLE", "1"),
            ("MARKER_CYCLE", "1"), ("RESOLUTION_CYCLE", "1"))
@@ -7086,11 +7096,13 @@ def p1_review_inputs(io, head, base):
              ("INTEGRATION", "off"), ("CRITIC", "off"), ("ROUTE_HEAD", head), ("ROUTE_BASIS", "gate_record"))
     with open(os.path.join(io, "in", "review-route.env"), "w", encoding="utf-8") as f:
         f.write("".join(f"{k}={v}\n" for k, v in route))
-    lines = [f"<!-- factory-pr-feedback pr=1 head={head} -->",
-             f"### review {P1_PR_FEEDBACK_ID} by @{P1_GH_FIXTURES['api user']['login']} at 2026-12-04T00:00:00Z"]
-    lines += ftext._fence(f"ITEM id={P1_PR_FEEDBACK_ID}", ftext._quote(P1_PR_FEEDBACK), prefix="UNTRUSTED_PR")
+    # The engine's one writer of in/pr-feedback.md. No pull request is open
+    # yet when the review run starts, so its title and body are empty.
+    text = fmarkers.render_pr_feedback(1, head, "", "", [{
+        "kind": "review", "id": P1_PR_FEEDBACK_ID, "login": P1_GH_FIXTURES["api user"]["login"],
+        "at": "2026-12-04T00:00:00Z", "text": P1_PR_FEEDBACK}])
     with open(os.path.join(io, "in", "pr-feedback.md"), "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
+        f.write(text)
 
 
 def p1_git(git, repo, args):
@@ -9950,7 +9962,6 @@ def platform_probes(args):
 # The GitHub write group: P3's sandbox writes and P6, on the sandbox the
 # decision journal approves.
 
-ISSUE_1F = f"{EPIC_REPOSITORY}#359"
 APPROVAL_JOURNAL = "issue-353.md"
 APPROVAL_SECTION = "## Phase 0 decisions"
 APPROVAL_LINE = re.compile(r"^-\s+sandbox:\s+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?=\s|$)")
@@ -9964,6 +9975,8 @@ P6_FALLBACKS = {
     "marker_lookup": "the engine looks for the effect itself (the pull request, the review, the remote ref) "
                      "instead of its marker",
     "ready_undo": "gh pr ready and --undo stay with the person, and the docs record the CI effect",
+    "merge_reads_marker": "/flow:merge does not read the engine's markers; markers stay a factory record and the "
+                          "person merges by hand",
 }
 
 
@@ -10093,6 +10106,7 @@ def sandbox_pull_request(args, git, env, scratch, default_branch):
         if rc != 0:
             raise scratch_failed(cmd, rc, err)
     head = ref_of(git, repo, "HEAD", iso)
+    facts["head"] = head
     rc, _, err = run_cmd(["git", "push", "-q", url, f"HEAD:refs/heads/{branch}"], repo, env)
     # The probe's own shim refusing the push (it cannot tell where the push
     # goes) says nothing of whether the engine can push, so the part is not
@@ -10170,8 +10184,10 @@ OWN_PR_REFUSAL = {"APPROVE": re.compile(r"\bcan ?not approve your own pull reque
                   "REQUEST_CHANGES": re.compile(r"\bcan ?not request changes on your own pull request\b", re.I)}
 
 
-def probe_p6(args, env, cwd, n, branch, facts, trust):
-    """P6 on the probe's own draft pull request n."""
+def probe_p6(args, env, cwd, n, branch, facts, trust, p3=None, git="git", shim=None):
+    """P6 on the probe's own draft pull request n. p3 holds what P3 left
+    (url, head, default_branch) and shim is the P6 shim folder, for the
+    merge_reads_marker part."""
     sb = args.sandbox
     key = uuid.uuid4().hex
     review_marker = PROBE_JOB_MARKER.format(event=f"probe-review-{key}")
@@ -10252,29 +10268,24 @@ def probe_p6(args, env, cwd, n, branch, facts, trust):
             lost.append(kind)
     if failures:
         facts["lookup_failures"] = failures
-    merge_note = "whether /flow:merge reads the engine's marker is checked in phase 1f"
     if comment_id is None and status is None:
         parts["marker_lookup"] = part("not_run", "posting the marker comment got no HTTP answer, so whether it was "
-                                                 "posted is unknown and no comment id came back to look up",
-                                      deferred_to=ISSUE_1F)
+                                                 "posted is unknown and no comment id came back to look up")
     elif comment_id is None and http_refused(status):
-        parts["marker_lookup"] = part("no-go", f"the marker comment was not posted ({status})", deferred_to=ISSUE_1F)
+        parts["marker_lookup"] = part("no-go", f"the marker comment was not posted ({status})")
     elif comment_id is None:
         parts["marker_lookup"] = part("not_run", f"posting the marker comment answered {status or 'no id'}, which "
-                                                 "is not a refusal, so whether the lookup finds it was not seen",
-                                      deferred_to=ISSUE_1F)
+                                                 "is not a refusal, so whether the lookup finds it was not seen")
     elif lost:
         parts["marker_lookup"] = part("no-go", "the lookup did not find the posted marker again by its key in the "
-                                               + " and ".join(lost) + " list", deferred_to=ISSUE_1F)
+                                               + " and ".join(lost) + " list")
     elif failures:
         parts["marker_lookup"] = part("not_run", "the list call the lookup reads failed, so whether it finds the "
                                                  "marker was not seen: "
-                                      + "; ".join(f"{f['call']} {f['ended']}" for f in failures),
-                                      deferred_to=ISSUE_1F)
+                                      + "; ".join(f"{f['call']} {f['ended']}" for f in failures))
     else:
         found = "comment and review" if review_id is not None else "comment"
-        parts["marker_lookup"] = part("go", f"the lookup found the posted {found} marker again by its key; "
-                                            + merge_note, deferred_to=ISSUE_1F)
+        parts["marker_lookup"] = part("go", f"the lookup found the posted {found} marker again by its key")
     before = workflow_runs(env, cwd, sb, branch)
     rc_ready, _, err_ready = run_cmd(["gh", "pr", "ready", str(n), "--repo", sb], cwd, env)
     time.sleep(args.ci_wait_seconds)
@@ -10308,7 +10319,235 @@ def probe_p6(args, env, cwd, n, branch, facts, trust):
     else:
         parts["ready_undo"] = part("not_run", f"gh pr ready {exit_text(rc_ready, err_ready)}, --undo "
                                               f"{exit_text(rc_undo, err_undo)}")
+    try:
+        parts["merge_reads_marker"] = p6_merge_reads_marker(args, env, cwd, n, p3 or {}, git, shim, parts, facts)
+    except Exception as e:
+        # An error this part did not expect is its own answer: P6's other
+        # parts are kept.
+        parts["merge_reads_marker"] = part("not_run", f"the part stopped: {type(e).__name__} {e}"[:500])
     return parts
+
+
+# P6's merge_reads_marker part (#359 design-step F-20): on the probe's draft
+# pull request the engine posts a review marker and a resolution marker
+# through its own outbox, from a scratch job whose factory folder is in the
+# probe's temp folder, and /flow:merge's own Finding-Ledger fence, cut from
+# the engine's install, reads them.
+
+# The scratch job and its directive: fixed values the engine's own checks
+# take (record_job_intent wants a directive that starts with the job key;
+# the outbox and ledger schemas want issue-N-jM-<stage>-K).
+P6_MARKER_ISSUE = 1
+P6_MARKER_JOB = "issue-1-j1"
+P6_MARKER_DIRECTIVE = "issue-1-j1-review-1"
+# The worker texts the two bodies are built from, as a review stage's out/
+# files would hold them: one finding F1, then its resolution.
+P6_MARKER_TEXTS = {
+    "review": "flow factory probe P6: a review marker the engine posts on the probe's own pull request, for "
+              "/flow:merge's own Finding-Ledger fence to read.\n\n"
+              "<!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[F1|P2|test|a.py:1|open|HIGH|consensus] -->\n",
+    "resolution": "flow factory probe P6: the resolution of the review marker's one finding.\n\n"
+                  "<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[F1] ESCALATED:[] DISPUTED:[] -->\n",
+}
+# The heaviest route design-step F-05 gives with no gate record; its head is
+# P3's commit.
+P6_MARKER_ROUTE = {"risk": "high", "security_runs": 2, "integration": True, "critic": True,
+                   "basis": "no_gate_record"}
+# The time limit of merge's fence (three gh reads); --call-timeout-seconds
+# replaces it inside run_cmd.
+FENCE_SECONDS = 60
+# merge's own line for a list read that failed (commands/merge.md).
+GH_API_UNAVAILABLE = "FINDING_LEDGER_BLOCK: gh API unavailable"
+
+
+def p6_merge_reads_marker(args, env, cwd, n, p3, git, shim, parts, facts):
+    """The merge_reads_marker part: not run unless comment_review and
+    marker_lookup are go. GH_REPO and GH_HOST are taken out of os.environ
+    for the part, as P1's engine step takes them out, and put back after."""
+    for need in ("comment_review", "marker_lookup"):
+        got = (parts.get(need) or {}).get("result")
+        if got != "go":
+            return part("not_run", f"prerequisite: {need} {got}; nothing was posted")
+    dropped = {k: os.environ.pop(k) for k in P1_STEP_DROPPED if k in os.environ}
+    try:
+        return p6_marker_steps(args, env, cwd, n, p3, git, shim, facts.setdefault("merge_reads_marker", {}),
+                               dropped)
+    finally:
+        os.environ.update(dropped)
+
+
+def p6_fence_env(env, main, dropped):
+    """The environment of the scratch checkout's gh repo view and of merge's
+    fence: P6's own (its shim folder first on PATH, the engine's HOME and
+    CLAUDE_CONFIG_DIR), with the values trust_list gives merge's trust block
+    (CLAUDE_PLUGIN_ROOT the engine's install, CLAUDE_PROJECT_DIR the scratch
+    checkout, FLOW_USER_SETTINGS), and without GH_REPO and GH_HOST, which
+    would send gh repo view, and the fence's reads, to another repository.
+    dropped holds the values taken out of the probe's environment."""
+    out = dict(env)
+    out.update(CLAUDE_PLUGIN_ROOT=PLUGIN_ROOT, CLAUDE_PROJECT_DIR=main)
+    if "FLOW_USER_SETTINGS" in os.environ:
+        out["FLOW_USER_SETTINGS"] = os.environ["FLOW_USER_SETTINGS"]
+    for k in P1_STEP_DROPPED:
+        out.pop(k, None)
+    return out
+
+
+def p6_marker_steps(args, env, cwd, n, p3, git, shim, mf, dropped):
+    """p6_merge_reads_marker's steps (design-step F-20): (0) before any
+    write, merge's fence cut from the engine's install, and a scratch
+    checkout whose gh repo view names the approved sandbox; (1) the scratch
+    job; (2) the two marker posts through record_job_intent and
+    run_recorded with the shim's gh and no tiers, each recorded in the
+    scratch ledger; (3) merge's fence on the pull request, the trust list,
+    the marker read and the agreement. mf gets the part's facts. A call
+    that got no answer or failed is not_run; only what F-20 names is
+    no-go."""
+    import _flow_factory_github as fgithub
+    import _flow_factory_jobs as fjobs
+    import _flow_factory_markers as fmarkers
+    import _flow_factory_text as ftext
+    sb, head, url = args.sandbox, p3.get("head"), p3.get("url")
+    gh = os.path.join(shim or "", "gh")
+    if not shim or not os.path.isfile(gh) or not url or not head:
+        return part("not_run", "P3's sandbox address and commit, or P6's shim, are not known; nothing was posted")
+    # (0) merge's fence, from the engine's own install.
+    try:
+        with open(os.path.join(PLUGIN_ROOT, "commands", "merge.md"), encoding="utf-8") as f:
+            fmarkers.merge_fence(f.read())
+    except (OSError, UnicodeDecodeError) as e:
+        return part("no-go", f"merge_fence_unreadable {type(e).__name__}; nothing was posted")
+    except Refused as r:
+        return part("no-go", f"{r}; nothing was posted")
+    try:
+        sandbox, why = approved_sandbox(main_checkout())
+    except Refused as r:
+        sandbox, why = None, str(r)
+    if sandbox is None:
+        return part("not_run", f"no sandbox is approved: {why}; nothing was posted")
+    try:
+        paths = p1_engine_factory(git, os.path.join(cwd, "merge-reads-marker"), url)
+    except Refused as r:
+        return part("not_run", f"the scratch checkout could not be made: {r}; nothing was posted")
+    fenv = p6_fence_env(env, paths.main, dropped)
+    rc, out, err = run_cmd(["gh", "repo", "view", "--json", "nameWithOwner"], paths.main, fenv)
+    try:
+        name = json.loads(out).get("nameWithOwner") if rc == 0 else None
+    except (ValueError, AttributeError):
+        name = None
+    mf["repo_view"] = name
+    if rc != 0 or not isinstance(name, str):
+        said = first_text(err) if rc else ""
+        return part("not_run", f"gh repo view in the scratch checkout {exit_text(rc, err)}"
+                    + (f": {said}" if said else "") + "; nothing was posted")
+    if name.lower() != sandbox.lower():
+        return part("no-go", f"gh repo view in the scratch checkout names {name}, not the approved sandbox "
+                             f"{sandbox}; nothing was posted")
+    user, why = p1_gh(gh, ["api", "user"], paths.main)
+    login = user.get("login") if isinstance(user, dict) else None
+    if not (isinstance(login, str) and login):
+        return part("not_run", f"the engine's login could not be read: {why or 'no login'}; nothing was posted")
+    # The bodies, built as the stage's writes build them.
+    try:
+        cycles = {k: fmarkers.parse_cycle(t, k) for k, t in P6_MARKER_TEXTS.items()}
+        lines = {k: fmarkers.cycle_line(c) for k, c in cycles.items()}
+        rests = fmarkers.check_bodies(review=(P6_MARKER_TEXTS["review"], lines["review"]),
+                                      resolution=(P6_MARKER_TEXTS["resolution"], lines["resolution"]))
+    except (fmarkers.CycleInvalid, StageFails) as e:
+        return part("not_run", f"the engine refused the probe's marker bodies ({e}); nothing was posted")
+    # (1) The scratch job, in the scratch checkout's factory folder.
+    at = p1_now()
+    job = {"apiVersion": "flow.synapti.ai/v1", "kind": "FlowFactoryJob", "key": P6_MARKER_JOB,
+           "issue": P6_MARKER_ISSUE, "state": "review", "attempt": 0, "stage_launches": {}, "sessions": {},
+           "holds_slot": False, "directive": None,
+           "cost": {"usd_total": 0, "runs": [], "stage_usd": {}, "dearest_turn_usd": 0},
+           "created_at": at, "updated_at": at, "vouch_at": None, "base": p3.get("default_branch"), "goal_id": None,
+           "worktree": None, "io_dir": None, "pr": n, "head_sha": head, "round": 0}
+    jdir = fjobs.job_dir(paths, P6_MARKER_ISSUE)
+    mf["job_dir"] = jdir
+    # (2) The posts, each recorded in the scratch ledger.
+    posts, step = {}, "the scratch job"
+    with p15_in_main(paths.main):
+        try:
+            with fjobs.job_lock(paths, P6_MARKER_ISSUE):
+                fjobs.write_job(paths, job)
+                for kind, write, literal in (("review", "pr_review", fgithub.literal_pr_review),
+                                             ("resolution", "pr_comment", fgithub.literal_pr_comment)):
+                    step = f"the {kind} marker post"
+                    iid = fgithub.record_job_intent(paths, job, None, write, literal(sb, n), None, ["issueUpdate"],
+                                                    False, repo=sb, directive=P6_MARKER_DIRECTIVE,
+                                                    marker_kind=kind, rest=rests[kind])
+                    answer = {}
+                    effect = fgithub.run_recorded(paths, job, iid, gh, login, tiers=None, answer=answer)
+                    xid = (effect or {}).get("review_id" if kind == "review" else "comment_id")
+                    body = answer.get("body")
+                    if not isinstance(body, str):
+                        return part("no-go", f"GitHub returned no body for the {kind} marker {xid}")
+                    posts[kind] = {"intent": iid, "id": xid,
+                                   "returned_equal": body.partition("\n")[2] == rests[kind]}
+                    mf["posts"] = posts
+                    step = f"the {kind} marker's ledger entry"
+                    counts = fmarkers.merge_count(body, body)
+                    fmarkers.ledger_append(paths, job, 0, {
+                        "kind": kind, "stage": "review", "round": 0, "directive": P6_MARKER_DIRECTIVE,
+                        "intent": iid, "id": xid, "head_end": head, "sha256": ftext.body_sha256(body),
+                        "cycle": cycles[kind]["cycle"], "findings": counts["findings"],
+                        "resolved": counts["resolved"], "escalated": counts["escalated"],
+                        "disputed": counts["disputed"],
+                        "route": dict(P6_MARKER_ROUTE, head=head) if kind == "review" else None})
+        except StageFails as e:
+            if str(e).startswith("marker_write_refused"):
+                return part("no-go", f"GitHub refused {step}: {e}")
+            return part("not_run", f"{step} did not complete: {e}")
+        except (Refused, ValueError, OSError) as e:
+            return part("not_run", f"{step} got no answer or failed: {e}")
+        finally:
+            try:
+                with open(os.path.join(jdir, "round-0", fmarkers.LEDGER), encoding="utf-8") as f:
+                    mf["ledger"] = f.read()
+            except OSError:
+                mf["ledger"] = None
+    # (3) merge's fence on the pull request, then the engine's own reads.
+    try:
+        rc, out, err = fmarkers.run_merge_fence(PLUGIN_ROOT, n, paths.main, fenv, FENCE_SECONDS)
+    except Refused as r:
+        return part("no-go", str(r))
+    mf["fence"] = {"exit": rc, "stdout": out, "stderr_lines": [x for x in err.split("\n") if x.strip()]}
+    printed = out.splitlines()
+    if rc is None:
+        return part("not_run", f"merge's fence {exit_text(rc, err)}")
+    unavailable = [x for x in printed if x.startswith(GH_API_UNAVAILABLE)]
+    if unavailable:
+        return part("not_run", f"the fence's list read failed: {unavailable[0]}")
+    try:
+        trust = fmarkers.trust_list(paths)
+    except (fmarkers.TrustUnavailable, fmarkers.TrustSkipped) as e:
+        return part("not_run", f"the engine's trust list could not be read: {type(e).__name__} {e}")
+    mf["trust"] = {k: trust.get(k) for k in ("install", "source", "list", "warnings")}
+    try:
+        comments, reviews = fmarkers.read_markers(gh, sb, n, paths.main, None)
+        agree = fmarkers.agreement(paths, job, comments, reviews, trust["list"])
+    except (fmarkers.MarkerReadFailed, fmarkers.MarkerReadSkipped, fmarkers.LedgerUnreadable) as e:
+        return part("not_run", f"the engine's marker read failed: {type(e).__name__} {e}")
+    mf["agreement"] = agree
+    wrong = []
+    blocks = [x for x in printed if x.startswith("FINDING_LEDGER_BLOCK")]
+    if blocks or "LEDGER_GATE_STATE=ok" not in printed:
+        wrong.append("merge's fence blocked: " + ("; ".join(blocks) or "no LEDGER_GATE_STATE=ok line"))
+    if not agree.get("agree"):
+        wrong.append("the engine's agreement does not hold (review: %s, resolution: %s)"
+                     % (agree["review"].get("reason"), agree["resolution"].get("reason")))
+    for kind in ("review", "resolution"):
+        if agree[kind].get("id") != posts[kind]["id"]:
+            wrong.append(f"the last trusted {kind} marker is {agree[kind].get('id')}, not the ledger's "
+                         f"{posts[kind]['id']}")
+        if not posts[kind]["returned_equal"]:
+            wrong.append(f"the body GitHub returned for the {kind} marker differs from the body sent after line 1")
+    if wrong:
+        return part("no-go", "; ".join(wrong))
+    return part("go", f"the engine posted review marker {posts['review']['id']} and resolution marker "
+                      f"{posts['resolution']['id']} on #{n}; /flow:merge's own Finding-Ledger fence printed "
+                      "LEDGER_GATE_STATE=ok, the engine's agreement holds and GitHub stored the bytes sent")
 
 
 API_APPROVAL_LINE = re.compile(r"^-\s+github_api:\s+(https://\S+?)/?(?=\s|$)")
@@ -10462,15 +10701,16 @@ def github_write_probes(args):
                 env6 = launch_env(os.path.join(ev6, "shim"))
                 facts6 = {"pull_request": facts.get("pull_request"), "branch": branch}
                 try:
-                    p6_parts = probe_p6(args, env6, scratch, n, branch, facts6, trust)
+                    p6_parts = probe_p6(args, env6, scratch, n, branch, facts6, trust,
+                                        p3={k: facts.get(k) for k in ("url", "head", "default_branch")},
+                                        git=tools["git"], shim=os.path.join(ev6, "shim"))
                 except Exception as e:
                     entries["P6"] = probe_entry("github_write", "not_run", stopped_reason("P6", e), ev6_rel, 0,
                                                 github_writes(os.path.join(ev6, "calls.jsonl")))
             if p6_parts is not None:
                 result = aggregate(p6_parts)
                 reason = "; ".join(f"{k}: {v['reason']}" for k, v in sorted(p6_parts.items()) if v["result"] != "go") \
-                    or ("every part passed; whether /flow:merge reads the engine's marker is checked in phase 1f "
-                        f"({ISSUE_1F})")
+                    or "every part passed"
                 fallback = None
                 if result == "no-go":
                     fallback = "; ".join(dict.fromkeys(P6_FALLBACKS[k] for k, v in sorted(p6_parts.items())
@@ -12513,7 +12753,7 @@ PROBE_HELP = f"""Runs the factory's phase 0 probes and keeps their record.
 
 The probes record results for the factory epic of {EPIC_REPOSITORY}: a
 deferred check names one of that repository's phase issues
-({ISSUE_1B} to {ISSUE_1F}), and the GitHub write group's sandbox is
+({ISSUE_1B} to {ISSUE_1E}, {ISSUE_2}), and the GitHub write group's sandbox is
 the one approved in that epic's decision journal, <journal dir>/{APPROVAL_JOURNAL}.
 Every mode but --verify-record, --export and --environment --reset-worker-area
 refuses with exit 5 and
