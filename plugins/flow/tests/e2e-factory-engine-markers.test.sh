@@ -1765,7 +1765,7 @@ mk_user() {
 # record file is written: a scenario writes the round folder's records
 # itself (mk_gaterec), since which ones exist is what some scenarios test.
 mk_stored() {
-  local did="$1" x="${2:-}" dead head
+  local did="$1" x="${2:-}" dead head kind
   [ -n "$x" ] || x='{}'
   fe_directive "$did" "d['kind'] = 'directive' if d['stage'] in ('gate', 'prepare', 'sync') else d['kind']
 if d['kind'] == 'directive':
@@ -1780,7 +1780,11 @@ d['started_at'] = '2026-11-16T00:00:00Z'"
     charged_usd: null, charge_basis: null, total_cost_usd: null, since_last_usd: null, head: $h} + $x' \
     > "$MK_J/results/$did.json"
   dead=$(_fe_in_scratch sh -c 'echo $$')
-  jq -n --arg d "$did" --argjson p "$dead" --arg k "$(case "$did" in *-gate-*|*-sync-*) echo directive ;; *) echo worker ;; esac)" \
+  kind=worker
+  case "$did" in
+    *-gate-*|*-sync-*) kind=directive ;;
+  esac
+  jq -n --arg d "$did" --argjson p "$dead" --arg k "$kind" \
     '{directive: $d, kind: $k, host: "h", launcher_pid: $p,
     launcher_start: "Mon Nov 16 00:00:00 2026", started_at: "2026-11-16T00:00:00Z",
     heartbeat_at: "2026-11-16T00:00:00Z", child_pid: $p, child_pgid: $p, child_start: null, revoked_at: null}' \
@@ -2361,14 +2365,15 @@ fe_world_knob reviews_list_fails '[12]'
   printf '%s\n' '{"type": "transition", "job": "issue-7-j1", "row": "27", "from": "review", "to": "ready", "time": "2026-11-16T00:02:00Z", "pass": null}'
 } > "$MK_J/events.jsonl"
 mk_next
+MK_PASS_OUT=$E2E_OUT
 mk_epy "s = [d['since'] for d in ev('marker_read_failed')]
 print('lines', len(s), s[0] == '2026-11-16T00:00:00Z', s[-1] != '2026-11-16T00:00:00Z')
 open(os.path.join(os.environ['E2E_DIR'], 'since'), 'w').write(s[-1])"
 e2e_expect_line "lines 2 True True"
 MK_T1=$(cat "$E2E_DIR/since")
 fe_mask_text "$MK_T1" "<t1>"
-e2e_expect_out "MARKER_READ_FAILED job=issue-7-j1 since=$MK_T1 why="
-e2e_expect_no_out "since=2026-11-16T00:00:00Z"
+e2e_expect_equal 1 "$(printf '%s\n' "$MK_PASS_OUT" | /usr/bin/grep -c "MARKER_READ_FAILED job=issue-7-j1 since=$MK_T1 why=")" "the pass's MARKER_READ_FAILED line with this stay's since"
+e2e_expect_equal 0 "$(printf '%s\n' "$MK_PASS_OUT" | /usr/bin/grep -c "since=2026-11-16T00:00:00Z")" "lines naming the earlier stay's since"
 fe_art_state 7
 fi
 
