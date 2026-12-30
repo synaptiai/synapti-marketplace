@@ -2320,8 +2320,13 @@ _flow_test_begin "factory next: a lasting list failure in ready keeps one line a
 # Source: plan W4-1 MK-S10; design-step F-16 (the first failure's since; one
 # marker_read_failed line however long the wait; each pass prints one
 # MARKER_READ_FAILED line; read_state's whole-file rule for a job with no
-# transition into ready) and F-24 (marker_read_ok on recovery).
-mk_ready mk-s10-ready-list "job 7 in ready under the ready-sync setup (no pair: no marker, no ledger), the world's reviews list failing for PR 12; read_state before pass 1 -> None; passes 1 and 2 -> one MARKER_READ_FAILED line each with pass 1's since, one marker_read_failed line, read_state after pass 1 that line; pass 3 with the list back -> nomove, sync_seen set, one marker_read_ok line, no MARKER_READ_FAILED"
+# transition into ready) and F-24 (marker_read_ok on recovery). Pass 2
+# fails for another reason as well (a trust block that cannot be read, which
+# Pass.trust meets before the lists), so the fact's line (this failure's
+# why) and the line from the stored marker_read_failed line (pass 1's why)
+# differ: a pass that printed both would show two lines, which Pass.status
+# would otherwise fold into one.
+mk_ready mk-s10-ready-list "job 7 in ready under the ready-sync setup (no pair: no marker, no ledger), the world's reviews list failing for PR 12; read_state before pass 1 -> None; passes 1 and 2 (pass 2 also with merge.md's trust block cut, no # MARKERTRUST_GATE_END) -> one MARKER_READ_FAILED line each with pass 1's since (pass 2's naming trust_block_unreadable), one marker_read_failed line, read_state after pass 1 that line; pass 3 with the list back -> nomove, sync_seen set, one marker_read_ok line, no MARKER_READ_FAILED"
 mk_seam '.unbuilt = {"*": {"ready_mark_missing": false, "trusted_changes_requested": false}}'
 fe_world_knob reviews_list_fails '[12]'
 mk_epy "import _flow_factory_markers as FM
@@ -2337,13 +2342,15 @@ mk_epy "import _flow_factory_markers as FM
 s = FM.marker_read_state(lines())
 print('read_state after 1', s.get('type'), s.get('since') == '$MK_T1')"
 e2e_expect_line "read_state after 1 marker_read_failed True"
+e2e_plugin_copy commands/merge.md "$(awk '$0 != "# MARKERTRUST_GATE_END"' "$E2E_PLUGIN_DIR/commands/merge.md")"
 mk_next
 e2e_expect_equal 1 "$(mk_mrf_count)" "pass 2: MARKER_READ_FAILED lines"
-e2e_expect_out "MARKER_READ_FAILED job=issue-7-j1 since=$MK_T1 why="
+e2e_expect_out "MARKER_READ_FAILED job=issue-7-j1 since=$MK_T1 why=trust_block_unreadable"
 mk_sync_checks "pass 2" no
 mk_epy "print('after 2', count('marker_read_failed'), sorted(set(d['since'] for d in ev('marker_read_failed'))) == ['$MK_T1'])"
 e2e_expect_line "after 2 1 True"
 fe_world_knob reviews_list_fails '[]'
+e2e_plugin_copy commands/merge.md "$(cat "$E2E_PLUGIN_DIR/commands/merge.md")"
 mk_next
 e2e_expect_equal 0 "$(mk_mrf_count)" "pass 3: MARKER_READ_FAILED lines"
 mk_sync_checks "pass 3" yes
