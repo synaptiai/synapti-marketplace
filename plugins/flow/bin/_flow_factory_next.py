@@ -110,6 +110,7 @@ import _flow_factory_tiers as ftiers
 import _flow_factory_github as fgithub
 import _flow_factory_intake as fintake
 import _flow_factory_spec as fspec
+import _flow_factory_markers as fmarkers
 # Through the module, never a from-import: the test entry point wraps
 # choose and choose_creation on the module.
 import _flow_factory_table as ftable
@@ -186,7 +187,8 @@ CALLER_1E_PUSH = ("push", "pr_write", "pr_record", "push_check")
 # The first words of the StageFails details (design-step E-12, E-15): the
 # only stage_failed records whose args.replaces the pending reader honours.
 STAGE_FAILS_DETAILS = ("push_rejected", "push_failed", "push_head_not_stage_head", "pr_adopt_refused",
-                       "pr_head_mismatch", "pr_md_invalid", "pr_write_refused")
+                       "pr_head_mismatch", "pr_md_invalid", "pr_write_refused", "marker_write_refused",
+                       "marker_adopt_refused", "marker_body_invalid", "marker_too_large", "marker_read_failed")
 # The pending events that carry a run's result: the stage events, the
 # judges' (judge_*) and a park the launcher decided (plan 1c B13 step 3).
 RESULT_EVENTS = STAGE_EVENTS + ("worker_parked",)
@@ -443,6 +445,13 @@ class Pass:
         # wait's read-only sync (plan 1c B16): the labelled open issues with
         # no open job for which creation row 1 would win.
         self.wake_issues = []
+        # The marker trust list of this pass (#359 design-step F-15): None
+        # until resolved, then ("ok", answer) or ("failed", TrustUnavailable);
+        # a budget skip is never kept.
+        self._trust = None
+        # The jobs whose MARKER_READ_FAILED line the marker_agreement fact
+        # printed in this pass, so JobPass.events does not print it again.
+        self.marker_printed = set()
 
     # the interactive executor (plan 1c B12) ----------------------------------
     def _exec_read(self, name, fn):
@@ -565,6 +574,58 @@ class Pass:
             login = data.get("login") if ok and isinstance(data, dict) else None
             self._login = login if isinstance(login, str) and login else None
         return self._login
+
+    # the marker trust list (#359 design-step F-15) ------------------------
+    def trust(self):
+        """merge's marker trust list (fmarkers.trust_list, the engine's one
+        caller), resolved at most once per pass under the pass's own
+        deadline. The answer, or the TrustUnavailable, is kept for the rest
+        of the pass; a TrustSkipped (a budget skip) is raised to this caller
+        only and never kept, so a later call tries again with what is then
+        left. Prints and writes nothing, so wait's read-only pass and the
+        sync's reads may call it."""
+        if self._trust is None:
+            try:
+                self._trust = ("ok", fmarkers.trust_list(self.paths, deadline=self.deadline))
+            except fmarkers.TrustUnavailable as e:
+                self._trust = ("failed", e)
+        kind, value = self._trust
+        if kind == "failed":
+            raise value
+        return value
+
+    def record_trust(self):
+        """The pass's trust lookup, recorded once, after phase C (only
+        next_pass calls it): on an answer the TRUST status line and one
+        TRUST_WARN line per warning, and F/trust-resolved.json written
+        atomically only when the install, the user file, the source or the
+        list differ from the file, so changed_at is when the answer last
+        changed; on a failure the WARN marker_trust_unavailable line and no
+        write. A pass that resolved nothing records nothing."""
+        if self._trust is None:
+            return
+        kind, value = self._trust
+        if kind == "failed":
+            self.status("other", f"WARN marker_trust_unavailable why={' '.join(str(value).split())}")
+            return
+
+        def shown(v):
+            return v if isinstance(v, str) and v else "none"
+
+        self.status("other", f"TRUST install={shown(value['install'])} user_settings={shown(value['user_settings'])} "
+                             f"source={shown(value['source'])}")
+        for w in value["warnings"]:
+            self.status("other", f"TRUST_WARN {w}")
+        rec = {k: value[k] for k in ("install", "user_settings", "source", "list")}
+        path = os.path.join(self.paths.fdir, "trust-resolved.json")
+        old = _read_json(path)
+        if isinstance(old, dict) and all(old.get(k) == v for k, v in rec.items()):
+            return
+        rec["changed_at"] = ff.utc_now()
+        try:
+            _atomic_write(path, json.dumps(rec, sort_keys=True, indent=2) + "\n")
+        except (JournalAtomicError, OSError) as e:
+            self.status("other", f"WARN trust_record_unwritable {' '.join(str(e).split())}")
 
     # sync ------------------------------------------------------------------
     def gh(self, args):
@@ -1470,6 +1531,10 @@ class JobPass:
         # The id of the intent whose held result replay() is deciding now
         # (design-step E-16), else None.
         self.replaying = None
+        # The review count of the review result being decided, (directive id,
+        # count), and the last marker agreement read (#359 F-14, F-16).
+        self._review_count = None
+        self.marker_result = None
 
     # facts -------------------------------------------------------------
     def clone_facts(self):
@@ -1833,6 +1898,13 @@ class JobPass:
             "diff_risk_needs_approval": self.spec_fact("diff_risk_needs_approval",
                                                        lambda: self.diff_risk_needs_approval(result)),
             "gate_at_head": self.spec_fact("gate_at_head", self.gate_at_head),
+            "valid_review_at_head": self.fact_1f("valid_review_at_head", lambda: self.review_valid(args, result)),
+            "ledger_passes": self.fact_1f("ledger_passes", lambda: self.ledger_passes(args, result)),
+            "escalated": self.fact_1f("escalated", lambda: bool(self.review_count(args)["escalated"])),
+            "unresolved_findings": self.fact_1f("unresolved_findings",
+                                                lambda: bool(self.review_count(args)["unresolved"])),
+            "head_moved": self.fact_1f("head_moved", lambda: self.head_moved(result)),
+            "marker_agreement": self.fact_1f("marker_agreement", self.marker_agreement),
         })
 
     # 1e facts (design-step E-08, E-10, E-13) ------------------------------------
@@ -1932,6 +2004,268 @@ class JobPass:
         branch = self.job.get("branch")
         remote = fgit._commit_in(self.paths.fdir, self.paths.main, f"refs/remotes/origin/{branch}")
         return remote == h and self.p.pr_heads.get(self.n) == h
+
+    # 1f facts (#359 design-step F-14, F-16) -----------------------------------
+    def fact_1f(self, name, fn):
+        """A 1f fact's callable. A value that cannot be read is not guessed:
+        the decision fails (FactFailed), its event waits, and one status line
+        names the fact; a FactFailed the fact raised itself (a budget skip, a
+        ready read failure it already reported) passes with no line. A
+        StageFails (a body check_bodies refuses, a sync read that failed)
+        passes to decide with the fact's name."""
+        def f():
+            try:
+                return fn()
+            except FactFailed:
+                raise
+            except ff.StageFails as e:
+                e.fact = name
+                raise
+            except (fgit.GitFailed, fgit.CloneConfigChanged, Refused, OSError, ValueError) as e:
+                self.p.status("blocked", f"FACT_UNAVAILABLE job={self.key} fact={name} {' '.join(str(e).split())}")
+                raise FactFailed(str(e)) from e
+        return f
+
+    def fact_round(self):
+        r = self.job.get("round")
+        return r if isinstance(r, int) and not isinstance(r, bool) else 0
+
+    def gate_record_at(self, head):
+        """The gate record at head kept in the round folders: the file
+        J/round-<k>/gate-<head>.json of the highest round k that holds one
+        (one head can be gated in two rounds), or None. Never job.gate. A
+        file there that does not read as an object raises ValueError."""
+        if not fgit._hex_sha(head):
+            return None
+        try:
+            names = os.listdir(self.jdir)
+        except FileNotFoundError:
+            return None
+        rounds = sorted((int(m.group(1)) for m in map(re.compile(r"round-(0|[1-9][0-9]*)").fullmatch, names) if m),
+                        reverse=True)
+        for k in rounds:
+            path = os.path.join(self.jdir, f"round-{k}", f"gate-{head}.json")
+            if not os.path.lexists(path):
+                continue
+            rec = _read_json(path)
+            if not isinstance(rec, dict):
+                raise ValueError(f"gate_record_unreadable round-{k}")
+            return rec
+        return None
+
+    def ledger(self):
+        try:
+            return fmarkers.ledger_entries(self.paths, self.job)
+        except fmarkers.LedgerUnreadable as e:
+            self.p.status("blocked", f"FACT_UNAVAILABLE job={self.key} fact=ledger {' '.join(str(e).split())}")
+            raise FactFailed(str(e)) from e
+
+    def review_route(self):
+        """The route the review being decided ran under: J/round-<k>/route.env
+        of its launch, k the job's round. None of it is guessed: no file is
+        StageFails marker_body_invalid route_missing."""
+        import _flow_factory_launch as flaunch
+        env = flaunch.read_env_file(os.path.join(self.jdir, f"round-{self.fact_round()}", "route.env"))
+        if env is None:
+            raise ff.StageFails("marker_body_invalid route_missing")
+        runs = env.get("SECURITY_RUNS")
+        return {"risk": env.get("ROUTE_RISK"), "security_runs": int(runs) if runs in ("1", "2") else None,
+                "integration": env.get("INTEGRATION") == "on", "critic": env.get("CRITIC") == "on"}
+
+    def review_count(self, args):
+        """merge's count of the two bodies the review being decided would post
+        after line 1, as check_bodies assembles them from the engine copies
+        under J/review/<directive id>/ (the cycle marker taken out of the
+        worker text, the tokens in prose broken, the canonical cycle line
+        appended), never of the raw copies. No copies is StageFails
+        marker_body_invalid copies_missing; a body check_bodies refuses
+        raises its own StageFails."""
+        did = (args or {}).get("directive")
+        if self._review_count is not None and self._review_count[0] == did:
+            return self._review_count[1]
+        import _flow_factory_launch as flaunch
+        texts = {}
+        for name in ("review-body.md", "resolution-marker.md"):
+            path = os.path.join(flaunch.review_copy_dir(self.paths, self.n, did), name) if isinstance(did, str) \
+                and did else None
+            if path is None or not os.path.lexists(path):
+                raise ff.StageFails("marker_body_invalid copies_missing")
+            try:
+                texts[name] = _read_with_no_follow(path)
+            except (JournalAtomicError, UnicodeDecodeError):
+                raise ff.StageFails("marker_body_invalid copies_unreadable")
+        try:
+            rev = fmarkers.parse_cycle(texts["review-body.md"], "review")
+            res = fmarkers.parse_cycle(texts["resolution-marker.md"], "resolution")
+        except fmarkers.CycleInvalid as e:
+            raise ff.StageFails(f"marker_body_invalid {e}")
+        bodies = fmarkers.check_bodies(review=(texts["review-body.md"], fmarkers.cycle_line(rev)),
+                                       resolution=(texts["resolution-marker.md"], fmarkers.cycle_line(res)))
+        count = fmarkers.merge_count(bodies["review"], bodies["resolution"])
+        self._review_count = (did, count)
+        return count
+
+    def heavy_enough(self, have, record):
+        """F-14 (c): the route a review ran under is at least as heavy, on
+        every axis, as the route computed from the gate record at H (a
+        record with no usable categories gives the heaviest route, F-05)."""
+        import _flow_factory_categories as fcat
+        need = fcat.route(self.job, record, ftiers.review_routing(self.paths), None)
+        if not isinstance(have, dict) or have.get("risk") not in fcat.LEVELS:
+            return False
+        runs = have.get("security_runs")
+        return fcat.LEVELS.index(have["risk"]) >= fcat.LEVELS.index(need["risk"]) \
+            and isinstance(runs, int) and runs >= need["security_runs"] \
+            and (have.get("integration") is True or not need["integration"]) \
+            and (have.get("critic") is True or not need["critic"])
+
+    def review_valid(self, args, result):
+        """T:facts.valid_review_at_head (F-14): (a) the latest engine-posted
+        review entry has the job's round (null read as 0) and head_end H;
+        (b) the latest ledger entry is not a resolution a rework stage posted
+        after it; (c) a gate record at H exists and the entry's route is at
+        least as heavy on every axis as the route computed from it; no
+        record makes (c) false, never an error. H and the record per state:
+        in gate the gate result being decided and its own record
+        (gate_record), in review the result's head with the review's own
+        entries as if posted, elsewhere job.head_sha; in review and
+        elsewhere the record is gate_record_at(H)."""
+        state = self.job.get("state")
+        if state == "review":
+            head = self.result_head(result)
+            review = {"kind": "review", "round": self.fact_round(), "head_end": head, "route": self.review_route()}
+            entries = [review, {"kind": "resolution", "stage": "review"}]
+            record = self.gate_record_at(head)
+        else:
+            entries = self.ledger()
+            review, _ = fmarkers.latest_pair(entries)
+            if state == "gate":
+                record = self.gate_record(result)
+                head = record.get("head_sha")
+            else:
+                head = self.job.get("head_sha")
+                record = self.gate_record_at(head)
+        if review is None or review.get("round") != self.fact_round() or not fgit._hex_sha(head) \
+                or review.get("head_end") != head:
+            return False
+        last = entries[-1]
+        after = [i for i, e in enumerate(entries) if e is review]
+        if last is not review and last.get("kind") == "resolution" and last.get("stage") == "rework" \
+                and after and entries.index(last) > after[-1]:
+            return False
+        if record is None:
+            return False
+        return self.heavy_enough(review.get("route"), record)
+
+    def ledger_passes(self, args, result):
+        """T:facts.ledger_passes (F-14): the review is valid at H, and merge's
+        count of the latest pair gives no unresolved id and an empty
+        ESCALATED. In review the count is of the bodies the review would
+        post (review_count); in every other state of the stored lists of
+        latest_pair's two ledger entries (findings with its repeats,
+        resolved, escalated), with no GitHub read."""
+        if not self.review_valid(args, result):
+            return False
+        if self.job.get("state") == "review":
+            c = self.review_count(args)
+            return not c["unresolved"] and not c["escalated"]
+        review, resolution = fmarkers.latest_pair(self.ledger())
+        findings = [x for x in review.get("findings") or [] if isinstance(x, str) and x]
+        resolved = [x for x in (resolution or {}).get("resolved") or [] if isinstance(x, str) and x]
+        escalated = [x for x in (resolution or {}).get("escalated") or [] if isinstance(x, str) and x]
+        left = {}
+        for x in resolved:
+            left[x] = left.get(x, 0) + 1
+        unresolved = []
+        for x in findings:
+            if left.get(x, 0) > 0:
+                left[x] -= 1
+            else:
+                unresolved.append(x)
+        return not unresolved and not escalated
+
+    def head_moved(self, result):
+        """T:facts.head_moved (F-14): the result's head differs from the head
+        J/stage-start-head records for the job's stage."""
+        import _flow_factory_launch as flaunch
+        start = flaunch.read_stage_start(self.paths, self.n, self.job.get("state"))
+        if start is None:
+            raise ValueError("stage_start_head_missing")
+        return self.result_head(result) != start
+
+    def marker_agreement(self):
+        """T:facts.marker_agreement (F-16): the job's PR markers read with
+        read_markers under the pass's deadline and the trust list from
+        Pass.trust(), judged by fmarkers.agreement. A budget skip (of either
+        read) is FactFailed with nothing written. A read failure: in sync
+        StageFails marker_read_failed <why>, so the stored result fails; in
+        ready FactFailed, the MARKER_READ_FAILED line, and a
+        marker_read_failed event line unless the job's latest marker read
+        line is one already (its since kept); never disagreement. A ready
+        read where both worked appends marker_read_ok after a failure."""
+        state = self.job.get("state")
+        pr = self.job.get("pr")
+        try:
+            trust = self.p.trust()
+            if not isinstance(pr, int) or isinstance(pr, bool) or pr < 1:
+                raise fmarkers.MarkerReadFailed("no_pr")
+            repo = self.p.repo()
+            if not repo:
+                raise fmarkers.MarkerReadFailed("repo_unknown")
+            comments, reviews = fmarkers.read_markers(ff.which_real("gh"), repo, pr, self.paths.main,
+                                                      self.p.deadline)
+        except (fmarkers.TrustSkipped, fmarkers.MarkerReadSkipped) as e:
+            raise FactFailed(f"marker read left for the time budget ({e})")
+        except (fmarkers.TrustUnavailable, fmarkers.MarkerReadFailed) as e:
+            why = " ".join(str(e).split()) or type(e).__name__
+            if state == "sync":
+                raise ff.StageFails(f"marker_read_failed {why}")
+            if state == "ready":
+                self.marker_read_failed(why)
+            raise FactFailed(why)
+        try:
+            a = fmarkers.agreement(self.paths, self.job, comments, reviews, trust["list"])
+        except fmarkers.LedgerUnreadable as e:
+            self.p.status("blocked", f"FACT_UNAVAILABLE job={self.key} fact=ledger {' '.join(str(e).split())}")
+            raise FactFailed(str(e)) from e
+        if state == "ready":
+            self.marker_read_ok()
+        self.marker_result = a
+        return bool(a["agree"])
+
+    def marker_read_line(self):
+        return fmarkers.marker_read_state(fmarkers.read_events(self.paths, self.n))
+
+    def marker_read_failed(self, why):
+        """A ready job's failed marker read: the MARKER_READ_FAILED line with
+        the since of the job's latest marker read line when that is a
+        marker_read_failed line, else a new such line with since now."""
+        cur = self.marker_read_line()
+        if isinstance(cur, dict) and cur.get("type") == "marker_read_failed" and isinstance(cur.get("since"), str):
+            since = cur["since"]
+        else:
+            since = ff.utc_now()
+            jobs.append_event(self.paths, self.n, {"type": "marker_read_failed", "job": self.key,
+                                                   "pass": self.p.pass_id, "why": why, "since": since})
+        self.p.status("other", f"MARKER_READ_FAILED job={self.key} since={since} why={why}")
+        self.p.marker_printed.add(self.n)
+
+    def marker_read_ok(self):
+        cur = self.marker_read_line()
+        if isinstance(cur, dict) and cur.get("type") == "marker_read_failed":
+            jobs.append_event(self.paths, self.n, {"type": "marker_read_ok", "job": self.key,
+                                                   "pass": self.p.pass_id})
+
+    def marker_wait_line(self):
+        """Phase B's last step for the job (F-16, Q6 "on each pass"): while
+        the job is in ready and its latest marker read line is
+        marker_read_failed, the MARKER_READ_FAILED line from that line,
+        unless the fact printed it in this pass. A local read only."""
+        if self.job.get("state") != "ready" or self.n in self.p.marker_printed:
+            return
+        cur = self.marker_read_line()
+        if isinstance(cur, dict) and cur.get("type") == "marker_read_failed":
+            self.p.status("other", f"MARKER_READ_FAILED job={self.key} since={cur.get('since')} why={cur.get('why')}")
 
     # 1d spec facts (design-step D-07, D-17, D-18, D-34) ----------------------
     def spec_fact(self, name, fn):
@@ -2075,6 +2409,13 @@ class JobPass:
         except FactFailed:
             self.failed = True
             return "failed"
+        except ff.StageFails as e:
+            # A fact found the stage result being decided unusable (#359
+            # design-step F-14, F-16: a body check_bodies refuses, a marker
+            # read that failed in sync): no row applies and the result is
+            # replaced by a failed one, as an effect's StageFails is.
+            return self.replace_result(event, ctx, " ".join(str(e).split()),
+                                       f"fact={getattr(e, 'fact', None) or 'none'}")
         if isinstance(d, ftable.Blocked):
             if (state, event) not in self.blocked:
                 self.blocked.add((state, event))
@@ -3273,19 +3614,25 @@ class JobPass:
 
     def stage_fails(self, d, ctx, detail):
         """apply's StageFails branch, after drop_recorded and keep_kill
-        (design-step E-12, E-16). Inside replay(): E-16's held case for the
-        intent just released, and outcome nomove. For a stored stage result:
-        (i) stage_result_replaced {directive, from, detail}, (ii) a pending
-        <same 20 digits>-stage_failed.json with args.replaces, (iii) the old
-        file dropped; outcome "replaced". Anything else is an effect
-        failure."""
+        (design-step E-12, E-16): replace_result for the row's event."""
+        return self.replace_result(d.event, ctx, detail, f"row={d.row}")
+
+    def replace_result(self, event, ctx, detail, where):
+        """The stage result being decided replaced by a failed one, for an
+        effect's StageFails (stage_fails) and a fact's (decide; #359 F-16).
+        Inside replay(): E-16's held case for the intent just released, and
+        outcome nomove. For a stored stage result: (i) stage_result_replaced
+        {directive, from, detail}, (ii) a pending <same 20
+        digits>-stage_failed.json with args.replaces, (iii) the old file
+        dropped; outcome "replaced". Anything else is an effect failure, its
+        line naming where (the row, or the fact)."""
         did = (ctx.args or {}).get("directive")
         if self.replaying:
             held = self.job.get("held_result") if isinstance(self.job.get("held_result"), dict) else {}
             self.held_stage_failed(held, did, self.replaying, detail)
             return "nomove"
         name, rec = self.pending_name, self.pending_rec
-        if isinstance(name, str) and isinstance(rec, dict) and d.event == "stage_succeeded" \
+        if isinstance(name, str) and isinstance(rec, dict) and event == "stage_succeeded" \
                 and isinstance(did, str) and did:
             jobs.append_event(self.paths, self.n, {"type": "stage_result_replaced", "job": self.key,
                                                    "pass": self.p.pass_id, "directive": did, "from": name,
@@ -3298,14 +3645,14 @@ class JobPass:
                 # The replacement cannot be written (one is there already,
                 # from a stop after step (ii)): the old file stays, and the
                 # next pass's reader drops it if the replacement names it.
-                self.p.status("other", f"EFFECT_FAILED job={self.key} row={d.row} {detail} {e}")
+                self.p.status("other", f"EFFECT_FAILED job={self.key} {where} {detail} {e}")
                 self.failed = True
                 return "failed"
             jobs.drop_pending(self.paths, self.n, name)
             self.p.status("other", f"STAGE_RESULT_REPLACED job={self.key} directive={did} from={name} {detail}")
             self.failed = True
             return "replaced"
-        self.p.status("other", f"EFFECT_FAILED job={self.key} row={d.row} {detail}")
+        self.p.status("other", f"EFFECT_FAILED job={self.key} {where} {detail}")
         self.failed = True
         return "failed"
 
@@ -3598,6 +3945,15 @@ class JobPass:
 
     # the events ----------------------------------------------------------
     def events(self):
+        """The job's events of this pass, then the waiting ready job's
+        MARKER_READ_FAILED line (#359 F-16), which a pass with no event
+        prints too."""
+        try:
+            self.job_events()
+        finally:
+            self.marker_wait_line()
+
+    def job_events(self):
         p = self.p
         adopted = p.adopted.get(self.n)
         if isinstance(adopted, str) and adopted == self.job.get("push_pending"):
@@ -4394,6 +4750,7 @@ def next_pass(executor, started=None):
             jobs.write_state(paths, state)
         p.paused_until = p.pending_pause
     p.phase_c()
+    p.record_trust()
     return p
 
 

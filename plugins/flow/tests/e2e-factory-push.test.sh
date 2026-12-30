@@ -2042,8 +2042,8 @@ if pu_run PU-N26; then
 _flow_test_begin "factory next: row 40 holds no push for row 27, which lists push in writes without the push effect (PU-N26)"
 PN_USER='.tiers.push = "confirm"'
 pn_setup pu-n26-no-effect review
-e2e_describe "design-step E-16 (a row that lists push in writes without the push effect keeps today's refusal): the seam gives the 1f facts (ledger_passes true, every other unbuilt fact false); a stored review stage_succeeded that row 27 decides -> EFFECT_FAILED ... intent_kind_not_built, no push_held line, nothing pushed, the result kept"
-pn_seam '.unbuilt = {"*": {"ledger_passes": true}}'
+e2e_describe "design-step E-16 (a row that lists push in writes without the push effect keeps today's refusal): the seam gives the 1f facts as built_inputs (ledger_passes true, escalated, head_moved and unresolved_findings false, #359 F-03) and every unbuilt fact false; a stored review stage_succeeded that row 27 decides -> EFFECT_FAILED ... intent_kind_not_built, no push_held line, nothing pushed, the result kept"
+pn_seam '.built_inputs = {"ledger_passes": true, "escalated": false, "head_moved": false, "unresolved_findings": false}'
 pn_stored issue-7-j1-review-1
 pn_next
 e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -c 'EFFECT_FAILED job=issue-7-j1 row=40 intent_kind_not_built')" "the EFFECT_FAILED line"
@@ -2196,8 +2196,8 @@ _flow_test_begin "factory next: rebuild keeps the gate field, and row 52h's null
 # the expected value, compared as PS13 compares (every field but updated_at,
 # null and absent alike).
 pn_setup pu-r2-gate gate
-e2e_describe "case pass: job 7 in gate, a stored gate stage_succeeded whose record is a pass at H (diff risk normal); the seam gives valid_review_at_head and ledger_passes true -> row 23, job.gate set; rebuild -> the rebuilt job equals the live one"
-pn_seam '.unbuilt = {"*": {"valid_review_at_head": true, "ledger_passes": true}}'
+e2e_describe "case pass: job 7 in gate, a stored gate stage_succeeded whose record is a pass at H (diff risk normal); the seam gives valid_review_at_head and ledger_passes true (built_inputs, #359 F-03) -> row 23, job.gate set; rebuild -> the rebuilt job equals the live one"
+pn_seam '.built_inputs = {"valid_review_at_head": true, "ledger_passes": true}'
 PN_REC=$(jq -cn --arg h "$PN_H" --arg b "$PN_B" --arg rec "$PN_J/round-1/gate-$PN_H.json" '{head_sha: $h, base_sha: $b,
   merge_base: $b, gate_def_ref: ("refs/remotes/origin/main@" + $b + " none"), interpreter: "/usr/bin/python3",
   commands: [], advisory_checks: [], protected_violations: [], goal_status: null, goal_hash_ok: null,

@@ -846,7 +846,7 @@ sp_built "d['state'] = 'review'
 $SP_APPROVED"
 SP_D2="A spec the review changed."
 sp_spec_commit "$SP_D2" "$SP_CRIT" "$SP_DES"
-printf '%s\n' '{"default_unbuilt": false, "unbuilt": {"*": {"escalated": true}}, "built_inputs": {"prelaunch_protected_failed": false}, "derived_inputs": {"prepush_fails": false}}' > "$E2E_DIR/seam.json"
+printf '%s\n' '{"default_unbuilt": false, "built_inputs": {"prelaunch_protected_failed": false, "escalated": true, "head_moved": false, "ledger_passes": false, "unresolved_findings": false}, "derived_inputs": {"prepush_fails": false}}' > "$E2E_DIR/seam.json"
 sp_event review
 sp_next
 e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"

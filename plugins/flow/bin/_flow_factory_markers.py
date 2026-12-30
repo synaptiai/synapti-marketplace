@@ -426,6 +426,46 @@ def agreement(paths, job, comments, reviews, trust):
     return out
 
 
+# The event lines of a ready job's marker read (#359 plan W4-1).
+READ_LINES = ("marker_read_failed", "marker_read_ok")
+
+
+def marker_read_state(lines):
+    """The job's latest marker read line (design-step F-16): the last
+    marker_read_failed or marker_read_ok line of the events after the job's
+    last transition line whose to is ready; with no such transition, of the
+    whole file (a job seeded straight into ready). None when there is none.
+    lines are the events file's lines in order; anything that is not an
+    object is skipped."""
+    start = 0
+    for i, d in enumerate(lines):
+        if isinstance(d, dict) and d.get("type") == "transition" and d.get("to") == "ready":
+            start = i + 1
+    found = None
+    for d in lines[start:]:
+        if isinstance(d, dict) and d.get("type") in READ_LINES:
+            found = d
+    return found
+
+
+def read_events(paths, n):
+    """The lines of job n's events.jsonl that parse as JSON, in order; []
+    when the file is missing or cannot be read. A local read, for the
+    marker read state only."""
+    path = os.path.join(jobs.job_dir(paths, n), "events.jsonl")
+    try:
+        text = jatomic._read_with_no_follow(path)
+    except (jatomic.JournalAtomicError, UnicodeDecodeError, OSError):
+        return []
+    out = []
+    for line in text.splitlines():
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue
+    return out
+
+
 # the ledger -----------------------------------------------------------------
 _ROUND = re.compile(r"round-(0|[1-9][0-9]*)")
 

@@ -299,7 +299,7 @@ e2e_expect_err_lacks "SEAM_MISSING"
 _flow_test_begin "factory seam: an unbuilt fact the fixture gives no value for prints SEAM_MISSING to stderr (E5)"
 fe_new se-missing
 # Source of the expected values: plan 2.11 seam item 1 (without default_unbuilt an unnamed unbuilt fact the pair reads makes the pair Blocked under E too, and E writes SEAM_MISSING=<fact> state=<s> event=<e> to stderr); plan 3.3 "The fence test" (a 1g fact, since 1b builds dependency_open and creation_allowed, 1c the facts of the pair it used before, plan 1c B12, and 1d the spec facts); plan 5.3 Fact inputs (creation is decided by its callable, so it never reads the seam).
-e2e_describe "an empty fixture: choose for resolve on worker_parked is Blocked with missing true and stderr has the SEAM_MISSING line for question_already_answered; creation reads no seam; a fixture naming question_already_answered for this job only (and valid_review_at_head, a 1f fact, for another job) gives no SEAM_MISSING line"
+e2e_describe "an empty fixture: choose for resolve on worker_parked is Blocked with missing true and stderr has the SEAM_MISSING line for question_already_answered; creation reads no seam; a fixture naming question_already_answered for this job only (and base_moved, a 1g fact, for another job; valid_review_at_head is built in 1f) gives no SEAM_MISSING line"
 e2e_repo main
 se_next_copy
 fe_e "$(se_fixture empty '{}')" next --executor headless
@@ -308,7 +308,7 @@ e2e_expect_line "seam={}"
 e2e_expect_line "decision=Blocked fact=question_already_answered phase=1g missing=True"
 e2e_expect_line "creation=NoMove"
 e2e_expect_equal "SEAM_MISSING=question_already_answered state=resolve event=worker_parked" "$E2E_ERR" "the whole of stderr"
-fe_e "$(se_fixture job-only '{"unbuilt":{"issue-7-j1":{"question_already_answered":false},"issue-8-j1":{"valid_review_at_head":true}}}')" next --executor headless
+fe_e "$(se_fixture job-only '{"unbuilt":{"issue-7-j1":{"question_already_answered":false},"issue-8-j1":{"base_moved":true}}}')" next --executor headless
 e2e_expect_equal "0" "$E2E_RC" "exit status with a per-job fixture"
 e2e_expect_no_line "decision=Blocked fact=question_already_answered phase=1g missing=True"
 e2e_expect_line "creation=NoMove"

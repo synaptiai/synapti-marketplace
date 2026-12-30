@@ -276,10 +276,15 @@ _BUILT_BY_CALLER_1D = ("spec_approval_required", "spec_change_needs_approval", "
 _BUILT_BY_CALLER_1E = ("protected_change", "gate_commands_missing", "gate_pass", "diff_risk_needs_approval",
                        "gate_at_head", "prelaunch_protected_failed")
 
-# The phase that builds each fact 1a to 1e do not compute.
+# The 1f facts, read only from next's callables (#359 design-step F-02,
+# F-14, F-16): the review's validity at the head and the ledger's count, the
+# marker agreement with GitHub, and the review result's escalation, open
+# findings and head move. Without a callable they raise FactUnavailable.
+_BUILT_BY_CALLER_1F = ("valid_review_at_head", "ledger_passes", "marker_agreement", "escalated",
+                       "unresolved_findings", "head_moved")
+
+# The phase that builds each fact 1a to 1f do not compute.
 _UNBUILT = {
-    "1f": ("valid_review_at_head", "ledger_passes", "marker_agreement", "escalated", "unresolved_findings",
-           "head_moved"),
     "1g": ("base_moved", "merge_conflict", "conflict_protected", "question_already_answered",
            "resolve_repeat_blocked", "ready_mark_missing", "pending_undo_ready", "trusted_changes_requested",
            "open_questions_remaining", "cost_cap_reached"),
@@ -319,6 +324,8 @@ def _providers():
         out[fact] = Provider("built", "1d", _built_compute(fact))
     for fact in _BUILT_BY_CALLER_1E:
         out[fact] = Provider("built", "1e", _built_compute(fact))
+    for fact in _BUILT_BY_CALLER_1F:
+        out[fact] = Provider("built", "1f", _built_compute(fact))
     out[BWC] = Provider("derived", "1b", None)
     out[PPF] = Provider("derived", "1e", None)
     for phase, facts in _UNBUILT.items():
@@ -332,10 +339,11 @@ def _providers():
 PROVIDERS = _providers()
 
 # The built facts whose result a seam may supply instead: the
-# kill-and-confirm result, the person-confirmation result, and the protected
+# kill-and-confirm result, the person-confirmation result, the protected
 # check before a launch, so a test can set it without building a violation
-# (design-step E-19).
-SEAM_BUILT = ("group_gone", "unvouched_session_action", "prelaunch_protected_failed")
+# (design-step E-19), and the six 1f facts, so a test can give them without
+# building a ledger (#359 design-step F-03).
+SEAM_BUILT = ("group_gone", "unvouched_session_action", "prelaunch_protected_failed") + _BUILT_BY_CALLER_1F
 SEAM_KEYS = ("unbuilt", "default_unbuilt", "derived_inputs", "built_inputs", "bodies")
 
 

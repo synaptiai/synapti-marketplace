@@ -2957,12 +2957,14 @@ fi
 
 # gn_sync_case <name> <description> <statements> <expected row> — job 7 in
 # sync with PR 12 and job.gate a pass at the clone's HEAD H; marker_agreement
-# true and every other later fact false (seam); the statements arrange the
+# true (seam built_inputs, #359 F-03; valid_review_at_head and ledger_passes
+# false, so a row that reads them is not reached by accident) and every
+# other later fact false (seam); the statements arrange the
 # remote branch, the PR head and the clone; a stored sync stage_succeeded;
 # one next pass; expects the row: 32c when gate_at_head holds, 32b when not.
 gn_sync_case() {
   gn_setup "$1" sync "" "d['head_sha'] = None"
-  gn_seam '.unbuilt = {"*": {"marker_agreement": true}}'
+  gn_seam '.built_inputs = {"marker_agreement": true, "valid_review_at_head": false, "ledger_passes": false}'
   gn_push_branch
   gr_job ".gate = {head_sha: \"$GR_H\", base_sha: \"$GR_B\", round: 1, result: \"pass\", record: \"$GA_J/round-1/gate-$GR_H.json\"} | .head_sha = \"$GR_H\""
   e2e_describe "$2"
