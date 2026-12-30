@@ -1043,7 +1043,10 @@ fe_world_posts() {
 
 # fe_ready_sync <n> <pr> <head sha> [pair] — the ready-sync setup (#359 plan
 # W4-1) for job issue-<n>-j1, which the scenario seeded first with fe_job in
-# ready, with pr <pr> and head_sha <head sha> set through its edits: a sync
+# ready, with pr <pr> and head_sha <head sha> set through its edits, in a
+# world it made first with fe_world_new (the helper reads the engine login
+# from it; fe_world_issue and fe_world_pull replace an entry of the same
+# number, so an issue or PR the scenario added already is not doubled): a sync
 # on every pass (flow.factory.syncIntervalSeconds 0 in the scratch user
 # settings), so the issue facts (ready, github_change) reads are computed;
 # issue <n> in the world with no comment and no close event; PR <pr> open,
