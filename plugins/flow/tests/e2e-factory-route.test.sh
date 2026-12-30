@@ -50,6 +50,9 @@
 #          a gate-config hit (RT-C9)
 #   RT-F20 a gate that stops at the protected check still computes
 #          categories (RT-G3)
+#   RT-F21 the gate counts a review valid at H by round and head only,
+#          so a low-route review that fixed forward into an auth path
+#          reaches sync instead of review (RT-K1, plan W4-1)
 #
 # Expected values come from design-step F-04 (the lists), F-05 (the route,
 # its axes and route.env's key order), the user's answer Q1 (the levels and
@@ -916,6 +919,90 @@ env('r12-normal', fcat.route(jb('normal'), rec(), DEF, None))"
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
 e2e_expect_line "r12-null ROUTE_RISK=high"
 e2e_expect_line "r12-normal ROUTE_RISK=low"
+fi
+
+# ---------------------------------------------------------------- RT-K1
+
+if rt_run RT-K1; then
+_flow_test_begin "factory route: a low-route review that fixed forward into auth goes back to review at the gate (RT-K1)"
+# Source: plan W4-1 RT-K1 and spec.md risk row "which review counts at the
+# gate" (a): design-step F-14 (c) (the gate computes the route at H from the
+# gate result being decided and needs the review's route at least as heavy
+# on every axis) and F-05 (an auth hit gives SECURITY_RUNS=2 and risk
+# medium, Q1); T rows 22 and 23.
+fe_new rt-k1-gate-route
+e2e_repo main
+mkdir -p "$E2E_REPO/.claude"
+printf '%s\n' '{"flow": {"factory": {"gate": {"commands": ["true"]}}}}' > "$E2E_REPO/.claude/settings.flow.json"
+_fe_in_scratch sh -c 'printf "one\n" > a.txt && git add -A && git commit -q -m base' || _e2e_result fail "RT-K1: the base commit"
+RT_F=$(fe_factory_dir)
+mkdir -p "$RT_F" && printf '*\n' > "$RT_F/.gitignore"
+fe_origin_local
+fe_record
+fe_world_new flow-e2e-engine flow-e2e/scratch
+fe_gh --version 'gh version 2.101.0 (2026-09-15)'
+fe_world_issue 7 "Add a port setting" "The service needs a port setting."
+fe_enable
+fe_job 7 gate "d['vouch_at'] = '2026-11-16T00:00:00Z'
+d['intake'] = {'risk': 'low', 'surfaces': [], 'scope': 's'}
+d['spec_risk'] = {'intake': 'low', 'check': 'normal', 'effective': 'normal'}
+d['round'] = 1; d['build_started'] = True; d['gate'] = None"
+fe_job_clone 7
+RT_J="$RT_F/jobs/issue-7"
+RT_C=$(jq -r .worktree "$RT_J/job.json")
+_fe_in_scratch sh -c 'cd "$1" && mkdir -p auth && printf "x\n" > auth/login.py && git add -A && git commit -q -m fix' _ "$RT_C" \
+  || _e2e_result fail "RT-K1: the clone's fix-forward commit"
+RT_B=$(_fe_in_scratch git rev-parse refs/remotes/origin/main)
+RT_H=$(_fe_in_scratch git -C "$RT_C" rev-parse HEAD)
+fe_mask_text "$RT_B" "<B>"
+fe_mask_text "$RT_H" "<H'>"
+printf '%s\n' '{"apiVersion": "flow.synapti.ai/v1", "kind": "FlowFactoryState", "last_sync_at": null, "env_recheck_at": null, "env_failed_check": null, "paused_until": "2099-01-01T00:00:00Z", "pass_seq": 0}' > "$RT_F/state.json"
+e2e_describe "job 7 in gate, round 1; ledger round-1: a review entry at H' (the clone's HEAD after a commit under auth/) with route low and its resolution resolving every finding; a stored gate pass at H' whose categories hit auth -> row 22 to review, not 23"
+fe_py "import hashlib, json, os
+import _flow_factory as ff, _flow_factory_schema as schema, _flow_factory_categories as fcat
+J, H, B = '$RT_J', '$RT_H', '$RT_B'
+def ent(kind, k, findings=(), resolved=()):
+    return {'kind': kind, 'stage': 'review', 'round': 1, 'directive': 'issue-7-j1-review-1',
+            'intent': 'issue-7-j1-27-%d' % k, 'id': 100 + k, 'head_end': H,
+            'sha256': hashlib.sha256(('body %d' % k).encode()).hexdigest(), 'cycle': 1,
+            'findings': list(findings), 'resolved': list(resolved), 'escalated': [], 'disputed': [],
+            'route': {'risk': 'low', 'security_runs': 1, 'integration': False, 'critic': False, 'head': H,
+                      'basis': 'gate_record'} if kind == 'review' else None}
+L = [ent('review', 1, ['F1']), ent('resolution', 2, resolved=['F1'])]
+print('ledger valid', schema.validate(L, os.path.join(ff.PLUGIN_ROOT, 'schemas', 'v1', 'factory-ledger.schema.json')) == [])
+os.makedirs(os.path.join(J, 'round-1'), exist_ok=True)
+json.dump(L, open(os.path.join(J, 'round-1', 'ledger.json'), 'w'))
+rec = {'head_sha': H, 'base_sha': B, 'merge_base': B, 'gate_def_ref': 'refs/remotes/origin/main@%s none' % B,
+       'interpreter': '/usr/bin/python3', 'commands': [], 'advisory_checks': [], 'protected_violations': [],
+       'goal_status': None, 'goal_hash_ok': None,
+       'diff_risk': {'level': 'normal', 'high': False, 'reason': None, 'files': ['auth/login.py']},
+       'timeout_seconds': None, 'round': 1, 'ran_at': '2026-11-16T00:00:00Z', 'reused_from': None,
+       'definition_sha256': '0' * 64, 'result': 'pass',
+       'categories': [{'name': n, 'hit': n == 'auth', 'paths': ['auth/login.py'] if n == 'auth' else [], 'detail': ''}
+                      for n in fcat.NAMES], 'categories_sha256': '0' * 64}
+json.dump({'gate': rec}, open(os.path.join(os.environ['E2E_DIR'], 'gate.json'), 'w'))"
+e2e_expect_line "ledger valid True"
+fe_directive issue-7-j1-gate-1 "d['kind'] = 'directive'; d['session_id'] = None; d['prompt_template'] = None; d['allowed_tools'] = None; d['timeout_seconds'] = 7200; d['started_at'] = '2026-11-16T00:00:00Z'"
+jq '.directive = "issue-7-j1-gate-1" | .holds_slot = true | .slot = 0' "$RT_J/job.json" > "$RT_J/job.json.t" && mv "$RT_J/job.json.t" "$RT_J/job.json"
+mkdir -p "$RT_J/results" "$RT_J/pending"
+jq -n --arg h "$RT_H" --slurpfile g "$E2E_DIR/gate.json" '{directive: "issue-7-j1-gate-1", outcome: "completed",
+  written_at: "2026-11-16T00:00:00Z", event: "stage_succeeded", session_id: null, num_turns: null,
+  api_error_status: null, is_error: null, permission_denials: null, terminal_reason: null,
+  charged_usd: null, charge_basis: null, total_cost_usd: null, since_last_usd: null, head: $h} + $g[0]' \
+  > "$RT_J/results/issue-7-j1-gate-1.json"
+RT_DEAD=$(_fe_in_scratch sh -c 'echo $$')
+jq -n --argjson p "$RT_DEAD" '{directive: "issue-7-j1-gate-1", kind: "directive", host: "h", launcher_pid: $p,
+  launcher_start: "Mon Nov 16 00:00:00 2026", started_at: "2026-11-16T00:00:00Z",
+  heartbeat_at: "2026-11-16T00:00:00Z", child_pid: $p, child_pgid: $p, child_start: null, revoked_at: null}' \
+  > "$RT_J/directives/issue-7-j1-gate-1.lease.json"
+jq -n '{event: "stage_succeeded", args: {directive: "issue-7-j1-gate-1"}, channel: "launcher",
+  caller: {pid: 4242, start: "Mon Nov 16 00:00:00 2026", ancestry: [4242, 1]}, facts: {},
+  raised_at: "2026-11-16T00:00:00Z"}' > "$RT_J/pending/00000000000000000001-stage_succeeded.json"
+printf '%s\n' '{"default_unbuilt": false}' > "$E2E_DIR/seam.json"
+fe_e "$E2E_DIR/seam.json" next --executor headless
+e2e_expect_equal 0 "$E2E_RC" "the pass's exit status ($E2E_ERR)"
+e2e_expect_equal "22 review" "$(jq -r 'select(.type == "transition") | .row' "$RT_J/events.jsonl" 2>/dev/null | tr '\n' ' ')$(jq -r .state "$RT_J/job.json")" "the row and the state"
+fe_art_state 7
 fi
 
 # An id that names no scenario is reported in a scenario of its own, so the

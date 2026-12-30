@@ -1041,6 +1041,67 @@ fe_world_posts() {
   jq -c '.posts[]' "$FE_WORLD"
 }
 
+# fe_ready_sync <n> <pr> <head sha> [pair] — the ready-sync setup (#359 plan
+# W4-1) for job issue-<n>-j1, which the scenario seeded first with fe_job in
+# ready, with pr <pr> and head_sha <head sha> set through its edits: a sync
+# on every pass (flow.factory.syncIntervalSeconds 0 in the scratch user
+# settings), so the issue facts (ready, github_change) reads are computed;
+# issue <n> in the world with no comment and no close event; PR <pr> open,
+# not merged, its head <head sha>. With pair, the engine login also posts
+# one review marker and one resolution marker on the PR (association
+# OWNER, the world's default for it), and J/round-<r>/ledger.json (r the
+# job's round, null read as 0) holds their two entries, each with the id
+# the world gave the item, the sha256 of the body the world serves and the
+# four lists merge's count gives (all empty), so agreement holds
+# (design-step F-13, F-16). Without pair the world holds no marker and the
+# job no ledger, which is agreement too.
+fe_ready_sync() {
+  local n="$1" pr="$2" head="$3" pair="${4:-}" u="$E2E_HOME/.claude/settings.flow.json" cur='{}' login fdir
+  local rbody sbody rid sid
+  [ -f "$u" ] && cur=$(cat "$u")
+  e2e_user_settings "$(printf '%s' "$cur" | jq -c '.flow.factory.syncIntervalSeconds = 0')"
+  fe_world_issue "$n" "Add a port setting" "The service needs a port setting."
+  fe_world_pull "$pr" "feature/issue-$n-x-2" "$(jq -r .engine_login "$FE_WORLD")" write "Closes #$n"
+  _fe_world "fe_ready_sync: PR $pr's head" --argjson num "$pr" --arg h "$head" \
+    '.pulls |= map(if .number == $num then .head_sha = $h | .state = "open" | .merged = false else . end)'
+  [ "$pair" = pair ] || return 0
+  login=$(jq -r .engine_login "$FE_WORLD")
+  rbody="<!-- FLOW_FACTORY job=issue-$n-j1 event=issue-$n-j1-27-1 -->
+The review found nothing to fix.
+<!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[] -->"
+  sbody="<!-- FLOW_FACTORY job=issue-$n-j1 event=issue-$n-j1-27-2 -->
+Nothing to resolve.
+<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[] ESCALATED:[] DISPUTED:[] -->"
+  fe_world_review "$pr" "$login" "$rbody"
+  rid=$FE_WORLD_LAST_ID
+  fe_world_pr_comment "$pr" "$login" "$sbody"
+  sid=$FE_WORLD_LAST_ID
+  fdir=$(fe_factory_dir) || return 1
+  if ! _fe_in_scratch "$(fe_python)" -I - "$fdir/jobs/issue-$n" "$n" "$head" "$rid" "$sid" "$rbody" "$sbody" <<'PY'
+import hashlib, json, os, sys
+jdir, n, head, rid, sid, rbody, sbody = sys.argv[1:8]
+job = json.load(open(os.path.join(jdir, "job.json"), encoding="utf-8"))
+r = job.get("round") if isinstance(job.get("round"), int) else 0
+def entry(kind, k, i, body):
+    return {"kind": kind, "stage": "review", "round": r, "directive": "issue-%s-j1-review-1" % n,
+            "intent": "issue-%s-j1-27-%d" % (n, k), "id": int(i), "head_end": head,
+            "sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(), "cycle": 1,
+            "findings": [], "resolved": [], "escalated": [], "disputed": [],
+            "route": {"risk": "high", "security_runs": 2, "integration": True, "critic": True, "head": head,
+                      "basis": "no_gate_record"} if kind == "review" else None}
+d = os.path.join(jdir, "round-%d" % r)
+os.makedirs(d, exist_ok=True)
+with open(os.path.join(d, "ledger.json"), "w", encoding="utf-8") as f:
+    json.dump([entry("review", 1, rid, rbody), entry("resolution", 2, sid, sbody)], f, sort_keys=True, indent=2)
+    f.write("\n")
+PY
+  then
+    _e2e_result fail "fe_ready_sync wrote job issue-$n's ledger"
+    return 1
+  fi
+  printf 'ready-sync: the engine pair on PR %s (review %s, resolution %s) and its ledger\n' "$pr" "$rid" "$sid" | _e2e_art
+}
+
 # _fe_token_setting <json> — the JSON with
 # flow.factory.worker.ghTokenKeychainService set to FE_TOKEN_SERVICE, unless
 # it names the key already (null included, which leaves it unset).
