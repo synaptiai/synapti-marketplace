@@ -120,6 +120,7 @@
 #   - a marker posted twice after a lost answer, or the replay matching only
 #     its own intent id (MK-W5, MK-W9, MK-W3)
 #   - a push replayed after it landed and a later post failed (MK-W3)
+#   - a skipped push whose result names another head still refuses (MK-W3)
 #   - the ledger's hash taken from the bytes sent (MK-W8)
 #   - a reply to an id the launch did not list, or to an id read from
 #     pr-feedback.md's text (MK-W4); a reply body built without reply_body
@@ -2744,6 +2745,19 @@ _fe_world "PR 12 at the pushed head" --arg h "$MK_H2" '.pulls |= map(if .number 
 mk_next
 mk_epy "print('pass 2', rows(), job()['state'], count('pushed'), origin() == os.environ['MK_H2'], len(eng('reviews')), len(eng('comments')))"
 e2e_expect_line "pass 2 26 gate 1 True 1 1"
+fe_art_state 7
+
+mk_eng mk-w3c-skip-checks-head "job 7 in review at H, its events holding a pushed line for H (the clone's HEAD, so no push runs); a stored review result whose head is B (H's parent) -> the skipped push still refuses: one stage_result_replaced with detail push_head_not_stage_head <H12> <B12>, no marker_posted line, no engine review or comment" review
+mk_epy "review_result()
+with jobs.job_lock(P, 7, timeout=5):
+    jobs.append_event(P, 7, {'type': 'pushed', 'job': 'issue-7-j1', 'sha': H})
+print('pushed lines', count('pushed'))"
+e2e_expect_line "pushed lines 1"
+mk_stored issue-7-j1-review-1 "{\"head\": \"$MK_B\"}"
+mk_next
+mk_epy "det = [d.get('detail') for d in ev('stage_result_replaced')]
+print('skip', det == ['push_head_not_stage_head %s %s' % (H[:12], B[:12])], count('marker_posted'), len(eng('reviews')), len(eng('comments')), count('pushed'))"
+e2e_expect_line "skip True 0 0 0 1"
 fe_art_state 7
 fi
 
