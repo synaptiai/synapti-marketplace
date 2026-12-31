@@ -442,6 +442,16 @@ SEAM_KEYS = ("unbuilt", "default_unbuilt", "derived_inputs", "built_inputs", "bo
 #   push_check        rows 21 and 41/41k: the protected and config-loading
 #                     check; choose runs it (ctx.prepush) and the push runs
 #                     it again, so the name runs nothing of its own
+# The 1f handlers (#359 design-step F-12, F-13, F-16):
+#   stage_writes      rows 20b (from review, rework or resolve) and 26-30:
+#                     the stage's writes after a review, rework or resolve
+#                     stage_succeeded (the push, the review and resolution
+#                     markers, the replies to listed inline comments), each
+#                     post recorded in the ledger with a marker_posted line
+#   foreign_markers   row 31b: the foreign_markers line; next writes it for
+#                     every decision whose effects hold reason
+#                     marker_disagreement (rows 31b and 38), as the last
+#                     caller step, so the name runs nothing of its own
 JOB_HANDLERS = ("reason", "build_started", "counter", "round_limit", "attempt_add", "attempt_reset",
                 "paused_reason", "relaunch_fresh", "relaunch_resume", "records", "noop",
                 "intent_clear", "baseline", "revouch", "pending_keys")
@@ -454,7 +464,7 @@ CALLER_HANDLERS = ("kill", "terminal", "snapshot", "reset", "launch", "no_launch
                    "spec_record", "spec_rehash", "spec_unapproved", "goal_freeze", "criteria_unjudged",
                    "spec_notice", "spec_approval", "spec_refuse", "spec_redraft",
                    "gate_record", "gate_invalidate", "gate_rerun", "gate_reuse", "gate_notice",
-                   "push", "pr_write", "pr_record", "push_check")
+                   "push", "pr_write", "pr_record", "push_check", "stage_writes", "foreign_markers")
 
 _EFFECT_GROUPS = {
     ('handled', 'kill'): [
@@ -761,13 +771,17 @@ _EFFECT_GROUPS = {
         'before the push: the protected and config-loading check (rules.push_check); on a violation row 21f applies instead and nothing is pushed',
         'a held push runs only after the protected and config-loading check passes (rules.push_check); on a violation the held push is not run, the job resumes into the recorded stage, and the replayed stage result meets row 21f',
     ],
-    ('deferred', '1f'): [
+    ('handled', 'stage_writes'): [
         "from review, rework or resolve: the stage's writes are made first, as for the stage's own row (stages)",
-        'write review-context.env and pr-feedback.md',
         'record the markers with head_end == HEAD',
         'record the markers',
         'post the resolution marker and replies to trusted ids',
+    ],
+    ('handled', 'foreign_markers'): [
         'list the foreign markers',
+    ],
+    ('deferred', '1f'): [
+        'write review-context.env and pr-feedback.md',
     ],
     ('deferred', '1g'): [
         # Review carry-over needs the review ledger (1f) and the engine merge

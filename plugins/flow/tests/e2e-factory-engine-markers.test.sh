@@ -2654,6 +2654,7 @@ SH
   printf '%s\n%s\n%s\n' "$1" "$2" "$3" > "$E2E_BIN/mk-gh-once"
 }
 MK_RES_LINE1='<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[] ESCALATED:[] DISPUTED:[] -->'
+export MK_RES_LINE1
 
 # ---------------------------------------------------------------- MK-W1
 if mk_run MK-W1; then
@@ -2737,6 +2738,9 @@ mk_next
 e2e_expect_out "EFFECT_FAILED job=issue-7-j1 row=26"
 mk_epy "print('pass 1', rows(), job()['state'], count('pushed'), origin() == os.environ['MK_H2'], len(eng('reviews')))"
 e2e_expect_line "pass 1 none review 1 True 1"
+# GitHub now reports the pushed head as the PR's head (the stand-in keeps
+# the head it was seeded with), so the sync of pass 2 sees no foreign head.
+_fe_world "PR 12 at the pushed head" --arg h "$MK_H2" '.pulls |= map(if .number == 12 then .head_sha = $h else . end)'
 mk_next
 mk_epy "print('pass 2', rows(), job()['state'], count('pushed'), origin() == os.environ['MK_H2'], len(eng('reviews')), len(eng('comments')))"
 e2e_expect_line "pass 2 26 gate 1 True 1 1"
@@ -3020,10 +3024,10 @@ mk_stored issue-7-j1-sync-1
 mk_next
 mk_epy "fm = ev('foreign_markers')
 print('rows', rows(), job()['state'], job()['reason'])
-print('lines', len(fm), [list(d)[:6] for d in fm])
+print('lines', len(fm), [sorted(d) for d in fm])
 print('kinds', [(d['review'], d['resolution']) for d in fm] == [(None, {'id': int(os.environ['MK_A']), 'login': 'alice', 'association': 'MEMBER', 'reason': 'foreign'})])"
 e2e_expect_line "rows 31b needs_human marker_disagreement"
-e2e_expect_line "lines 1 [['type', 'job', 'time', 'pass', 'review', 'resolution']]"
+e2e_expect_line "lines 1 [['job', 'pass', 'resolution', 'review', 'time', 'type']]"
 e2e_expect_line "kinds True"
 mk_s4_rebuild
 fe_art_state 7
@@ -3046,11 +3050,14 @@ fi
 if mk_run MK-H1; then
 _flow_test_begin "factory next: under a confirm-tier marker the push is held first, then each marker, each recorded once (MK-H1)"
 # Source: plan W5-1 MK-H1; design-step F-17 (rows listing push in writes
-# hold the push first whatever tiers.push resolves to; row 41k releases it
-# with no confirm; then the first confirm-tier marker; a release records the
-# ledger entry and the marker_posted line through record_marker); spec.md
-# risk row "holds of marker writes"; T rows 40, 41, 41k, 27.
-mk_hold_start mk-h1-holds "tiers.issueUpdate confirm, tiers.push journal; MK-W1's clean review -> pending intents push (released by 41k with no confirm), pr_review, pr_comment, then row 27 to sync; two confirms; one pushed line naming the held push; two ledger entries matching the world; two marker_posted lines with association OWNER" review
+# hold the push first whatever tiers.push resolves to; it is released with
+# no confirm, by row 41e when the PR head is already the held sha (E-16's
+# observed push: mk_eng's PR 12 is at H, so the review, rework and reply
+# scenarios at H take 41e) and by row 41k otherwise (MK-H2, MK-H6); then
+# the first confirm-tier marker; a release records the ledger entry and the
+# marker_posted line through record_marker); spec.md risk row "holds of
+# marker writes"; T rows 40, 41, 41e, 41k, 27.
+mk_hold_start mk-h1-holds "tiers.issueUpdate confirm, tiers.push journal; MK-W1's clean review -> pending intents push (released with no confirm by row 41e, since the PR head is already H), pr_review, pr_comment, then row 27 to sync; two confirms; one pushed line naming the held push; two ledger entries matching the world; two marker_posted lines with association OWNER" review
 mk_user '.tiers.issueUpdate = "confirm"'
 mk_epy "review_result()"
 mk_stored issue-7-j1-review-1
@@ -3080,8 +3087,8 @@ mp = [i for i, d in enumerate(L) if d.get('type') == 'marker_posted' and d.get('
 print('order', len(t41k), len(mp) == 1 and mp[0] < t41k[-1])
 print('rows', rows(), job()['state'])
 print('ledger', [e['kind'] for e in ledger()], ledger_ok(), posted_match(), len(eng('reviews')), len(eng('comments')))"
-e2e_expect_line "order 2 True"
-e2e_expect_line "rows 40 41k 40 41k 27 sync"
+e2e_expect_line "order 1 True"
+e2e_expect_line "rows 40 41e 40 41k 27 sync"
 e2e_expect_line "ledger ['review', 'resolution'] True (True, ['OWNER', 'OWNER']) 1 1"
 e2e_expect_equal 1 "$(/usr/bin/grep -c -- '--method POST repos/flow-e2e/scratch/pulls/12/reviews' "$E2E_BIN/fe-gh-calls.log")" "review POSTs in the gh call log"
 fe_art_state 7
@@ -3109,7 +3116,7 @@ if mk_run MK-H3; then
 _flow_test_begin "factory next: a rework under a confirm-tier issueUpdate holds push, resolution, then its one reply, and applies once (MK-H3)"
 # Source: plan W5-1 MK-H3; design-step F-17 (replies: the listed replies
 # step 4 would post); T rows 40, 41, 41k, 30.
-mk_hold_start mk-h3-reply "tiers.issueUpdate confirm; a rework with one listed reply (77) -> holds push (41k), pr_comment, pr_reply; two confirms; row 30 once; no pending intent left" rework
+mk_hold_start mk-h3-reply "tiers.issueUpdate confirm; a rework with one listed reply (77) -> holds push (41e), pr_comment, pr_reply; two confirms; row 30 once; no pending intent left" rework
 mk_user '.tiers.issueUpdate = "confirm"'
 mk_inline 77 alice MEMBER
 mk_epy "launch_feedback()
@@ -3119,7 +3126,7 @@ mk_drive 8
 mk_epy "print('rows', rows(), replies_to(), len(eng('comments')))"
 e2e_expect_equal " waiting_operator:push waiting_operator:pr_comment waiting_operator:pr_reply gate:none" "$MK_WALK" "the walk of holds"
 e2e_expect_equal 2 "$MK_CONFIRMS" "confirms"
-e2e_expect_line "rows 40 41k 40 41 40 41 30 [77] 1"
+e2e_expect_line "rows 40 41e 40 41 40 41 30 [77] 1"
 fe_art_state 7
 fi
 
@@ -3129,7 +3136,7 @@ _flow_test_begin "factory next: replies with nothing to post are covered, and ea
 # Source: plan W5-1 MK-H4; design-step F-17 (the write kind replies is
 # covered when the set step 4 would post is empty, or when every member has
 # a sent pr_reply); spec.md risk row "holds of marker writes"; T row 30.
-mk_hold_start mk-h4a-none "(a) tiers.issueUpdate confirm; a rework with no replies.jsonl -> holds push (41k), pr_comment; one confirm; row 30; no pending intent" rework
+mk_hold_start mk-h4a-none "(a) tiers.issueUpdate confirm; a rework with no replies.jsonl -> holds push (41e), pr_comment; one confirm; row 30; no pending intent" rework
 mk_user '.tiers.issueUpdate = "confirm"'
 mk_epy "launch_feedback()
 rework_result()"
@@ -3138,10 +3145,10 @@ mk_drive 8
 mk_epy "print('rows', rows(), job().get('pending_intent'))"
 e2e_expect_equal " waiting_operator:push waiting_operator:pr_comment gate:none" "$MK_WALK" "(a) the walk of holds"
 e2e_expect_equal 1 "$MK_CONFIRMS" "(a) confirms"
-e2e_expect_line "rows 40 41k 40 41 30 None"
+e2e_expect_line "rows 40 41e 40 41 30 None"
 fe_art_state 7
 
-mk_hold_start mk-h4b-unlisted "(b) the same with one reply naming 88, an outsider's comment the launch did not list -> holds push (41k), pr_comment; one confirm; row 30; no reply posted" rework
+mk_hold_start mk-h4b-unlisted "(b) the same with one reply naming 88, an outsider's comment the launch did not list -> holds push (41e), pr_comment; one confirm; row 30; no reply posted" rework
 mk_user '.tiers.issueUpdate = "confirm"'
 mk_inline 88 bob NONE
 mk_epy "launch_feedback()
@@ -3151,10 +3158,10 @@ mk_drive 8
 mk_epy "print('rows', rows(), job().get('pending_intent'), replies_to())"
 e2e_expect_equal " waiting_operator:push waiting_operator:pr_comment gate:none" "$MK_WALK" "(b) the walk of holds"
 e2e_expect_equal 1 "$MK_CONFIRMS" "(b) confirms"
-e2e_expect_line "rows 40 41k 40 41 30 None []"
+e2e_expect_line "rows 40 41e 40 41 30 None []"
 fe_art_state 7
 
-mk_hold_start mk-h4c-two "(c) two listed replies (77, 79) -> holds push (41k), pr_comment, pr_reply, pr_reply; after the second confirm only 77 has a reply; three confirms; row 30 once" rework
+mk_hold_start mk-h4c-two "(c) two listed replies (77, 79) -> holds push (41e), pr_comment, pr_reply, pr_reply; after the second confirm only 77 has a reply; three confirms; row 30 once" rework
 mk_user '.tiers.issueUpdate = "confirm"'
 mk_inline 77 alice MEMBER
 mk_inline 79 carol MEMBER
@@ -3168,7 +3175,7 @@ mk_drive 8
 mk_epy "print('rows', rows(), replies_to())"
 e2e_expect_equal " waiting_operator:push waiting_operator:pr_comment waiting_operator:pr_reply waiting_operator:pr_reply gate:none" "$MK_WALK" "(c) the walk of holds"
 e2e_expect_equal 3 "$MK_CONFIRMS" "(c) confirms"
-e2e_expect_line "rows 40 41k 40 41 40 41 40 41 30 [77, 79]"
+e2e_expect_line "rows 40 41e 40 41 40 41 40 41 30 [77, 79]"
 fe_art_state 7
 fi
 
@@ -3179,7 +3186,7 @@ _flow_test_begin "factory next: a released review whose ledger write was lost is
 # its ledger entry or by a sent item of that kind, directive and marker),
 # F-11 (look-first adopts it), F-13 (record_marker writes the entry and
 # then the line, so a crash between post and record leaves neither).
-mk_hold_start mk-h5-lost-record "tiers.issueUpdate confirm; MK-W1's review: push (41k), pr_review, a confirm posts it, the replay holds pr_comment; then the review's ledger entry and marker_posted line removed; a confirm -> row 41 posts the resolution, the replay takes row 27 with no second review hold, adopts the posted review; one engine review; one marker_posted line per ledger entry" review
+mk_hold_start mk-h5-lost-record "tiers.issueUpdate confirm; MK-W1's review: push (41e), pr_review, a confirm posts it, the replay holds pr_comment; then the review's ledger entry and marker_posted line removed; a confirm -> row 41 posts the resolution, the replay takes row 27 with no second review hold, adopts the posted review; one engine review; one marker_posted line per ledger entry" review
 mk_user '.tiers.issueUpdate = "confirm"'
 mk_epy "review_result()"
 mk_stored issue-7-j1-review-1
@@ -3197,7 +3204,7 @@ e2e_expect_line "removed [] 0 True"
 mk_drive 8
 mk_epy "print('rows', rows(), job()['state'], len(eng('reviews')), sorted(e['kind'] for e in ledger()), ledger_ok(), posted_match())"
 e2e_expect_equal " waiting_operator:push waiting_operator:pr_review waiting_operator:pr_comment sync:none" "$MK_WALK" "the walk of holds"
-e2e_expect_line "rows 40 41k 40 41 40 41 27 sync 1 ['resolution', 'review'] True (True, ['OWNER', 'OWNER'])"
+e2e_expect_line "rows 40 41e 40 41 40 41 27 sync 1 ['resolution', 'review'] True (True, ['OWNER', 'OWNER'])"
 fe_art_state 7
 fi
 

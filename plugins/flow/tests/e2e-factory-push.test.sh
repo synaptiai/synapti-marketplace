@@ -2039,16 +2039,17 @@ fe_art_state 7
 fi
 
 if pu_run PU-N26; then
-_flow_test_begin "factory next: row 40 holds no push for row 27, which lists push in writes without the push effect (PU-N26)"
+_flow_test_begin "factory next: row 40 holds the push first for row 27, which lists push in writes without the push effect (PU-N26)"
 PN_USER='.tiers.push = "confirm"'
 pn_setup pu-n26-no-effect review
-e2e_describe "design-step E-16 (a row that lists push in writes without the push effect keeps today's refusal): the seam gives the 1f facts as built_inputs (ledger_passes true, escalated, head_moved and unresolved_findings false, #359 F-03) and every unbuilt fact false; a stored review stage_succeeded that row 27 decides -> EFFECT_FAILED ... intent_kind_not_built, no push_held line, nothing pushed, the result kept"
+e2e_describe "design-step F-17 (#359 plan W5-1: a row that lists push in writes is held as a row with the push effect is: the push first, whatever tiers.push resolves to): the seam gives the 1f facts as built_inputs (ledger_passes true, escalated, head_moved and unresolved_findings false, #359 F-03) and every unbuilt fact false; a stored review stage_succeeded that row 27 decides under tiers.push confirm -> row 40 parks with a held push of H (pending_intent kind push, one push_held line), no intent_kind_not_built, nothing pushed, the stored result consumed"
 pn_seam '.built_inputs = {"ledger_passes": true, "escalated": false, "head_moved": false, "unresolved_findings": false}'
 pn_stored issue-7-j1-review-1
 pn_next
-e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -c 'EFFECT_FAILED job=issue-7-j1 row=40 intent_kind_not_built')" "the EFFECT_FAILED line"
-pn_py "print('result', repr(rows()), job()['state'], count('push_held'), origin(), pending())"
-e2e_expect_line "result '' review 0 absent ['00000000000000000001-stage_succeeded.json']"
+e2e_expect_equal 0 "$(printf '%s\n' "$E2E_OUT" | grep -c 'intent_kind_not_built')" "no intent_kind_not_built"
+pn_py "j = job(); pi = j.get('pending_intent') or {}
+print('result', repr(rows()), j['state'], pi.get('kind'), shown(pi.get('sha')), count('push_held'), origin(), pending())"
+e2e_expect_line "result '40' waiting_operator push <H> 1 absent []"
 fe_art_state 7
 fi
 

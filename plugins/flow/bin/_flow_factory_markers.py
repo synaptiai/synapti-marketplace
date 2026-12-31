@@ -378,10 +378,29 @@ def _same_id(a, b):
     return isinstance(a, int) and not isinstance(a, bool) and isinstance(b, int) and not isinstance(b, bool) and a == b
 
 
+def _who(item):
+    """{id, login, association} of a listed item, each null when it is not
+    there (row 31b's foreign_markers line, #359 plan W5-1)."""
+    if not isinstance(item, dict):
+        return {"id": None, "login": None, "association": None}
+    user = item.get("user")
+    xid, assoc = item.get("id"), item.get("author_association")
+    login = user.get("login") if isinstance(user, dict) else None
+    return {"id": xid if isinstance(xid, int) and not isinstance(xid, bool) else None,
+            "login": login if isinstance(login, str) else None,
+            "association": assoc if isinstance(assoc, str) else None}
+
+
 def _kind_agreement(kind, items, latest, recorded, trust):
+    """One kind's agreement, and, when it fails, the item it names: for
+    foreign, edited and stale the last trusted marker; for unparseable the
+    first item whose body is not a string; for missing the ledger's latest
+    id, with the login and association of the listed item of that id
+    (untrusted) or null."""
     out = {"agree": False, "reason": None, "id": None, "login": None, "association": None}
-    if any(not isinstance(it, dict) or not isinstance(it.get("body"), str) for it in items):
-        out["reason"] = "unparseable"
+    bad = next((it for it in items if not isinstance(it, dict) or not isinstance(it.get("body"), str)), None)
+    if bad is not None or any(it is None for it in items):
+        out.update(_who(bad), reason="unparseable")
         return out
     trusted = [it for it in items if isinstance(it.get("author_association"), str)
                and it["author_association"] in trust and is_marker(it["body"], kind)]
@@ -390,7 +409,8 @@ def _kind_agreement(kind, items, latest, recorded, trust):
         if latest is None:
             out["agree"] = True
         else:
-            out.update(reason="missing", id=latest.get("id"))
+            listed = next((it for it in items if _same_id(it.get("id"), latest.get("id"))), None)
+            out.update(_who(listed), reason="missing", id=latest.get("id"))
         return out
     user = last.get("user")
     out.update(id=last.get("id"), login=user.get("login") if isinstance(user, dict) else None,

@@ -288,6 +288,28 @@ en_seed() {
     printf 'push seed: a local bare origin, and the stage result head at the clone HEAD\n' | _e2e_art
   fi
   did=$(jq -r '.seed.directive.id // empty' <<<"$w")
+  # Plan W5-1 (witness.py seed_1e, design-step F-12): a row that posts the
+  # stage's markers needs the job's PR in the world, at the result's head so
+  # the sync sees no foreign head, and the engine copies of the stage's out
+  # files as check_review_out leaves them under J/review/<did>/; a review's
+  # ledger entry also reads the launch's J/round-<k>/route.env.
+  if [ -n "$(jq -r '.seed.posts // empty' <<<"$w")" ]; then
+    fe_world_pull 12 "$(en_job "$n" .branch)" flow-e2e-engine write "Closes #$n"
+    if [ -n "$EN_HEAD" ]; then
+      _fe_world "PR 12 at the result head" --arg h "$EN_HEAD" '.pulls |= map(if .number == 12 then .head_sha = $h else . end)'
+    fi
+    mkdir -p "$j/review/$did"
+    if [ "$(jq -r .seed.posts <<<"$w")" = review ]; then
+      printf 'The review.\n<!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[] -->\n' > "$j/review/$did/review-body.md"
+      printf 'Resolution.\n<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[] ESCALATED:[] DISPUTED:[] -->\n' > "$j/review/$did/resolution-marker.md"
+      EN_ROUND=$(en_job "$n" '.round // 0')
+      mkdir -p "$j/round-$EN_ROUND"
+      printf 'ROUTE_RISK=low\nROUTE_SURFACES=\nROUTE_CATEGORIES=\nSECURITY_RUNS=1\nINTEGRATION=off\nCRITIC=off\nROUTE_HEAD=%s\nROUTE_BASIS=gate_record\n' "${EN_HEAD:-$(en_job "$n" .head_sha)}" > "$j/round-$EN_ROUND/route.env"
+    else
+      printf 'Fixed.\n<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[] ESCALATED:[] DISPUTED:[] -->\n' > "$j/review/$did/resolution.md"
+    fi
+    printf 'posts seed: PR 12 in the world, the %s copies and route.env\n' "$(jq -r .seed.posts <<<"$w")" | _e2e_art
+  fi
   # Row 21 reads the PR text from the engine copy J/pr/<did>.md (design-step
   # E-15 Copy), which the launcher writes beside a real open_pr result.
   if [ "$(jq -r '.seed.pr_copy // false' <<<"$w")" = true ]; then

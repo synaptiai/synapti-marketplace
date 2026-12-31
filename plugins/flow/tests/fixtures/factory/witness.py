@@ -783,6 +783,30 @@ def seed_1e(row, state, event, a, job, seed, w):
         seed["world"] = {"untrusted_edit": False, "trusted_reply": False, "untrusted_reply": False, "cancel": False,
                          "untrusted_close": False, "blocker_open": False, "observed": False}
         job["vouch_at"] = VOUCH_AT
+    # Plan W5-1 (#359 design-step F-12): a review, rework or resolve
+    # stage_succeeded whose row (not 40, not 21f) lists writes makes the
+    # stage's writes: a push when the writes list push (pushed for real, as
+    # above), and the review and resolution markers on the job's PR, posted
+    # from the engine copies of the stage's out files into a gh world
+    # (seed["posts"] names the stage; the test writes the copies, the PR and,
+    # for a review, the launch's route.env).
+    writes = row.get("writes") if row is not None else None
+    if isinstance(writes, dict):
+        writes = writes.get(state, writes.get("default", []))
+    writes = list(writes or [])
+    if event == "stage_succeeded" and state in ("review", "rework", "resolve") and rid not in ("40", "21f") \
+            and writes:
+        if "push" in writes:
+            seed["push"] = True
+            seed["clone"] = True
+        if set(writes) & {"review marker", "resolution marker", "replies"}:
+            seed["posts"] = state
+            job["pr"] = PR
+            if seed.get("world") is None:
+                seed["world"] = {"untrusted_edit": False, "trusted_reply": False, "untrusted_reply": False,
+                                 "cancel": False, "untrusted_close": False, "blocker_open": False,
+                                 "observed": False}
+                job["vouch_at"] = VOUCH_AT
 
 
 def seed_1f(a, w):

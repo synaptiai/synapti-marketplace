@@ -806,7 +806,122 @@ def intent_key_not_confirm(main, base_ref, job, tiers=None, fdir=None):
     return all(tiers(k) != "confirm" for k in keys)
 
 
-def _covered(job, fdir, push_sha=None):
+def _round_of(job):
+    r = job.get("round")
+    return r if isinstance(r, int) and not isinstance(r, bool) and r >= 0 else 0
+
+
+def reply_lines(jdir, directive):
+    """The lines of the engine copy J/review/<directive>/replies.jsonl, in
+    order, each {"comment_id", "body_file"}; none when the copy is missing
+    or does not read as replies_lines reads it."""
+    if not isinstance(directive, str) or not re.fullmatch(r"[0-9a-z_-]+", directive):
+        return []
+    import _flow_factory_spec as fspec
+    try:
+        with open(os.path.join(jdir, "review", directive, "replies.jsonl"), "rb") as fh:
+            return fspec.replies_lines(fh.read())
+    except (OSError, ff.Refused):
+        return []
+
+
+def reply_targets(jdir, job, directive):
+    """The replies step 4 of the stage's writes posts for a rework result
+    (#359 design-step F-12, F-17): the reply_lines whose comment_id is in
+    the inline list of the launch's J/round-<k>/feedback-<directive>.json
+    (k the job's round). Only that file names the ids the launch listed:
+    pr-feedback.md quotes other people's text, so an id is never read
+    from it. A feedback file that is missing or does not parse as
+    {"inline": [<id>, ...]} lists nothing, so no reply is posted."""
+    lines = reply_lines(jdir, directive)
+    if not lines:
+        return []
+    try:
+        with open(os.path.join(jdir, f"round-{_round_of(job)}", f"feedback-{directive}.json"),
+                  encoding="utf-8") as fh:
+            listed = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    inline = listed.get("inline") if isinstance(listed, dict) else None
+    if not isinstance(inline, list):
+        return []
+    ids = {x for x in inline if isinstance(x, int) and not isinstance(x, bool) and x > 0}
+    return [x for x in lines if x["comment_id"] in ids]
+
+
+def _sent_markers(jdir, job, directive):
+    """(marks, comment ids): the markers (review, resolution) of the sent
+    pr_review and pr_comment items of the job for directive, and the
+    comment ids its sent pr_reply items answer. An item counts when its
+    intent_recorded line has the job, a marker kind, the directive and the
+    kind's marker (as _drop_marker_leftovers matches them) and sent_item
+    accepts it (a write_recorded line names it)."""
+    import _flow_factory_github as github
+    key = job.get("key")
+    marks, replied = set(), set()
+    outbox = os.path.join(jdir, "outbox")
+    try:
+        found = [] if os.path.islink(outbox) else github._job_items(outbox, key)
+    except OSError:
+        found = []
+    recs = github._records(os.path.join(jdir, "events.jsonl")) if found else {}
+    for _, path, _ in found:
+        iid = os.path.basename(path)[:-len(".json")]
+        d = recs.get(iid)
+        kind = d.get("kind") if isinstance(d, dict) else None
+        if kind not in github.MARKER_KINDS or d.get("job") != key or d.get("directive") != directive \
+                or d.get("marker") != github.MARKER_OF[kind]:
+            continue
+        item = github.sent_item(jdir, iid, key)
+        if item is None:
+            continue
+        if kind == "pr_reply":
+            try:
+                replied.add(github._target(kind, item.get("argv"))["comment"])
+            except ValueError:
+                continue
+        else:
+            marks.add(d["marker"])
+    return marks, replied
+
+
+def sent_replies(jdir, job, directive):
+    """The comment ids the job's sent pr_reply items for directive answer."""
+    return _sent_markers(jdir, job, directive)[1]
+
+
+def _marker_cover(jdir, job, directive):
+    """The marker write kinds the job has made for the stage result of
+    directive (design-step F-17): review marker and resolution marker when
+    the ledger holds an entry of that kind for the directive, or a sent
+    item of that kind, directive and marker exists (_sent_markers), so a
+    release whose ledger write a stop lost is not held again; replies when
+    every reply reply_targets names has a sent pr_reply for the directive
+    and that comment id, the empty set included."""
+    import _flow_factory_markers as markers
+    out = set()
+    try:
+        names = os.listdir(jdir)
+    except OSError:
+        names = []
+    for name in names:
+        if not re.fullmatch(r"round-(0|[1-9][0-9]*)", name):
+            continue
+        try:
+            entries = markers._read_ledger(os.path.join(jdir, name, markers.LEDGER))
+        except markers.LedgerUnreadable:
+            entries = []
+        for e in entries:
+            if e.get("directive") == directive and e.get("kind") in ("review", "resolution"):
+                out.add(f"{e['kind']} marker")
+    marks, replied = _sent_markers(jdir, job, directive)
+    out |= {f"{m} marker" for m in marks}
+    if all(x["comment_id"] in replied for x in reply_targets(jdir, job, directive)):
+        out.add("replies")
+    return out
+
+
+def _covered(job, fdir, push_sha=None, directive=None):
     """The write kinds the sent outbox item named by job.confirmed_intent
     covers: assign_label the assignment and the in-progress label; label_add
     of labels.inProgress the in-progress label; pr_create and pr_edit the PR
@@ -820,7 +935,11 @@ def _covered(job, fdir, push_sha=None):
     is covered when push_sha is the commit this decision would push and the
     job's events.jsonl holds a pushed line whose sha is push_sha and whose
     intent is a held push of this job (<job key>-40-<k>). push_sha None
-    covers no push."""
+    covers no push.
+
+    With directive, the id of the stage result being decided, the marker
+    kinds _marker_cover finds made for it are covered too (#359 design-step
+    F-17); directive None covers none of them."""
     out = set()
     if not isinstance(job.get("issue"), int):
         return out
@@ -834,6 +953,8 @@ def _covered(job, fdir, push_sha=None):
     jdir = os.path.join(fdir, "jobs", f"issue-{job['issue']}")
     if isinstance(push_sha, str) and push_sha and _pushed_held(jdir, job.get("key"), push_sha):
         out.add("push")
+    if isinstance(directive, str) and directive and not os.path.islink(jdir):
+        out |= _marker_cover(jdir, job, directive)
     iid = job.get("confirmed_intent")
     if not iid:
         return out
@@ -885,17 +1006,18 @@ def _pushed_held(jdir, key, sha):
     return False
 
 
-def confirm_writes(writes, job, tiers, fdir=None, push_sha=None):
+def confirm_writes(writes, job, tiers, fdir=None, push_sha=None, directive=None):
     """The keys of the given write kinds that resolve to confirm, each once,
     in the order of first use; the kinds the job's confirmed intent covers
-    are left out, and push when push_sha is a commit a confirmed held push
-    already sent (design-step E-16). ValueError for a kind the map does not
-    hold. fdir None reads the confirmed intent from the main checkout's
-    factory directory."""
+    are left out, push when push_sha is a commit a confirmed held push
+    already sent (design-step E-16), and the marker kinds made for the
+    stage result directive names (design-step F-17). ValueError for a kind
+    the map does not hold. fdir None reads the confirmed intent from the
+    main checkout's factory directory."""
     for w in writes:
         if w not in WRITE_KINDS:
             raise ValueError(f"no tier key for write kind {w!r}")
-    covered = _covered(job, fdir, push_sha=push_sha) if writes else set()
+    covered = _covered(job, fdir, push_sha=push_sha, directive=directive) if writes else set()
     out = []
     for w in writes:
         if w in covered:
