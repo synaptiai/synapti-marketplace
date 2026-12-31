@@ -137,6 +137,29 @@
 #   - two foreign_markers lines on row 31b, or one written again by rebuild
 #     (MK-S4)
 #
+# A ready job's markers in its sync fingerprint (plan W6-1, spec.md AC5,
+# AC8 and AC13), written down before the code:
+#   - a marker change on a ready job not seen, so no event (MK-S1, MK-S2,
+#     MK-S3, MK-S11, MK-S12); an association change or a trust list change
+#     not seen (MK-S1b, MK-S1c); the trust list read for a job outside ready
+#     (MK-S1c, MK-T11)
+#   - the digest selecting with the strict parser instead of merge's
+#     pattern (MK-S12), or failing on a body that is not a string (MK-S11)
+#   - a failed read setting the sync incomplete, stopping the listing or
+#     moving no last_sync_at (MK-S7, MK-S7d); a failure decided as a
+#     disagreement (MK-S7); a failure holding back a person's command
+#     (MK-S7b)
+#   - since reset, a line per pass, a stale MARKER_READ_FAILED after
+#     recovery, or no marker_read_ok when nothing changed (MK-S7, MK-S7c,
+#     MK-S8c)
+#   - a marker read or the trust block run with no limit from the pass's
+#     time (MK-S7d, MK-S7e), or a deadline kill kept as a failure (MK-S7e)
+#   - a job whose read was skipped given a fingerprint (MK-S13), or its
+#     baseline taken from a later read instead of its sync_seen (MK-S13b)
+#   - wait waking on a lasting failure, recording a trust lookup, or not
+#     waking at recovery on a change made during the failure (MK-S9)
+#   - the trust block run once per job instead of once per pass (MK-T11)
+#
 # Every expected value is written out by hand from the plan line, design
 # decision (design-step F-09, F-10, F-13, F-14, F-16, F-24), spec.md line or
 # merge.md fence output named in each scenario's description; none comes
@@ -3240,6 +3263,572 @@ e2e_expect_equal "$MK_H2" "$MK_FIRST_ORIGIN" "the origin's job branch when the f
 mk_epy "print('rows', rows())"
 e2e_expect_line "rows 40 41k 40 41 40 41 26"
 fe_art_state 7
+fi
+
+# ================================================================ ready change detection
+# A ready job's markers in its sync fingerprint (#359 plan W6-1; design-step
+# F-24, F-15, F-16): every scenario but MK-S13 is a `next` pass (or a `wait`)
+# through the test entry point E with the 1g facts of (ready, github_change)
+# seamed false, under the ready-sync setup (mk_ready, fe_ready_sync), each
+# pass checked by mk_pass.
+
+# mk_ready_seam — the seam of (ready, github_change)'s 1g facts.
+mk_ready_seam() { mk_seam '.unbuilt = {"*": {"ready_mark_missing": false, "trusted_changes_requested": false}}'; }
+# mk_seen — job 7's sync_seen, or null.
+mk_seen() { jq -r '.sync_seen // "null"' "$MK_J/job.json" 2>/dev/null; }
+# mk_pass <label> <changed|same> — one next pass, then the ready-sync
+# setup's checks: exit 0 with no traceback, a read of issue 7's events in the
+# pass, and sync_seen changed (set and different from its value before the
+# pass: the decision ran on a changed fingerprint) or the same.
+mk_pass() {
+  local before now
+  before=$(mk_seen)
+  mk_next
+  e2e_expect_equal 0 "$E2E_RC" "$1: exit status ($E2E_ERR)"
+  e2e_expect_err_lacks "Traceback"
+  now=$(/usr/bin/grep -c 'repos/flow-e2e/scratch/issues/7/events' "$E2E_BIN/fe-gh-calls.log" 2>/dev/null)
+  e2e_expect_equal yes "$([ "${now:-0}" -gt "${MK_EVREADS:-0}" ] && echo yes || echo no)" "$1: an issue events read in the pass"
+  MK_EVREADS=${now:-0}
+  if [ "$2" = changed ]; then
+    e2e_expect_equal changed "$(s=$(mk_seen); [ "$s" != null ] && [ "$s" != "$before" ] && echo changed || echo "same ($s)")" "$1: sync_seen"
+  else
+    e2e_expect_equal "$before" "$(mk_seen)" "$1: sync_seen unchanged"
+  fi
+}
+# mk_job2 <n> <pr> <state> [pair] [python edits] — a second job issue-<n>-j1
+# in <state> (vouched as job 7, round 1, pr <pr>, head_sha H) under the
+# ready-sync setup on PR <pr>.
+mk_job2() {
+  fe_job "$1" "$3" "d['vouch_at'] = '2026-11-16T00:00:00Z'
+d['intake'] = {'risk': 'low', 'surfaces': [], 'scope': 's'}
+d['spec_risk'] = {'intake': 'low', 'check': 'normal', 'effective': 'normal'}
+d['round'] = 1; d['build_started'] = True; d['pr'] = $2; d['head_sha'] = '$MK_H'
+${5:-}"
+  fe_ready_sync "$1" "$2" "$MK_H" ${4:-}
+}
+# mk_label9 — issue 9 newly labelled flow:factory by a write account, and
+# state.json's last_sync_at set back to the base time, so a pass that
+# completes its sync creates job 9 and moves last_sync_at.
+mk_label9() {
+  fe_world_issue 9 "Add a log setting" "The service needs a log setting."
+  fe_world_label 9 flow:factory maintainer write 2026-11-17T00:00:00Z
+  jq '.last_sync_at = "2026-11-16T00:00:00Z"' "$MK_F/state.json" > "$MK_F/state.json.t" && mv "$MK_F/state.json.t" "$MK_F/state.json"
+}
+# mk_label9_checks <label> — job 9 created and last_sync_at moved.
+mk_label9_checks() {
+  e2e_expect_equal "issue-9-j1" "$(jq -r '.key // "none"' "$MK_F/jobs/issue-9/job.json" 2>/dev/null || echo none)" "$1: job 9 created"
+  e2e_expect_equal moved "$(jq -r 'if .last_sync_at != "2026-11-16T00:00:00Z" and .last_sync_at != null then "moved" else "kept" end' "$MK_F/state.json")" "$1: last_sync_at"
+}
+# mk_rid, mk_sid — the ids of the engine's review and resolution on PR 12,
+# from the ledger fe_ready_sync wrote.
+mk_rid() { jq -r '.[0].id' "$MK_J/round-1/ledger.json"; }
+mk_sid() { jq -r '.[1].id' "$MK_J/round-1/ledger.json"; }
+# mk_fm <python expression over the one foreign_markers line d> — print it,
+# with the line count.
+mk_fm() { mk_epy "fm = ev('foreign_markers')
+d = fm[-1] if fm else {}
+print('fm', len(fm), $1)"; }
+# mk_reviews_calls <pr> — the reviews-list calls for the PR in the gh log.
+mk_reviews_calls() { /usr/bin/grep -c "repos/flow-e2e/scratch/pulls/$1/reviews?per_page=100" "$E2E_BIN/fe-gh-calls.log" 2>/dev/null; }
+# mk_reviews_key <pr> — the gh stand-in's fixture key of that call, made
+# from the call's line in the log as the stand-in makes it (every / and
+# space turned to _).
+mk_reviews_key() {
+  /usr/bin/grep -m 1 "repos/flow-e2e/scratch/pulls/$1/reviews?per_page=100" "$E2E_BIN/fe-gh-calls.log" | tr '/ ' '__'
+}
+# mk_now — the clock in seconds with milliseconds.
+mk_now() { "$(fe_python)" -I -c 'import time; print("%.3f" % time.time())'; }
+mk_secs() { "$(fe_python)" -I -c 'import sys; print("%.1f" % (float(sys.argv[2]) - float(sys.argv[1])))' "$1" "$2"; }
+# mk_under <seconds> <limit> — yes when seconds < limit.
+mk_under() { "$(fe_python)" -I -c 'import sys; print("yes" if float(sys.argv[1]) < float(sys.argv[2]) else "no (%s s)" % sys.argv[1])' "$1" "$2"; }
+
+MK_RES_LINE2='<!-- FLOW_RESOLUTION_CYCLE:2 RESOLVED:[] ESCALATED:[] DISPUTED:[] -->'
+MK_REV_LINE2='<!-- FLOW_REVIEW_CYCLE:2 FINDINGS:[] -->'
+
+# ---------------------------------------------------------------- MK-S1
+if mk_run MK-S1; then
+_flow_test_begin "factory next: an outsider's marker on a ready job is a change, decided with no move (MK-S1)"
+# Source: plan W6-1 MK-S1; design-step F-24 (the digest covers every marker
+# from any author, with its association) and F-16 (an outsider, NONE, is
+# never read by merge, so agreement holds); spec.md AC5; T row 38.
+mk_ready mk-s1-outsider "job 7 in ready with the engine's pair; pass 1 stores sync_seen; a NONE resolution marker is added; pass 2 raises github_change and decides no move: sync_seen changed, no EFFECT_FAILED, still ready, no foreign_markers line" pair
+mk_ready_seam
+mk_pass "pass 1" changed
+fe_world_pr_comment 12 outsider "$MK_RES_LINE2"
+mk_pass "pass 2" changed
+e2e_expect_no_out "EFFECT_FAILED job=issue-7-j1"
+mk_epy "print('after 2', rows(), job()['state'], count('foreign_markers'))"
+e2e_expect_line "after 2 none ready 0"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-S1b
+if mk_run MK-S1b; then
+_flow_test_begin "factory next: an author whose association becomes trusted changes the fingerprint and parks the job (MK-S1b)"
+# Source: plan W6-1 MK-S1b; design-step F-24 (each item's association is in
+# the digest) and F-16 (a COLLABORATOR marker after the engine's is the last
+# trusted one: foreign); T row 38.
+mk_ready mk-s1b-association "job 7 in ready with the engine's pair and a NONE resolution marker after it; pass 1 stores sync_seen (agreement); the same login then answers COLLABORATOR, same id and body; pass 2 -> row 38, needs_human marker_disagreement, one foreign_markers line, resolution reason foreign" pair
+mk_ready_seam
+fe_world_pr_comment 12 outsider "$MK_RES_LINE2"
+MK_A=$FE_WORLD_LAST_ID
+mk_pass "pass 1" changed
+mk_epy "print('after 1', rows(), job()['state'])"
+e2e_expect_line "after 1 none ready"
+fe_world_assoc outsider COLLABORATOR
+mk_pass "pass 2" changed
+mk_epy "print('after 2', rows(), job()['state'], job().get('reason'))"
+e2e_expect_line "after 2 38 needs_human marker_disagreement"
+mk_fm "d.get('review'), (d.get('resolution') or {}).get('id') == $MK_A, (d.get('resolution') or {}).get('association'), (d.get('resolution') or {}).get('reason')"
+e2e_expect_line "fm 1 None True COLLABORATOR foreign"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-S1c
+if mk_run MK-S1c; then
+_flow_test_begin "factory next: a trust list that grows parks a ready job, and no job outside ready sees it (MK-S1c)"
+# Source: plan W6-1 MK-S1c; design-step F-24 (the fingerprint's trust key,
+# the sha256 of the list Pass.trust() resolved, for a ready job only), F-15
+# (merge's cascade: the main checkout's .claude/settings.flow.json is the
+# project tier) and F-16; T row 38 and events.github_change.occurs_in
+# (needs_human is one of its states).
+mk_ready mk-s1c-trust "job 7 in ready with the engine's pair and a NONE resolution marker after it, the default trust list; job 8 in needs_human with PR 13 (both sync_seen stored by pass 1); the main checkout's .claude/settings.flow.json then sets merge.markerTrust.allowedAssociations to OWNER, MEMBER, COLLABORATOR and NONE, nothing changes on GitHub; pass 2 -> job 7 row 38, resolution reason foreign; job 8 raises nothing and keeps its sync_seen" pair
+mk_ready_seam
+mk_job2 8 13 needs_human "" "d['reason'] = 'attempts_exhausted'; d['blocked_stage'] = 'build'"
+fe_world_pr_comment 12 outsider "$MK_RES_LINE2"
+mk_pass "pass 1" changed
+MK_S8=$(jq -r '.sync_seen // "null"' "$MK_F/jobs/issue-8/job.json")
+e2e_expect_equal set "$([ "$MK_S8" != null ] && echo set || echo null)" "pass 1: job 8's sync_seen"
+printf '%s\n' '{"flow": {"factory": {"gate": {"commands": ["true"]}}}, "merge": {"markerTrust": {"allowedAssociations": ["OWNER", "MEMBER", "COLLABORATOR", "NONE"]}}}' > "$E2E_REPO/.claude/settings.flow.json"
+mk_pass "pass 2" changed
+mk_epy "print('after 2', rows(), job()['state'], job().get('reason'))"
+e2e_expect_line "after 2 38 needs_human marker_disagreement"
+mk_fm "(d.get('resolution') or {}).get('association'), (d.get('resolution') or {}).get('reason')"
+e2e_expect_line "fm 1 NONE foreign"
+e2e_expect_equal "$MK_S8" "$(jq -r '.sync_seen // "null"' "$MK_F/jobs/issue-8/job.json")" "pass 2: job 8's sync_seen unchanged"
+e2e_expect_equal "needs_human 0" "$(jq -r .state "$MK_F/jobs/issue-8/job.json") $(jq -r 'select(.type == "transition")' "$MK_F/jobs/issue-8/events.jsonl" 2>/dev/null | jq -s length)" "job 8: state and transition lines"
+fe_art_state 7
+fe_art_state 8
+fi
+
+# ---------------------------------------------------------------- MK-S2
+if mk_run MK-S2; then
+_flow_test_begin "factory next: a trusted foreign marker on a ready job parks it, and status names the marker (MK-S2)"
+# Source: plan W6-1 MK-S2; design-step F-24 and F-16 (a MEMBER marker after
+# the engine's is the last trusted one: foreign); T row 38 (needs_human
+# marker_disagreement; the undo of ready is a 1g effect, deferred); plan
+# W5-2 (status prints FOREIGN_MARKER job= kind= id= login= association=
+# reason= and FOREIGN_MARKERS_NEXT with rows 44r and 45, read from the
+# foreign_markers line).
+mk_ready mk-s2-member "job 7 in ready with the engine's pair; pass 1 stores sync_seen; a MEMBER resolution marker is added; pass 2 -> row 38, needs_human marker_disagreement, one foreign_markers line naming it (reason foreign), row 38's undo listed in effects_deferred; status prints the marker and the two exits" pair
+mk_ready_seam
+mk_pass "pass 1" changed
+fe_world_pr_comment 12 member1 "$MK_RES_LINE2"
+MK_A=$FE_WORLD_LAST_ID
+fe_world_assoc member1 MEMBER
+mk_pass "pass 2" changed
+mk_epy "t = [d for d in ev('transition') if d.get('row') == '38']
+print('after 2', rows(), job()['state'], job().get('reason'))
+print('deferred', [x.get('effect') for x in (t[-1].get('effects_deferred') or [])] if t else None)"
+e2e_expect_line "after 2 38 needs_human marker_disagreement"
+e2e_expect_line "deferred ['gh pr ready --undo and remove the flow:ready label']"
+mk_fm "d.get('review'), d.get('resolution') == {'id': $MK_A, 'login': 'member1', 'association': 'MEMBER', 'reason': 'foreign'}"
+e2e_expect_line "fm 1 None True"
+e2e_run_bin bin/flow-factory.sh status
+e2e_expect_out "FOREIGN_MARKER job=issue-7-j1 kind=resolution id=$MK_A login=member1 association=MEMBER reason=foreign"
+e2e_expect_out "FOREIGN_MARKERS_NEXT job=issue-7-j1 next: delete or edit the foreign marker on GitHub, then flow-factory.sh retry issue-7-j1 (row 44r); or flow-factory.sh feedback issue-7-j1 <text> (row 45)"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-S3
+if mk_run MK-S3; then
+_flow_test_begin "factory next: an edit of the engine's marker on either endpoint is a change and parks the job (MK-S3)"
+# Source: plan W6-1 MK-S3; design-step F-24 (the digest covers each marker's
+# body hash on both endpoints) and F-16 (the last trusted marker is the
+# ledger's latest by id with another body: edited); T row 38; the world's
+# PUT on a review and PATCH on a comment (h-mk4).
+mk_ready mk-s3a-review-edit "job 7 in ready with the engine's pair; pass 1 stores sync_seen; the engine's review body is changed with GitHub's PUT; pass 2 -> github_change, row 38, review reason edited, resolution null" pair
+mk_ready_seam
+mk_pass "pass 1" changed
+mk_epy "gh('api', '--method', 'PUT', 'repos/flow-e2e/scratch/pulls/12/reviews/$(mk_rid)', '-f', 'body=<!-- FLOW_FACTORY job=issue-7-j1 event=issue-7-j1-27-1 -->\nThe review found one thing after all.\n<!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[] -->')"
+e2e_expect_line "gh PUT exit 0"
+mk_pass "pass 2" changed
+mk_epy "print('after 2', rows(), job()['state'])"
+e2e_expect_line "after 2 38 needs_human"
+mk_fm "(d.get('review') or {}).get('reason'), d.get('resolution')"
+e2e_expect_line "fm 1 edited None"
+fe_art_state 7
+mk_ready mk-s3b-comment-edit "the same with the engine's resolution comment changed with the world's PATCH .../issues/comments/<id> -> row 38, resolution reason edited, review null" pair
+mk_ready_seam
+mk_pass "pass 1" changed
+mk_epy "gh('api', '--method', 'PATCH', 'repos/flow-e2e/scratch/issues/comments/$(mk_sid)', '-f', 'body=<!-- FLOW_FACTORY job=issue-7-j1 event=issue-7-j1-27-2 -->\nResolved in another way.\n<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[] ESCALATED:[] DISPUTED:[] -->')"
+e2e_expect_line "gh PATCH exit 0"
+mk_pass "pass 2" changed
+mk_epy "print('after 2', rows(), job()['state'])"
+e2e_expect_line "after 2 38 needs_human"
+mk_fm "d.get('review'), (d.get('resolution') or {}).get('reason')"
+e2e_expect_line "fm 1 None edited"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-S7
+if mk_run MK-S7; then
+_flow_test_begin "factory next: a ready job's list that fails keeps the change, one line and its since, and the sync complete; on recovery the change parks the job (MK-S7)"
+# Source: plan W6-1 MK-S7; design-step F-24 (unreadable in the fingerprint,
+# so the event is raised and kept; a read failure never sets the sync
+# incomplete) and F-16 (MARKER_READ_FAILED with the first failure's since;
+# one marker_read_failed line; never disagreement; marker_read_ok on
+# recovery); spec.md AC8 and AC13; T rows 1 (creation) and 38.
+mk_ready mk-s7-lasting "job 7 in ready with the engine's pair; pass 1 stores sync_seen; a MEMBER resolution marker is added while the reviews list fails, and issue 9 is newly labelled; pass 2 -> no row, MARKER_READ_FAILED since t2, job 9 created, last_sync_at moved; pass 3 -> the same since, one marker_read_failed line; status prints MARKER_READ_FAILED since t2; pass 4 with the list back -> row 38 (resolution foreign), one foreign_markers line, one marker_read_ok line" pair
+mk_ready_seam
+mk_pass "pass 1" changed
+fe_world_pr_comment 12 member1 "$MK_RES_LINE2"
+fe_world_assoc member1 MEMBER
+fe_world_knob reviews_list_fails '[12]'
+mk_label9
+mk_pass "pass 2" same
+e2e_expect_equal 1 "$(mk_mrf_count)" "pass 2: MARKER_READ_FAILED lines"
+MK_T2=$(jq -r 'select(.type == "marker_read_failed") | .since' "$MK_J/events.jsonl" 2>/dev/null | head -n 1)
+fe_mask_text "$MK_T2" "<t2>"
+e2e_expect_out "MARKER_READ_FAILED job=issue-7-j1 since=$MK_T2 why="
+mk_label9_checks "pass 2"
+mk_epy "print('after 2', rows(), job()['state'])"
+e2e_expect_line "after 2 none ready"
+mk_pass "pass 3" same
+e2e_expect_out "MARKER_READ_FAILED job=issue-7-j1 since=$MK_T2 why="
+mk_epy "print('after 3', count('marker_read_failed'), rows(), job()['state'])"
+e2e_expect_line "after 3 1 none ready"
+e2e_run_bin bin/flow-factory.sh status
+e2e_expect_out "MARKER_READ_FAILED job=issue-7-j1 since=$MK_T2"
+fe_world_knob reviews_list_fails '[]'
+mk_pass "pass 4" changed
+mk_epy "print('after 4', rows(), job()['state'], job().get('reason'), count('marker_read_ok'))"
+e2e_expect_line "after 4 38 needs_human marker_disagreement 1"
+mk_fm "d.get('review'), (d.get('resolution') or {}).get('association'), (d.get('resolution') or {}).get('reason')"
+e2e_expect_line "fm 1 None MEMBER foreign"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-S7b
+if mk_run MK-S7b; then
+_flow_test_begin "factory next: a person's cancel acts on a ready job during a marker read failure (MK-S7b)"
+# Source: plan W6-1 MK-S7b; design-step F-16 (a read failure is never a
+# decision and holds nothing else back); plan 1b (/flow-factory cancel from
+# a write account is a person_cancel); T rows 53b.
+mk_ready mk-s7b-cancel "job 7 in ready with the engine's pair; pass 1 stores sync_seen; the reviews list fails and a MEMBER marker is added; pass 2 prints MARKER_READ_FAILED; a write account comments /flow-factory cancel on issue 7; pass 3 -> the job is cancelled, and status prints no MARKER_READ_FAILED line" pair
+mk_ready_seam
+mk_pass "pass 1" changed
+fe_world_pr_comment 12 member1 "$MK_RES_LINE2"
+fe_world_assoc member1 MEMBER
+fe_world_knob reviews_list_fails '[12]'
+mk_pass "pass 2" same
+e2e_expect_equal 1 "$(mk_mrf_count)" "pass 2: MARKER_READ_FAILED lines"
+fe_world_comment 7 9501 wrt write 2026-11-17T01:00:00Z '/flow-factory cancel'
+mk_next
+e2e_expect_equal 0 "$E2E_RC" "pass 3's exit status ($E2E_ERR)"
+e2e_expect_equal cancelled "$(jq -r .state "$MK_J/job.json")" "pass 3: the state"
+e2e_run_bin bin/flow-factory.sh status
+e2e_expect_no_out "MARKER_READ_FAILED"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-S7c
+if mk_run MK-S7c; then
+_flow_test_begin "factory next: a recovery with no marker change writes marker_read_ok once and no stale line (MK-S7c)"
+# Source: plan W6-1 MK-S7c; design-step F-24 (JobPass.events appends
+# marker_read_ok when the pass's lists and trust both read and the latest
+# read line is marker_read_failed, under the job lock, before the
+# MARKER_READ_FAILED print; the recovered fingerprint is the stored one, so
+# no event is raised).
+mk_ready mk-s7c-recover "job 7 in ready with the engine's pair; pass 1 stores sync_seen; pass 2 with the reviews list failing -> MARKER_READ_FAILED; pass 3 with the list back and no marker change -> no event, sync_seen as after pass 1, one marker_read_ok line, no MARKER_READ_FAILED line in pass 3 or in status" pair
+mk_ready_seam
+mk_pass "pass 1" changed
+fe_world_knob reviews_list_fails '[12]'
+mk_pass "pass 2" same
+e2e_expect_equal 1 "$(mk_mrf_count)" "pass 2: MARKER_READ_FAILED lines"
+fe_world_knob reviews_list_fails '[]'
+mk_pass "pass 3" same
+e2e_expect_equal 0 "$(mk_mrf_count)" "pass 3: MARKER_READ_FAILED lines"
+mk_epy "print('after 3', count('marker_read_failed'), count('marker_read_ok'), rows(), job()['state'])"
+e2e_expect_line "after 3 1 1 none ready"
+e2e_run_bin bin/flow-factory.sh status
+e2e_expect_no_out "MARKER_READ_FAILED"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-S7d
+if mk_run MK-S7d; then
+_flow_test_begin "factory next: a hung marker list read takes no more than the pass's time and costs the listing nothing (MK-S7d)"
+# Source: plan W6-1 MK-S7d; design-step F-24 (the marker reads come after
+# the labelled-issue listing and create_jobs, each gh call under Pass.gh's
+# limit min(GH_TIMEOUT, left - 2), never GH_TIMEOUT alone); nextBudgetSeconds
+# 12, so the hung call is killed at about 10 s and a call under GH_TIMEOUT
+# 15 s ends the pass at about 18 s (the plan's inferred bound, 15 s).
+mk_ready mk-s7d-hang "job 7 in ready with the engine's pair; pass 1 stores sync_seen; nextBudgetSeconds 12; job 7's reviews-list call answered hang 40 and issue 9 newly labelled; pass 2 -> the reviews-list call made, job 9 created, last_sync_at moved, the pass under 15 s" pair
+mk_ready_seam
+mk_pass "pass 1" changed
+MK_KEY=$(mk_reviews_key 12)
+e2e_expect_equal 'api_--paginate_--slurp_repos_flow-e2e_scratch_pulls_12_reviews?per_page=100' "$MK_KEY" "the reviews-list call's key in pass 1's log"
+mk_user '.flow.factory.nextBudgetSeconds = 12'
+fe_gh "$MK_KEY" 'hang 40'
+mk_label9
+MK_C0=$(mk_reviews_calls 12)
+MK_T0=$(mk_now)
+mk_pass "pass 2" same
+MK_T1=$(mk_now)
+MK_EL=$(mk_secs "$MK_T0" "$MK_T1")
+e2e_expect_equal yes "$([ "$(mk_reviews_calls 12)" -gt "$MK_C0" ] && echo yes || echo no)" "pass 2: the reviews-list call was made"
+mk_label9_checks "pass 2"
+e2e_expect_equal yes "$(mk_under "$MK_EL" 15)" "pass 2 ends under 15 s"
+printf 'measured: pass 2 took %s s\n' "$MK_EL" | fe_art
+rm -f "$E2E_BIN/fe-gh/$MK_KEY.json"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-S7e
+if mk_run MK-S7e; then
+_flow_test_begin "factory next: a slow trust block in the sync is cut by the pass's time, as a skip and not a failure (MK-S7e)"
+# Source: plan W6-1 MK-S7e; design-step F-15 (Pass.trust() under the pass's
+# deadline; a run killed at a limit the deadline set is TrustSkipped, never
+# kept, never trust_block_unreadable) and F-24 (the sync's trust lookup
+# after the listing and create_jobs); nextBudgetSeconds 12. A first pass at
+# the default budget stores sync_seen, so the second pass's trust lookup can
+# only come from the sync (with nothing changed, no fact runs).
+mk_ready mk-s7e-trust-slow "job 7 in ready with the engine's pair; pass 1 stores sync_seen; nextBudgetSeconds 12, the engine's install a copy whose merge.md trust block starts with printf x to a file and sleep 40, issue 9 newly labelled; pass 2 -> the block ran (the file holds x), the pass under 15 s, job 9 created, last_sync_at moved, no marker_read_failed line, no MARKER_READ_FAILED and no WARN marker_trust_unavailable line, sync_seen unchanged" pair
+mk_ready_seam
+mk_pass "pass 1" changed
+MK_RAN="$(cd "$E2E_DIR" && pwd -P)/trust-ran"
+e2e_plugin_copy commands/merge.md "$(awk -v f="$MK_RAN" '{ print } $0 == "# MARKERTRUST_GATE_BEGIN" { print "printf x >> " f; print "sleep 40" }' "$E2E_PLUGIN_DIR/commands/merge.md")"
+mk_user '.flow.factory.nextBudgetSeconds = 12'
+mk_label9
+MK_T0=$(mk_now)
+mk_pass "pass 2" same
+MK_T1=$(mk_now)
+MK_EL=$(mk_secs "$MK_T0" "$MK_T1")
+e2e_expect_equal x "$(cat "$MK_RAN" 2>/dev/null)" "pass 2: the trust block ran once"
+e2e_expect_equal yes "$(mk_under "$MK_EL" 15)" "pass 2 ends under 15 s"
+mk_label9_checks "pass 2"
+mk_epy "print('after 2', count('marker_read_failed'), rows(), job()['state'])"
+e2e_expect_line "after 2 0 none ready"
+e2e_expect_equal 0 "$(mk_mrf_count)" "pass 2: MARKER_READ_FAILED lines"
+e2e_expect_no_out "WARN marker_trust_unavailable"
+printf 'measured: pass 2 took %s s\n' "$MK_EL" | fe_art
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-S8c
+if mk_run MK-S8c; then
+_flow_test_begin "factory next: a lasting trust block failure keeps one line with the lists readable, then recovers (MK-S8c)"
+# Source: plan W6-1 MK-S8c; design-step F-24 (the fingerprint's trust key is
+# unreadable, so the event is raised; marker_read_ok only when the lists
+# and the trust block both worked) and F-16 (one marker_read_failed line,
+# its since kept).
+mk_ready mk-s8c-trust-lasting "job 7 in ready with the engine's pair; pass 1 stores sync_seen; passes 2 and 3 with the lists readable and merge.md without # MARKERTRUST_GATE_END -> one marker_read_failed line, no marker_read_ok, both passes print the same since; pass 4 with a whole install -> one marker_read_ok line, status prints no MARKER_READ_FAILED" pair
+mk_ready_seam
+mk_pass "pass 1" changed
+e2e_plugin_copy commands/merge.md "$(awk '$0 != "# MARKERTRUST_GATE_END"' "$E2E_PLUGIN_DIR/commands/merge.md")"
+mk_pass "pass 2" same
+e2e_expect_equal 1 "$(mk_mrf_count)" "pass 2: MARKER_READ_FAILED lines"
+MK_T2=$(jq -r 'select(.type == "marker_read_failed") | .since' "$MK_J/events.jsonl" 2>/dev/null | head -n 1)
+fe_mask_text "$MK_T2" "<t2>"
+e2e_expect_out "MARKER_READ_FAILED job=issue-7-j1 since=$MK_T2 why=trust_block_unreadable"
+mk_pass "pass 3" same
+e2e_expect_out "MARKER_READ_FAILED job=issue-7-j1 since=$MK_T2 why=trust_block_unreadable"
+mk_epy "print('after 3', count('marker_read_failed'), count('marker_read_ok'))"
+e2e_expect_line "after 3 1 0"
+e2e_plugin_copy commands/merge.md "$(cat "$E2E_PLUGIN_DIR/commands/merge.md")"
+mk_pass "pass 4" same
+mk_epy "print('after 4', count('marker_read_failed'), count('marker_read_ok'), rows(), job()['state'])"
+e2e_expect_line "after 4 1 1 none ready"
+e2e_run_bin bin/flow-factory.sh status
+e2e_expect_no_out "MARKER_READ_FAILED"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-S9
+if mk_run MK-S9; then
+_flow_test_begin "factory wait: a ready job's marker change wakes wait; a lasting failure does not; a change during the failure wakes it at recovery (MK-S9)"
+# Source: plan W6-1 MK-S9; design-step F-24 (wait's read-only sync makes the
+# same reads, appends no read line and records no trust lookup; a ready job
+# whose read failed gets no fingerprint; one with no start-read result takes
+# the start baseline, its sync_seen, at its first later read) and F-15
+# (Pass.trust() prints and writes nothing; only next records it); plan 1c
+# B16 (WOKE github_change job=<key>, WAIT_TIMEOUT max_seconds=<n>).
+mk_ready mk-s9-wait "job 7 in ready with the engine's pair; a next pass stores sync_seen; wait --max-seconds 10 with nothing changed -> WAIT_TIMEOUT, no TRUST line, trust-resolved.json's bytes as next left them; the engine's resolution then edited -> wait wakes with WOKE github_change job=issue-7-j1" pair
+mk_ready_seam
+mk_pass "pass 1" changed
+MK_TR=$(_e2e_sha256 "$MK_F/trust-resolved.json")
+fe_e "$MK_FIX" wait --max-seconds 10
+e2e_expect_equal "0 WAIT_TIMEOUT max_seconds=10" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | tail -n 1)" "no change: wait's exit status and last line ($E2E_ERR)"
+e2e_expect_no_out "WOKE"
+e2e_expect_no_out "TRUST"
+e2e_expect_err_lacks "TRUST"
+e2e_expect_equal "$MK_TR" "$(_e2e_sha256 "$MK_F/trust-resolved.json")" "no change: trust-resolved.json's bytes"
+mk_epy "gh('api', '--method', 'PATCH', 'repos/flow-e2e/scratch/issues/comments/$(mk_sid)', '-f', 'body=<!-- FLOW_FACTORY job=issue-7-j1 event=issue-7-j1-27-2 -->\nResolved in another way.\n<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[] ESCALATED:[] DISPUTED:[] -->')"
+e2e_expect_line "gh PATCH exit 0"
+fe_e "$MK_FIX" wait --max-seconds 10
+e2e_expect_equal "0 WOKE github_change job=issue-7-j1" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | tail -n 1)" "an edited marker: wait's exit status and last line ($E2E_ERR)"
+fe_art_state 7
+mk_ready mk-s9b-failing "job 7 in ready with the engine's pair; a next pass stores sync_seen; the reviews list fails and one failing next pass prints MARKER_READ_FAILED; wait --max-seconds 10 -> WAIT_TIMEOUT, no WOKE github_change, no read line appended; wait --max-seconds 60 while a background step waits for two more reviews-list calls, adds a MEMBER review marker after the engine's and only then turns the failure off -> WOKE github_change job=issue-7-j1" pair
+mk_ready_seam
+mk_pass "pass 1" changed
+fe_world_knob reviews_list_fails '[12]'
+mk_pass "failing pass" same
+e2e_expect_equal 1 "$(mk_mrf_count)" "the failing pass: MARKER_READ_FAILED lines"
+MK_L0=$(wc -l < "$MK_J/events.jsonl" | tr -d ' ')
+fe_e "$MK_FIX" wait --max-seconds 10
+e2e_expect_equal "0 WAIT_TIMEOUT max_seconds=10" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | tail -n 1)" "during the failure: wait's exit status and last line ($E2E_ERR)"
+e2e_expect_no_out "WOKE github_change"
+e2e_expect_equal "$MK_L0" "$(wc -l < "$MK_J/events.jsonl" | tr -d ' ')" "during the failure: events.jsonl lines after wait"
+MK_C0=$(mk_reviews_calls 12)
+fe_bg w fe_e "$MK_FIX" wait --max-seconds 60
+fe_wait_for 30 "[ \"\$(mk_reviews_calls 12)\" -ge $((MK_C0 + 2)) ]"
+fe_world_review 12 member1 "$MK_REV_LINE2"
+fe_world_assoc member1 MEMBER
+fe_world_knob reviews_list_fails '[]'
+fe_bg_wait w 90
+e2e_expect_equal "0 WOKE github_change job=issue-7-j1" "$(cat "$E2E_DIR/bg-w.rc" 2>/dev/null) $(tail -n 1 "$E2E_DIR/bg-w.out" 2>/dev/null)" "at recovery: wait's exit status and last line"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-S11
+if mk_run MK-S11; then
+_flow_test_begin "factory next: a trusted comment whose body is null is a change and parks the job as unparseable (MK-S11)"
+# Source: plan W6-1 MK-S11; design-step F-24 (an item whose body is not a
+# string counts in the digest, with no traceback) and F-16 (unparseable);
+# T row 38.
+mk_ready mk-s11-null-body "job 7 in ready with the engine's pair; pass 1 stores sync_seen; a MEMBER PR comment whose body the world answers as null is added; pass 2 -> github_change, no traceback, row 38 with resolution reason unparseable" pair
+mk_ready_seam
+mk_pass "pass 1" changed
+fe_world_pr_comment 12 member1 "$MK_RES_LINE2"
+fe_world_knob null-body "$FE_WORLD_LAST_ID"
+fe_world_assoc member1 MEMBER
+mk_pass "pass 2" changed
+mk_epy "print('after 2', rows(), job()['state'])"
+e2e_expect_line "after 2 38 needs_human"
+mk_fm "(d.get('resolution') or {}).get('reason')"
+e2e_expect_line "fm 1 unparseable"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-S12
+if mk_run MK-S12; then
+_flow_test_begin "factory next: a trusted body merge selects but the cycle-line grammar refuses is a change and parks the job (MK-S12)"
+# Source: plan W6-1 MK-S12; design-step F-24 (the digest selects with merge's
+# own pattern, is_marker, never the strict parser) and F-16 (foreign); MK-A9
+# (merge reads <!-- FLOW_RESOLUTION_CYCLE:9 ESCALATED:[F1] as a marker).
+mk_ready mk-s12-merge-selects "job 7 in ready with the engine's pair; pass 1 stores sync_seen; a MEMBER comment <!-- FLOW_RESOLUTION_CYCLE:9 ESCALATED:[F1] is added; pass 2 -> github_change, row 38, resolution reason foreign" pair
+mk_ready_seam
+mk_pass "pass 1" changed
+fe_world_pr_comment 12 member1 '<!-- FLOW_RESOLUTION_CYCLE:9 ESCALATED:[F1]'
+fe_world_assoc member1 MEMBER
+mk_pass "pass 2" changed
+mk_epy "print('after 2', rows(), job()['state'])"
+e2e_expect_line "after 2 38 needs_human"
+mk_fm "(d.get('resolution') or {}).get('reason')"
+e2e_expect_line "fm 1 foreign"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-S13
+if mk_run MK-S13; then
+_flow_test_begin "factory sync: a ready job whose marker read the budget skipped gets no fingerprint (MK-S13)"
+# Source: plan W6-1 MK-S13; design-step F-24 (every issue read before any
+# marker read; a job whose read was skipped for the budget gets no
+# fingerprint, sync_fingerprint None) and F-15 (Pass.gh's limit); the Pass
+# is built as wait builds it (executor.py _Waiter.github). The first call,
+# with no hang, is the control: both jobs read, job 8's fingerprint a
+# string.
+mk_ready mk-s13-skip "jobs 7 (PR 12) and 8 (PR 13) in ready with their pairs; a direct read-only sync with no hang -> job 8 has an issue entry and a fingerprint; then nextBudgetSeconds 9 and job 7's reviews-list call answered hang 7 -> job 8 has an issue entry and sync_fingerprint None" pair
+mk_job2 8 13 ready pair
+read -r -d '' MK_S13_PY <<'PY' || true
+import time
+import _flow_factory_next as fnext
+t0 = time.time()
+p = fnext.Pass(P, 'interactive', t0)
+p.scanned = jobs.jobs(P)
+p.sync_due = True
+p.sync(read_only=True)
+print('entry8', 8 in p.issue_sync)
+job8 = [j for n, j in p.scanned if n == 8][0]
+fp = None
+if 8 in p.issue_sync:
+    jp = fnext.JobPass(p, 8, job8, holds=0, open_jobs=0)
+    fp = jp.sync_fingerprint(digest=jp.issue_set_data(p.issue_sync[8]['snapshot'])['digest'])
+print('fp8', 'None' if fp is None else ('string' if isinstance(fp, str) else type(fp).__name__))
+print('took %.1f' % (time.time() - t0))
+PY
+mk_epy "$MK_S13_PY"
+e2e_expect_line "entry8 True"
+e2e_expect_line "fp8 string"
+MK_KEY=$(mk_reviews_key 12)
+e2e_expect_equal 'api_--paginate_--slurp_repos_flow-e2e_scratch_pulls_12_reviews?per_page=100' "$MK_KEY" "the reviews-list call's key in the first run's log"
+mk_user '.flow.factory.nextBudgetSeconds = 9'
+fe_gh "$MK_KEY" 'hang 7'
+MK_C13=$(mk_reviews_calls 13)
+mk_epy "$MK_S13_PY"
+e2e_expect_line "entry8 True"
+e2e_expect_line "fp8 None"
+e2e_expect_equal "$MK_C13" "$(mk_reviews_calls 13)" "no reviews-list call for job 8's PR 13 in the budget run"
+rm -f "$E2E_BIN/fe-gh/$MK_KEY.json"
+fi
+
+# ---------------------------------------------------------------- MK-S13b
+if mk_run MK-S13b; then
+_flow_test_begin "factory wait: a ready job the budget skipped at the start takes its sync_seen as baseline, so a change made meanwhile wakes wait (MK-S13b)"
+# Source: plan W6-1 MK-S13b; design-step F-24 (a ready job with a PR and no
+# start-read result, for a skip as for a failure, takes at its first later
+# read the baseline a start read would take: its sync_seen) and F-15.
+mk_ready mk-s13b-skip-wait "jobs 7 (PR 12) and 8 (PR 13) in ready with their pairs; a next pass stores both sync_seen; then nextBudgetSeconds 9 and job 7's reviews-list call answered hang 7; wait --max-seconds 60 while a background step waits for two more PR-12 reviews-list calls, adds a MEMBER resolution marker on PR 13 after the engine's, then removes the hang -> WOKE github_change job=issue-8-j1" pair
+mk_ready_seam
+mk_job2 8 13 ready pair
+mk_pass "pass 1" changed
+e2e_expect_equal set "$(jq -r 'if .sync_seen == null then "null" else "set" end' "$MK_F/jobs/issue-8/job.json")" "pass 1: job 8's sync_seen"
+MK_KEY=$(mk_reviews_key 12)
+mk_user '.flow.factory.nextBudgetSeconds = 9'
+fe_gh "$MK_KEY" 'hang 7'
+MK_C0=$(mk_reviews_calls 12)
+MK_C13=$(mk_reviews_calls 13)
+fe_bg w fe_e "$MK_FIX" wait --max-seconds 60
+fe_wait_for 30 "[ \"\$(mk_reviews_calls 12)\" -ge $((MK_C0 + 2)) ]"
+MK_SKIPPED=$([ "$(mk_reviews_calls 13)" = "$MK_C13" ] && echo yes || echo no)
+printf 'issue 8 start read skipped (no PR 13 reviews-list call before the change): %s\n' "$MK_SKIPPED" | fe_art
+fe_world_pr_comment 13 member1 "$MK_RES_LINE2"
+fe_world_assoc member1 MEMBER
+rm -f "$E2E_BIN/fe-gh/$MK_KEY.json"
+fe_bg_wait w 90
+e2e_expect_equal "0 WOKE github_change job=issue-8-j1" "$(cat "$E2E_DIR/bg-w.rc" 2>/dev/null) $(tail -n 1 "$E2E_DIR/bg-w.out" 2>/dev/null)" "wait's exit status and last line"
+e2e_expect_equal yes "$MK_SKIPPED" "issue 8's start read was skipped (the case discriminates)"
+fe_art_state 7
+fe_art_state 8
+fi
+
+# ---------------------------------------------------------------- MK-T11
+if mk_run MK-T11; then
+_flow_test_begin "factory next: merge's trust block runs once per pass, and only when a ready job has a PR (MK-T11)"
+# Source: plan W6-1 MK-T11; design-step F-15 (Pass.trust() resolves at most
+# once per pass, kept for the pass) and F-24 (Pass.sync calls it only when
+# a ready job has a PR); references/factory-transitions.json: needs_human's
+# rows read no marker_agreement (rows 31b and 38 do, from sync and ready).
+# mk_t11_copy — the engine's install a copy whose merge.md trust block first
+# appends x to a file of the scenario's folder (a literal path: the block
+# runs in a fixed environment).
+mk_t11_copy() {
+  MK_RAN="$(cd "$E2E_DIR" && pwd -P)/trust-ran"
+  e2e_plugin_copy commands/merge.md "$(awk -v f="$MK_RAN" '{ print } $0 == "# MARKERTRUST_GATE_BEGIN" { print "printf x >> " f }' "$E2E_PLUGIN_DIR/commands/merge.md")"
+}
+mk_ready mk-t11a-once "(a) jobs 7 (PR 12) and 8 (PR 13) in ready with their pairs, sync due; one next pass -> the file holds exactly one x" pair
+mk_ready_seam
+mk_job2 8 13 ready pair
+mk_t11_copy
+mk_pass "pass 1" changed
+e2e_expect_equal x "$(cat "$MK_RAN" 2>/dev/null)" "(a) the trust block's runs"
+mk_eng mk-t11b-none "(b) only job 7, in needs_human with PR 12, sync due; one next pass -> the file is absent" needs_human "d['reason'] = 'attempts_exhausted'; d['blocked_stage'] = 'build'"
+fe_ready_sync 7 12 "$MK_H"
+MK_EVREADS=0
+mk_t11_copy
+mk_pass "pass 1" changed
+e2e_expect_equal absent "$([ -e "$MK_RAN" ] && echo present || echo absent)" "(b) the trust block's file"
 fi
 
 # An id that names no scenario is reported in a scenario of its own, so the

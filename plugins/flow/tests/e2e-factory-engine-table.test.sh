@@ -368,8 +368,9 @@ e2e_expect_line "effects classified: 233 of 233"
 e2e_expect_line "registry size=233 not in table=0"
 e2e_expect_line "kinds=deferred,handled"
 # No text is left in phase 1b (plan B13 step 2), nor in 1c (plan 1c B15:
-# the person item texts were its last), nor in 1d (plan W3-2 step 1).
-e2e_expect_line "phases=1f,1g,2"
+# the person item texts were its last), nor in 1d (plan W3-2 step 1), nor
+# in 1f (plan 1f W6-1: row 22's text was its last).
+e2e_expect_line "phases=1g,2"
 e2e_expect_line "launching rows=66,66b,66bp,66i,66m,66p"
 e2e_expect_line "teleport: FACTORY_REFUSED=table_unreadable"
 e2e_expect_line "problem: row 21 effect not classified: teleport the job"

@@ -2077,8 +2077,24 @@ def func(tree, name):
     return next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name)
 def is_join(n):
     return isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "join"
+# The module-level string constants of every engine module (such as
+# _flow_factory_categories.py's ROUTE_COPY), so a join that names a file
+# through one (fcat.ROUTE_COPY) is read as that name (plan 1f W6-1).
+named = {}
+for tree in trees.values():
+    for n in tree.body:
+        if isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str):
+            for t in n.targets:
+                if isinstance(t, ast.Name):
+                    named.setdefault(t.id, set()).add(n.value.value)
+def const_of(a):
+    if isinstance(a, ast.Constant) and isinstance(a.value, str):
+        return a.value
+    if isinstance(a, ast.Attribute) and len(named.get(a.attr, ())) == 1:
+        return next(iter(named[a.attr]))
+    return None
 def consts(n):
-    return [a.value for a in n.args if isinstance(a, ast.Constant) and isinstance(a.value, str)]
+    return [c for c in map(const_of, n.args) if c is not None]
 launch = trees["_flow_factory_launch.py"]
 we = func(launch, "worker_env")
 eng_vars = set()
@@ -2109,8 +2125,8 @@ for name, tree in trees.items():
             for k, a in enumerate(args[:-1]):
                 nxt = args[k + 1]
                 after_copies = (isinstance(a, ast.Constant) and a.value == "in-copies") or (isinstance(a, ast.Name) and a.id in copies)
-                if after_copies and isinstance(nxt, ast.Constant) and isinstance(nxt.value, str) and re.match(r"^[a-z-]+\.[a-z]+$", nxt.value):
-                    eng_files.add("in/" + nxt.value)
+                if after_copies and const_of(nxt) is not None and re.match(r"^[a-z-]+\.[a-z]+$", const_of(nxt)):
+                    eng_files.add("in/" + const_of(nxt))
 used = set()
 for p in (glob.glob(os.path.join(root, "commands", "*.md")) + glob.glob(os.path.join(root, "skills", "*", "SKILL.md"))
           + [os.path.join(root, "references", "specification-capture.md"), os.path.join(root, "references", "branch-and-task-management.md")]

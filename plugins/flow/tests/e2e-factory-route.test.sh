@@ -54,6 +54,25 @@
 #          so a low-route review that fixed forward into an auth path
 #          reaches sync instead of review (RT-K1, plan W4-1)
 #
+# The launch step's writers and row 22's writer (plan W6-1), written down
+# before the code:
+#   - PR_HEAD_OID taken from the newest gate record instead of job.head_sha
+#     (RT-L3), or a launch that waits for a gate record at the head (RT-L2)
+#   - the route read from job.gate, or from round 0's record of a head
+#     gated again in a later round (RT-K2)
+#   - the route not raised to the round's latest review entry (RT-K1b)
+#   - a review's route file left in J/in-copies and copied to a rework's
+#     in/, or a route file written for rework (RT-L3, RT-L6)
+#   - an item matched as engine-posted across endpoints, an untrusted item
+#     listed, or a reply listed as a reply target (RT-L6)
+#   - some launch files written before a later read fails (RT-L7, RT-L8)
+#   - the cycles counted from the wrong ledger entries (RT-L4); the base
+#     taken from the main checkout while a gate record exists (RT-L5)
+#   - row 22's effect failing on a job with no PR or no head, or a launch
+#     that reads the lists for PR None or tests pr only (RT-L9)
+#   - the engine-written route not reaching the review's dispatch lines
+#     (RT-F1, RT-F2)
+#
 # Expected values come from design-step F-04 (the lists), F-05 (the route,
 # its axes and route.env's key order), the user's answer Q1 (the levels and
 # the default models haiku, sonnet, opus and strongest opus) and spec.md;
@@ -1005,6 +1024,729 @@ fe_e "$E2E_DIR/seam.json" next --executor headless
 e2e_expect_equal 0 "$E2E_RC" "the pass's exit status ($E2E_ERR)"
 e2e_expect_equal "22 review" "$(jq -r 'select(.type == "transition") | .row' "$RT_J/events.jsonl" 2>/dev/null | tr '\n' ' ')$(jq -r .state "$RT_J/job.json")" "the row and the state"
 fe_art_state 7
+fi
+
+# ================================================================ the launch writers
+# The launch step's in/ writers and row 22's writer (#359 plan W6-1;
+# design-step F-05 launch, F-06, F-07): each RT-L, RT-K and RT-F scenario is
+# a `next` pass through the test entry point E, under the ordinary seam where
+# a review or rework stage is launched (cost_cap_reached false), with the
+# worker stand-in answering success; the scenario waits for the launcher to
+# end and reads what rewrite_in copied to the job's in/ folder.
+
+RT_SUCCESS='{"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0.05}'
+RT_STATE_PAUSED='{"apiVersion": "flow.synapti.ai/v1", "kind": "FlowFactoryState", "last_sync_at": null, "env_recheck_at": null, "env_failed_check": null, "paused_until": "2099-01-01T00:00:00Z", "pass_seq": 0}'
+
+# rt_lsetup <name> <description> <state> [python job edits] — a main checkout
+# whose base commit B holds a.txt and .claude/settings.flow.json with gate
+# command true, its local bare origin, a probe record, a world for
+# flow-e2e/scratch (engine login flow-e2e-engine) with issue 7 and PR 12 open
+# on the job branch at H, the factory enabled, the worker stand-in answering
+# success, and job issue-7-j1 in <state> (vouched, intake risk low, spec risk
+# normal, round 1, round_limit 4, build_started, pr 12, head_sha H, then the
+# edits) with its clone one commit (b.txt) ahead of B, at H. Sets RT_F, RT_J,
+# RT_C, RT_IO, RT_B and RT_H.
+rt_lsetup() {
+  fe_new "$1"
+  e2e_describe "$2"
+  e2e_repo main
+  mkdir -p "$E2E_REPO/.claude"
+  printf '%s\n' '{"flow": {"factory": {"gate": {"commands": ["true"]}}}}' > "$E2E_REPO/.claude/settings.flow.json"
+  _fe_in_scratch sh -c 'printf "one\n" > a.txt && git add -A && git commit -q -m base' \
+    || _e2e_result fail "rt_lsetup: the base commit"
+  RT_F=$(fe_factory_dir)
+  mkdir -p "$RT_F" && printf '*\n' > "$RT_F/.gitignore"
+  fe_origin_local
+  fe_record
+  fe_world_new flow-e2e-engine flow-e2e/scratch
+  fe_gh --version 'gh version 2.101.0 (2026-09-15)'
+  fe_world_issue 7 "Add a port setting" "The service needs a port setting."
+  fe_enable
+  fe_job 7 "$3" "d['vouch_at'] = '2026-11-16T00:00:00Z'
+d['intake'] = {'risk': 'low', 'surfaces': [], 'scope': 's'}
+d['spec_risk'] = {'intake': 'low', 'check': 'normal', 'effective': 'normal'}
+d['round'] = 1; d['round_limit'] = 4; d['build_started'] = True; d['pr'] = 12"
+  fe_job_clone 7
+  RT_J="$RT_F/jobs/issue-7"
+  RT_C=$(jq -r .worktree "$RT_J/job.json")
+  RT_IO=$(jq -r .io_dir "$RT_J/job.json")
+  _fe_in_scratch sh -c 'cd "$1" && printf "two\n" > b.txt && git add b.txt && git commit -q -m work' _ "$RT_C" \
+    || _e2e_result fail "rt_lsetup: the clone's commit"
+  RT_B=$(_fe_in_scratch git rev-parse refs/remotes/origin/main)
+  RT_H=$(_fe_in_scratch git -C "$RT_C" rev-parse HEAD)
+  fe_mask_text "$RT_B" "<B>"
+  fe_mask_text "$RT_H" "<H>"
+  rt_job ".head_sha = \"$RT_H\""
+  if [ -n "${4:-}" ]; then
+    fe_py "import json
+p = '$RT_J/job.json'
+d = json.load(open(p, encoding='utf-8'))
+$4
+json.dump(d, open(p, 'w', encoding='utf-8'), indent=1)" || _e2e_result fail "rt_lsetup: the job edits"
+  fi
+  fe_world_pull 12 feature/issue-7-x-2 flow-e2e-engine write "Closes #7"
+  _fe_world "PR 12's head is H" --arg h "$RT_H" '.pulls |= map(if .number == 12 then .head_sha = $h else . end)'
+  fe_worker_says "worker-result=$RT_SUCCESS"
+  export RT_F RT_J RT_C RT_IO RT_B RT_H
+}
+# rt_job <jq expression> — edit job.json.
+rt_job() { jq "$1" "$RT_J/job.json" > "$RT_J/job.json.t" && mv "$RT_J/job.json.t" "$RT_J/job.json"; }
+# rt_lnext [seam fixture] — one headless next pass through E (the ordinary
+# seam unless one is named).
+rt_lnext() { fe_e "${1:-ordinary.json}" next --executor headless; }
+# rt_lfinish <directive id> — wait for its result and for its launcher to be
+# gone; write the job's state to the artifact.
+rt_lfinish() {
+  local lp
+  fe_wait_for 240 "[ -f '$RT_J/results/$1.json' ]" || { fe_art_state 7; return 1; }
+  lp=$(jq -r '.launcher_pid // empty' "$RT_J/directives/$1.lease.json" 2>/dev/null)
+  [ -n "$lp" ] && fe_wait_for 60 "! kill -0 $lp 2>/dev/null"
+  fe_art_state 7
+}
+# rt_lstarted <directive id> — the directive the pass made, or none; when it
+# made one, wait for its launcher, so no worker outlives the scenario.
+rt_lstarted() {
+  local d
+  d=$(jq -r '.directive // "none"' "$RT_J/job.json" 2>/dev/null)
+  [ "$d" != none ] && [ -f "$RT_J/directives/$d.lease.json" ] && rt_lfinish "$d" >/dev/null
+  printf '%s' "$d"
+}
+# rt_lease <directive id> — a live lease for the directive, heartbeat now (as
+# the factory-mode fence scenarios write one), so a fence run in the clone
+# afterwards is in factory mode.
+rt_lease() {
+  local at
+  at=$("$(fe_python)" -I -c 'import time; print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))')
+  jq -n --arg at "$at" --arg d "$1" \
+    '{directive: $d, kind: "worker", host: "h", launcher_pid: 999999, launcher_start: "Thu Jan  1 00:00:00 1970",
+      started_at: $at, heartbeat_at: $at, child_pid: null, child_pgid: null, child_start: null, revoked_at: null}' \
+    > "$RT_J/directives/$1.lease.json"
+}
+# rt_worker_env <directive id> — the FLOW_FACTORY_* values the launcher gives
+# that directive's worker, in RT_WENV.
+rt_worker_env() {
+  RT_WENV=(FLOW_FACTORY_JOB=issue-7-j1 "FLOW_FACTORY_DIRECTIVE=$1" "FLOW_FACTORY_IO=$RT_IO"
+    "FLOW_FACTORY_MAIN=$E2E_REPO" FLOW_FACTORY_JOB_KEY=issue-7-j1 FLOW_FACTORY_ISSUE=7
+    FLOW_FACTORY_BRANCH=feature/issue-7-x-2 FLOW_FACTORY_GOAL_ID=issue-7-f2 FLOW_REVIEW_RUN_PR_COMMANDS=)
+}
+# rt_in_clone <command...> — run a helper with the clone as the scratch
+# repository, so e2e_run_fence runs there.
+rt_in_clone() {
+  local keep="$E2E_REPO"
+  E2E_REPO="$RT_C"
+  "$@"
+  E2E_REPO="$keep"
+}
+# rt_listing — the path and sha256 of every file under J/round-*/ and
+# J/in-copies/, one per line, sorted.
+rt_listing() {
+  (cd "$RT_J" && find round-* in-copies -type f 2>/dev/null | LC_ALL=C sort | while IFS= read -r f; do
+    printf '%s %s\n' "$f" "$(_e2e_sha256 "$f")"
+  done)
+}
+# rt_cmp <expected file> <file> <what> — the two files are byte-equal.
+rt_cmp() {
+  e2e_expect_equal same "$(cmp -s "$1" "$2" && echo same || echo "differs or absent")" "$3"
+  { printf -- '--- %s\n' "$3"; cat "$2" 2>/dev/null || printf '(absent)\n'; } | fe_art
+}
+# rt_absent <path> <what>
+rt_absent() { e2e_expect_equal absent "$([ -e "$1" ] && echo present || echo absent)" "$2"; }
+
+# The Python of the launch scenarios' inputs: gaterec(rnd, head, hits, level,
+# files, base) writes J/round-<rnd>/gate-<head>.json, a gate pass with the ten
+# categories; ent() a ledger entry (schema fields, its own id, directive and
+# intent), led(rnd, *entries) the round's ledger, validated first; route_env
+# and ctx_env write J/round-<k>/route.env and J/in-copies/ files as a review
+# launch leaves them; start(stage, head) J/stage-start-head; review_out(did,
+# files) the out/ files and the engine copies through the launcher's own
+# check_review_out.
+read -r -d '' RT_LPY <<'PY' || true
+import hashlib, json, os, subprocess
+import _flow_factory as ff
+import _flow_factory_jobs as jobs
+import _flow_factory_schema as schema
+import _flow_factory_categories as fcat
+P = jobs.resolve()
+J = jobs.job_dir(P, 7)
+H, B = os.environ['RT_H'], os.environ['RT_B']
+LEDGER_SCHEMA = os.path.join(ff.PLUGIN_ROOT, 'schemas', 'v1', 'factory-ledger.schema.json')
+DEF = {'models': {'low': 'haiku', 'medium': 'sonnet', 'high': 'opus'}, 'strongest': 'opus'}
+def job():
+    return json.load(open(os.path.join(J, 'job.json'), encoding='utf-8'))
+def put(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w', encoding='utf-8') as fh:
+        fh.write(text)
+def gaterec(rnd, head=None, hits=(), level='normal', files=('b.txt',), base=None, ran='2026-11-16T00:00:00Z'):
+    head = head or H
+    rec = {'head_sha': head, 'base_sha': base or B, 'merge_base': base or B,
+           'gate_def_ref': 'refs/remotes/origin/main@%s none' % (base or B),
+           'interpreter': '/usr/bin/python3', 'commands': [], 'advisory_checks': [], 'protected_violations': [],
+           'goal_status': None, 'goal_hash_ok': None,
+           'diff_risk': {'level': level, 'high': level != 'normal', 'reason': None, 'files': list(files)},
+           'timeout_seconds': None, 'round': rnd, 'ran_at': ran, 'reused_from': None,
+           'definition_sha256': '0' * 64, 'result': 'pass',
+           'categories': [{'name': n, 'hit': n in hits, 'paths': [], 'detail': ''} for n in fcat.NAMES],
+           'categories_sha256': '0' * 64}
+    path = os.path.join(J, 'round-%d' % rnd, 'gate-%s.json' % head)
+    put(path, json.dumps(rec))
+    return path
+def rte(risk='low', runs=1, integration=False, critic=False, head=None, basis='gate_record'):
+    return {'risk': risk, 'security_runs': runs, 'integration': integration, 'critic': critic,
+            'head': head or H, 'basis': basis}
+def ent(kind, rnd, k, i=None, stage='review', head=None, findings=(), resolved=(), route=None, text=None):
+    return {'kind': kind, 'stage': stage, 'round': rnd, 'directive': 'issue-7-j1-%s-%d' % (stage, k),
+            'intent': 'issue-7-j1-27-%d' % k, 'id': i or 100 + k, 'head_end': head or H,
+            'sha256': hashlib.sha256((text if text is not None else 'body %d' % k).encode('utf-8')).hexdigest(),
+            'cycle': 1, 'findings': list(findings), 'resolved': list(resolved), 'escalated': [], 'disputed': [],
+            'route': (route or rte()) if kind == 'review' else None}
+def led(rnd, *entries):
+    errs = schema.validate(list(entries), LEDGER_SCHEMA)
+    print('ledger round-%d valid %s' % (rnd, errs == []))
+    put(os.path.join(J, 'round-%d' % rnd, 'ledger.json'), json.dumps(list(entries)))
+def route_env(rnd, text):
+    put(os.path.join(J, 'round-%d' % rnd, 'route.env'), text)
+def ctx_env(marker=1, resolution=1, cycle=1):
+    put(os.path.join(J, 'in-copies', 'review-context.env'),
+        'PR_NUM=12\nPR_HEAD_OID=%s\nPR_BASE_REF=main\nPR_BASE_OID=%s\nLINKED_ISSUE=7\nREVIEW_MODE=self\n'
+        'REVIEW_CYCLE=%d\nROUTE_CYCLE=1\nMARKER_CYCLE=%d\nRESOLUTION_CYCLE=%d\n' % (H, B, cycle, marker, resolution))
+def start(stage, head=None):
+    put(os.path.join(J, 'stage-start-head'), json.dumps({'stage': stage, 'head': head or H, 'exclude': []}))
+def review_out(did, files):
+    import _flow_factory_launch as flaunch
+    out = os.path.join(job()['io_dir'], 'out')
+    for name, text in files.items():
+        put(os.path.join(out, name), text)
+    flaunch.check_review_out(P, job(), did)
+    print('copies made %s' % ' '.join(sorted(os.listdir(os.path.join(J, 'review', did)))))
+PY
+rt_lpy() { fe_py "$RT_LPY
+$1"; }
+# rt_stored <directive id> <head> — the worker directive as the job's current
+# one, its result as the launcher writes it (completed, stage_succeeded, the
+# head given), the lease a finished launcher leaves, and the stored
+# stage_succeeded event (the markers file's mk_stored for a worker).
+rt_stored() {
+  local did="$1" dead stage
+  stage=$(printf '%s' "$did" | cut -d- -f4)
+  fe_directive "$did" "d['started_at'] = '2026-11-16T00:00:00Z'"
+  rt_job ".directive = \"$did\" | .holds_slot = true | .slot = 0 | .stage_launches = {\"$stage\": 1}"
+  mkdir -p "$RT_J/results" "$RT_J/pending"
+  jq -n --arg d "$did" --arg h "$2" '{directive: $d, outcome: "completed",
+    written_at: "2026-11-16T00:00:00Z", event: "stage_succeeded", session_id: null, num_turns: null,
+    api_error_status: null, is_error: null, permission_denials: null, terminal_reason: null,
+    charged_usd: null, charge_basis: null, total_cost_usd: null, since_last_usd: null, head: $h}' \
+    > "$RT_J/results/$did.json"
+  dead=$(_fe_in_scratch sh -c 'echo $$')
+  jq -n --arg d "$did" --argjson p "$dead" '{directive: $d, kind: "worker", host: "h", launcher_pid: $p,
+    launcher_start: "Mon Nov 16 00:00:00 2026", started_at: "2026-11-16T00:00:00Z",
+    heartbeat_at: "2026-11-16T00:00:00Z", child_pid: $p, child_pgid: $p, child_start: null, revoked_at: null}' \
+    > "$RT_J/directives/$did.lease.json"
+  jq -n --arg d "$did" '{event: "stage_succeeded", args: {directive: $d}, channel: "launcher",
+    caller: {pid: 4242, start: "Mon Nov 16 00:00:00 2026", ancestry: [4242, 1]}, facts: {},
+    raised_at: "2026-11-16T00:00:00Z"}' > "$RT_J/pending/00000000000000000001-stage_succeeded.json"
+}
+
+# rt_route_text <risk> <surfaces> <categories> <model> <security model>
+# <runs> <integration> <critic> <basis> — route.env as design-step F-05
+# writes it, the head H: fifteen lines in the reference's order.
+rt_route_text() {
+  printf 'ROUTE_RISK=%s\nROUTE_SURFACES=%s\nROUTE_CATEGORIES=%s\n' "$1" "$2" "$3"
+  printf 'MODEL_CODE_REVIEWER=%s\nMODEL_CONVENTION_CHECKER=%s\nMODEL_TEST_RUNNER=%s\nMODEL_ERROR_HANDLER_INSPECTOR=%s\n' "$4" "$4" "$4" "$4"
+  printf 'MODEL_SECURITY_REVIEWER=%s\nMODEL_INTEGRATION_VERIFIER=%s\nMODEL_FINDING_CRITIC=%s\n' "$5" "$4" "$4"
+  printf 'SECURITY_RUNS=%s\nINTEGRATION=%s\nCRITIC=%s\nROUTE_HEAD=%s\nROUTE_BASIS=%s\n' "$6" "$7" "$8" "${RT_ROUTE_HEAD:-$RT_H}" "$9"
+}
+# rt_ctx_text <head> <base> <review cycle> <marker cycle> <resolution cycle>
+# — review-context.env as design-step F-06 writes it for PR 12 and issue 7.
+rt_ctx_text() {
+  printf 'PR_NUM=12\nPR_HEAD_OID=%s\nPR_BASE_REF=main\nPR_BASE_OID=%s\nLINKED_ISSUE=7\nREVIEW_MODE=self\n' "$1" "$2"
+  printf 'REVIEW_CYCLE=%s\nROUTE_CYCLE=1\nMARKER_CYCLE=%s\nRESOLUTION_CYCLE=%s\n' "$3" "$4" "$5"
+}
+# rt_launched <directive id> <label> — the pass's exit status, the job's
+# current directive, and the launcher's end.
+rt_launched() {
+  e2e_expect_equal 0 "$E2E_RC" "$2: the pass's exit status ($E2E_ERR)"
+  e2e_expect_equal "$1" "$(jq -r '.directive // "none"' "$RT_J/job.json")" "$2: the directive the launch made"
+  rt_lfinish "$1"
+}
+
+# ---------------------------------------------------------------- RT-L1
+if rt_run RT-L1; then
+_flow_test_begin "factory launch: a review launch writes route.env, its copy and review-context.env from the gate record at the head (RT-L1)"
+# Source: plan W6-1 RT-L1; design-step F-05 launch (the route for L =
+# job.head_sha from the gate record at L, written to J/round-<k>/route.env
+# and J/in-copies/review-route.env, which rewrite_in copies to in/), F-05's
+# route (both risks normal, no hit: low; the default models of Q1: low
+# haiku; no UI path and no intake surface: no ui; ROUTE_BASIS gate_record)
+# and F-06 (the ten keys: PR_BASE_OID the newest gate record's B,
+# REVIEW_CYCLE max(round, 1), MARKER_CYCLE and RESOLUTION_CYCLE the ledger's
+# counts + 1, none here); F-07 (pr-feedback.md's header line).
+rt_lsetup rt-l1-review-launch "job 7 in review, round 1, no directive, a gate pass at H in round 1 (diff normal, files [b.txt], no category hit); one pass under the ordinary seam -> the review launch writes J/round-1/route.env, J/in-copies/review-route.env and in/review-route.env equal to the low route written out here, in/review-context.env with the ten keys, and in/pr-feedback.md headed for PR 12 at H" review
+rt_lpy "gaterec(1)"
+rt_lnext
+rt_launched issue-7-j1-review-1 "RT-L1"
+rt_route_text low "" "" haiku haiku 1 off off gate_record > "$E2E_DIR/expected-route.env"
+rt_cmp "$E2E_DIR/expected-route.env" "$RT_J/round-1/route.env" "J/round-1/route.env"
+rt_cmp "$E2E_DIR/expected-route.env" "$RT_J/in-copies/review-route.env" "J/in-copies/review-route.env"
+rt_cmp "$E2E_DIR/expected-route.env" "$RT_IO/in/review-route.env" "in/review-route.env"
+rt_ctx_text "$RT_H" "$RT_B" 1 1 1 > "$E2E_DIR/expected-ctx.env"
+rt_cmp "$E2E_DIR/expected-ctx.env" "$RT_IO/in/review-context.env" "in/review-context.env"
+e2e_expect_equal "<!-- factory-pr-feedback pr=12 head=$RT_H -->" "$(head -n 1 "$RT_IO/in/pr-feedback.md" 2>/dev/null)" "in/pr-feedback.md's first line"
+fi
+
+# ---------------------------------------------------------------- RT-L2
+if rt_run RT-L2; then
+_flow_test_begin "factory launch: a review at a head with no gate record launches on the heaviest route, the clone passes the checkout fence, and the gate follows (RT-L2)"
+# Source: plan W6-1 RT-L2; design-step F-05 (no usable gate record at L:
+# the heaviest route, ROUTE_BASIS=no_gate_record; risk high, surfaces ui and
+# security, security twice on the strongest model, integration and critic
+# on; Q1's high model opus and strongest opus) and F-06 (L = job.head_sha,
+# the clone's HEAD, which REVIEW_CHECKOUT_BLOCK requires, review.md
+# REVIEW_CHECKOUT_BLOCK); T rows 27g and 23 (a clean review whose ledger the
+# gate route at H2 has not passed goes back to the gate, which runs at H2;
+# the review's heaviest route then counts there).
+rt_lsetup rt-l2-no-record "job 7 in review after rows 29 and 44r: head_sha H2, a commit the review made after H and pushed; the only gate record is at H (round 1); pass 1 -> the review launch does not wait, route.env is the heaviest route with ROUTE_BASIS=no_gate_record, and REVIEW_CHECKOUT_BLOCK run in the clone on the written in/ files prints no refusal; pass 2 on the stand-in's clean result -> row 27g, the gate directive runs at H2; pass 3 -> row 23" review
+e2e_plugin_copy bin/flow-risk-check.sh "$RT_RISK_NORMAL"
+rt_lpy "gaterec(1)"
+_fe_in_scratch sh -c 'cd "$1" && printf "three\n" > c.txt && git add c.txt && git commit -q -m review && git push -q "$2" HEAD:refs/heads/feature/issue-7-x-2' _ "$RT_C" "$E2E_DIR/origin.git" \
+  || _e2e_result fail "RT-L2: the review's commit H2, pushed"
+RT_H2=$(_fe_in_scratch git -C "$RT_C" rev-parse HEAD)
+fe_mask_text "$RT_H2" "<H2>"
+rt_job ".head_sha = \"$RT_H2\""
+_fe_world "PR 12's head is H2" --arg h "$RT_H2" '.pulls |= map(if .number == 12 then .head_sha = $h else . end)'
+rt_lnext
+rt_launched issue-7-j1-review-1 "RT-L2 pass 1"
+RT_ROUTE_HEAD=$RT_H2 rt_route_text high "ui,security" "" opus opus 2 on on no_gate_record > "$E2E_DIR/expected-route.env"
+rt_cmp "$E2E_DIR/expected-route.env" "$RT_IO/in/review-route.env" "in/review-route.env"
+e2e_expect_equal "PR_HEAD_OID=$RT_H2" "$(/usr/bin/grep '^PR_HEAD_OID=' "$RT_IO/in/review-context.env" 2>/dev/null)" "in/review-context.env's PR_HEAD_OID"
+rt_lease issue-7-j1-review-1
+rt_worker_env issue-7-j1-review-1
+rt_in_clone e2e_run_fence "${RT_WENV[@]}" "$E2E_ACTIVE_PLUGIN/commands/review.md" '# REVIEW_CHECKOUT_BLOCK_BEGIN' 12
+e2e_expect_equal "0|FACTORY_MODE=on
+REVIEW_TREE=$RT_C
+REVIEW_RUN_PR_COMMANDS=yes" "$E2E_RC|$E2E_OUT" "REVIEW_CHECKOUT_BLOCK: exit status|stdout ($E2E_ERR)"
+e2e_expect_err_lacks "refusing"
+rt_lnext
+e2e_expect_equal 0 "$E2E_RC" "pass 2's exit status ($E2E_ERR)"
+e2e_expect_equal "27g gate" "$(jq -r 'select(.type == "transition" and (.row | startswith("66") | not)) | "\(.row) \(.to)"' "$RT_J/events.jsonl" | tr '\n' ' ' | sed 's/ $//')" "pass 2: the row and the state"
+RT_GD=$(jq -r '.directive // "none"' "$RT_J/job.json")
+e2e_expect_equal issue-7-j1-gate-1 "$RT_GD" "pass 2: the gate directive"
+rt_lfinish "$RT_GD"
+e2e_expect_equal "$RT_H2" "$(jq -r '.gate.head_sha // .head // empty' "$RT_J/results/$RT_GD.json" 2>/dev/null)" "the gate ran at H2"
+rt_lnext
+e2e_expect_equal 0 "$E2E_RC" "pass 3's exit status ($E2E_ERR)"
+e2e_expect_equal "27g 23" "$(jq -r 'select(.type == "transition" and (.row | startswith("66") | not)) | .row' "$RT_J/events.jsonl" | tr '\n' ' ' | sed 's/ $//')" "pass 3: the rows"
+e2e_expect_equal sync "$(jq -r .state "$RT_J/job.json")" "pass 3: the state"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- RT-L3
+if rt_run RT-L3; then
+_flow_test_begin "factory launch: the rework after row 28 reads the pushed head and gets no review route (RT-L3)"
+# Source: plan W6-1 RT-L3; design-step F-06 (PR_HEAD_OID is L =
+# job.head_sha, the head row 28 pushed, never a gate record's head) and F-07
+# (every launch other than review removes J/in-copies/review-route.env, so
+# a rework after a review gets no route file in in/); T row 28.
+rt_lsetup rt-l3-rework-head "job 7 in review at H, round 1, with what the review launch left (J/round-1/route.env, J/in-copies/review-route.env and review-context.env); the review committed H2 on top; a stored review result at H2 with finding F1 unresolved -> row 28 pushes H2, and the rework launch's in/review-context.env names the bare origin's job branch head as PR_HEAD_OID; in/review-route.env and J/in-copies/review-route.env are absent" review
+rt_lpy "gaterec(1)
+r = fcat.route_env_text(fcat.route(job(), json.load(open(os.path.join(J, 'round-1', 'gate-%s.json' % H))), DEF, None))
+route_env(1, r)
+put(os.path.join(J, 'in-copies', 'review-route.env'), r)
+ctx_env()
+start('review')"
+_fe_in_scratch sh -c 'cd "$1" && printf "three\n" > c.txt && git add c.txt && git commit -q -m review' _ "$RT_C" \
+  || _e2e_result fail "RT-L3: the review's commit H2"
+RT_H2=$(_fe_in_scratch git -C "$RT_C" rev-parse HEAD)
+fe_mask_text "$RT_H2" "<H2>"
+export RT_H2
+rt_lpy "review_out('issue-7-j1-review-1', {'review-body.md': 'The review.\n<!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[F1|P2|test|a.py:1|open|HIGH|consensus] -->\n',
+    'resolution-marker.md': 'Resolution.\n<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[] ESCALATED:[] DISPUTED:[] -->\n'})"
+e2e_expect_line "copies made resolution-marker.md review-body.md"
+rt_stored issue-7-j1-review-1 "$RT_H2"
+rt_lnext
+e2e_expect_equal 0 "$E2E_RC" "the pass's exit status ($E2E_ERR)"
+e2e_expect_equal "28 rework" "$(jq -r 'select(.type == "transition" and (.row | startswith("66") | not)) | "\(.row) \(.to)"' "$RT_J/events.jsonl" | tr '\n' ' ' | sed 's/ $//')" "the row and the state"
+e2e_expect_equal issue-7-j1-rework-1 "$(jq -r '.directive // "none"' "$RT_J/job.json")" "the rework launch's directive"
+rt_lfinish issue-7-j1-rework-1
+RT_ORIGIN=$(_fe_in_scratch git --git-dir="$E2E_DIR/origin.git" rev-parse -q --verify refs/heads/feature/issue-7-x-2)
+e2e_expect_equal "$RT_H2" "$RT_ORIGIN" "the bare origin's job branch is H2"
+e2e_expect_equal "PR_HEAD_OID=$RT_ORIGIN" "$(/usr/bin/grep '^PR_HEAD_OID=' "$RT_IO/in/review-context.env" 2>/dev/null)" "in/review-context.env's PR_HEAD_OID"
+rt_absent "$RT_IO/in/review-route.env" "in/review-route.env"
+rt_absent "$RT_J/in-copies/review-route.env" "J/in-copies/review-route.env"
+fi
+
+# ---------------------------------------------------------------- RT-L4
+if rt_run RT-L4; then
+_flow_test_begin "factory launch: the second review after one rework counts the ledger's markers (RT-L4)"
+# Source: plan W6-1 RT-L4; design-step F-06 (REVIEW_CYCLE max(job.round, 1),
+# MARKER_CYCLE the engine-posted review markers + 1, RESOLUTION_CYCLE the
+# engine-posted resolution markers + 1).
+rt_lsetup rt-l4-cycles "job 7 in review, round 1, after one review in round 0 (its review and resolution markers in the round-0 ledger) and one rework (its resolution marker in the round-1 ledger); a gate record at H -> in/review-context.env has REVIEW_CYCLE=1, MARKER_CYCLE=2 and RESOLUTION_CYCLE=3" review
+rt_lpy "gaterec(1)
+led(0, ent('review', 0, 1, findings=['F1']), ent('resolution', 0, 2))
+led(1, ent('resolution', 1, 3, stage='rework', resolved=['F1']))"
+e2e_expect_line "ledger round-0 valid True"
+e2e_expect_line "ledger round-1 valid True"
+rt_lnext
+rt_launched issue-7-j1-review-1 "RT-L4"
+rt_ctx_text "$RT_H" "$RT_B" 1 2 3 > "$E2E_DIR/expected-ctx.env"
+rt_cmp "$E2E_DIR/expected-ctx.env" "$RT_IO/in/review-context.env" "in/review-context.env"
+fi
+
+# ---------------------------------------------------------------- RT-L5
+if rt_run RT-L5; then
+_flow_test_begin "factory launch: PR_BASE_OID is the newest gate record's base, else the main checkout's base ref (RT-L5)"
+# Source: plan W6-1 RT-L5; design-step F-06 (PR_BASE_OID the base_sha of the
+# newest gate record, else the B the gate would read now: the commit of
+# refs/remotes/origin/<base> in the main checkout).
+# rt_l5_move — origin's main moves one commit past B, and the main
+# checkout fetches it.
+rt_l5_move() {
+  _fe_in_scratch sh -c 'printf "main two\n" > m.txt && git add m.txt && git commit -q -m main2 && git push -q origin HEAD:main && git fetch -q origin' \
+    || _e2e_result fail "RT-L5: origin's main moved"
+  RT_B2=$(_fe_in_scratch git rev-parse refs/remotes/origin/main)
+  fe_mask_text "$RT_B2" "<B2>"
+}
+rt_lsetup rt-l5a-record-base "job 7 in review with a gate record at H whose base is B; origin's main then moves to B2 -> PR_BASE_OID=B" review
+rt_lpy "gaterec(1)"
+rt_l5_move
+rt_lnext
+rt_launched issue-7-j1-review-1 "RT-L5 (record)"
+e2e_expect_equal "PR_BASE_OID=$RT_B" "$(/usr/bin/grep '^PR_BASE_OID=' "$RT_IO/in/review-context.env" 2>/dev/null)" "with a gate record: PR_BASE_OID"
+rt_lsetup rt-l5b-main-base "job 7 in review with no gate record; origin's main moves to B2 -> PR_BASE_OID=B2" review
+rt_l5_move
+rt_lnext
+rt_launched issue-7-j1-review-1 "RT-L5 (no record)"
+e2e_expect_equal "PR_BASE_OID=$RT_B2" "$(/usr/bin/grep '^PR_BASE_OID=' "$RT_IO/in/review-context.env" 2>/dev/null)" "with no gate record: PR_BASE_OID"
+fi
+
+# ---------------------------------------------------------------- RT-L6
+if rt_run RT-L6; then
+_flow_test_begin "factory launch: a rework's pr-feedback.md lists trusted and engine items per endpoint, and its reply targets stay engine-only (RT-L6)"
+# Source: plan W6-1 RT-L6; design-step F-07 (items whose association is on
+# the trust list or that the engine posted, matched per endpoint and never
+# across them; the ids of the top-level inline items listed go to
+# J/round-<k>/feedback-<did>.json through feedback_ids_text, which is not
+# copied to in/; no route file for rework); the trust list is merge's
+# default, OWNER, MEMBER and COLLABORATOR (merge.md TRUST_DEFAULT);
+# feedback_ids_text's bytes are the ledger's canonical form (json.dumps
+# with sort_keys and indent 2, then LF; MK-L1).
+rt_lsetup rt-l6-feedback "job 7 in rework, round 1; on PR 12: a MEMBER review 503, a NONE conversation comment 504, the engine's review 500 (association CONTRIBUTOR, named by the round-1 ledger's review entry), a NONE inline comment 500, and a top-level MEMBER inline comment 502 -> in/pr-feedback.md lists review 503, review 500 and inline 502, not conversation 504 or inline 500; J/round-1/feedback-issue-7-j1-rework-1.json is feedback_ids_text([502]) and is not under in/; no review route file" rework
+fe_world_assoc flow-e2e-engine CONTRIBUTOR
+fe_world_assoc member1 MEMBER
+RT_EBODY='<!-- FLOW_FACTORY job=issue-7-j1 event=issue-7-j1-27-1 -->
+The review.
+<!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[] -->'
+_fe_world "RT-L6 items" --arg eb "$RT_EBODY" '
+  .reviews["12"] = [{id: 500, author: {login: "flow-e2e-engine", type: "User"}, body: $eb, state: "COMMENTED", submitted_at: "2026-11-16T00:00:00Z"},
+                    {id: 503, author: {login: "member1", type: "User"}, body: "Please rename the port.", state: "COMMENTED", submitted_at: "2026-11-16T00:01:00Z"}]
+  | .comments["12"] = [{id: 504, author: {login: "outsider", type: "User"}, body: "An outsider says hi.", created_at: "2026-11-16T00:02:00Z", updated_at: "2026-11-16T00:02:00Z"}]
+  | .inline["12"] = [{id: 500, author: {login: "outsider", type: "User"}, path: "a.txt", body: "An outsider inline note.", in_reply_to_id: null, created_at: "2026-11-16T00:03:00Z", updated_at: "2026-11-16T00:03:00Z"},
+                     {id: 502, author: {login: "member1", type: "User"}, path: "b.txt", body: "Check this line.", in_reply_to_id: null, created_at: "2026-11-16T00:04:00Z", updated_at: "2026-11-16T00:04:00Z"}]
+  | .next_id = 600'
+export RT_EBODY
+rt_lpy "led(1, ent('review', 1, 1, i=500, text=os.environ['RT_EBODY']))"
+e2e_expect_line "ledger round-1 valid True"
+rt_lnext
+rt_launched issue-7-j1-rework-1 "RT-L6"
+RT_FB="$RT_IO/in/pr-feedback.md"
+e2e_expect_equal 1 "$(/usr/bin/grep -c '^### review 503 by @member1 ' "$RT_FB" 2>/dev/null)" "the MEMBER review is listed"
+e2e_expect_equal 1 "$(/usr/bin/grep -c '^### review 500 by @flow-e2e-engine ' "$RT_FB" 2>/dev/null)" "the engine review is listed"
+e2e_expect_equal 1 "$(/usr/bin/grep -c '^### inline 502 by @member1 ' "$RT_FB" 2>/dev/null)" "the MEMBER inline comment is listed"
+e2e_expect_equal 0 "$(/usr/bin/grep -c '^### conversation 504 ' "$RT_FB" 2>/dev/null)" "the NONE conversation comment is not listed"
+e2e_expect_equal 0 "$(/usr/bin/grep -c '^### inline 500 ' "$RT_FB" 2>/dev/null)" "the NONE inline comment with the engine review's id is not listed"
+printf '{\n  "inline": [\n    502\n  ]\n}\n' > "$E2E_DIR/expected-ids.json"
+rt_cmp "$E2E_DIR/expected-ids.json" "$RT_J/round-1/feedback-issue-7-j1-rework-1.json" "J/round-1/feedback-issue-7-j1-rework-1.json"
+rt_absent "$RT_IO/in/feedback-issue-7-j1-rework-1.json" "the feedback ids under in/"
+rt_absent "$RT_IO/in/review-route.env" "in/review-route.env"
+rt_absent "$RT_J/in-copies/review-route.env" "J/in-copies/review-route.env"
+fi
+
+# rt_l78_seed — what a review launch left before a rework: J/round-1/route.env
+# and J/in-copies/review-route.env, review-context.env (MARKER_CYCLE 1) and
+# pr-feedback.md, and the review's pair in the round-1 ledger; the job in
+# rework in round 2 (row 28 raised it), so the rework's own review-context.env
+# would differ from the one there (REVIEW_CYCLE 2, MARKER_CYCLE 2).
+rt_l78_seed() {
+  rt_lpy "gaterec(1)
+r = fcat.route_env_text(fcat.route(job(), json.load(open(os.path.join(J, 'round-1', 'gate-%s.json' % H))), DEF, None))
+route_env(1, r)
+put(os.path.join(J, 'in-copies', 'review-route.env'), r)
+ctx_env()
+put(os.path.join(J, 'in-copies', 'pr-feedback.md'), '<!-- factory-pr-feedback pr=12 head=%s -->\n' % H)
+led(1, ent('review', 1, 1, findings=['F1']), ent('resolution', 1, 2))"
+  e2e_expect_line "ledger round-1 valid True"
+}
+
+# ---------------------------------------------------------------- RT-L7
+if rt_run RT-L7; then
+_flow_test_begin "factory launch: a PR list that fails makes the launch wait and write nothing (RT-L7)"
+# Source: plan W6-1 RT-L7; design-step F-07 (a read that fails prints
+# LAUNCH_WAIT job=<key> reason=pr_feedback_unreadable and the launch waits,
+# no attempt counted; every text is computed before any is written, so a
+# launch that waits writes none of them).
+rt_lsetup rt-l7-list-fails "job 7 in rework, round 2, after a review launch wrote its files; the world's PR-comments list fails for PR 12 -> LAUNCH_WAIT job=issue-7-j1 reason=pr_feedback_unreadable, no directive, attempt 0 and no stage launch, and the listing of J/round-*/ and J/in-copies/ (path and sha256) the same after the pass as before it" rework "d['round'] = 2"
+rt_l78_seed
+fe_world_knob pr_comments_list_fails '[12]'
+RT_BEFORE=$(rt_listing)
+rt_lnext
+e2e_expect_equal 0 "$E2E_RC" "the pass's exit status ($E2E_ERR)"
+e2e_expect_out "LAUNCH_WAIT job=issue-7-j1 reason=pr_feedback_unreadable"
+e2e_expect_equal none "$(rt_lstarted)" "the directive"
+e2e_expect_equal "0 {}" "$(jq -c '"\(.attempt) \(.stage_launches)"' "$RT_J/job.json" | tr -d '"')" "attempt and stage_launches"
+e2e_expect_equal "$RT_BEFORE" "$(rt_listing)" "the listing of J/round-*/ and J/in-copies/"
+{ printf -- '--- listing\n%s\n' "$RT_BEFORE"; } | fe_art
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- RT-L8
+if rt_run RT-L8; then
+_flow_test_begin "factory launch: a trust list that cannot be resolved makes the launch wait and write nothing (RT-L8)"
+# Source: plan W6-1 RT-L8; design-step F-07 (a trust list that cannot be
+# resolved, trust_block_unreadable (F-15: merge.md without its markers),
+# prints LAUNCH_WAIT job=<key> reason=trust_list_unreadable and writes
+# none of the launch's files).
+rt_lsetup rt-l8-trust "job 7 in rework, round 2, after a review launch wrote its files; the engine's install a copy whose merge.md has neither # MARKERTRUST_GATE_BEGIN nor # MARKERTRUST_GATE_END -> LAUNCH_WAIT job=issue-7-j1 reason=trust_list_unreadable, no directive, the listing unchanged" rework "d['round'] = 2"
+rt_l78_seed
+e2e_plugin_copy commands/merge.md "$(awk '$0 != "# MARKERTRUST_GATE_END" && $0 != "# MARKERTRUST_GATE_BEGIN"' "$E2E_PLUGIN_DIR/commands/merge.md")"
+RT_BEFORE=$(rt_listing)
+rt_lnext
+e2e_expect_equal 0 "$E2E_RC" "the pass's exit status ($E2E_ERR)"
+e2e_expect_out "LAUNCH_WAIT job=issue-7-j1 reason=trust_list_unreadable"
+e2e_expect_equal none "$(rt_lstarted)" "the directive"
+e2e_expect_equal "0 {}" "$(jq -c '"\(.attempt) \(.stage_launches)"' "$RT_J/job.json" | tr -d '"')" "attempt and stage_launches"
+e2e_expect_equal "$RT_BEFORE" "$(rt_listing)" "the listing of J/round-*/ and J/in-copies/"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- RT-L9
+if rt_run RT-L9; then
+_flow_test_begin "factory launch: row 22 writes review-context.env only, and with no PR or head it skips the file and the launch waits (RT-L9)"
+# Source: plan W6-1 RT-L9; design-step F-06 (row 22's writer writes
+# J/in-copies/review-context.env only; a job with no pr or no head_sha gets
+# no file, WARN review_context_skipped job=<key> reason=no_pr, and the
+# effect does not fail; the review launch then waits with LAUNCH_WAIT
+# job=<key> reason=no_pr before any read, no attempt counted) and F-07
+# (pr-feedback.md is the launch's, not row 22's); T row 22.
+# rt_l9 <name> <description> <job edits> — job 7 in gate with a stored
+# gate pass at H (no ledger, so no valid review at H) and a paused
+# state.json; one pass with an empty seam (the pair's facts are built).
+rt_l9() {
+  rt_lsetup "$1" "$2" gate "$3"
+  printf '%s\n' "$RT_STATE_PAUSED" > "$RT_F/state.json"
+  rt_lpy "print(json.dumps({'gate': json.load(open(gaterec(1)))}), file=open(os.path.join(os.environ['E2E_DIR'], 'gate.json'), 'w'))"
+  fe_directive issue-7-j1-gate-1 "d['kind'] = 'directive'; d['session_id'] = None; d['prompt_template'] = None; d['allowed_tools'] = None; d['timeout_seconds'] = 7200; d['started_at'] = '2026-11-16T00:00:00Z'"
+  rt_job '.directive = "issue-7-j1-gate-1" | .holds_slot = true | .slot = 0 | .stage_launches = {"gate": 1}'
+  mkdir -p "$RT_J/results" "$RT_J/pending"
+  jq -n --arg h "$RT_H" --slurpfile g "$E2E_DIR/gate.json" '{directive: "issue-7-j1-gate-1", outcome: "completed",
+    written_at: "2026-11-16T00:00:00Z", event: "stage_succeeded", session_id: null, num_turns: null,
+    api_error_status: null, is_error: null, permission_denials: null, terminal_reason: null,
+    charged_usd: null, charge_basis: null, total_cost_usd: null, since_last_usd: null, head: $h} + $g[0]' \
+    > "$RT_J/results/issue-7-j1-gate-1.json"
+  RT_DEAD=$(_fe_in_scratch sh -c 'echo $$')
+  jq -n --argjson p "$RT_DEAD" '{directive: "issue-7-j1-gate-1", kind: "directive", host: "h", launcher_pid: $p,
+    launcher_start: "Mon Nov 16 00:00:00 2026", started_at: "2026-11-16T00:00:00Z",
+    heartbeat_at: "2026-11-16T00:00:00Z", child_pid: $p, child_pgid: $p, child_start: null, revoked_at: null}' \
+    > "$RT_J/directives/issue-7-j1-gate-1.lease.json"
+  jq -n '{event: "stage_succeeded", args: {directive: "issue-7-j1-gate-1"}, channel: "launcher",
+    caller: {pid: 4242, start: "Mon Nov 16 00:00:00 2026", ancestry: [4242, 1]}, facts: {},
+    raised_at: "2026-11-16T00:00:00Z"}' > "$RT_J/pending/00000000000000000001-stage_succeeded.json"
+  printf '%s\n' '{}' > "$E2E_DIR/seam.json"
+  rt_lnext "$E2E_DIR/seam.json"
+  e2e_expect_equal 0 "$E2E_RC" "row 22's pass: exit status ($E2E_ERR)"
+  e2e_expect_equal "22 review" "$(jq -r 'select(.type == "transition") | .row' "$RT_J/events.jsonl" 2>/dev/null | tr '\n' ' ')$(jq -r .state "$RT_J/job.json")" "row 22's pass: the row and the state"
+}
+# rt_l9_wait <label> — the next pass, unpaused, under the ordinary seam:
+# the review launch waits with reason no_pr, makes no directive and counts
+# no attempt.
+rt_l9_wait() {
+  printf '%s\n' "$RT_STATE_PAUSED" | jq -c '.paused_until = null' > "$RT_F/state.json"
+  RT_CALLS0=$(wc -l < "$E2E_BIN/fe-gh-calls.log" | tr -d ' ')
+  rt_lnext
+  e2e_expect_equal 0 "$E2E_RC" "$1: the launch pass's exit status ($E2E_ERR)"
+  e2e_expect_out "LAUNCH_WAIT job=issue-7-j1 reason=no_pr"
+  e2e_expect_equal none "$(rt_lstarted)" "$1: the directive"
+  e2e_expect_equal "0 review" "$(jq -r '"\(.attempt) \(.state)"' "$RT_J/job.json")" "$1: attempt and state"
+  e2e_expect_equal "" "$(tail -n "+$((RT_CALLS0 + 1))" "$E2E_BIN/fe-gh-calls.log" | /usr/bin/grep -E 'None|pulls/12/reviews|pulls/12/comments|issues/12/comments')" "$1: the pass's gh calls naming pulls/None or a PR list"
+}
+rt_l9 rt-l9a-row22 "job 7 in gate with pr 12 and head_sha H; a stored gate pass at H and no ledger; one pass -> row 22, J/in-copies/review-context.env with the ten keys (PR_BASE_OID the gate record's B), no J/in-copies/pr-feedback.md" ""
+rt_ctx_text "$RT_H" "$RT_B" 1 1 1 > "$E2E_DIR/expected-ctx.env"
+rt_cmp "$E2E_DIR/expected-ctx.env" "$RT_J/in-copies/review-context.env" "J/in-copies/review-context.env"
+rt_absent "$RT_J/in-copies/pr-feedback.md" "J/in-copies/pr-feedback.md"
+fe_art_state 7
+rt_l9 rt-l9b-no-pr "the same with job.pr null -> row 22 applies, the job is in review, no J/in-copies/review-context.env, WARN review_context_skipped job=issue-7-j1 reason=no_pr; the next pass's review launch prints LAUNCH_WAIT job=issue-7-j1 reason=no_pr, starts no directive, counts no attempt and makes no gh call naming pulls/None or a PR list" "d['pr'] = None"
+e2e_expect_out "WARN review_context_skipped job=issue-7-j1 reason=no_pr"
+rt_absent "$RT_J/in-copies/review-context.env" "no pr: J/in-copies/review-context.env"
+rt_l9_wait "no pr"
+fe_art_state 7
+rt_l9 rt-l9c-no-head "the same with pr 12 and head_sha null -> the same outcome: row 22, no file, the WARN line, then LAUNCH_WAIT reason=no_pr and no list call for PR 12" "d['head_sha'] = None"
+e2e_expect_out "WARN review_context_skipped job=issue-7-j1 reason=no_pr"
+rt_absent "$RT_J/in-copies/review-context.env" "no head: J/in-copies/review-context.env"
+rt_l9_wait "no head"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- RT-K1b
+if rt_run RT-K1b; then
+_flow_test_begin "factory launch: the review after RT-K1's row 22 runs on the auth route, and a heavier earlier review of the round raises the route (RT-K1b)"
+# Source: plan W6-1 RT-K1b; design-step F-05 (the launch route for L from
+# the gate record at L: an auth hit gives SECURITY_RUNS=2; then each axis
+# takes the larger of this route's and the round's latest review entry's)
+# and Q1. The second case is not in the plan's text: with the first case
+# alone the auth hit gives SECURITY_RUNS=2 whether or not the earlier
+# review is read, so it adds a gate record with no hit and a round-1 review
+# entry whose route is high with every axis on (the launch route is then
+# high with two security runs, the integration verifier and the critic;
+# low if the entry were not read).
+rt_lsetup rt-k1b-auth "RT-K1's job (in gate, round 1, a low-route review at H' in the round-1 ledger, H' a commit under auth/) with pr 12 at H'; the gate record file at H' (auth hit) beside the stored gate pass; pass 1 (empty seam, paused) -> row 22; pass 2 (ordinary seam) -> the review launch's J/round-1/route.env has SECURITY_RUNS=2 and ROUTE_BASIS=gate_record" gate
+printf '%s\n' "$RT_STATE_PAUSED" > "$RT_F/state.json"
+_fe_in_scratch sh -c 'cd "$1" && mkdir -p auth && printf "x\n" > auth/login.py && git add -A && git commit -q -m fix' _ "$RT_C" \
+  || _e2e_result fail "RT-K1b: the clone's fix-forward commit"
+RT_H=$(_fe_in_scratch git -C "$RT_C" rev-parse HEAD)
+fe_mask_text "$RT_H" "<H'>"
+export RT_H
+rt_job ".head_sha = \"$RT_H\""
+_fe_world "PR 12's head is H'" --arg h "$RT_H" '.pulls |= map(if .number == 12 then .head_sha = $h else . end)'
+rt_lpy "led(1, ent('review', 1, 1, findings=['F1']), ent('resolution', 1, 2, resolved=['F1']))
+p = gaterec(1, hits=('auth',), files=('auth/login.py',))
+print(json.dumps({'gate': json.load(open(p))}), file=open(os.path.join(os.environ['E2E_DIR'], 'gate.json'), 'w'))"
+e2e_expect_line "ledger round-1 valid True"
+fe_directive issue-7-j1-gate-1 "d['kind'] = 'directive'; d['session_id'] = None; d['prompt_template'] = None; d['allowed_tools'] = None; d['timeout_seconds'] = 7200; d['started_at'] = '2026-11-16T00:00:00Z'"
+rt_job '.directive = "issue-7-j1-gate-1" | .holds_slot = true | .slot = 0 | .stage_launches = {"gate": 1}'
+mkdir -p "$RT_J/results" "$RT_J/pending"
+jq -n --arg h "$RT_H" --slurpfile g "$E2E_DIR/gate.json" '{directive: "issue-7-j1-gate-1", outcome: "completed",
+  written_at: "2026-11-16T00:00:00Z", event: "stage_succeeded", session_id: null, num_turns: null,
+  api_error_status: null, is_error: null, permission_denials: null, terminal_reason: null,
+  charged_usd: null, charge_basis: null, total_cost_usd: null, since_last_usd: null, head: $h} + $g[0]' \
+  > "$RT_J/results/issue-7-j1-gate-1.json"
+RT_DEAD=$(_fe_in_scratch sh -c 'echo $$')
+jq -n --argjson p "$RT_DEAD" '{directive: "issue-7-j1-gate-1", kind: "directive", host: "h", launcher_pid: $p,
+  launcher_start: "Mon Nov 16 00:00:00 2026", started_at: "2026-11-16T00:00:00Z",
+  heartbeat_at: "2026-11-16T00:00:00Z", child_pid: $p, child_pgid: $p, child_start: null, revoked_at: null}' \
+  > "$RT_J/directives/issue-7-j1-gate-1.lease.json"
+jq -n '{event: "stage_succeeded", args: {directive: "issue-7-j1-gate-1"}, channel: "launcher",
+  caller: {pid: 4242, start: "Mon Nov 16 00:00:00 2026", ancestry: [4242, 1]}, facts: {},
+  raised_at: "2026-11-16T00:00:00Z"}' > "$RT_J/pending/00000000000000000001-stage_succeeded.json"
+printf '%s\n' '{}' > "$E2E_DIR/seam.json"
+rt_lnext "$E2E_DIR/seam.json"
+e2e_expect_equal 0 "$E2E_RC" "pass 1's exit status ($E2E_ERR)"
+e2e_expect_equal "22 review" "$(jq -r 'select(.type == "transition") | .row' "$RT_J/events.jsonl" 2>/dev/null | tr '\n' ' ')$(jq -r .state "$RT_J/job.json")" "pass 1: the row and the state"
+printf '%s\n' "$RT_STATE_PAUSED" | jq -c '.paused_until = null' > "$RT_F/state.json"
+rt_lnext
+rt_launched issue-7-j1-review-1 "RT-K1b pass 2"
+e2e_expect_equal "SECURITY_RUNS=2 ROUTE_BASIS=gate_record" "$(/usr/bin/grep -E '^(SECURITY_RUNS|ROUTE_BASIS)=' "$RT_J/round-1/route.env" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')" "J/round-1/route.env"
+rt_lsetup rt-k1b-previous "job 7 in review, round 1, at H with a gate record at H that hits nothing (a low route by itself), and a round-1 ledger whose latest review entry's route is high, two security runs, integration and critic on -> the review launch's route.env is high, SECURITY_RUNS=2, INTEGRATION=on, CRITIC=on, every model opus, ROUTE_BASIS=gate_record" review
+rt_lpy "gaterec(1)
+led(1, ent('review', 1, 1, findings=['F1'], route=rte('high', 2, True, True)), ent('resolution', 1, 2, resolved=['F1']))"
+e2e_expect_line "ledger round-1 valid True"
+rt_lnext
+rt_launched issue-7-j1-review-1 "RT-K1b (previous)"
+rt_route_text high "" "" opus opus 2 on on gate_record > "$E2E_DIR/expected-route.env"
+rt_cmp "$E2E_DIR/expected-route.env" "$RT_J/round-1/route.env" "the previous entry's axes: J/round-1/route.env"
+fi
+
+# ---------------------------------------------------------------- RT-K2
+if rt_run RT-K2; then
+_flow_test_begin "factory launch: a head gated in two rounds takes the highest round's record, never job.gate (RT-K2)"
+# Source: plan W6-1 RT-K2; design-step F-05 launch (the gate record at L is
+# the file J/round-<k>/gate-<L>.json of the highest round k holding one,
+# never job.gate); an auth hit gives SECURITY_RUNS=2 (F-05, Q1).
+rt_lsetup rt-k2-rounds "job 7 in review, round 1, at H; J/round-0/gate-H.json with no hit and J/round-1/gate-H.json with auth hit; job.gate names the round-0 record -> the review launch's route.env has SECURITY_RUNS=2 and ROUTE_CATEGORIES=auth" review
+rt_lpy "p0 = gaterec(0)
+gaterec(1, hits=('auth',))
+d = job(); d['gate'] = {'head_sha': H, 'base_sha': B, 'round': 0, 'result': 'pass', 'record': p0}
+put(os.path.join(J, 'job.json'), json.dumps(d, indent=1))"
+rt_lnext
+rt_launched issue-7-j1-review-1 "RT-K2"
+e2e_expect_equal "ROUTE_CATEGORIES=auth SECURITY_RUNS=2" "$(/usr/bin/grep -E '^(ROUTE_CATEGORIES|SECURITY_RUNS)=' "$RT_J/round-1/route.env" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')" "J/round-1/route.env"
+fi
+
+# The dispatch lines REVIEW_ROUTE_BLOCK prints for a route (design-step
+# F-08; MR-ROUTE1's form): REVIEW_MODE=self, so test-runner runs.
+RT_DISPATCH_LOW="ROUTE_STATE=ok
+DISPATCH=code-reviewer model=haiku run=1
+DISPATCH=convention-checker model=haiku run=1
+DISPATCH=test-runner model=haiku run=1
+DISPATCH=error-handler-inspector model=haiku run=1
+DISPATCH=security-reviewer model=haiku run=1
+CRITIC=off"
+RT_DISPATCH_HIGH="ROUTE_STATE=ok
+DISPATCH=code-reviewer model=opus run=1
+DISPATCH=convention-checker model=opus run=1
+DISPATCH=test-runner model=opus run=1
+DISPATCH=error-handler-inspector model=opus run=1
+DISPATCH=security-reviewer model=opus run=1
+DISPATCH=security-reviewer model=opus run=2
+DISPATCH=integration-verifier model=opus run=1
+DISPATCH=finding-critic model=opus run=1
+CRITIC=on"
+# rt_f_launch <name> <description> <low|high> — a review launch whose gate
+# record at H gives a low route (diff normal, b.txt, no hit) or a high one
+# with ui and security (diff high, web/App.tsx and b.txt, auth hit); then a
+# live lease for the review directive and the worker's variables.
+rt_f_launch() {
+  rt_lsetup "$1" "$2" review
+  if [ "$3" = high ]; then
+    rt_lpy "gaterec(1, hits=('auth',), level='high', files=('web/App.tsx', 'b.txt'))"
+  else
+    rt_lpy "gaterec(1)"
+  fi
+  rt_lnext
+  rt_launched issue-7-j1-review-1 "$1"
+  rt_lease issue-7-j1-review-1
+  rt_worker_env issue-7-j1-review-1
+}
+
+# ---------------------------------------------------------------- RT-F1
+if rt_run RT-F1; then
+_flow_test_begin "factory launch: REVIEW_ROUTE_BLOCK on the engine-written in/ files prints the dispatch the route implies (RT-F1)"
+# Source: plan W6-1 RT-F1; design-step F-05 (the low and the high route),
+# F-08 (ROUTE_STATE=ok, one DISPATCH= line per dispatch in the order of
+# MR-ROUTE1, finding-critic with MODEL_FINDING_CRITIC when CRITIC=on).
+rt_f_launch rt-f1-low "a review launch on a low route; REVIEW_ROUTE_BLOCK run with e2e_run_fence in the clone, a live lease and the worker's variables -> FACTORY_MODE=on, ROUTE_STATE=ok, the five low dispatch lines on haiku, CRITIC=off" low
+rt_in_clone e2e_run_fence "${RT_WENV[@]}" "$E2E_ACTIVE_PLUGIN/commands/review.md" '# REVIEW_ROUTE_BLOCK_BEGIN' 12
+e2e_expect_equal "0|FACTORY_MODE=on
+$RT_DISPATCH_LOW" "$E2E_RC|$E2E_OUT" "low route: exit status|stdout ($E2E_ERR)"
+rt_f_launch rt-f1-high "a review launch on a high route with ui and security; the same fence -> two security runs, the integration verifier and the finding critic, every model opus, CRITIC=on" high
+rt_in_clone e2e_run_fence "${RT_WENV[@]}" "$E2E_ACTIVE_PLUGIN/commands/review.md" '# REVIEW_ROUTE_BLOCK_BEGIN' 12
+e2e_expect_equal "0|FACTORY_MODE=on
+$RT_DISPATCH_HIGH" "$E2E_RC|$E2E_OUT" "high route: exit status|stdout ($E2E_ERR)"
+fi
+
+# ---------------------------------------------------------------- RT-F2
+if rt_run RT-F2; then
+_flow_test_begin "factory launch: /flow:review expanded by the platform stand-in in the job clone prints the high route's dispatch (RT-F2)"
+# Source: plan W6-1 RT-F2; design-step F-08 (as RT-F1's high case);
+# tests/fixtures/factory/platform/claude_platform.py (a /<plugin>:<command>
+# prompt is expanded from commands/<command>.md, each ! block run with bash
+# and its output put in the user event; claude-bang-match keeps the others
+# as text).
+rt_f_launch rt-f2-platform "a review launch on a high route with ui and security; in the clone, the worker's variables and a live lease, the platform stand-in run with --plugin-dir (the plugin under test), -p and --output-format stream-json on the prompt /flow:review 12, only the REVIEW_ROUTE_BLOCK fence run -> the user event holds ROUTE_STATE=ok and the high route's DISPATCH= and CRITIC= lines" high
+printf '%s\n' "# REVIEW_ROUTE_BLOCK_BEGIN" > "$E2E_BIN/claude-bang-match"
+RT_PLUGIN=$(cd "$E2E_ACTIVE_PLUGIN" && pwd -P)
+rt_in_clone e2e_run_bin "${RT_WENV[@]}" bin/flow-worker-mode.sh
+e2e_expect_equal "FACTORY_MODE=on" "$E2E_OUT" "flow-worker-mode.sh in the clone ($E2E_ERR)"
+(_fe_scratch_env && cd "$RT_C" && printf '/flow:review 12' | env "${RT_WENV[@]}" "$(fe_python)" "$E2E_BIN/claude_platform.py" \
+  --plugin-dir "$RT_PLUGIN" -p --output-format stream-json --verbose) > "$E2E_DIR/platform.out" 2> "$E2E_DIR/platform.err"
+e2e_expect_equal 0 "$?" "the platform stand-in's exit status ($(head -c 400 "$E2E_DIR/platform.err"))"
+"$(fe_python)" -I - "$E2E_DIR/platform.out" > "$E2E_DIR/platform.lines" <<'PY'
+import json, sys
+for line in open(sys.argv[1], encoding="utf-8"):
+    try:
+        e = json.loads(line)
+    except ValueError:
+        continue
+    if e.get("type") != "user":
+        continue
+    content = (e.get("message") or {}).get("content") or []
+    text = "".join(c.get("text", "") for c in content if isinstance(c, dict))
+    for l in text.splitlines():
+        if l.startswith(("ROUTE_STATE=", "DISPATCH=", "CRITIC=")):
+            print(l)
+    break
+PY
+e2e_expect_equal "$RT_DISPATCH_HIGH" "$(cat "$E2E_DIR/platform.lines")" "the expanded REVIEW_ROUTE_BLOCK output in the user event"
+{ printf -- '--- platform stand-in stdout\n'; cat "$E2E_DIR/platform.out"; } | fe_art
 fi
 
 # An id that names no scenario is reported in a scenario of its own, so the
