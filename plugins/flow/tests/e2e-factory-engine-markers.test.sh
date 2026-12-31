@@ -111,6 +111,31 @@
 #   - an escalated review that changed an approved spec reaching sync without
 #     a new approval (MK-V3)
 #
+# The stage's writes, the ledger writer, holds and the foreign-marker line
+# (plan W5-1, spec.md risk row "holds of marker writes" and the further rows
+# "a post after a lost answer" and "the size and token checks"), written
+# down before the code:
+#   - a post before the push, or a held marker released before the push
+#     when the push is held only under tiers.push confirm (MK-W3, MK-H6)
+#   - a marker posted twice after a lost answer, or the replay matching only
+#     its own intent id (MK-W5, MK-W9, MK-W3)
+#   - a push replayed after it landed and a later post failed (MK-W3)
+#   - the ledger's hash taken from the bytes sent (MK-W8)
+#   - a reply to an id the launch did not list, or to an id read from
+#     pr-feedback.md's text (MK-W4); a reply body built without reply_body
+#     (MK-W4b); a new list cache per reply (MK-W4)
+#   - a refused later post leaving the stage counted twice (MK-W4c, MK-W6,
+#     MK-W7)
+#   - a release that records nothing, so the replay parks again; a release
+#     recorded with no marker_posted line, or only on row 41 (MK-H1)
+#   - the push held after a marker (MK-H1, MK-H2, MK-H6)
+#   - replies never covered when there is none to post, or covered by any
+#     one sent reply (MK-H4); a marker covered only by its ledger entry
+#     (MK-H5)
+#   - an oversized rework resolution body posted (MK-W10)
+#   - two foreign_markers lines on row 31b, or one written again by rebuild
+#     (MK-S4)
+#
 # Every expected value is written out by hand from the plan line, design
 # decision (design-step F-09, F-10, F-13, F-14, F-16, F-24), spec.md line or
 # merge.md fence output named in each scenario's description; none comes
@@ -1895,10 +1920,82 @@ def review_out(did, cycle, files):
     out = os.path.join(job()['io_dir'], 'out')
     os.makedirs(out, exist_ok=True)
     for name, text in files.items():
+        os.makedirs(os.path.dirname(os.path.join(out, name)), exist_ok=True)
         with open(os.path.join(out, name), 'w', encoding='utf-8') as fh:
             fh.write(text)
     flaunch.check_review_out(P, job(), did)
     print('copies made %s' % ' '.join(sorted(os.listdir(os.path.join(J, 'review', did)))))
+# The stage's writes (plan W5-1): the world's items of PR 12, the engine's
+# among them, a stored body by id, the job's ledger, and agreement read
+# from the world.
+def wl(field):
+    return (W().get(field) or {}).get('12', [])
+def eng(field):
+    return [x for x in wl(field) if (x.get('author') or {}).get('login') == LOGIN]
+def sha(text):
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()
+def wbody(i):
+    for f in ('reviews', 'comments', 'inline'):
+        for x in wl(f):
+            if x['id'] == i:
+                return x['body']
+    return None
+def ledger(rnd=1):
+    path = os.path.join(J, 'round-%d' % rnd, 'ledger.json')
+    return json.load(open(path, encoding='utf-8')) if os.path.exists(path) else []
+def ledger_ok(rnd=1):
+    # The file validates, and each entry's id is an item of the world whose
+    # stored body hashes to the entry's sha256 (design-step F-13).
+    es = ledger(rnd)
+    return schema.validate(es, LEDGER_SCHEMA) == [] and all(
+        wbody(e['id']) is not None and sha(wbody(e['id'])) == e['sha256'] for e in es)
+def posted_match(rnd=1):
+    # One marker_posted line per ledger entry, in order, each holding the
+    # entry's fields, and the association each line names.
+    es, ps = ledger(rnd), ev('marker_posted')
+    same = len(es) == len(ps) and all(all(p.get(k) == e[k] for k in e) for e, p in zip(es, ps))
+    return same, [p.get('author_association') for p in ps]
+def agree12():
+    c, r = M.read_markers(GH, REPO, 12, os.getcwd(), None)
+    a = M.agreement(P, job(), c, r, TRUST)
+    return '%s %s %s' % (a['agree'], a['review']['reason'], a['resolution']['reason'])
+def review_result(rows='', resolved='', escalated='', prose='Resolution.', did='issue-7-j1-review-1', cycle=1):
+    # A review at H: the gate record at H and route.env of the job's round,
+    # the stage-start head H, and the engine copies of the two out files.
+    rnd = job()['round']
+    gaterec(rnd)
+    route_env(rnd)
+    start('review')
+    review_out(did, cycle, {'review-body.md': 'The review.\n<!-- FLOW_REVIEW_CYCLE:%d FINDINGS:[%s] -->\n' % (cycle, rows),
+                            'resolution-marker.md': '%s\n<!-- FLOW_RESOLUTION_CYCLE:%d RESOLVED:[%s] ESCALATED:[%s] DISPUTED:[] -->\n'
+                                                    % (prose, cycle, resolved, escalated)})
+def rework_result(resolved='', replies=None, did='issue-7-j1-rework-1', cycle=1, line=None):
+    # A rework's resolution.md and, when replies are given, replies.jsonl
+    # naming (comment id, text) pairs, each text in replies/r<id>.md.
+    start('rework')
+    line = line or '<!-- FLOW_RESOLUTION_CYCLE:%d RESOLVED:[%s] ESCALATED:[] DISPUTED:[] -->' % (cycle, resolved)
+    files = {'resolution.md': 'Fixed.\n' + line + '\n'}
+    if replies is not None:
+        files['replies.jsonl'] = ''.join(json.dumps({'comment_id': c, 'body_file': 'replies/r%d.md' % c}) + '\n'
+                                         for c, _ in replies)
+        for c, text in replies:
+            files['replies/r%d.md' % c] = text + '\n'
+    review_out(did, cycle, files)
+def launch_feedback(did='issue-7-j1-rework-1', write_ids=True):
+    # What the rework launch writes (plan W5-1, W3-2's functions):
+    # J/in-copies/pr-feedback.md and J/round-<k>/feedback-<did>.json.
+    text, ids = M.pr_feedback_text(P, job(), GH, REPO, {'list': TRUST})
+    os.makedirs(os.path.join(J, 'in-copies'), exist_ok=True)
+    with open(os.path.join(J, 'in-copies', 'pr-feedback.md'), 'w', encoding='utf-8') as fh:
+        fh.write(text)
+    if write_ids:
+        d = os.path.join(J, 'round-%d' % job()['round'])
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, 'feedback-%s.json' % did), 'w', encoding='utf-8') as fh:
+            fh.write(M.feedback_ids_text(ids))
+    print('feedback ids %s forged %s' % (ids, '### inline 88' in text))
+def replies_to():
+    return sorted(x.get('in_reply_to_id') for x in eng('inline'))
 PY
 mk_epy() { fe_py "$MK_PRE
 $MK_ENG
@@ -2038,6 +2135,10 @@ mk_stored issue-7-j1-review-1
 mk_next
 mk_epy "print('rows', rows(), job()['state'])"
 e2e_expect_line "rows 28 rework"
+# Plan W5-1 (design-step F-12, F-13): the row posts the review's pair, each
+# with a ledger entry whose sha256 is the stored body's.
+mk_epy "print('posted', len(eng('reviews')), len(eng('comments')), ledger_ok())"
+e2e_expect_line "posted 1 1 True"
 fe_art_state 7
 fi
 
@@ -2083,6 +2184,10 @@ mk_stored issue-7-j1-review-1
 mk_next
 mk_epy "print('rows', rows(), job()['state'], pending())"
 e2e_expect_line "rows 27g gate []"
+# Plan W5-1 (design-step F-12, F-13): the row posts the review's pair, each
+# with a ledger entry whose sha256 is the stored body's.
+mk_epy "print('posted', len(eng('reviews')), len(eng('comments')), ledger_ok())"
+e2e_expect_line "posted 1 1 True"
 fe_art_state 7
 fi
 
@@ -2109,6 +2214,10 @@ mk_stored issue-7-j1-review-1
 mk_next
 mk_epy "print('rows', rows(), job()['state'])"
 e2e_expect_line "rows 27g gate"
+# Plan W5-1 (design-step F-12, F-13): the row posts the review's pair, each
+# with a ledger entry whose sha256 is the stored body's.
+mk_epy "print('posted', len(eng('reviews')), len(eng('comments')), ledger_ok())"
+e2e_expect_line "posted 1 1 True"
 fe_art_state 7
 fi
 
@@ -2139,10 +2248,19 @@ jq -n '{event: "person_feedback", args: {text: "please fix F1"}, channel: "termi
 mk_next
 mk_epy "print('after 2', rows(), job()['state'])"
 e2e_expect_line "after 2 29 45 rework"
+# Plan W5-1: row 20b from rework now posts the rework's resolution marker,
+# so the rework's resolution.md has its engine copy; its cycle is 2, the
+# resolutions the ledger holds (the review's one) plus one (F-06).
+mk_epy "rework_result(cycle=2)"
+e2e_expect_line "copies made resolution.md"
 mk_stored issue-7-j1-rework-1 '{}' 3
 mk_next
 mk_epy "print('after 3', rows(), job()['state'])"
 e2e_expect_line "after 3 29 45 20b needs_spec_approval"
+# Plan W5-1 (design-step F-12, F-13): row 29 posted the review's pair and
+# row 20b the rework's resolution marker, each with its ledger entry.
+mk_epy "print('posted', len(eng('reviews')), len(eng('comments')), [(e['kind'], e['stage']) for e in ledger()], ledger_ok())"
+e2e_expect_line "posted 1 2 [('review', 'review'), ('resolution', 'review'), ('resolution', 'rework')] True"
 fe_art_state 7
 fi
 
@@ -2439,6 +2557,667 @@ mk_user 'del(.flow.factory.syncIntervalSeconds)'
 jq --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '.last_sync_at = $t' "$MK_F/state.json" > "$MK_F/state.json.t" && mv "$MK_F/state.json.t" "$MK_F/state.json"
 mk_run_once
 e2e_expect_equal 2 "$(mk_trust_lines)" "pass 3: TRUST lines in runner.log"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- the stage's writes
+# Plan W5-1 (design-step F-11, F-12, F-13, F-16 row 31b, F-17): the review
+# and rework results that reach a posting row, run with stage_writes built.
+
+# mk_fence12 — merge.md's Finding-Ledger fence against the world, for PR 12.
+mk_fence12() { e2e_run_fence "$@" "$MERGE_MD" "$MK_LEDGER_FENCE" 12; }
+# mk_inline <id> <login> <association> — a top-level inline comment of PR 12
+# with that id (the world's next id set first) by login, whose items GitHub
+# answers with that association.
+mk_inline() {
+  _fe_world "mk_inline $1" --argjson i "$1" '.next_id = $i'
+  fe_world_inline 12 "$2" "Please look at line $1."
+  fe_world_assoc "$2" "$3"
+}
+# mk_clone_commit <file> — one more commit in the job clone (a review that
+# moved the head); its sha in MK_H2, masked <H2>.
+mk_clone_commit() {
+  _fe_in_scratch sh -c 'cd "$1" && printf "%s\n" "$2" > "$2" && git add "$2" && git commit -q -m "$2"' _ "$MK_C" "$1" \
+    || _e2e_result fail "mk_clone_commit: the commit in the clone"
+  MK_H2=$(_fe_in_scratch git -C "$MK_C" rev-parse HEAD)
+  export MK_H2
+  fe_mask_text "$MK_H2" "<H2>"
+}
+# mk_confirm — a stored person_confirm naming job.pending_intent.id, as the
+# person subcommand stores it (MK-S6's form).
+MK_SEQ=20
+mk_confirm() {
+  local i
+  i=$(jq -r .pending_intent.id "$MK_J/job.json")
+  MK_SEQ=$((MK_SEQ + 1))
+  MK_CONFIRMS=$((${MK_CONFIRMS:-0} + 1))
+  jq -n --arg i "$i" '{event: "person_confirm", args: {intent: $i}, channel: "terminal",
+    caller: {pid: 4242, start: "Mon Nov 16 00:00:00 2026", ancestry: [4242, 1]},
+    facts: {unvouched_session_action: false}, raised_at: "2026-11-16T00:00:00Z"}' \
+    > "$MK_J/pending/$(printf '%020d' "$MK_SEQ")-person_confirm.json"
+}
+# mk_drive <passes> [yes|no|never] — up to <passes> next passes: before
+# each pass, a job parked in waiting_operator is confirmed unless its
+# pending intent is a push and the second argument is not yes (row 41k
+# releases those), or the argument is never; it stops after a pass that
+# leaves the job out of waiting_operator.
+# MK_WALK gains "<state>:<pending intent kind>" after each pass, and
+# MK_FIRST_ORIGIN is the bare origin's job branch read after the first pass
+# that leaves an engine review on PR 12.
+mk_drive() {
+  local max="$1" push="${2:-no}" i=0 st k
+  while [ "$i" -lt "$max" ]; do
+    st=$(jq -r .state "$MK_J/job.json")
+    k=$(jq -r '.pending_intent.kind // "none"' "$MK_J/job.json")
+    if [ "$i" -gt 0 ] && [ "$st" != waiting_operator ]; then break; fi
+    if [ "$push" != never ] && [ "$st" = waiting_operator ] && { [ "$k" != push ] || [ "$push" = yes ]; }; then
+      mk_confirm
+    fi
+    mk_next
+    i=$((i + 1))
+    MK_WALK="$MK_WALK $(jq -r '"\(.state):\(.pending_intent.kind // "none")"' "$MK_J/job.json")"
+    if [ -z "${MK_FIRST_ORIGIN:-}" ] && [ "$(jq '[.reviews["12"][]? | select(.author.login == "flow-e2e-engine")] | length' "$FE_WORLD")" -gt 0 ]; then
+      MK_FIRST_ORIGIN=$(_fe_in_scratch git --git-dir="$E2E_DIR/origin.git" rev-parse -q --verify refs/heads/feature/issue-7-x-2 || printf 'absent')
+    fi
+  done
+}
+# mk_hold_start <scenario> <description> <state> [job edits] — mk_eng with
+# the walk reset and the seam giving pending_undo_ready (rows 41 and 41k)
+# false.
+mk_hold_start() {
+  mk_eng "$1" "$2" "$3" "${4:-}"
+  MK_WALK=""; MK_FIRST_ORIGIN=""; MK_CONFIRMS=0
+  mk_seam '.unbuilt = {"*": {"pending_undo_ready": false}}'
+}
+# mk_gh_once <argument text> <knob> <JSON value> — the next gh call whose
+# arguments hold the text first sets that world knob, once: a knob that acts
+# on the next write (drop-answer-once, answer-status-once) then acts on that
+# call alone, not on an earlier write of the same pass.
+mk_gh_once() {
+  if [ ! -f "$E2E_BIN/gh-stub" ]; then
+    mv "$E2E_BIN/gh" "$E2E_BIN/gh-stub"
+    cat > "$E2E_BIN/gh" <<'SH'
+#!/bin/bash
+here=$(cd "$(dirname "$0")" && pwd)
+if [ -f "$here/mk-gh-once" ]; then
+  pat=$(sed -n 1p "$here/mk-gh-once"); knob=$(sed -n 2p "$here/mk-gh-once"); val=$(sed -n 3p "$here/mk-gh-once")
+  case "$*" in
+    *"$pat"*)
+      rm -f "$here/mk-gh-once"
+      jq --arg k "$knob" --argjson v "$val" '.knobs[$k] = $v' "$FE_WORLD" > "$FE_WORLD.mk" && mv "$FE_WORLD.mk" "$FE_WORLD" ;;
+  esac
+fi
+exec "$here/gh-stub" "$@"
+SH
+    chmod +x "$E2E_BIN/gh"
+  fi
+  printf '%s\n%s\n%s\n' "$1" "$2" "$3" > "$E2E_BIN/mk-gh-once"
+}
+MK_RES_LINE1='<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[] ESCALATED:[] DISPUTED:[] -->'
+
+# ---------------------------------------------------------------- MK-W1
+if mk_run MK-W1; then
+_flow_test_begin "factory next: a clean review at a gated head posts its review and resolution markers and records both (MK-W1)"
+# Source: plan W5-1 MK-W1; design-step F-11 (pr_review is a COMMENT review,
+# pr_comment a PR conversation comment, each with the engine marker on line
+# 1), F-12 (rows 27: the stage's writes), F-13 (the ledger entries, sha256
+# of the body GitHub returned, head_end the head pushed, a marker_posted
+# line each), F-14 (merge's fence passes on the same world), F-16
+# (agreement holds); T row 27. The job's round is 1 (mk_eng), so the
+# ledger is J/round-1/ledger.json.
+mk_eng mk-w1-clean "job 7 in review, round 1, PR 12, head H gated in round 1 (no category hit), route.env low; a stored clean review result at H -> row 27; one COMMENTED review with the engine marker first and the review cycle line last, one comment ending with the resolution cycle line; two ledger entries naming the world's ids and stored bodies, head_end H; two marker_posted lines; merge's fence LEDGER_GATE_STATE=ok; agreement holds" review
+mk_epy "review_result()"
+e2e_expect_line "copies made resolution-marker.md review-body.md"
+mk_stored issue-7-j1-review-1
+mk_next
+e2e_expect_equal 0 "$E2E_RC" "the pass's exit status ($E2E_ERR)"
+mk_epy "rv, cm = eng('reviews'), eng('comments')
+print('rows', rows(), job()['state'])
+print('reviews', len(rv), [x['state'] for x in rv], [x['body'].split('\n')[0].startswith('<!-- FLOW_FACTORY job=issue-7-j1 event=issue-7-j1-27-') for x in rv], [x['body'].split('\n')[-1] for x in rv])
+print('comments', len(cm), [x['body'].split('\n')[0].startswith('<!-- FLOW_FACTORY job=issue-7-j1 event=issue-7-j1-27-') for x in cm], [x['body'].split('\n')[-1] == os.environ['MK_RES_LINE1'] for x in cm])
+L = ledger()
+print('ledger', [e['kind'] for e in L], [e['id'] for e in L] == [x['id'] for x in rv + cm], ledger_ok(), [e['head_end'] == job()['head_sha'] for e in L])
+print('posted', posted_match())
+print('agree', agree12())"
+e2e_expect_line "rows 27 sync"
+e2e_expect_line "reviews 1 ['COMMENTED'] [True] ['<!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[] -->']"
+e2e_expect_line "comments 1 [True] [True]"
+e2e_expect_line "ledger ['review', 'resolution'] True True [True, True]"
+e2e_expect_line "posted (True, ['OWNER', 'OWNER'])"
+e2e_expect_line "agree True None None"
+mk_fence12
+e2e_expect_out "LEDGER_GATE_STATE=ok"
+e2e_expect_no_out "FINDING_LEDGER_BLOCK"
+mk_fence_read_ok
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-W2
+if mk_run MK-W2; then
+_flow_test_begin "factory next: a review with a finding posts a pair merge blocks on (MK-W2)"
+# Source: plan W5-1 MK-W2; design-step F-14 (merge's count of the posted
+# pair); merge.md's fence (FINDING_LEDGER_BLOCK: Unresolved findings);
+# T row 28.
+mk_eng mk-w2-finding "MK-W1 with finding F1 and a resolution resolving nothing -> row 28; merge's fence on the world blocks on F1 and prints neither the gh-unavailable nor the parse line" review
+mk_epy "review_result(rows='$MK_ROW1')"
+mk_stored issue-7-j1-review-1
+mk_next
+mk_epy "print('rows', rows(), job()['state'], len(eng('reviews')), len(eng('comments')), ledger_ok())"
+e2e_expect_line "rows 28 rework 1 1 True"
+mk_fence12
+e2e_expect_out "FINDING_LEDGER_BLOCK: Unresolved findings: F1"
+mk_fence_read_ok
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-W3
+if mk_run MK-W3; then
+_flow_test_begin "factory next: a review that moved the head pushes before it posts, and a replay does not push again (MK-W3)"
+# Source: plan W5-1 MK-W3; design-step F-12 step 1 (rows 26-29r push with
+# push_job_branch before any post), F-13 (head_end the head the step
+# pushed); T row 26.
+mk_eng mk-w3-push-first "job 7 in review at H; the review commits H2 on top (head moved); a stored clean review result at H2 -> row 26; the pushed line precedes the first marker_posted line, the bare origin's job branch is H2, and both ledger entries have head_end H2" review
+mk_epy "review_result()"
+mk_clone_commit c.txt
+mk_stored issue-7-j1-review-1
+mk_next
+mk_epy "t = [d['type'] for d in lines()]
+print('rows', rows(), job()['state'])
+print('order', 'pushed' in t and 'marker_posted' in t and t.index('pushed') < t.index('marker_posted'), origin() == os.environ['MK_H2'], [e['head_end'] == os.environ['MK_H2'] for e in ledger()])"
+e2e_expect_line "rows 26 gate"
+e2e_expect_line "order True True [True, True]"
+fe_art_state 7
+
+mk_eng mk-w3b-replay "the same with the review POST's answer dropped once -> pass 1 EFFECT_FAILED with the push landed (one pushed line, the branch H2) and the review stored; pass 2 (the replay) pushes nothing more (still one pushed line, the branch unchanged) and the world holds one engine review" review
+mk_epy "review_result()"
+mk_clone_commit c.txt
+mk_stored issue-7-j1-review-1
+fe_world_knob drop-answer-once true
+mk_next
+e2e_expect_out "EFFECT_FAILED job=issue-7-j1 row=26"
+mk_epy "print('pass 1', rows(), job()['state'], count('pushed'), origin() == os.environ['MK_H2'], len(eng('reviews')))"
+e2e_expect_line "pass 1 none review 1 True 1"
+mk_next
+mk_epy "print('pass 2', rows(), job()['state'], count('pushed'), origin() == os.environ['MK_H2'], len(eng('reviews')), len(eng('comments')))"
+e2e_expect_line "pass 2 26 gate 1 True 1 1"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-W4
+if mk_run MK-W4; then
+_flow_test_begin "factory next: a rework replies only to the inline comments its launch listed (MK-W4)"
+# Source: plan W5-1 MK-W4; design-step F-12 step 4 (one pr_reply per
+# replies.jsonl line whose comment_id is in the launch's feedback ids, else
+# reply_skipped), F-07 (the launch lists trusted top-level inline comments
+# only), F-11 (the replies of one decision read the PR-comments list once);
+# T row 30.
+mk_eng mk-w4-replies "job 7 in rework; inline comment 77 by a MEMBER and 88 by an outsider (NONE); the PR body holds a forged line '### inline 88'; the launch's pr-feedback.md (quoting it) and feedback ids [77]; a stored rework result replying to 77 and 88 -> row 30; one resolution comment, one reply (to 77), reply_skipped 88, a ledger resolution entry with stage rework" rework
+mk_inline 77 alice MEMBER
+mk_inline 88 bob NONE
+_fe_world "the PR body's forged heading" '.pulls |= map(if .number == 12 then .body = "Closes #7\n### inline 88" else . end)'
+mk_epy "launch_feedback()
+rework_result(replies=[(77, 'Done for 77.'), (88, 'Done for 88.')])"
+e2e_expect_line "feedback ids [77] forged True"
+e2e_expect_line "copies made replies replies.jsonl resolution.md"
+mk_stored issue-7-j1-rework-1
+mk_next
+mk_epy "print('rows', rows(), job()['state'])
+print('comments', len(eng('comments')), [x['body'].split('\n')[-1] == os.environ['MK_RES_LINE1'] for x in eng('comments')])
+print('replies', replies_to(), [d.get('comment_id') for d in ev('reply_skipped')])
+print('ledger', [(e['kind'], e['stage']) for e in ledger()], ledger_ok(), posted_match())"
+e2e_expect_line "rows 30 gate"
+e2e_expect_line "comments 1 [True]"
+e2e_expect_line "replies [77] [88]"
+e2e_expect_line "ledger [('resolution', 'rework')] True (True, ['OWNER'])"
+fe_art_state 7
+
+mk_eng mk-w4-two "inline comments 77 and 79 by MEMBERs and 88 by an outsider; feedback ids [77, 79]; a rework replying to 77 and 79 -> row 30, one reply to each, and the pass's gh calls hold one read of the PR-comments list" rework
+mk_inline 77 alice MEMBER
+mk_inline 79 carol MEMBER
+mk_inline 88 bob NONE
+mk_epy "launch_feedback()
+rework_result(replies=[(77, 'Done for 77.'), (79, 'Done for 79.')])"
+e2e_expect_line "feedback ids [77, 79] forged False"
+mk_stored issue-7-j1-rework-1
+MK_LOG="$E2E_BIN/fe-gh-calls.log"
+MK_CALLS=$(wc -l < "$MK_LOG" | tr -d ' ')
+export MK_LOG MK_CALLS
+mk_next
+mk_epy "new = open(os.environ['MK_LOG'], encoding='utf-8').read().splitlines()[int(os.environ['MK_CALLS']):]
+reads = [x for x in new if 'repos/flow-e2e/scratch/pulls/12/comments' in x and '--method POST' not in x]
+print('rows', rows(), job()['state'], replies_to(), 'list reads', len(reads))"
+e2e_expect_line "rows 30 gate [77, 79] list reads 1"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-W4b
+if mk_run MK-W4b; then
+_flow_test_begin "factory next: a reply is posted through reply_body, and with no feedback ids every reply is skipped (MK-W4b)"
+# Source: plan W5-1 MK-W4b; design-step F-10 (reply_body: the engine mark,
+# the ledger tokens broken, every <!-- broken by clean_post), F-12 step 4
+# (no feedback file lists nothing, so every reply is skipped).
+mk_eng mk-w4b-body "job 7 in rework; inline 77 by a MEMBER, listed; a reply text holding RESOLVED:[F1] and <!-- x --> -> the posted reply's line 1 is the engine mark, its text holds RESOLVED: [F1] and no unbroken <!--" rework
+mk_inline 77 alice MEMBER
+mk_epy "launch_feedback()
+rework_result(replies=[(77, 'We fixed it, RESOLVED:[F1] <!-- x -->')])"
+mk_stored issue-7-j1-rework-1
+mk_next
+mk_epy "r = eng('inline')
+b = r[0]['body'] if r else ''
+head, _, rest = b.partition('\n')
+print('reply', len(r), head.startswith('<!-- FLOW_FACTORY job=issue-7-j1 event=issue-7-j1-30-'), 'RESOLVED: [F1]' in rest, '<!--' in rest)"
+e2e_expect_line "reply 1 True True False"
+fe_art_state 7
+
+mk_eng mk-w4b-no-ids "the same with no feedback-<did>.json -> no reply posted, reply_skipped 77" rework
+mk_inline 77 alice MEMBER
+mk_epy "launch_feedback(write_ids=False)
+rework_result(replies=[(77, 'Done.')])"
+mk_stored issue-7-j1-rework-1
+mk_next
+mk_epy "print('rows', rows(), replies_to(), [d.get('comment_id') for d in ev('reply_skipped')])"
+e2e_expect_line "rows 30 [] [77]"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-W4c
+if mk_run MK-W4c; then
+_flow_test_begin "factory next: a reply to a listed comment deleted since the launch fails the stage once, after the resolution marker (MK-W4c)"
+# Source: plan W5-1 MK-W4c; design-step F-11 (a 4xx on a marker kind is
+# StageFails marker_write_refused <status>; the 404 of a deleted listed
+# comment is the stated residual), F-12 (the stored result is replaced, row
+# 39 counts one attempt); T rows 30, 39.
+mk_eng mk-w4c-deleted "job 7 in rework; inline 77 by a MEMBER, listed by the launch, then deleted; a rework replying to 77 -> stage_result_replaced with marker_write_refused 404, the resolution comment on the PR and in the ledger; the next pass row 39, attempt 1" rework
+mk_inline 77 alice MEMBER
+mk_epy "launch_feedback()
+rework_result(replies=[(77, 'Done.')])"
+fe_world_delete inline 77
+mk_stored issue-7-j1-rework-1
+mk_next
+mk_epy "print('pass 1', [d.get('detail') for d in ev('stage_result_replaced')], len(eng('comments')), [e['kind'] for e in ledger()], ledger_ok())"
+e2e_expect_line "pass 1 ['marker_write_refused 404'] 1 ['resolution'] True"
+mk_next
+mk_epy "print('pass 2', rows(), job()['state'], job()['attempt'])"
+e2e_expect_line "pass 2 39 rework 1"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-W10
+if mk_run MK-W10; then
+_flow_test_begin "factory next: a rework resolution whose cycle line leaves no room fails after the push and before any post (MK-W10)"
+# Source: plan W5-1 MK-W10; design-step F-10 (marker_too_large when the
+# cycle line leaves no room under 65,536 - 200 - 2), F-12 step 0 (the first
+# check of a rework's resolution body, after row 30's push); spec.md
+# further row "the size and token checks". Bound: a cycle line of 65,400
+# characters is over 65,334 and its file under read_text_out's 65,536
+# bytes.
+mk_eng mk-w10-too-large "job 7 in rework; a stored rework result whose resolution cycle line is 65,400 characters -> stage_result_replaced with marker_too_large, no PR comment, no reply, no ledger entry; the bare origin's job branch is the result head H (row 30's push landed)" rework
+mk_inline 77 alice MEMBER
+mk_epy "cyc = '<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[%s] ESCALATED:[] DISPUTED:[] -->'
+line = cyc % ('F' + 'a' * (65400 - len(cyc % '') - 1))
+print('line', len(line))
+launch_feedback()
+rework_result(line=line, replies=[(77, 'Done.')])"
+e2e_expect_line "line 65400"
+mk_stored issue-7-j1-rework-1
+mk_next
+mk_epy "print('result', [d.get('detail') for d in ev('stage_result_replaced')], len(eng('comments')), replies_to(), ledger(), origin() == H)"
+e2e_expect_line "result ['marker_too_large'] 0 [] [] True"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-W8
+if mk_run MK-W8; then
+_flow_test_begin "factory next: the ledger hashes the body GitHub returned, not the bytes sent (MK-W8)"
+# Source: plan W5-1 MK-W8; design-step F-13 (sha256 of the body GitHub
+# returned, never the bytes sent), F-11 (a POST answer whose body differs is
+# accepted), F-16 (agreement holds); spec.md further row "a post after a
+# lost answer" (d).
+mk_eng mk-w8-changed "MK-W1 with the world storing and returning the review body one byte changed -> row 27; the stored body differs from the bytes sent; the ledger's review sha256 is the stored body's; agreement holds" review
+mk_epy "review_result()"
+mk_stored issue-7-j1-review-1
+fe_world_knob store-body-changed-once true
+mk_next
+mk_epy "sent = [p['body'] for p in W().get('posts', []) if p['path'].endswith('/pulls/12/reviews')]
+print('rows', rows(), job()['state'])
+print('changed', len(sent) == 1 and sent[0] != eng('reviews')[0]['body'], ledger_ok(), agree12())"
+e2e_expect_line "rows 27 sync"
+e2e_expect_line "changed True True True None None"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-W5
+if mk_run MK-W5; then
+_flow_test_begin "factory next: a review posted with its answer lost is adopted on the replay, never posted twice (MK-W5)"
+# Source: plan W5-1 MK-W5; design-step F-11 (look-first adopts a post of
+# the same kind, directive and marker, the replay's intent id being new),
+# F-12 (EFFECT_FAILED, the result kept, its lease revoked_holding_result),
+# F-06 (MARKER_CYCLE is the ledger's review count plus one); spec.md
+# further row "a post after a lost answer" (a).
+mk_eng mk-w5-lost "MK-W1 with the review POST's answer dropped once -> pass 1 EFFECT_FAILED, the lease revoked_holding_result; pass 2 row 27, one engine review, one ledger review entry, review_context_text MARKER_CYCLE=2, agreement holds" review
+mk_epy "review_result()"
+mk_stored issue-7-j1-review-1
+fe_world_knob drop-answer-once true
+mk_next
+e2e_expect_out "EFFECT_FAILED job=issue-7-j1 row=27"
+mk_epy "l = json.load(open(os.path.join(J, 'directives', 'issue-7-j1-review-1.lease.json')))
+print('pass 1', rows(), len(eng('reviews')), l.get('revoked_holding_result'))"
+e2e_expect_line "pass 1 none 1 review"
+mk_next
+mk_epy "print('pass 2', rows(), job()['state'], len(eng('reviews')), [e['kind'] for e in ledger()], ledger_ok())
+print('cycle', 'MARKER_CYCLE=2' in M.review_context_text(P, job()).split('\n'), agree12())"
+e2e_expect_line "pass 2 27 sync 1 ['review', 'resolution'] True"
+e2e_expect_line "cycle True True None None"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-W6
+if mk_run MK-W6; then
+_flow_test_begin "factory next: a 422 on the review POST fails the stage once (MK-W6)"
+# Source: plan W5-1 MK-W6; design-step F-11 (a 4xx other than 408 and 429
+# is StageFails marker_write_refused <status>), F-12 (the stored result is
+# replaced; row 39 counts one attempt); T row 39.
+mk_eng mk-w6-refused "MK-W1 with the review POST answered 422 once -> stage_result_replaced with marker_write_refused 422, no comment posted; the next pass row 39, attempt 1" review
+mk_epy "review_result()"
+mk_stored issue-7-j1-review-1
+fe_world_knob answer-status-once 422
+mk_next
+mk_epy "print('pass 1', [d.get('detail') for d in ev('stage_result_replaced')], len(eng('reviews')), len(eng('comments')))"
+e2e_expect_line "pass 1 ['marker_write_refused 422'] 0 0"
+mk_next
+mk_epy "print('pass 2', rows(), job()['state'], job()['attempt'])"
+e2e_expect_line "pass 2 39 review 1"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-W7
+if mk_run MK-W7; then
+_flow_test_begin "factory next: a refused resolution POST leaves the review posted, and the next review's pair is the ledger's latest (MK-W7)"
+# Source: plan W5-1 MK-W7; design-step F-12 ("What a refusal of a later
+# post leaves"), F-14 (latest_pair: the last entry of each kind).
+mk_eng mk-w7-later "MK-W1 with the resolution POST answered 422 once -> stage_result_replaced marker_write_refused 422, the review in the world and the ledger; row 39; then a second stored review result (cycle 2) -> row 27, a new pair the ledger's latest entries name" review
+mk_epy "review_result()"
+mk_stored issue-7-j1-review-1
+mk_gh_once 'issues/12/comments -F' answer-status-once 422
+mk_next
+mk_epy "print('pass 1', [d.get('detail') for d in ev('stage_result_replaced')], len(eng('reviews')), len(eng('comments')), [e['kind'] for e in ledger()])"
+e2e_expect_line "pass 1 ['marker_write_refused 422'] 1 0 ['review']"
+mk_next
+mk_epy "print('pass 2', rows())"
+e2e_expect_line "pass 2 39"
+mk_epy "review_result(did='issue-7-j1-review-2', cycle=2)"
+mk_stored issue-7-j1-review-2 '{}' 5
+mk_next
+mk_epy "rv, cm = eng('reviews'), eng('comments')
+r, s = M.latest_pair(ledger())
+print('pass 3', rows(), len(rv), len(cm), [e['kind'] for e in ledger()], r['id'] == rv[-1]['id'], s['id'] == cm[-1]['id'], r['directive'], ledger_ok())"
+e2e_expect_line "pass 3 39 27 2 1 ['review', 'review', 'resolution'] True True issue-7-j1-review-2 True"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-W9
+if mk_run MK-W9; then
+_flow_test_begin "factory next: a resolution posted with its answer lost is adopted on the replay, and the review is not posted again (MK-W9)"
+# Source: plan W5-1 MK-W9; design-step F-12 (the ledger skips what was
+# posted, look-first finds a post whose answer was lost), F-11.
+mk_eng mk-w9-lost-resolution "MK-W1 with the resolution POST's answer dropped once -> pass 1 EFFECT_FAILED, one review and one comment stored, the ledger's review entry; pass 2 row 27, still one review and one comment, two ledger entries and two marker_posted lines" review
+mk_epy "review_result()"
+mk_stored issue-7-j1-review-1
+mk_gh_once 'issues/12/comments -F' drop-answer-once true
+mk_next
+e2e_expect_out "EFFECT_FAILED job=issue-7-j1 row=27"
+mk_epy "print('pass 1', len(eng('reviews')), len(eng('comments')), [e['kind'] for e in ledger()])"
+e2e_expect_line "pass 1 1 1 ['review']"
+mk_next
+mk_epy "print('pass 2', rows(), job()['state'], len(eng('reviews')), len(eng('comments')), [e['kind'] for e in ledger()], ledger_ok(), posted_match())"
+e2e_expect_line "pass 2 27 sync 1 1 ['review', 'resolution'] True (True, ['OWNER', 'OWNER'])"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-S4
+# mk_s4_pair — the engine's review and resolution markers on PR 12 and the
+# ledger round-1 entries naming them, so agreement holds before the change.
+read -r -d '' MK_S4_PAIR <<'PY' || true
+def pair_entry(kind, i):
+    return {'kind': kind, 'stage': 'review', 'round': 1, 'directive': 'issue-7-j1-review-1',
+            'intent': 'issue-7-j1-27-%d' % i, 'id': i, 'head_end': H, 'sha256': sha(wbody(i)), 'cycle': 1,
+            'findings': [], 'resolved': [], 'escalated': [], 'disputed': [], 'route': rte() if kind == 'review' else None}
+led(1, pair_entry('review', int(os.environ['MK_R'])), pair_entry('resolution', int(os.environ['MK_S'])))
+print('agree before', agree12())
+PY
+mk_s4_setup() {
+  mk_eng "$1" "$2" sync "d['gate'] = None"
+  mk_seam '.unbuilt = {"*": {"base_moved": false, "conflict_protected": false, "merge_conflict": false}}'
+  fe_world_review 12 flow-e2e-engine "$MK_REV_CLEAN"
+  MK_R=$FE_WORLD_LAST_ID
+  fe_world_pr_comment 12 flow-e2e-engine "$MK_RES_CLEAN"
+  MK_S=$FE_WORLD_LAST_ID
+  export MK_R MK_S
+  mk_epy "$MK_S4_PAIR"
+  e2e_expect_line "ledger round-1 valid True"
+  e2e_expect_line "agree before True None None"
+}
+# mk_s4_rebuild — rebuild 7 from a person's terminal (PS1's method), then
+# the count of foreign_markers lines.
+mk_s4_rebuild() {
+  fe_person_terminal issue-7-j1 "$E2E_ACTIVE_PLUGIN/bin/flow-factory.sh" rebuild 7
+  e2e_expect_equal 0 "$E2E_RC" "rebuild exit status"
+  mk_epy "print('after rebuild', count('foreign_markers'))"
+  e2e_expect_line "after rebuild 1"
+}
+
+if mk_run MK-S4; then
+_flow_test_begin "factory next: row 31b lists the foreign markers in one line, which rebuild never writes again (MK-S4)"
+# Source: plan W5-1 MK-S4 and its exact line form; design-step F-16 (row
+# 31b's foreign_markers line: one writer, the last caller-side step, never
+# the reason job handler that rebuild runs again); T row 31b.
+mk_s4_setup mk-s4-foreign "job 7 in sync with the engine's pair on PR 12 and in the ledger; a MEMBER's resolution marker after the engine's; a stored sync result (1g facts seamed) -> row 31b, needs_human marker_disagreement, one foreign_markers line: review null, resolution {id, login alice, association MEMBER, reason foreign}; rebuild 7 -> still one line"
+fe_world_pr_comment 12 alice "$MK_RES_LINE1"
+MK_A=$FE_WORLD_LAST_ID
+export MK_A
+fe_world_assoc alice MEMBER
+mk_stored issue-7-j1-sync-1
+mk_next
+mk_epy "fm = ev('foreign_markers')
+print('rows', rows(), job()['state'], job()['reason'])
+print('lines', len(fm), [list(d)[:6] for d in fm])
+print('kinds', [(d['review'], d['resolution']) for d in fm] == [(None, {'id': int(os.environ['MK_A']), 'login': 'alice', 'association': 'MEMBER', 'reason': 'foreign'})])"
+e2e_expect_line "rows 31b needs_human marker_disagreement"
+e2e_expect_line "lines 1 [['type', 'job', 'time', 'pass', 'review', 'resolution']]"
+e2e_expect_line "kinds True"
+mk_s4_rebuild
+fe_art_state 7
+
+mk_s4_setup mk-s4b-edited "the same pair with the engine's review body edited after it was recorded -> row 31b, one foreign_markers line whose review reason is edited and resolution null; rebuild 7 -> still one line"
+fe_world_patch review "$MK_R" "$MK_REV_CLEAN
+An edit by a maintainer."
+mk_stored issue-7-j1-sync-1
+mk_next
+mk_epy "fm = ev('foreign_markers')
+print('rows', rows(), job()['state'])
+print('kinds', [((d['review'] or {}).get('reason'), (d['review'] or {}).get('id') == int(os.environ['MK_R']), d['resolution']) for d in fm])"
+e2e_expect_line "rows 31b needs_human"
+e2e_expect_line "kinds [('edited', True, None)]"
+mk_s4_rebuild
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-H1
+if mk_run MK-H1; then
+_flow_test_begin "factory next: under a confirm-tier marker the push is held first, then each marker, each recorded once (MK-H1)"
+# Source: plan W5-1 MK-H1; design-step F-17 (rows listing push in writes
+# hold the push first whatever tiers.push resolves to; row 41k releases it
+# with no confirm; then the first confirm-tier marker; a release records the
+# ledger entry and the marker_posted line through record_marker); spec.md
+# risk row "holds of marker writes"; T rows 40, 41, 41k, 27.
+mk_hold_start mk-h1-holds "tiers.issueUpdate confirm, tiers.push journal; MK-W1's clean review -> pending intents push (released by 41k with no confirm), pr_review, pr_comment, then row 27 to sync; two confirms; one pushed line naming the held push; two ledger entries matching the world; two marker_posted lines with association OWNER" review
+mk_user '.tiers.issueUpdate = "confirm"'
+mk_epy "review_result()"
+mk_stored issue-7-j1-review-1
+mk_drive 8
+mk_epy "held = [d['id'] for d in ev('push_held')]
+print('pushed', len(held), len([d for d in ev('pushed') if d.get('intent') in held]))
+print('ledger', [e['kind'] for e in ledger()], ledger_ok(), posted_match())
+print('world', len(eng('reviews')), len(eng('comments')))"
+e2e_expect_equal " waiting_operator:push waiting_operator:pr_review waiting_operator:pr_comment sync:none" "$MK_WALK" "the walk of holds"
+e2e_expect_equal 2 "$MK_CONFIRMS" "confirms"
+e2e_expect_line "pushed 1 1"
+e2e_expect_line "ledger ['review', 'resolution'] True (True, ['OWNER', 'OWNER'])"
+e2e_expect_line "world 1 1"
+fe_art_state 7
+
+mk_hold_start mk-h1-41k "the same until the review marker is held, then tiers.issueUpdate autonomous and passes with no confirm -> row 41k releases the review marker, its ledger entry and marker_posted line written before the replay's row 27, whose stage_writes posts the resolution marker unheld; one review POST in the gh call log" review
+mk_user '.tiers.issueUpdate = "confirm"'
+mk_epy "review_result()"
+mk_stored issue-7-j1-review-1
+mk_drive 2
+e2e_expect_equal " waiting_operator:push waiting_operator:pr_review" "$MK_WALK" "the walk to the review hold"
+mk_user '.tiers.issueUpdate = "autonomous"'
+mk_drive 3 never
+mk_epy "L = lines()
+t41k = [i for i, d in enumerate(L) if d.get('type') == 'transition' and d.get('row') == '41k']
+mp = [i for i, d in enumerate(L) if d.get('type') == 'marker_posted' and d.get('kind') == 'review']
+print('order', len(t41k), len(mp) == 1 and mp[0] < t41k[-1])
+print('rows', rows(), job()['state'])
+print('ledger', [e['kind'] for e in ledger()], ledger_ok(), posted_match(), len(eng('reviews')), len(eng('comments')))"
+e2e_expect_line "order 2 True"
+e2e_expect_line "rows 40 41k 40 41k 27 sync"
+e2e_expect_line "ledger ['review', 'resolution'] True (True, ['OWNER', 'OWNER']) 1 1"
+e2e_expect_equal 1 "$(/usr/bin/grep -c -- '--method POST repos/flow-e2e/scratch/pulls/12/reviews' "$E2E_BIN/fe-gh-calls.log")" "review POSTs in the gh call log"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-H2
+if mk_run MK-H2; then
+_flow_test_begin "factory next: with push and issueUpdate confirm, a head-moved review holds push, review, resolution in that order (MK-H2)"
+# Source: plan W5-1 MK-H2; design-step F-17; T rows 40, 41, 26.
+mk_hold_start mk-h2-order "tiers.push and tiers.issueUpdate confirm; a review that moved the head to H2 -> holds push, pr_review, pr_comment, three confirms, then row 26 to gate" review
+mk_user '.tiers.issueUpdate = "confirm" | .tiers.push = "confirm"'
+mk_epy "review_result()"
+mk_clone_commit c.txt
+mk_stored issue-7-j1-review-1
+mk_drive 8 yes
+mk_epy "print('rows', rows(), origin() == os.environ['MK_H2'], len(eng('reviews')), len(eng('comments')))"
+e2e_expect_equal " waiting_operator:push waiting_operator:pr_review waiting_operator:pr_comment gate:none" "$MK_WALK" "the walk of holds"
+e2e_expect_equal 3 "$MK_CONFIRMS" "confirms"
+e2e_expect_line "rows 40 41 40 41 40 41 26 True 1 1"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-H3
+if mk_run MK-H3; then
+_flow_test_begin "factory next: a rework under a confirm-tier issueUpdate holds push, resolution, then its one reply, and applies once (MK-H3)"
+# Source: plan W5-1 MK-H3; design-step F-17 (replies: the listed replies
+# step 4 would post); T rows 40, 41, 41k, 30.
+mk_hold_start mk-h3-reply "tiers.issueUpdate confirm; a rework with one listed reply (77) -> holds push (41k), pr_comment, pr_reply; two confirms; row 30 once; no pending intent left" rework
+mk_user '.tiers.issueUpdate = "confirm"'
+mk_inline 77 alice MEMBER
+mk_epy "launch_feedback()
+rework_result(replies=[(77, 'Done.')])"
+mk_stored issue-7-j1-rework-1
+mk_drive 8
+mk_epy "print('rows', rows(), replies_to(), len(eng('comments')))"
+e2e_expect_equal " waiting_operator:push waiting_operator:pr_comment waiting_operator:pr_reply gate:none" "$MK_WALK" "the walk of holds"
+e2e_expect_equal 2 "$MK_CONFIRMS" "confirms"
+e2e_expect_line "rows 40 41k 40 41 40 41 30 [77] 1"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-H4
+if mk_run MK-H4; then
+_flow_test_begin "factory next: replies with nothing to post are covered, and each listed reply waits for its own confirm (MK-H4)"
+# Source: plan W5-1 MK-H4; design-step F-17 (the write kind replies is
+# covered when the set step 4 would post is empty, or when every member has
+# a sent pr_reply); spec.md risk row "holds of marker writes"; T row 30.
+mk_hold_start mk-h4a-none "(a) tiers.issueUpdate confirm; a rework with no replies.jsonl -> holds push (41k), pr_comment; one confirm; row 30; no pending intent" rework
+mk_user '.tiers.issueUpdate = "confirm"'
+mk_epy "launch_feedback()
+rework_result()"
+mk_stored issue-7-j1-rework-1
+mk_drive 8
+mk_epy "print('rows', rows(), job().get('pending_intent'))"
+e2e_expect_equal " waiting_operator:push waiting_operator:pr_comment gate:none" "$MK_WALK" "(a) the walk of holds"
+e2e_expect_equal 1 "$MK_CONFIRMS" "(a) confirms"
+e2e_expect_line "rows 40 41k 40 41 30 None"
+fe_art_state 7
+
+mk_hold_start mk-h4b-unlisted "(b) the same with one reply naming 88, an outsider's comment the launch did not list -> holds push (41k), pr_comment; one confirm; row 30; no reply posted" rework
+mk_user '.tiers.issueUpdate = "confirm"'
+mk_inline 88 bob NONE
+mk_epy "launch_feedback()
+rework_result(replies=[(88, 'Done.')])"
+mk_stored issue-7-j1-rework-1
+mk_drive 8
+mk_epy "print('rows', rows(), job().get('pending_intent'), replies_to())"
+e2e_expect_equal " waiting_operator:push waiting_operator:pr_comment gate:none" "$MK_WALK" "(b) the walk of holds"
+e2e_expect_equal 1 "$MK_CONFIRMS" "(b) confirms"
+e2e_expect_line "rows 40 41k 40 41 30 None []"
+fe_art_state 7
+
+mk_hold_start mk-h4c-two "(c) two listed replies (77, 79) -> holds push (41k), pr_comment, pr_reply, pr_reply; after the second confirm only 77 has a reply; three confirms; row 30 once" rework
+mk_user '.tiers.issueUpdate = "confirm"'
+mk_inline 77 alice MEMBER
+mk_inline 79 carol MEMBER
+mk_epy "launch_feedback()
+rework_result(replies=[(77, 'Done 77.'), (79, 'Done 79.')])"
+mk_stored issue-7-j1-rework-1
+mk_drive 4
+mk_epy "print('after two confirms', replies_to())"
+e2e_expect_line "after two confirms [77]"
+mk_drive 8
+mk_epy "print('rows', rows(), replies_to())"
+e2e_expect_equal " waiting_operator:push waiting_operator:pr_comment waiting_operator:pr_reply waiting_operator:pr_reply gate:none" "$MK_WALK" "(c) the walk of holds"
+e2e_expect_equal 3 "$MK_CONFIRMS" "(c) confirms"
+e2e_expect_line "rows 40 41k 40 41 40 41 40 41 30 [77, 79]"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-H5
+if mk_run MK-H5; then
+_flow_test_begin "factory next: a released review whose ledger write was lost is not held again, and is adopted (MK-H5)"
+# Source: plan W5-1 MK-H5; design-step F-17 (a marker kind is covered by
+# its ledger entry or by a sent item of that kind, directive and marker),
+# F-11 (look-first adopts it), F-13 (record_marker writes the entry and
+# then the line, so a crash between post and record leaves neither).
+mk_hold_start mk-h5-lost-record "tiers.issueUpdate confirm; MK-W1's review: push (41k), pr_review, a confirm posts it, the replay holds pr_comment; then the review's ledger entry and marker_posted line removed; a confirm -> row 41 posts the resolution, the replay takes row 27 with no second review hold, adopts the posted review; one engine review; one marker_posted line per ledger entry" review
+mk_user '.tiers.issueUpdate = "confirm"'
+mk_epy "review_result()"
+mk_stored issue-7-j1-review-1
+mk_drive 3
+e2e_expect_equal " waiting_operator:push waiting_operator:pr_review waiting_operator:pr_comment" "$MK_WALK" "the walk to the resolution hold"
+mk_epy "es = [e for e in ledger() if e['kind'] != 'review']
+with open(os.path.join(J, 'round-1', 'ledger.json'), 'w', encoding='utf-8') as fh:
+    fh.write(M.ledger_text(es))
+keep = [x for x in open(os.path.join(J, 'events.jsonl'), encoding='utf-8').read().splitlines()
+        if not (json.loads(x).get('type') == 'marker_posted' and json.loads(x).get('kind') == 'review')]
+with open(os.path.join(J, 'events.jsonl'), 'w', encoding='utf-8') as fh:
+    fh.write(''.join(x + '\n' for x in keep))
+print('removed', ledger(), count('marker_posted'), count('write_recorded') > 0)"
+e2e_expect_line "removed [] 0 True"
+mk_drive 8
+mk_epy "print('rows', rows(), job()['state'], len(eng('reviews')), sorted(e['kind'] for e in ledger()), ledger_ok(), posted_match())"
+e2e_expect_equal " waiting_operator:push waiting_operator:pr_review waiting_operator:pr_comment sync:none" "$MK_WALK" "the walk of holds"
+e2e_expect_line "rows 40 41k 40 41 40 41 27 sync 1 ['resolution', 'review'] True (True, ['OWNER', 'OWNER'])"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-H6
+if mk_run MK-H6; then
+_flow_test_begin "factory next: under an autonomous push the head-moved review's push still lands before the first marker (MK-H6)"
+# Source: plan W5-1 MK-H6; design-step F-17 (the push is held first
+# whatever tiers.push resolves to, so a marker released by row 41 never
+# names a head the remote lacks), F-12; spec.md risk row "holds of marker
+# writes"; T rows 40, 41k, 41, 26.
+mk_hold_start mk-h6-push-first "tiers.issueUpdate confirm, tiers.push autonomous; a review that moved the head to H2 -> the first pending intent is the push, released by 41k; when the world first holds an engine review the bare origin's job branch is already H2; after two confirms row 26" review
+mk_user '.tiers.issueUpdate = "confirm" | .tiers.push = "autonomous"'
+mk_epy "review_result()"
+mk_clone_commit c.txt
+mk_stored issue-7-j1-review-1
+mk_drive 8
+e2e_expect_equal " waiting_operator:push waiting_operator:pr_review waiting_operator:pr_comment gate:none" "$MK_WALK" "the walk of holds"
+e2e_expect_equal "$MK_H2" "$MK_FIRST_ORIGIN" "the origin's job branch when the first engine review appeared"
+mk_epy "print('rows', rows())"
+e2e_expect_line "rows 40 41k 40 41 40 41 26"
 fe_art_state 7
 fi
 
