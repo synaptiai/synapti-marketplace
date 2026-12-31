@@ -3657,16 +3657,19 @@ _flow_test_begin "factory wait: a ready job's marker change wakes wait; a lastin
 # the start baseline, its sync_seen, at its first later read) and F-15
 # (Pass.trust() prints and writes nothing; only next records it); plan 1c
 # B16 (WOKE github_change job=<key>, WAIT_TIMEOUT max_seconds=<n>).
-mk_ready mk-s9-wait "job 7 in ready with the engine's pair; a next pass stores sync_seen; wait --max-seconds 10 with nothing changed -> WAIT_TIMEOUT, no TRUST line, trust-resolved.json's bytes as next left them; the engine's resolution then edited -> wait wakes with WOKE github_change job=issue-7-j1" pair
+mk_ready mk-s9-wait "job 7 in ready with the engine's pair; a next pass stores sync_seen; wait --max-seconds 10 with nothing changed and trust-resolved.json removed -> WAIT_TIMEOUT, no TRUST line, trust-resolved.json not written again; the engine's resolution then edited -> wait wakes with WOKE github_change job=issue-7-j1" pair
 mk_ready_seam
 mk_pass "pass 1" changed
-MK_TR=$(_e2e_sha256 "$MK_F/trust-resolved.json")
+# next recorded the lookup in F/trust-resolved.json; with the file taken
+# away, a wait that recorded the lookup would write it again.
+e2e_expect_equal present "$([ -f "$MK_F/trust-resolved.json" ] && echo present || echo absent)" "pass 1: trust-resolved.json"
+rm -f "$MK_F/trust-resolved.json"
 fe_e "$MK_FIX" wait --max-seconds 10
 e2e_expect_equal "0 WAIT_TIMEOUT max_seconds=10" "$E2E_RC $(printf '%s\n' "$E2E_OUT" | tail -n 1)" "no change: wait's exit status and last line ($E2E_ERR)"
 e2e_expect_no_out "WOKE"
 e2e_expect_no_out "TRUST"
 e2e_expect_err_lacks "TRUST"
-e2e_expect_equal "$MK_TR" "$(_e2e_sha256 "$MK_F/trust-resolved.json")" "no change: trust-resolved.json's bytes"
+e2e_expect_equal absent "$([ -f "$MK_F/trust-resolved.json" ] && echo present || echo absent)" "no change: trust-resolved.json after wait"
 mk_epy "gh('api', '--method', 'PATCH', 'repos/flow-e2e/scratch/issues/comments/$(mk_sid)', '-f', 'body=<!-- FLOW_FACTORY job=issue-7-j1 event=issue-7-j1-27-2 -->\nResolved in another way.\n<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[] ESCALATED:[] DISPUTED:[] -->')"
 e2e_expect_line "gh PATCH exit 0"
 fe_e "$MK_FIX" wait --max-seconds 10
