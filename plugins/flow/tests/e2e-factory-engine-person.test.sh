@@ -96,9 +96,26 @@
 #        character in the line, here or in --json's status_lines); or
 #        cleans the CHECKOUT_UNWRITABLE line only, leaving the other clone
 #        lines raw in --json's status_lines (PS-NUTF2)
+#   PS-MT status's marker trust lines and marker read state (#359 plan W5-2,
+#        design-step F-15, F-16): status makes a network call; prints only
+#        its own lookup as if it were the engine's, or reads the engine's
+#        record from runner.log text instead of F/trust-resolved.json;
+#        resolves the list in the job clone instead of the main checkout;
+#        prints the trust lines in --brief or --jobs-only (PS9, PS11 and
+#        PS12 pin those); crashes, or prints nothing, when the trust block
+#        cannot run, instead of a warning; prints merge's default case (no
+#        install, no source) as a failure, or a missing value as an empty
+#        one; prints the high-risk warning in only one of the default and
+#        --json outputs; misses the engine marker's association or its
+#        off-the-list warning; prints MARKER_READ_FAILED for a job not in
+#        ready, after a marker_read_ok line, or from a read line older than
+#        the job's last move into ready, or takes since from the newest
+#        failure or the time status runs; misses a foreign marker's id,
+#        login, association, reason or the two exits, or prints a line for
+#        a kind that agrees
 #
 # PS_ONLY=<id> or "<id> <id> ..." (PS1 ... PS19, PS-GW1 ... PS-GW5, PS-NUTF1,
-# PS-NUTF2)
+# PS-NUTF2, PS-MT1 ... PS-MT6, PS-MT9, PS-MT10)
 # runs only those scenarios.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
@@ -2281,6 +2298,262 @@ e2e_expect_equal "NESTED_REPOSITORY job=issue-13-j1 path=sub\\x1b[2Kx" \
   "$(ps_jq "$E2E_DIR/status.json" '.status_lines[] | select(startswith("NESTED_REPOSITORY "))')" "--json status_lines: the NESTED_REPOSITORY line"
 e2e_expect_equal "GIT_FAILED job=issue-14-j1 git ls-files exited 1: bad\\x1b[2Kname" \
   "$(ps_jq "$E2E_DIR/status.json" '.status_lines[] | select(startswith("GIT_FAILED "))')" "--json status_lines: the GIT_FAILED line"
+fi
+
+# ---------------------------------------------------------------- PS-MT
+# ps_mt_seed <scenario> <description> — fe_new, ps_seed and a user settings
+# file (fe_enable), so the trust block finds one; sets PS_INSTALL (the plugin
+# root of the flow-factory.sh run, as a physical path) and PS_TOP (the main
+# checkout's top, as git names it).
+ps_mt_seed() {
+  fe_new "$1"
+  e2e_describe "$2"
+  ps_seed
+  fe_enable
+  PS_INSTALL=$(cd "$E2E_ACTIVE_PLUGIN" && pwd -P)
+  PS_TOP=$(cd "$E2E_REPO" && pwd -P)
+}
+# ps_mt_project <json list> — the main checkout's .claude/settings.flow.json
+# naming that list as merge.markerTrust.allowedAssociations.
+ps_mt_project() {
+  mkdir -p "$E2E_REPO/.claude"
+  jq -nc --argjson l "$1" '{merge: {markerTrust: {allowedAssociations: $l}}}' > "$E2E_REPO/.claude/settings.flow.json"
+  printf 'main checkout .claude/settings.flow.json: markerTrust %s\n' "$1" | _e2e_art
+}
+# ps_mt_status_lines <label> — status --json's status_lines, one per line.
+ps_mt_json_lines() {
+  printf '%s' "$E2E_OUT" > "$E2E_DIR/status-$1.json"
+  jq -r '.status_lines[]' "$E2E_DIR/status-$1.json" 2>/dev/null
+}
+
+if ps_run PS-MT1; then
+_flow_test_begin "person: status prints the engine's trust lookup and its own, from the main checkout, with no network call (PS-MT1)"
+# Source: plan W5-2 PS-MT1; design-step F-15 ("TRUST by=engine none" when
+# the engine has made no lookup; status runs trust_list itself in the main
+# checkout, from its own install, local files only; never from the job
+# clone); merge.md:285-286 and :307 (the project file is read before the
+# user file, so it is the source); spec.md "No network call added".
+ps_mt_seed ps-mt1-trust-lines "a user settings file, a project .claude/settings.flow.json listing [OWNER, MEMBER], job 7 in review whose clone holds a settings file listing [NONE], no F/trust-resolved.json -> TRUST by=engine none, TRUST by=status naming the install, the user file and the project file with [OWNER, MEMBER], no differs warning, no gh call but --version"
+ps_mt_project '["OWNER","MEMBER"]'
+fe_job 7 review
+fe_job_clone 7
+PS_C=$(ps_jq "$PS_J/job.json" .worktree)
+mkdir -p "$PS_C/.claude"
+printf '%s\n' '{"merge":{"markerTrust":{"allowedAssociations":["NONE"]}},"flow":{"factory":{"enabled":true}}}' > "$PS_C/.claude/settings.flow.json"
+printf '%s\n' '{"merge":{"markerTrust":{"allowedAssociations":["NONE"]}}}' > "$PS_C/.claude/settings.flow.local.json"
+: > "$E2E_BIN/fe-gh-calls.log"
+e2e_run_bin bin/flow-factory.sh status
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_line "TRUST by=engine none"
+e2e_expect_line "TRUST by=status install=$PS_INSTALL user_settings=$E2E_HOME/.claude/settings.flow.json source=$PS_TOP/.claude/settings.flow.json list=[\"OWNER\",\"MEMBER\"]"
+e2e_expect_no_out "marker_trust_differs"
+e2e_expect_no_out "marker_trust_unavailable"
+e2e_expect_no_out "NONE"
+# The staleness lines already run gh --version (a local call); nothing else.
+e2e_expect_equal "" "$(/usr/bin/grep -v '^--version$' "$E2E_BIN/fe-gh-calls.log" 2>/dev/null)" "gh calls other than --version"
+fi
+
+if ps_run PS-MT2; then
+_flow_test_begin "person: merge's high-risk warning in the default and --json outputs only (PS-MT2)"
+# Source: plan W5-2 PS-MT2; design-step F-15 ("prints merge's high-risk
+# line as WARN marker_trust_high_risk source=<path> values=[...] in its
+# default and --json outputs, not in --brief or --jobs-only"); merge.md:351-356
+# (the warning when the list came from a source and holds NONE).
+ps_mt_seed ps-mt2-high-risk "a project file listing [OWNER, NONE], job 7 in review; status, --json, --brief, --json --jobs-only"
+ps_mt_project '["OWNER","NONE"]'
+fe_job 7 review
+PS_HR="WARN marker_trust_high_risk source=$PS_TOP/.claude/settings.flow.json values=[NONE]"
+e2e_run_bin bin/flow-factory.sh status
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_line "$PS_HR"
+e2e_run_bin bin/flow-factory.sh status --json
+e2e_expect_equal 0 "$E2E_RC" "--json exit status ($E2E_ERR)"
+e2e_expect_equal 1 "$(ps_mt_json_lines json | /usr/bin/grep -cxF "$PS_HR")" "--json status_lines: the high-risk line"
+e2e_run_bin bin/flow-factory.sh status --brief
+e2e_expect_equal 0 "$E2E_RC" "--brief exit status ($E2E_ERR)"
+e2e_expect_equal "JOB issue-7-j1 state=review attempt=0 reason=- paused_reason=- slot=no" "$E2E_OUT" "--brief stdout"
+e2e_run_bin bin/flow-factory.sh status --json --jobs-only
+e2e_expect_equal 0 "$E2E_RC" "--jobs-only exit status ($E2E_ERR)"
+e2e_expect_no_out "marker_trust"
+e2e_expect_no_out "TRUST"
+fi
+
+if ps_run PS-MT3; then
+_flow_test_begin "person: status names the engine marker's association and warns when it is off the list (PS-MT3)"
+# Source: plan W5-2 PS-MT3; design-step F-15 ("The engine's own
+# association": TRUST_ENGINE from the latest marker_posted line of any job,
+# WARN marker_trust_engine_untrusted when it is not on the resolved list);
+# merge.md:283 (the default list OWNER, MEMBER, COLLABORATOR). Inferred: the
+# latest line is the one with the latest time, over every job.
+ps_mt_seed ps-mt3-engine-association "no markerTrust anywhere (the default list); job 8 in merged with a marker_posted line at 00:10 whose author_association is OWNER; job 7 in ready with one at 00:20 whose author_association is CONTRIBUTOR"
+fe_job 7 ready
+fe_job 8 merged
+ps_ev '{"type":"marker_posted","job":"issue-8-j1","time":"2026-11-16T00:10:00Z","pass":"p3","kind":"review","stage":"review","round":0,"directive":"issue-8-j1-review-1","intent":"issue-8-j1-27-1","id":301,"author_association":"OWNER"}' 8
+ps_ev '{"type":"marker_posted","job":"issue-7-j1","time":"2026-11-16T00:20:00Z","pass":"p4","kind":"resolution","stage":"review","round":0,"directive":"issue-7-j1-review-1","intent":"issue-7-j1-27-2","id":402,"author_association":"CONTRIBUTOR"}'
+e2e_run_bin bin/flow-factory.sh status
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_line "TRUST_ENGINE association=CONTRIBUTOR job=issue-7-j1"
+e2e_expect_line "WARN marker_trust_engine_untrusted association=CONTRIBUTOR"
+e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | /usr/bin/grep -c '^TRUST_ENGINE ')" "TRUST_ENGINE lines"
+fi
+
+if ps_run PS-MT4; then
+_flow_test_begin "person: a trust block that cannot run is a warning, and the rest of status prints (PS-MT4)"
+# Source: plan W5-2 PS-MT4; design-step F-15 (trust_list refuses
+# trust_block_unreadable when the END marker is absent; status prints
+# WARN marker_trust_unavailable why=<why>).
+ps_mt_seed ps-mt4-trust-unavailable "status run from a plugin copy whose merge.md has no # MARKERTRUST_GATE_END; job 7 in review"
+e2e_plugin_copy commands/merge.md "$(awk '$0 != "# MARKERTRUST_GATE_END"' "$E2E_PLUGIN_DIR/commands/merge.md")"
+ps_w
+fe_job 7 review
+e2e_run_bin bin/flow-factory.sh status
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_out "WARN marker_trust_unavailable why=trust_block_unreadable"
+e2e_expect_line "TRUST by=engine none"
+e2e_expect_line "JOB issue-7-j1 state=review attempt=0 reason=- paused_reason=- slot=no"
+e2e_expect_no_out "TRUST by=status"
+e2e_expect_err_lacks "Traceback"
+fi
+
+if ps_run PS-MT5; then
+_flow_test_begin "person: MARKER_READ_FAILED for a ready job whose read line since its last move into ready failed (PS-MT5)"
+# Source: plan W5-2 PS-MT5; design-step F-16 (the line while the job is in
+# ready and its latest marker read line, counted after its last transition
+# into ready, is marker_read_failed; since is that line's, the first
+# failure's); next's own line form (MARKER_READ_FAILED job= since= why=).
+ps_mt_seed ps-mt5-read-state "job 7 ready: marker_read_failed since t1, then an unrelated line; job 8 ready: failed then marker_read_ok; job 9 cancelled and job 10 needs_human, each with marker_read_failed latest; job 11 ready: failed since t1, ready -> rework, back into ready, no read line since; job 12 as job 11 and then marker_read_failed since t3"
+PS_T1="2026-11-16T00:01:00Z"
+PS_T3="2026-11-16T00:03:00Z"
+ps_mrf() { jq -nc --arg j "issue-$1-j1" --arg s "$2" --arg w "$3" '{type: "marker_read_failed", job: $j, time: $s, pass: "p2", why: $w, since: $s}'; }
+ps_back() {
+  ps_ev "$(ps_trans p3 person_feedback ready 45 rework '[]' '[]' "$1" | jq -c '.time = "2026-11-16T00:02:00Z"')" "$1"
+  ps_ev "$(ps_trans p4 stage_succeeded rework 37 ready '[]' '[]' "$1" | jq -c '.time = "2026-11-16T00:02:30Z"')" "$1"
+}
+fe_job 7 ready
+ps_ev "$(ps_mrf 7 "$PS_T1" list_failed)" 7
+ps_ev '{"type":"charge","job":"issue-7-j1","time":"2026-11-16T00:05:00Z","pass":"p5","directive":"issue-7-j1-review-1","stage":"review","session_id":null,"charged_usd":0.1,"basis":"first_total","total_cost_usd":0.1,"since_last_usd":null,"dearest_turn_usd":0.1}' 7
+fe_job 8 ready
+ps_ev "$(ps_mrf 8 "$PS_T1" list_failed)" 8
+ps_ev '{"type":"marker_read_ok","job":"issue-8-j1","time":"2026-11-16T00:04:00Z","pass":"p4"}' 8
+fe_job 9 cancelled
+ps_ev "$(ps_mrf 9 "$PS_T1" list_failed)" 9
+fe_job 10 needs_human "d['reason'] = 'protected'; d['blocked_stage'] = 'sync'"
+ps_ev "$(ps_mrf 10 "$PS_T1" list_failed)" 10
+fe_job 11 ready
+ps_ev "$(ps_mrf 11 "$PS_T1" list_failed)" 11
+ps_back 11
+fe_job 12 ready
+ps_ev "$(ps_mrf 12 "$PS_T1" list_failed)" 12
+ps_back 12
+ps_ev "$(ps_mrf 12 "$PS_T3" trust_block_unreadable)" 12
+e2e_run_bin bin/flow-factory.sh status
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_line "MARKER_READ_FAILED job=issue-7-j1 since=$PS_T1 why=list_failed"
+e2e_expect_line "MARKER_READ_FAILED job=issue-12-j1 since=$PS_T3 why=trust_block_unreadable"
+e2e_expect_equal 2 "$(printf '%s\n' "$E2E_OUT" | /usr/bin/grep -c '^MARKER_READ_FAILED ')" "MARKER_READ_FAILED lines (jobs 8, 9, 10 and 11 have none)"
+e2e_run_bin bin/flow-factory.sh status --json
+e2e_expect_equal 0 "$E2E_RC" "--json exit status ($E2E_ERR)"
+e2e_expect_equal 2 "$(ps_mt_json_lines json | /usr/bin/grep -c '^MARKER_READ_FAILED ')" "--json status_lines: MARKER_READ_FAILED lines"
+fi
+
+if ps_run PS-MT6; then
+_flow_test_begin "person: a job parked by a foreign_markers line shows its markers and the two exits (PS-MT6)"
+# Source: plan W5-2 PS-MT6 and W5-1 (the foreign_markers line's exact form,
+# written before the transition into needs_human); design-step F-16 (status
+# names the markers, id, login, association and reason, and the exits: row
+# 44r, person_retry, and row 45, person_feedback). Inferred: a null login or
+# association is printed none, as the TRUST line prints a None value, and a
+# null kind (it agrees) prints nothing; the line forms are this task's.
+ps_mt_seed ps-mt6-foreign "job 7 parked by row 31b with a foreign review marker (501, alice, MEMBER) and an agreeing resolution; job 8 parked by row 38 with a missing resolution marker (700, no login, no association) and an agreeing review"
+fe_job 7 needs_human "d['reason'] = 'marker_disagreement'; d['blocked_stage'] = 'sync'; d['pr'] = 12"
+ps_ev '{"type":"foreign_markers","job":"issue-7-j1","time":"2026-11-16T00:10:00Z","pass":"p3","review":{"id":501,"login":"alice","association":"MEMBER","reason":"foreign"},"resolution":null}' 7
+ps_ev "$(ps_trans p3 stage_succeeded sync 31b needs_human '["reason marker_disagreement","list the foreign markers"]' '[]' 7)" 7
+fe_job 8 needs_human "d['reason'] = 'marker_disagreement'; d['blocked_stage'] = 'sync'; d['pr'] = 13"
+ps_ev '{"type":"foreign_markers","job":"issue-8-j1","time":"2026-11-16T00:10:00Z","pass":"p3","review":null,"resolution":{"id":700,"login":null,"association":null,"reason":"missing"}}' 8
+ps_ev "$(ps_trans p3 github_change ready 38 needs_human '["reason marker_disagreement"]' '[]' 8)" 8
+e2e_run_bin bin/flow-factory.sh status
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_line "FOREIGN_MARKER job=issue-7-j1 kind=review id=501 login=alice association=MEMBER reason=foreign"
+e2e_expect_line "FOREIGN_MARKER job=issue-8-j1 kind=resolution id=700 login=none association=none reason=missing"
+e2e_expect_equal 2 "$(printf '%s\n' "$E2E_OUT" | /usr/bin/grep -c '^FOREIGN_MARKER ')" "FOREIGN_MARKER lines (none for a kind that agrees)"
+for PS_K in issue-7-j1 issue-8-j1; do
+  e2e_expect_line "FOREIGN_MARKERS_NEXT job=$PS_K next: delete or edit the foreign marker on GitHub, then flow-factory.sh retry $PS_K (row 44r); or flow-factory.sh feedback $PS_K <text> (row 45)"
+done
+fi
+
+if ps_run PS-MT10; then
+_flow_test_begin "person: merge's default case (no install, no source) is an answer printed none, not a warning (PS-MT10)"
+# Source: plan W5-2 PS-MT10; design-step F-15 (merge's default case is an
+# answer: list ["OWNER","MEMBER","COLLABORATOR"] with source and install
+# None; merge.md:294 skips a plugin copy inside the repository); W4-1's
+# file form {install, user_settings, source, list, changed_at}.
+ps_mt_seed ps-mt10-default "status run from a plugin copy inside the main checkout, no cache install under the scratch HOME, F/trust-resolved.json with install, user_settings and source null and the default list"
+e2e_copy_plugin "$E2E_PLUGIN_DIR" "$E2E_REPO/vendored-flow" || _e2e_result fail "copy the plugin into the main checkout"
+E2E_ACTIVE_PLUGIN="$E2E_REPO/vendored-flow"
+ps_w
+printf '%s\n' '{"changed_at": "2026-11-16T00:00:00Z", "install": null, "list": ["OWNER", "MEMBER", "COLLABORATOR"], "source": null, "user_settings": null}' > "$PS_F/trust-resolved.json"
+e2e_run_bin bin/flow-factory.sh status
+e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
+e2e_expect_line 'TRUST by=engine install=none user_settings=none source=none list=["OWNER","MEMBER","COLLABORATOR"] changed_at=2026-11-16T00:00:00Z'
+e2e_expect_line 'TRUST by=status install=none user_settings=none source=none list=["OWNER","MEMBER","COLLABORATOR"]'
+e2e_expect_no_out "marker_trust_unavailable"
+e2e_expect_no_out "marker_trust_differs"
+fi
+
+if ps_run PS-MT9; then
+_flow_test_begin "person: status prints the engine's recorded lookup beside its own, and warns when they differ (PS-MT9)"
+# Source: plan W5-2 PS-MT9; design-step F-15 (status cannot stand in for the
+# engine: the runner keeps the environment of the shell that started it, so
+# a later status can resolve another user file; TRUST by=engine is
+# F/trust-resolved.json, which a next pass writes; WARN marker_trust_differs
+# when the install, the user file or the list differ).
+fe_new ps-mt9-differs
+e2e_describe "job 7 in ready with PR 12 under the ready-sync setup (the pass's sync resolves the trust list); one next pass with FLOW_USER_SETTINGS naming file A; status with it naming file B, then with it naming A"
+e2e_repo main
+mkdir -p "$E2E_REPO/.claude"
+printf '%s\n' '{"flow": {"factory": {"gate": {"commands": ["true"]}}}}' > "$E2E_REPO/.claude/settings.flow.json"
+_fe_in_scratch sh -c 'printf "one\n" > a.txt && git add -A && git commit -q -m base' || _e2e_result fail "the base commit"
+PS_F=$(fe_factory_dir)
+PS_J="$PS_F/jobs/issue-7"
+ps_w
+mkdir -p "$PS_F" && printf '*\n' > "$PS_F/.gitignore"
+fe_origin_local
+fe_record
+fe_world_new flow-e2e-engine flow-e2e/scratch
+fe_gh --version 'gh version 2.101.0 (2026-09-15)'
+fe_enable
+fe_job 7 ready "d['vouch_at'] = '2026-11-16T00:00:00Z'
+d['intake'] = {'risk': 'low', 'surfaces': [], 'scope': 's'}
+d['spec_risk'] = {'intake': 'low', 'check': 'normal', 'effective': 'normal'}
+d['round'] = 1; d['build_started'] = True; d['pr'] = 12"
+fe_job_clone 7
+PS_C=$(ps_jq "$PS_J/job.json" .worktree)
+PS_H=$(_fe_in_scratch git -C "$PS_C" rev-parse HEAD)
+fe_mask_text "$PS_H" "<H>"
+jq --arg h "$PS_H" '.head_sha = $h' "$PS_J/job.json" > "$PS_J/job.json.t" && mv "$PS_J/job.json.t" "$PS_J/job.json"
+fe_ready_sync 7 12 "$PS_H" pair
+printf '%s\n' '{"apiVersion": "flow.synapti.ai/v1", "kind": "FlowFactoryState", "last_sync_at": null, "env_recheck_at": null, "env_failed_check": null, "paused_until": "2099-01-01T00:00:00Z", "pass_seq": 0}' > "$PS_F/state.json"
+printf '%s\n' '{"unbuilt": {"*": {"ready_mark_missing": false, "trusted_changes_requested": false, "automerge_enabled": false}}}' > "$E2E_DIR/seam.json"
+mkdir -p "$E2E_DIR/a" "$E2E_DIR/b"
+cp "$E2E_HOME/.claude/settings.flow.json" "$E2E_DIR/a/user.json"
+cp "$E2E_HOME/.claude/settings.flow.json" "$E2E_DIR/b/user.json"
+PS_A="$(cd "$E2E_DIR/a" && pwd -P)/user.json"
+PS_B="$(cd "$E2E_DIR/b" && pwd -P)/user.json"
+_fe_py_cmd fe_e "$E2E_DIR/seam.json" next --executor headless
+printf 'engine pass: FLOW_USER_SETTINGS=%s %s\n' "$PS_A" "${FE_CMD[*]:2}" | _e2e_art
+_e2e_exec env FLOW_USER_SETTINGS="$PS_A" "${FE_CMD[@]}"
+e2e_expect_equal 0 "$E2E_RC" "the next pass's exit status ($E2E_ERR)"
+e2e_expect_equal "$PS_A" "$(ps_jq "$PS_F/trust-resolved.json" .user_settings)" "trust-resolved.json's user file"
+PS_INSTALL=$(cd "$E2E_ACTIVE_PLUGIN" && pwd -P)
+e2e_run_bin FLOW_USER_SETTINGS="$PS_B" bin/flow-factory.sh status
+e2e_expect_equal 0 "$E2E_RC" "status with B: exit status ($E2E_ERR)"
+e2e_expect_out "TRUST by=engine install=$PS_INSTALL user_settings=$PS_A source="
+e2e_expect_out "TRUST by=status install=$PS_INSTALL user_settings=$PS_B source="
+e2e_expect_line "WARN marker_trust_differs"
+e2e_run_bin FLOW_USER_SETTINGS="$PS_A" bin/flow-factory.sh status
+e2e_expect_equal 0 "$E2E_RC" "status with A: exit status ($E2E_ERR)"
+e2e_expect_out "TRUST by=status install=$PS_INSTALL user_settings=$PS_A source="
+e2e_expect_no_out "marker_trust_differs"
 fi
 
 # An id that names no scenario is reported in a scenario of its own, so the
