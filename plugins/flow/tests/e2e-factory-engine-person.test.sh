@@ -2303,15 +2303,13 @@ fi
 # ---------------------------------------------------------------- PS-MT
 # ps_mt_seed <scenario> <description> — fe_new, ps_seed and a user settings
 # file (fe_enable), so the trust block finds one; sets PS_INSTALL (the plugin
-# root of the flow-factory.sh run, as a physical path) and PS_TOP (the main
-# checkout's top, as git names it).
+# root of the flow-factory.sh run, as a physical path).
 ps_mt_seed() {
   fe_new "$1"
   e2e_describe "$2"
   ps_seed
   fe_enable
   PS_INSTALL=$(cd "$E2E_ACTIVE_PLUGIN" && pwd -P)
-  PS_TOP=$(cd "$E2E_REPO" && pwd -P)
 }
 # ps_mt_project <json list> — the main checkout's .claude/settings.flow.json
 # naming that list as merge.markerTrust.allowedAssociations.
@@ -2332,7 +2330,10 @@ _flow_test_begin "person: status prints the engine's trust lookup and its own, f
 # the engine has made no lookup; status runs trust_list itself in the main
 # checkout, from its own install, local files only; never from the job
 # clone); merge.md:285-286 and :307 (the project file is read before the
-# user file, so it is the source); spec.md "No network call added".
+# user file, so it is the source; the block names it as
+# cascade-resolve.sh --project-settings-path prints it, relative at the
+# repository top, bin/cascade-resolve.sh:51-53, merge.md:306); spec.md "No
+# network call added".
 ps_mt_seed ps-mt1-trust-lines "a user settings file, a project .claude/settings.flow.json listing [OWNER, MEMBER], job 7 in review whose clone holds a settings file listing [NONE], no F/trust-resolved.json -> TRUST by=engine none, TRUST by=status naming the install, the user file and the project file with [OWNER, MEMBER], no differs warning, no gh call but --version"
 ps_mt_project '["OWNER","MEMBER"]'
 fe_job 7 review
@@ -2345,7 +2346,7 @@ printf '%s\n' '{"merge":{"markerTrust":{"allowedAssociations":["NONE"]}}}' > "$P
 e2e_run_bin bin/flow-factory.sh status
 e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
 e2e_expect_line "TRUST by=engine none"
-e2e_expect_line "TRUST by=status install=$PS_INSTALL user_settings=$E2E_HOME/.claude/settings.flow.json source=$PS_TOP/.claude/settings.flow.json list=[\"OWNER\",\"MEMBER\"]"
+e2e_expect_line "TRUST by=status install=$PS_INSTALL user_settings=$E2E_HOME/.claude/settings.flow.json source=.claude/settings.flow.json list=[\"OWNER\",\"MEMBER\"]"
 e2e_expect_no_out "marker_trust_differs"
 e2e_expect_no_out "marker_trust_unavailable"
 e2e_expect_no_out "NONE"
@@ -2358,11 +2359,12 @@ _flow_test_begin "person: merge's high-risk warning in the default and --json ou
 # Source: plan W5-2 PS-MT2; design-step F-15 ("prints merge's high-risk
 # line as WARN marker_trust_high_risk source=<path> values=[...] in its
 # default and --json outputs, not in --brief or --jobs-only"); merge.md:351-356
-# (the warning when the list came from a source and holds NONE).
+# (the warning when the list came from a source and holds NONE; the source
+# as PS-MT1 names it).
 ps_mt_seed ps-mt2-high-risk "a project file listing [OWNER, NONE], job 7 in review; status, --json, --brief, --json --jobs-only"
 ps_mt_project '["OWNER","NONE"]'
 fe_job 7 review
-PS_HR="WARN marker_trust_high_risk source=$PS_TOP/.claude/settings.flow.json values=[NONE]"
+PS_HR="WARN marker_trust_high_risk source=.claude/settings.flow.json values=[NONE]"
 e2e_run_bin bin/flow-factory.sh status
 e2e_expect_equal 0 "$E2E_RC" "exit status ($E2E_ERR)"
 e2e_expect_line "$PS_HR"
