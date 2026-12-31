@@ -3590,7 +3590,8 @@ class JobPass:
         whose writes list push and that has no push effect (rows 20b and
         26-29r), with expect the result's head as push_effects calls it, and
         none when the job's last pushed line already names that head (the
-        replay after a later post failed); steps 2 and 3 the review and the
+        replay after a later post failed), StageFails push_head_not_stage_head
+        then when the result names another head; steps 2 and 3 the review and the
         resolution marker, each unless the ledger holds an entry of its kind
         for the directive, recorded with the marker_rest of the engine copy
         and run at once (look-first adopts a post whose answer was lost);
@@ -3614,6 +3615,11 @@ class JobPass:
             if not (self.last_pushed() == sha and not new.get("push_pending")):
                 fgit.push_job_branch(self.paths.fdir, self.job, self.paths, sha, new, base_sha=self.base_sha(),
                                      expect=head)
+            elif head != sha:
+                # The push is skipped because sha already landed; the stage
+                # result must still name that head, as push_job_branch's
+                # expect check requires.
+                raise ff.StageFails(f"push_head_not_stage_head {sha[:12]} {str(head)[:12]}")
         if not posts:
             return
         repo, gh_real, login = self.repo(), ff.which_real("gh"), self.login()
