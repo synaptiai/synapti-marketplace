@@ -1103,13 +1103,12 @@ rt_lfinish() {
   [ -n "$lp" ] && fe_wait_for 60 "! kill -0 $lp 2>/dev/null"
   fe_art_state 7
 }
-# rt_lstarted <directive id> — the directive the pass made, or none; when it
+# rt_nodir <directive id> <label> — the pass made no such directive; when it
 # made one, wait for its launcher, so no worker outlives the scenario.
-rt_lstarted() {
-  local d
-  d=$(jq -r '.directive // "none"' "$RT_J/job.json" 2>/dev/null)
-  [ "$d" != none ] && [ -f "$RT_J/directives/$d.lease.json" ] && rt_lfinish "$d" >/dev/null
-  printf '%s' "$d"
+rt_nodir() {
+  e2e_expect_equal absent "$([ -e "$RT_J/directives/$1.json" ] && echo present || echo absent)" "$2: directive $1"
+  [ -f "$RT_J/directives/$1.lease.json" ] && rt_lfinish "$1" >/dev/null
+  return 0
 }
 # rt_lease <directive id> — a live lease for the directive, heartbeat now (as
 # the factory-mode fence scenarios write one), so a fence run in the clone
@@ -1130,10 +1129,11 @@ rt_worker_env() {
     FLOW_FACTORY_BRANCH=feature/issue-7-x-2 FLOW_FACTORY_GOAL_ID=issue-7-f2 FLOW_REVIEW_RUN_PR_COMMANDS=)
 }
 # rt_in_clone <command...> — run a helper with the clone as the scratch
-# repository, so e2e_run_fence runs there.
+# repository, so e2e_run_fence runs there (named under the scenario's folder,
+# as the harness requires, not by job.json's resolved path).
 rt_in_clone() {
   local keep="$E2E_REPO"
-  E2E_REPO="$RT_C"
+  E2E_REPO="$E2E_DIR/area/worktrees/issue-7"
   "$@"
   E2E_REPO="$keep"
 }
@@ -1319,22 +1319,36 @@ rt_launched issue-7-j1-review-1 "RT-L2 pass 1"
 RT_ROUTE_HEAD=$RT_H2 rt_route_text high "ui,security" "" opus opus 2 on on no_gate_record > "$E2E_DIR/expected-route.env"
 rt_cmp "$E2E_DIR/expected-route.env" "$RT_IO/in/review-route.env" "in/review-route.env"
 e2e_expect_equal "PR_HEAD_OID=$RT_H2" "$(/usr/bin/grep '^PR_HEAD_OID=' "$RT_IO/in/review-context.env" 2>/dev/null)" "in/review-context.env's PR_HEAD_OID"
+# The fence needs a live lease; the finished launcher's own lease is put
+# back before the next pass reads it.
+cp "$RT_J/directives/issue-7-j1-review-1.lease.json" "$E2E_DIR/lease.keep"
 rt_lease issue-7-j1-review-1
 rt_worker_env issue-7-j1-review-1
 rt_in_clone e2e_run_fence "${RT_WENV[@]}" "$E2E_ACTIVE_PLUGIN/commands/review.md" '# REVIEW_CHECKOUT_BLOCK_BEGIN' 12
+cp "$E2E_DIR/lease.keep" "$RT_J/directives/issue-7-j1-review-1.lease.json"
+# REVIEW_TREE is git's top level of the clone (review.md); REVIEW_MODE=self
+# gives REVIEW_RUN_PR_COMMANDS=yes (review.md REVIEW_CHECKOUT_BLOCK).
 e2e_expect_equal "0|FACTORY_MODE=on
-REVIEW_TREE=$RT_C
+REVIEW_TREE=$(cd "$RT_C" && pwd -P)
 REVIEW_RUN_PR_COMMANDS=yes" "$E2E_RC|$E2E_OUT" "REVIEW_CHECKOUT_BLOCK: exit status|stdout ($E2E_ERR)"
 e2e_expect_err_lacks "refusing"
-rt_lnext
-e2e_expect_equal 0 "$E2E_RC" "pass 2's exit status ($E2E_ERR)"
+# Row 27g's marker posts are made by the passes after it; the gate launches
+# once they are done (up to four passes).
+for RT_I in 1 2 3 4; do
+  rt_lnext
+  e2e_expect_equal 0 "$E2E_RC" "pass 2.$RT_I's exit status ($E2E_ERR)"
+  [ "$(jq -r '.directive // "none"' "$RT_J/job.json")" = issue-7-j1-gate-1 ] && break
+done
 e2e_expect_equal "27g gate" "$(jq -r 'select(.type == "transition" and (.row | startswith("66") | not)) | "\(.row) \(.to)"' "$RT_J/events.jsonl" | tr '\n' ' ' | sed 's/ $//')" "pass 2: the row and the state"
 RT_GD=$(jq -r '.directive // "none"' "$RT_J/job.json")
 e2e_expect_equal issue-7-j1-gate-1 "$RT_GD" "pass 2: the gate directive"
 rt_lfinish "$RT_GD"
 e2e_expect_equal "$RT_H2" "$(jq -r '.gate.head_sha // .head // empty' "$RT_J/results/$RT_GD.json" 2>/dev/null)" "the gate ran at H2"
-rt_lnext
-e2e_expect_equal 0 "$E2E_RC" "pass 3's exit status ($E2E_ERR)"
+for RT_I in 1 2 3; do
+  rt_lnext
+  e2e_expect_equal 0 "$E2E_RC" "pass 3.$RT_I's exit status ($E2E_ERR)"
+  [ "$(jq -r .state "$RT_J/job.json")" = sync ] && break
+done
 e2e_expect_equal "27g 23" "$(jq -r 'select(.type == "transition" and (.row | startswith("66") | not)) | .row' "$RT_J/events.jsonl" | tr '\n' ' ' | sed 's/ $//')" "pass 3: the rows"
 e2e_expect_equal sync "$(jq -r .state "$RT_J/job.json")" "pass 3: the state"
 fe_art_state 7
@@ -1363,8 +1377,13 @@ rt_lpy "review_out('issue-7-j1-review-1', {'review-body.md': 'The review.\n<!-- 
     'resolution-marker.md': 'Resolution.\n<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[] ESCALATED:[] DISPUTED:[] -->\n'})"
 e2e_expect_line "copies made resolution-marker.md review-body.md"
 rt_stored issue-7-j1-review-1 "$RT_H2"
-rt_lnext
-e2e_expect_equal 0 "$E2E_RC" "the pass's exit status ($E2E_ERR)"
+# Row 28's push and marker posts are made by the passes after it; the rework
+# launches once they are done (up to four passes).
+for RT_I in 1 2 3 4; do
+  rt_lnext
+  e2e_expect_equal 0 "$E2E_RC" "pass $RT_I's exit status ($E2E_ERR)"
+  [ "$(jq -r '.directive // "none"' "$RT_J/job.json")" = issue-7-j1-rework-1 ] && break
+done
 e2e_expect_equal "28 rework" "$(jq -r 'select(.type == "transition" and (.row | startswith("66") | not)) | "\(.row) \(.to)"' "$RT_J/events.jsonl" | tr '\n' ' ' | sed 's/ $//')" "the row and the state"
 e2e_expect_equal issue-7-j1-rework-1 "$(jq -r '.directive // "none"' "$RT_J/job.json")" "the rework launch's directive"
 rt_lfinish issue-7-j1-rework-1
@@ -1492,7 +1511,7 @@ RT_BEFORE=$(rt_listing)
 rt_lnext
 e2e_expect_equal 0 "$E2E_RC" "the pass's exit status ($E2E_ERR)"
 e2e_expect_out "LAUNCH_WAIT job=issue-7-j1 reason=pr_feedback_unreadable"
-e2e_expect_equal none "$(rt_lstarted)" "the directive"
+rt_nodir issue-7-j1-rework-1 "the launch"
 e2e_expect_equal "0 {}" "$(jq -c '"\(.attempt) \(.stage_launches)"' "$RT_J/job.json" | tr -d '"')" "attempt and stage_launches"
 e2e_expect_equal "$RT_BEFORE" "$(rt_listing)" "the listing of J/round-*/ and J/in-copies/"
 { printf -- '--- listing\n%s\n' "$RT_BEFORE"; } | fe_art
@@ -1513,7 +1532,7 @@ RT_BEFORE=$(rt_listing)
 rt_lnext
 e2e_expect_equal 0 "$E2E_RC" "the pass's exit status ($E2E_ERR)"
 e2e_expect_out "LAUNCH_WAIT job=issue-7-j1 reason=trust_list_unreadable"
-e2e_expect_equal none "$(rt_lstarted)" "the directive"
+rt_nodir issue-7-j1-rework-1 "the launch"
 e2e_expect_equal "0 {}" "$(jq -c '"\(.attempt) \(.stage_launches)"' "$RT_J/job.json" | tr -d '"')" "attempt and stage_launches"
 e2e_expect_equal "$RT_BEFORE" "$(rt_listing)" "the listing of J/round-*/ and J/in-copies/"
 fe_art_state 7
@@ -1565,7 +1584,7 @@ rt_l9_wait() {
   rt_lnext
   e2e_expect_equal 0 "$E2E_RC" "$1: the launch pass's exit status ($E2E_ERR)"
   e2e_expect_out "LAUNCH_WAIT job=issue-7-j1 reason=no_pr"
-  e2e_expect_equal none "$(rt_lstarted)" "$1: the directive"
+  rt_nodir issue-7-j1-review-1 "$1"
   e2e_expect_equal "0 review" "$(jq -r '"\(.attempt) \(.state)"' "$RT_J/job.json")" "$1: attempt and state"
   e2e_expect_equal "" "$(tail -n "+$((RT_CALLS0 + 1))" "$E2E_BIN/fe-gh-calls.log" | /usr/bin/grep -E 'None|pulls/12/reviews|pulls/12/comments|issues/12/comments')" "$1: the pass's gh calls naming pulls/None or a PR list"
 }
