@@ -3825,9 +3825,10 @@ mk_pass "pass 1" changed
 e2e_expect_equal x "$(cat "$MK_RAN" 2>/dev/null)" "(a) the trust block's runs"
 mk_eng mk-t11b-none "(b) only job 7, in needs_human with PR 12, sync due; one next pass -> the file is absent" needs_human "d['reason'] = 'attempts_exhausted'; d['blocked_stage'] = 'build'"
 fe_ready_sync 7 12 "$MK_H"
-MK_EVREADS=0
 mk_t11_copy
-mk_pass "pass 1" changed
+mk_next
+e2e_expect_equal 0 "$E2E_RC" "(b) pass 1's exit status ($E2E_ERR)"
+e2e_expect_equal yes "$(/usr/bin/grep -q 'repos/flow-e2e/scratch/issues/7/events' "$E2E_BIN/fe-gh-calls.log" && echo yes || echo no)" "(b) the sync ran"
 e2e_expect_equal absent "$([ -e "$MK_RAN" ] && echo present || echo absent)" "(b) the trust block's file"
 fi
 
