@@ -356,6 +356,11 @@ class _Waiter:
         self.table = self.pass_.table
         self.fingerprints = {}
         self.last_read = None
+        # The ready jobs with a PR whose marker read at the start read failed
+        # or was left for the time budget (#359 design-step F-24): each takes,
+        # at its first later read with a fingerprint, the baseline a start
+        # read would have taken.
+        self.marker_gap = set()
 
     # local state ---------------------------------------------------------
     def _jobs(self):
@@ -514,17 +519,25 @@ class _Waiter:
             entry = p.issue_sync.get(n)
             if entry is None:
                 continue
+            ident = (n, job.get("key"))
+            if job.get("state") == "ready" and self.fnext._pos_pr(job.get("pr")) and not p.markers_read(n):
+                # A marker or trust read that failed or was not made gives
+                # no fingerprint, so a lasting failure never wakes wait.
+                if start:
+                    self.marker_gap.add(ident)
+                continue
             try:
                 fp = jp.sync_fingerprint(digest=jp.issue_set_data(entry["snapshot"])["digest"])
             except (ff.Refused, ValueError, KeyError, self.fnext.FactFailed):
                 continue
             if fp is None:
                 continue
-            ident = (n, job.get("key"))
             if ident not in self.fingerprints:
                 base = fp
-                if start and isinstance(job.get("sync_seen"), str) and self._sync_seen_kept(job):
+                if (start or ident in self.marker_gap) and isinstance(job.get("sync_seen"), str) \
+                        and self._sync_seen_kept(job):
                     base = job["sync_seen"]
+                self.marker_gap.discard(ident)
                 self.fingerprints[ident] = base
             if due and fp != self.fingerprints[ident]:
                 return f"WOKE github_change job={job.get('key')}"

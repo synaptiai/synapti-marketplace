@@ -75,7 +75,7 @@ PPF = "prepush_protected_failed"
 DERIVED = (BWC, PPF)
 CREATION_FACT = "creation_allowed"
 COMPUTED = ("resume_state", "blocked_stage")
-PHASES = ("1b", "1c", "1e", "1f", "1g", "2")
+PHASES = ("1b", "1c", "1e", "1g", "2")
 TABLE_KEYS = ("rows", "facts", "events", "states", "event_order", "pass_first", "rules",
               "fact_dependencies", "creation", "conventions")
 
@@ -452,6 +452,9 @@ SEAM_KEYS = ("unbuilt", "default_unbuilt", "derived_inputs", "built_inputs", "bo
 #                     every decision whose effects hold reason
 #                     marker_disagreement (rows 31b and 38), as the last
 #                     caller step, so the name runs nothing of its own
+#   review_context    row 22: J/in-copies/review-context.env, from the job's
+#                     PR, head, base and ledger counts; the launch writes
+#                     the review's other in/ files
 JOB_HANDLERS = ("reason", "build_started", "counter", "round_limit", "attempt_add", "attempt_reset",
                 "paused_reason", "relaunch_fresh", "relaunch_resume", "records", "noop",
                 "intent_clear", "baseline", "revouch", "pending_keys")
@@ -464,7 +467,8 @@ CALLER_HANDLERS = ("kill", "terminal", "snapshot", "reset", "launch", "no_launch
                    "spec_record", "spec_rehash", "spec_unapproved", "goal_freeze", "criteria_unjudged",
                    "spec_notice", "spec_approval", "spec_refuse", "spec_redraft",
                    "gate_record", "gate_invalidate", "gate_rerun", "gate_reuse", "gate_notice",
-                   "push", "pr_write", "pr_record", "push_check", "stage_writes", "foreign_markers")
+                   "push", "pr_write", "pr_record", "push_check", "stage_writes", "foreign_markers",
+                   "review_context")
 
 _EFFECT_GROUPS = {
     ('handled', 'kill'): [
@@ -780,7 +784,7 @@ _EFFECT_GROUPS = {
     ('handled', 'foreign_markers'): [
         'list the foreign markers',
     ],
-    ('deferred', '1f'): [
+    ('handled', 'review_context'): [
         'write review-context.env and pr-feedback.md',
     ],
     ('deferred', '1g'): [

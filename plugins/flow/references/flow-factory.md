@@ -94,9 +94,9 @@ resume, `rewrite_in` (`bin/_flow_factory_launch.py`) makes `<io_dir>/in/` hold e
 | `in/verdict-feedback.md` | the verdict step (see *The verdict step*), after a FAIL or NEEDS-HUMAN-REVIEW | start.md Phase 4 step 6 in factory mode (before :1053, `VERDICT_JUDGE_BLOCK`); the resume prompt's verdict line |
 | `in/stage-feedback.md` | `write_stage_feedback` (`bin/_flow_factory_launch.py`) at a relaunch while the stage's commits would fail `commit_attribution` or `stage_committed` (see *What the worker is told after a failed commit check*) | the fresh spec, build and open_pr prompts and the factory mode of the resolve, address, review, start and pr commands, which say to read it first; the resume prompt's feedback line |
 | `in/snapshot.md` | `snapshot_note` (`bin/_flow_factory_launch.py`) at a fresh launch whose directive names a snapshot ref (the launch's own snapshot of a dirty tree, or the job's last snapshot for a row 39d or 39ld relaunch): one line naming the ref; a fresh launch with no ref removes it, and a resume keeps the note of the fresh launch it continues. The stage prompt never names the ref: a fresh prompt is the template and nothing after its slash command | start.md (the factory-mode sentence after the `in/issue.md` one), address.md (Phase 1's checkout step), resolve.md (the factory-mode mode line) and the spec prompt (`templates/factory/spec.prompt.md`, step 1), which read it when it exists |
-| `in/review-context.env` | phase 1f (no engine writer in phase 1d; tests and the P1 probe write it by hand) | review.md: the PR context `!` fence (PR facts, linked issue, goal path, the exceptions base, Previous Reviews, Diff Files), `PREVIOUS_CYCLES_BLOCK` (cycles), `REVIEW_CHECKOUT_BLOCK` (`PR_HEAD_OID`), `REVIEW_MODE_BLOCK`, `REVIEW_CYCLE_MANIFEST_BLOCK` (`LINKED_ISSUE`); address.md: the Phase 1 `!` fence (PR facts, exceptions base), the Review Cycle `!` fence, `FINDING_DISMISSED_BLOCK` and `DISPUTED_ARRAY_BLOCK` (`LINKED_ISSUE`); `flow-pr-linked-issue.sh --linked-issue` is called by review.md's PR context fence and `REVIEW_CYCLE_MANIFEST_BLOCK`, and by address.md's `FINDING_DISMISSED_BLOCK` and `DISPUTED_ARRAY_BLOCK` |
-| `in/review-route.env` | phase 1f (the engine writes it before each review launch once its launch writer lands; tests and the P1 probe write it by hand) | review.md: `REVIEW_ROUTE_BLOCK` (the dispatch plan: each reviewer's model, the `security-reviewer` runs, `integration-verifier`, the critic) and the factory branch of the `GROUNDING_CRITIC` fence (`CRITIC`) |
-| `in/pr-feedback.md` | phase 1f (no engine writer in phase 1d; tests and the P1 probe write it by hand) | review.md: the PR context `!` fence (header check, Previous Reviews); address.md: the Phase 1 `!` fence (header check, the item rows, Review-Cycle Findings), `STILL_APPLIES_BLOCK` (an inline item by id); feedback-resolution's Collect fence (header check, then the file) |
+| `in/review-context.env` | the engine: row 22 (the gate passed and no valid review is at the head) and every review and rework launch write `J/in-copies/review-context.env` | review.md: the PR context `!` fence (PR facts, linked issue, goal path, the exceptions base, Previous Reviews, Diff Files), `PREVIOUS_CYCLES_BLOCK` (cycles), `REVIEW_CHECKOUT_BLOCK` (`PR_HEAD_OID`), `REVIEW_MODE_BLOCK`, `REVIEW_CYCLE_MANIFEST_BLOCK` (`LINKED_ISSUE`); address.md: the Phase 1 `!` fence (PR facts, exceptions base), the Review Cycle `!` fence, `FINDING_DISMISSED_BLOCK` and `DISPUTED_ARRAY_BLOCK` (`LINKED_ISSUE`); `flow-pr-linked-issue.sh --linked-issue` is called by review.md's PR context fence and `REVIEW_CYCLE_MANIFEST_BLOCK`, and by address.md's `FINDING_DISMISSED_BLOCK` and `DISPUTED_ARRAY_BLOCK` |
+| `in/review-route.env` | the engine: every review launch writes `J/in-copies/review-route.env` (the route of the launch head), and every other launch removes it | review.md: `REVIEW_ROUTE_BLOCK` (the dispatch plan: each reviewer's model, the `security-reviewer` runs, `integration-verifier`, the critic) and the factory branch of the `GROUNDING_CRITIC` fence (`CRITIC`) |
+| `in/pr-feedback.md` | the engine: every review and rework launch writes `J/in-copies/pr-feedback.md` | review.md: the PR context `!` fence (header check, Previous Reviews); address.md: the Phase 1 `!` fence (header check, the item rows, Review-Cycle Findings), `STILL_APPLIES_BLOCK` (an inline item by id); feedback-resolution's Collect fence (header check, then the file) |
 | `in/conflict-answers.md` | phase 1g (no engine writer in phase 1d; tests write it by hand) | resolve.md's `RESOLVE_FACTORY_ANSWER` block, which resolve.md's Phase 2 and Phase 3 and merge-conflict-resolution's pointer before *Resolve Each Hunk* run before any question |
 
 ### in/job.env
@@ -131,10 +131,13 @@ as `--output=<file>` would be read as an option by `git show` or `git diff`. A m
 value prints `FACTORY_INPUT_MISSING=review-context.env` and the stop line.
 
 **A relaunch.** `rewrite_in` copies `J/in-copies/` into `in/` at every launch, so a relaunched review
-reads whatever `J/in-copies/review-context.env` holds then. Its writer (phase 1f) writes it again
-before each review launch with `PR_HEAD_OID` the head the review is of: `REVIEW_CHECKOUT_BLOCK`
-refuses to go on when the clone's `HEAD` is not `PR_HEAD_OID`, which a file kept from an earlier
-launch would cause after fix-forward commits.
+reads whatever `J/in-copies/review-context.env` holds then. The engine writes it again before each
+review and rework launch with `PR_HEAD_OID` the job's head, the head the stage starts from:
+`REVIEW_CHECKOUT_BLOCK` refuses to go on when the clone's `HEAD` is not `PR_HEAD_OID`, which a file
+kept from an earlier launch would cause after fix-forward commits. A launch that cannot compute every
+in/ file it writes (no PR or head yet, a PR list that cannot be read, a trust list that cannot be
+resolved) prints `LAUNCH_WAIT job=<key> reason=<why>`, writes none of them and waits for a later pass,
+with no attempt counted.
 
 The base and the linked issue reach the helper scripts only as flags, passed by the factory branch of
 a fence after its mode call printed `on`: `flow-review-exceptions.sh --base-oid <oid> --base-ref
@@ -144,7 +147,7 @@ environment.
 ### in/review-route.env
 
 UTF-8, LF ends, one `KEY=value` line per key, no quoting, no blank lines and no comments: the route
-the engine computed for the review of one head (phase 1f). The keys, in this order, each with the only
+the engine computed for the review of one head, written before each review launch. The keys, in this order, each with the only
 shape a reader keeps:
 
 | Key | Shape | Meaning |
@@ -203,8 +206,13 @@ fence may print it.
 
 The items carry no author association, so in factory mode address.md's Review-Cycle Findings do not
 apply the marker trust list: they take the finding ids from the last `review` item whose text holds a
-review-cycle marker, each id checked against the ledger's shape. Which reviews the file lists, and
-so whose markers can reach that section, is the writer's choice (phase 1f).
+review-cycle marker, each id checked against the ledger's shape. So the engine lists only the items
+`/flow:merge` would trust: each review, inline comment and conversation comment whose author
+association is on merge's marker trust list, or that the engine posted, matched per endpoint (a
+review by a review entry of the ledger, a conversation comment by a resolution entry, an inline
+comment by a reply the engine sent); an id is never matched across endpoints. The ids of the
+top-level inline comments listed go to an engine-only file, never to in/, and only those get a
+reply.
 
 ### in/conflict-answers.md
 
@@ -265,13 +273,13 @@ command derives it from the issue number.
 
 The in/ files are not a trust boundary inside a stage. The io folder is in the worker sandbox's
 allowed writes, so the worker can rewrite any in/ file until the next launch's `rewrite_in` restores
-it. Every engine decision reads `J/in-copies/`, never `in/`. Two consequences hold until later
-phases:
+it. Every engine decision reads `J/in-copies/`, never `in/`. Two consequences hold:
 
-- Inside a stage, the base commit `flow-review-exceptions.sh` reads exceptions at is the one the
-  worker's `in/review-context.env` names, and the worker can also move any ref in its clone. Until
-  phase 1f's engine passes the base from `J/in-copies/`, the exceptions base inside a stage is chosen
-  by the worker.
+- Every launch starts with the engine's exceptions base: `PR_BASE_OID` in `J/in-copies/` is the
+  engine's base. Inside a stage the worker can still rewrite its in/ files, `in/review-context.env`
+  and `in/review-route.env` included, and can move any ref in its clone, so the base
+  `flow-review-exceptions.sh` reads exceptions at, and the route, are the worker's choice until the
+  next launch.
 - Out files are written by the worker and read by the engine only through `read_worker_file`
   (`bin/_flow_factory_jobs.py`), which refuses a link or a file that is not regular, and only up to
   each file's size limit.

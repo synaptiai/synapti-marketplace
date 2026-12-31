@@ -111,6 +111,7 @@ import _flow_factory_github as fgithub
 import _flow_factory_intake as fintake
 import _flow_factory_spec as fspec
 import _flow_factory_markers as fmarkers
+import _flow_factory_categories as fcat
 # Through the module, never a from-import: the test entry point wraps
 # choose and choose_creation on the module.
 import _flow_factory_table as ftable
@@ -163,6 +164,9 @@ GATE_RUN_MARGIN_SECONDS = 600
 # The most changed paths row 23b's notice lists (design-step E-11).
 GATE_NOTICE_FILES = 50
 # The 1b caller handlers next runs in JobPass.apply (plan B13 table, B14 step 7).
+# The worker stages whose launch writes in/ files of its own (#359
+# design-step F-05 launch, F-06, F-07).
+LAUNCH_FILE_STAGES = ("review", "rework")
 CALLER_1B = ("pr_close", "answer", "notice", "refuse_note", "issue_md", "intake_record", "hold_intent", "write")
 # The 1c caller handlers (plan 1c B7 step 4; B13, B14 and B15 add theirs).
 CALLER_1C = ("prepare_reuse", "prepared", "rebootstrap",
@@ -384,6 +388,17 @@ def label_name(name):
     return v if isinstance(v, str) and v else LABEL_DEFAULTS[name]
 
 
+def _pos_pr(pr):
+    """A PR number: an int of 1 or more, never a bool."""
+    return isinstance(pr, int) and not isinstance(pr, bool) and pr >= 1
+
+
+def _pr_and_head(job):
+    """Whether the job names its PR and a head commit: the launch writers
+    and row 22's writer read both (#359 design-step F-06)."""
+    return _pos_pr(job.get("pr")) and fgit._hex_sha(job.get("head_sha"))
+
+
 def _me():
     pid = os.getpid()
     return {"pid": pid, "start": fcaller.lstart(pid) or "", "ancestry": [pid, os.getppid()]}
@@ -461,6 +476,11 @@ class Pass:
         # The jobs whose MARKER_READ_FAILED line the marker_agreement fact
         # printed in this pass, so JobPass.events does not print it again.
         self.marker_printed = set()
+        # The sync's marker reads of each ready job with a PR (#359
+        # design-step F-24), kept in memory for this pass only:
+        # {n: {"comments": [...], "reviews": [...]}} or {n: {"failed": the
+        # MarkerReadFailed}}. A job the time budget left unread has no entry.
+        self.marker_reads = {}
 
     # the interactive executor (plan 1c B12) ----------------------------------
     def _exec_read(self, name, fn):
@@ -720,6 +740,9 @@ class Pass:
         else:
             complete = False
         complete = complete and issues_complete
+        # After the listing and create_jobs, so a slow marker read or trust
+        # block never costs them their time; nothing here changes complete.
+        self.read_ready_markers(repo)
         if not complete and self.sync_error:
             # A sync that ran out of time says nothing; one that GitHub
             # refused says why, every pass, until it completes.
@@ -730,6 +753,44 @@ class Pass:
                 state = jobs.read_state(self.paths)
                 state["last_sync_at"] = ff.utc_now()
                 jobs.write_state(self.paths, state)
+
+    def read_ready_markers(self, repo):
+        """The marker reads of the sync (#359 design-step F-24): for each job
+        in ready with a PR, both marker lists read with read_markers under
+        the pass's deadline, while enough() holds, and kept in marker_reads;
+        the trust list resolved once before them (Pass.trust()), only when
+        such a job exists. A budget skip of the trust lookup or of a job's
+        read keeps nothing for the jobs it leaves, so they get no fingerprint
+        in this pass; a failure is kept. Prints and writes nothing."""
+        ready = [(n, job["pr"]) for n, job in self.scanned
+                 if isinstance(job, dict) and job.get("state") == "ready" and _pos_pr(job.get("pr"))]
+        if not ready:
+            return
+        try:
+            self.trust()
+        except fmarkers.TrustSkipped:
+            return
+        except fmarkers.TrustUnavailable:
+            # Kept by Pass.trust(): the fingerprints read it as unreadable.
+            pass
+        gh = ff.which_real("gh")
+        for n, pr in ready:
+            if not self.enough():
+                return
+            try:
+                comments, reviews = fmarkers.read_markers(gh, repo, pr, self.paths.main, self.deadline)
+            except fmarkers.MarkerReadSkipped:
+                return
+            except fmarkers.MarkerReadFailed as e:
+                self.marker_reads[n] = {"failed": e}
+                continue
+            self.marker_reads[n] = {"comments": comments, "reviews": reviews}
+
+    def markers_read(self, n):
+        """Whether the sync read job n's marker lists and the pass resolved
+        its trust list, both without a failure (wait's test, F-24)."""
+        read = self.marker_reads.get(n)
+        return read is not None and "failed" not in read and self._trust is not None and self._trust[0] == "ok"
 
     def read_issues(self, repo):
         """B4's reads for every non-terminal job, kept in self.issue_sync.
@@ -2208,8 +2269,9 @@ class JobPass:
         return self.result_head(result) != start
 
     def marker_agreement(self):
-        """T:facts.marker_agreement (F-16): the job's PR markers read with
-        read_markers under the pass's deadline and the trust list from
+        """T:facts.marker_agreement (F-16): the job's PR markers, the read the
+        pass's sync kept for it (F-24) or else one read_markers call with no
+        deadline, and the trust list from
         Pass.trust(), judged by fmarkers.agreement. A budget skip (of either
         read) is FactFailed with nothing written. A read failure: in sync
         StageFails marker_read_failed <why>, so the stored result fails; in
@@ -2223,11 +2285,18 @@ class JobPass:
             trust = self.p.trust()
             if not isinstance(pr, int) or isinstance(pr, bool) or pr < 1:
                 raise fmarkers.MarkerReadFailed("no_pr")
-            repo = self.p.repo()
-            if not repo:
-                raise fmarkers.MarkerReadFailed("repo_unknown")
-            comments, reviews = fmarkers.read_markers(ff.which_real("gh"), repo, pr, self.paths.main,
-                                                      self.p.deadline)
+            read = self.p.marker_reads.get(self.n)
+            if read is not None and "failed" in read:
+                raise read["failed"]
+            if read is not None:
+                comments, reviews = read["comments"], read["reviews"]
+            else:
+                # No read the sync kept: the fact's own, each call under the
+                # github module's own limit, as its other reads.
+                repo = self.p.repo()
+                if not repo:
+                    raise fmarkers.MarkerReadFailed("repo_unknown")
+                comments, reviews = fmarkers.read_markers(ff.which_real("gh"), repo, pr, self.paths.main, None)
         except (fmarkers.TrustSkipped, fmarkers.MarkerReadSkipped) as e:
             raise FactFailed(f"marker read left for the time budget ({e})")
         except (fmarkers.TrustUnavailable, fmarkers.MarkerReadFailed) as e:
@@ -2696,6 +2765,8 @@ class JobPass:
         self.gate_effects(d, ctx, new, fields, names)
         self.push_effects(d, ctx, new, fields, names)
         self.stage_writes(d, ctx, new, names)
+        if "review_context" in names:
+            self.review_context(new)
         if "confirm_item" in names:
             # After the handlers: row 40's hold_intent records the intent.
             pi = new.get("pending_intent")
@@ -4212,14 +4283,31 @@ class JobPass:
                 "issue_digest": self.job.get("issue_digest") if digest is None else digest,
                 "comments": sorted(c.get("id") for c in snap.get("comments") or [] if isinstance(c.get("id"), int)),
                 "events": sorted(e.get("id") for e in snap.get("events") or [] if isinstance(e.get("id"), int))}
+        if self.job.get("state") == "ready" and _pos_pr(self.job.get("pr")):
+            # A ready job's PR markers, from any author with each one's
+            # association, and the trust list merge would read them with
+            # (#359 design-step F-24); a job the sync left unread for the
+            # time budget has no fingerprint in this pass.
+            read = self.p.marker_reads.get(self.n)
+            if read is None:
+                return None
+            data["markers"] = "unreadable" if "failed" in read else \
+                fmarkers.markers_digest(read["comments"], read["reviews"])
+            trust = self.p._trust
+            data["trust"] = ftext.digest(trust[1]["list"]) if trust is not None and trust[0] == "ok" else "unreadable"
         return hashlib.sha256(json.dumps(data, sort_keys=True).encode("utf-8")).hexdigest()
 
     # the events ----------------------------------------------------------
     def events(self):
         """The job's events of this pass, then the waiting ready job's
         MARKER_READ_FAILED line (#359 F-16), which a pass with no event
-        prints too."""
+        prints too. Before the events, a ready job whose sync read both its
+        marker lists and its trust list after a failure gets its
+        marker_read_ok line (F-24), so a recovery that changed nothing, which
+        raises no event, ends the wait line too."""
         try:
+            if self.job.get("state") == "ready" and self.p.markers_read(self.n):
+                self.marker_read_ok()
             self.job_events()
         finally:
             self.marker_wait_line()
@@ -4756,10 +4844,19 @@ class JobPass:
         if not launching:
             self.apply(d, ctx)
             return None
+        files = None
         if kind == "worker":
+            if state in LAUNCH_FILE_STAGES and not _pr_and_head(self.job):
+                # Before any read: the in/ files name the PR and its head.
+                self.p.status("other", f"LAUNCH_WAIT job={self.key} reason=no_pr")
+                return None
             line = self.worker_precheck(state)
             if line:
                 return None
+            if state in LAUNCH_FILE_STAGES:
+                files = self.launch_files(state)
+                if files is None:
+                    return None
         elif body is None and not (kind == "judge" and state == "intake") \
                 and not (kind == "directive" and state in ("prepare", "gate")):
             # The intake judge (B14 step 11), the prepare directive (1c B7)
@@ -4773,14 +4870,105 @@ class JobPass:
         def launch(new):
             if reuse is not None:
                 made["id"] = reuse
-                return
-            made["id"] = self.create_directive(new, state, kind, body)
+            else:
+                made["id"] = self.create_directive(new, state, kind, body)
+            if kind == "worker":
+                self.write_launch_files(state, made["id"], files)
 
         if self.apply(d, ctx, launch=launch) != "applied":
             return None
         if reuse is not None:
             return self.unclaimed_restart(reuse) if body is None else None
         return made.get("id") if body is None else None
+
+    def launch_wait(self, reason):
+        """A review or rework launch that waits (#359 design-step F-07): one
+        LAUNCH_WAIT line, no directive, no attempt counted, nothing written.
+        Returns None, launch_files' answer for a launch that waits."""
+        self.p.status("other", f"LAUNCH_WAIT job={self.key} reason={reason}")
+        return None
+
+    def launch_files(self, stage):
+        """The texts a review or rework launch writes (#359 design-step F-05
+        launch, F-06, F-07), every one computed before any is written, so a
+        read that fails leaves none of them written: for review the route of
+        the head L = job.head_sha (the gate record at L from the round
+        folders, never job.gate; the user's routing; the round's latest
+        review entry as previous); for both review-context.env and
+        pr-feedback.md; for rework the ids of the top-level inline items
+        listed. A dict of the texts, or None after a LAUNCH_WAIT line."""
+        try:
+            trust = self.p.trust()
+        except fmarkers.TrustSkipped:
+            return self.launch_wait("budget")
+        except fmarkers.TrustUnavailable:
+            return self.launch_wait("trust_list_unreadable")
+        out = {"route": None, "ids": None}
+        try:
+            if stage == "review":
+                record = self.gate_record_at(self.job.get("head_sha"))
+                k = self.fact_round()
+                review, _ = fmarkers.latest_pair(
+                    e for e in fmarkers.ledger_entries(self.paths, self.job) if e.get("round") == k)
+                previous = review.get("route") if isinstance(review, dict) else None
+                out["route"] = fcat.route_env_text(fcat.route(self.job, record, ftiers.review_routing(self.paths),
+                                                              previous if isinstance(previous, dict) else None))
+            out["context"] = fmarkers.review_context_text(self.paths, self.job)
+            repo = self.p.repo()
+            if not repo:
+                return self.launch_wait("pr_feedback_unreadable")
+            out["feedback"], ids = fmarkers.pr_feedback_text(self.paths, self.job, ff.which_real("gh"), repo, trust)
+        except fgithub.ReadFailed:
+            return self.launch_wait("pr_feedback_unreadable")
+        except fmarkers.LedgerUnreadable:
+            return self.launch_wait("ledger_unreadable")
+        except (Refused, ValueError) as e:
+            return self.launch_wait((str(e).split() or ["launch_files_unreadable"])[0])
+        if stage == "rework":
+            out["ids"] = fmarkers.feedback_ids_text(ids)
+        return out
+
+    def write_launch_files(self, stage, did, files):
+        """Write what launch_files computed (#359 design-step F-07), under the
+        job lock, before rewrite_in copies J/in-copies to in/: for review
+        J/round-<k>/route.env and its copy J/in-copies/review-route.env; for
+        review and rework J/in-copies/review-context.env and pr-feedback.md;
+        for rework J/round-<k>/feedback-<did>.json, which is not copied. Every
+        launch other than review removes J/in-copies/review-route.env, so a
+        rework after a review gets no route file in in/. Each file is
+        written atomically, as write_stage_feedback writes its own."""
+        import _flow_factory_launch as flaunch
+        copies = os.path.join(self.jdir, "in-copies")
+        rdir = os.path.join(self.jdir, f"round-{self.fact_round()}")
+        if stage != "review":
+            flaunch._unlink_quiet(os.path.join(copies, fcat.ROUTE_COPY))
+        if not files:
+            return
+        if files["route"] is not None or files["ids"] is not None:
+            flaunch._real_dir(rdir)
+        flaunch._real_dir(copies)
+        if files["route"] is not None:
+            _atomic_write(os.path.join(rdir, fcat.ROUTE_FILE), files["route"])
+            _atomic_write(os.path.join(copies, fcat.ROUTE_COPY), files["route"])
+        _atomic_write(os.path.join(copies, "review-context.env"), files["context"])
+        _atomic_write(os.path.join(copies, "pr-feedback.md"), files["feedback"])
+        if files["ids"] is not None:
+            _atomic_write(os.path.join(rdir, f"feedback-{did}.json"), files["ids"])
+
+    def review_context(self, new):
+        """Row 22's effect "write review-context.env and pr-feedback.md"
+        (#359 design-step F-06): J/in-copies/review-context.env only, from
+        review_context_text; pr-feedback.md is the launch's. A job with no
+        PR or no head gets no file and a WARN line, and the effect does not
+        fail, so the row still applies."""
+        if not _pr_and_head(new):
+            self.p.status("other", f"WARN review_context_skipped job={self.key} reason=no_pr")
+            return
+        import _flow_factory_launch as flaunch
+        text = fmarkers.review_context_text(self.paths, new)
+        copies = os.path.join(self.jdir, "in-copies")
+        flaunch._real_dir(copies)
+        _atomic_write(os.path.join(copies, "review-context.env"), text)
 
     def record_decision(self, d, state):
         """A launch_due that did not win a row: Blocked is recorded (one
