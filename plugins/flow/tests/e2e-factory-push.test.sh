@@ -2921,6 +2921,7 @@ ALLOWED = [
     ("_flow_factory_next.py", "JobPass.hold_push", "use", "intent kind, intent key and tier key (E-16, W5-1)"),
     ("_flow_factory_next.py", "JobPass.effect_write", "use", "intent kind (E-16, W5-1)"),
     ("_flow_factory_next.py", "JobPass.push_effects", "use", "the push effect handler: handler name (E-16, W5-1)"),
+    ("_flow_factory_next.py", "JobPass.stage_writes", "use", "write kind and handler name: the stage's writes (#359 F-12, W5-1)"),
     ("_flow_factory_table.py", "HEAD_BOUND_KINDS", "any", "table names: push is a write kind (E-14)"),
     ("_flow_factory_table.py", "CALLER_HANDLERS", "any", "handler names: push is a handler name (E-14, W5-1)"),
     ("_flow_factory_table.py", "_EFFECT_GROUPS", "any", "table names (E-14)"),
