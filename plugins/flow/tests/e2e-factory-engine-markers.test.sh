@@ -3394,6 +3394,9 @@ _flow_test_begin "factory next: a trust list that grows parks a ready job, and n
 # (needs_human is one of its states).
 mk_ready mk-s1c-trust "job 7 in ready with the engine's pair and a NONE resolution marker after it, the default trust list; job 8 in needs_human with PR 13 (both sync_seen stored by pass 1); the main checkout's .claude/settings.flow.json then sets merge.markerTrust.allowedAssociations to OWNER, MEMBER, COLLABORATOR and NONE, nothing changes on GitHub; pass 2 -> job 7 row 38, resolution reason foreign; job 8 raises nothing and keeps its sync_seen" pair
 mk_ready_seam
+# needs_human's github_change reads the 1g fact resolve_repeat_blocked: the
+# seam gives it false, so job 8's event is decided and its sync_seen stored.
+mk_seam '.unbuilt["*"].resolve_repeat_blocked = false'
 mk_job2 8 13 needs_human "" "d['reason'] = 'attempts_exhausted'; d['blocked_stage'] = 'build'"
 fe_world_pr_comment 12 outsider "$MK_RES_LINE2"
 mk_pass "pass 1" changed
