@@ -1739,7 +1739,7 @@ cl_rgit -c user.name=e2e -c user.email=e2e@example.invalid commit -q -m merge
 # The pair (sync, stage_succeeded) computes marker_agreement too, which reads
 # the PR's markers since #359 (design-step F-16); the job has no PR, so the
 # seam gives it as built_inputs (agreement: no marker on either side).
-cl_fix '.unbuilt["*"].base_moved = true | .unbuilt["*"].merge_conflict = false | .bodies = {"directive:sync": "succeeded"} | .built_inputs = {"marker_agreement": true}'
+cl_fix '.unbuilt["*"].base_moved = true | .unbuilt["*"].merge_conflict = false | .bodies = {"directive:sync": "succeeded"} | .built_inputs.marker_agreement = true'
 fe_e "$E2E_DIR/fix.json" next --executor headless
 fe_e "$E2E_DIR/fix.json" next --executor headless
 e2e_expect_equal "32 ran" "$(jq -r 'select(.type == "transition" and .row == "32") | "\(.row) \(.fields.rebootstrap)"' "$CL_J/events.jsonl")" "row 32 and its re-bootstrap"
@@ -1849,7 +1849,7 @@ printf '{}\n' > "$CL_WT/package.json"
 cl_rgit add package.json
 cl_rgit -c user.name=e2e -c user.email=e2e@example.invalid commit -q -m merge
 _fe_in_scratch git update-ref refs/flow-factory/issue-7/head/x HEAD || _e2e_result fail "the clashing ref"
-cl_fix '.unbuilt["*"].base_moved = true | .unbuilt["*"].merge_conflict = false | .bodies = {"directive:sync": "succeeded"} | .derived_inputs = {"prepush_fails": false} | .built_inputs = {"marker_agreement": true}'
+cl_fix '.unbuilt["*"].base_moved = true | .unbuilt["*"].merge_conflict = false | .bodies = {"directive:sync": "succeeded"} | .derived_inputs = {"prepush_fails": false} | .built_inputs.marker_agreement = true'
 fe_e "$E2E_DIR/fix.json" next --executor headless
 fe_e "$E2E_DIR/fix.json" next --executor headless
 # The engine under test prints each pass line as {"status": "<line>"}.
