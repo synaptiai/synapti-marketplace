@@ -3607,14 +3607,15 @@ mk_label9
 MK_T0=$(mk_now)
 mk_pass "pass 2" same
 MK_T1=$(mk_now)
+# Pass 2's own output, before any later command replaces it.
+e2e_expect_equal 0 "$(mk_mrf_count)" "pass 2: MARKER_READ_FAILED lines"
+e2e_expect_no_out "WARN marker_trust_unavailable"
 MK_EL=$(mk_secs "$MK_T0" "$MK_T1")
 e2e_expect_equal x "$(cat "$MK_RAN" 2>/dev/null)" "pass 2: the trust block ran once"
 e2e_expect_equal yes "$(mk_under "$MK_EL" 15)" "pass 2 ends under 15 s"
 mk_label9_checks "pass 2"
 mk_epy "print('after 2', count('marker_read_failed'), rows(), job()['state'])"
 e2e_expect_line "after 2 0 none ready"
-e2e_expect_equal 0 "$(mk_mrf_count)" "pass 2: MARKER_READ_FAILED lines"
-e2e_expect_no_out "WARN marker_trust_unavailable"
 printf 'measured: pass 2 took %s s\n' "$MK_EL" | fe_art
 fe_art_state 7
 fi
