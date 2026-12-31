@@ -747,10 +747,18 @@ def review_context_text(paths, job):
     reviews = sum(1 for e in entries if e.get("kind") == "review")
     resolutions = sum(1 for e in entries if e.get("kind") == "resolution")
     rnd = job.get("round") or 0
-    pairs = (("PR_NUM", job["pr"]), ("PR_HEAD_OID", job["head_sha"]), ("PR_BASE_REF", job["base"]),
-             ("PR_BASE_OID", base), ("LINKED_ISSUE", job["issue"]), ("REVIEW_MODE", "self"),
-             ("REVIEW_CYCLE", max(rnd, 1)), ("ROUTE_CYCLE", 1), ("MARKER_CYCLE", reviews + 1),
-             ("RESOLUTION_CYCLE", resolutions + 1))
+    return render_review_context(job["pr"], job["head_sha"], job["base"], base, job["issue"],
+                                 max(rnd, 1), reviews + 1, resolutions + 1)
+
+
+def render_review_context(pr, head, base_ref, base_oid, issue, review_cycle, marker_cycle, resolution_cycle):
+    """The text of in/review-context.env from its values: the ten keys in
+    the order of the reference, LF line ends and a final LF. REVIEW_MODE is
+    always self and ROUTE_CYCLE always 1."""
+    pairs = (("PR_NUM", pr), ("PR_HEAD_OID", head), ("PR_BASE_REF", base_ref),
+             ("PR_BASE_OID", base_oid), ("LINKED_ISSUE", issue), ("REVIEW_MODE", "self"),
+             ("REVIEW_CYCLE", review_cycle), ("ROUTE_CYCLE", 1), ("MARKER_CYCLE", marker_cycle),
+             ("RESOLUTION_CYCLE", resolution_cycle))
     return "".join(f"{k}={v}\n" for k, v in pairs)
 
 

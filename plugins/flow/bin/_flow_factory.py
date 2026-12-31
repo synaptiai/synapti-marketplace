@@ -7083,19 +7083,15 @@ def p1_review_inputs(io, head, base):
     initial commit). The cycles are 1, the least the engine writes (the
     review's post block refuses 0); the route is the medium one at head,
     since a review in factory mode stops without a route file."""
+    import _flow_factory_categories as fcategories
     import _flow_factory_markers as fmarkers
-    env = (("PR_NUM", "1"), ("PR_HEAD_OID", head), ("PR_BASE_REF", "main"), ("PR_BASE_OID", base),
-           ("LINKED_ISSUE", str(P1_ISSUE)), ("REVIEW_MODE", "self"), ("REVIEW_CYCLE", "1"), ("ROUTE_CYCLE", "1"),
-           ("MARKER_CYCLE", "1"), ("RESOLUTION_CYCLE", "1"))
     with open(os.path.join(io, "in", "review-context.env"), "w", encoding="utf-8") as f:
-        f.write("".join(f"{k}={v}\n" for k, v in env))
-    route = (("ROUTE_RISK", "medium"), ("ROUTE_SURFACES", ""), ("ROUTE_CATEGORIES", ""),
-             ("MODEL_CODE_REVIEWER", "sonnet"), ("MODEL_CONVENTION_CHECKER", "sonnet"), ("MODEL_TEST_RUNNER", "sonnet"),
-             ("MODEL_ERROR_HANDLER_INSPECTOR", "sonnet"), ("MODEL_SECURITY_REVIEWER", "sonnet"),
-             ("MODEL_INTEGRATION_VERIFIER", "sonnet"), ("MODEL_FINDING_CRITIC", "sonnet"), ("SECURITY_RUNS", "1"),
-             ("INTEGRATION", "off"), ("CRITIC", "off"), ("ROUTE_HEAD", head), ("ROUTE_BASIS", "gate_record"))
+        f.write(fmarkers.render_review_context(1, head, "main", base, P1_ISSUE, 1, 1, 1))
+    route = {"risk": "medium", "surfaces": [], "categories": [],
+             "models": {a: "sonnet" for a in fcategories.AGENTS}, "security_runs": 1,
+             "integration": False, "critic": False, "head": head, "basis": "gate_record"}
     with open(os.path.join(io, "in", "review-route.env"), "w", encoding="utf-8") as f:
-        f.write("".join(f"{k}={v}\n" for k, v in route))
+        f.write(fcategories.route_env_text(route))
     # The engine's one writer of in/pr-feedback.md. No pull request is open
     # yet when the review run starts, so its title and body are empty.
     text = fmarkers.render_pr_feedback(1, head, "", "", [{
