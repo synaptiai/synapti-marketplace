@@ -325,6 +325,15 @@ so_world() {
   fe_world_pull 12 feature/issue-7-x-2 flow-e2e-engine write "Closes #7"
 }
 
+# so_head — job.head_sha set to the clone's HEAD: a review or rework launch
+# writes in/ files that name the PR and its head, and waits with LAUNCH_WAIT
+# reason=no_pr without one (#359 plan W6-1).
+so_head() {
+  local h
+  h=$(_fe_in_scratch git -C "$SG_WT" rev-parse HEAD) || { _e2e_result fail "so_head: the clone's HEAD"; return 1; }
+  jq --arg h "$h" '.head_sha = $h' "$SG_J/job.json" > "$SG_J/job.json.t" && mv "$SG_J/job.json.t" "$SG_J/job.json"
+}
+
 # The review and rework copies (#359 design-step F-09; plan W3-1).
 # so_review_dir — the entries of J/review/, space-joined ("none" when the
 # folder is absent or empty): a refused check leaves neither a copy nor a
@@ -643,6 +652,9 @@ sg_new "sg-stale2$SO_HALF-resume"
 # included; the resume prompt's removed-outputs line); T:39.
 e2e_describe "rework attempt 1 writes out/resolution.md and out/replies.jsonl$([ "$SO_HALF" = b ] && printf ' and out/replies/901.md') then fails; row 39 resumes it"
 sg_seed rework 7 "d['pr'] = 12"
+# The relaunch reads the PR's lists for its in/ files (#359 plan W6-1).
+so_world
+so_head
 if [ "$SO_HALF" = a ]; then
   SO_A1="printf 'done\n' > \"\$FLOW_FACTORY_IO/out/resolution.md\"
 mkdir -p \"\$FLOW_FACTORY_IO/out/replies\"
@@ -691,6 +703,7 @@ sg_seed rework 7 "d['pr'] = 12
 d['attempt'] = 2
 d['vouch_at'] = '2026-11-16T00:00:00Z'"
 so_world
+so_head
 sg_settings '.flow.factory.syncIntervalSeconds = 0'
 fe_worker_says "worker-result=$SG_FAILED" worker-outputs=none "worker-script=$(sg_attempt)
 [ \$A = 1 ] && printf 'done\n' > \"\$FLOW_FACTORY_IO/out/resolution.md\""
