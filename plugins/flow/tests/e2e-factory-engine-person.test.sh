@@ -113,9 +113,24 @@
 #        failure or the time status runs; misses a foreign marker's id,
 #        login, association, reason or the two exits, or prints a line for
 #        a kind that agrees
+#   PS-MT7 rebuild's ledger files (#359 plan W6-2, design-step F-13): a
+#        missing J/round-<k>/ledger.json is not rewritten, or differs from
+#        the file the engine wrote by a byte (key order, indent, the final
+#        newline); the entries of two rounds go into one file; a ledger file
+#        that is there is written again (its bytes or its modification time
+#        change); the marker_posted line's author_association (or its
+#        envelope keys) copied into the ledger; a marker released from a
+#        hold (row 41) leaves no marker_posted line, so its entry is lost
+#   PS-MT8 status's engine association read from a line a scenario seeded
+#        rather than the marker_posted line the engine wrote from GitHub's
+#        answer, or the engine writing that line without author_association
+#   PS-MT11 status's FOREIGN_MARKER line read from a seeded foreign_markers
+#        line only: the engine's own line, written when it parks a ready job
+#        over a trusted marker it did not post, names another kind, id,
+#        login, association or reason than the world holds
 #
 # PS_ONLY=<id> or "<id> <id> ..." (PS1 ... PS19, PS-GW1 ... PS-GW5, PS-NUTF1,
-# PS-NUTF2, PS-MT1 ... PS-MT6, PS-MT9, PS-MT10)
+# PS-NUTF2, PS-MT1 ... PS-MT11)
 # runs only those scenarios.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
@@ -2556,6 +2571,331 @@ e2e_run_bin FLOW_USER_SETTINGS="$PS_A" bin/flow-factory.sh status
 e2e_expect_equal 0 "$E2E_RC" "status with A: exit status ($E2E_ERR)"
 e2e_expect_out "TRUST by=status install=$PS_INSTALL user_settings=$PS_A source="
 e2e_expect_no_out "marker_trust_differs"
+fi
+
+# ---------------------------------------------------------------- PS-MT engine
+# The scenarios whose lines the engine itself writes (#359 plan W6-2): a job
+# the engine moves through stored results, as the markers file's MK-W1,
+# MK-H1 and MK-S2 do. The helpers are the markers file's mk_eng, mk_stored,
+# mk_confirm and mk_drive, cut to what these scenarios use.
+
+# ps_eng <scenario> <description> <state> [job edits] — a main checkout with
+# a base commit and a gate command, F, a bare origin, the probe record, a
+# world for flow-e2e/scratch, issue 7, the factory enabled with a sync on
+# every pass, and job 7 in <state> (vouched, intake risk low, spec risk
+# normal, round 1, build_started, pr 12, head_sha H, then the edits) with
+# its clone one commit (b.txt) ahead of B; PR 12 open at H. Sets PS_F, PS_J,
+# PS_W, PS_C, PS_H and PS_FIX (an empty seam).
+ps_eng() {
+  fe_new "$1"
+  e2e_describe "$2"
+  e2e_repo main
+  mkdir -p "$E2E_REPO/.claude"
+  printf '%s\n' '{"flow": {"factory": {"gate": {"commands": ["true"]}}}}' > "$E2E_REPO/.claude/settings.flow.json"
+  _fe_in_scratch sh -c 'printf "one\n" > a.txt && git add -A && git commit -q -m base' \
+    || _e2e_result fail "ps_eng: the base commit"
+  PS_F=$(fe_factory_dir)
+  PS_J="$PS_F/jobs/issue-7"
+  ps_w
+  mkdir -p "$PS_F" && printf '*\n' > "$PS_F/.gitignore"
+  fe_origin_local
+  fe_record
+  fe_world_new flow-e2e-engine flow-e2e/scratch
+  fe_gh --version 'gh version 2.101.0 (2026-09-15)'
+  fe_world_issue 7 "Add a port setting" "The service needs a port setting."
+  fe_enable
+  ps_user '.flow.factory.syncIntervalSeconds = 0'
+  fe_job 7 "$3" "d['vouch_at'] = '2026-11-16T00:00:00Z'
+d['intake'] = {'risk': 'low', 'surfaces': [], 'scope': 's'}
+d['spec_risk'] = {'intake': 'low', 'check': 'normal', 'effective': 'normal'}
+d['round'] = 1; d['build_started'] = True; d['pr'] = 12
+${4:-}"
+  fe_job_clone 7
+  PS_C=$(jq -r .worktree "$PS_J/job.json")
+  _fe_in_scratch sh -c 'cd "$1" && printf "two\n" > b.txt && git add b.txt && git commit -q -m work' _ "$PS_C" \
+    || _e2e_result fail "ps_eng: the clone's commit"
+  PS_B=$(_fe_in_scratch git rev-parse refs/remotes/origin/main)
+  PS_H=$(_fe_in_scratch git -C "$PS_C" rev-parse HEAD)
+  fe_mask_text "$PS_B" "<B>"
+  fe_mask_text "$PS_H" "<H>"
+  ps_job ".head_sha = \"$PS_H\""
+  fe_world_pull 12 feature/issue-7-x-2 flow-e2e-engine write "Closes #7"
+  _fe_world "PR 12's head is H" --arg h "$PS_H" '.pulls |= map(if .number == 12 then .head_sha = $h else . end)'
+  printf '%s\n' '{"apiVersion": "flow.synapti.ai/v1", "kind": "FlowFactoryState", "last_sync_at": null, "env_recheck_at": null, "env_failed_check": null, "paused_until": "2099-01-01T00:00:00Z", "pass_seq": 0}' > "$PS_F/state.json"
+  printf '%s\n' '{}' > "$E2E_DIR/seam.json"
+  PS_FIX="$E2E_DIR/seam.json"
+  PS_WALK=""; PS_CONFIRMS=0
+  export PS_H PS_B
+}
+# ps_job <jq expression> — edit job 7's job.json.
+ps_job() { jq "$1" "$PS_J/job.json" > "$PS_J/job.json.t" && mv "$PS_J/job.json.t" "$PS_J/job.json"; }
+# ps_seam <jq expression> — edit the scenario's seam fixture.
+ps_seam() { jq -c "$1" "$PS_FIX" > "$PS_FIX.t" && mv "$PS_FIX.t" "$PS_FIX"; }
+# ps_next — one headless next pass through E.
+ps_next() { fe_e "$PS_FIX" next --executor headless; }
+# ps_user <jq expression> — apply it to the scratch user settings file.
+ps_user() {
+  local f="$E2E_HOME/.claude/settings.flow.json" cur='{}'
+  [ -f "$f" ] && cur=$(cat "$f")
+  e2e_user_settings "$(printf '%s' "$cur" | jq -c "$1")"
+}
+# ps_stored <directive id> [digits] — the directive as the job's current
+# one, its stage_succeeded result at the clone's HEAD as the launcher writes
+# it, the lease a finished launcher leaves, and the stored stage_succeeded
+# event as <digits, default 1>-stage_succeeded.json (mk_stored's form).
+ps_stored() {
+  local did="$1" dead head
+  fe_directive "$did" "d['started_at'] = '2026-11-16T00:00:00Z'"
+  ps_job ".directive = \"$did\" | .holds_slot = true | .slot = 0"
+  mkdir -p "$PS_J/results" "$PS_J/pending"
+  head=$(_fe_in_scratch git -C "$PS_C" rev-parse HEAD)
+  jq -n --arg d "$did" --arg h "$head" '{directive: $d, outcome: "completed",
+    written_at: "2026-11-16T00:00:00Z", event: "stage_succeeded", session_id: null, num_turns: null,
+    api_error_status: null, is_error: null, permission_denials: null, terminal_reason: null,
+    charged_usd: null, charge_basis: null, total_cost_usd: null, since_last_usd: null, head: $h}' \
+    > "$PS_J/results/$did.json"
+  dead=$(_fe_in_scratch sh -c 'echo $$')
+  jq -n --arg d "$did" --argjson p "$dead" '{directive: $d, kind: "worker", host: "h", launcher_pid: $p,
+    launcher_start: "Mon Nov 16 00:00:00 2026", started_at: "2026-11-16T00:00:00Z",
+    heartbeat_at: "2026-11-16T00:00:00Z", child_pid: $p, child_pgid: $p, child_start: null, revoked_at: null}' \
+    > "$PS_J/directives/$did.lease.json"
+  jq -n --arg d "$did" '{event: "stage_succeeded", args: {directive: $d}, channel: "launcher",
+    caller: {pid: 4242, start: "Mon Nov 16 00:00:00 2026", ancestry: [4242, 1]}, facts: {},
+    raised_at: "2026-11-16T00:00:00Z"}' > "$PS_J/pending/$(printf '%020d' "${2:-1}")-stage_succeeded.json"
+}
+# ps_confirm — a stored person_confirm naming job.pending_intent.id, as the
+# person subcommand stores it.
+PS_SEQ=20
+ps_confirm() {
+  local i
+  i=$(jq -r .pending_intent.id "$PS_J/job.json")
+  PS_SEQ=$((PS_SEQ + 1))
+  PS_CONFIRMS=$((PS_CONFIRMS + 1))
+  jq -n --arg i "$i" '{event: "person_confirm", args: {intent: $i}, channel: "terminal",
+    caller: {pid: 4242, start: "Mon Nov 16 00:00:00 2026", ancestry: [4242, 1]},
+    facts: {unvouched_session_action: false}, raised_at: "2026-11-16T00:00:00Z"}' \
+    > "$PS_J/pending/$(printf '%020d' "$PS_SEQ")-person_confirm.json"
+}
+# ps_drive <passes> — up to <passes> next passes; before each, a job parked
+# in waiting_operator on an intent other than a push is confirmed (row 41e
+# or 41k releases a held push); it stops after a pass that leaves the job
+# out of waiting_operator. PS_WALK gains "<state>:<pending intent kind>".
+ps_drive() {
+  local max="$1" i=0 st k
+  while [ "$i" -lt "$max" ]; do
+    st=$(jq -r .state "$PS_J/job.json")
+    k=$(jq -r '.pending_intent.kind // "none"' "$PS_J/job.json")
+    if [ "$i" -gt 0 ] && [ "$st" != waiting_operator ]; then break; fi
+    if [ "$st" = waiting_operator ] && [ "$k" != push ]; then ps_confirm; fi
+    ps_next
+    i=$((i + 1))
+    PS_WALK="$PS_WALK $(jq -r '"\(.state):\(.pending_intent.kind // "none")"' "$PS_J/job.json")"
+  done
+}
+# ps_rebuild — rebuild 7 from a person's terminal (PS1's method).
+ps_rebuild() {
+  fe_person_terminal issue-7-j1 "$PS_W" rebuild 7
+  e2e_expect_equal 0 "$E2E_RC" "rebuild's exit status"
+  e2e_expect_out "REBUILT job=issue-7-j1"
+}
+# ps_mtime <file> — its modification time in nanoseconds.
+ps_mtime() { "$(fe_python)" -I -c 'import os, sys; print(os.stat(sys.argv[1]).st_mtime_ns)' "$1"; }
+
+# The Python the engine scenarios read the job and the world with, and the
+# stored review result MK-W1 builds: rows(), ev(type), job(), ledger(k),
+# eng(field) the engine login's items of PR 12, and review_result(did,
+# cycle) (the gate record at H and route.env of the job's round, the
+# stage-start head H, and the engine copies of the review's two out files
+# made by the launcher's own check_review_out).
+read -r -d '' PS_ENG <<'PY' || true
+import sys
+sys.dont_write_bytecode = True
+import json, os
+import _flow_factory as ff
+import _flow_factory_jobs as jobs
+import _flow_factory_categories as fcat
+P = jobs.resolve()
+J = jobs.job_dir(P, 7)
+H = os.environ['PS_H']
+B = os.environ['PS_B']
+def lines():
+    path = os.path.join(J, 'events.jsonl')
+    if not os.path.exists(path):
+        return []
+    return [json.loads(x) for x in open(path, encoding='utf-8').read().splitlines() if x.strip()]
+def ev(t):
+    return [d for d in lines() if d.get('type') == t]
+def rows():
+    return ' '.join(d.get('row') for d in lines() if d.get('type') == 'transition'
+                    and not str(d.get('row')).startswith('66')) or 'none'
+def job():
+    return json.load(open(os.path.join(J, 'job.json'), encoding='utf-8'))
+def ledger(rnd):
+    path = os.path.join(J, 'round-%d' % rnd, 'ledger.json')
+    return json.load(open(path, encoding='utf-8')) if os.path.exists(path) else []
+def eng(field):
+    w = json.load(open(os.environ['FE_WORLD'], encoding='utf-8'))
+    return [x for x in (w.get(field) or {}).get('12', []) if (x.get('author') or {}).get('login') == 'flow-e2e-engine']
+def review_result(did='issue-7-j1-review-1', cycle=1):
+    import _flow_factory_launch as flaunch
+    rnd = job()['round']
+    d = os.path.join(J, 'round-%d' % rnd)
+    os.makedirs(d, exist_ok=True)
+    rec = {'head_sha': H, 'base_sha': B, 'merge_base': B, 'gate_def_ref': 'refs/remotes/origin/main@%s none' % B,
+           'interpreter': '/usr/bin/python3', 'commands': [], 'advisory_checks': [], 'protected_violations': [],
+           'goal_status': None, 'goal_hash_ok': None,
+           'diff_risk': {'level': 'normal', 'high': False, 'reason': None, 'files': ['b.txt']},
+           'timeout_seconds': None, 'round': rnd, 'ran_at': '2026-11-16T00:00:00Z', 'reused_from': None,
+           'definition_sha256': '0' * 64, 'result': 'pass',
+           'categories': [{'name': n, 'hit': False, 'paths': [], 'detail': ''} for n in fcat.NAMES],
+           'categories_sha256': '0' * 64}
+    with open(os.path.join(d, 'gate-%s.json' % H), 'w', encoding='utf-8') as fh:
+        json.dump(rec, fh)
+    r = {'risk': 'low', 'surfaces': [], 'categories': [], 'models': {a: 'sonnet' for a in fcat.AGENTS},
+         'security_runs': 1, 'integration': False, 'critic': False, 'head': H, 'basis': 'gate_record'}
+    with open(os.path.join(d, 'route.env'), 'w', encoding='utf-8') as fh:
+        fh.write(fcat.route_env_text(r))
+    with open(os.path.join(J, 'stage-start-head'), 'w', encoding='utf-8') as fh:
+        json.dump({'stage': 'review', 'head': H, 'exclude': []}, fh)
+    os.makedirs(os.path.join(J, 'in-copies'), exist_ok=True)
+    with open(os.path.join(J, 'in-copies', 'review-context.env'), 'w', encoding='utf-8') as fh:
+        fh.write('MARKER_CYCLE=%d\nRESOLUTION_CYCLE=%d\n' % (cycle, cycle))
+    out = os.path.join(job()['io_dir'], 'out')
+    os.makedirs(out, exist_ok=True)
+    files = {'review-body.md': 'The review.\n<!-- FLOW_REVIEW_CYCLE:%d FINDINGS:[] -->\n' % cycle,
+             'resolution-marker.md': 'Resolution.\n<!-- FLOW_RESOLUTION_CYCLE:%d RESOLVED:[] ESCALATED:[] DISPUTED:[] -->\n' % cycle}
+    for name, text in files.items():
+        with open(os.path.join(out, name), 'w', encoding='utf-8') as fh:
+            fh.write(text)
+    flaunch.check_review_out(P, job(), did)
+    print('copies made %s' % ' '.join(sorted(os.listdir(os.path.join(J, 'review', did)))))
+PY
+ps_epy() { fe_py "$PS_ENG
+$1"; }
+
+if ps_run PS-MT7; then
+_flow_test_begin "person: rebuild rewrites each missing ledger file byte for byte from the engine's marker_posted lines (PS-MT7)"
+# Source: plan W6-2 PS-MT7; design-step F-13 (J/round-<k>/ledger.json, one
+# file per round, k the round of the stage that produced the result; each
+# post appends marker_posted with every ledger field plus
+# author_association; rebuild rewrites missing ledger files from those
+# lines, byte for byte the file the engine wrote; a release from a hold is
+# recorded by the same helper) and F-17 (row 41's release); T rows 27, 40,
+# 41, 41e. The expected bytes are the files the engine wrote, saved before
+# the delete, never rebuild's output.
+ps_eng ps-mt7-rounds "job 7 in review, round 0; a stored clean review at H -> row 27 posts a review and a resolution marker (J/round-0/ledger.json); job 7 put back in review in round 1 and a second stored clean review -> row 27 posts a second pair (J/round-1/ledger.json); both files saved and deleted; rebuild 7 -> each file byte-equal to its saved copy; then round 0's file deleted alone and round 1's file set to an old time; rebuild 7 -> round 0's file byte-equal again, round 1's file keeps its bytes and its modification time" review "d['round'] = 0"
+ps_epy "review_result()"
+e2e_expect_line "copies made resolution-marker.md review-body.md"
+ps_stored issue-7-j1-review-1
+ps_next
+e2e_expect_equal 0 "$E2E_RC" "pass 1's exit status ($E2E_ERR)"
+ps_job '.state = "review" | .round = 1'
+ps_epy "review_result(did='issue-7-j1-review-2', cycle=2)"
+e2e_expect_line "copies made resolution-marker.md review-body.md"
+ps_stored issue-7-j1-review-2 2
+ps_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2's exit status ($E2E_ERR)"
+ps_epy "print('rows', rows(), job()['state'])
+print('ledgers', [(e['kind'], e['round']) for e in ledger(0)], [(e['kind'], e['round']) for e in ledger(1)])
+print('posted', [(d['kind'], d['round'], d['author_association']) for d in ev('marker_posted')])
+print('world', len(eng('reviews')), len(eng('comments')))"
+e2e_expect_line "rows 27 27 sync"
+e2e_expect_line "ledgers [('review', 0), ('resolution', 0)] [('review', 1), ('resolution', 1)]"
+e2e_expect_line "posted [('review', 0, 'OWNER'), ('resolution', 0, 'OWNER'), ('review', 1, 'OWNER'), ('resolution', 1, 'OWNER')]"
+e2e_expect_line "world 2 2"
+cp "$PS_J/round-0/ledger.json" "$E2E_DIR/saved-round-0.json"
+cp "$PS_J/round-1/ledger.json" "$E2E_DIR/saved-round-1.json"
+printf 'saved round-0 ledger sha256 %s, round-1 %s\n' "$(_e2e_sha256 "$E2E_DIR/saved-round-0.json")" "$(_e2e_sha256 "$E2E_DIR/saved-round-1.json")" | _e2e_art
+rm "$PS_J/round-0/ledger.json" "$PS_J/round-1/ledger.json"
+ps_rebuild
+for PS_K in 0 1; do
+  e2e_expect_equal same "$(cmp -s "$E2E_DIR/saved-round-$PS_K.json" "$PS_J/round-$PS_K/ledger.json" && echo same || echo "differs or missing")" "both deleted: round-$PS_K's rebuilt ledger against the engine's"
+done
+rm "$PS_J/round-0/ledger.json"
+touch -t 202001010000.00 "$PS_J/round-1/ledger.json"
+PS_M1=$(ps_mtime "$PS_J/round-1/ledger.json")
+ps_rebuild
+e2e_expect_equal same "$(cmp -s "$E2E_DIR/saved-round-0.json" "$PS_J/round-0/ledger.json" && echo same || echo "differs or missing")" "round 0 deleted alone: its rebuilt ledger against the engine's"
+e2e_expect_equal same "$(cmp -s "$E2E_DIR/saved-round-1.json" "$PS_J/round-1/ledger.json" && echo same || echo "differs or missing")" "round 0 deleted alone: round 1's ledger bytes"
+e2e_expect_equal "$PS_M1" "$(ps_mtime "$PS_J/round-1/ledger.json")" "round 0 deleted alone: round 1's ledger modification time"
+fe_art_state 7
+
+ps_eng ps-mt7-held "tiers.issueUpdate confirm, tiers.push journal, the seam giving pending_undo_ready false; job 7 in review, round 1; a stored clean review at H -> the push held and released by row 41e, the review marker held, confirmed and released by row 41, the resolution marker held, confirmed and released by row 41, then row 27 to sync; J/round-1/ledger.json saved and deleted; rebuild 7 -> the file byte-equal to its saved copy" review
+ps_seam '.unbuilt = {"*": {"pending_undo_ready": false}}'
+ps_user '.tiers.issueUpdate = "confirm"'
+ps_epy "review_result()"
+e2e_expect_line "copies made resolution-marker.md review-body.md"
+ps_stored issue-7-j1-review-1
+ps_drive 8
+e2e_expect_equal " waiting_operator:push waiting_operator:pr_review waiting_operator:pr_comment sync:none" "$PS_WALK" "the walk of holds"
+e2e_expect_equal 2 "$PS_CONFIRMS" "confirms"
+ps_epy "print('released', [d.get('row') for d in ev('transition') if d.get('row') in ('41', '41e', '41k')])
+print('ledger', [(e['kind'], e['round']) for e in ledger(1)], len(ev('marker_posted')))"
+e2e_expect_line "released ['41e', '41', '41']"
+e2e_expect_line "ledger [('review', 1), ('resolution', 1)] 2"
+cp "$PS_J/round-1/ledger.json" "$E2E_DIR/saved-round-1.json"
+printf 'saved round-1 ledger sha256 %s\n' "$(_e2e_sha256 "$E2E_DIR/saved-round-1.json")" | _e2e_art
+rm "$PS_J/round-1/ledger.json"
+ps_rebuild
+e2e_expect_equal same "$(cmp -s "$E2E_DIR/saved-round-1.json" "$PS_J/round-1/ledger.json" && echo same || echo "differs or missing")" "released pair: round-1's rebuilt ledger against the engine's"
+fe_art_state 7
+fi
+
+if ps_run PS-MT8; then
+_flow_test_begin "person: status names the association GitHub gave the engine's own posts, read from the marker_posted line the engine wrote (PS-MT8)"
+# Source: plan W6-2 PS-MT8; design-step F-11 (run_recorded's answer carries
+# the author_association of the POST answer), F-13 (marker_posted carries
+# it) and F-15 (TRUST_ENGINE from the latest marker_posted line; WARN
+# marker_trust_engine_untrusted when it is off the list); merge.md:283 (the
+# default list OWNER, MEMBER, COLLABORATOR, which a scratch HOME with no
+# markerTrust gives). No line is seeded: the engine's pass writes both.
+ps_eng ps-mt8-engine-association "the world answers the engine login's items with association CONTRIBUTOR; job 7 in review, round 1; a stored clean review at H -> row 27 posts the pair; status -> TRUST_ENGINE association=CONTRIBUTOR job=issue-7-j1 and WARN marker_trust_engine_untrusted association=CONTRIBUTOR" review
+fe_world_assoc flow-e2e-engine CONTRIBUTOR
+ps_epy "review_result()"
+e2e_expect_line "copies made resolution-marker.md review-body.md"
+ps_stored issue-7-j1-review-1
+ps_next
+e2e_expect_equal 0 "$E2E_RC" "the pass's exit status ($E2E_ERR)"
+ps_epy "print('rows', rows(), job()['state'])
+print('posted', [(d['kind'], d.get('author_association')) for d in ev('marker_posted')])"
+e2e_expect_line "rows 27 sync"
+e2e_expect_line "posted [('review', 'CONTRIBUTOR'), ('resolution', 'CONTRIBUTOR')]"
+e2e_run_bin bin/flow-factory.sh status
+e2e_expect_equal 0 "$E2E_RC" "status's exit status ($E2E_ERR)"
+e2e_expect_line "TRUST_ENGINE association=CONTRIBUTOR job=issue-7-j1"
+e2e_expect_line "WARN marker_trust_engine_untrusted association=CONTRIBUTOR"
+fe_art_state 7
+fi
+
+if ps_run PS-MT11; then
+_flow_test_begin "person: status names the foreign marker from the foreign_markers line the engine wrote when it parked a ready job (PS-MT11)"
+# Source: lead note for plan W6-2 (named PS-MT9 there; PS-MT9 is W5-2's
+# differs scenario, so this one is PS-MT11); design-step F-24 (a marker
+# change on a ready job raises github_change) and F-16 (a MEMBER marker
+# after the engine's is the last trusted one: reason foreign; the
+# foreign_markers line with id, login, association and reason); T row 38;
+# the FOREIGN_MARKER line form of _flow_factory_person.py's _foreign_lines
+# (plan W5-2). The expected id, login and association are the world's.
+ps_eng ps-mt11-engine-foreign "job 7 in ready with the engine's pair under the ready-sync setup; pass 1 stores sync_seen; member1 (MEMBER) posts a resolution marker after the engine's; pass 2 -> row 38, needs_human marker_disagreement, the engine writes one foreign_markers line; status -> FOREIGN_MARKER for the resolution kind with the world's id, member1, MEMBER and reason foreign, and none for the review kind" ready
+fe_ready_sync 7 12 "$PS_H" pair
+ps_seam '.unbuilt = {"*": {"ready_mark_missing": false, "trusted_changes_requested": false}}'
+ps_next
+e2e_expect_equal 0 "$E2E_RC" "pass 1's exit status ($E2E_ERR)"
+ps_epy "print('after 1', rows(), job()['state'], job().get('sync_seen') is not None)"
+e2e_expect_line "after 1 none ready True"
+fe_world_pr_comment 12 member1 '<!-- FLOW_RESOLUTION_CYCLE:2 RESOLVED:[] ESCALATED:[] DISPUTED:[] -->'
+PS_A=$FE_WORLD_LAST_ID
+fe_world_assoc member1 MEMBER
+ps_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2's exit status ($E2E_ERR)"
+ps_epy "print('after 2', rows(), job()['state'], job().get('reason'), len(ev('foreign_markers')))"
+e2e_expect_line "after 2 38 needs_human marker_disagreement 1"
+e2e_run_bin bin/flow-factory.sh status
+e2e_expect_equal 0 "$E2E_RC" "status's exit status ($E2E_ERR)"
+e2e_expect_line "FOREIGN_MARKER job=issue-7-j1 kind=resolution id=$PS_A login=member1 association=MEMBER reason=foreign"
+e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | /usr/bin/grep -c '^FOREIGN_MARKER ')" "FOREIGN_MARKER lines (none for the review, which agrees)"
+e2e_expect_line "FOREIGN_MARKERS_NEXT job=issue-7-j1 next: delete or edit the foreign marker on GitHub, then flow-factory.sh retry issue-7-j1 (row 44r); or flow-factory.sh feedback issue-7-j1 <text> (row 45)"
+fe_art_state 7
 fi
 
 # An id that names no scenario is reported in a scenario of its own, so the

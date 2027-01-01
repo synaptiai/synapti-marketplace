@@ -1124,6 +1124,41 @@ def rebuild_job(paths, table, n, lines, now):
     return job
 
 
+# The keys a marker_posted line adds to its ledger entry (design-step F-13):
+# the event envelope and the association GitHub returned, which is not a
+# ledger field.
+POSTED_ONLY = ("type", "job", "pass", "time", "author_association")
+
+
+def _lost_ledgers(paths, n, lines):
+    """The ledger entries rebuild writes back (design-step F-13): from each
+    marker_posted line, in event order, the entry it carries, for each round
+    whose J/round-<k>/ledger.json is missing; a ledger file that is there is
+    left as it is. The rounds are chosen before anything is written, since
+    fmarkers.ledger_append appends to the file it finds. Refused
+    ledger_invalid, with nothing written, when a round's entries do not
+    make a valid ledger."""
+    import _flow_factory_markers as fmarkers
+    jdir = jobs.job_dir(paths, n)
+    by_round = {}
+    for line in lines:
+        if line.get("type") != "marker_posted":
+            continue
+        k = line.get("round")
+        if not isinstance(k, int) or isinstance(k, bool) or k < 0:
+            raise Refused(f"ledger_invalid marker_posted round={k!r}")
+        by_round.setdefault(k, []).append({f: v for f, v in line.items() if f not in POSTED_ONLY})
+    out = []
+    for k in sorted(by_round):
+        if os.path.lexists(os.path.join(jdir, f"round-{k}", fmarkers.LEDGER)):
+            continue
+        errors = fschema.validate(by_round[k], fmarkers.LEDGER_SCHEMA)
+        if errors:
+            raise Refused(f"ledger_invalid round-{k} {errors[0]}")
+        out.extend(by_round[k])
+    return out
+
+
 def _write_bak(jdir):
     """job.json's old bytes to job.json.bak, when job.json is a regular
     file; nothing otherwise."""
@@ -1197,6 +1232,10 @@ def cmd_rebuild(argv):
         errors = fschema.validate(jobs._jsonable(new), jobs.JOB_SCHEMA)
         if errors:
             raise Refused(f"job_invalid {errors[0]}")
+        import _flow_factory_markers as fmarkers
+        lost = _lost_ledgers(paths, n, lines)
+        for entry in lost:
+            fmarkers.ledger_append(paths, new, entry["round"], entry)
         bak = _write_bak(jdir)
         jobs.write_job(paths, new)
         row = table.by_id["68"]
