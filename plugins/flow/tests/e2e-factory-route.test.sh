@@ -1545,7 +1545,10 @@ _flow_test_begin "factory launch: row 22 writes review-context.env only, and wit
 # J/in-copies/review-context.env only; a job with no pr or no head_sha gets
 # no file, WARN review_context_skipped job=<key> reason=no_pr, and the
 # effect does not fail; the review launch then waits with LAUNCH_WAIT
-# job=<key> reason=no_pr before any read, no attempt counted) and F-07
+# job=<key> reason=no_pr before any read, no attempt counted) and F-07.
+# The worker pre-check runs first (the user's decision of 2027-01-01), so
+# with no PR number the review template's {pr} pauses it prompt_unfilled
+# instead; with a PR and no head the pre-check passes and the launch waits.
 # (pr-feedback.md is the launch's, not row 22's); T row 22.
 # rt_l9 <name> <description> <job edits> — job 7 in gate with a stored
 # gate pass at H (no ledger, so no valid review at H) and a paused
@@ -1575,15 +1578,15 @@ rt_l9() {
   e2e_expect_equal 0 "$E2E_RC" "row 22's pass: exit status ($E2E_ERR)"
   e2e_expect_equal "22 review" "$(jq -r 'select(.type == "transition") | .row' "$RT_J/events.jsonl" 2>/dev/null | tr '\n' ' ')$(jq -r .state "$RT_J/job.json")" "row 22's pass: the row and the state"
 }
-# rt_l9_wait <label> — the next pass, unpaused, under the ordinary seam:
-# the review launch waits with reason no_pr, makes no directive and counts
-# no attempt.
+# rt_l9_wait <label> <line> — the next pass, unpaused, under the ordinary
+# seam: the review launch prints <line>, makes no directive and counts no
+# attempt.
 rt_l9_wait() {
   printf '%s\n' "$RT_STATE_PAUSED" | jq -c '.paused_until = null' > "$RT_F/state.json"
   RT_CALLS0=$(wc -l < "$E2E_BIN/fe-gh-calls.log" | tr -d ' ')
   rt_lnext
   e2e_expect_equal 0 "$E2E_RC" "$1: the launch pass's exit status ($E2E_ERR)"
-  e2e_expect_out "LAUNCH_WAIT job=issue-7-j1 reason=no_pr"
+  e2e_expect_out "$2"
   rt_nodir issue-7-j1-review-1 "$1"
   e2e_expect_equal "0 review" "$(jq -r '"\(.attempt) \(.state)"' "$RT_J/job.json")" "$1: attempt and state"
   e2e_expect_equal "" "$(tail -n "+$((RT_CALLS0 + 1))" "$E2E_BIN/fe-gh-calls.log" | /usr/bin/grep -E 'None|pulls/12/reviews|pulls/12/comments|issues/12/comments')" "$1: the pass's gh calls naming pulls/None or a PR list"
@@ -1593,15 +1596,16 @@ rt_ctx_text "$RT_H" "$RT_B" 1 1 1 > "$E2E_DIR/expected-ctx.env"
 rt_cmp "$E2E_DIR/expected-ctx.env" "$RT_J/in-copies/review-context.env" "J/in-copies/review-context.env"
 rt_absent "$RT_J/in-copies/pr-feedback.md" "J/in-copies/pr-feedback.md"
 fe_art_state 7
-rt_l9 rt-l9b-no-pr "the same with job.pr null -> row 22 applies, the job is in review, no J/in-copies/review-context.env, WARN review_context_skipped job=issue-7-j1 reason=no_pr; the next pass's review launch prints LAUNCH_WAIT job=issue-7-j1 reason=no_pr, starts no directive, counts no attempt and makes no gh call naming pulls/None or a PR list" "d['pr'] = None"
+rt_l9 rt-l9b-no-pr "the same with job.pr null -> row 22 applies, the job is in review, no J/in-copies/review-context.env, WARN review_context_skipped job=issue-7-j1 reason=no_pr; the next pass's review launch prints PAUSED prompt_unfilled (the pre-check runs first) and no LAUNCH_WAIT line, starts no directive, counts no attempt and makes no gh call naming pulls/None or a PR list" "d['pr'] = None"
 e2e_expect_out "WARN review_context_skipped job=issue-7-j1 reason=no_pr"
 rt_absent "$RT_J/in-copies/review-context.env" "no pr: J/in-copies/review-context.env"
-rt_l9_wait "no pr"
+rt_l9_wait "no pr" "PAUSED prompt_unfilled job=issue-7-j1 stage=review next: the job has no PR number yet"
+e2e_expect_no_out "LAUNCH_WAIT job=issue-7-j1"
 fe_art_state 7
 rt_l9 rt-l9c-no-head "the same with pr 12 and head_sha null -> the same outcome: row 22, no file, the WARN line, then LAUNCH_WAIT reason=no_pr and no list call for PR 12" "d['head_sha'] = None"
 e2e_expect_out "WARN review_context_skipped job=issue-7-j1 reason=no_pr"
 rt_absent "$RT_J/in-copies/review-context.env" "no head: J/in-copies/review-context.env"
-rt_l9_wait "no head"
+rt_l9_wait "no head" "LAUNCH_WAIT job=issue-7-j1 reason=no_pr"
 fe_art_state 7
 fi
 

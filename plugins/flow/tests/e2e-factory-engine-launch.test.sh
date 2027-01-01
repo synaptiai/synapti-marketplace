@@ -2660,15 +2660,28 @@ fi
 
 if la_run LA-RENDER4; then
 fe_new la-render4-next-pauses
-# A review launch with no PR waits before its in/ files are read (#359 plan
-# W6-1: LAUNCH_WAIT job=<key> reason=no_pr, before the worker pre-check that
-# would print prompt_unfilled).
-e2e_describe "job issue-7-j1 in review with job.pr null and no directive, the review template holding {pr}: a next pass waits with LAUNCH_WAIT reason=no_pr and makes no directive"
+# The worker pre-check runs before the no-PR wait (#359, the user's decision
+# of 2027-01-01): a pause the user must act on shows first, and LAUNCH_WAIT
+# reason=no_pr only when nothing else blocks the launch.
+e2e_describe "job issue-7-j1 in review with job.pr null and no directive, the review template holding {pr}: a next pass pauses it prompt_unfilled, prints no LAUNCH_WAIT line and makes no directive"
 la_review_seed "d['pr'] = None; d['directive'] = None"
 rm -f "$LA_J/directives/$LA_RV.json" "$LA_J/directives/$LA_ID.json"
 fe_worker_says "worker-result=$LA_SUCCESS"
 fe_e ordinary.json next --executor headless
-e2e_expect_out "LAUNCH_WAIT job=issue-7-j1 reason=no_pr"
+e2e_expect_out "PAUSED prompt_unfilled job=issue-7-j1 stage=review next: the job has no PR number yet"
+e2e_expect_no_out "LAUNCH_WAIT job=issue-7-j1"
+e2e_expect_equal 0 "$(find "$LA_J/directives" -name '*.json' 2>/dev/null | wc -l | tr -d ' ')" "directive files after the pass"
+e2e_expect_equal 0 "$(la_launches)" "claude launches"
+fe_new la-render4b-budget-before-no-pr
+e2e_describe "the same job with flow.factory.worker.stages.review.maxBudgetUsd 0: a next pass prints PAUSED stage_budget_unset for the review stage, no LAUNCH_WAIT line and no prompt_unfilled line, and makes no directive"
+la_review_seed "d['pr'] = None; d['directive'] = None"
+rm -f "$LA_J/directives/$LA_RV.json" "$LA_J/directives/$LA_ID.json"
+la_settings '.flow.factory.worker.stages.review.maxBudgetUsd = 0'
+fe_worker_says "worker-result=$LA_SUCCESS"
+fe_e ordinary.json next --executor headless
+e2e_expect_out "PAUSED stage_budget_unset job=issue-7-j1 stage=review"
+e2e_expect_no_out "LAUNCH_WAIT job=issue-7-j1"
+e2e_expect_no_out "PAUSED prompt_unfilled"
 e2e_expect_equal 0 "$(find "$LA_J/directives" -name '*.json' 2>/dev/null | wc -l | tr -d ' ')" "directive files after the pass"
 e2e_expect_equal 0 "$(la_launches)" "claude launches"
 fi

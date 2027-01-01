@@ -224,6 +224,24 @@ artifacts:
   escalation_field: options
   outcome: 'Post the note on #359 exactly as shown'
   question_id: q-20270101T005441Z-0c61af
+- type: escalation-asked
+  captured_at: '2027-01-01T12:28:29Z'
+  question_id: q-20270101T122829Z-f675ef
+  blocking: 'yes'
+  class: decision
+  command: flow:start
+  situation:
+  - W6-1 checks for a PR and head before worker_precheck
+  - so a review or rework job with no PR prints LAUNCH_WAIT no_pr and never shows
+    the budget pause
+  - PAUSED prompt_missing or the sandbox refusals. Bef
+- type: escalation-resolved
+  captured_at: '2027-01-01T12:28:45Z'
+  escalation_field: options
+  outcome:
+  - 'Move the no_pr check after worker_precheck: problems you must fix show first'
+  - no_pr only when nothing else blocks; LA-RENDER4 goes back to PAUSED prompt_unfilled
+  question_id: q-20270101T122829Z-f675ef
 ---
 
 ## Design
