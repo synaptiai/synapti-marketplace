@@ -466,6 +466,26 @@ show('c5e-removed', cats(v, m), ['dependency'])"
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status (gitlink at B)"
 e2e_expect_line "modes vendor/lib 160000 000000 D"
 e2e_expect_line "c5e-removed dependency true [vendor/lib]"
+# A submodule hit is a hit whatever the helper gives: a helper that exits 2,
+# or one killed at HELPER_SECONDS, would alone give "unavailable" (RT-C5b,
+# RT-C5d), and a hit can only add review.
+e2e_describe "with the gitlink at B: a copy of flow-dep-diff.sh exiting 2, then one that hangs with HELPER_SECONDS = 2; H removes the gitlink each time"
+e2e_plugin_copy bin/flow-dep-diff.sh '#!/bin/sh
+exit 2'
+rt_py "$RT_GL_PY
+v, m = gitlink_case(remove='vendor/lib')
+show('c5e-exit2', cats(v, m), ['dependency'])"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status (helper exits 2)"
+e2e_expect_line "c5e-exit2 dependency true [vendor/lib]"
+e2e_plugin_copy bin/flow-dep-diff.sh '#!/bin/sh
+exec sleep 30'
+rt_py "$RT_GL_PY
+import _flow_factory_categories as fcat
+fcat.HELPER_SECONDS = 2
+v, m = gitlink_case(remove='vendor/lib')
+show('c5e-hung', cats(v, m), ['dependency'])"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status (helper hangs)"
+e2e_expect_line "c5e-hung dependency true [vendor/lib]"
 fi
 
 # ---------------------------------------------------------------- RT-C6
