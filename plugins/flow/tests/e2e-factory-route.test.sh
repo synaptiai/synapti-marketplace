@@ -1,4 +1,6 @@
 # shellcheck shell=bash
+# flow-test: alone
+# flow-test: own-part
 # The diff categories and the review route (phase 1f, #359; design-step F-04
 # and F-05, spec.md "Interface contracts" and the risk map row "what can
 # lighten the route"): bin/_flow_factory_categories.py's categories(),

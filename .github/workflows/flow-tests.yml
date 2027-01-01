@@ -60,18 +60,20 @@ jobs:
     # shared part took 36 minutes, run 46621809236), the four files issue
     # #357 added (mode, stages, stage-outputs, verdict), and from issue #358
     # e2e-factory-gate.test.sh and e2e-factory-push.test.sh, which are also
-    # marked alone. A file that adds a marker adds a ubuntu row with it;
+    # marked alone, and from issue #359 e2e-factory-route.test.sh and
+    # e2e-factory-engine-markers.test.sh, also marked alone. A file that adds a marker adds a ubuntu row with it;
     # flow-ci-workflow.test.sh fails when the Linux part count is not the
     # marked files plus four.
     #
     # Part times are planned with one rule: a part takes the larger of its
     # longest file and the sum of its files divided by 4.5 on Linux (the four
     # CPUs of a runner) or 1.5 on macOS, plus its alone files one after
-    # another and 3 minutes of setup. A file's time is its part time in the
-    # last main run (run 49517553203, 2026-12-15), or, for a file issue #358
-    # changed, its single-file time on a local Mac divided by 1.5 on Linux
-    # and times 1.1 on macOS (the factors of the pairs recorded for the
-    # engine, engine-next, executors and probe files).
+    # another and 3 minutes of setup. A file's time is its time in the last
+    # main run (run 52159582033, 2026-12-27: its part time for a file with a
+    # part of its own), or, for a file issue #359 changed, its longest
+    # single-file time on a local Mac divided by 1.5 on Linux and times 1.1
+    # on macOS (the factors of the pairs recorded for the engine,
+    # engine-next, executors and probe files).
     #
     # Issue #358 split e2e-factory-engine-launch.test.sh, which had grown to
     # 2912 s locally: the scenarios phase 1e added are in
@@ -79,102 +81,113 @@ jobs:
     # tests/lib/factory-engine-launch-e2e.sh (q-20261223T140839Z-c007e0).
     # Measured locally after the split: 1679 s and 395 s.
     #
-    # Linux, 17 parts, planned (minutes with setup; L is local time / 1.5,
+    # Linux, 19 parts, planned (minutes with setup; L is local time / 1.5,
     # C is the last main run):
-    #   e2e-factory-engine-next.test.sh       26.1 L
-    #   e2e-factory-engine.test.sh            18.9 L
-    #   e2e-factory-executors.test.sh         33.1 L (30.5 accepted,
-    #                                         q-20261202T230505Z-1f9d8d)
-    #   e2e-factory-gate.test.sh              11.5 L
-    #   e2e-factory-mode.test.sh              16.2 C
-    #   e2e-factory-probe-2.test.sh           20.2 C
-    #   e2e-factory-probe-3.test.sh           20.4 L
-    #   e2e-factory-probe-4.test.sh           30.4 L
-    #   e2e-factory-probe.test.sh             25.0 L
-    #   e2e-factory-push.test.sh              11.6 L
-    #   e2e-factory-stage-outputs.test.sh      6.3 C
-    #   e2e-factory-stages.test.sh            11.3 L
-    #   e2e-factory-verdict.test.sh           14.3 L
-    #   shared parts 14 to 17                 11.0, 17.5, 22.8 and 11.9; the
-    #                                         17.5 holds
+    #   e2e-factory-engine-markers.test.sh    17.9 L
+    #   e2e-factory-engine-next.test.sh       26.6 L
+    #   e2e-factory-engine.test.sh            20.6 L
+    #   e2e-factory-executors.test.sh         31.8 L (30.5 accepted,
+    #                                         q-20261202T230505Z-1f9d8d;
+    #                                         its part ran 23.1 in run
+    #                                         52159582033)
+    #   e2e-factory-gate.test.sh              13.2 L
+    #   e2e-factory-mode.test.sh              27.1 L
+    #   e2e-factory-probe-2.test.sh           22.3 L
+    #   e2e-factory-probe-3.test.sh           15.8 C
+    #   e2e-factory-probe-4.test.sh           27.1 L
+    #   e2e-factory-probe.test.sh             23.5 C
+    #   e2e-factory-push.test.sh              27.0 L
+    #   e2e-factory-route.test.sh              7.0 L
+    #   e2e-factory-stage-outputs.test.sh      9.6 L
+    #   e2e-factory-stages.test.sh             6.0 C
+    #   e2e-factory-verdict.test.sh            7.4 C
+    #   shared parts 16 to 19                 8.7, 19.2, 22.4 and 10.3; the
+    #                                         19.2 holds
     #                                         e2e-factory-probe-5.test.sh
-    #                                         (742 s) and
-    #                                         e2e-eval-s1-replay.test.sh,
-    #                                         alone; the 22.8 holds
-    #                                         e2e-factory-engine-launch.test.sh
-    #                                         (1119 s) and
+    #                                         (815 s),
     #                                         e2e-factory-engine-launch-2.test.sh
-    #                                         is in a shared part too
+    #                                         and e2e-eval-s1-replay.test.sh,
+    #                                         alone; the 22.4 holds
+    #                                         e2e-factory-engine-launch.test.sh
+    #                                         (1074 s)
     # Each Linux part keeps the 45-minute limit.
     #
-    # macOS skips the System One suites and runs in 17 parts over the files
-    # it keeps, every 17th file, with no part of its own for any file; the
+    # macOS skips the System One suites and runs in 18 parts over the files
+    # it keeps, every 18th file, with no part of its own for any file; the
     # files marked `# flow-test: alone` run one at a time after the rest of
     # their part. The bound: no part above 50 minutes, except the part of
-    # e2e-factory-executors.test.sh (about 50 minutes by itself), which may
-    # hold at most 4 minutes of other files. No part count from 10 to 14
-    # met it, with or without the engine-launch split: long alone files
-    # (engine-next, engine, executors, gate) fell together, or the executors
-    # part held 11 to 83 minutes of others. 17 was the count that met it,
-    # and the user chose 17 (q-20261223T155852Z-e227b7). Planned part times
-    # (minutes, setup included):
-    #   parts 1 to 6     46.7, 17.9, 8.5, 10.6, 47.1, 48.2: part 1 holds
-    #                    e2e-factory-engine-next.test.sh (alone), part 5
-    #                    e2e-factory-mode.test.sh, part 6
-    #                    e2e-factory-probe-4.test.sh
-    #   parts 7 to 11    21.0, 21.3, 18.3, 22.0, 37.0: part 7 holds
-    #                    e2e-factory-push.test.sh, part 11
+    # e2e-factory-executors.test.sh (about 47 minutes by itself), which may
+    # hold at most 4 minutes of other files. Issue #358 found no count from
+    # 10 to 14 that met it and chose 17 (q-20261223T155852Z-e227b7). Issue
+    # #359 added two files, which moved every later file: at 17 parts
+    # e2e-factory-clones.test.sh (8 minutes) fell into the executors part
+    # (60 minutes), and no count from 16 to 22 met the bound. The user chose
+    # 18 (q-20270101T140052Z-16dc02), where only the push part passes 50
+    # minutes, as planned from the longest local push time; a part over 55
+    # minutes in CI is split. Planned part times (minutes, setup included):
+    #   parts 1 and 2    17.4, 14.0
+    #   parts 3 to 5     42.8, 42.7, 54.8: part 3 holds
+    #                    e2e-factory-mode.test.sh, part 4
+    #                    e2e-factory-probe-4.test.sh, part 5
+    #                    e2e-factory-push.test.sh (alone) with
+    #                    e2e-tier-factory.test.sh
+    #   parts 6 to 10    17.6, 15.4, 16.2, 15.4, 34.8: part 6 holds
+    #                    e2e-factory-route.test.sh, part 10
     #                    e2e-factory-engine.test.sh (both alone)
-    #   part 12          54.3: e2e-factory-executors.test.sh (alone) with
-    #                    about 1.5 minutes of others (e2e-factory-tiers,
-    #                    e2e-review-cycles, e2e-eval-run-trap and smaller
-    #                    files)
-    #   parts 13 to 17   28.9, 21.7, 7.0, 15.5, 33.8: part 13 holds
-    #                    e2e-factory-gate.test.sh (alone), part 16
-    #                    e2e-factory-engine-launch-2.test.sh, part 17
-    #                    e2e-factory-engine-launch.test.sh
+    #   part 11          52.8: e2e-factory-executors.test.sh (alone) with
+    #                    about 3.5 minutes of others (e2e-factory-tiers,
+    #                    clone-scan and smaller files)
+    #   parts 12 to 18   29.7, 17.4, 8.7, 15.1, 32.5, 34.5, 47.2: part 12
+    #                    holds e2e-factory-gate.test.sh (alone), part 15
+    #                    e2e-factory-engine-launch-2.test.sh, part 16
+    #                    e2e-factory-engine-launch.test.sh, part 17
+    #                    e2e-factory-engine-markers.test.sh and part 18
+    #                    e2e-factory-engine-next.test.sh (both alone)
     # Each part has a 60-minute limit. A file's part is its position among
-    # the kept files mod 17, so adding or removing a test file moves every
+    # the kept files mod 18, so adding or removing a test file moves every
     # later file to another part, on both OSes: recompute these plans then,
     # since two long alone files can fall into one part again.
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, shard: 1, shards: 17, timeout: 45 }
-          - { os: ubuntu-latest, shard: 2, shards: 17, timeout: 45 }
-          - { os: ubuntu-latest, shard: 3, shards: 17, timeout: 45 }
-          - { os: ubuntu-latest, shard: 4, shards: 17, timeout: 45 }
-          - { os: ubuntu-latest, shard: 5, shards: 17, timeout: 45 }
-          - { os: ubuntu-latest, shard: 6, shards: 17, timeout: 45 }
-          - { os: ubuntu-latest, shard: 7, shards: 17, timeout: 45 }
-          - { os: ubuntu-latest, shard: 8, shards: 17, timeout: 45 }
-          - { os: ubuntu-latest, shard: 9, shards: 17, timeout: 45 }
-          - { os: ubuntu-latest, shard: 10, shards: 17, timeout: 45 }
-          - { os: ubuntu-latest, shard: 11, shards: 17, timeout: 45 }
-          - { os: ubuntu-latest, shard: 12, shards: 17, timeout: 45 }
-          - { os: ubuntu-latest, shard: 13, shards: 17, timeout: 45 }
-          - { os: ubuntu-latest, shard: 14, shards: 17, timeout: 45 }
-          - { os: ubuntu-latest, shard: 15, shards: 17, timeout: 45 }
-          - { os: ubuntu-latest, shard: 16, shards: 17, timeout: 45 }
-          - { os: ubuntu-latest, shard: 17, shards: 17, timeout: 45 }
-          - { os: macos-latest, shard: 1, shards: 17, timeout: 60 }
-          - { os: macos-latest, shard: 2, shards: 17, timeout: 60 }
-          - { os: macos-latest, shard: 3, shards: 17, timeout: 60 }
-          - { os: macos-latest, shard: 4, shards: 17, timeout: 60 }
-          - { os: macos-latest, shard: 5, shards: 17, timeout: 60 }
-          - { os: macos-latest, shard: 6, shards: 17, timeout: 60 }
-          - { os: macos-latest, shard: 7, shards: 17, timeout: 60 }
-          - { os: macos-latest, shard: 8, shards: 17, timeout: 60 }
-          - { os: macos-latest, shard: 9, shards: 17, timeout: 60 }
-          - { os: macos-latest, shard: 10, shards: 17, timeout: 60 }
-          - { os: macos-latest, shard: 11, shards: 17, timeout: 60 }
-          - { os: macos-latest, shard: 12, shards: 17, timeout: 60 }
-          - { os: macos-latest, shard: 13, shards: 17, timeout: 60 }
-          - { os: macos-latest, shard: 14, shards: 17, timeout: 60 }
-          - { os: macos-latest, shard: 15, shards: 17, timeout: 60 }
-          - { os: macos-latest, shard: 16, shards: 17, timeout: 60 }
-          - { os: macos-latest, shard: 17, shards: 17, timeout: 60 }
+          - { os: ubuntu-latest, shard: 1, shards: 19, timeout: 45 }
+          - { os: ubuntu-latest, shard: 2, shards: 19, timeout: 45 }
+          - { os: ubuntu-latest, shard: 3, shards: 19, timeout: 45 }
+          - { os: ubuntu-latest, shard: 4, shards: 19, timeout: 45 }
+          - { os: ubuntu-latest, shard: 5, shards: 19, timeout: 45 }
+          - { os: ubuntu-latest, shard: 6, shards: 19, timeout: 45 }
+          - { os: ubuntu-latest, shard: 7, shards: 19, timeout: 45 }
+          - { os: ubuntu-latest, shard: 8, shards: 19, timeout: 45 }
+          - { os: ubuntu-latest, shard: 9, shards: 19, timeout: 45 }
+          - { os: ubuntu-latest, shard: 10, shards: 19, timeout: 45 }
+          - { os: ubuntu-latest, shard: 11, shards: 19, timeout: 45 }
+          - { os: ubuntu-latest, shard: 12, shards: 19, timeout: 45 }
+          - { os: ubuntu-latest, shard: 13, shards: 19, timeout: 45 }
+          - { os: ubuntu-latest, shard: 14, shards: 19, timeout: 45 }
+          - { os: ubuntu-latest, shard: 15, shards: 19, timeout: 45 }
+          - { os: ubuntu-latest, shard: 16, shards: 19, timeout: 45 }
+          - { os: ubuntu-latest, shard: 17, shards: 19, timeout: 45 }
+          - { os: ubuntu-latest, shard: 18, shards: 19, timeout: 45 }
+          - { os: ubuntu-latest, shard: 19, shards: 19, timeout: 45 }
+          - { os: macos-latest, shard: 1, shards: 18, timeout: 60 }
+          - { os: macos-latest, shard: 2, shards: 18, timeout: 60 }
+          - { os: macos-latest, shard: 3, shards: 18, timeout: 60 }
+          - { os: macos-latest, shard: 4, shards: 18, timeout: 60 }
+          - { os: macos-latest, shard: 5, shards: 18, timeout: 60 }
+          - { os: macos-latest, shard: 6, shards: 18, timeout: 60 }
+          - { os: macos-latest, shard: 7, shards: 18, timeout: 60 }
+          - { os: macos-latest, shard: 8, shards: 18, timeout: 60 }
+          - { os: macos-latest, shard: 9, shards: 18, timeout: 60 }
+          - { os: macos-latest, shard: 10, shards: 18, timeout: 60 }
+          - { os: macos-latest, shard: 11, shards: 18, timeout: 60 }
+          - { os: macos-latest, shard: 12, shards: 18, timeout: 60 }
+          - { os: macos-latest, shard: 13, shards: 18, timeout: 60 }
+          - { os: macos-latest, shard: 14, shards: 18, timeout: 60 }
+          - { os: macos-latest, shard: 15, shards: 18, timeout: 60 }
+          - { os: macos-latest, shard: 16, shards: 18, timeout: 60 }
+          - { os: macos-latest, shard: 17, shards: 18, timeout: 60 }
+          - { os: macos-latest, shard: 18, shards: 18, timeout: 60 }
     name: test (${{ matrix.os }}, ${{ matrix.shard }} of ${{ matrix.shards }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.timeout }}
@@ -263,7 +276,7 @@ jobs:
         # did not finish in 50 minutes there, and stubs failed to start in time.
         # The rule is by content, so a new stub-based suite needs no edit here.
         # FLOW_TEST_OWN_PARTS is set on the Linux command only: macOS runs in
-        # eight parts and gives no file a part of its own.
+        # 18 parts and gives no file a part of its own.
         env:
           FLOW_E2E_ARTIFACT_DIR: ${{ runner.temp }}/flow-e2e
           FLOW_TEST_SHARD: ${{ matrix.shard }}/${{ matrix.shards }}

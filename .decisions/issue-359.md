@@ -353,6 +353,26 @@ artifacts:
   captured_at: '2027-01-01T12:31:59Z'
   decision: F-23 What the issue's criteria need no amendment for
   category: architecture
+- type: escalation-asked
+  captured_at: '2027-01-01T14:00:52Z'
+  question_id: q-20270101T140052Z-16dc02
+  blocking: 'yes'
+  class: decision
+  command: flow:start
+  situation:
+  - 'Adding route and markers to the macOS file list moves every later file. At 17
+    parts e2e-factory-clones (about 8 min) falls into the executors part: about 60
+    min'
+  - over the 60-min job limit and the 4-mi
+- type: escalation-resolved
+  captured_at: '2027-01-01T14:34:26Z'
+  escalation_field: options
+  outcome:
+  - '18 macOS parts: executors part about 53 min with under 3 min of others; the push
+    part about 55 min (push alone plus e2e-tier-factory)'
+  - over the 50-min bound; the first CI run measures it and a part over 55 min is
+    split.
+  question_id: q-20270101T140052Z-16dc02
 ---
 
 ## Design

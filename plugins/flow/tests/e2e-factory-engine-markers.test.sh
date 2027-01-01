@@ -1,4 +1,6 @@
 # shellcheck shell=bash
+# flow-test: alone
+# flow-test: own-part
 # The factory engine's marker code (bin/_flow_factory_markers.py, #359 plan
 # task W2-2): the cycle-line grammar and its canonical line, the posted
 # marker and reply bodies, merge's count, the ledger's reader and writer,
