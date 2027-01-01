@@ -373,6 +373,19 @@ artifacts:
   - over the 50-min bound; the first CI run measures it and a part over 55 min is
     split.
   question_id: q-20270101T140052Z-16dc02
+- type: escalation-asked
+  captured_at: '2027-01-01T15:22:09Z'
+  question_id: q-20270101T152208Z-004d0b
+  blocking: 'yes'
+  class: permission
+  command: flow:start
+  situation: 'The #359 branch is verified locally (8511e470) and not pushed. The PR
+    body is in ~/flow-s1-work/1f/pr-body-359.md.'
+- type: escalation-resolved
+  captured_at: '2027-01-01T17:43:02Z'
+  escalation_field: options
+  outcome: Push the branch and open the PR with this title and body as shown
+  question_id: q-20270101T152208Z-004d0b
 ---
 
 ## Design
