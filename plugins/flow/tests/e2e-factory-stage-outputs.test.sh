@@ -1032,7 +1032,7 @@ ln -s "$E2E_DIR/outside" "$SG_IO/out/replies"
 printf '%s\n' '{"comment_id": 77, "body_file": "replies/r1.md"}' > "$SG_IO/out/replies.jsonl"
 so_direct "$SG_ID" log
 e2e_expect_equal "call 1: REFUSED review_out_invalid replies.jsonl" "$(printf '%s\n' "$E2E_OUT" | head -n 1 | cut -c1-48)" "the call ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal yes "$(printf '%s\n' "$E2E_OUT" | head -n 1 | grep -q link && echo yes || echo no)" "the reason names the link ($E2E_OUT)"
+e2e_expect_equal yes "$(grep -q link <<<"$(printf '%s\n' "$E2E_OUT" | head -n 1)" && echo yes || echo no)" "the reason names the link ($E2E_OUT)"
 e2e_expect_equal "call 1: reads under out/replies: 0" "$(printf '%s\n' "$E2E_OUT" | sed -n 2p)" "no read under the link"
 e2e_expect_equal none "$(so_review_dir)" "J/review/: no copy and no temporary folder"
 fi

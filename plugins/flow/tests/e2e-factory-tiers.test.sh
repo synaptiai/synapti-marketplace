@@ -1059,7 +1059,7 @@ e2e_expect_err "WARN review_routing_invalid key=strongest value=gpt-9"
 
 _flow_test_begin "factory tiers: a user settings file that cannot be read gives every model the strongest (TR-RR4)"
 tr_start tr-rr4 ''
-e2e_describe "F-05: the user file is '{' (does not parse); FLOW_USER_SETTINGS names a folder; review.routing is a number (inferred: a file whose routing cannot be read is read as unreadable, the heavier choice); the plugin copy's cascade-resolve.sh exits 1 for --user-settings-path -> each: every model opus (the plugin's strongest) and WARN review_routing_unreadable on stderr"
+e2e_describe "F-05: the user file is '{' (does not parse); FLOW_USER_SETTINGS names a folder; review.routing is a number (inferred: a file whose routing cannot be read is read as unreadable, the heavier choice); the plugin copy's cascade-resolve.sh exits 1 for --user-settings-path -> each: every model opus (the plugin's strongest) and WARN review_routing_unreadable on stderr; a FLOW_USER_SETTINGS the cascade ignores (a folder, a relative path, a file inside the repository) gives why=user_settings_ignored, and one it takes (a file outside) is read with no warning"
 tr_rr "user('{')
 rr('rr4-json')"
 e2e_expect_line "rr4-json $TR_RR_HEAVY"
@@ -1072,7 +1072,32 @@ os.makedirs(d, exist_ok=True)
 os.environ['FLOW_USER_SETTINGS'] = d
 rr('rr4-folder')"
 e2e_expect_line "rr4-folder $TR_RR_HEAVY"
-e2e_expect_err "WARN review_routing_unreadable why="
+e2e_expect_err "WARN review_routing_unreadable why=user_settings_ignored"
+# The other values cascade-resolve.sh ignores (its WHO MAY SET rules): a
+# relative path and a file inside the repository. Each is the same refusal.
+tr_rr "user('{\"review\": {\"routing\": {\"models\": {\"high\": \"haiku\"}}}}')
+os.environ['FLOW_USER_SETTINGS'] = 'user.json'
+rr('rr4-relative')"
+e2e_expect_line "rr4-relative $TR_RR_HEAVY"
+e2e_expect_err "WARN review_routing_unreadable why=user_settings_ignored"
+tr_rr "user('{\"review\": {\"routing\": {\"models\": {\"high\": \"haiku\"}}}}')
+inside = os.path.join(paths.main, 'user.json')
+open(inside, 'w').write('{\"review\": {\"routing\": {\"models\": {\"high\": \"sonnet\"}}}}')
+os.environ['FLOW_USER_SETTINGS'] = inside
+rr('rr4-inside')"
+e2e_expect_line "rr4-inside $TR_RR_HEAVY"
+e2e_expect_err "WARN review_routing_unreadable why=user_settings_ignored"
+# Control: a file outside the repository and HOME is the user's choice, and
+# its routing is used with no warning.
+tr_rr "user('{\"review\": {\"routing\": {\"models\": {\"high\": \"haiku\"}}}}')
+d = os.path.join(os.environ['E2E_DIR'], 'elsewhere')
+os.makedirs(d, exist_ok=True)
+f = os.path.join(d, 'user.json')
+open(f, 'w').write('{\"review\": {\"routing\": {\"models\": {\"high\": \"sonnet\"}}}}')
+os.environ['FLOW_USER_SETTINGS'] = f
+rr('rr4-named')"
+e2e_expect_line 'rr4-named {"models": {"high": "sonnet", "low": "haiku", "medium": "sonnet"}, "strongest": "opus"}'
+e2e_expect_err_lacks "WARN review_routing"
 tr_rr "user('{\"review\": {\"routing\": 5}}')
 rr('rr4-type')"
 e2e_expect_line "rr4-type $TR_RR_HEAVY"

@@ -46,6 +46,11 @@ for sub in ("bin", "hooks", "commands", "skills", "agents"):
                 if use.search(code):
                     if rel == "bin/_repo_dir.py" and 'os.environ.get("FLOW_STATE_DIR")' in code and "if " in code:
                         continue
+                    # P6 hands the value on unchanged to merge's fence, whose
+                    # own cascade-resolve.sh decides whether it counts, as
+                    # trust_list does for the engine: a copy, not a read.
+                    if rel == "bin/_flow_factory.py" and code.strip() == 'out["FLOW_USER_SETTINGS"] = os.environ["FLOW_USER_SETTINGS"]':
+                        continue
                     out.append("%s:%d: %s" % (rel, i, line.strip()[:120]))
 print("\n".join(out))
 PY

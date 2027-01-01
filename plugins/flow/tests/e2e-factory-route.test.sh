@@ -582,7 +582,7 @@ e2e_expect_equal "true [package.json]" "$(rt_cat dependency)" "dependency"
 e2e_expect_equal "true [package.json]" "$(rt_cat gate-config)" "gate-config"
 e2e_expect_equal "ci deploy migration protected codeowners flow-config riskarea" \
   "$(rt_rec '[.categories[] | select(.hit == false) | .name] | join(" ")')" "the seven that are false"
-e2e_expect_equal yes "$(rt_rec .categories_sha256 | grep -qE '^[0-9a-f]{64}$' && echo yes)" "categories_sha256 is 64 hex"
+e2e_expect_equal yes "$(grep -qE '^[0-9a-f]{64}$' <<<"$(rt_rec .categories_sha256)" && echo yes)" "categories_sha256 is 64 hex"
 e2e_expect_equal same "$(cmp -s <(jq -cS .categories "$RT_J/round-1/gate-$RT_H.json") <(jq -cS . "$RT_J/round-1/categories-$RT_H.json") && echo same)" "J/round-1/categories-<H>.json equals the record's list"
 fi
 

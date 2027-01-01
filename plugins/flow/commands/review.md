@@ -185,7 +185,7 @@ else
     # review-context.env format carries no title. MERGE_BASE is where the
     # changed files and the goal state are taken from. PATH_B_MODEL is the
     # agentTeamModel setting; Path B dispatches take their models from
-    # REVIEW_ROUTE_BLOCK's DISPATCH= lines instead.
+    # the DISPATCH= lines of REVIEW_ROUTE_BLOCK instead.
     RV_MB=$(git merge-base "$RC_PR_BASE_OID" "$RC_PR_HEAD_OID" 2>/dev/null)
     printf '%s\n' "HEAD_BRANCH=${FLOW_FACTORY_BRANCH:-}" "BASE_BRANCH=$RC_PR_BASE_REF" "HEAD_OID=$RC_PR_HEAD_OID" "BASE_OID=$RC_PR_BASE_OID" \
       "MERGE_BASE=${RV_MB:-unavailable}" "PR_FEEDBACK=$RV_FEEDBACK"
@@ -783,7 +783,7 @@ if [ "$RR_GO" = factory ]; then
     case "$RT_SEEN" in *" $RT_N "*) ;; *) RT_BAD=1 ;; esac
   done
   # A route for another head is a stale file: the engine writes a new one
-  # before each launch, and the review is of the clone's HEAD.
+  # before each launch, and the review is of the HEAD of the clone.
   [ "$RT_HEAD" = "$RC_PR_HEAD_OID" ] && [ "$RT_HEAD" = "$(git rev-parse HEAD 2>/dev/null)" ] || RT_BAD=1
   if [ -n "$RT_BAD" ]; then
     RR_MISSING=review-route.env; RR_GO=stop

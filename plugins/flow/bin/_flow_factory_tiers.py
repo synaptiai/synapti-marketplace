@@ -181,9 +181,9 @@ def _read_file(path, name):
     return _tiers_of(text, name)
 
 
-def _cascade(main, flag):
-    """The stdout of cascade-resolve.sh <flag>, run in the main checkout as
-    jobs.setting runs it; _Unreadable when it fails."""
+def _cascade_run(main, flag):
+    """The stdout and stderr of cascade-resolve.sh <flag>, run in the main
+    checkout as jobs.setting runs it; _Unreadable when it fails."""
     cmd = [os.path.join(ff.BIN_DIR, "cascade-resolve.sh"), flag]
     env = dict(os.environ, CLAUDE_PLUGIN_ROOT=ff.PLUGIN_ROOT)
     try:
@@ -193,7 +193,11 @@ def _cascade(main, flag):
         raise _Unreadable(f"cascade-resolve.sh {flag}: {type(e).__name__}")
     if p.returncode != 0:
         raise _Unreadable(f"cascade-resolve.sh {flag}: exited {p.returncode}")
-    return p.stdout
+    return p.stdout, p.stderr
+
+
+def _cascade(main, flag):
+    return _cascade_run(main, flag)[0]
 
 
 def _local_path(main):
@@ -204,9 +208,23 @@ def _local_path(main):
     return parts[0] if os.path.isabs(parts[0]) else os.path.join(main, parts[0])
 
 
+# The line cascade-resolve.sh writes to stderr when it ignores the
+# FLOW_USER_SETTINGS the person set (_cr_user_value): only the resolver reads
+# that variable and decides whether it counts.
+_USER_SETTINGS_IGNORED = "cascade-resolve: WARN: ignoring FLOW_USER_SETTINGS:"
+
+
 def _user_path(main):
     out = _cascade(main, "--user-settings-path").strip("\n")
     return out or None
+
+
+def _user_path_named(main):
+    """(the user settings file cascade-resolve.sh reads or None, whether it
+    ignored a FLOW_USER_SETTINGS the person set)."""
+    out, err = _cascade_run(main, "--user-settings-path")
+    ignored = any(line.startswith(_USER_SETTINGS_IGNORED) for line in err.splitlines())
+    return out.strip("\n") or None, ignored
 
 
 def _folded(name):
@@ -669,11 +687,10 @@ def review_routing(paths):
     strongest = plugin["strongest"]
     try:
         try:
-            user_path = _user_path(paths.main)
+            user_path, ignored = _user_path_named(paths.main)
         except _Unreadable:
             raise _Bad("user_path_unreadable")
-        named = os.environ.get("FLOW_USER_SETTINGS")
-        if named and not (user_path and os.path.realpath(user_path) == os.path.realpath(named)):
+        if ignored:
             # The cascade ignored the file the person named (a folder, a
             # relative path, a path inside the repository), so the file it
             # would read is not the one they meant.
