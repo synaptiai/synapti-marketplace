@@ -1131,13 +1131,13 @@ POSTED_ONLY = ("type", "job", "pass", "time", "author_association")
 
 
 def _lost_ledgers(paths, n, lines):
-    """The ledger entries rebuild writes back (design-step F-13): from each
-    marker_posted line, in event order, the entry it carries, for each round
-    whose J/round-<k>/ledger.json is missing; a ledger file that is there is
-    left as it is. The rounds are chosen before anything is written, since
-    fmarkers.ledger_append appends to the file it finds. Refused
-    ledger_invalid, with nothing written, when a round's entries do not
-    make a valid ledger."""
+    """The ledger files rebuild writes back (design-step F-13): {k: the
+    entries}, in order of k, for each round whose J/round-<k>/ledger.json
+    is missing, each list the entries of that round's marker_posted lines
+    in event order; a ledger file that is there is left as it is. The
+    rounds are chosen, and every list checked, before anything is written.
+    Refused ledger_invalid, with nothing written, when a round's entries do
+    not make a valid ledger."""
     import _flow_factory_markers as fmarkers
     jdir = jobs.job_dir(paths, n)
     by_round = {}
@@ -1148,14 +1148,14 @@ def _lost_ledgers(paths, n, lines):
         if not isinstance(k, int) or isinstance(k, bool) or k < 0:
             raise Refused(f"ledger_invalid marker_posted round={k!r}")
         by_round.setdefault(k, []).append({f: v for f, v in line.items() if f not in POSTED_ONLY})
-    out = []
+    out = {}
     for k in sorted(by_round):
         if os.path.lexists(os.path.join(jdir, f"round-{k}", fmarkers.LEDGER)):
             continue
         errors = fschema.validate(by_round[k], fmarkers.LEDGER_SCHEMA)
         if errors:
             raise Refused(f"ledger_invalid round-{k} {errors[0]}")
-        out.extend(by_round[k])
+        out[k] = by_round[k]
     return out
 
 
@@ -1233,9 +1233,11 @@ def cmd_rebuild(argv):
         if errors:
             raise Refused(f"job_invalid {errors[0]}")
         import _flow_factory_markers as fmarkers
-        lost = _lost_ledgers(paths, n, lines)
-        for entry in lost:
-            fmarkers.ledger_append(paths, new, entry["round"], entry)
+        # Each round's file in one write, so a rebuild that stops part way
+        # leaves a round file absent or whole, never one a later rebuild
+        # would skip with entries missing.
+        for k, entries in _lost_ledgers(paths, n, lines).items():
+            fmarkers.ledger_write(paths, new, k, entries)
         bak = _write_bak(jdir)
         jobs.write_job(paths, new)
         row = table.by_id["68"]

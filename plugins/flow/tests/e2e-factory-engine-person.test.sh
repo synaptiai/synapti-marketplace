@@ -121,6 +121,10 @@
 #        change); the marker_posted line's author_association (or its
 #        envelope keys) copied into the ledger; a marker released from a
 #        hold (row 41) leaves no marker_posted line, so its entry is lost
+#   PS-MT12 rebuild's ledger files written one entry at a time: a rebuild
+#        stopped after its first write leaves a round file with only some
+#        of its entries, which a later rebuild skips because it is there, so
+#        the rest are lost for good (review finding MK-R1-2)
 #   PS-MT8 status's engine association read from a line a scenario seeded
 #        rather than the marker_posted line the engine wrote from GitHub's
 #        answer, or the engine writing that line without author_association
@@ -130,7 +134,7 @@
 #        login, association or reason than the world holds
 #
 # PS_ONLY=<id> or "<id> <id> ..." (PS1 ... PS19, PS-GW1 ... PS-GW5, PS-NUTF1,
-# PS-NUTF2, PS-MT1 ... PS-MT11)
+# PS-NUTF2, PS-MT1 ... PS-MT12)
 # runs only those scenarios.
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
@@ -2838,6 +2842,52 @@ printf 'saved round-1 ledger sha256 %s\n' "$(_e2e_sha256 "$E2E_DIR/saved-round-1
 rm "$PS_J/round-1/ledger.json"
 ps_rebuild
 e2e_expect_equal same "$(cmp -s "$E2E_DIR/saved-round-1.json" "$PS_J/round-1/ledger.json" && echo same || echo "differs or missing")" "released pair: round-1's rebuilt ledger against the engine's"
+fe_art_state 7
+fi
+
+if ps_run PS-MT12; then
+_flow_test_begin "person: rebuild writes each missing ledger file whole in one write, so a stopped rebuild leaves none part written (PS-MT12)"
+# Source: design-step F-13 (rebuild rewrites a missing ledger file from the
+# marker_posted lines, byte for byte the file the engine wrote, and a file
+# that is there is left as it is); review finding MK-R1-2 (a round file is
+# either absent or complete, so a rebuild that stops after its first write
+# loses no entry). The stop is a driver that runs _flow_factory.py's own
+# entry with _journal_atomic._atomic_write wrapped: after the first write
+# to a ledger.json it prints one line and ends the process. The expected
+# bytes are the file the engine wrote, saved before the delete.
+ps_eng ps-mt12-stopped "job 7 in review, round 0; a stored clean review at H -> row 27 posts a review and a resolution marker (J/round-0/ledger.json, two entries); the file saved and deleted; rebuild 7 through the driver, stopped after its first ledger write -> the driver's line, exit 9, J/round-0/ledger.json byte-equal to the saved copy; then rebuild 7 -> REBUILT, the file still byte-equal" review "d['round'] = 0"
+ps_epy "review_result()"
+e2e_expect_line "copies made resolution-marker.md review-body.md"
+ps_stored issue-7-j1-review-1
+ps_next
+e2e_expect_equal 0 "$E2E_RC" "the pass's exit status ($E2E_ERR)"
+ps_epy "print('ledger', [(e['kind'], e['round']) for e in ledger(0)])"
+e2e_expect_line "ledger [('review', 0), ('resolution', 0)]"
+cp "$PS_J/round-0/ledger.json" "$E2E_DIR/saved-round-0.json"
+printf 'saved round-0 ledger sha256 %s\n' "$(_e2e_sha256 "$E2E_DIR/saved-round-0.json")" | _e2e_art
+rm "$PS_J/round-0/ledger.json"
+cat > "$E2E_DIR/stop-driver.py" <<'PY'
+import os, runpy, sys
+bindir = sys.argv[1]
+sys.path.insert(0, bindir)
+import _journal_atomic as ja
+real = ja._atomic_write
+def stop(path, *a, **k):
+    out = real(path, *a, **k)
+    if os.path.basename(path) == 'ledger.json':
+        print('STOPPED after the first ledger write %s' % os.path.basename(os.path.dirname(path)), flush=True)
+        os._exit(9)
+    return out
+ja._atomic_write = stop
+sys.argv = [os.path.join(bindir, '_flow_factory.py')] + sys.argv[2:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+PY
+fe_person_terminal issue-7-j1 "$(fe_python)" -E "$E2E_DIR/stop-driver.py" "$E2E_ACTIVE_PLUGIN/bin" rebuild 7
+e2e_expect_equal 9 "$E2E_RC" "the stopped rebuild's exit status"
+e2e_expect_line "STOPPED after the first ledger write round-0"
+e2e_expect_equal same "$(cmp -s "$E2E_DIR/saved-round-0.json" "$PS_J/round-0/ledger.json" && echo same || echo "differs or missing")" "after the stop: round-0's ledger against the engine's"
+ps_rebuild
+e2e_expect_equal same "$(cmp -s "$E2E_DIR/saved-round-0.json" "$PS_J/round-0/ledger.json" && echo same || echo "differs or missing")" "after the second rebuild: round-0's ledger against the engine's"
 fe_art_state 7
 fi
 

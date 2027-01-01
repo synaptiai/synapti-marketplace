@@ -40,7 +40,8 @@ API:
                                       {agree, reason, id, login,
                                       association}
   ledger_entries(paths, job), ledger_text(entries),
-  ledger_append(paths, job, round, entry)
+  ledger_append(paths, job, round, entry),
+  ledger_write(paths, job, round, entries)
   trust_list(paths, deadline=None) -> {list, source, install,
                                       user_settings, warnings}: merge's own
                                       trust block, run from the engine's
@@ -528,14 +529,21 @@ def ledger_append(paths, job, round, entry):
     """Append entry to J/round-<round>/ledger.json, written whole and
     atomically as ledger_text; nothing is written, and Refused
     ledger_invalid is raised, when the new list does not validate."""
+    path = os.path.join(jobs.job_dir(paths, job["issue"]), f"round-{round}", LEDGER)
+    return ledger_write(paths, job, round, _read_ledger(path) + [entry])
+
+
+def ledger_write(paths, job, round, entries):
+    """Write J/round-<round>/ledger.json as entries, whole, in one atomic
+    write of ledger_text, so the file is either as it was or holds every
+    entry; nothing is written, and Refused ledger_invalid is raised, when
+    the list does not validate."""
     rdir = os.path.join(jobs.job_dir(paths, job["issue"]), f"round-{round}")
-    path = os.path.join(rdir, LEDGER)
-    entries = _read_ledger(path) + [entry]
     errors = schema.validate(entries, LEDGER_SCHEMA)
     if errors:
         raise ff.Refused(f"ledger_invalid {errors[0]}")
     jobs._ensure(paths, rdir)
-    jatomic._atomic_write(path, ledger_text(entries))
+    jatomic._atomic_write(os.path.join(rdir, LEDGER), ledger_text(entries))
     return entries
 
 
