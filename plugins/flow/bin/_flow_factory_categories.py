@@ -69,16 +69,22 @@ HELPER_SECONDS = 120
 # The built-in lists (design-step F-04). LISTS_VERSION names this set of
 # lists; categories_sha256 covers it, so a reused gate record gets its
 # categories again when the lists change. Change it with any list.
-LISTS_VERSION = "1f-1"
+LISTS_VERSION = "1f-2"
 CI = (".github/workflows/**", ".github/actions/**", ".gitlab-ci.yml", ".circleci/**", "Jenkinsfile",
       "azure-pipelines.yml", ".buildkite/**", ".travis.yml", "bitbucket-pipelines.yml")
 DEPLOY = ("Dockerfile", "**/Dockerfile", "docker-compose*.yml", "compose*.yaml", "k8s/**", "kubernetes/**",
           "helm/**", "charts/**", "**/*.tf", "terraform/**", "Procfile", "fly.toml", "vercel.json",
-          "netlify.toml", "serverless.yml", "app.yaml")
+          "netlify.toml", "serverless.yml", "app.yaml", "**/docker-compose*.y*ml", "**/compose*.y*ml",
+          "**/Dockerfile.*", "**/*.dockerfile", "**/k8s/**", "**/kubernetes/**", "**/helm/**", "**/charts/**")
+# The auth rule (_auth_word): a word of a path segment that is one of
+# AUTH_WORDS, or that starts with one of AUTH_STEMS and is not one of
+# AUTH_NOT. A word the rule takes wrongly only adds review.
 AUTH_WORDS = frozenset(("auth", "authn", "authz", "login", "logout", "session", "sessions", "oauth", "sso", "saml",
                         "oidc", "jwt", "password", "passwords", "credential", "credentials", "permission",
-                        "permissions", "acl", "rbac"))
-MIGRATION = ("**/migrations/**", "**/migrate/**", "**/*.migration.sql")
+                        "permissions", "acl", "rbac", "token", "tokens", "secret", "secrets"))
+AUTH_STEMS = ("auth", "oauth", "passw", "credential", "permission", "login", "logout", "session")
+AUTH_NOT = frozenset(("author", "authors", "authored", "authoring", "authorship"))
+MIGRATION = ("**/migrations/**", "**/migrate/**", "**/*.migration.sql", "**/migration/**", "**/alembic/versions/**")
 FLOW_CONFIG = (".claude/settings.flow*.json", ".flow/**", ".claude/**", "**/CLAUDE.md", "AGENTS.md")
 GATE_CONFIG = ("package.json", "**/package.json", "Makefile", "**/Makefile", "**/*.mk", "pytest.ini", "tox.ini",
                "setup.cfg", "pyproject.toml", "**/conftest.py", "jest.config.*", "vitest.config.*", ".mocharc*",
@@ -140,10 +146,30 @@ def _run_helper(argv, stdin_text, limit, cwd=None, bin_dir=None):
     return proc.returncode, out.decode("utf-8", "replace")
 
 
+# Where a path segment splits into words: at . _ -, between a lower-case
+# and an upper-case letter (AuthService), and where letters and digits meet
+# (OAuth2, v2auth).
+_WORD_BREAK = re.compile(r"[._-]|(?<=[a-z])(?=[A-Z])|(?<=[A-Za-z])(?=[0-9])|(?<=[0-9])(?=[A-Za-z])")
+
+
+def _auth_word(word):
+    """Whether one case-folded word is auth code: one of AUTH_WORDS, or a
+    word that starts with one of AUTH_STEMS and is not one of AUTH_NOT."""
+    return word in AUTH_WORDS or (word.startswith(AUTH_STEMS) and word not in AUTH_NOT)
+
+
 def _auth_segment(rel):
-    """Whether a path segment of rel, case-folded and split again at . _
-    and -, is one of AUTH_WORDS."""
-    return any(w in AUTH_WORDS for seg in rel.split("/") for w in re.split(r"[._-]", fold(seg)))
+    """Whether a path segment of rel holds an auth word (_auth_word): each
+    segment is split at _WORD_BREAK before it is case-folded, since folding
+    first would lose the case changes."""
+    return any(_auth_word(fold(w)) for seg in rel.split("/") for w in _WORD_BREAK.split(seg) if w)
+
+
+def _submodule_paths(changes):
+    """The changed paths that are submodule changes: an entry whose old or
+    new mode is 160000 (a gitlink), and .gitmodules, compared folded."""
+    return [os.fsdecode(raw) for old, new, _, raw in changes
+            if "160000" in (old, new) or fold(os.fsdecode(raw)) == fold(".gitmodules")]
 
 
 def _migration(rels, main, deadline, clock, bin_dir):
@@ -172,27 +198,32 @@ def _migration(rels, main, deadline, clock, bin_dir):
     return _entry("migration", UNAVAILABLE, (), detail)
 
 
-def _dependency(main, merge_base, head, deadline, clock, bin_dir):
+def _dependency(main, merge_base, head, deadline, clock, bin_dir, submodules=()):
     """The dependency entry: flow-dep-diff.sh --base M --head H, run from the
     engine's install with cwd the main checkout. A DEP_ADDED, DEP_CHANGED,
     DEP_INSTALL_HOOK or DEP_REPLACED line is a hit, its manifest path in
     paths and the lines in detail; a non-zero exit, a time-out, no STATE
-    line or STATE=unavailable is "unavailable"."""
+    line or STATE=unavailable is "unavailable". submodules
+    (_submodule_paths), which the helper does not read, are a hit too, in
+    paths, whatever the helper gives."""
     rc, text = _run_helper([os.path.join(ff.PLUGIN_ROOT, "bin", "flow-dep-diff.sh"), "--base", merge_base,
                             "--head", head], "", _limit(deadline, clock), cwd=main, bin_dir=bin_dir)
+    sub = "submodule=" + ",".join(sorted(set(submodules))) if submodules else ""
     if rc is None:
-        return _entry("dependency", UNAVAILABLE, (), "flow-dep-diff.sh timeout_or_no_answer")
+        detail = "; ".join(x for x in ("flow-dep-diff.sh timeout_or_no_answer", sub) if x)
+        return _entry("dependency", True if submodules else UNAVAILABLE, submodules, detail)
     lines = text.splitlines()
     states = [x[len("STATE="):] for x in lines if x.startswith("STATE=")]
     if rc != 0 or not states or UNAVAILABLE in states:
-        return _entry("dependency", UNAVAILABLE, (), f"flow-dep-diff.sh exit={rc} state={','.join(states) or 'none'}")
+        detail = "; ".join(x for x in (f"flow-dep-diff.sh exit={rc} state={','.join(states) or 'none'}", sub) if x)
+        return _entry("dependency", True if submodules else UNAVAILABLE, submodules, detail)
     found = [x for x in lines if x.startswith(DEP_LINES)]
-    paths = []
+    paths = list(submodules)
     for x in found:
         m = re.search(r" manifest=(.+?)(?::[0-9]+)?$", x)
         if m:
             paths.append(m.group(1))
-    return _entry("dependency", bool(found), paths, "; ".join(found))
+    return _entry("dependency", bool(found) or bool(submodules), paths, "; ".join(found + ([sub] if sub else [])))
 
 
 def _protected(paths, job, base, head, rels):
@@ -323,7 +354,7 @@ def categories(paths, job, view, merge_base, risk, settings, deadline=None, cloc
            _entry("deploy", bool(_matching(DEPLOY, rels)), _matching(DEPLOY, rels)),
            auth_entry,
            _migration(rels, main, deadline, clock, bin_dir),
-           _dependency(main, merge_base, head, deadline, clock, bin_dir),
+           _dependency(main, merge_base, head, deadline, clock, bin_dir, _submodule_paths(changes)),
            _protected(paths, job, base, head, rels),
            _codeowners(paths, base, rels),
            _entry("flow-config", bool(_matching(FLOW_CONFIG, rels)), _matching(FLOW_CONFIG, rels)),

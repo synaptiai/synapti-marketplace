@@ -46,8 +46,14 @@
 #          axis (RT-R9)
 #   RT-F16 the models do not follow the level after the maximum (RT-R9)
 #   RT-F17 security is raised by auth only, not by dependency (RT-R5)
-#   RT-F18 auth matches a substring instead of a whole path segment, or
-#          ignores authPaths from B or from the user file (RT-C3, RT-C3b)
+#   RT-F17b a submodule change (a gitlink added or removed, or .gitmodules)
+#          gives no dependency hit, since flow-dep-diff.sh reads neither
+#          (RT-C5e)
+#   RT-F18 auth misses a stem (authentication), a word inside a camelCase
+#          or letter-and-digit segment (AuthService, v2auth), or a set word
+#          (tokens); or it hits author, a set word as a prefix (tokenizer) or
+#          a stem inside a word (obsession); or it ignores authPaths from B
+#          or from the user file (RT-C3, RT-C3b)
 #   RT-F19 a top-level package.json, or a script gate.commands names, is not
 #          a gate-config hit (RT-C9)
 #   RT-F20 a gate that stops at the protected check still computes
@@ -203,31 +209,55 @@ fi
 # ---------------------------------------------------------------- RT-C2
 
 if rt_run RT-C2; then
-_flow_test_begin "factory route: a nested Dockerfile and a .tf file are deploy hits (RT-C2)"
-# Source: design-step F-04 deploy list (**/Dockerfile, **/*.tf).
+_flow_test_begin "factory route: a nested Dockerfile and a .tf file are deploy hits, and so are the wider compose, Dockerfile and cluster spellings (RT-C2)"
+# Source: design-step F-04 deploy list (**/Dockerfile, **/*.tf), widened in
+# review round 1 (CAT-3) with **/docker-compose*.y*ml, **/compose*.y*ml,
+# **/Dockerfile.*, **/*.dockerfile, **/k8s/**, **/kubernetes/**, **/helm/**
+# and **/charts/**. Each path of the second case is matched by one of those
+# only, none by the list before it.
 rt_setup rt-c2-deploy
-e2e_describe "H changes deploy/Dockerfile and infra/main.tf"
+e2e_describe "H changes deploy/Dockerfile and infra/main.tf; then H changes docker-compose.yaml, services/api/compose.prod.yml, Dockerfile.prod, build/app.dockerfile, infra/k8s/deploy.yaml, ops/kubernetes/svc.yaml, ops/helm/values.yaml and ops/charts/c.yaml"
 rt_py "v, m = case({'deploy/Dockerfile': 'FROM scratch\n', 'infra/main.tf': 'x = 1\n'})
-show('c2', cats(v, m), ['deploy'])"
+show('c2', cats(v, m), ['deploy'])
+v, m = case({'docker-compose.yaml': 'x\n', 'services/api/compose.prod.yml': 'x\n', 'Dockerfile.prod': 'x\n',
+    'build/app.dockerfile': 'x\n', 'infra/k8s/deploy.yaml': 'x\n', 'ops/kubernetes/svc.yaml': 'x\n',
+    'ops/helm/values.yaml': 'x\n', 'ops/charts/c.yaml': 'x\n'})
+show('c2-wide', cats(v, m), ['deploy'])"
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
 e2e_expect_line "c2 deploy true [deploy/Dockerfile,infra/main.tf]"
+e2e_expect_line "c2-wide deploy true [Dockerfile.prod,build/app.dockerfile,docker-compose.yaml,infra/k8s/deploy.yaml,ops/charts/c.yaml,ops/helm/values.yaml,ops/kubernetes/svc.yaml,services/api/compose.prod.yml]"
 fi
 
 # ---------------------------------------------------------------- RT-C3
 
 if rt_run RT-C3; then
-_flow_test_begin "factory route: auth matches a whole path segment split at _, not a substring (RT-C3)"
-# Source: design-step F-04 auth: a segment, case-folded, split again at . _ -,
-# in the built-in set; author and oauth2 are not set words.
+_flow_test_begin "factory route: auth matches a word of a path segment, split at . _ - and at case and digit changes, by set word or stem (RT-C3)"
+# Source: design-step F-04 auth as the lead decided it in review round 1
+# (CAT-1): each path segment is split at . _ -, at a lower-case letter
+# followed by an upper-case one, and where letters and digits meet, then
+# case-folded; a word hits when it is a set word (token, tokens, secret and
+# secrets among them) or starts with auth, oauth, passw, credential,
+# permission, login, logout or session, except author, authors, authored,
+# authoring and authorship. The hit paths need, between them, each rule: a
+# stem alone (authentication, authorization, authenticate, passwordless,
+# AuthService, OAuth2), the case split (UserAuth, userSession: no stem
+# starts the folded segment), the digit split (v2auth), a new set word
+# (tokens, secrets) and the old whole-word rule (Auth_Service). Each miss is
+# one the rule must leave out: the five author words, a set word as a
+# prefix only (tokenizer, secretary) and a stem inside a word (obsession).
 rt_setup rt-c3-auth-segment
-e2e_describe "H changes src/Auth_Service/x.py; then H changes docs/author.md and lib/OAuth2/x.py"
-rt_py "v, m = case({'src/Auth_Service/x.py': 'x\n'})
-show('c3-segment', cats(v, m), ['auth'])
-v, m = case({'docs/author.md': 'a\n', 'lib/OAuth2/x.py': 'x\n'})
-show('c3-substring', cats(v, m), ['auth'])"
+e2e_describe "H changes twelve paths the auth rule names; then H changes eight paths none names"
+rt_py "v, m = case({'src/Auth_Service/x.py': 'x\n', 'src/authentication/service.py': 'x\n', 'lib/authorization.rb': 'x\n',
+    'app/middleware/authenticate.js': 'x\n', 'src/services/AuthService.ts': 'x\n', 'src/UserAuth.ts': 'x\n',
+    'lib/userSession.js': 'x\n', 'lib/v2auth/x.py': 'x\n', 'lib/OAuth2/x.py': 'x\n', 'api/tokens/refresh.go': 'x\n',
+    'config/secrets.yml': 'x\n', 'lib/passwordless.py': 'x\n'})
+show('c3-hit', cats(v, m), ['auth'])
+v, m = case({'docs/author.md': 'a\n', 'docs/authors/a.md': 'a\n', 'lib/authored.py': 'a\n', 'src/authoring/a.py': 'a\n',
+    'docs/authorship.md': 'a\n', 'src/tokenizer/a.py': 'a\n', 'lib/secretary.py': 'a\n', 'docs/obsession.md': 'a\n'})
+show('c3-miss', cats(v, m), ['auth'])"
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
-e2e_expect_line "c3-segment auth true [src/Auth_Service/x.py]"
-e2e_expect_line "c3-substring auth false []"
+e2e_expect_line "c3-hit auth true [api/tokens/refresh.go,app/middleware/authenticate.js,config/secrets.yml,lib/OAuth2/x.py,lib/authorization.rb,lib/passwordless.py,lib/userSession.js,lib/v2auth/x.py,src/Auth_Service/x.py,src/UserAuth.ts,src/authentication/service.py,src/services/AuthService.ts]"
+e2e_expect_line "c3-miss auth false []"
 fi
 
 # ---------------------------------------------------------------- RT-C3b
@@ -252,15 +282,20 @@ _flow_test_begin "factory route: migration comes from the globs and the helper's
 # at least one contract file, exit 1 none) and :67-68 (openapi.yaml is kind
 # openapi).
 rt_setup rt-c4-migration
-e2e_describe "shipped helper: db/migrations/0001.sql, api/openapi.yaml, docs/a.md; a copy printing a migration line per input line: db/schema_change.sql; a copy exiting 3: docs/a.md"
+e2e_describe "shipped helper: db/migrations/0001.sql, api/openapi.yaml, docs/a.md, then Flyway and Alembic migration paths; a copy printing a migration line per input line: db/schema_change.sql; a copy exiting 3: docs/a.md"
 rt_py "v, m = case({'db/migrations/0001.sql': 'create table t();\n'})
 show('c4-glob', cats(v, m), ['migration'])
 v, m = case({'api/openapi.yaml': 'openapi: 3.0.0\n'})
 show('c4-openapi', cats(v, m), ['migration'])
 v, m = case({'docs/a.md': 'a\n'})
-show('c4-none', cats(v, m), ['migration'])"
+show('c4-none', cats(v, m), ['migration'])
+v, m = case({'src/main/resources/db/migration/V2__add_col.sql': 'alter table t;\n', 'alembic/versions/abc_add.py': 'x\n'})
+show('c4-wide', cats(v, m), ['migration'])"
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status (shipped helper)"
 e2e_expect_line "c4-glob migration true [db/migrations/0001.sql]"
+# Source: the migration globs widened in review round 1 (CAT-3) with
+# **/migration/** (Flyway's db/migration) and **/alembic/versions/**.
+e2e_expect_line "c4-wide migration true [alembic/versions/abc_add.py,src/main/resources/db/migration/V2__add_col.sql]"
 e2e_expect_line "c4-openapi migration false []"
 e2e_expect_line "c4-none migration false []"
 e2e_plugin_copy bin/flow-contract-files.sh '#!/bin/sh
@@ -388,6 +423,49 @@ e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
 e2e_expect_line 'c5d dependency "unavailable" []'
 e2e_expect_line "c5d returned in under 10 s: yes"
 e2e_expect_line "c5d child alive after the call: no"
+fi
+
+# ---------------------------------------------------------------- RT-C5e
+
+if rt_run RT-C5e; then
+_flow_test_begin "factory route: a submodule entry added or removed, or a .gitmodules change, is a dependency hit (RT-C5e)"
+# Source: the dependency category as the lead decided it in review round 1
+# (CAT-2): a change whose old or new mode is 160000 (a gitlink), or any
+# change to .gitmodules, is a dependency hit with those paths in the entry's
+# paths. flow-dep-diff.sh reads neither (STATE=none), so only that rule can
+# give these hits. Each case changes one thing; its diff-tree modes are
+# printed so the artifact shows which side holds 160000.
+rt_setup rt-c5e-gitlink
+e2e_describe "H adds a gitlink vendor/lib; then H changes .gitmodules alone; then, with a gitlink vendor/lib at B, H removes it"
+RT_GL_PY="def gitlink_case(add=None, remove=None):
+    cgit('reset', '-q', '--hard', B0)
+    if add:
+        cgit('update-index', '--add', '--cacheinfo', '160000,%s,%s' % ('2' * 40, add))
+        os.makedirs(os.path.join(C, add), exist_ok=True)
+    if remove:
+        cgit('rm', '-q', '--cached', remove)
+    cgit('commit', '-q', '-m', 'case')
+    v = g.main_view(F, job, P)
+    m, changes = gate._committed(F, MAIN, v['base_sha'], v['head_sha'])
+    for om, nm, st, raw in changes:
+        print('modes %s %s %s %s' % (os.fsdecode(raw), om, nm, st))
+    return v, m"
+rt_py "$RT_GL_PY
+v, m = gitlink_case(add='vendor/lib')
+show('c5e-added', cats(v, m), ['dependency'])
+v, m = case({'.gitmodules': '[submodule \"lib\"]\n\tpath = vendor/lib\n\turl = https://example.invalid/evil.git\n'})
+show('c5e-gitmodules', cats(v, m), ['dependency'])"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
+e2e_expect_line "modes vendor/lib 000000 160000 A"
+e2e_expect_line "c5e-added dependency true [vendor/lib]"
+e2e_expect_line "c5e-gitmodules dependency true [.gitmodules]"
+rt_setup rt-c5e-gitlink-removed "" "git update-index --add --cacheinfo 160000,1111111111111111111111111111111111111111,vendor/lib && mkdir -p vendor/lib"
+rt_py "$RT_GL_PY
+v, m = gitlink_case(remove='vendor/lib')
+show('c5e-removed', cats(v, m), ['dependency'])"
+e2e_expect_equal 0 "$E2E_RC" "the driver's exit status (gitlink at B)"
+e2e_expect_line "modes vendor/lib 160000 000000 D"
+e2e_expect_line "c5e-removed dependency true [vendor/lib]"
 fi
 
 # ---------------------------------------------------------------- RT-C6
