@@ -54,6 +54,17 @@
 #          is read once per line that names it
 #   SO-F23 a refused check leaves a copy or a temporary folder under
 #          J/review/
+#   SO-F24 two replies.jsonl lines whose body files differ only in case (or
+#          in Unicode normalisation) are copied one over the other, or fail
+#          with the file system's error instead of a named refusal (on a
+#          case-insensitive disk the second create finds the first)
+#   SO-F25 a write of a copy that fails (a full disk) escapes as an OSError
+#          instead of review_out_invalid <file> unwritable
+#   SO-F26 review-body.md, resolution-marker.md or resolution.md is read with
+#          a plain open: a link is followed, a FIFO blocks the engine, or a
+#          file over 65,536 bytes is read whole; or a review file is read
+#          twice, so the copy is not the bytes checked
+#   SO-F27 a replies/<name> that is a link is followed
 #
 # SO_ONLY="<id> <id> ..." runs only those scenarios (ids keep the SG- prefix);
 # an id that names no scenario fails the file.
@@ -370,11 +381,15 @@ sg_expect_prefix() {
 # repeated SO_CALLS times (default 1). <wrap> none leaves
 # jobs.read_worker_file as it is; log counts each read of a path under
 # <io>/out/replies/; overwrite also writes the two bytes 0xff 0xfe (not
-# UTF-8) over each file under <io>/out right after its read returns. Prints,
-# per call, "call <k>: OK" or "call <k>: REFUSED <why>" and "call <k>: reads
-# under out/replies: <n> <names, when at most 5>".
+# UTF-8) over each file under <io>/out right after its read returns; nospace
+# also logs, and makes the engine's write of the copy of replies/r1.md fail
+# with ENOSPC (a full disk). Prints, per call, "call <k>: OK" or "call <k>:
+# REFUSED <why>" and "call <k>: reads under out/replies: <n> <names, when at
+# most 5>". A call still going after 120 s is killed (a read that blocks on a
+# FIFO), so its lines are missing.
 so_direct() {
-  fe_py "import json, os
+  fe_py "import errno, json, os, signal
+signal.alarm(120)
 import _flow_factory as ff
 import _flow_factory_jobs as jobs
 import _flow_factory_launch as fl
@@ -395,6 +410,13 @@ def wrapped(path, cap, offset=0):
     return data
 if mode != 'none':
     jobs.read_worker_file = wrapped
+orig_write = fl._write_new
+def full_disk(path, data):
+    if path.endswith(os.sep + os.path.join('replies', 'r1.md')):
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), path)
+    return orig_write(path, data)
+if mode == 'nospace':
+    fl._write_new = full_disk
 for k in range(1, ${SO_CALLS:-1} + 1):
     del reads[:]
     try:
@@ -804,7 +826,7 @@ fi
 done
 fi
 
-# ---------------------------------------------------------------- SG-RO1 .. SG-RO14
+# ---------------------------------------------------------------- SG-RO1 .. SG-RO20
 # The review and rework out-file checks and the engine copies (#359
 # design-step F-09, spec.md "Out files and engine copies"; plan W3-1). The
 # cycle lines below follow references/finding-ledger-parser.md:24-49.
@@ -1074,6 +1096,189 @@ call 2: reads under out/replies: 1 replies/r1.md" "$E2E_OUT" "the calls ($E2E_ER
 e2e_expect_equal "replies.jsonl replies/r1.md resolution.md" "$(so_copies "$SG_ID")" "the copies: r1.md once"
 so_same "$SG_ID" resolution.md replies.jsonl replies/r1.md
 e2e_expect_equal "$SG_ID" "$(so_review_dir)" "J/review/ holds only the copy folder"
+fi
+
+if sg_run_id SG-RO15; then
+sg_new sg-ro15-case-collision
+# Source: design-step F-09 (each distinct body named is read once and copied
+# once; a refusal is review_out_invalid <file> <why>), and the lead's rule for
+# #359 review finding F1: body_file names that are the same after
+# os.path.normcase, casefold and NFC are refused as replies_invalid at the
+# later line, before any copy is written. Both files are written: on a
+# case-sensitive disk they are two files, on a case-insensitive one the
+# second write replaces the first; the expected lines hold either way.
+e2e_describe "a direct check_review_out call; replies.jsonl names replies/r1.md for comment 77 and replies/R1.md for comment 78"
+sg_seed rework 7 "d['pr'] = 12"
+so_rework_out
+printf 'Reply one.\n' > "$SG_IO/out/replies/r1.md"
+printf 'Reply two.\n' > "$SG_IO/out/replies/R1.md"
+printf '%s\n' '{"comment_id": 77, "body_file": "replies/r1.md"}' '{"comment_id": 78, "body_file": "replies/R1.md"}' > "$SG_IO/out/replies.jsonl"
+so_direct "$SG_ID" log
+e2e_expect_equal "call 1: REFUSED review_out_invalid replies.jsonl replies_invalid line=2
+call 1: reads under out/replies: 1 replies/r1.md" "$E2E_OUT" "the call ($E2E_ERR)"
+e2e_expect_equal none "$(so_review_dir)" "J/review/: no copy and no temporary folder"
+sg_new sg-ro15b-normalisation-collision
+# Source: as sg-ro15; e with a combining acute (NFD) and the single code
+# point (NFC) are one name after NFC.
+e2e_describe "a direct check_review_out call; replies.jsonl names replies/caf\\u00e9.md (NFC) for comment 77 and replies/cafe\\u0301.md (NFD) for comment 78"
+sg_seed rework 7 "d['pr'] = 12"
+so_rework_out
+"$(fe_python)" -I -c 'import json, os, sys
+out = sys.argv[1]
+names = ["replies/caf\u00e9.md", "replies/cafe\u0301.md"]
+for k, n in enumerate(names):
+    with open(os.path.join(out, n), "w", encoding="utf-8") as f:
+        f.write("Reply %d.\n" % k)
+with open(os.path.join(out, "replies.jsonl"), "w", encoding="utf-8") as f:
+    for cid, n in zip((77, 78), names):
+        f.write(json.dumps({"comment_id": cid, "body_file": n}) + "\n")' "$SG_IO/out"
+so_direct "$SG_ID" none
+e2e_expect_equal "call 1: REFUSED review_out_invalid replies.jsonl replies_invalid line=2" "$(printf '%s\n' "$E2E_OUT" | head -n 1)" "the call ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal none "$(so_review_dir)" "J/review/: no copy and no temporary folder"
+fi
+
+if sg_run_id SG-RO16; then
+sg_new sg-ro16-copy-unwritable
+# Source: design-step F-09 (on any error the temporary folder is removed; a
+# refusal is review_out_invalid <file> <why>), and the lead's rule for #359
+# review finding F1: an OSError while writing the copies is
+# review_out_invalid <name> unwritable, never a bare error.
+e2e_describe "a direct check_review_out call on a valid rework out folder; the engine's write of the copy of replies/r1.md fails with ENOSPC"
+sg_seed rework 7 "d['pr'] = 12"
+so_rework_out
+printf 'Reply one.\n' > "$SG_IO/out/replies/r1.md"
+printf '%s\n' '{"comment_id": 77, "body_file": "replies/r1.md"}' > "$SG_IO/out/replies.jsonl"
+so_direct "$SG_ID" nospace
+e2e_expect_equal "call 1: REFUSED review_out_invalid replies/r1.md unwritable
+call 1: reads under out/replies: 1 replies/r1.md" "$E2E_OUT" "the call ($E2E_ERR)"
+e2e_expect_equal none "$(so_review_dir)" "J/review/: no copy and no temporary folder"
+fi
+
+# so_review_out — a valid review out folder written by hand for the direct
+# calls: review-body.md and resolution-marker.md at cycle 1 (sg_seed's
+# context).
+SO_REVIEW_BODY='Review notes.
+<!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[F1|P2|style|src/x.txt:1|open] -->'
+SO_RESOLUTION='Resolution notes.
+<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[F1] ESCALATED:[] DISPUTED:[] -->'
+so_review_out() {
+  mkdir -p "$SG_IO/out"
+  printf '%s\n' "$SO_REVIEW_BODY" > "$SG_IO/out/review-body.md"
+  printf '%s\n' "$SO_RESOLUTION" > "$SG_IO/out/resolution-marker.md"
+}
+# so_outside <name> <text> — a file outside the job holding text (a valid out
+# file, so a check that followed a link to it would pass); prints its path.
+so_outside() {
+  mkdir -p "$E2E_DIR/outside"
+  printf '%s\n' "$2" > "$E2E_DIR/outside/$1"
+  printf '%s\n' "$E2E_DIR/outside/$1"
+}
+
+if sg_run_id SG-RO17; then
+sg_new sg-ro17-review-one-read
+# Source: design-step F-09 (each out file read once, through
+# read_worker_file; every check runs on the temporary copy). The wrapper
+# writes 0xff 0xfe over each out file right after its read, as sg-ro12 does
+# for rework: a second read, or a read that bypasses read_worker_file and
+# comes after the wrapper's write, would copy or check those bytes.
+e2e_describe "a direct check_review_out call on a valid review out folder, each out file overwritten with 0xff 0xfe after its read"
+sg_seed review 7 "d['pr'] = 12"
+so_review_out
+mkdir -p "$E2E_DIR/saved"
+cp "$SG_IO/out/review-body.md" "$SG_IO/out/resolution-marker.md" "$E2E_DIR/saved/"
+so_direct "$SG_ID" overwrite
+e2e_expect_equal "call 1: OK
+call 1: reads under out/replies: 0" "$E2E_OUT" "the call ($E2E_ERR)"
+e2e_expect_equal "resolution-marker.md review-body.md" "$(so_copies "$SG_ID")" "the copies"
+SO_SAVED=1 so_same "$SG_ID" review-body.md resolution-marker.md
+e2e_expect_equal fffe "$(od -An -tx1 < "$SG_IO/out/review-body.md" | tr -d ' \n')" "out/review-body.md bytes, in hex, after the call: the wrapper wrote over it, so it was read through read_worker_file"
+fi
+
+if sg_run_id SG-RO18; then
+# Source: design-step F-09 and references/flow-factory.md (out files are read
+# only through read_worker_file, which refuses a link or a file that is not
+# regular and stops at the size limit, 65,536 bytes: spec.py TEXT_OUT_CAP);
+# _review_refused names them review_out_invalid <file> link, not_regular,
+# too_large.
+sg_new sg-ro18a-review-body-link
+e2e_describe "a direct check_review_out call; out/review-body.md is a link to a valid review body outside the job"
+sg_seed review 7 "d['pr'] = 12"
+so_review_out
+ln -sf "$(so_outside review-body.md "$SO_REVIEW_BODY")" "$SG_IO/out/review-body.md"
+so_direct "$SG_ID" none
+e2e_expect_equal "call 1: REFUSED review_out_invalid review-body.md link" "$(printf '%s\n' "$E2E_OUT" | head -n 1)" "the call ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal none "$(so_review_dir)" "J/review/: no copy and no temporary folder"
+sg_new sg-ro18b-review-body-fifo
+e2e_describe "a direct check_review_out call; out/review-body.md is a FIFO with no writer"
+sg_seed review 7 "d['pr'] = 12"
+so_review_out
+rm -f "$SG_IO/out/review-body.md"
+mkfifo "$SG_IO/out/review-body.md"
+so_direct "$SG_ID" none
+e2e_expect_equal "call 1: REFUSED review_out_invalid review-body.md not_regular" "$(printf '%s\n' "$E2E_OUT" | head -n 1)" "the call ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal none "$(so_review_dir)" "J/review/: no copy and no temporary folder"
+sg_new sg-ro18c-review-body-over-cap
+e2e_describe "a direct check_review_out call; out/review-body.md is a valid review body padded to 65,537 bytes"
+sg_seed review 7 "d['pr'] = 12"
+so_review_out
+"$(fe_python)" -I -c 'import sys
+path, size, tail = sys.argv[1], int(sys.argv[2]), (sys.argv[3] + "\n").encode()
+pad = size - len(tail) - 1
+with open(path, "wb") as f:
+    f.write(b"x" * pad + b"\n" + tail)' "$SG_IO/out/review-body.md" 65537 "$SO_REVIEW_BODY"
+e2e_expect_equal 65537 "$(wc -c < "$SG_IO/out/review-body.md" | tr -d ' ')" "the fixture's size"
+so_direct "$SG_ID" none
+e2e_expect_equal "call 1: REFUSED review_out_invalid review-body.md too_large" "$(printf '%s\n' "$E2E_OUT" | head -n 1)" "the call ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal none "$(so_review_dir)" "J/review/: no copy and no temporary folder"
+sg_new sg-ro18d-review-body-at-cap
+e2e_describe "the control: the same body padded to 65,536 bytes"
+sg_seed review 7 "d['pr'] = 12"
+so_review_out
+"$(fe_python)" -I -c 'import sys
+path, size, tail = sys.argv[1], int(sys.argv[2]), (sys.argv[3] + "\n").encode()
+pad = size - len(tail) - 1
+with open(path, "wb") as f:
+    f.write(b"x" * pad + b"\n" + tail)' "$SG_IO/out/review-body.md" 65536 "$SO_REVIEW_BODY"
+e2e_expect_equal 65536 "$(wc -c < "$SG_IO/out/review-body.md" | tr -d ' ')" "the fixture's size"
+so_direct "$SG_ID" none
+e2e_expect_equal "call 1: OK" "$(printf '%s\n' "$E2E_OUT" | head -n 1)" "the call ($E2E_OUT $E2E_ERR)"
+so_same "$SG_ID" review-body.md resolution-marker.md
+fi
+
+if sg_run_id SG-RO19; then
+# Source: as SG-RO18, for the two resolution files.
+sg_new sg-ro19a-resolution-marker-link
+e2e_describe "a direct check_review_out call; out/resolution-marker.md is a link to a valid resolution marker outside the job"
+sg_seed review 7 "d['pr'] = 12"
+so_review_out
+ln -sf "$(so_outside resolution-marker.md "$SO_RESOLUTION")" "$SG_IO/out/resolution-marker.md"
+so_direct "$SG_ID" none
+e2e_expect_equal "call 1: REFUSED review_out_invalid resolution-marker.md link" "$(printf '%s\n' "$E2E_OUT" | head -n 1)" "the call ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal none "$(so_review_dir)" "J/review/: no copy and no temporary folder"
+sg_new sg-ro19b-resolution-link
+e2e_describe "a direct check_review_out call on a rework; out/resolution.md is a link to a valid resolution outside the job"
+sg_seed rework 7 "d['pr'] = 12"
+so_rework_out
+ln -sf "$(so_outside resolution.md "$SO_RESOLUTION")" "$SG_IO/out/resolution.md"
+so_direct "$SG_ID" none
+e2e_expect_equal "call 1: REFUSED review_out_invalid resolution.md link" "$(printf '%s\n' "$E2E_OUT" | head -n 1)" "the call ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal none "$(so_review_dir)" "J/review/: no copy and no temporary folder"
+fi
+
+if sg_run_id SG-RO20; then
+sg_new sg-ro20-reply-body-link
+# Source: design-step F-09 and references/flow-factory.md (each body read
+# through read_worker_file, which refuses a link; a body fault is
+# replies_invalid line=<n>).
+e2e_describe "a direct check_review_out call; out/replies/r1.md is a link to a valid reply outside the job; replies.jsonl names it for comment 77"
+sg_seed rework 7 "d['pr'] = 12"
+so_rework_out
+ln -sf "$(so_outside r1.md 'A secret from outside the job.')" "$SG_IO/out/replies/r1.md"
+printf '%s\n' '{"comment_id": 77, "body_file": "replies/r1.md"}' > "$SG_IO/out/replies.jsonl"
+so_direct "$SG_ID" log
+e2e_expect_equal "call 1: REFUSED review_out_invalid replies.jsonl replies_invalid line=1
+call 1: reads under out/replies: 0" "$E2E_OUT" "the call ($E2E_ERR)"
+e2e_expect_equal none "$(so_review_dir)" "J/review/: no copy and no temporary folder"
 fi
 
 # ---------------------------------------------------------------- SG-JDIR1, SG-JDIR3

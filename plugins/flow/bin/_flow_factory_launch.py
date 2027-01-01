@@ -113,6 +113,7 @@ import tempfile
 import threading
 import time
 import traceback
+import unicodedata
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -1108,6 +1109,13 @@ def _check_cycle(folder, name, kind, expected):
     return cycle
 
 
+def _fold_name(name):
+    """name as a file system that ignores case or Unicode normalisation
+    (APFS by default) may see it: os.path.normcase, then casefold, with NFC
+    before and after. Two body names with one fold name one file there."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", os.path.normcase(name)).casefold())
+
+
 def _write_new(path, data):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
     with os.fdopen(fd, "wb") as f:
@@ -1120,7 +1128,10 @@ def check_review_out(paths, job, directive_id):
     (fspec._worker_bytes and its cap): review-body.md and
     resolution-marker.md for review; resolution.md, then, when present,
     replies.jsonl, whose bytes fspec.replies_lines checks before any body
-    is read, and each distinct body it names, read once, after
+    is read, and each distinct body it names, read once (a name whose
+    _fold_name is an earlier line's, spelt otherwise, is refused at its line
+    before the read: on a disk that ignores case or normalisation the two
+    are one file, and its second copy could not be made), after
     jobs.real_dir_or_refuse(<out>/replies, <out>), since the open's
     O_NOFOLLOW refuses a link only as the last part of the path; (2) those
     bytes written to a new temporary folder under J/review/; (3) every check
@@ -1130,7 +1141,8 @@ def check_review_out(paths, job, directive_id):
     fspec.read_replies_jsonl on the copy and no comment_id on two lines;
     (4) only then the folder renamed to J/review/<directive id>/, replacing
     one an earlier end of the same directive left. On any refusal or error
-    the temporary folder is removed. Returns {"review": marker or None,
+    the temporary folder is removed; a copy that cannot be written (a full
+    disk) is review_out_invalid <name> unwritable. Returns {"review": marker or None,
     "resolution": marker, "replies": [lines]}; raises
     Refused(review_out_invalid <file> <why>)."""
     n = int(job["issue"])
@@ -1158,10 +1170,13 @@ def check_review_out(paths, job, directive_id):
         except Refused as r:
             raise Refused(f"review_out_invalid replies.jsonl {r}")
         files[name] = data
+        folded = {}
         for i, item in enumerate(lines, 1):
             body = item["body_file"]
             if body in files:
                 continue
+            if folded.setdefault(_fold_name(body), body) != body:
+                raise Refused(f"review_out_invalid replies.jsonl replies_invalid line={i}")
             try:
                 jobs.real_dir_or_refuse(os.path.join(out, "replies"), out)
             except Refused as r:
@@ -1176,9 +1191,12 @@ def check_review_out(paths, job, directive_id):
     tmp = tempfile.mkdtemp(prefix=".review-", dir=parent)
     try:
         for name, data in files.items():
-            if "/" in name:
-                _real_dir(os.path.join(tmp, name.split("/")[0]))
-            _write_new(os.path.join(tmp, name), data)
+            try:
+                if "/" in name:
+                    _real_dir(os.path.join(tmp, name.split("/")[0]))
+                _write_new(os.path.join(tmp, name), data)
+            except OSError:
+                raise Refused(f"review_out_invalid {name} unwritable")
         result = {"review": None, "resolution": None, "replies": []}
         if stage == "review":
             result["review"] = _check_cycle(tmp, "review-body.md", "review", expected)

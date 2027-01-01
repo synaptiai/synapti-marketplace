@@ -411,8 +411,12 @@ it checks is exactly what it keeps:
    rework. The `replies.jsonl` bytes must pass the line rules above (at most 1,000 lines, each line's
    shape) before any reply body is read. Before each body read `out/replies` and every folder above
    it up to `out/` must be a real folder, not a link (`replies_folder=<why>`), and each body named on
-   several lines is read once.
-2. It writes those bytes into a new temporary folder under `J/review/`.
+   several lines is read once. A body name that is an earlier line's spelt another way, the same
+   after case folding and Unicode NFC (`replies/r1.md` and `replies/R1.md`), is refused at its line
+   (`replies_invalid line=<n>`) before it is read: on a disk that ignores case or normalisation, as
+   macOS does by default, the two names are one file.
+2. It writes those bytes into a new temporary folder under `J/review/`. A copy that cannot be
+   written, for example on a full disk, is `review_out_invalid <file> unwritable`.
 3. It runs every check on that folder, never on `out/`:
    - `review-body.md` holds exactly one marker
      `<!-- FLOW_REVIEW_CYCLE:<N> FINDINGS:[<rows>] -->`; `resolution-marker.md` (review) and
