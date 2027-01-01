@@ -209,6 +209,21 @@ artifacts:
   result: PASS
   task_count: 8
   note: reuses-added-before-wave-3
+- type: escalation-asked
+  captured_at: '2027-01-01T00:54:41Z'
+  question_id: q-20270101T005441Z-0c61af
+  blocking: soft
+  class: permission
+  command: flow:start
+  situation:
+  - 'Phase 1f is built and tested. The plan''s scope note for #359 (section 1.4) says
+    which criteria are shown only through the test seam until phase 1g'
+  - and that no criterion is amended. Posting it is an o
+- type: escalation-resolved
+  captured_at: '2027-01-01T12:28:08Z'
+  escalation_field: options
+  outcome: 'Post the note on #359 exactly as shown'
+  question_id: q-20270101T005441Z-0c61af
 ---
 
 ## Design
