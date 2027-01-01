@@ -242,6 +242,117 @@ artifacts:
   - 'Move the no_pr check after worker_precheck: problems you must fix show first'
   - no_pr only when nothing else blocks; LA-RENDER4 goes back to PAUSED prompt_unfilled
   question_id: q-20270101T122829Z-f675ef
+- type: design-decision
+  captured_at: '2027-01-01T12:31:47Z'
+  decision: F-01 Where the code goes
+  category: architecture
+- type: design-decision
+  captured_at: '2027-01-01T12:31:47Z'
+  decision: F-02 The six 1f facts become built caller facts; two pairs unblock; two
+    stay blocked
+  category: architecture
+- type: design-decision
+  captured_at: '2027-01-01T12:31:48Z'
+  decision: F-03 Seam; witness and the fixtures that name 1f facts
+  category: architecture
+- type: design-decision
+  captured_at: '2027-01-01T12:31:48Z'
+  decision: 'F-04 Categories: computed by the gate; over M..H in the main checkout;
+    recorded in the gate record and the round folder'
+  category: architecture
+- type: design-decision
+  captured_at: '2027-01-01T12:31:49Z'
+  decision: 'F-05 The route: computed at each review launch for the launch head from
+    H-bound inputs and user-only settings; written to `J/round-<k>/route.env` and
+    copied to `in/review-route.env`; and che'
+  category: architecture
+- type: design-decision
+  captured_at: '2027-01-01T12:31:50Z'
+  decision: 'F-06 `in/review-context.env`: the engine writes the ten shipped keys
+    before every review and rework launch'
+  category: architecture
+- type: design-decision
+  captured_at: '2027-01-01T12:31:50Z'
+  decision: 'F-07 `in/pr-feedback.md`: which items it lists'
+  category: architecture
+- type: design-decision
+  captured_at: '2027-01-01T12:31:51Z'
+  decision: F-08 `/flow:review` in factory mode reads the route; ordinary mode is
+    byte-for-byte unchanged
+  category: architecture
+- type: design-decision
+  captured_at: '2027-01-01T12:31:51Z'
+  decision: 'F-09 Review and rework out files: names kept; both review files required;
+    engine copies made at stage end'
+  category: architecture
+- type: design-decision
+  captured_at: '2027-01-01T12:31:52Z'
+  decision: 'F-10 The posted marker body: engine marker; cleaned worker text; then
+    the validated cycle line as engine text'
+  category: architecture
+- type: design-decision
+  captured_at: '2027-01-01T12:31:52Z'
+  decision: F-11 Three new outbox kinds; each acting on the job's PR
+  category: architecture
+- type: design-decision
+  captured_at: '2027-01-01T12:31:52Z'
+  decision: F-12 The stage's writes are made first; by one caller step keyed on the
+    row's `writes`
+  category: architecture
+- type: design-decision
+  captured_at: '2027-01-01T12:31:53Z'
+  decision: 'F-13 The ledger: one file per round; written by the engine only; with
+    an event line per marker'
+  category: architecture
+- type: design-decision
+  captured_at: '2027-01-01T12:31:53Z'
+  decision: F-14 The factory counts markers exactly as `/flow:merge` does
+  category: architecture
+- type: design-decision
+  captured_at: '2027-01-01T12:31:54Z'
+  decision: 'F-15 The trust list: the engine runs `/flow:merge`''s own trust block;
+    read from its own install; in the main checkout'
+  category: architecture
+- type: design-decision
+  captured_at: '2027-01-01T12:31:55Z'
+  decision: 'F-16 Marker read and agreement: a built fact that reads GitHub; fails
+    a sync result on a read failure; and waits on a ready event'
+  category: architecture
+- type: design-decision
+  captured_at: '2027-01-01T12:31:55Z'
+  decision: F-17 Holds and coverage for the marker kinds
+  category: architecture
+- type: design-decision
+  captured_at: '2027-01-01T12:31:56Z'
+  decision: 'F-18 An escalated review that also changes the spec: precedence unchanged;
+    and leaving needs_human needs a new approval through the existing rule'
+  category: architecture
+- type: design-decision
+  captured_at: '2027-01-01T12:31:56Z'
+  decision: 'F-19 What /flow:merge and /flow:review do outside factory mode: nothing
+    changes'
+  category: architecture
+- type: design-decision
+  captured_at: '2027-01-01T12:31:57Z'
+  decision: 'F-20 The P6 item: a new P6 part shows /flow:merge reading the engine''s
+    markers'
+  category: architecture
+- type: design-decision
+  captured_at: '2027-01-01T12:31:57Z'
+  decision: F-21 Tests and CI
+  category: architecture
+- type: design-decision
+  captured_at: '2027-01-01T12:31:58Z'
+  decision: F-22 Design and reference text edited in this PR
+  category: architecture
+- type: design-decision
+  captured_at: '2027-01-01T12:31:58Z'
+  decision: 'F-24 Change detection for a ready job''s markers: built in 1f'
+  category: architecture
+- type: design-decision
+  captured_at: '2027-01-01T12:31:59Z'
+  decision: F-23 What the issue's criteria need no amendment for
+  category: architecture
 ---
 
 ## Design
