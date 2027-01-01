@@ -241,22 +241,22 @@ _flow_test_begin "factory route: auth matches a word of a path segment, split at
 # authoring and authorship. The hit paths need, between them, each rule: a
 # stem alone (authentication, authorization, authenticate, passwordless,
 # AuthService, OAuth2), the case split (UserAuth, userSession: no stem
-# starts the folded segment), the digit split (v2auth), a new set word
+# starts the folded segment), the digit splits (v2auth, jwt2), a new set word
 # (tokens, secrets) and the old whole-word rule (Auth_Service). Each miss is
 # one the rule must leave out: the five author words, a set word as a
 # prefix only (tokenizer, secretary) and a stem inside a word (obsession).
 rt_setup rt-c3-auth-segment
-e2e_describe "H changes twelve paths the auth rule names; then H changes eight paths none names"
+e2e_describe "H changes thirteen paths the auth rule names; then H changes eight paths none names"
 rt_py "v, m = case({'src/Auth_Service/x.py': 'x\n', 'src/authentication/service.py': 'x\n', 'lib/authorization.rb': 'x\n',
     'app/middleware/authenticate.js': 'x\n', 'src/services/AuthService.ts': 'x\n', 'src/UserAuth.ts': 'x\n',
     'lib/userSession.js': 'x\n', 'lib/v2auth/x.py': 'x\n', 'lib/OAuth2/x.py': 'x\n', 'api/tokens/refresh.go': 'x\n',
-    'config/secrets.yml': 'x\n', 'lib/passwordless.py': 'x\n'})
+    'config/secrets.yml': 'x\n', 'lib/passwordless.py': 'x\n', 'lib/jwt2/x.py': 'x\n'})
 show('c3-hit', cats(v, m), ['auth'])
 v, m = case({'docs/author.md': 'a\n', 'docs/authors/a.md': 'a\n', 'lib/authored.py': 'a\n', 'src/authoring/a.py': 'a\n',
     'docs/authorship.md': 'a\n', 'src/tokenizer/a.py': 'a\n', 'lib/secretary.py': 'a\n', 'docs/obsession.md': 'a\n'})
 show('c3-miss', cats(v, m), ['auth'])"
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
-e2e_expect_line "c3-hit auth true [api/tokens/refresh.go,app/middleware/authenticate.js,config/secrets.yml,lib/OAuth2/x.py,lib/authorization.rb,lib/passwordless.py,lib/userSession.js,lib/v2auth/x.py,src/Auth_Service/x.py,src/UserAuth.ts,src/authentication/service.py,src/services/AuthService.ts]"
+e2e_expect_line "c3-hit auth true [api/tokens/refresh.go,app/middleware/authenticate.js,config/secrets.yml,lib/OAuth2/x.py,lib/authorization.rb,lib/jwt2/x.py,lib/passwordless.py,lib/userSession.js,lib/v2auth/x.py,src/Auth_Service/x.py,src/UserAuth.ts,src/authentication/service.py,src/services/AuthService.ts]"
 e2e_expect_line "c3-miss auth false []"
 fi
 
