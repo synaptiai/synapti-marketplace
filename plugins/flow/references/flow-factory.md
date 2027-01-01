@@ -184,6 +184,23 @@ UTF-8, LF ends. Line 1 is the header:
 <!-- factory-pr-feedback pr=<n> head=<oid> -->
 ```
 
+Then the PR's title and body, each in its own fence and each followed by one empty line:
+
+```text
+<<<UNTRUSTED_PR_TITLE>>>
+> <the PR title, on one line>
+<<<END_UNTRUSTED_PR_TITLE>>>
+
+<<<UNTRUSTED_PR_BODY>>>
+> <the PR body, each line quoted>
+<<<END_UNTRUSTED_PR_BODY>>>
+
+```
+
+The title is one quoted line. The body holds one quoted line per line of the PR body, and a single
+`> ` line when the PR has no body. Both blocks are always present, and they come before the first
+item.
+
 Then one block per item, in the order the engine lists them:
 
 ```text
