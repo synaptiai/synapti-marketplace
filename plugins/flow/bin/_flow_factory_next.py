@@ -4846,12 +4846,15 @@ class JobPass:
             return None
         files = None
         if kind == "worker":
-            if state in LAUNCH_FILE_STAGES and not _pr_and_head(self.job):
-                # Before any read: the in/ files name the PR and its head.
-                self.p.status("other", f"LAUNCH_WAIT job={self.key} reason=no_pr")
-                return None
+            # The pre-check first: a pause the user must act on (the budget,
+            # the prompt, a sandbox refusal) shows before the wait for a PR,
+            # which ends by itself.
             line = self.worker_precheck(state)
             if line:
+                return None
+            if state in LAUNCH_FILE_STAGES and not _pr_and_head(self.job):
+                # Before any PR read: the in/ files name the PR and its head.
+                self.p.status("other", f"LAUNCH_WAIT job={self.key} reason=no_pr")
                 return None
             if state in LAUNCH_FILE_STAGES:
                 files = self.launch_files(state)
