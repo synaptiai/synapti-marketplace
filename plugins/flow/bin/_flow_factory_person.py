@@ -1439,13 +1439,17 @@ def _engine_trust(paths):
 
 def _engine_association(paths, found):
     """(association, job key) of the latest marker_posted line of any job,
-    terminal ones included, by its time; None when there is none."""
+    terminal ones included, by its time, that names an association; None
+    when there is none. A line whose author_association is null carries no
+    answer of GitHub (the one a replay writes back after a stop lost it),
+    so it names nothing here."""
     best = None
     for n, job in found:
         if not isinstance(job, dict):
             continue
         for d in _job_events(paths, n):
-            if d.get("type") != "marker_posted" or not isinstance(d.get("time"), str):
+            if d.get("type") != "marker_posted" or not isinstance(d.get("time"), str) \
+                    or not isinstance(d.get("author_association"), str):
                 continue
             if best is None or d["time"] > best[0]:
                 best = (d["time"], d.get("author_association"), job["key"])

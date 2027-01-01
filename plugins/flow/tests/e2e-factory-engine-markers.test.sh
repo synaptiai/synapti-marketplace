@@ -138,6 +138,17 @@
 #   - an oversized rework resolution body posted (MK-W10)
 #   - two foreign_markers lines on row 31b, or one written again by rebuild
 #     (MK-S4)
+#   - a replay that finds a ledger entry with no marker_posted line (a stop
+#     between record_marker's two writes) skips it and writes no line, so
+#     a rebuild of a lost ledger file drops the entry; or the line written
+#     again on every replay, or posted again (MK-W11)
+#   - status taking the association from a line a replay wrote back, which
+#     holds no answer of GitHub, and warning that the engine is off the
+#     trust list (MK-W11)
+#   - a new job of the issue reading the terminal job's J/round-<k>/
+#     ledger, gate records or route.env, or its J/review and J/in-copies,
+#     so its latest pair, its first cycle numbers and agreement are the old
+#     job's (MK-L2); the old job's files deleted instead of archived (MK-L2)
 #
 # A ready job's markers in its sync fingerprint (plan W6-1, spec.md AC5,
 # AC8 and AC13), written down before the code:
@@ -3014,6 +3025,138 @@ e2e_expect_line "pass 1 1 1 ['review']"
 mk_next
 mk_epy "print('pass 2', rows(), job()['state'], len(eng('reviews')), len(eng('comments')), [e['kind'] for e in ledger()], ledger_ok(), posted_match())"
 e2e_expect_line "pass 2 27 sync 1 1 ['review', 'resolution'] True (True, ['OWNER', 'OWNER'])"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-W11
+if mk_run MK-W11; then
+_flow_test_begin "factory next: a replay that finds a ledger entry with no marker_posted line writes the line, and posts nothing (MK-W11)"
+# Source: design-step F-13 (each post appends a ledger entry and a
+# marker_posted line with every ledger field, so rebuild of a lost ledger
+# file keeps the entry; the goal's line at .flow/goals/issue-359.goal.yaml
+# 331-334); review finding MK-R1-3 (a stop between the two writes leaves
+# the entry alone, and the replay, which skips what the ledger holds, must
+# write the missing line, with author_association null, since no answer of
+# GitHub is at hand); F-15 (status names the association GitHub gave the
+# engine's latest marker: a line with no answer names none, so status
+# reads the latest line that has one).
+mk_eng mk-w11-review-line-lost "MK-W9's pass 1 (the resolution POST's answer dropped once: the review posted and recorded, EFFECT_FAILED), then the review's marker_posted line removed from events.jsonl (a stop after its ledger entry); pass 2 -> row 27, one engine review in the world, exactly one marker_posted line for the review's intent, holding every ledger field and author_association null; the resolution recorded as MK-W9 records it" review
+mk_epy "review_result()"
+mk_stored issue-7-j1-review-1
+mk_gh_once 'issues/12/comments -F' drop-answer-once true
+mk_next
+e2e_expect_out "EFFECT_FAILED job=issue-7-j1 row=27"
+mk_epy "L = ledger()
+print('pass 1', len(eng('reviews')), len(eng('comments')), [e['kind'] for e in L], count('marker_posted'))
+keep = [x for x in open(os.path.join(J, 'events.jsonl'), encoding='utf-8').read().splitlines()
+        if not (x.strip() and json.loads(x).get('type') == 'marker_posted')]
+with open(os.path.join(J, 'events.jsonl'), 'w', encoding='utf-8') as fh:
+    fh.write(''.join(x + chr(10) for x in keep))
+print('lines left', count('marker_posted'))"
+e2e_expect_line "pass 1 1 1 ['review'] 1"
+e2e_expect_line "lines left 0"
+mk_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2's exit status ($E2E_ERR)"
+mk_epy "L = ledger()
+print('pass 2', rows(), job()['state'], len(eng('reviews')), len(eng('comments')), [e['kind'] for e in L], ledger_ok())
+print('review lines', len([d for d in ev('marker_posted') if d.get('intent') == L[0]['intent']]))
+print('posted', posted_match())"
+e2e_expect_line "pass 2 27 sync 1 1 ['review', 'resolution'] True"
+e2e_expect_line "review lines 1"
+e2e_expect_line "posted (True, [None, 'OWNER'])"
+fe_art_state 7
+
+mk_eng mk-w11b-resolution-line-lost "MK-W9's pass 1, then the resolution's ledger entry written as record_marker writes it (its intent the recorded pr_comment intent, its id the world's comment, sha256 of its body) with no marker_posted line (a stop between the resolution's two writes); pass 2 -> row 27, still one engine review and one comment, one marker_posted line per entry, the resolution's with author_association null; status -> TRUST_ENGINE association=OWNER (the review's line, the latest one that holds an answer) and no marker_trust_engine_untrusted warning" review
+mk_epy "review_result()"
+mk_stored issue-7-j1-review-1
+mk_gh_once 'issues/12/comments -F' drop-answer-once true
+mk_next
+e2e_expect_out "EFFECT_FAILED job=issue-7-j1 row=27"
+mk_epy "import _flow_factory_github as G
+recs = G._records(os.path.join(J, 'events.jsonl'))
+iid = [i for i, d in recs.items() if d.get('kind') == 'pr_comment']
+c = eng('comments')
+print('pass 1', len(eng('reviews')), len(c), len(iid), [e['kind'] for e in ledger()])
+L = ledger()
+L.append({'kind': 'resolution', 'stage': 'review', 'round': 1, 'directive': 'issue-7-j1-review-1', 'intent': iid[0],
+          'id': c[0]['id'], 'head_end': H, 'sha256': sha(c[0]['body']), 'cycle': 1, 'findings': [], 'resolved': [],
+          'escalated': [], 'disputed': [], 'route': None})
+led(1, *L)"
+e2e_expect_line "pass 1 1 1 1 ['review']"
+e2e_expect_line "ledger round-1 valid True"
+mk_next
+e2e_expect_equal 0 "$E2E_RC" "pass 2's exit status ($E2E_ERR)"
+mk_epy "print('pass 2', rows(), job()['state'], len(eng('reviews')), len(eng('comments')), [e['kind'] for e in ledger()], ledger_ok())
+print('posted', posted_match())"
+e2e_expect_line "pass 2 27 sync 1 1 ['review', 'resolution'] True"
+e2e_expect_line "posted (True, ['OWNER', None])"
+e2e_run_bin bin/flow-factory.sh status
+e2e_expect_equal 0 "$E2E_RC" "status's exit status ($E2E_ERR)"
+e2e_expect_line "TRUST_ENGINE association=OWNER job=issue-7-j1"
+e2e_expect_no_out "WARN marker_trust_engine_untrusted"
+fe_art_state 7
+fi
+
+# ---------------------------------------------------------------- MK-L2
+if mk_run MK-L2; then
+_flow_test_begin "factory next: a new job of the issue reads only its own ledger; the terminal job's rounds go to its archive (MK-L2)"
+# Source: design-step F-13 (J/round-<k>/ledger.json holds the markers the
+# engine posted for one round of a job), F-06 (MARKER_CYCLE and
+# RESOLUTION_CYCLE are the ledger's counts plus one, so a job's first
+# cycle is 1), F-14 (latest_pair: the last entry of each kind of the job's
+# ledger), F-16 (agreement holds for the job's own pair); plan B4 (a
+# terminal job is moved into J/archive/j<seq>/ before the new job is
+# written, creation row 1); review finding MK-R1-1 (the round folders,
+# J/review and J/in-copies are the job's own, so they go with it). The
+# ids and the round are the scenario's own.
+mk_eng mk-l2-second-job "job issue-7-j1 in review in round 2 posts its pair at H (row 27, J/round-2/ledger.json), is then cancelled, and the issue is labelled again at 2026-11-17 by write access; one pass creates issue-7-j2 -> J/round-2, J/review and J/in-copies are gone from J and j1's are under J/archive/j1/ (round-2 holding j1's two entries); j2, put in review in round 0 on j1's clone and PR, has review_context_text MARKER_CYCLE=1 and RESOLUTION_CYCLE=1; its stored clean review posts its own pair (row 27, J/round-0/ledger.json); latest_pair of j2's ledger names j2's directive and the world's newest engine review and comment, and agreement holds" review "d['round'] = 2"
+mk_epy "review_result()"
+mk_stored issue-7-j1-review-1
+mk_next
+e2e_expect_equal 0 "$E2E_RC" "j1's pass's exit status ($E2E_ERR)"
+mk_epy "print('j1', rows(), job()['state'], [(e['kind'], e['round']) for e in ledger(2)])"
+e2e_expect_line "j1 27 sync [('review', 2), ('resolution', 2)]"
+mk_job '.state = "cancelled" | .directive = null | .holds_slot = false'
+fe_world_label 7 flow:factory maintainer write 2026-11-17T00:00:00Z
+mk_next
+e2e_expect_equal 0 "$E2E_RC" "the creating pass's exit status ($E2E_ERR)"
+mk_epy "A = os.path.join(J, 'archive', 'j1')
+print('j2', job()['key'], job()['state'])
+print('left in J', sorted(x for x in os.listdir(J) if x.startswith('round-') or x in ('review', 'in-copies')))
+print('archived', sorted(x for x in os.listdir(A) if x.startswith('round-') or x in ('review', 'in-copies', 'job.json')))
+print('archived ledger', [(e['directive'], e['round']) for e in json.load(open(os.path.join(A, 'round-2', 'ledger.json')))])
+print('archived review copies', sorted(os.listdir(os.path.join(A, 'review'))))"
+e2e_expect_line "j2 issue-7-j2 queued"
+e2e_expect_line "left in J []"
+e2e_expect_line "archived ['in-copies', 'job.json', 'review', 'round-2']"
+e2e_expect_line "archived ledger [('issue-7-j1-review-1', 2), ('issue-7-j1-review-1', 2)]"
+e2e_expect_line "archived review copies ['issue-7-j1-review-1']"
+mk_epy "old = json.load(open(os.path.join(J, 'archive', 'j1', 'job.json'), encoding='utf-8'))
+d = job()
+for f in ('worktree', 'io_dir', 'branch', 'goal_id', 'pr', 'head_sha', 'intake', 'spec_risk', 'build_started'):
+    d[f] = old[f]
+d['state'] = 'review'; d['round'] = 0
+with jobs.job_lock(P, 7, timeout=5):
+    jobs.write_job(P, d)
+ctx = M.review_context_text(P, job()).split(chr(10))
+print('j2 cycles', [x for x in ctx if x.startswith(('MARKER_CYCLE=', 'RESOLUTION_CYCLE=', 'REVIEW_CYCLE='))])"
+e2e_expect_line "j2 cycles ['REVIEW_CYCLE=1', 'MARKER_CYCLE=1', 'RESOLUTION_CYCLE=1']"
+mk_epy "review_result(did='issue-7-j2-review-1')"
+e2e_expect_line "copies made resolution-marker.md review-body.md"
+mk_stored issue-7-j2-review-1 '{}' 2
+mk_next
+e2e_expect_equal 0 "$E2E_RC" "j2's pass's exit status ($E2E_ERR)"
+mk_epy "rv, cm = eng('reviews'), eng('comments')
+L0 = ledger(0)
+print('j2 pass', rows(), job()['key'], job()['state'], len(rv), len(cm))
+print('j2 ledger', [(e['kind'], e['directive'], e['round']) for e in L0], ledger_ok(0))
+r, s = M.latest_pair(M.ledger_entries(P, job()))
+print('latest', r['directive'], s['directive'], r['id'] == rv[-1]['id'], s['id'] == cm[-1]['id'])
+print('agree', agree12())"
+e2e_expect_line "j2 pass 27 issue-7-j2 sync 2 2"
+e2e_expect_line "j2 ledger [('review', 'issue-7-j2-review-1', 0), ('resolution', 'issue-7-j2-review-1', 0)] True"
+e2e_expect_line "latest issue-7-j2-review-1 issue-7-j2-review-1 True True"
+e2e_expect_line "agree True None None"
 fe_art_state 7
 fi
 

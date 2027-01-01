@@ -964,12 +964,22 @@ class Pass:
                                                   "pass": self.pass_id})
 
     def _archive(self, n, old):
-        """Move the terminal job's job.json, events.jsonl and pending/ into
-        J/archive/j<seq>/ before a new job of the issue is written."""
+        """Move the terminal job's own files into J/archive/j<seq>/ before a
+        new job of the issue is written: each J/round-<k>/ (its ledger, gate
+        records, route.env and feedback files), J/review/ and J/in-copies/,
+        then job.json, events.jsonl and pending/. The readers of the round
+        folders (ledger_entries, the gate record lookup, route.env,
+        _marker_cover, rebuild's lost ledgers) read every round-<k> of J
+        with no job key, so a round left behind would be read as the new
+        job's. The round folders go before job.json: a creation that stops
+        part way keeps job.json in J, so the next one archives the rest. A
+        name already in the archive folder is left where it is."""
         jdir = jobs.job_dir(self.paths, n)
         dest = os.path.join(jdir, "archive", f"j{self._key_seq(old.get('key')) or 1}")
         jobs._ensure(self.paths, dest)
-        for name in ("job.json", "events.jsonl", "pending"):
+        rounds = sorted((m.group(0) for m in map(fmarkers._ROUND.fullmatch, os.listdir(jdir)) if m),
+                        key=lambda name: int(name[len("round-"):]))
+        for name in rounds + ["review", "in-copies", "job.json", "events.jsonl", "pending"]:
             src = os.path.join(jdir, name)
             if os.path.lexists(src) and not os.path.lexists(os.path.join(dest, name)):
                 os.rename(src, os.path.join(dest, name))
@@ -3702,7 +3712,10 @@ class JobPass:
         lines = []
         try:
             for w in ("review marker", "resolution marker"):
-                if w not in writes or MARKER_WRITE[w][1] in done:
+                if w in writes and MARKER_WRITE[w][1] in done:
+                    self.posted_line_back(did, MARKER_WRITE[w][1], entries)
+                    continue
+                if w not in writes:
                     continue
                 kind, mark = MARKER_WRITE[w]
                 argv = fgithub.literal_pr_review(repo, pr) if kind == "pr_review" else fgithub.literal_pr_comment(repo, pr)
@@ -3809,8 +3822,9 @@ class JobPass:
         launch's J/round-<k>/route.env. inputs: kind (review or
         resolution), directive, intent, effect, cycle, head_end. The entry
         comes first, so a replay after a stop between the two finds the
-        entry and posts nothing; the stage's writes and the release of a
-        held marker both call this, and nothing else writes either record."""
+        entry and posts nothing, and writes the line the stop lost
+        (posted_line_back); the stage's writes and the release of a held
+        marker both call this, and nothing else writes a ledger entry."""
         body = answer.get("body") if isinstance(answer, dict) else None
         if not isinstance(body, str):
             raise Refused(f"marker_answer_no_body {inputs.get('intent')}")
@@ -3827,6 +3841,21 @@ class JobPass:
         fmarkers.ledger_append(self.paths, self.job, rnd, entry)
         jobs.append_event(self.paths, self.n, dict({"type": "marker_posted", "job": self.key, "pass": self.p.pass_id},
                                                    **entry, author_association=answer.get("author_association")))
+
+    def posted_line_back(self, did, mark, entries):
+        """On a replay that finds the ledger entry of directive did and kind
+        mark (record_marker's first write), the marker_posted line of each
+        such entry whose intent no marker_posted line names: a stop between
+        record_marker's two writes left the entry alone, and rebuild
+        restores a lost ledger file only from these lines. No answer of
+        GitHub is at hand, so the line's author_association is null."""
+        named = {d.get("intent") for d in fmarkers.read_events(self.paths, self.n)
+                 if isinstance(d, dict) and d.get("type") == "marker_posted"}
+        for e in entries:
+            if e.get("directive") == did and e.get("kind") == mark and e.get("intent") not in named:
+                jobs.append_event(self.paths, self.n, dict({"type": "marker_posted", "job": self.key,
+                                                            "pass": self.p.pass_id}, **e, author_association=None))
+                named.add(e.get("intent"))
 
     def release_marker(self, pi, iid, effect, answer):
         """The ledger record of a released review or resolution marker
