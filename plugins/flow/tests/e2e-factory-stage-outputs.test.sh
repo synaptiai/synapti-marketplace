@@ -1192,6 +1192,7 @@ call 1: reads under out/replies: 0" "$E2E_OUT" "the call ($E2E_ERR)"
 e2e_expect_equal "resolution-marker.md review-body.md" "$(so_copies "$SG_ID")" "the copies"
 SO_SAVED=1 so_same "$SG_ID" review-body.md resolution-marker.md
 e2e_expect_equal fffe "$(od -An -tx1 < "$SG_IO/out/review-body.md" | tr -d ' \n')" "out/review-body.md bytes, in hex, after the call: the wrapper wrote over it, so it was read through read_worker_file"
+e2e_expect_equal fffe "$(od -An -tx1 < "$SG_IO/out/resolution-marker.md" | tr -d ' \n')" "out/resolution-marker.md bytes, in hex, after the call: read through read_worker_file"
 fi
 
 if sg_run_id SG-RO18; then
