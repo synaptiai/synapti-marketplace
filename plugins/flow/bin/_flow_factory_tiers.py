@@ -214,12 +214,34 @@ def _local_path(main):
 _USER_SETTINGS_IGNORED = "cascade-resolve: WARN: ignoring FLOW_USER_SETTINGS:"
 
 
+# Where cascade-resolve.sh looks for the user settings file when it does
+# not take a FLOW_USER_SETTINGS: below the home --user-home prints.
+_USER_DEFAULT = (".claude", "settings.flow.json")
+
+
 def _user_path_named(main):
-    """(the user settings file cascade-resolve.sh reads or None, whether it
-    ignored a FLOW_USER_SETTINGS the person set)."""
+    """(the user settings file cascade-resolve.sh reads or None, why a
+    caller must not read the user tier as the person's settings, or None).
+    why is "user_settings_ignored" when the resolver ignored a
+    FLOW_USER_SETTINGS the person set, and "user_file_not_regular" when it
+    names no file while something that is not a regular file (a symbolic
+    link to nothing, a folder) is at the default place under the home
+    cascade-resolve.sh --user-home prints: the resolver reads only a regular
+    file there and says nothing, so the person's settings would be dropped
+    with no warning. A symbolic link to a regular file is read, as the
+    resolver reads it."""
     out, err = _cascade_run(main, "--user-settings-path")
-    ignored = any(line.startswith(_USER_SETTINGS_IGNORED) for line in err.splitlines())
-    return out.strip("\n") or None, ignored
+    path = out.strip("\n") or None
+    if any(line.startswith(_USER_SETTINGS_IGNORED) for line in err.splitlines()):
+        return path, "user_settings_ignored"
+    if path is None:
+        home = _cascade(main, "--user-home").strip("\n")
+        if not os.path.isabs(home):
+            raise _Unreadable("cascade-resolve.sh --user-home: no absolute path")
+        default = os.path.join(home, *_USER_DEFAULT)
+        if os.path.lexists(default) and not os.path.isfile(default):
+            return None, "user_file_not_regular"
+    return path, None
 
 
 def _user_path(main):
@@ -227,12 +249,14 @@ def _user_path(main):
     _Unreadable("user_settings_ignored") when it ignored a FLOW_USER_SETTINGS
     the person set (a folder, a relative path, a path inside the repository,
     a file that does not exist): the file it would read instead is not the
-    one they meant, so a caller must not read it as their settings. Each
-    caller fails closed on it: gate_settings is unreadable, bootstrap_settings
-    is refused, and Tiers counts the user source as confirm."""
-    path, ignored = _user_path_named(main)
-    if ignored:
-        raise _Unreadable("user_settings_ignored")
+    one they meant, so a caller must not read it as their settings.
+    _Unreadable("user_file_not_regular") when the default user settings file
+    is there but is not a regular file (_user_path_named). Each caller fails
+    closed on either: gate_settings is unreadable, bootstrap_settings is
+    refused, and Tiers counts the user source as confirm."""
+    path, why = _user_path_named(main)
+    if why:
+        raise _Unreadable(why)
     return path
 
 
@@ -381,9 +405,10 @@ def bootstrap_settings(paths, base, at=None):
     reader of bootstrap.* (design-step invariants). BootstrapUnreadable when
     base is not a branch name, the ref does not resolve, either file cannot
     be read or is not a JSON object, a value is not a list of non-empty
-    strings, or the cascade ignored the FLOW_USER_SETTINGS the person set
-    (user_settings_ignored, _user_path); a file or section that is absent
-    gives no entries."""
+    strings, the cascade ignored the FLOW_USER_SETTINGS the person set
+    (user_settings_ignored, _user_path), or the default user settings file
+    is not a regular file (user_file_not_regular, _user_path); a file or
+    section that is absent gives no entries."""
     # The settings read here, by their full names (the one place in bin/
     # that names them; references/gate-configuration.md lists them).
     names = ("flow.factory.bootstrap.commands", "flow.factory.bootstrap.copy", "flow.factory.bootstrap.rerunOn")
@@ -492,9 +517,11 @@ def gate_settings(paths, base_sha):
       commit SHA or does not resolve, read_at refuses the file (a git
       failure, an entry that is not a regular file), either file is not
       JSON, a value has the wrong type, a protectedPaths or authPaths
-      entry in either file is refused (_pattern_problem), or the cascade
+      entry in either file is refused (_pattern_problem), the cascade
       ignored the FLOW_USER_SETTINGS the person set ("unreadable
-      user_settings_ignored", _user_path). With "unreadable"
+      user_settings_ignored", _user_path), or the default user settings
+      file is not a regular file ("unreadable user_file_not_regular",
+      _user_path). With "unreadable"
       every list is
       empty, timeout_seconds is None and blob is "none": an unreadable file
       never gives a smaller protected set, since protected_sets raises on
@@ -634,7 +661,8 @@ def review_routing(paths):
     plugin's value, and "WARN review_routing_invalid key=<key> value=<value>"
     goes to stderr (a key review.routing does not have gets the same line
     and is not used). When the user file cannot be read (cascade-resolve.sh
-    fails, it does not give back a FLOW_USER_SETTINGS that is set, the file
+    fails, it does not give back a FLOW_USER_SETTINGS that is set, the
+    default user settings file is there but is not a regular file, the file
     is not UTF-8 JSON, or review, routing or models is not an object) or the
     plugin's own values cannot be read, every model is the plugin's
     strongest ("opus" when the plugin file gives none) and "WARN
@@ -700,14 +728,16 @@ def review_routing(paths):
     strongest = plugin["strongest"]
     try:
         try:
-            user_path, ignored = _user_path_named(paths.main)
+            user_path, why = _user_path_named(paths.main)
         except _Unreadable:
             raise _Bad("user_path_unreadable")
-        if ignored:
+        if why:
             # The cascade ignored the file the person named (a folder, a
             # relative path, a path inside the repository), so the file it
-            # would read is not the one they meant.
-            raise _Bad("user_settings_ignored")
+            # would read is not the one they meant; or the default user
+            # file is there but is not a regular file, which the cascade
+            # skips with no warning.
+            raise _Bad(why)
         user = {}
         if user_path and os.path.lexists(user_path):
             try:
