@@ -238,8 +238,10 @@ def _user_path_named(main):
         home = _cascade(main, "--user-home").strip("\n")
         if not os.path.isabs(home):
             raise _Unreadable("cascade-resolve.sh --user-home: no absolute path")
-        default = os.path.join(home, *_USER_DEFAULT)
-        if os.path.lexists(default) and not os.path.isfile(default):
+        # The resolver prints the default place whenever a regular file is
+        # there (a symbolic link to one included), so anything it left out
+        # is not one.
+        if os.path.lexists(os.path.join(home, *_USER_DEFAULT)):
             return None, "user_file_not_regular"
     return path, None
 
