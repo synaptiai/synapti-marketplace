@@ -3510,7 +3510,7 @@ _flow_test_begin "factory next: a replayed release of a held marker whose ledger
 # issue" (a replay after a stop between the two writes posts nothing and
 # writes the missing line).
 for _mk_mode in stop unwritable; do
-mk_hold_start "mk-h7-release-replay-$_mk_mode" "tiers.issueUpdate confirm; MK-W1's clean review held at pr_review (as mk-h1-41k); then tiers.issueUpdate autonomous and one pass whose first marker_posted line fails ($_mk_mode: $([ "$_mk_mode" = stop ] && echo 'the process stops there' || echo 'Refused events_unwritable')) -> after it one review POST, the ledger holds the review entry, no marker_posted line, the pending intent still the pr_review; the replay (row 41k again) and the passes after it -> still one review POST and one comment, ledger [review, resolution] matching the world, one marker_posted line per entry, the review's with author_association null" review
+mk_hold_start "mk-h7-release-replay-$_mk_mode" "tiers.issueUpdate confirm; MK-W1's clean review held at pr_review (as mk-h1-41k); then tiers.issueUpdate autonomous and one pass whose first marker_posted line fails ($_mk_mode: $([ "$_mk_mode" = stop ] && echo 'the process stops there' || echo 'Refused events_unwritable')) -> after it one review POST, the ledger holds the review entry, no marker_posted line, the pending intent still the pr_review; the replay (row 41k again) -> the review's one marker_posted line, author_association null, written before the 41k transition line (the release's own record, not row 27's); the replay and the passes after it -> still one review POST and one comment, ledger [review, resolution] matching the world, one marker_posted line per entry, the review's with author_association null" review
 mk_user '.tiers.issueUpdate = "confirm"'
 mk_epy "review_result()"
 mk_stored issue-7-j1-review-1
@@ -3527,8 +3527,16 @@ else
 fi
 mk_epy "print('after fault', [e['kind'] for e in ledger()], count('marker_posted'), job()['state'], (job().get('pending_intent') or {}).get('kind'), len(eng('reviews')), len(eng('comments')))"
 e2e_expect_line "after fault ['review'] 0 waiting_operator pr_review 1 0"
+mk_next
+e2e_expect_equal 0 "$E2E_RC" "the replay's exit status ($E2E_ERR)"
+mk_epy "L = lines()
+iid = ledger()[0]['intent']
+t41k = [i for i, d in enumerate(L) if d.get('type') == 'transition' and d.get('row') == '41k']
+mp = [i for i, d in enumerate(L) if d.get('type') == 'marker_posted' and d.get('intent') == iid]
+print('replay lines', [L[i].get('author_association') for i in mp], len(t41k) == 1 and len(mp) == 1 and mp[0] < t41k[0])"
+e2e_expect_line "replay lines [None] True"
 MK_WALK=""
-mk_drive 3 never
+mk_drive 2 never
 mk_epy "L = ledger()
 print('rows', rows(), job()['state'])
 print('ledger', [e['kind'] for e in L], ledger_ok(), len(eng('reviews')), len(eng('comments')))
