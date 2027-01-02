@@ -51,9 +51,13 @@
 #          (RT-C5e)
 #   RT-F18 auth misses a stem (authentication), a word inside a
 #          camelCase, letter-and-digit or capital-run segment (AuthService,
-#          v2auth, HTTPAuth), or a set word (tokens); or it hits author, a set word as a prefix (tokenizer) or
-#          a stem inside a word (obsession); or it ignores authPaths from B
-#          or from the user file (RT-C3, RT-C3b)
+#          v2auth, HTTPAuth), a word set off by punctuation other than
+#          . _ - ((auth), @auth, [auth], {auth}, ~session), a plural
+#          acronym the capital-run split cuts (ACLs, verifyJWTs), or a set
+#          word (tokens); or it hits author, a set word as a prefix
+#          (tokenizer), an acronym that only starts with a set word (ACLU)
+#          or a stem inside a word (obsession); or it ignores authPaths
+#          from B or from the user file (RT-C3, RT-C3b)
 #   RT-F19 a top-level package.json, or a script gate.commands names, is not
 #          a gate-config hit (RT-C9)
 #   RT-F20 a gate that stops at the protected check still computes
@@ -216,24 +220,31 @@ _flow_test_begin "factory route: a nested Dockerfile and a .tf file are deploy h
 # review round 1 (CAT-3) with **/docker-compose*.y*ml, **/compose*.y*ml,
 # **/Dockerfile.*, **/*.dockerfile, **/k8s/**, **/kubernetes/**, **/helm/**
 # and **/charts/**. Each path of the second case is matched by one of those
-# only, none by the list before it.
+# only, none by the list before it. Review round 2 (lead decision CAT-R2-3)
+# gave every entry that matched only at the top a **/ form too, and added
+# **/*.tfvars: each path of the third case sits below the top (or is a
+# .tfvars file), so only those forms match it.
 rt_setup rt-c2-deploy
-e2e_describe "H changes deploy/Dockerfile and infra/main.tf; then H changes docker-compose.yaml, services/api/compose.prod.yml, Dockerfile.prod, build/app.dockerfile, infra/k8s/deploy.yaml, ops/kubernetes/svc.yaml, ops/helm/values.yaml and ops/charts/c.yaml"
+e2e_describe "H changes deploy/Dockerfile and infra/main.tf; then H changes docker-compose.yaml, services/api/compose.prod.yml, Dockerfile.prod, build/app.dockerfile, infra/k8s/deploy.yaml, ops/kubernetes/svc.yaml, ops/helm/values.yaml and ops/charts/c.yaml; then H changes svc/Procfile, svc/fly.toml, apps/web/vercel.json, site/netlify.toml, fn/serverless.yml, gae/app.yaml, ops/terraform/vars.hcl and infra/prod.tfvars"
 rt_py "v, m = case({'deploy/Dockerfile': 'FROM scratch\n', 'infra/main.tf': 'x = 1\n'})
 show('c2', cats(v, m), ['deploy'])
 v, m = case({'docker-compose.yaml': 'x\n', 'services/api/compose.prod.yml': 'x\n', 'Dockerfile.prod': 'x\n',
     'build/app.dockerfile': 'x\n', 'infra/k8s/deploy.yaml': 'x\n', 'ops/kubernetes/svc.yaml': 'x\n',
     'ops/helm/values.yaml': 'x\n', 'ops/charts/c.yaml': 'x\n'})
-show('c2-wide', cats(v, m), ['deploy'])"
+show('c2-wide', cats(v, m), ['deploy'])
+v, m = case({'svc/Procfile': 'x\n', 'svc/fly.toml': 'x\n', 'apps/web/vercel.json': '{}\n', 'site/netlify.toml': 'x\n',
+    'fn/serverless.yml': 'x\n', 'gae/app.yaml': 'x\n', 'ops/terraform/vars.hcl': 'x\n', 'infra/prod.tfvars': 'x\n'})
+show('c2-nested', cats(v, m), ['deploy'])"
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
 e2e_expect_line "c2 deploy true [deploy/Dockerfile,infra/main.tf]"
 e2e_expect_line "c2-wide deploy true [Dockerfile.prod,build/app.dockerfile,docker-compose.yaml,infra/k8s/deploy.yaml,ops/charts/c.yaml,ops/helm/values.yaml,ops/kubernetes/svc.yaml,services/api/compose.prod.yml]"
+e2e_expect_line "c2-nested deploy true [apps/web/vercel.json,fn/serverless.yml,gae/app.yaml,infra/prod.tfvars,ops/terraform/vars.hcl,site/netlify.toml,svc/Procfile,svc/fly.toml]"
 fi
 
 # ---------------------------------------------------------------- RT-C3
 
 if rt_run RT-C3; then
-_flow_test_begin "factory route: auth matches a word of a path segment, split at . _ - and at case and digit changes, by set word or stem (RT-C3)"
+_flow_test_begin "factory route: auth matches a word of a path segment, split at any run of characters that are not letters or digits and at case and digit changes, by set word or stem (RT-C3)"
 # Source: design-step F-04 auth as the lead decided it in review round 1
 # (CAT-1): each path segment is split at . _ -, at a lower-case letter
 # followed by an upper-case one, and where letters and digits meet, then
@@ -248,19 +259,32 @@ _flow_test_begin "factory route: auth matches a word of a path segment, split at
 # (tokens, secrets) and the old whole-word rule (Auth_Service). Each miss is
 # one the rule must leave out: the five author words, a set word as a
 # prefix only (tokenizer, secretary) and a stem inside a word (obsession).
+# Review round 2 (lead decisions CAT-R2-1 and CAT-R2-2): a segment also
+# splits at every run of characters that are not letters or digits, so the
+# route-group, parallel-route and dynamic folder spellings ((auth), (login),
+# @auth, [auth]) and {auth} and ~session hit; and a segment hits when the
+# split with the capital-run rule or the split without it gives an auth
+# word, with acls and jwts (the plurals of the set words acl and jwt) set
+# words too, so ACLs, manageACLs and verifyJWTs hit while HTTPAuth and
+# JWTToken still do. The new misses: an author word or a set-word prefix
+# inside punctuation ((author), [tokenizer]) and an acronym that only starts
+# with a set word (ACLU).
 rt_setup rt-c3-auth-segment
-e2e_describe "H changes fifteen paths the auth rule names; then H changes eight paths none names"
+e2e_describe "H changes twenty-four paths the auth rule names; then H changes eleven paths none names"
 rt_py "v, m = case({'src/Auth_Service/x.py': 'x\n', 'src/authentication/service.py': 'x\n', 'lib/authorization.rb': 'x\n',
     'app/middleware/authenticate.js': 'x\n', 'src/services/AuthService.ts': 'x\n', 'src/UserAuth.ts': 'x\n',
     'lib/userSession.js': 'x\n', 'lib/v2auth/x.py': 'x\n', 'lib/OAuth2/x.py': 'x\n', 'api/tokens/refresh.go': 'x\n',
     'config/secrets.yml': 'x\n', 'lib/passwordless.py': 'x\n', 'lib/jwt2/x.py': 'x\n',
-    'src/HTTPAuth/x.py': 'x\n', 'lib/JWTToken.ts': 'x\n'})
+    'src/HTTPAuth/x.py': 'x\n', 'lib/JWTToken.ts': 'x\n', 'app/(auth)/layout.tsx': 'x\n', 'app/@auth/page.tsx': 'x\n',
+    'routes/[auth]/x.ts': 'x\n', 'src/{auth}/x.ts': 'x\n', 'src/~session/x.ts': 'x\n', 'app/(login)/a.tsx': 'x\n',
+    'src/ACLs.ts': 'x\n', 'src/manageACLs.py': 'x\n', 'api/verifyJWTs.ts': 'x\n'})
 show('c3-hit', cats(v, m), ['auth'])
 v, m = case({'docs/author.md': 'a\n', 'docs/authors/a.md': 'a\n', 'lib/authored.py': 'a\n', 'src/authoring/a.py': 'a\n',
-    'docs/authorship.md': 'a\n', 'src/tokenizer/a.py': 'a\n', 'lib/secretary.py': 'a\n', 'docs/obsession.md': 'a\n'})
+    'docs/authorship.md': 'a\n', 'src/tokenizer/a.py': 'a\n', 'lib/secretary.py': 'a\n', 'docs/obsession.md': 'a\n',
+    'docs/(author)/a.md': 'a\n', 'src/[tokenizer]/a.py': 'a\n', 'lib/ACLU/x.py': 'a\n'})
 show('c3-miss', cats(v, m), ['auth'])"
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
-e2e_expect_line "c3-hit auth true [api/tokens/refresh.go,app/middleware/authenticate.js,config/secrets.yml,lib/JWTToken.ts,lib/OAuth2/x.py,lib/authorization.rb,lib/jwt2/x.py,lib/passwordless.py,lib/userSession.js,lib/v2auth/x.py,src/Auth_Service/x.py,src/HTTPAuth/x.py,src/UserAuth.ts,src/authentication/service.py,src/services/AuthService.ts]"
+e2e_expect_line "c3-hit auth true [api/tokens/refresh.go,api/verifyJWTs.ts,app/(auth)/layout.tsx,app/(login)/a.tsx,app/@auth/page.tsx,app/middleware/authenticate.js,config/secrets.yml,lib/JWTToken.ts,lib/OAuth2/x.py,lib/authorization.rb,lib/jwt2/x.py,lib/passwordless.py,lib/userSession.js,lib/v2auth/x.py,routes/[auth]/x.ts,src/ACLs.ts,src/Auth_Service/x.py,src/HTTPAuth/x.py,src/UserAuth.ts,src/authentication/service.py,src/manageACLs.py,src/services/AuthService.ts,src/{auth}/x.ts,src/~session/x.ts]"
 e2e_expect_line "c3-miss auth false []"
 fi
 
@@ -541,21 +565,30 @@ fi
 # ---------------------------------------------------------------- RT-C9
 
 if rt_run RT-C9; then
-_flow_test_begin "factory route: package.json at any depth and a script gate.commands names are gate-config hits (RT-C9)"
+_flow_test_begin "factory route: package.json and the test tools' config files at any depth and a script gate.commands names are gate-config hits (RT-C9)"
 # Source: design-step F-04 gate-config (package.json, **/package.json, every
-# script path gate.commands names at B).
+# script path gate.commands names at B), and review round 2 (lead decision
+# CAT-R2-3): each entry that matched only at the top (pytest.ini, tox.ini,
+# setup.cfg, pyproject.toml, jest.config.*, vitest.config.*, .mocharc*,
+# karma.conf.*) also matches at any depth, so a monorepo package's test
+# config is a hit.
 rt_setup rt-c9-gate-config '{"flow":{"factory":{"gate":{"commands":["bash scripts/check.sh"]}}}}'
-e2e_describe "gate.commands [bash scripts/check.sh] at B; H changes web/package.json; then the root package.json alone; then scripts/check.sh"
+e2e_describe "gate.commands [bash scripts/check.sh] at B; H changes web/package.json; then the root package.json alone; then scripts/check.sh; then packages/web/jest.config.js, packages/web/vitest.config.ts, packages/web/.mocharc.json, packages/web/karma.conf.js, services/api/pytest.ini, services/api/tox.ini, services/api/setup.cfg and services/api/pyproject.toml"
 rt_py "v, m = case({'web/package.json': '{}\n'})
 show('c9-nested', cats(v, m), ['gate-config'])
 v, m = case({'package.json': '{}\n'})
 show('c9-root', cats(v, m), ['gate-config'])
 v, m = case({'scripts/check.sh': 'true\n'})
-show('c9-script', cats(v, m), ['gate-config'])"
+show('c9-script', cats(v, m), ['gate-config'])
+v, m = case({'packages/web/jest.config.js': 'x\n', 'packages/web/vitest.config.ts': 'x\n', 'packages/web/.mocharc.json': '{}\n',
+    'packages/web/karma.conf.js': 'x\n', 'services/api/pytest.ini': 'x\n', 'services/api/tox.ini': 'x\n',
+    'services/api/setup.cfg': 'x\n', 'services/api/pyproject.toml': 'x\n'})
+show('c9-tools', cats(v, m), ['gate-config'])"
 e2e_expect_equal 0 "$E2E_RC" "the driver's exit status"
 e2e_expect_line "c9-nested gate-config true [web/package.json]"
 e2e_expect_line "c9-root gate-config true [package.json]"
 e2e_expect_line "c9-script gate-config true [scripts/check.sh]"
+e2e_expect_line "c9-tools gate-config true [packages/web/.mocharc.json,packages/web/jest.config.js,packages/web/karma.conf.js,packages/web/vitest.config.ts,services/api/pyproject.toml,services/api/pytest.ini,services/api/setup.cfg,services/api/tox.ini]"
 fi
 
 # ---------------------------------------------------------------- RT-C10
