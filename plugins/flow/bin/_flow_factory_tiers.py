@@ -214,17 +214,26 @@ def _local_path(main):
 _USER_SETTINGS_IGNORED = "cascade-resolve: WARN: ignoring FLOW_USER_SETTINGS:"
 
 
-def _user_path(main):
-    out = _cascade(main, "--user-settings-path").strip("\n")
-    return out or None
-
-
 def _user_path_named(main):
     """(the user settings file cascade-resolve.sh reads or None, whether it
     ignored a FLOW_USER_SETTINGS the person set)."""
     out, err = _cascade_run(main, "--user-settings-path")
     ignored = any(line.startswith(_USER_SETTINGS_IGNORED) for line in err.splitlines())
     return out.strip("\n") or None, ignored
+
+
+def _user_path(main):
+    """The user settings file cascade-resolve.sh reads, or None.
+    _Unreadable("user_settings_ignored") when it ignored a FLOW_USER_SETTINGS
+    the person set (a folder, a relative path, a path inside the repository,
+    a file that does not exist): the file it would read instead is not the
+    one they meant, so a caller must not read it as their settings. Each
+    caller fails closed on it: gate_settings is unreadable, bootstrap_settings
+    is refused, and Tiers counts the user source as confirm."""
+    path, ignored = _user_path_named(main)
+    if ignored:
+        raise _Unreadable("user_settings_ignored")
+    return path
 
 
 def _folded(name):
@@ -371,8 +380,10 @@ def bootstrap_settings(paths, base, at=None):
     each the project's entries, then the user's, without duplicates. The one
     reader of bootstrap.* (design-step invariants). BootstrapUnreadable when
     base is not a branch name, the ref does not resolve, either file cannot
-    be read or is not a JSON object, or a value is not a list of non-empty
-    strings; a file or section that is absent gives no entries."""
+    be read or is not a JSON object, a value is not a list of non-empty
+    strings, or the cascade ignored the FLOW_USER_SETTINGS the person set
+    (user_settings_ignored, _user_path); a file or section that is absent
+    gives no entries."""
     # The settings read here, by their full names (the one place in bin/
     # that names them; references/gate-configuration.md lists them).
     names = ("flow.factory.bootstrap.commands", "flow.factory.bootstrap.copy", "flow.factory.bootstrap.rerunOn")
@@ -480,8 +491,10 @@ def gate_settings(paths, base_sha):
       file's values are kept); or "unreadable <why>" when base_sha is not a
       commit SHA or does not resolve, read_at refuses the file (a git
       failure, an entry that is not a regular file), either file is not
-      JSON, a value has the wrong type, or a protectedPaths or authPaths
-      entry in either file is refused (_pattern_problem). With "unreadable"
+      JSON, a value has the wrong type, a protectedPaths or authPaths
+      entry in either file is refused (_pattern_problem), or the cascade
+      ignored the FLOW_USER_SETTINGS the person set ("unreadable
+      user_settings_ignored", _user_path). With "unreadable"
       every list is
       empty, timeout_seconds is None and blob is "none": an unreadable file
       never gives a smaller protected set, since protected_sets raises on

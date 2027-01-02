@@ -87,6 +87,11 @@
 #        - bootstrap_settings ignores its at argument and reads the moved ref
 #        - protectedPaths is taken from the first file that has it, or the
 #          user list is dropped
+#        - a FLOW_USER_SETTINGS the cascade ignores (a relative path, a file
+#          inside the repository) is read as no user file, so the person's
+#          protectedPaths, authPaths, gate and bootstrap commands are
+#          dropped with no warning (TR-GS9), and the user's tiers are
+#          dropped, so a key can resolve lighter than the user chose (TR16)
 #   TR-AP (gate_settings' auth_paths, #359 design-step F-04; spec.md
 #        "Settings")
 #        - authPaths is read from the main checkout's local file
@@ -597,6 +602,28 @@ e2e_expect_line "failing confirm None"
 e2e_expect_line "problem cascade-resolve.sh --repo-settings-paths: exited 1"
 e2e_expect_line "problem cascade-resolve.sh --user-settings-path: exited 1"
 
+_flow_test_begin "factory tiers: a FLOW_USER_SETTINGS the cascade ignores makes the user source unreadable, so a key is confirm (TR16)"
+tr_start tr16-ignored ''
+e2e_describe "lead decision CAT-4 in review round 1 and plan B7 step 2 (a source that cannot be read counts as confirm): no file sets issueAssign, so it is journal (the plugin default) with no problems; FLOW_USER_SETTINGS user.json (relative), naming a file that sets issueAssign journal -> confirm, with the problem user_settings_ignored; control: the same file outside the repository -> journal and no problems"
+read -r -d '' TR_CODE <<'PY' || true
+text = '{"tiers": {"issueAssign": "journal"}}'
+open(os.path.join(M, 'user.json'), 'w').write(text)
+out = os.path.join(os.environ['E2E_DIR'], 'elsewhere')
+os.makedirs(out, exist_ok=True)
+open(os.path.join(out, 'user.json'), 'w').write(text)
+for case, value in (('unset', None), ('relative', 'user.json'), ('named', os.path.join(out, 'user.json'))):
+    if value is None:
+        os.environ.pop('FLOW_USER_SETTINGS', None)
+    else:
+        os.environ['FLOW_USER_SETTINGS'] = value
+    t = R.resolver(M, BASE)
+    print('tr16-%s %s %s' % (case, t('issueAssign'), t.problems))
+PY
+tr_py "$TR_CODE"
+e2e_expect_line "tr16-unset journal []"
+e2e_expect_line "tr16-relative confirm ['user_settings_ignored']"
+e2e_expect_line "tr16-named journal []"
+
 _flow_test_begin "factory tiers: a .claude at the base ref that is not a directory counts as confirm (TR13)"
 tr_start tr13-parent ''
 (
@@ -960,6 +987,36 @@ e2e_describe "E-03 (union; no order given, so compared as a set): B's protectedP
 tr_gs_user '{"flow": {"factory": {"protectedPaths": ["b", "c/**"]}}}'
 tr_gs "gs('gs8')"
 e2e_expect_line 'gs8 commands=["x"] timeout=None protected=["a/**", "b", "c/**"] problem=None'
+
+_flow_test_begin "factory tiers: a FLOW_USER_SETTINGS the cascade ignores makes gate_settings and bootstrap_settings unreadable (TR-GS9)"
+tr_start tr-gs9 '{"flow": {"factory": {"gate": {"commands": ["x"]}, "bootstrap": {"commands": ["b"]}}}}'
+e2e_describe "lead decision CAT-4 in review round 1 (fail closed, as review_routing does): B's project file has gate.commands [x] and bootstrap.commands [b]; the home user file is valid and sets nothing; FLOW_USER_SETTINGS is user.json (relative), naming a file that sets authPaths [billing/**], protectedPaths [secret/**] and bootstrap.commands [u] -> gate_settings gives problem 'unreadable user_settings_ignored' with every list empty, and bootstrap_settings is refused user_settings_ignored; the same for that file named by its absolute path inside the repository; control: the same file outside the repository -> commands [x], protected [secret/**], auth [billing/**], bootstrap [b, u], no problem"
+tr_gs_user '{"flow": {"factory": {}}}'
+tr_gs "USER = '{\"flow\": {\"factory\": {\"authPaths\": [\"billing/**\"], \"protectedPaths\": [\"secret/**\"], \"bootstrap\": {\"commands\": [\"u\"]}}}}'
+open(os.path.join(M, 'user.json'), 'w').write(USER)
+out = os.path.join(os.environ['E2E_DIR'], 'elsewhere')
+os.makedirs(out, exist_ok=True)
+open(os.path.join(out, 'user.json'), 'w').write(USER)
+def both(case, value):
+    os.environ['FLOW_USER_SETTINGS'] = value
+    r = gs(case)
+    print('%s auth=%s' % (case, json.dumps(r['auth_paths'])))
+    try:
+        print('%s bootstrap=%s' % (case, json.dumps(R.bootstrap_settings(paths, 'main')['commands'])))
+    except R.BootstrapUnreadable as e:
+        print('%s bootstrap refused %s' % (case, e))
+both('gs9-relative', 'user.json')
+both('gs9-inside', os.path.join(M, 'user.json'))
+both('gs9-named', os.path.join(out, 'user.json'))"
+for TR_C in gs9-relative gs9-inside; do
+  e2e_expect_line "$TR_C commands=[] timeout=None protected=[] problem=unreadable"
+  e2e_expect_line "$TR_C full problem: unreadable user_settings_ignored"
+  e2e_expect_line "$TR_C auth=[]"
+  e2e_expect_line "$TR_C bootstrap refused user_settings_ignored"
+done
+e2e_expect_line 'gs9-named commands=["x"] timeout=None protected=["secret/**"] problem=None'
+e2e_expect_line 'gs9-named auth=["billing/**"]'
+e2e_expect_line 'gs9-named bootstrap=["b", "u"]'
 
 # ---- gate_settings' auth_paths (#359 design-step F-04) --------------------
 # Expected values from F-04 ("flow.factory.authPaths ... read at B in the
