@@ -23,8 +23,9 @@ API:
                                       (worker_text, cycle_line) pairs,
                                       replies a list of texts; each body is
                                       assembled and its tokens counted;
-                                      StageFails marker_body_invalid or
-                                      marker_too_large
+                                      StageFails marker_body_invalid,
+                                      marker_body_invalid nul (a NUL in
+                                      worker text) or marker_too_large
   merge_count(review_body, resolution_body)
                                       -> {findings, resolved, escalated,
                                       disputed, unresolved}, as merge counts
@@ -209,12 +210,25 @@ def _break_tokens(text):
     return text
 
 
+def _no_nul(text):
+    """StageFails marker_body_invalid nul for worker text holding a NUL:
+    _break_tokens and the token checks read FINDINGS:<NUL>[ as no token,
+    but merge reads the body with jq -r into a shell variable: bash drops
+    the NUL and then counts a token, zsh keeps it and grep reads the body
+    as binary. check_review_out refuses such out files; this holds for an
+    engine copy made before it did."""
+    if "\0" in text:
+        raise ff.StageFails("marker_body_invalid nul")
+
+
 def marker_rest(worker_text, cycle_line):
     """The bytes of a marker body after line 1: the worker's text with its
     cycle marker taken out and the ledger tokens broken, cleaned by
     clean_post within what the cycle line leaves, LF, then the canonical
     cycle line as engine text. StageFails marker_too_large, before
-    clean_post runs, when the cycle line leaves no room."""
+    clean_post runs, when the cycle line leaves no room; worker text
+    holding a NUL is StageFails marker_body_invalid nul (_no_nul)."""
+    _no_nul(worker_text)
     kind = "review" if cycle_line.startswith(PREFIX["review"]) else "resolution"
     limit = POST_MAX - MARK_ROOM - len(cycle_line) - 2
     if limit < 0:
@@ -229,7 +243,9 @@ def marker_body(mark, worker_text, cycle_line):
 
 def reply_rest(text):
     """The bytes of a reply body after line 1: the text with the ledger
-    tokens broken, cleaned by clean_post. A reply has no cycle line."""
+    tokens broken, cleaned by clean_post. A reply has no cycle line. Text
+    holding a NUL is StageFails marker_body_invalid nul (_no_nul)."""
+    _no_nul(text)
     return fgithub.clean_post(_break_tokens(text), POST_MAX - MARK_ROOM)
 
 

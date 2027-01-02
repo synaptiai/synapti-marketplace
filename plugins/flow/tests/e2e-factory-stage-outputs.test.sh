@@ -65,6 +65,10 @@
 #          file over 65,536 bytes is read whole; or a review file is read
 #          twice, so the copy is not the bytes checked
 #   SO-F27 a replies/<name> that is a link is followed
+#   SO-F28 a NUL byte in review-body.md, resolution-marker.md, resolution.md
+#          or a replies/<name> body is copied: the engine's token checks
+#          read FINDINGS:<NUL>[ as no token, but merge's bash drops the NUL
+#          when it reads the posted body and then counts one
 #
 # SO_ONLY="<id> <id> ..." runs only those scenarios (ids keep the SG- prefix);
 # an id that names no scenario fails the file.
@@ -1279,6 +1283,55 @@ printf '%s\n' '{"comment_id": 77, "body_file": "replies/r1.md"}' > "$SG_IO/out/r
 so_direct "$SG_ID" log
 e2e_expect_equal "call 1: REFUSED review_out_invalid replies.jsonl replies_invalid line=1
 call 1: reads under out/replies: 0" "$E2E_OUT" "the call ($E2E_ERR)"
+e2e_expect_equal none "$(so_review_dir)" "J/review/: no copy and no temporary folder"
+fi
+
+if sg_run_id SG-RO21; then
+# Source: review finding MK-R2-1 and the lead's rule for it: a NUL byte in
+# any out file whose text reaches a posted body (review-body.md,
+# resolution-marker.md, resolution.md, each replies/<name>) is refused
+# before any copy, as review_out_invalid <file> nul, and a reply body's
+# fault as the other reply body faults are named (replies_invalid
+# line=<n>). Each file below is valid but for one NUL that splits a ledger
+# token in the prose, as the finding's failing input does.
+sg_new sg-ro21a-review-body-nul
+e2e_describe "a direct check_review_out call on a valid review out folder; review-body.md also holds the prose line 'see FINDINGS:<NUL>[F2|P1|a|b|open]'"
+sg_seed review 7 "d['pr'] = 12"
+so_review_out
+printf 'Review notes.\n<!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[F1|P2|style|src/x.txt:1|open] -->\nsee FINDINGS:\000[F2|P1|a|b|open]\n' > "$SG_IO/out/review-body.md"
+e2e_expect_equal 1 "$(tr -cd '\000' < "$SG_IO/out/review-body.md" | wc -c | tr -d ' ')" "the fixture: NUL bytes in review-body.md"
+so_direct "$SG_ID" none
+e2e_expect_equal "call 1: REFUSED review_out_invalid review-body.md nul" "$(printf '%s\n' "$E2E_OUT" | head -n 1)" "the call ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal none "$(so_review_dir)" "J/review/: no copy and no temporary folder"
+sg_new sg-ro21b-resolution-marker-nul
+e2e_describe "a direct check_review_out call on a valid review out folder; resolution-marker.md also holds the prose line 'note ESCALATED:<NUL>[F9]'"
+sg_seed review 7 "d['pr'] = 12"
+so_review_out
+printf 'Resolution notes.\n<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[F1] ESCALATED:[] DISPUTED:[] -->\nnote ESCALATED:\000[F9]\n' > "$SG_IO/out/resolution-marker.md"
+e2e_expect_equal 1 "$(tr -cd '\000' < "$SG_IO/out/resolution-marker.md" | wc -c | tr -d ' ')" "the fixture: NUL bytes in resolution-marker.md"
+so_direct "$SG_ID" none
+e2e_expect_equal "call 1: REFUSED review_out_invalid resolution-marker.md nul" "$(printf '%s\n' "$E2E_OUT" | head -n 1)" "the call ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal none "$(so_review_dir)" "J/review/: no copy and no temporary folder"
+sg_new sg-ro21c-resolution-nul
+e2e_describe "a direct check_review_out call on a valid rework out folder; resolution.md also holds the prose line 'note RESOLVED:<NUL>[F1]'"
+sg_seed rework 7 "d['pr'] = 12"
+so_rework_out
+printf 'Addressed.\n<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[] ESCALATED:[] DISPUTED:[] -->\nnote RESOLVED:\000[F1]\n' > "$SG_IO/out/resolution.md"
+e2e_expect_equal 1 "$(tr -cd '\000' < "$SG_IO/out/resolution.md" | wc -c | tr -d ' ')" "the fixture: NUL bytes in resolution.md"
+so_direct "$SG_ID" none
+e2e_expect_equal "call 1: REFUSED review_out_invalid resolution.md nul" "$(printf '%s\n' "$E2E_OUT" | head -n 1)" "the call ($E2E_OUT $E2E_ERR)"
+e2e_expect_equal none "$(so_review_dir)" "J/review/: no copy and no temporary folder"
+sg_new sg-ro21d-reply-body-nul
+e2e_describe "a direct check_review_out call on a valid rework out folder; replies.jsonl names replies/r1.md (valid) for comment 77 and replies/r2.md for comment 78, whose text is 'Reply two DISPUTED:<NUL>[F3]'"
+sg_seed rework 7 "d['pr'] = 12"
+so_rework_out
+printf 'Reply one.\n' > "$SG_IO/out/replies/r1.md"
+printf 'Reply two DISPUTED:\000[F3]\n' > "$SG_IO/out/replies/r2.md"
+printf '%s\n' '{"comment_id": 77, "body_file": "replies/r1.md"}' '{"comment_id": 78, "body_file": "replies/r2.md"}' > "$SG_IO/out/replies.jsonl"
+e2e_expect_equal 1 "$(tr -cd '\000' < "$SG_IO/out/replies/r2.md" | wc -c | tr -d ' ')" "the fixture: NUL bytes in replies/r2.md"
+so_direct "$SG_ID" log
+e2e_expect_equal "call 1: REFUSED review_out_invalid replies.jsonl replies_invalid line=2
+call 1: reads under out/replies: 2 replies/r1.md replies/r2.md" "$E2E_OUT" "the call ($E2E_ERR)"
 e2e_expect_equal none "$(so_review_dir)" "J/review/: no copy and no temporary folder"
 fi
 

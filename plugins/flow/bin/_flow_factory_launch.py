@@ -1128,7 +1128,11 @@ def check_review_out(paths, job, directive_id):
     (fspec._worker_bytes and its cap): review-body.md and
     resolution-marker.md for review; resolution.md, then, when present,
     replies.jsonl, whose bytes fspec.replies_lines checks before any body
-    is read, and each distinct body it names, read once (a name whose
+    is read, and each distinct body it names, read once; a file whose text
+    is posted refused when it holds a NUL byte (review_out_invalid <name>
+    nul, for a reply body replies_invalid line=<n>), since merge's shell
+    drops or keeps the NUL, so merge reads a ledger token the engine's
+    checks saw split or reads the body as binary (a name whose
     _fold_name is an earlier line's, spelt otherwise, is refused at its line
     before the read: on a disk that ignores case or normalisation the two
     are one file, and its second copy could not be made), after
@@ -1158,6 +1162,8 @@ def check_review_out(paths, job, directive_id):
             files[name] = fspec._worker_bytes(os.path.join(out, name), fspec.TEXT_OUT_CAP, name)
         except Refused as r:
             raise _review_refused(name, r)
+        if b"\0" in files[name]:
+            raise Refused(f"review_out_invalid {name} nul")
     lines = None
     if stage == "rework" and os.path.lexists(os.path.join(out, "replies.jsonl")):
         name = "replies.jsonl"
@@ -1185,6 +1191,8 @@ def check_review_out(paths, job, directive_id):
             try:
                 files[body] = jobs.read_worker_file(os.path.join(out, body), fspec.TEXT_OUT_CAP)
             except Refused:
+                raise Refused(f"review_out_invalid replies.jsonl replies_invalid line={i}")
+            if b"\0" in files[body]:
                 raise Refused(f"review_out_invalid replies.jsonl replies_invalid line={i}")
     parent = review_copy_dir(paths, n)
     _real_dir(parent)

@@ -43,6 +43,9 @@
 #   - FINDINGS minus RESOLVED taken as a set difference (MK-C5)
 #   - a negative limit handed to clean_post, which then cuts instead of
 #     refusing (MK-B3)
+#   - a NUL byte in worker text left in a posted body: the token checks
+#     read FINDINGS:<NUL>[ as no token, while merge's bash drops the NUL
+#     and counts one (MK-B5)
 #   - the ledger written in a form other than its canonical text, or written
 #     when the new list does not validate (MK-L1)
 #
@@ -485,6 +488,43 @@ e2e_expect_line "line 1 is the mark: True"
 e2e_expect_line "holds RESOLVED: [F1]: True"
 e2e_expect_line "unbroken <!-- after line 1: 0"
 e2e_expect_line "long reply at most 65536: True"
+fi
+
+# ---------------------------------------------------------------- MK-B5
+if mk_run MK-B5; then
+_flow_test_begin "factory markers: a NUL byte in worker text is refused before any body is built (MK-B5)"
+mk_world mk-b5-nul "review finding MK-R2-1 and the lead's rule for it (a NUL must not reach a posted body or a count; merge's bash drops it, so FINDINGS:<NUL>[ becomes a token merge counts): check_bodies given a review, a resolution or a reply whose worker text holds a NUL that splits a token, and marker_body and reply_body on such text -> StageFails marker_body_invalid nul each time; the same texts with the NUL taken out pass (the control)"
+mk_py "
+rev = '<!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[F1|P1|x|y.py:1|open] -->'
+res = '<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[F1] ESCALATED:[] DISPUTED:[] -->'
+nul = chr(0)
+cases = [('review', dict(review=('see FINDINGS:' + nul + '[F2|P1|a|b|open]' + chr(10) + rev, rev))),
+         ('resolution', dict(resolution=('note ESCALATED:' + nul + '[F9]' + chr(10) + res, res))),
+         ('reply', dict(replies=['Reply DISPUTED:' + nul + '[F3]']))]
+for label, kw in cases + [('control-' + l, {k: (v[0].replace(nul, ''), v[1]) if k != 'replies' else [v[0].replace(nul, '')]
+                                             for k, v in kw.items()}) for l, kw in cases]:
+    try:
+        M.check_bodies(**kw)
+        print('passes ' + label)
+    except ff.StageFails as e:
+        print('%s StageFails %s' % (label, e))
+for label, call in [('marker_body', lambda: M.marker_body('$MK_MARK_S', 'note ESCALATED:' + nul + '[F9]', res)),
+                    ('reply_body', lambda: M.reply_body('$MK_MARK_S', 'Reply DISPUTED:' + nul + '[F3]'))]:
+    try:
+        call()
+        print('%s returned a body' % label)
+    except ff.StageFails as e:
+        print('%s StageFails %s' % (label, e))
+"
+e2e_expect_equal 0 "$E2E_RC" "the exit status ($E2E_ERR)"
+e2e_expect_line "review StageFails marker_body_invalid nul"
+e2e_expect_line "resolution StageFails marker_body_invalid nul"
+e2e_expect_line "reply StageFails marker_body_invalid nul"
+e2e_expect_line "passes control-review"
+e2e_expect_line "passes control-resolution"
+e2e_expect_line "passes control-reply"
+e2e_expect_line "marker_body StageFails marker_body_invalid nul"
+e2e_expect_line "reply_body StageFails marker_body_invalid nul"
 fi
 
 # ---------------------------------------------------------------- MK-B3
