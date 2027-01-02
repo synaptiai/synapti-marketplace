@@ -362,14 +362,14 @@
             "models": {
               "type": "object",
               "additionalProperties": false,
-              "description": "The model of every reviewer dispatch, by the route's risk level: low when the diff and spec risk are normal and no diff category is hit, high when either risk is high or unknown, medium otherwise.",
+              "description": "The model of every reviewer dispatch, by the route's risk level: low when the diff and spec risk are both normal and no diff category is a hit or unavailable, high when the diff risk is high or unknown or the spec risk is anything but normal (a missing one included), medium otherwise. A later review in the same round never takes a lower level than the round's latest route.",
               "properties": {
                 "low": { "enum": ["haiku", "sonnet", "opus", "fable", "inherit"], "default": "haiku", "description": "The model of a low-risk factory review." },
                 "medium": { "enum": ["haiku", "sonnet", "opus", "fable", "inherit"], "default": "sonnet", "description": "The model of a medium-risk factory review." },
                 "high": { "enum": ["haiku", "sonnet", "opus", "fable", "inherit"], "default": "opus", "description": "The model of a high-risk factory review." }
               }
             },
-            "strongest": { "enum": ["haiku", "sonnet", "opus", "fable", "inherit"], "default": "opus", "description": "The model of the security reviewer's two dispatches when the diff touches an auth or dependency path or names the security surface, and of every level when the user settings file cannot be read." }
+            "strongest": { "enum": ["haiku", "sonnet", "opus", "fable", "inherit"], "default": "opus", "description": "The model of the security reviewer's two dispatches, which run when the auth or dependency category is a hit or unavailable, when the intake names the security surface, or when the round's latest route already ran the security reviewer twice; and of every level when the user settings file cannot be read." }
           }
         }
       }
