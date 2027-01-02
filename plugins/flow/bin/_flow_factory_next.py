@@ -966,8 +966,12 @@ class Pass:
     def _archive(self, n, old):
         """Move the terminal job's own files into J/archive/j<seq>/ before a
         new job of the issue is written: each J/round-<k>/ (its ledger, gate
-        records, route.env and feedback files), J/review/ and J/in-copies/,
-        then job.json, events.jsonl and pending/. The readers of the round
+        records, route.env and feedback files), J/review/, J/in-copies/,
+        stage-start-head and answers.json, then job.json, events.jsonl and
+        pending/. A stage-start-head left in J would let the new job's checks
+        start from the old job's start commit, and an answers.json left in J
+        would put the old job's needs-info answers into the new job's spec
+        input. The readers of the round
         folders (ledger_entries, the gate record lookup, route.env,
         _marker_cover, rebuild's lost ledgers) read every round-<k> of J
         with no job key, so a round left behind would be read as the new
@@ -979,7 +983,8 @@ class Pass:
         jobs._ensure(self.paths, dest)
         rounds = sorted((m.group(0) for m in map(fmarkers._ROUND.fullmatch, os.listdir(jdir)) if m),
                         key=lambda name: int(name[len("round-"):]))
-        for name in rounds + ["review", "in-copies", "job.json", "events.jsonl", "pending"]:
+        for name in rounds + ["review", "in-copies", "stage-start-head", "answers.json",
+                              "job.json", "events.jsonl", "pending"]:
             src = os.path.join(jdir, name)
             if os.path.lexists(src) and not os.path.lexists(os.path.join(dest, name)):
                 os.rename(src, os.path.join(dest, name))
