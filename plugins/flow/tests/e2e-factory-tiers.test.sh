@@ -119,6 +119,17 @@
 #          is not an object is read as no file, so the per-level defaults
 #          apply and can be lighter than what the user chose; every model
 #          must then be the plugin's strongest
+#   TR-UF (the default user settings file, review round 2, lead decision
+#        CAT-R2-5)
+#        - with FLOW_USER_SETTINGS unset, a ~/.claude/settings.flow.json that
+#          exists but is not a regular file (a dangling symbolic link, a
+#          folder) is read as no file, since cascade-resolve.sh prints no
+#          path for it: review_routing gives the plugin defaults, and
+#          gate_settings, bootstrap_settings and the tiers drop the user's
+#          values with no warning, instead of failing closed with
+#          user_file_not_regular
+#        - the check refuses too much: a symbolic link to a regular file
+#          (which cascade-resolve.sh reads) or no file at all is refused
 #
 # Every expected value is written out by hand from the design lines named in
 # each scenario's description; none comes from the module.
@@ -1182,3 +1193,74 @@ e2e_plugin_copy settings.json "$(jq 'del(.review.routing)' "$E2E_PLUGIN_DIR/sett
 tr_rr "rr('rr5-none')"
 e2e_expect_line "rr5-none $TR_RR_HEAVY"
 e2e_expect_err "WARN review_routing_unreadable why="
+
+# ---- the default user settings file (review round 2, CAT-R2-5) ------------
+# Each call starts with no ~/.claude/settings.flow.json.
+# uf(case) prints, with FLOW_USER_SETTINGS unset, review_routing (rr),
+# gate_settings (gs) with its auth_paths, bootstrap_settings' commands or
+# its refusal, and the tiers' issueAssign with their problems.
+read -r -d '' TR_UF_PRE <<'PY2' || true
+os.environ.pop('FLOW_USER_SETTINGS', None)
+HOME_FILE = os.path.join(os.environ['HOME'], '.claude', 'settings.flow.json')
+os.makedirs(os.path.dirname(HOME_FILE), exist_ok=True)
+if os.path.isdir(HOME_FILE) and not os.path.islink(HOME_FILE):
+    os.rmdir(HOME_FILE)
+elif os.path.lexists(HOME_FILE):
+    os.remove(HOME_FILE)
+TARGET = os.path.join(os.environ['E2E_DIR'], 'dotfiles', 'settings.flow.json')
+def uf(case):
+    rr(case)
+    r = gs(case)
+    print('%s auth=%s' % (case, json.dumps(r['auth_paths'])))
+    try:
+        print('%s bootstrap=%s' % (case, json.dumps(R.bootstrap_settings(paths, 'main')['commands'])))
+    except R.BootstrapUnreadable as e:
+        print('%s bootstrap refused %s' % (case, e))
+    t = R.resolver(M, BASE)
+    print('%s tiers %s %s' % (case, t('issueAssign'), t.problems))
+PY2
+tr_uf() { tr_py "$TR_GS_PRE
+$TR_RR_PRE
+$TR_UF_PRE
+$1"; }
+
+_flow_test_begin "factory tiers: a default user settings file that is not a regular file fails closed; a link to a file is read (TR-UF1)"
+tr_start tr-uf1 '{"flow": {"factory": {"gate": {"commands": ["x"]}, "bootstrap": {"commands": ["b"]}}}}'
+e2e_describe "lead decision CAT-R2-5 in review round 2 (fail closed with user_file_not_regular, as user_settings_ignored does; a missing file means the defaults): FLOW_USER_SETTINGS unset, B's project file has gate.commands [x] and bootstrap.commands [b]. No ~/.claude/settings.flow.json -> review_routing the plugin defaults with no warning, gate commands [x] with no problem, auth [], bootstrap [b], issueAssign journal (the plugin default) with no problems. The default file a symbolic link to a missing file, then a folder -> each: every model opus with WARN review_routing_unreadable why=user_file_not_regular, gate_settings 'unreadable user_file_not_regular' with every list empty, bootstrap_settings refused user_file_not_regular, issueAssign confirm with the problem user_file_not_regular. The default file a symbolic link to a regular file that sets models.low opus, authPaths [billing/**], bootstrap.commands [u] and issueAssign journal -> read: low opus, auth [billing/**], bootstrap [b, u], issueAssign journal, no problems and no warning"
+tr_uf "uf('uf-absent')"
+e2e_expect_line "uf-absent $TR_RR_DEFAULT"
+e2e_expect_line 'uf-absent commands=["x"] timeout=None protected=[] problem=None'
+e2e_expect_line 'uf-absent auth=[]'
+e2e_expect_line 'uf-absent bootstrap=["b"]'
+e2e_expect_line 'uf-absent tiers journal []'
+e2e_expect_err_lacks "WARN review_routing"
+tr_uf "os.symlink(TARGET, HOME_FILE)
+print('uf-dangling is link %s, target exists %s' % (os.path.islink(HOME_FILE), os.path.exists(TARGET)))
+uf('uf-dangling')"
+e2e_expect_line "uf-dangling is link True, target exists False"
+tr_uf_refused() {
+  e2e_expect_line "$1 $TR_RR_HEAVY"
+  e2e_expect_err "WARN review_routing_unreadable why=user_file_not_regular"
+  e2e_expect_line "$1 commands=[] timeout=None protected=[] problem=unreadable"
+  e2e_expect_line "$1 full problem: unreadable user_file_not_regular"
+  e2e_expect_line "$1 auth=[]"
+  e2e_expect_line "$1 bootstrap refused user_file_not_regular"
+  e2e_expect_line "$1 tiers confirm ['user_file_not_regular']"
+}
+tr_uf_refused uf-dangling
+tr_uf "os.mkdir(HOME_FILE)
+print('uf-folder is folder %s' % os.path.isdir(HOME_FILE))
+uf('uf-folder')"
+e2e_expect_line "uf-folder is folder True"
+tr_uf_refused uf-folder
+tr_uf "os.makedirs(os.path.dirname(TARGET), exist_ok=True)
+open(TARGET, 'w').write(json.dumps({'tiers': {'issueAssign': 'journal'}, 'review': {'routing': {'models': {'low': 'opus'}}},
+                                    'flow': {'factory': {'authPaths': ['billing/**'], 'bootstrap': {'commands': ['u']}}}}))
+os.symlink(TARGET, HOME_FILE)
+uf('uf-link')"
+e2e_expect_line 'uf-link {"models": {"high": "opus", "low": "opus", "medium": "sonnet"}, "strongest": "opus"}'
+e2e_expect_line 'uf-link commands=["x"] timeout=None protected=[] problem=None'
+e2e_expect_line 'uf-link auth=["billing/**"]'
+e2e_expect_line 'uf-link bootstrap=["b", "u"]'
+e2e_expect_line 'uf-link tiers journal []'
+e2e_expect_err_lacks "WARN review_routing"
