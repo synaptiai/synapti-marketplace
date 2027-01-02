@@ -79,8 +79,10 @@ _fp_env_scenario() {
 #   G9 the GitHub write run drops P3's environment parts, or an environment
 #      run drops P3's sandbox parts and writes
 #   G10 whether ready or --undo started or cancelled CI decides P6's result
-#   G11 P6 is recorded deferred (it has no stand-in) or loses the marker
-#      agreement that phase 1f must check
+#   G11 P6 is recorded deferred (it has no stand-in), or the marker part
+#      still defers /flow:merge's reading of the engine's markers to phase
+#      1f instead of the merge_reads_marker part checking it (#359
+#      design-step F-20)
 #   G12 any 422 to APPROVE or REQUEST_CHANGES counts as GitHub's refusal of a
 #      review of one's own pull request, or GitHub's errors are not kept
 #   G13 a push or draft pull request the probe's own shim refuses is recorded
@@ -190,10 +192,10 @@ _fp_gw_run "$FP_GW_SANDBOX"
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
 e2e_expect_out "PROBE_GITHUB_WRITE="
 e2e_expect_equal "go" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P6"]["result"]')" "P6 result"
-e2e_expect_equal '{"approve_refused": "go", "comment_review": "go", "marker_lookup": "go", "ready_undo": "go", "request_changes_refused": "go", "review_association": "go"}' "$(_fp_parts P6)" "every P6 part"
+e2e_expect_equal '{"approve_refused": "go", "comment_review": "go", "marker_lookup": "go", "merge_reads_marker": "go", "ready_undo": "go", "request_changes_refused": "go", "review_association": "go"}' "$(_fp_parts P6)" "every P6 part"
 e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if "review id 1" in d["probes"]["P6"]["parts"]["comment_review"]["reason"] else d["probes"]["P6"]["parts"]["comment_review"]["reason"]')" "the COMMENT part names the review id"
 e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if "OWNER" in d["probes"]["P6"]["parts"]["review_association"]["reason"] else d["probes"]["P6"]["parts"]["review_association"]["reason"]')" "the association part names OWNER"
-e2e_expect_equal "synaptiai/synapti-marketplace#359" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P6"]["parts"]["marker_lookup"].get("deferred_to")')" "the marker part carries the agreement with /flow:merge to phase 1f"
+e2e_expect_equal "absent go" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (d["probes"]["P6"]["parts"]["marker_lookup"].get("deferred_to", "absent"), d["probes"]["P6"]["parts"].get("merge_reads_marker", {}).get("result"))')" "the marker part defers nothing, and merge_reads_marker checks /flow:merge's reading of the markers"
 e2e_expect_equal "false absent" "$(_fp_get "$E2E_REPO/$FP_REC" '"%s %s" % (str(d["probes"]["P6"]["stand_in"]).lower(), d["probes"]["P6"].get("deferred_to", "absent"))')" "P6 stand_in and probe deferred_to"
 e2e_expect_equal "github_write" "$(_fp_get "$E2E_REPO/$FP_REC" 'd["probes"]["P6"]["group"]')" "P6 group"
 e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '"yes" if {w["call"] for w in d["probes"]["P6"]["github_writes"]} >= {"POST repos/probe-fixture/sandbox/pulls/7/reviews", "POST repos/probe-fixture/sandbox/issues/7/comments", "gh pr ready"} else d["probes"]["P6"]["github_writes"]')" "P6's writes: the reviews, the marker comment and gh pr ready"
@@ -384,7 +386,7 @@ FP_UNSEEN='{pid: [k for k, v in sorted(d["probes"][pid].get("parts", {}).items()
   + (["fallback"] if d["probes"][pid].get("fallback") else []) for pid in ("P3", "P6")}'
 _fp_gw_run "$FP_GW_SANDBOX" --call-timeout-seconds 3
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal '{"approve_refused": "not_run", "comment_review": "not_run", "marker_lookup": "not_run", "ready_undo": "not_run", "request_changes_refused": "not_run", "review_association": "not_run"}' \
+e2e_expect_equal '{"approve_refused": "not_run", "comment_review": "not_run", "marker_lookup": "not_run", "merge_reads_marker": "not_run", "ready_undo": "not_run", "request_changes_refused": "not_run", "review_association": "not_run"}' \
   "$(_fp_parts P6)" "every P6 part"
 e2e_expect_equal '{"environment_checks": "not_run", "sandbox_draft_pr": "go", "sandbox_push": "go"}' "$(_fp_parts P3)" \
   "P3 parts"
@@ -468,7 +470,7 @@ _fp_gw_scenario fp-gw-runs-unreadable "the workflow runs GET fails with 502: rea
   '{"runs_fail": true}'
 _fp_gw_run "$FP_GW_SANDBOX"
 e2e_expect_equal "0" "$E2E_RC" "exit status ($E2E_OUT $E2E_ERR)"
-e2e_expect_equal '{"approve_refused": "go", "comment_review": "go", "marker_lookup": "go", "ready_undo": "not_run", "request_changes_refused": "go", "review_association": "go"}' \
+e2e_expect_equal '{"approve_refused": "go", "comment_review": "go", "marker_lookup": "go", "merge_reads_marker": "go", "ready_undo": "not_run", "request_changes_refused": "go", "review_association": "go"}' \
   "$(_fp_parts P6)" "every P6 part"
 e2e_expect_equal "yes" "$(_fp_get "$E2E_REPO/$FP_REC" '("yes" if "effect on CI was not seen" in
   d["probes"]["P6"]["parts"]["ready_undo"]["reason"] else d["probes"]["P6"]["parts"]["ready_undo"]["reason"])')" \

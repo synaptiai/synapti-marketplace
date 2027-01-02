@@ -27,7 +27,8 @@ API:
   bootstrap_settings(paths, base, at=None) -> {"commands", "copy", "rerunOn": [str]}
       (BootstrapUnreadable)
   gate_settings(paths, base_sha) -> {"commands", "timeout_seconds",
-      "protected_paths", "blob", "problem"}
+      "protected_paths", "auth_paths", "blob", "problem"}
+  review_routing(paths) -> {"models": {"low", "medium", "high"}, "strongest"}
   resolver(main, base_ref, fdir=None) -> Tiers, a callable tiers(key) with
       .base_problem: None, "no_base", "ref_unresolved <ref>" or
       "project_unreadable <reason>" (the caller prints BASE_REF_UNRESOLVED or
@@ -180,9 +181,9 @@ def _read_file(path, name):
     return _tiers_of(text, name)
 
 
-def _cascade(main, flag):
-    """The stdout of cascade-resolve.sh <flag>, run in the main checkout as
-    jobs.setting runs it; _Unreadable when it fails."""
+def _cascade_run(main, flag):
+    """The stdout and stderr of cascade-resolve.sh <flag>, run in the main
+    checkout as jobs.setting runs it; _Unreadable when it fails."""
     cmd = [os.path.join(ff.BIN_DIR, "cascade-resolve.sh"), flag]
     env = dict(os.environ, CLAUDE_PLUGIN_ROOT=ff.PLUGIN_ROOT)
     try:
@@ -192,7 +193,11 @@ def _cascade(main, flag):
         raise _Unreadable(f"cascade-resolve.sh {flag}: {type(e).__name__}")
     if p.returncode != 0:
         raise _Unreadable(f"cascade-resolve.sh {flag}: exited {p.returncode}")
-    return p.stdout
+    return p.stdout, p.stderr
+
+
+def _cascade(main, flag):
+    return _cascade_run(main, flag)[0]
 
 
 def _local_path(main):
@@ -203,9 +208,58 @@ def _local_path(main):
     return parts[0] if os.path.isabs(parts[0]) else os.path.join(main, parts[0])
 
 
+# The line cascade-resolve.sh writes to stderr when it ignores the
+# FLOW_USER_SETTINGS the person set (_cr_user_value): only the resolver reads
+# that variable and decides whether it counts.
+_USER_SETTINGS_IGNORED = "cascade-resolve: WARN: ignoring FLOW_USER_SETTINGS:"
+
+
+# Where cascade-resolve.sh looks for the user settings file when it does
+# not take a FLOW_USER_SETTINGS: below the home --user-home prints.
+_USER_DEFAULT = (".claude", "settings.flow.json")
+
+
+def _user_path_named(main):
+    """(the user settings file cascade-resolve.sh reads or None, why a
+    caller must not read the user tier as the person's settings, or None).
+    why is "user_settings_ignored" when the resolver ignored a
+    FLOW_USER_SETTINGS the person set, and "user_file_not_regular" when it
+    names no file while something that is not a regular file (a symbolic
+    link to nothing, a folder) is at the default place under the home
+    cascade-resolve.sh --user-home prints: the resolver reads only a regular
+    file there and says nothing, so the person's settings would be dropped
+    with no warning. A symbolic link to a regular file is read, as the
+    resolver reads it."""
+    out, err = _cascade_run(main, "--user-settings-path")
+    path = out.strip("\n") or None
+    if any(line.startswith(_USER_SETTINGS_IGNORED) for line in err.splitlines()):
+        return path, "user_settings_ignored"
+    if path is None:
+        home = _cascade(main, "--user-home").strip("\n")
+        if not os.path.isabs(home):
+            raise _Unreadable("cascade-resolve.sh --user-home: no absolute path")
+        # The resolver prints the default place whenever a regular file is
+        # there (a symbolic link to one included), so anything it left out
+        # is not one.
+        if os.path.lexists(os.path.join(home, *_USER_DEFAULT)):
+            return None, "user_file_not_regular"
+    return path, None
+
+
 def _user_path(main):
-    out = _cascade(main, "--user-settings-path").strip("\n")
-    return out or None
+    """The user settings file cascade-resolve.sh reads, or None.
+    _Unreadable("user_settings_ignored") when it ignored a FLOW_USER_SETTINGS
+    the person set (a folder, a relative path, a path inside the repository,
+    a file that does not exist): the file it would read instead is not the
+    one they meant, so a caller must not read it as their settings.
+    _Unreadable("user_file_not_regular") when the default user settings file
+    is there but is not a regular file (_user_path_named). Each caller fails
+    closed on either: gate_settings is unreadable, bootstrap_settings is
+    refused, and Tiers counts the user source as confirm."""
+    path, why = _user_path_named(main)
+    if why:
+        raise _Unreadable(why)
+    return path
 
 
 def _folded(name):
@@ -352,8 +406,11 @@ def bootstrap_settings(paths, base, at=None):
     each the project's entries, then the user's, without duplicates. The one
     reader of bootstrap.* (design-step invariants). BootstrapUnreadable when
     base is not a branch name, the ref does not resolve, either file cannot
-    be read or is not a JSON object, or a value is not a list of non-empty
-    strings; a file or section that is absent gives no entries."""
+    be read or is not a JSON object, a value is not a list of non-empty
+    strings, the cascade ignored the FLOW_USER_SETTINGS the person set
+    (user_settings_ignored, _user_path), or the default user settings file
+    is not a regular file (user_file_not_regular, _user_path); a file or
+    section that is absent gives no entries."""
     # The settings read here, by their full names (the one place in bin/
     # that names them; references/gate-configuration.md lists them).
     names = ("flow.factory.bootstrap.commands", "flow.factory.bootstrap.copy", "flow.factory.bootstrap.rerunOn")
@@ -446,36 +503,45 @@ def gate_settings(paths, base_sha):
     """The gate settings of view B (design-step E-03): the project file at
     the commit base_sha in the main checkout (read_at) and the user file,
     never the local file, the clone or the job branch. Returns
-    {"commands", "timeout_seconds", "protected_paths", "blob", "problem"}:
+    {"commands", "timeout_seconds", "protected_paths", "auth_paths", "blob",
+    "problem"}:
     - commands: the project's gate.commands, then the user's, a later
       duplicate dropped;
     - timeout_seconds: the larger of the two gate.timeoutSeconds, None when
       neither sets it (no default: unset means no per-command limit);
     - protected_paths: the project's protectedPaths and the user's, joined,
       each once;
+    - auth_paths: the project's authPaths, then the user's, a later
+      duplicate dropped (#359 design-step F-04; the auth category's paths);
     - blob: the blob id of the project file at base_sha, or "none";
     - problem: None; "absent" when base_sha has no project file (the user
       file's values are kept); or "unreadable <why>" when base_sha is not a
       commit SHA or does not resolve, read_at refuses the file (a git
       failure, an entry that is not a regular file), either file is not
-      JSON, a value has the wrong type, or a protectedPaths entry in either
-      file is refused (_pattern_problem). With "unreadable" every list is
+      JSON, a value has the wrong type, a protectedPaths or authPaths
+      entry in either file is refused (_pattern_problem), the cascade
+      ignored the FLOW_USER_SETTINGS the person set ("unreadable
+      user_settings_ignored", _user_path), or the default user settings
+      file is not a regular file ("unreadable user_file_not_regular",
+      _user_path). With "unreadable"
+      every list is
       empty, timeout_seconds is None and blob is "none": an unreadable file
       never gives a smaller protected set, since protected_sets raises on
       it."""
     # The settings read here, by their full names (the one place in bin/
     # that names them; references/gate-configuration.md lists them).
-    names = ("flow.factory.gate.commands", "flow.factory.gate.timeoutSeconds", "flow.factory.protectedPaths")
+    names = ("flow.factory.gate.commands", "flow.factory.gate.timeoutSeconds", "flow.factory.protectedPaths",
+             "flow.factory.authPaths")
 
     def unreadable(why):
-        return {"commands": [], "timeout_seconds": None, "protected_paths": [], "blob": "none",
+        return {"commands": [], "timeout_seconds": None, "protected_paths": [], "auth_paths": [], "blob": "none",
                 "problem": f"unreadable {why}"}
 
     class _Bad(Exception):
         pass
 
     def section(text, src):
-        """(commands, timeout or None, protected) of one file's text."""
+        """(commands, timeout or None, protected, auth) of one file's text."""
         try:
             doc = json.loads(text)
         except ValueError as e:
@@ -486,11 +552,12 @@ def gate_settings(paths, base_sha):
                 raise _Bad(f"{src}: not a JSON object at {name}")
             node = node.get(name)
             if node is None:
-                return [], None, []
+                return [], None, [], []
         if not isinstance(node, dict):
             raise _Bad(f"{src}: flow.factory is not an object")
         gate = node.get(names[0].split(".")[2])
         protected = node.get(names[2].rsplit(".", 1)[1])
+        auth = node.get(names[3].rsplit(".", 1)[1])
         commands, timeout = [], None
         if gate is not None:
             if not isinstance(gate, dict):
@@ -506,15 +573,18 @@ def gate_settings(paths, base_sha):
             if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, int)
                                         or not 1 <= timeout <= 86400):
                 raise _Bad(f"{src}: gate.timeoutSeconds is not a whole number from 1 to 86400")
-        if protected is None:
-            protected = []
-        if not isinstance(protected, list):
-            raise _Bad(f"{src}: protectedPaths is not a list")
-        for entry in protected:
-            why = _pattern_problem(entry)
-            if why:
-                raise _Bad(f"{src}: protectedPaths entry {entry!r} {why}")
-        return commands, timeout, protected
+        lists = []
+        for key, value in (("protectedPaths", protected), ("authPaths", auth)):
+            if value is None:
+                value = []
+            if not isinstance(value, list):
+                raise _Bad(f"{src}: {key} is not a list")
+            for entry in value:
+                why = _pattern_problem(entry)
+                if why:
+                    raise _Bad(f"{src}: {key} entry {entry!r} {why}")
+            lists.append(value)
+        return commands, timeout, lists[0], lists[1]
 
     if not (isinstance(base_sha, str) and _HEX_SHA.fullmatch(base_sha)):
         return unreadable(f"base_sha_invalid {base_sha!r}")
@@ -527,7 +597,7 @@ def gate_settings(paths, base_sha):
         return unreadable(problem)
     try:
         if data is None:
-            project = ([], None, [])
+            project = ([], None, [], [])
         else:
             try:
                 project = section(data.decode("utf-8"), src)
@@ -537,7 +607,7 @@ def gate_settings(paths, base_sha):
             user_path = _user_path(paths.main)
         except _Unreadable as e:
             raise _Bad(str(e))
-        user = ([], None, [])
+        user = ([], None, [], [])
         if user_path and os.path.lexists(user_path):
             try:
                 with open(user_path, encoding="utf-8") as f:
@@ -563,8 +633,137 @@ def gate_settings(paths, base_sha):
         algo = hashlib.sha1 if len(base_sha) == 40 else hashlib.sha256
         blob = algo(b"blob %d\0" % len(data) + data).hexdigest()
     return {"commands": joined(project[0], user[0]), "timeout_seconds": max(timeouts) if timeouts else None,
-            "protected_paths": joined(project[2], user[2]), "blob": blob,
+            "protected_paths": joined(project[2], user[2]), "auth_paths": joined(project[3], user[3]), "blob": blob,
             "problem": "absent" if data is None else None}
+
+
+# The model names a review dispatch takes (commands/review.md accepts these
+# five for an Agent dispatch's model).
+ROUTING_MODELS = ("haiku", "sonnet", "opus", "fable", "inherit")
+_ROUTING_LEVELS = ("low", "medium", "high")
+# A value a WARN line can carry as it is; any other value is shown as JSON,
+# so a value cannot start a line of its own.
+_PLAIN_VALUE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+
+
+def _shown(value):
+    return value if isinstance(value, str) and _PLAIN_VALUE.fullmatch(value) else json.dumps(value)
+
+
+def review_routing(paths):
+    """The review.routing settings (#359 design-step F-05): read from the
+    user settings file only (_user_path), never from the main checkout's
+    project or local file, a job clone's files, jobs.setting or the
+    cascade's value mode, since only the user may make a review lighter.
+    Returns {"models": {"low", "medium", "high"}, "strongest"}, each a name
+    of ROUTING_MODELS.
+
+    A key the user file leaves out (or sets to null) takes the plugin's
+    settings.json value. A value that is not one of ROUTING_MODELS takes the
+    plugin's value, and "WARN review_routing_invalid key=<key> value=<value>"
+    goes to stderr (a key review.routing does not have gets the same line
+    and is not used). When the user file cannot be read (cascade-resolve.sh
+    fails, it does not give back a FLOW_USER_SETTINGS that is set, the
+    default user settings file is there but is not a regular file, the file
+    is not UTF-8 JSON, or review, routing or models is not an object) or the
+    plugin's own values cannot be read, every model is the plugin's
+    strongest ("opus" when the plugin file gives none) and "WARN
+    review_routing_unreadable why=<why>" goes to stderr: an unreadable file
+    must never give a lighter review than the one the user chose."""
+    # The settings read here, by their full names (the one place in bin/
+    # that names them; references/gate-configuration.md lists them).
+    names = ("review.routing.models.low", "review.routing.models.medium", "review.routing.models.high",
+             "review.routing.strongest")
+    keys = tuple(x.split(".", 2)[2] for x in names)
+
+    class _Bad(Exception):
+        pass
+
+    def routing_of(doc, src):
+        """The review.routing object of one settings document, {} when it
+        has none; _Bad when a level on the way is not an object."""
+        if not isinstance(doc, dict):
+            raise _Bad(f"{src}_not_object")
+        node = doc
+        for name in ("review", "routing"):
+            node = node.get(name)
+            if node is None:
+                return {}
+            if not isinstance(node, dict):
+                raise _Bad(f"{src}_{name}_not_object")
+        models = node.get("models")
+        if models is not None and not isinstance(models, dict):
+            raise _Bad(f"{src}_models_not_object")
+        return node
+
+    def flat(node):
+        """{key: value} for the keys of names a routing object sets (a null
+        value counts as not set), and the keys it holds that are not
+        settings, as [(key, value)]."""
+        got, extra = {}, []
+        for k, v in node.items():
+            if k == "models":
+                for m, mv in (v or {}).items():
+                    key = f"models.{m}"
+                    if key not in keys:
+                        extra.append((key, mv))
+                    elif mv is not None:
+                        got[key] = mv
+            elif k not in keys:
+                extra.append((k, v))
+            elif v is not None:
+                got[k] = v
+        return got, extra
+
+    def heaviest(why, strongest):
+        print(f"WARN review_routing_unreadable why={why}", file=sys.stderr)
+        return {"models": {level: strongest for level in _ROUTING_LEVELS}, "strongest": strongest}
+
+    try:
+        with open(os.path.join(ff.PLUGIN_ROOT, "settings.json"), encoding="utf-8") as f:
+            plugin, _ = flat(routing_of(json.load(f), "plugin"))
+        if any(plugin.get(k) not in ROUTING_MODELS for k in keys):
+            raise _Bad("plugin_defaults_missing")
+    except (OSError, UnicodeDecodeError, ValueError, _Bad) as e:
+        why = str(e) if isinstance(e, _Bad) else f"plugin_{type(e).__name__}"
+        return heaviest(why, "opus")
+    strongest = plugin["strongest"]
+    try:
+        try:
+            user_path, why = _user_path_named(paths.main)
+        except _Unreadable:
+            raise _Bad("user_path_unreadable")
+        if why:
+            # The cascade ignored the file the person named (a folder, a
+            # relative path, a path inside the repository), so the file it
+            # would read is not the one they meant; or the default user
+            # file is there but is not a regular file, which the cascade
+            # skips with no warning.
+            raise _Bad(why)
+        user = {}
+        if user_path and os.path.lexists(user_path):
+            try:
+                with open(user_path, encoding="utf-8") as f:
+                    text = f.read()
+            except (OSError, UnicodeDecodeError) as e:
+                raise _Bad(f"user_{type(e).__name__}")
+            try:
+                doc = json.loads(text)
+            except ValueError:
+                raise _Bad("user_not_json")
+            user, extra = flat(routing_of(doc, "user"))
+            for k, v in extra:
+                print(f"WARN review_routing_invalid key={_shown(k)} value={_shown(v)}", file=sys.stderr)
+    except _Bad as e:
+        return heaviest(str(e), strongest)
+    out = {}
+    for k in keys:
+        value = user.get(k, plugin[k])
+        if value not in ROUTING_MODELS:
+            print(f"WARN review_routing_invalid key={k} value={_shown(value)}", file=sys.stderr)
+            value = plugin[k]
+        out[k] = value
+    return {"models": {level: out[f"models.{level}"] for level in _ROUTING_LEVELS}, "strongest": out["strongest"]}
 
 
 class Tiers:
@@ -669,7 +868,122 @@ def intent_key_not_confirm(main, base_ref, job, tiers=None, fdir=None):
     return all(tiers(k) != "confirm" for k in keys)
 
 
-def _covered(job, fdir, push_sha=None):
+def _round_of(job):
+    r = job.get("round")
+    return r if isinstance(r, int) and not isinstance(r, bool) and r >= 0 else 0
+
+
+def reply_lines(jdir, directive):
+    """The lines of the engine copy J/review/<directive>/replies.jsonl, in
+    order, each {"comment_id", "body_file"}; none when the copy is missing
+    or does not read as replies_lines reads it."""
+    if not isinstance(directive, str) or not re.fullmatch(r"[0-9a-z_-]+", directive):
+        return []
+    import _flow_factory_spec as fspec
+    try:
+        with open(os.path.join(jdir, "review", directive, "replies.jsonl"), "rb") as fh:
+            return fspec.replies_lines(fh.read())
+    except (OSError, ff.Refused):
+        return []
+
+
+def reply_targets(jdir, job, directive):
+    """The replies step 4 of the stage's writes posts for a rework result
+    (#359 design-step F-12, F-17): the reply_lines whose comment_id is in
+    the inline list of the launch's J/round-<k>/feedback-<directive>.json
+    (k the job's round). Only that file names the ids the launch listed:
+    pr-feedback.md quotes other people's text, so an id is never read
+    from it. A feedback file that is missing or does not parse as
+    {"inline": [<id>, ...]} lists nothing, so no reply is posted."""
+    lines = reply_lines(jdir, directive)
+    if not lines:
+        return []
+    try:
+        with open(os.path.join(jdir, f"round-{_round_of(job)}", f"feedback-{directive}.json"),
+                  encoding="utf-8") as fh:
+            listed = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    inline = listed.get("inline") if isinstance(listed, dict) else None
+    if not isinstance(inline, list):
+        return []
+    ids = {x for x in inline if isinstance(x, int) and not isinstance(x, bool) and x > 0}
+    return [x for x in lines if x["comment_id"] in ids]
+
+
+def _sent_markers(jdir, job, directive):
+    """(marks, comment ids): the markers (review, resolution) of the sent
+    pr_review and pr_comment items of the job for directive, and the
+    comment ids its sent pr_reply items answer. An item counts when its
+    intent_recorded line has the job, a marker kind, the directive and the
+    kind's marker (as _drop_marker_leftovers matches them) and sent_item
+    accepts it (a write_recorded line names it)."""
+    import _flow_factory_github as github
+    key = job.get("key")
+    marks, replied = set(), set()
+    outbox = os.path.join(jdir, "outbox")
+    try:
+        found = [] if os.path.islink(outbox) else github._job_items(outbox, key)
+    except OSError:
+        found = []
+    recs = github._records(os.path.join(jdir, "events.jsonl")) if found else {}
+    for _, path, _ in found:
+        iid = os.path.basename(path)[:-len(".json")]
+        d = recs.get(iid)
+        kind = d.get("kind") if isinstance(d, dict) else None
+        if kind not in github.MARKER_KINDS or d.get("job") != key or d.get("directive") != directive \
+                or d.get("marker") != github.MARKER_OF[kind]:
+            continue
+        item = github.sent_item(jdir, iid, key)
+        if item is None:
+            continue
+        if kind == "pr_reply":
+            try:
+                replied.add(github._target(kind, item.get("argv"))["comment"])
+            except ValueError:
+                continue
+        else:
+            marks.add(d["marker"])
+    return marks, replied
+
+
+def sent_replies(jdir, job, directive):
+    """The comment ids the job's sent pr_reply items for directive answer."""
+    return _sent_markers(jdir, job, directive)[1]
+
+
+def _marker_cover(jdir, job, directive):
+    """The marker write kinds the job has made for the stage result of
+    directive (design-step F-17): review marker and resolution marker when
+    the ledger holds an entry of that kind for the directive, or a sent
+    item of that kind, directive and marker exists (_sent_markers), so a
+    release whose ledger write a stop lost is not held again; replies when
+    every reply reply_targets names has a sent pr_reply for the directive
+    and that comment id, the empty set included."""
+    import _flow_factory_markers as markers
+    out = set()
+    try:
+        names = os.listdir(jdir)
+    except OSError:
+        names = []
+    for name in names:
+        if not re.fullmatch(r"round-(0|[1-9][0-9]*)", name):
+            continue
+        try:
+            entries = markers._read_ledger(os.path.join(jdir, name, markers.LEDGER))
+        except markers.LedgerUnreadable:
+            entries = []
+        for e in entries:
+            if e.get("directive") == directive and e.get("kind") in ("review", "resolution"):
+                out.add(f"{e['kind']} marker")
+    marks, replied = _sent_markers(jdir, job, directive)
+    out |= {f"{m} marker" for m in marks}
+    if all(x["comment_id"] in replied for x in reply_targets(jdir, job, directive)):
+        out.add("replies")
+    return out
+
+
+def _covered(job, fdir, push_sha=None, directive=None):
     """The write kinds the sent outbox item named by job.confirmed_intent
     covers: assign_label the assignment and the in-progress label; label_add
     of labels.inProgress the in-progress label; pr_create and pr_edit the PR
@@ -683,7 +997,11 @@ def _covered(job, fdir, push_sha=None):
     is covered when push_sha is the commit this decision would push and the
     job's events.jsonl holds a pushed line whose sha is push_sha and whose
     intent is a held push of this job (<job key>-40-<k>). push_sha None
-    covers no push."""
+    covers no push.
+
+    With directive, the id of the stage result being decided, the marker
+    kinds _marker_cover finds made for it are covered too (#359 design-step
+    F-17); directive None covers none of them."""
     out = set()
     if not isinstance(job.get("issue"), int):
         return out
@@ -697,6 +1015,8 @@ def _covered(job, fdir, push_sha=None):
     jdir = os.path.join(fdir, "jobs", f"issue-{job['issue']}")
     if isinstance(push_sha, str) and push_sha and _pushed_held(jdir, job.get("key"), push_sha):
         out.add("push")
+    if isinstance(directive, str) and directive and not os.path.islink(jdir):
+        out |= _marker_cover(jdir, job, directive)
     iid = job.get("confirmed_intent")
     if not iid:
         return out
@@ -748,17 +1068,18 @@ def _pushed_held(jdir, key, sha):
     return False
 
 
-def confirm_writes(writes, job, tiers, fdir=None, push_sha=None):
+def confirm_writes(writes, job, tiers, fdir=None, push_sha=None, directive=None):
     """The keys of the given write kinds that resolve to confirm, each once,
     in the order of first use; the kinds the job's confirmed intent covers
-    are left out, and push when push_sha is a commit a confirmed held push
-    already sent (design-step E-16). ValueError for a kind the map does not
-    hold. fdir None reads the confirmed intent from the main checkout's
-    factory directory."""
+    are left out, push when push_sha is a commit a confirmed held push
+    already sent (design-step E-16), and the marker kinds made for the
+    stage result directive names (design-step F-17). ValueError for a kind
+    the map does not hold. fdir None reads the confirmed intent from the
+    main checkout's factory directory."""
     for w in writes:
         if w not in WRITE_KINDS:
             raise ValueError(f"no tier key for write kind {w!r}")
-    covered = _covered(job, fdir, push_sha=push_sha) if writes else set()
+    covered = _covered(job, fdir, push_sha=push_sha, directive=directive) if writes else set()
     out = []
     for w in writes:
         if w in covered:

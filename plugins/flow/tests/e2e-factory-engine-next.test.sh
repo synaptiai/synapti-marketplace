@@ -2030,12 +2030,25 @@ for NX_S in open_pr:21 rework:30 resolve:34; do
     mkdir -p "$NX_J/pr"
     printf '<!-- factory-pr job=issue-7-j1 -->\n# Add a port setting\n\nAdd the port setting.\n\nCloses #7\n' > "$NX_J/pr/issue-7-j1-open_pr-1.md"
   fi
+  if [ "${NX_S%%:*}" = rework ]; then
+    # Plan W5-1 (design-step F-12): row 30 now posts the rework's
+    # resolution marker on the job's PR, so the job has PR 12 in the world
+    # and the engine copy of out/resolution.md, as check_review_out leaves
+    # it under J/review/<did>/ (no replies.jsonl, so no reply).
+    jq '.pr = 12' "$NX_J/job.json" > "$NX_J/job.json.t" && mv "$NX_J/job.json.t" "$NX_J/job.json"
+    fe_world_pull 12 feature/issue-7-x-2 flow-e2e-engine write "Closes #7"
+    mkdir -p "$NX_J/review/issue-7-j1-rework-1"
+    printf 'Fixed.\n<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[] ESCALATED:[] DISPUTED:[] -->\n' > "$NX_J/review/issue-7-j1-rework-1/resolution.md"
+  fi
   nx_next
   e2e_expect_equal 0 "$E2E_RC" "${NX_S%%:*}: exit status ($E2E_ERR)"
   e2e_expect_equal "${NX_S#*:} gate" "$(jq -r 'select(.type == "transition") | "\(.row) \(.to)"' "$NX_J/events.jsonl")" "${NX_S%%:*}: row and target"
   e2e_expect_equal "" "$(jq -r 'select(.type == "transition") | [.effects_deferred[] | select(.effect == "push") | .phase] | join(",")' "$NX_J/events.jsonl")" "${NX_S%%:*}: the push text not deferred"
   e2e_expect_equal 1 "$(jq -r 'select(.type == "transition") | [.effects_applied[] | select(. == "push")] | length' "$NX_J/events.jsonl")" "${NX_S%%:*}: the push text applied"
   e2e_expect_equal "$NX_HEAD $NX_HEAD" "$(_fe_in_scratch git --git-dir="$E2E_DIR/origin.git" rev-parse -q --verify refs/heads/feature/issue-7-x-2) $(nx_jq "$NX_J/job.json" .head_sha)" "${NX_S%%:*}: the bare origin's job branch and head_sha are the clone HEAD"
+  if [ "${NX_S%%:*}" = rework ]; then
+    e2e_expect_equal "1 resolution rework" "$(nx_posts_to /issues/12/comments) $(jq -r '[.[] | .kind, .stage] | join(" ")' "$NX_J/round-0/ledger.json")" "rework: one resolution comment on PR 12 and its ledger entry"
+  fi
 done
 fi
 

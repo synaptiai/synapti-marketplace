@@ -184,7 +184,8 @@ else
     # From the in/ files of the job, its branch and git (design-step D-24). The
     # review-context.env format carries no title. MERGE_BASE is where the
     # changed files and the goal state are taken from. PATH_B_MODEL is the
-    # model every Path B dispatch passes: the agentTeamModel setting.
+    # agentTeamModel setting; Path B dispatches take their models from
+    # the DISPATCH= lines of REVIEW_ROUTE_BLOCK instead.
     RV_MB=$(git merge-base "$RC_PR_BASE_OID" "$RC_PR_HEAD_OID" 2>/dev/null)
     printf '%s\n' "HEAD_BRANCH=${FLOW_FACTORY_BRANCH:-}" "BASE_BRANCH=$RC_PR_BASE_REF" "HEAD_OID=$RC_PR_HEAD_OID" "BASE_OID=$RC_PR_BASE_OID" \
       "MERGE_BASE=${RV_MB:-unavailable}" "PR_FEEDBACK=$RV_FEEDBACK"
@@ -692,6 +693,131 @@ In factory mode (`FACTORY_MODE=on` above): the pull request's facts came from `$
 
 In factory mode (`FACTORY_MODE=on` above), when `$FLOW_FACTORY_IO/in/stage-feedback.md` exists, read it first: this stage's commits fail the factory's checks, and the file names those commits and says how to rewrite them. Rewrite them before anything else.
 
+### The review route (factory mode)
+
+In factory mode (`FACTORY_MODE=on` above) the engine writes `$FLOW_FACTORY_IO/in/review-route.env` before every review launch: the route it computed for this head, which sets the risk level, one model for each reviewer, how many `security-reviewer` dispatches run, and whether `integration-verifier` and the grounding critic run. The block below reads it as data, never sourcing it, checks every value's shape and that `ROUTE_HEAD` is both the `PR_HEAD_OID` of review-context.env and the clone's `HEAD`, and prints the dispatch plan: `ROUTE_STATE=ok`, one `DISPATCH=<agent> model=<model> run=<k>` line for each Path B dispatch, and `CRITIC=on|off`. A missing file, a missing or misshapen value, or a route for another head prints `FACTORY_INPUT_MISSING=review-route.env` with `factory context invalid; stopping`, which ends the command: the review never falls back to `PATH_B_MODEL`, which the branch under review can set. Outside factory mode the block prints nothing.
+
+```!
+# factory-mode: read-only
+# REVIEW_ROUTE_BLOCK_BEGIN
+# The review route (phase 1f, #359 design-step F-05 and F-08). With no
+# worker variable this is a person, who takes the ordinary path and gets no
+# output: no plugin-root lookup and no mode call. FACTORY_MODE=off is the
+# ordinary path too; any other answer of a worker stops.
+RR_GO=ordinary
+FM=""
+if [ -n "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ]; then
+  FLOW_ROOT="$(__fr="${CLAUDE_PLUGIN_ROOT:-}";[ -x "$__fr/bin/cascade-resolve.sh" ]||__fr=$({ ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/synapti-marketplace/flow/*/ 2>/dev/null|sort -Vr;printf '%s\n' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/marketplaces/synapti-marketplace/plugins/flow" plugins/flow; }|while read -r __p;do [ -x "${__p%/}/bin/cascade-resolve.sh" ]&&{ printf '%s\n' "${__p%/}";break;};done);printf '%s\n' "$__fr")"
+  FM=$("$FLOW_ROOT/bin/flow-worker-mode.sh" 2>/dev/null < /dev/null)
+  case "$FM" in
+    FACTORY_MODE=on) RR_GO=factory ;;
+    FACTORY_MODE=off) RR_GO=ordinary ;;
+    *) RR_GO=stop ;;
+  esac
+fi
+RR_MISSING=""
+# PR_HEAD_OID and REVIEW_MODE come from in/review-context.env, read here
+# with the same reader as the context fence: this fence is a shell of its
+# own and sees no variable an earlier fence set.
+RC_PR_NUM= RC_PR_HEAD_OID= RC_PR_BASE_REF= RC_PR_BASE_OID= RC_LINKED_ISSUE= RC_REVIEW_MODE= RC_REVIEW_CYCLE= RC_ROUTE_CYCLE= RC_MARKER_CYCLE= RC_RESOLUTION_CYCLE= RC_BAD=
+if [ "$RR_GO" = factory ]; then
+  RC_FILE="$FLOW_FACTORY_IO/in/review-context.env"
+  if [ -f "$RC_FILE" ] && [ ! -L "$RC_FILE" ]; then
+    while IFS='=' read -r RC_K RC_V || [ -n "$RC_K" ]; do
+      case "$RC_K" in
+        PR_HEAD_OID|PR_BASE_OID) printf '%s\n' "$RC_V" | grep -Eqx '[0-9a-f]{40}([0-9a-f]{24})?' || RC_BAD=1 ;;
+        PR_NUM|LINKED_ISSUE|REVIEW_CYCLE|ROUTE_CYCLE|MARKER_CYCLE|RESOLUTION_CYCLE) case "$RC_V" in ''|*[!0-9]*) RC_BAD=1 ;; esac ;;
+        REVIEW_MODE) case "$RC_V" in default|self) ;; *) RC_BAD=1 ;; esac ;;
+        PR_BASE_REF) printf '%s\n' "$RC_V" | grep -Eqx '[A-Za-z0-9][A-Za-z0-9._/-]*' || RC_BAD=1 ;;
+      esac
+      [ -z "$RC_BAD" ] || break
+      case "$RC_K" in
+        PR_NUM) RC_PR_NUM=$RC_V ;; PR_HEAD_OID) RC_PR_HEAD_OID=$RC_V ;; PR_BASE_REF) RC_PR_BASE_REF=$RC_V ;;
+        PR_BASE_OID) RC_PR_BASE_OID=$RC_V ;; LINKED_ISSUE) RC_LINKED_ISSUE=$RC_V ;; REVIEW_MODE) RC_REVIEW_MODE=$RC_V ;;
+        REVIEW_CYCLE) RC_REVIEW_CYCLE=$RC_V ;; ROUTE_CYCLE) RC_ROUTE_CYCLE=$RC_V ;; MARKER_CYCLE) RC_MARKER_CYCLE=$RC_V ;;
+        RESOLUTION_CYCLE) RC_RESOLUTION_CYCLE=$RC_V ;;
+      esac
+    done < "$RC_FILE"
+  fi
+  if [ -n "$RC_BAD" ] || [ -z "$RC_PR_NUM" ] || [ -z "$RC_PR_HEAD_OID" ] || [ -z "$RC_PR_BASE_REF" ] || [ -z "$RC_PR_BASE_OID" ] \
+     || [ -z "$RC_LINKED_ISSUE" ] || [ -z "$RC_REVIEW_MODE" ] || [ -z "$RC_REVIEW_CYCLE" ] || [ -z "$RC_ROUTE_CYCLE" ] \
+     || [ -z "$RC_MARKER_CYCLE" ] || [ -z "$RC_RESOLUTION_CYCLE" ]; then
+    RR_MISSING=review-context.env; RR_GO=stop
+  fi
+fi
+# in/review-route.env is data, never sourced or evaluated: only its fifteen
+# names are kept, each value only in its shape, every name must be present,
+# and the route must be for the head under review.
+if [ "$RR_GO" = factory ]; then
+  RT_RISK= RT_M_CODE= RT_M_CONV= RT_M_TEST= RT_M_ERR= RT_M_SEC= RT_M_INT= RT_M_CRITIC= RT_RUNS= RT_INTEGRATION= RT_CRITIC= RT_HEAD= RT_BAD=
+  RT_SEEN=" "
+  RT_FILE="$FLOW_FACTORY_IO/in/review-route.env"
+  if [ -f "$RT_FILE" ] && [ ! -L "$RT_FILE" ]; then
+    while IFS='=' read -r RT_K RT_V || [ -n "$RT_K" ]; do
+      case "$RT_K" in
+        ROUTE_RISK) case "$RT_V" in low|medium|high) ;; *) RT_BAD=1 ;; esac ;;
+        ROUTE_SURFACES|ROUTE_CATEGORIES) printf '%s\n' "$RT_V" | grep -Eqx '([a-z:-]+(,[a-z:-]+)*)?' || RT_BAD=1 ;;
+        MODEL_CODE_REVIEWER|MODEL_CONVENTION_CHECKER|MODEL_TEST_RUNNER|MODEL_ERROR_HANDLER_INSPECTOR|MODEL_SECURITY_REVIEWER|MODEL_INTEGRATION_VERIFIER|MODEL_FINDING_CRITIC)
+          case "$RT_V" in haiku|sonnet|opus|fable|inherit) ;; *) RT_BAD=1 ;; esac ;;
+        SECURITY_RUNS) case "$RT_V" in 1|2) ;; *) RT_BAD=1 ;; esac ;;
+        INTEGRATION|CRITIC) case "$RT_V" in on|off) ;; *) RT_BAD=1 ;; esac ;;
+        ROUTE_HEAD) printf '%s\n' "$RT_V" | grep -Eqx '[0-9a-f]{40}([0-9a-f]{24})?' || RT_BAD=1 ;;
+        ROUTE_BASIS) case "$RT_V" in gate_record|no_gate_record) ;; *) RT_BAD=1 ;; esac ;;
+        *) continue ;;
+      esac
+      [ -z "$RT_BAD" ] || break
+      RT_SEEN="$RT_SEEN$RT_K "
+      case "$RT_K" in
+        ROUTE_RISK) RT_RISK=$RT_V ;; MODEL_CODE_REVIEWER) RT_M_CODE=$RT_V ;; MODEL_CONVENTION_CHECKER) RT_M_CONV=$RT_V ;;
+        MODEL_TEST_RUNNER) RT_M_TEST=$RT_V ;; MODEL_ERROR_HANDLER_INSPECTOR) RT_M_ERR=$RT_V ;; MODEL_SECURITY_REVIEWER) RT_M_SEC=$RT_V ;;
+        MODEL_INTEGRATION_VERIFIER) RT_M_INT=$RT_V ;; MODEL_FINDING_CRITIC) RT_M_CRITIC=$RT_V ;; SECURITY_RUNS) RT_RUNS=$RT_V ;;
+        INTEGRATION) RT_INTEGRATION=$RT_V ;; CRITIC) RT_CRITIC=$RT_V ;; ROUTE_HEAD) RT_HEAD=$RT_V ;;
+      esac
+    done < "$RT_FILE"
+  else
+    RT_BAD=1
+  fi
+  for RT_N in ROUTE_RISK ROUTE_SURFACES ROUTE_CATEGORIES MODEL_CODE_REVIEWER MODEL_CONVENTION_CHECKER MODEL_TEST_RUNNER \
+      MODEL_ERROR_HANDLER_INSPECTOR MODEL_SECURITY_REVIEWER MODEL_INTEGRATION_VERIFIER MODEL_FINDING_CRITIC SECURITY_RUNS \
+      INTEGRATION CRITIC ROUTE_HEAD ROUTE_BASIS; do
+    case "$RT_SEEN" in *" $RT_N "*) ;; *) RT_BAD=1 ;; esac
+  done
+  # A route for another head is a stale file: the engine writes a new one
+  # before each launch, and the review is of the HEAD of the clone.
+  [ "$RT_HEAD" = "$RC_PR_HEAD_OID" ] && [ "$RT_HEAD" = "$(git rev-parse HEAD 2>/dev/null)" ] || RT_BAD=1
+  if [ -n "$RT_BAD" ]; then
+    RR_MISSING=review-route.env; RR_GO=stop
+  fi
+fi
+if [ "$RR_GO" = stop ]; then
+  [ -z "$FM" ] || printf '%s\n' "$FM"
+  [ -z "$RR_MISSING" ] || printf '%s\n' "FACTORY_INPUT_MISSING=$RR_MISSING"
+  printf '%s\n' "factory context invalid; stopping"
+elif [ "$RR_GO" = factory ]; then
+  # REVIEW_RUN_PR_COMMANDS as REVIEW_CHECKOUT_BLOCK derives it in factory
+  # mode: no file carries it.
+  REVIEW_RUN_PR_COMMANDS=no
+  { [ "$RC_REVIEW_MODE" = self ] || [ "${FLOW_REVIEW_RUN_PR_COMMANDS:-}" = 1 ]; } && REVIEW_RUN_PR_COMMANDS=yes
+  printf '%s\n' "$FM" "ROUTE_STATE=ok" "DISPATCH=code-reviewer model=$RT_M_CODE run=1" "DISPATCH=convention-checker model=$RT_M_CONV run=1"
+  if [ "$REVIEW_RUN_PR_COMMANDS" = yes ]; then
+    printf '%s\n' "DISPATCH=test-runner model=$RT_M_TEST run=1"
+  fi
+  printf '%s\n' "DISPATCH=error-handler-inspector model=$RT_M_ERR run=1" "DISPATCH=security-reviewer model=$RT_M_SEC run=1"
+  if [ "$RT_RUNS" = 2 ]; then
+    printf '%s\n' "DISPATCH=security-reviewer model=$RT_M_SEC run=2"
+  fi
+  if [ "$RT_INTEGRATION" = on ]; then
+    printf '%s\n' "DISPATCH=integration-verifier model=$RT_M_INT run=1"
+  fi
+  if [ "$RT_CRITIC" = on ]; then
+    printf '%s\n' "DISPATCH=finding-critic model=$RT_M_CRITIC run=1"
+  fi
+  printf '%s\n' "CRITIC=$RT_CRITIC"
+fi
+# REVIEW_ROUTE_BLOCK_END
+true
+```
+
 ### Deriving the risk map when the goal has none
 
 When the `### FlowGoal` section reports `RISK_MAP_SOURCE=issue-text` — the goal carried no risk map,
@@ -1083,7 +1209,7 @@ Set `CYCLE_NUMBER`, this review's cycle, to `REVIEW_CYCLE_COUNT` + 1 from the bl
 
 Set `ROUTE_CYCLE`, the cycle the router counts findings by, to `OWN_CYCLE_COUNT` + 1: this reviewer's own earlier reviews, not everyone's. When it printed `OWN_CYCLE_COUNT=unavailable`, set `ROUTE_CYCLE=1`, which counts every finding, and say so in the review.
 
-In factory mode (`FACTORY_MODE=on` above): the block printed the cycles of review-context.env. Set `CYCLE_NUMBER` to its `MARKER_CYCLE`, the cycle the review marker and the resolution marker carry, and `ROUTE_CYCLE` to its `ROUTE_CYCLE`. This is a follow-up review when `REVIEW_CYCLE` is above 1; the earlier review markers and resolution comments are among the items of the `PR_FEEDBACK` file.
+In factory mode (`FACTORY_MODE=on` above): the block printed the cycles of review-context.env. Set `CYCLE_NUMBER` to its `MARKER_CYCLE`, the cycle the review marker and the resolution marker carry, and `ROUTE_CYCLE` to its `ROUTE_CYCLE`. This is a follow-up review when `MARKER_CYCLE` is above 1; the earlier review markers and resolution comments are among the items of the `PR_FEEDBACK` file.
 
 If previous cycles exist, build a **Previous Feedback Status** table and cross-reference each finding's location against `git -C "$REVIEW_TREE" diff --text --no-ext-diff --no-textconv <previous head>..HEAD` to verify resolution.
 
@@ -1718,7 +1844,7 @@ Path B agents carry no `model` parameter and inherit the session model via front
 
 In factory mode (`FACTORY_MODE=on` above): tell every dispatch below that the pull request is read from git only, never from GitHub: its head branch is the `HEAD_BRANCH` the context fence printed and its commits are `MERGE_BASE..HEAD_OID`, so no `gh pr view`, `gh pr diff` or `gh api` call is made for it.
 
-In factory mode (`FACTORY_MODE=on` above): give every `Agent(...)` dispatch below a `model` parameter, the `PATH_B_MODEL` the context fence printed, which is the `agentTeamModel` setting (default `sonnet`); when it is `inherit`, pass none.
+In factory mode (`FACTORY_MODE=on` above): the plan `REVIEW_ROUTE_BLOCK` printed in Phase 1 says which agents run, how many times and on which model, and each dispatch uses its prompt below. When `ROUTE_STATE=ok`, dispatch exactly the `DISPATCH=` lines, each with its `model` (none when `inherit`); two `security-reviewer` dispatches are independent and their findings are merged by the existing synthesis; `integration-verifier` gets the same tree rules as the other agents. The `Skill(holdout-validation)` step and the main thread's requirements map run as in ordinary mode; they are not dispatches and carry no model. When the grounding pass below dispatches `finding-critic`, it uses the model of the `DISPATCH=finding-critic` line. Each reviewer re-pass of the grounding pass ("Reviewer re-pass — cite code or drop") runs on the model of the `DISPATCH=` line of the agent that raised those findings, and on the session model when that line has none (`inherit`), so a re-pass that decides whether a finding is dropped never runs on a lighter model than the route chose.
 
 **Parallel Agent dispatch** — 5 agents in single message (4 when `REVIEW_RUN_PR_COMMANDS` is not `yes`: `test-runner` is not dispatched):
 
@@ -1788,7 +1914,7 @@ TaskUpdate each review task as agents complete.
 
 ## Phase 4: VERIFY
 
-**Post the review before suggesting next steps.** The review is complete only once `gh pr review` has run and TaskUpdate confirms the post task, because the merge finding-ledger gate reads the posted marker. In factory mode (`FACTORY_MODE=on` above) nothing is posted from this session: the review is complete once the posting block printed `REVIEW_BODY_WRITTEN=` (and, on a self-review with findings, the resolution block printed `RESOLUTION_MARKER_WRITTEN=`); the engine posts both after the stage.
+**Post the review before suggesting next steps.** The review is complete only once `gh pr review` has run and TaskUpdate confirms the post task, because the merge finding-ledger gate reads the posted marker. In factory mode (`FACTORY_MODE=on` above) nothing is posted from this session: the review is complete once the posting block printed `REVIEW_BODY_WRITTEN=` and the resolution block printed `RESOLUTION_MARKER_WRITTEN=`, which factory mode writes for every review, with zero findings too; the engine posts both after the stage.
 
 1. **TaskList**: Confirm all review facets complete
 2. **Synthesize findings**: Deduplicate by file:line (keep the highest priority, with that finding's confidence), prioritize P1/P2/P3. A finding merged with a security finding (one raised by `security-reviewer`, or with a security category) keeps that finding's id, reviewer and `category=security`, so the grounding pass's security exemption, which the record steps check by id, reviewer and category, still applies to what survives the merge. Every finding keeps its confidence. A finding from a producer outside the finding schema (holdout-validation, convention-checker, test-runner) is stamped MEDIUM here only when the producer gave none; it is given a trigger here when it has none, because its evidence is a run or a fact, not a scenario: a test-runner finding names the command that failed and what it printed, a holdout-validation finding the claim and the `file:line` that contradicts it, an unmet acceptance criterion the criterion, and a convention finding the rule it breaks; a confidence Path A's consolidation assigned (A.4, including HIGH for a holdout finding both lenses raised) is kept. A schema agent's finding with no confidence is left blank so step 7's routing warns about it. After the grounding pass, an optional System One step asks whether the code each P1 or P2 finding cites shows its defect (`review.confidence`) and may re-record a finding LOW; it is described after the grounding pass.
@@ -1862,6 +1988,8 @@ set -- --findings "$DEDUP_DIR/findings.json" --out "$DEDUP_DIR/dedup-out.json" \
 
 **Grounding pass** (between synthesis and display). It runs **only on a Path B run** — the one the Phase 3 gate reports as `USE_PATH_A=0`. When `USE_PATH_A=1` skip this whole pass: **Path A is unchanged by it**, its A.3 challenge round already produced `disposition` with its own AGREE / DISAGREE / REFINE vocabulary, and the grounding pass never runs inside it. Runs only when `review.groundingCritic` is `on`; default `off`, because the pass costs one critic call plus at most five re-pass calls on top of the six this fan-out already spends, and whether it earns them is what the review-precision eval measures (`references/review-precision-eval.md`). Here the setting is read from the reviewer's user settings (`$HOME/.claude/settings.flow.json`, or the absolute path in the `FLOW_USER_SETTINGS` environment variable when it is set) or the plugin default only (`--no-repo-settings`): the pull request under review may be the tree that is checked out, and it must not be able to switch on the pass that decides which of its own findings survive, so both settings files under the repository — `.claude/settings.flow.json` and `.claude/settings.flow.local.json` — are ignored, with a WARN when one holds a value. To run the pass in `/flow:review`, set it in your user settings. For the same reason the lookup finds the plugin with the post-checkout form, which never takes a copy of flow from inside the repository: a pull request that ships `plugins/flow` would otherwise supply both the script that reads the setting and the plugin default it falls back to. When nothing outside the repository resolves, the pass stays off.
 
+In factory mode (`FACTORY_MODE=on` above) the route decides the pass, not your settings: after the lookup the fence reads `CRITIC` from `$FLOW_FACTORY_IO/in/review-route.env` and prints a second `GROUNDING_CRITIC=` line, `on` when `CRITIC=on` and also when the file or its `CRITIC` value is missing or misshapen, `off` only when the route says `off`. The last `GROUNDING_CRITIC=` line counts.
+
 ```!
 # factory-mode: read-only
 # GROUNDING_CRITIC_BEGIN
@@ -1898,6 +2026,29 @@ case "$GROUNDING_CRITIC" in
 esac
 printf '%s\n' "GROUNDING_CRITIC=$GROUNDING_CRITIC"
 # GROUNDING_CRITIC_END
+# Factory mode (phase 1f, #359 design-step F-08): the route the engine wrote
+# decides the pass, not the settings read above, and the last
+# GROUNDING_CRITIC= line counts. A CRITIC that is missing, misshapen or on,
+# or no route file, gives on: a route never turns the pass off by being
+# absent. With no worker variable this prints nothing.
+if [ -n "${FLOW_FACTORY_JOB:-}${FLOW_FACTORY_DIRECTIVE:-}${FLOW_FACTORY_IO:-}" ]; then
+  GC_ROOT="$(__fr="${CLAUDE_PLUGIN_ROOT:-}";[ -x "$__fr/bin/cascade-resolve.sh" ]||__fr=$({ ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/synapti-marketplace/flow/*/ 2>/dev/null|sort -Vr;printf '%s\n' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/marketplaces/synapti-marketplace/plugins/flow" plugins/flow; }|while read -r __p;do [ -x "${__p%/}/bin/cascade-resolve.sh" ]&&{ printf '%s\n' "${__p%/}";break;};done);printf '%s\n' "$__fr")"
+  GC_FM=$("$GC_ROOT/bin/flow-worker-mode.sh" 2>/dev/null < /dev/null)
+  if [ "$GC_FM" = FACTORY_MODE=on ]; then
+    GC_ROUTE=""
+    GC_FILE="$FLOW_FACTORY_IO/in/review-route.env"
+    if [ -f "$GC_FILE" ] && [ ! -L "$GC_FILE" ]; then
+      while IFS='=' read -r GC_K GC_V || [ -n "$GC_K" ]; do
+        [ "$GC_K" = CRITIC ] || continue
+        if [ "$GC_V" = off ] && [ "$GC_ROUTE" != on ]; then GC_ROUTE=off; else GC_ROUTE=on; fi
+      done < "$GC_FILE"
+    fi
+    printf '%s\n' "$GC_FM" "GROUNDING_CRITIC=${GC_ROUTE:-on}"
+  elif [ "$GC_FM" != FACTORY_MODE=off ]; then
+    [ -z "$GC_FM" ] || printf '%s\n' "$GC_FM"
+    printf '%s\n' "factory context invalid; stopping"
+  fi
+fi
 
 true
 ```
@@ -2647,6 +2798,8 @@ printf '%s\n' "COUNT_TOTAL=$(( $(sed -n 's/^COUNT_P1=//p' <<<"$ROUTED") + $(sed 
    `templates/resolution-comment.md`. This is what collapses the two-actor flow (reviewer raises →
    author resolves) into a single self-review action. Skip ONLY when there were zero findings (an
    approve-style self-review with an empty `FINDINGS:[]` — nothing to resolve).
+
+   In factory mode (`FACTORY_MODE=on` above) the marker is written for every review, with zero findings too: the engine requires `out/resolution-marker.md` and posts it, so a resolution marker with an older `ESCALATED` never stays the latest one the merge gate reads. With zero findings the body is `<!-- FLOW_RESOLUTION_CYCLE:<MARKER_CYCLE> RESOLVED:[] ESCALATED:[] DISPUTED:[] -->`, with `CYCLE_NUMBER` the `MARKER_CYCLE` of review-context.env, written by the block below.
 
    - `RESOLVED:[...]` — every finding ID that fix-forward fixed in-PR (the common case: all of them).
    - `ESCALATED:[...]` — any finding that could NOT be fixed in-PR and was escalated with the

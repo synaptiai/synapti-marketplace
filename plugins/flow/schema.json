@@ -353,6 +353,24 @@
           ],
           "default": "off",
           "description": "Audit each consolidated P1/P2 finding with the finding-critic agent before it reaches the review body: the critic answers AGREE, DISAGREE_EVIDENCE with a file:line citation, or DISAGREE_CONCERN, and the originating reviewer must cite code or drop the finding. A string rather than a boolean so a third mode can be added without changing the type of an existing setting, and so \"true\" is rejected rather than coerced. Default off: the pass costs one critic call plus at most five re-pass calls per review, and whether it earns them is what the review-precision eval (references/review-precision-eval.md) measures. Path B only; Path A's challenge round is unchanged."
+        },
+        "routing": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The models a factory review runs on, by the route's risk level (#359). Read in factory mode from the user settings file and this default only, never from a repository's settings files or a job's clone, since only you may make a review lighter: bin/_flow_factory_tiers.py (review_routing). A value outside the five model names is replaced by this default with a warning; a user settings file that cannot be read gives every level the strongest model.",
+          "properties": {
+            "models": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "The model of every reviewer dispatch, by the route's risk level: low when the diff and spec risk are both normal and no diff category is a hit or unavailable, high when the diff risk is high or unknown or the spec risk is anything but normal (a missing one included), medium otherwise. A later review in the same round never takes a lower level than the round's latest route.",
+              "properties": {
+                "low": { "enum": ["haiku", "sonnet", "opus", "fable", "inherit"], "default": "haiku", "description": "The model of a low-risk factory review." },
+                "medium": { "enum": ["haiku", "sonnet", "opus", "fable", "inherit"], "default": "sonnet", "description": "The model of a medium-risk factory review." },
+                "high": { "enum": ["haiku", "sonnet", "opus", "fable", "inherit"], "default": "opus", "description": "The model of a high-risk factory review." }
+              }
+            },
+            "strongest": { "enum": ["haiku", "sonnet", "opus", "fable", "inherit"], "default": "opus", "description": "The model of the security reviewer's two dispatches, which run when the auth or dependency category is a hit or unavailable, when the intake names the security surface, or when the round's latest route already ran the security reviewer twice; and of every level when the user settings file cannot be read." }
+          }
         }
       }
     },
@@ -783,7 +801,7 @@
         "factory": {
           "type": "object",
           "additionalProperties": false,
-          "description": "The factory engine (bin/flow-factory.sh): jobs that take labelled issues through the stages of references/factory-transitions.json. Every key except bootstrap.*, gate.* and protectedPaths is read from the user's settings or this plugin's defaults only (cascade-resolve.sh --no-repo-settings), so a repository's own settings cannot set any of them. bootstrap.*, gate.* and protectedPaths are read from the repository's .claude/settings.flow.json at the job's base ref and from the user's settings, never from the local settings file or the job's branch.",
+          "description": "The factory engine (bin/flow-factory.sh): jobs that take labelled issues through the stages of references/factory-transitions.json. Every key except bootstrap.*, gate.*, protectedPaths and authPaths is read from the user's settings or this plugin's defaults only (cascade-resolve.sh --no-repo-settings), so a repository's own settings cannot set any of them. bootstrap.*, gate.*, protectedPaths and authPaths are read from the repository's .claude/settings.flow.json at the job's base ref and from the user's settings, never from the local settings file or the job's branch.",
           "properties": {
             "enabled": {
               "type": "boolean",
@@ -1009,6 +1027,12 @@
               "items": { "type": "string" },
               "default": [],
               "description": "Globs of repository paths a job's branch may not add, change, rename or delete, added to the plugin's own protected list (the union of the base branch's list and the user's). An entry that is empty, starts with / or ./, ends with /, holds a . or .. path segment, a comma, white space or a parenthesis, or starts with - makes the gate settings unreadable, and the engine then stops before any launch or push of the job."
+            },
+            "authPaths": {
+              "type": "array",
+              "items": { "type": "string" },
+              "default": [],
+              "description": "Globs of repository paths, in protectedPaths' dialect, that count as auth code when the factory routes a review: a change to one is an auth category hit, which sends the security reviewer twice on the strongest model. Read as protectedPaths is, from the repository's .claude/settings.flow.json at the base commit and from the user's settings, the two lists joined; an entry protectedPaths would refuse makes the gate settings unreadable."
             },
             "worker": {
               "type": "object",

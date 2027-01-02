@@ -368,8 +368,9 @@ e2e_expect_line "effects classified: 233 of 233"
 e2e_expect_line "registry size=233 not in table=0"
 e2e_expect_line "kinds=deferred,handled"
 # No text is left in phase 1b (plan B13 step 2), nor in 1c (plan 1c B15:
-# the person item texts were its last), nor in 1d (plan W3-2 step 1).
-e2e_expect_line "phases=1f,1g,2"
+# the person item texts were its last), nor in 1d (plan W3-2 step 1), nor
+# in 1f (plan 1f W6-1: row 22's text was its last).
+e2e_expect_line "phases=1g,2"
 e2e_expect_line "launching rows=66,66b,66bp,66i,66m,66p"
 e2e_expect_line "teleport: FACTORY_REFUSED=table_unreadable"
 e2e_expect_line "problem: row 21 effect not classified: teleport the job"
@@ -377,7 +378,7 @@ e2e_expect_line "problem: row 21 effect not classified: teleport the job"
 _flow_test_begin "factory table: outside the seam, a pair that reads an unbuilt fact is Blocked (TB8)"
 fe_new tb8-fence
 e2e_repo main
-e2e_describe "build, launch_due with no seam: Blocked on the first unbuilt fact in sorted order of the facts the pair reads, computed here from the table and the 1a, 1b, 1c, 1d and 1e built lists, not from the evaluator"
+e2e_describe "build, launch_due with no seam: Blocked on the first unbuilt fact in sorted order of the facts the pair reads, computed here from the table and the 1a, 1b, 1c, 1d, 1e and 1f built lists, not from the evaluator"
 read -r -d '' TB_CODE <<'PY' || true
 BUILT_1A = {'probes_stale', 'group_gone', 'orphan_group_alive', 'attempts_exhausted', 'slot_free', 'slot_available',
             'tree_dirty', 'clone_config_changed', 'unvouched_session_action', 'build_started', 'blocked_before_spec',
@@ -396,7 +397,10 @@ BUILT_1D = {'spec_approval_required', 'spec_change_needs_approval', 'approval_ma
 # The six facts design-step E-19 builds in 1e (E-08, E-10).
 BUILT_1E = {'protected_change', 'gate_commands_missing', 'gate_pass', 'diff_risk_needs_approval', 'gate_at_head',
             'prelaunch_protected_failed'}
-BUILT_1A = BUILT_1A | BUILT_1B | BUILT_1C | BUILT_1D | BUILT_1E
+# The six facts #359 design-step F-02 builds in 1f (F-14, F-16).
+BUILT_1F = {'valid_review_at_head', 'ledger_passes', 'marker_agreement', 'escalated', 'unresolved_findings',
+            'head_moved'}
+BUILT_1A = BUILT_1A | BUILT_1B | BUILT_1C | BUILT_1D | BUILT_1E | BUILT_1F
 c = checker('build')
 state, event = 'build', 'launch_due'
 rows = [r for r in DATA['rows'] if state in r['from'] and r['event'] == event]

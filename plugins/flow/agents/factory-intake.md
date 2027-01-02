@@ -28,7 +28,7 @@ Return only the JSON object the schema asks for, with every field:
 
 - `decision`: `ACCEPT`, `NEEDS_INFO` or `REJECT`.
 - `risk`: one short line on what could go wrong if the change is made as asked.
-- `surfaces`: the parts of the code or product the change touches, as short names.
+- `surfaces`: the parts of the code or product the change touches, as short names. Include `ui` when the change touches a user interface, and `security` when it touches authentication, permissions, secrets or dependencies.
 - `scope`: one or two sentences on what the change does and does not include.
 - `proposed_criteria`: for ACCEPT, at least one; otherwise an empty list.
 - `questions`: for NEEDS_INFO, at least one; otherwise an empty list.

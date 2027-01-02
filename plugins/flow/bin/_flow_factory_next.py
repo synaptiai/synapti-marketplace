@@ -110,6 +110,8 @@ import _flow_factory_tiers as ftiers
 import _flow_factory_github as fgithub
 import _flow_factory_intake as fintake
 import _flow_factory_spec as fspec
+import _flow_factory_markers as fmarkers
+import _flow_factory_categories as fcat
 # Through the module, never a from-import: the test entry point wraps
 # choose and choose_creation on the module.
 import _flow_factory_table as ftable
@@ -162,6 +164,9 @@ GATE_RUN_MARGIN_SECONDS = 600
 # The most changed paths row 23b's notice lists (design-step E-11).
 GATE_NOTICE_FILES = 50
 # The 1b caller handlers next runs in JobPass.apply (plan B13 table, B14 step 7).
+# The worker stages whose launch writes in/ files of its own (#359
+# design-step F-05 launch, F-06, F-07).
+LAUNCH_FILE_STAGES = ("review", "rework")
 CALLER_1B = ("pr_close", "answer", "notice", "refuse_note", "issue_md", "intake_record", "hold_intent", "write")
 # The 1c caller handlers (plan 1c B7 step 4; B13, B14 and B15 add theirs).
 CALLER_1C = ("prepare_reuse", "prepared", "rebootstrap",
@@ -183,10 +188,20 @@ GATE_RESULTS = ("pass", "fail", "protected", "gate_commands_missing")
 # The 1e push and PR handlers (design-step E-12, E-15), run last, after the
 # handlers that only record outbox items, since a push cannot be undone.
 CALLER_1E_PUSH = ("push", "pr_write", "pr_record", "push_check")
+# The stages whose stage_succeeded makes the stage's writes (#359 design-step
+# F-12), and the rows that never make them (40 holds one, 21f refuses the
+# push).
+STAGE_WRITE_STATES = ("review", "rework", "resolve")
+STAGE_WRITE_SKIP_ROWS = ("40", "21f")
+# The write kinds of the stage's writes, the outbox kind each is posted as,
+# and the ledger kind of a marker (design-step F-11, F-13).
+MARKER_WRITE = {"review marker": ("pr_review", "review"), "resolution marker": ("pr_comment", "resolution")}
+MARKER_KEY = ("issueUpdate",)
 # The first words of the StageFails details (design-step E-12, E-15): the
 # only stage_failed records whose args.replaces the pending reader honours.
 STAGE_FAILS_DETAILS = ("push_rejected", "push_failed", "push_head_not_stage_head", "pr_adopt_refused",
-                       "pr_head_mismatch", "pr_md_invalid", "pr_write_refused")
+                       "pr_head_mismatch", "pr_md_invalid", "pr_write_refused", "marker_write_refused",
+                       "marker_adopt_refused", "marker_body_invalid", "marker_too_large", "marker_read_failed")
 # The pending events that carry a run's result: the stage events, the
 # judges' (judge_*) and a park the launcher decided (plan 1c B13 step 3).
 RESULT_EVENTS = STAGE_EVENTS + ("worker_parked",)
@@ -373,6 +388,17 @@ def label_name(name):
     return v if isinstance(v, str) and v else LABEL_DEFAULTS[name]
 
 
+def _pos_pr(pr):
+    """A PR number: an int of 1 or more, never a bool."""
+    return isinstance(pr, int) and not isinstance(pr, bool) and pr >= 1
+
+
+def _pr_and_head(job):
+    """Whether the job names its PR and a head commit: the launch writers
+    and row 22's writer read both (#359 design-step F-06)."""
+    return _pos_pr(job.get("pr")) and fgit._hex_sha(job.get("head_sha"))
+
+
 def _me():
     pid = os.getpid()
     return {"pid": pid, "start": fcaller.lstart(pid) or "", "ancestry": [pid, os.getppid()]}
@@ -443,6 +469,18 @@ class Pass:
         # wait's read-only sync (plan 1c B16): the labelled open issues with
         # no open job for which creation row 1 would win.
         self.wake_issues = []
+        # The marker trust list of this pass (#359 design-step F-15): None
+        # until resolved, then ("ok", answer) or ("failed", TrustUnavailable);
+        # a budget skip is never kept.
+        self._trust = None
+        # The jobs whose MARKER_READ_FAILED line the marker_agreement fact
+        # printed in this pass, so JobPass.events does not print it again.
+        self.marker_printed = set()
+        # The sync's marker reads of each ready job with a PR (#359
+        # design-step F-24), kept in memory for this pass only:
+        # {n: {"comments": [...], "reviews": [...]}} or {n: {"failed": the
+        # MarkerReadFailed}}. A job the time budget left unread has no entry.
+        self.marker_reads = {}
 
     # the interactive executor (plan 1c B12) ----------------------------------
     def _exec_read(self, name, fn):
@@ -566,6 +604,58 @@ class Pass:
             self._login = login if isinstance(login, str) and login else None
         return self._login
 
+    # the marker trust list (#359 design-step F-15) ------------------------
+    def trust(self):
+        """merge's marker trust list (fmarkers.trust_list, the engine's one
+        caller), resolved at most once per pass under the pass's own
+        deadline. The answer, or the TrustUnavailable, is kept for the rest
+        of the pass; a TrustSkipped (a budget skip) is raised to this caller
+        only and never kept, so a later call tries again with what is then
+        left. Prints and writes nothing, so wait's read-only pass and the
+        sync's reads may call it."""
+        if self._trust is None:
+            try:
+                self._trust = ("ok", fmarkers.trust_list(self.paths, deadline=self.deadline))
+            except fmarkers.TrustUnavailable as e:
+                self._trust = ("failed", e)
+        kind, value = self._trust
+        if kind == "failed":
+            raise value
+        return value
+
+    def record_trust(self):
+        """The pass's trust lookup, recorded once, after phase C (only
+        next_pass calls it): on an answer the TRUST status line and one
+        TRUST_WARN line per warning, and F/trust-resolved.json written
+        atomically only when the install, the user file, the source or the
+        list differ from the file, so changed_at is when the answer last
+        changed; on a failure the WARN marker_trust_unavailable line and no
+        write. A pass that resolved nothing records nothing."""
+        if self._trust is None:
+            return
+        kind, value = self._trust
+        if kind == "failed":
+            self.status("other", f"WARN marker_trust_unavailable why={' '.join(str(value).split())}")
+            return
+
+        def shown(v):
+            return v if isinstance(v, str) and v else "none"
+
+        self.status("other", f"TRUST install={shown(value['install'])} user_settings={shown(value['user_settings'])} "
+                             f"source={shown(value['source'])}")
+        for w in value["warnings"]:
+            self.status("other", f"TRUST_WARN {w}")
+        rec = {k: value[k] for k in ("install", "user_settings", "source", "list")}
+        path = os.path.join(self.paths.fdir, "trust-resolved.json")
+        old = _read_json(path)
+        if isinstance(old, dict) and all(old.get(k) == v for k, v in rec.items()):
+            return
+        rec["changed_at"] = ff.utc_now()
+        try:
+            _atomic_write(path, json.dumps(rec, sort_keys=True, indent=2) + "\n")
+        except (JournalAtomicError, OSError) as e:
+            self.status("other", f"WARN trust_record_unwritable {' '.join(str(e).split())}")
+
     # sync ------------------------------------------------------------------
     def gh(self, args):
         """(ok, parsed JSON) of one gh call within the time left. The first
@@ -650,6 +740,9 @@ class Pass:
         else:
             complete = False
         complete = complete and issues_complete
+        # After the listing and create_jobs, so a slow marker read or trust
+        # block never costs them their time; nothing here changes complete.
+        self.read_ready_markers(repo)
         if not complete and self.sync_error:
             # A sync that ran out of time says nothing; one that GitHub
             # refused says why, every pass, until it completes.
@@ -660,6 +753,44 @@ class Pass:
                 state = jobs.read_state(self.paths)
                 state["last_sync_at"] = ff.utc_now()
                 jobs.write_state(self.paths, state)
+
+    def read_ready_markers(self, repo):
+        """The marker reads of the sync (#359 design-step F-24): for each job
+        in ready with a PR, both marker lists read with read_markers under
+        the pass's deadline, while enough() holds, and kept in marker_reads;
+        the trust list resolved once before them (Pass.trust()), only when
+        such a job exists. A budget skip of the trust lookup or of a job's
+        read keeps nothing for the jobs it leaves, so they get no fingerprint
+        in this pass; a failure is kept. Prints and writes nothing."""
+        ready = [(n, job["pr"]) for n, job in self.scanned
+                 if isinstance(job, dict) and job.get("state") == "ready" and _pos_pr(job.get("pr"))]
+        if not ready:
+            return
+        try:
+            self.trust()
+        except fmarkers.TrustSkipped:
+            return
+        except fmarkers.TrustUnavailable:
+            # Kept by Pass.trust(): the fingerprints read it as unreadable.
+            pass
+        gh = ff.which_real("gh")
+        for n, pr in ready:
+            if not self.enough():
+                return
+            try:
+                comments, reviews = fmarkers.read_markers(gh, repo, pr, self.paths.main, self.deadline)
+            except fmarkers.MarkerReadSkipped:
+                return
+            except fmarkers.MarkerReadFailed as e:
+                self.marker_reads[n] = {"failed": e}
+                continue
+            self.marker_reads[n] = {"comments": comments, "reviews": reviews}
+
+    def markers_read(self, n):
+        """Whether the sync read job n's marker lists and the pass resolved
+        its trust list, both without a failure (wait's test, F-24)."""
+        read = self.marker_reads.get(n)
+        return read is not None and "failed" not in read and self._trust is not None and self._trust[0] == "ok"
 
     def read_issues(self, repo):
         """B4's reads for every non-terminal job, kept in self.issue_sync.
@@ -833,12 +964,27 @@ class Pass:
                                                   "pass": self.pass_id})
 
     def _archive(self, n, old):
-        """Move the terminal job's job.json, events.jsonl and pending/ into
-        J/archive/j<seq>/ before a new job of the issue is written."""
+        """Move the terminal job's own files into J/archive/j<seq>/ before a
+        new job of the issue is written: each J/round-<k>/ (its ledger, gate
+        records, route.env and feedback files), J/review/, J/in-copies/,
+        stage-start-head and answers.json, then job.json, events.jsonl and
+        pending/. A stage-start-head left in J would let the new job's checks
+        start from the old job's start commit, and an answers.json left in J
+        would put the old job's needs-info answers into the new job's spec
+        input. The readers of the round
+        folders (ledger_entries, the gate record lookup, route.env,
+        _marker_cover, rebuild's lost ledgers) read every round-<k> of J
+        with no job key, so a round left behind would be read as the new
+        job's. The round folders go before job.json: a creation that stops
+        part way keeps job.json in J, so the next one archives the rest. A
+        name already in the archive folder is left where it is."""
         jdir = jobs.job_dir(self.paths, n)
         dest = os.path.join(jdir, "archive", f"j{self._key_seq(old.get('key')) or 1}")
         jobs._ensure(self.paths, dest)
-        for name in ("job.json", "events.jsonl", "pending"):
+        rounds = sorted((m.group(0) for m in map(fmarkers._ROUND.fullmatch, os.listdir(jdir)) if m),
+                        key=lambda name: int(name[len("round-"):]))
+        for name in rounds + ["review", "in-copies", "stage-start-head", "answers.json",
+                              "job.json", "events.jsonl", "pending"]:
             src = os.path.join(jdir, name)
             if os.path.lexists(src) and not os.path.lexists(os.path.join(dest, name)):
                 os.rename(src, os.path.join(dest, name))
@@ -1470,6 +1616,10 @@ class JobPass:
         # The id of the intent whose held result replay() is deciding now
         # (design-step E-16), else None.
         self.replaying = None
+        # The review count of the review result being decided, (directive id,
+        # count), and the last marker agreement read (#359 F-14, F-16).
+        self._review_count = None
+        self.marker_result = None
 
     # facts -------------------------------------------------------------
     def clone_facts(self):
@@ -1642,7 +1792,9 @@ class JobPass:
     def confirm_writes(self, writes):
         """Context.confirm_writes: B7's confirm keys of the winner's writes,
         through the job's tier memo. A confirmed intent behind a linked
-        J/outbox covers no write kind. The push credit (design-step E-16)
+        J/outbox covers no write kind; the marker kinds made for the
+        decided result's directive (ctx.args) are covered (design-step
+        F-17). The push credit (design-step E-16)
         compares with the commit this decision would push: the H
         Context.prepush kept, or, when it did not run (a seam gave
         prepush_fails), main_view's H read here only when push is among the
@@ -1657,7 +1809,8 @@ class JobPass:
                     push_sha = self.push_sha()
                 except (fgit.GitFailed, fgit.CloneConfigChanged, Refused, OSError, ValueError):
                     push_sha = None
-        return ftiers.confirm_writes(list(writes), job, self.tiers(), fdir=self.paths.fdir, push_sha=push_sha)
+        return ftiers.confirm_writes(list(writes), job, self.tiers(), fdir=self.paths.fdir, push_sha=push_sha,
+                                     directive=self.ctx_args.get("directive"))
 
     def issue_facts(self):
         entry = self.p.issue_sync.get(self.n)
@@ -1833,6 +1986,13 @@ class JobPass:
             "diff_risk_needs_approval": self.spec_fact("diff_risk_needs_approval",
                                                        lambda: self.diff_risk_needs_approval(result)),
             "gate_at_head": self.spec_fact("gate_at_head", self.gate_at_head),
+            "valid_review_at_head": self.fact_1f("valid_review_at_head", lambda: self.review_valid(args, result)),
+            "ledger_passes": self.fact_1f("ledger_passes", lambda: self.ledger_passes(args, result)),
+            "escalated": self.fact_1f("escalated", lambda: bool(self.review_count(args)["escalated"])),
+            "unresolved_findings": self.fact_1f("unresolved_findings",
+                                                lambda: bool(self.review_count(args)["unresolved"])),
+            "head_moved": self.fact_1f("head_moved", lambda: self.head_moved(result)),
+            "marker_agreement": self.fact_1f("marker_agreement", self.marker_agreement),
         })
 
     # 1e facts (design-step E-08, E-10, E-13) ------------------------------------
@@ -1932,6 +2092,278 @@ class JobPass:
         branch = self.job.get("branch")
         remote = fgit._commit_in(self.paths.fdir, self.paths.main, f"refs/remotes/origin/{branch}")
         return remote == h and self.p.pr_heads.get(self.n) == h
+
+    # 1f facts (#359 design-step F-14, F-16) -----------------------------------
+    def fact_1f(self, name, fn):
+        """A 1f fact's callable. A value that cannot be read is not guessed:
+        the decision fails (FactFailed), its event waits, and one status line
+        names the fact; a FactFailed the fact raised itself (a budget skip, a
+        ready read failure it already reported) passes with no line. A
+        StageFails (a body check_bodies refuses, a sync read that failed)
+        passes to decide with the fact's name."""
+        def f():
+            try:
+                return fn()
+            except FactFailed:
+                raise
+            except ff.StageFails as e:
+                e.fact = name
+                raise
+            except (fgit.GitFailed, fgit.CloneConfigChanged, Refused, OSError, ValueError) as e:
+                self.p.status("blocked", f"FACT_UNAVAILABLE job={self.key} fact={name} {' '.join(str(e).split())}")
+                raise FactFailed(str(e)) from e
+        return f
+
+    def fact_round(self):
+        r = self.job.get("round")
+        return r if isinstance(r, int) and not isinstance(r, bool) else 0
+
+    def gate_record_at(self, head):
+        """The gate record at head kept in the round folders: the file
+        J/round-<k>/gate-<head>.json of the highest round k that holds one
+        (one head can be gated in two rounds), or None. Never job.gate. A
+        file there that does not read as an object raises ValueError."""
+        if not fgit._hex_sha(head):
+            return None
+        try:
+            names = os.listdir(self.jdir)
+        except FileNotFoundError:
+            return None
+        rounds = sorted((int(m.group(1)) for m in map(re.compile(r"round-(0|[1-9][0-9]*)").fullmatch, names) if m),
+                        reverse=True)
+        for k in rounds:
+            path = os.path.join(self.jdir, f"round-{k}", f"gate-{head}.json")
+            if not os.path.lexists(path):
+                continue
+            rec = _read_json(path)
+            if not isinstance(rec, dict):
+                raise ValueError(f"gate_record_unreadable round-{k}")
+            return rec
+        return None
+
+    def ledger(self):
+        try:
+            return fmarkers.ledger_entries(self.paths, self.job)
+        except fmarkers.LedgerUnreadable as e:
+            self.p.status("blocked", f"FACT_UNAVAILABLE job={self.key} fact=ledger {' '.join(str(e).split())}")
+            raise FactFailed(str(e)) from e
+
+    def review_route(self):
+        """The route the review being decided ran under: J/round-<k>/route.env
+        of its launch, k the job's round, with the six keys a ledger review
+        entry records (design-step F-13). None of it is guessed: no file is
+        StageFails marker_body_invalid route_missing."""
+        import _flow_factory_launch as flaunch
+        env = flaunch.read_env_file(os.path.join(self.jdir, f"round-{self.fact_round()}", "route.env"))
+        if env is None:
+            raise ff.StageFails("marker_body_invalid route_missing")
+        runs = env.get("SECURITY_RUNS")
+        return {"risk": env.get("ROUTE_RISK"), "security_runs": int(runs) if runs in ("1", "2") else None,
+                "integration": env.get("INTEGRATION") == "on", "critic": env.get("CRITIC") == "on",
+                "head": env.get("ROUTE_HEAD"), "basis": env.get("ROUTE_BASIS")}
+
+    def review_count(self, args):
+        """merge's count of the two bodies the review being decided would post
+        after line 1, as check_bodies assembles them from the engine copies
+        under J/review/<directive id>/ (the cycle marker taken out of the
+        worker text, the tokens in prose broken, the canonical cycle line
+        appended), never of the raw copies. No copies is StageFails
+        marker_body_invalid copies_missing; a body check_bodies refuses
+        raises its own StageFails."""
+        did = (args or {}).get("directive")
+        if self._review_count is not None and self._review_count[0] == did:
+            return self._review_count[1]
+        import _flow_factory_launch as flaunch
+        texts = {}
+        for name in ("review-body.md", "resolution-marker.md"):
+            path = os.path.join(flaunch.review_copy_dir(self.paths, self.n, did), name) if isinstance(did, str) \
+                and did else None
+            if path is None or not os.path.lexists(path):
+                raise ff.StageFails("marker_body_invalid copies_missing")
+            try:
+                texts[name] = _read_with_no_follow(path)
+            except (JournalAtomicError, UnicodeDecodeError):
+                raise ff.StageFails("marker_body_invalid copies_unreadable")
+        try:
+            rev = fmarkers.parse_cycle(texts["review-body.md"], "review")
+            res = fmarkers.parse_cycle(texts["resolution-marker.md"], "resolution")
+        except fmarkers.CycleInvalid as e:
+            raise ff.StageFails(f"marker_body_invalid {e}")
+        bodies = fmarkers.check_bodies(review=(texts["review-body.md"], fmarkers.cycle_line(rev)),
+                                       resolution=(texts["resolution-marker.md"], fmarkers.cycle_line(res)))
+        count = fmarkers.merge_count(bodies["review"], bodies["resolution"])
+        self._review_count = (did, count)
+        return count
+
+    def heavy_enough(self, have, record):
+        """F-14 (c): the route a review ran under is at least as heavy, on
+        every axis, as the route computed from the gate record at H (a
+        record with no usable categories gives the heaviest route, F-05)."""
+        import _flow_factory_categories as fcat
+        need = fcat.route(self.job, record, ftiers.review_routing(self.paths), None)
+        if not isinstance(have, dict) or have.get("risk") not in fcat.LEVELS:
+            return False
+        runs = have.get("security_runs")
+        return fcat.LEVELS.index(have["risk"]) >= fcat.LEVELS.index(need["risk"]) \
+            and isinstance(runs, int) and runs >= need["security_runs"] \
+            and (have.get("integration") is True or not need["integration"]) \
+            and (have.get("critic") is True or not need["critic"])
+
+    def review_valid(self, args, result):
+        """T:facts.valid_review_at_head (F-14): (a) the latest engine-posted
+        review entry has the job's round (null read as 0) and head_end H;
+        (b) the latest ledger entry is not a resolution a rework stage posted
+        after it; (c) a gate record at H exists and the entry's route is at
+        least as heavy on every axis as the route computed from it; no
+        record makes (c) false, never an error. H and the record per state:
+        in gate the gate result being decided and its own record
+        (gate_record), in review the result's head with the review's own
+        entries as if posted, elsewhere job.head_sha; in review and
+        elsewhere the record is gate_record_at(H)."""
+        state = self.job.get("state")
+        if state == "review":
+            head = self.result_head(result)
+            review = {"kind": "review", "round": self.fact_round(), "head_end": head, "route": self.review_route()}
+            entries = [review, {"kind": "resolution", "stage": "review"}]
+            record = self.gate_record_at(head)
+        else:
+            entries = self.ledger()
+            review, _ = fmarkers.latest_pair(entries)
+            if state == "gate":
+                record = self.gate_record(result)
+                head = record.get("head_sha")
+            else:
+                head = self.job.get("head_sha")
+                record = self.gate_record_at(head)
+        if review is None or review.get("round") != self.fact_round() or not fgit._hex_sha(head) \
+                or review.get("head_end") != head:
+            return False
+        # (b): the latest entry, when it is not the review itself, comes after
+        # it; a rework resolution there ends the review's validity.
+        last = entries[-1]
+        if last is not review and last.get("kind") == "resolution" and last.get("stage") == "rework":
+            return False
+        if record is None:
+            return False
+        return self.heavy_enough(review.get("route"), record)
+
+    def ledger_passes(self, args, result):
+        """T:facts.ledger_passes (F-14): the review is valid at H, and merge's
+        count of the latest pair gives no unresolved id and an empty
+        ESCALATED. In review the count is of the bodies the review would
+        post (review_count); in every other state of the stored lists of
+        latest_pair's two ledger entries (findings with its repeats,
+        resolved, escalated), with no GitHub read."""
+        if not self.review_valid(args, result):
+            return False
+        if self.job.get("state") == "review":
+            c = self.review_count(args)
+            return not c["unresolved"] and not c["escalated"]
+        review, resolution = fmarkers.latest_pair(self.ledger())
+        findings = [x for x in review.get("findings") or [] if isinstance(x, str) and x]
+        resolved = [x for x in (resolution or {}).get("resolved") or [] if isinstance(x, str) and x]
+        escalated = [x for x in (resolution or {}).get("escalated") or [] if isinstance(x, str) and x]
+        left = {}
+        for x in resolved:
+            left[x] = left.get(x, 0) + 1
+        unresolved = []
+        for x in findings:
+            if left.get(x, 0) > 0:
+                left[x] -= 1
+            else:
+                unresolved.append(x)
+        return not unresolved and not escalated
+
+    def head_moved(self, result):
+        """T:facts.head_moved (F-14): the result's head differs from the head
+        J/stage-start-head records for the job's stage."""
+        import _flow_factory_launch as flaunch
+        start = flaunch.read_stage_start(self.paths, self.n, self.job.get("state"))
+        if start is None:
+            raise ValueError("stage_start_head_missing")
+        return self.result_head(result) != start
+
+    def marker_agreement(self):
+        """T:facts.marker_agreement (F-16): the job's PR markers, the read the
+        pass's sync kept for it (F-24) or else one read_markers call with no
+        deadline, and the trust list from
+        Pass.trust(), judged by fmarkers.agreement. A budget skip (of either
+        read) is FactFailed with nothing written. A read failure: in sync
+        StageFails marker_read_failed <why>, so the stored result fails; in
+        ready FactFailed, the MARKER_READ_FAILED line, and a
+        marker_read_failed event line unless the job's latest marker read
+        line is one already (its since kept); never disagreement. A ready
+        read where both worked appends marker_read_ok after a failure."""
+        state = self.job.get("state")
+        pr = self.job.get("pr")
+        try:
+            trust = self.p.trust()
+            if not isinstance(pr, int) or isinstance(pr, bool) or pr < 1:
+                raise fmarkers.MarkerReadFailed("no_pr")
+            read = self.p.marker_reads.get(self.n)
+            if read is not None and "failed" in read:
+                raise read["failed"]
+            if read is not None:
+                comments, reviews = read["comments"], read["reviews"]
+            else:
+                # No read the sync kept: the fact's own, each call under the
+                # github module's own limit, as its other reads.
+                repo = self.p.repo()
+                if not repo:
+                    raise fmarkers.MarkerReadFailed("repo_unknown")
+                comments, reviews = fmarkers.read_markers(ff.which_real("gh"), repo, pr, self.paths.main, None)
+        except (fmarkers.TrustSkipped, fmarkers.MarkerReadSkipped) as e:
+            raise FactFailed(f"marker read left for the time budget ({e})")
+        except (fmarkers.TrustUnavailable, fmarkers.MarkerReadFailed) as e:
+            why = " ".join(str(e).split()) or type(e).__name__
+            if state == "sync":
+                raise ff.StageFails(f"marker_read_failed {why}")
+            if state == "ready":
+                self.marker_read_failed(why)
+            raise FactFailed(why)
+        try:
+            a = fmarkers.agreement(self.paths, self.job, comments, reviews, trust["list"])
+        except fmarkers.LedgerUnreadable as e:
+            self.p.status("blocked", f"FACT_UNAVAILABLE job={self.key} fact=ledger {' '.join(str(e).split())}")
+            raise FactFailed(str(e)) from e
+        if state == "ready":
+            self.marker_read_ok()
+        self.marker_result = a
+        return bool(a["agree"])
+
+    def marker_read_line(self):
+        return fmarkers.marker_read_state(fmarkers.read_events(self.paths, self.n))
+
+    def marker_read_failed(self, why):
+        """A ready job's failed marker read: the MARKER_READ_FAILED line with
+        the since of the job's latest marker read line when that is a
+        marker_read_failed line, else a new such line with since now."""
+        cur = self.marker_read_line()
+        if isinstance(cur, dict) and cur.get("type") == "marker_read_failed" and isinstance(cur.get("since"), str):
+            since = cur["since"]
+        else:
+            since = ff.utc_now()
+            jobs.append_event(self.paths, self.n, {"type": "marker_read_failed", "job": self.key,
+                                                   "pass": self.p.pass_id, "why": why, "since": since})
+        self.p.status("other", f"MARKER_READ_FAILED job={self.key} since={since} why={why}")
+        self.p.marker_printed.add(self.n)
+
+    def marker_read_ok(self):
+        cur = self.marker_read_line()
+        if isinstance(cur, dict) and cur.get("type") == "marker_read_failed":
+            jobs.append_event(self.paths, self.n, {"type": "marker_read_ok", "job": self.key,
+                                                   "pass": self.p.pass_id})
+
+    def marker_wait_line(self):
+        """Phase B's last step for the job (F-16, Q6 "on each pass"): while
+        the job is in ready and its latest marker read line is
+        marker_read_failed, the MARKER_READ_FAILED line from that line,
+        unless the fact printed it in this pass. A local read only."""
+        if self.job.get("state") != "ready" or self.n in self.p.marker_printed:
+            return
+        cur = self.marker_read_line()
+        if isinstance(cur, dict) and cur.get("type") == "marker_read_failed":
+            self.p.status("other", f"MARKER_READ_FAILED job={self.key} since={cur.get('since')} why={cur.get('why')}")
 
     # 1d spec facts (design-step D-07, D-17, D-18, D-34) ----------------------
     def spec_fact(self, name, fn):
@@ -2060,6 +2492,9 @@ class JobPass:
         state = self.job["state"]
         # H is kept for one decision only (design-step E-16).
         self.push_head = None
+        # So is the marker_agreement result the foreign-marker step reads
+        # (#359 plan W5-1).
+        self.marker_result = None
         # Rows 41 and 41k hand two effect texts to the write handler; the
         # held write runs once per decision.
         self.wrote = False
@@ -2075,6 +2510,13 @@ class JobPass:
         except FactFailed:
             self.failed = True
             return "failed"
+        except ff.StageFails as e:
+            # A fact found the stage result being decided unusable (#359
+            # design-step F-14, F-16: a body check_bodies refuses, a marker
+            # read that failed in sync): no row applies and the result is
+            # replaced by a failed one, as an effect's StageFails is.
+            return self.replace_result(event, ctx, " ".join(str(e).split()),
+                                       f"fact={getattr(e, 'fact', None) or 'none'}")
         if isinstance(d, ftable.Blocked):
             if (state, event) not in self.blocked:
                 self.blocked.add((state, event))
@@ -2237,9 +2679,11 @@ class JobPass:
             raise Refused("engine_login_unknown")
         return login
 
-    def record(self, new, row, kind, argv, body, key, blocking, ref=None, state=None):
+    def record(self, new, row, kind, argv, body, key, blocking, ref=None, state=None, directive=None,
+               marker_kind=None, rest=None):
         return fgithub.record_job_intent(self.paths, new, row, kind, argv, body, list(key), blocking, ref=ref,
-                                         state=state, repo=self.repo())
+                                         state=state, repo=self.repo(), directive=directive,
+                                         marker_kind=marker_kind, rest=rest)
 
     def caller_effects(self, d, ctx, new, line, to_run):
         """Run the 1b caller handlers of the decision on new, under the job
@@ -2335,6 +2779,9 @@ class JobPass:
         self.spec_effects(d, ctx, new, fields, names)
         self.gate_effects(d, ctx, new, fields, names)
         self.push_effects(d, ctx, new, fields, names)
+        self.stage_writes(d, ctx, new, names)
+        if "review_context" in names:
+            self.review_context(new)
         if "confirm_item" in names:
             # After the handlers: row 40's hold_intent records the intent.
             pi = new.get("pending_intent")
@@ -2349,6 +2796,30 @@ class JobPass:
             self.drop_intent(new, old_pi.get("id"))
         if labels_line is not None:
             jobs.append_event(self.paths, self.n, labels_line)
+        # Last, after every step that can raise: a line appended before a
+        # failed step would stay with no transition and be appended again.
+        self.foreign_markers(d)
+
+    def foreign_markers(self, d):
+        """Rows 31b and 38 (#359 design-step F-16): for a decision whose
+        effects hold reason marker_disagreement and whose marker_agreement
+        result disagrees, one foreign_markers line naming, per kind, null
+        when it agrees, else the item _kind_agreement names and the reason.
+        The one writer of the line; never the reason job handler, which
+        rebuild runs again."""
+        a = self.marker_result
+        if "reason marker_disagreement" not in d.effects or not isinstance(a, dict) or a.get("agree"):
+            return
+
+        def kind(k):
+            r = a.get(k) if isinstance(a.get(k), dict) else {}
+            if r.get("agree"):
+                return None
+            return {"id": r.get("id"), "login": r.get("login"), "association": r.get("association"),
+                    "reason": r.get("reason")}
+        jobs.append_event(self.paths, self.n, {"type": "foreign_markers", "job": self.key, "time": ff.utc_now(),
+                                               "pass": self.p.pass_id, "review": kind("review"),
+                                               "resolution": kind("resolution")})
 
     # 1d spec handlers (design-step D-07, D-12, D-17, D-18, D-19, D-29, D-34)
     def spec_effects(self, d, ctx, new, fields, names):
@@ -2785,15 +3256,20 @@ class JobPass:
 
     def effect_hold(self, d, ctx, new, fields):
         """Row 40: one blocking write of the row that would have applied, as
-        the pending intent, and the held event (plan 2.2, design-step E-16).
-        When that row has the push effect (rows 21, 30 and 34) and the push
-        credit does not cover H, the push is held, whatever tiers.push
+        the pending intent, and the held event (plan 2.2, design-step E-16,
+        F-17). When that row has the push effect (rows 21, 30 and 34) or
+        lists push in its writes (rows 20b and 26-29r) and the push credit
+        does not cover H, the push is held first, whatever tiers.push
         resolves to, after H is compared with the head of the stage result
-        being decided (push_head_not_stage_head). Otherwise the first
-        confirm-tier write not covered: prepare's assignment and in-progress
-        label, or row 21's PR create or edit. Any other write kind (a push
-        a row lists in writes without the push effect, a review or
-        resolution marker, replies) keeps intent_kind_not_built."""
+        being decided (push_head_not_stage_head): a marker released before
+        the push would name a head the remote lacks. Otherwise the first
+        confirm-tier write not covered, in the row's write order:
+        prepare's assignment and in-progress label, row 21's PR create or
+        edit, the review or resolution marker, or the first listed reply
+        not sent yet (hold_marker, built as the stage's writes build it).
+        The marker kinds made for the result's directive are covered
+        (ftiers._covered). Any other write kind (the ready mark, the undo
+        of ready) keeps intent_kind_not_built."""
         facts = dict(d.facts, **{ftable.BWC: False})
         under = ftable._decide(self.p.table, d.state, d.event, facts)
         writes = list(under.writes) if isinstance(under, ftable.Winner) else []
@@ -2802,7 +3278,7 @@ class JobPass:
                 "facts": dict(ctx.facts or {})}
         refused = Refused(f"intent_kind_not_built writes={','.join(writes) or 'none'}")
         h = None
-        if "push" in effects:
+        if "push" in effects or "push" in writes:
             # H is needed for the held push's sha; one that cannot be read
             # fails the decision as an effect failure.
             h = self.push_sha()
@@ -2810,7 +3286,7 @@ class JobPass:
             if stage_head != h:
                 raise ff.StageFails(f"push_head_not_stage_head {h[:12]} {stage_head[:12]}")
         job = dict(self.job, confirmed_intent=None) if self.outbox_linked() else self.job
-        covered = ftiers._covered(job, self.paths.fdir, push_sha=h)
+        covered = ftiers._covered(job, self.paths.fdir, push_sha=h, directive=(ctx.args or {}).get("directive"))
         if h is not None and "push" not in covered:
             pi = self.hold_push(new, h)
         else:
@@ -2833,6 +3309,8 @@ class JobPass:
                 kind, argv, key = self.pr_literal(new, title)
                 iid = self.record(new, "40", kind, argv, body, key, True, state=new["state"])
                 pi = {"id": iid, "kind": kind, "key": list(key)}
+            elif pick in ("review marker", "resolution marker", "replies") and isinstance(under, ftable.Winner):
+                pi = self.hold_marker(new, under, ctx, pick)
             else:
                 raise refused
         for f, v in (("pending_intent", pi), ("held_result", held)):
@@ -2903,12 +3381,19 @@ class JobPass:
                                                             iid, self.key) is None):
                 raise IntentUnknown(iid)
             try:
+                answer = {}
                 effect = fgithub.run_literal(self.paths, dict(self.job, write_seq=new.get("write_seq")), iid,
-                                             gh_real, self.login(), tiers=lambda k: self.tiers()(k), lines=lines)
+                                             gh_real, self.login(), tiers=lambda k: self.tiers()(k), lines=lines,
+                                             answer=answer)
                 if isinstance(pi, dict) and pi.get("kind") in fgithub.PR_KINDS:
                     # A released PR write takes E-15's "After the write"
                     # steps (design-step E-16).
                     self.after_pr_write(new, effect, self.job.get("head_sha"))
+                if isinstance(pi, dict) and pi.get("kind") in ("pr_review", "pr_comment"):
+                    # Keyed on the kind, never on the row: a marker row 41
+                    # or 41k releases gets its ledger entry and marker_posted
+                    # line before the replay (design-step F-13, F-17).
+                    self.release_marker(pi, iid, effect, answer)
             except ff.StageFails as e:
                 for line in lines:
                     self.p.status("other", line)
@@ -3182,6 +3667,250 @@ class JobPass:
         if "pr_write" in names:
             self.pr_write(d, new, sha or new.get("head_sha"), copy)
 
+    # 1f stage writes (#359 design-step F-11, F-12, F-13, F-17) --------------
+    def stage_writes(self, d, ctx, new, names):
+        """The stage's writes of a review, rework or resolve stage_succeeded
+        whose row (not 40, not 21f) lists writes (row 20b's map read for the
+        from state), after push_effects: step 0 every body checked
+        (write_bodies) before anything is written; step 1 the push of a row
+        whose writes list push and that has no push effect (rows 20b and
+        26-29r), with expect the result's head as push_effects calls it, and
+        none when the job's last pushed line already names that head (the
+        replay after a later post failed), StageFails push_head_not_stage_head
+        then when the result names another head; steps 2 and 3 the review and the
+        resolution marker, each unless the ledger holds an entry of its kind
+        for the directive, recorded with the marker_rest of the engine copy
+        and run at once (look-first adopts a post whose answer was lost);
+        step 4 one reply per reply_targets line not sent yet, every other
+        line of the copy a reply_skipped line, the replies sharing one list
+        cache. Each marker post is recorded by record_marker."""
+        if d.event != "stage_succeeded" or d.state not in STAGE_WRITE_STATES or d.row in STAGE_WRITE_SKIP_ROWS:
+            return
+        writes = list(getattr(d, "writes", None) or [])
+        if not writes:
+            return
+        did = (ctx.args or {}).get("directive")
+        head = self.result_head(ctx.result)
+        bodies = self.write_bodies(d.state, did, writes)
+        posts = [w for w in writes if w in MARKER_WRITE or w == "replies"]
+        pr = new.get("pr")
+        if posts and not (isinstance(pr, int) and not isinstance(pr, bool) and pr >= 1):
+            raise Refused("marker_no_pr")
+        if "push" in writes and "push" not in names:
+            sha = self.push_sha(fresh=True)
+            if not (self.last_pushed() == sha and not new.get("push_pending")):
+                fgit.push_job_branch(self.paths.fdir, self.job, self.paths, sha, new, base_sha=self.base_sha(),
+                                     expect=head)
+            elif head != sha:
+                # The push is skipped because sha already landed; the stage
+                # result must still name that head, as push_job_branch's
+                # expect check requires.
+                raise ff.StageFails(f"push_head_not_stage_head {sha[:12]} {str(head)[:12]}")
+        if not posts:
+            return
+        repo, gh_real, login = self.repo(), ff.which_real("gh"), self.login()
+        try:
+            entries = fmarkers.ledger_entries(self.paths, self.job)
+        except fmarkers.LedgerUnreadable as e:
+            raise Refused(" ".join(str(e).split()))
+        done = {e.get("kind") for e in entries if e.get("directive") == did}
+        lines = []
+        try:
+            for w in ("review marker", "resolution marker"):
+                if w in writes and MARKER_WRITE[w][1] in done:
+                    self.posted_line_back(did, MARKER_WRITE[w][1], entries)
+                    continue
+                if w not in writes:
+                    continue
+                kind, mark = MARKER_WRITE[w]
+                argv = fgithub.literal_pr_review(repo, pr) if kind == "pr_review" else fgithub.literal_pr_comment(repo, pr)
+                iid = self.record(new, d.row, kind, argv, None, MARKER_KEY, True, directive=did, marker_kind=mark,
+                                  rest=bodies[mark])
+                answer = {}
+                effect = fgithub.run_recorded(self.paths, new, iid, gh_real, login, tiers=lambda k: self.tiers()(k),
+                                              lines=lines, answer=answer)
+                self.record_marker({"kind": mark, "directive": did, "intent": iid, "effect": effect,
+                                    "cycle": bodies["cycles"][mark], "head_end": head}, answer)
+            if "replies" in writes:
+                lists = {}
+                for cid, rest in bodies["replies"]:
+                    iid = self.record(new, d.row, "pr_reply", fgithub.literal_pr_reply(repo, pr, cid), None,
+                                      MARKER_KEY, True, directive=did, marker_kind="reply", rest=rest)
+                    fgithub.run_recorded(self.paths, new, iid, gh_real, login, tiers=lambda k: self.tiers()(k),
+                                         lines=lines, lists=lists)
+                for cid in bodies["skipped"]:
+                    jobs.append_event(self.paths, self.n, {"type": "reply_skipped", "job": self.key,
+                                                           "pass": self.p.pass_id, "directive": did,
+                                                           "comment_id": cid})
+        finally:
+            for line in lines:
+                self.p.status("other", line)
+
+    def last_pushed(self):
+        """The sha of the job's last pushed line, or None."""
+        sha = None
+        for line in fmarkers.read_events(self.paths, self.n):
+            if isinstance(line, dict) and line.get("type") == "pushed":
+                sha = line.get("sha")
+        return sha
+
+    def copy_text(self, did, name):
+        """The engine copy J/review/<did>/<name>, read with no link
+        followed; StageFails marker_body_invalid when it is missing or
+        does not read (check_review_out made it at the stage's end)."""
+        import _flow_factory_launch as flaunch
+        if not isinstance(did, str) or not re.fullmatch(r"[0-9a-z_-]+", did):
+            raise ff.StageFails("marker_body_invalid copies_missing")
+        path = os.path.join(flaunch.review_copy_dir(self.paths, self.n, did), name)
+        if not os.path.lexists(path):
+            raise ff.StageFails("marker_body_invalid copies_missing")
+        try:
+            return _read_with_no_follow(path)
+        except (JournalAtomicError, UnicodeDecodeError, OSError):
+            raise ff.StageFails("marker_body_invalid copies_unreadable")
+
+    def copy_cycle(self, did, stage, mark):
+        """The parsed cycle marker of mark (review or resolution) in the
+        engine copy the stage's out file was copied to: review-body.md and
+        resolution-marker.md of a review, resolution.md of a rework."""
+        name = "review-body.md" if mark == "review" else "resolution-marker.md" if stage == "review" \
+            else "resolution.md"
+        text = self.copy_text(did, name)
+        try:
+            return text, fmarkers.parse_cycle(text, mark)
+        except fmarkers.CycleInvalid as e:
+            raise ff.StageFails(f"marker_body_invalid {e}")
+
+    def write_bodies(self, stage, did, writes):
+        """Step 0 of the stage's writes: the bodies after line 1 of every
+        marker and reply the writes post, all checked by check_bodies
+        before the first write (marker_too_large and marker_body_invalid are
+        StageFails). Returns {review, resolution: marker_rest or absent,
+        cycles: {mark: cycle number}, replies: [(comment id, reply_rest)]
+        not sent yet, skipped: [comment ids the launch did not list]}."""
+        out = {"cycles": {}, "replies": [], "skipped": []}
+        pairs = {}
+        for w in ("review marker", "resolution marker"):
+            if w in writes:
+                mark = MARKER_WRITE[w][1]
+                text, cyc = self.copy_cycle(did, stage, mark)
+                pairs[mark] = (text, fmarkers.cycle_line(cyc))
+                out["cycles"][mark] = cyc["cycle"]
+        texts = []
+        if "replies" in writes:
+            listed = {x["comment_id"] for x in ftiers.reply_targets(self.jdir, self.job, did)}
+            sent = ftiers.sent_replies(self.jdir, self.job, did)
+            for x in ftiers.reply_lines(self.jdir, did):
+                if x["comment_id"] not in listed:
+                    out["skipped"].append(x["comment_id"])
+                elif x["comment_id"] not in sent:
+                    texts.append((x["comment_id"], self.copy_text(did, x["body_file"])))
+        checked = fmarkers.check_bodies(review=pairs.get("review"), resolution=pairs.get("resolution"),
+                                        replies=[t for _, t in texts])
+        for mark in pairs:
+            out[mark] = checked[mark]
+        out["replies"] = [(cid, rest) for (cid, _), rest in zip(texts, checked["replies"])]
+        return out
+
+    def review_stage_of(self, did):
+        m = re.fullmatch(r"issue-[1-9][0-9]*-j[1-9][0-9]*-(review|rework|resolve)-[1-9][0-9]*", str(did))
+        if m is None:
+            raise Refused(f"marker_directive_invalid {str(did)[:80]}")
+        return m.group(1)
+
+    def record_marker(self, inputs, answer):
+        """After a marker post, under the job lock (design-step F-13): the
+        ledger entry in J/round-<k>/ledger.json first, then a marker_posted
+        line with every entry field and the author_association GitHub
+        returned. sha256 and the four lists are of the body GitHub returned
+        (answer), never of the bytes sent; route, for a review, from the
+        launch's J/round-<k>/route.env. inputs: kind (review or
+        resolution), directive, intent, effect, cycle, head_end. The entry
+        comes first, and when the ledger already holds an entry with this
+        intent (a replay after a stop or a failed line between the two
+        writes) no entry is appended: only the line the stop lost is
+        written, when no marker_posted line names the intent
+        (posted_line_back). The stage's writes, which also skip the post
+        when the ledger holds the directive's entry of the kind, and the
+        release of a held marker (rows 41 and 41k) both call this, and
+        nothing else writes a ledger entry."""
+        try:
+            entries = fmarkers.ledger_entries(self.paths, self.job)
+        except fmarkers.LedgerUnreadable as e:
+            raise Refused(" ".join(str(e).split()))
+        same = [e for e in entries if e.get("intent") == inputs.get("intent")]
+        if same:
+            self.posted_line_back(inputs["directive"], inputs["kind"], same)
+            return
+        body = answer.get("body") if isinstance(answer, dict) else None
+        if not isinstance(body, str):
+            raise Refused(f"marker_answer_no_body {inputs.get('intent')}")
+        kind = inputs["kind"]
+        effect = inputs.get("effect") if isinstance(inputs.get("effect"), dict) else {}
+        count = fmarkers.merge_count(body if kind == "review" else None, body if kind == "resolution" else None)
+        rnd = self.fact_round()
+        entry = {"kind": kind, "stage": self.review_stage_of(inputs["directive"]), "round": rnd,
+                 "directive": inputs["directive"], "intent": inputs["intent"],
+                 "id": effect.get("review_id" if kind == "review" else "comment_id"),
+                 "head_end": inputs["head_end"], "sha256": ftext.body_sha256(body), "cycle": inputs["cycle"],
+                 "findings": count["findings"], "resolved": count["resolved"], "escalated": count["escalated"],
+                 "disputed": count["disputed"], "route": self.review_route() if kind == "review" else None}
+        fmarkers.ledger_append(self.paths, self.job, rnd, entry)
+        jobs.append_event(self.paths, self.n, dict({"type": "marker_posted", "job": self.key, "pass": self.p.pass_id},
+                                                   **entry, author_association=answer.get("author_association")))
+
+    def posted_line_back(self, did, mark, entries):
+        """On a replay that finds the ledger entry of directive did and kind
+        mark (record_marker's first write), the marker_posted line of each
+        such entry whose intent no marker_posted line names: a stop between
+        record_marker's two writes left the entry alone, and rebuild
+        restores a lost ledger file only from these lines. No answer of
+        GitHub is at hand, so the line's author_association is null."""
+        named = {d.get("intent") for d in fmarkers.read_events(self.paths, self.n)
+                 if isinstance(d, dict) and d.get("type") == "marker_posted"}
+        for e in entries:
+            if e.get("directive") == did and e.get("kind") == mark and e.get("intent") not in named:
+                jobs.append_event(self.paths, self.n, dict({"type": "marker_posted", "job": self.key,
+                                                            "pass": self.p.pass_id}, **e, author_association=None))
+                named.add(e.get("intent"))
+
+    def release_marker(self, pi, iid, effect, answer):
+        """The ledger record of a released review or resolution marker
+        (rows 41 and 41k, keyed on the item's kind): its directive and
+        marker from the intent_recorded line, its cycle from the engine
+        copy, head_end the head of the held result."""
+        rec = fgithub._records(os.path.join(self.jdir, "events.jsonl")).get(iid) or {}
+        did, mark = rec.get("directive"), rec.get("marker")
+        if mark not in ("review", "resolution"):
+            raise Refused(f"marker_release_unrecorded {iid}")
+        _, cyc = self.copy_cycle(did, self.review_stage_of(did), mark)
+        self.record_marker({"kind": mark, "directive": did, "intent": iid, "effect": effect,
+                            "cycle": cyc["cycle"], "head_end": self.held_head()}, answer)
+
+    def hold_marker(self, new, under, ctx, pick):
+        """Row 40's hold of the first confirm-tier marker write not covered
+        (design-step F-17), built as the stage's writes build it: the review
+        or resolution marker, or the first listed reply not sent yet."""
+        did = (ctx.args or {}).get("directive")
+        writes = list(under.writes)
+        bodies = self.write_bodies(under.state, did, writes)
+        pr = new.get("pr")
+        if not (isinstance(pr, int) and not isinstance(pr, bool) and pr >= 1):
+            raise Refused("marker_no_pr")
+        repo = self.repo()
+        if pick == "replies":
+            if not bodies["replies"]:
+                raise Refused("intent_kind_not_built writes=replies")
+            cid, rest = bodies["replies"][0]
+            kind, mark, argv = "pr_reply", "reply", fgithub.literal_pr_reply(repo, pr, cid)
+        else:
+            kind, mark = MARKER_WRITE[pick]
+            argv = fgithub.literal_pr_review(repo, pr) if kind == "pr_review" else fgithub.literal_pr_comment(repo, pr)
+            rest = bodies[mark]
+        iid = self.record(new, "40", kind, argv, None, MARKER_KEY, True, state=new["state"], directive=did,
+                          marker_kind=mark, rest=rest)
+        return {"id": iid, "kind": kind, "key": list(MARKER_KEY)}
+
     def push_sha(self, fresh=False):
         """H for this decision: the commit Context.prepush read, else (or
         with fresh) main_view's H at this pass's B. A clone config difference
@@ -3273,19 +4002,25 @@ class JobPass:
 
     def stage_fails(self, d, ctx, detail):
         """apply's StageFails branch, after drop_recorded and keep_kill
-        (design-step E-12, E-16). Inside replay(): E-16's held case for the
-        intent just released, and outcome nomove. For a stored stage result:
-        (i) stage_result_replaced {directive, from, detail}, (ii) a pending
-        <same 20 digits>-stage_failed.json with args.replaces, (iii) the old
-        file dropped; outcome "replaced". Anything else is an effect
-        failure."""
+        (design-step E-12, E-16): replace_result for the row's event."""
+        return self.replace_result(d.event, ctx, detail, f"row={d.row}")
+
+    def replace_result(self, event, ctx, detail, where):
+        """The stage result being decided replaced by a failed one, for an
+        effect's StageFails (stage_fails) and a fact's (decide; #359 F-16).
+        Inside replay(): E-16's held case for the intent just released, and
+        outcome nomove. For a stored stage result: (i) stage_result_replaced
+        {directive, from, detail}, (ii) a pending <same 20
+        digits>-stage_failed.json with args.replaces, (iii) the old file
+        dropped; outcome "replaced". Anything else is an effect failure, its
+        line naming where (the row, or the fact)."""
         did = (ctx.args or {}).get("directive")
         if self.replaying:
             held = self.job.get("held_result") if isinstance(self.job.get("held_result"), dict) else {}
             self.held_stage_failed(held, did, self.replaying, detail)
             return "nomove"
         name, rec = self.pending_name, self.pending_rec
-        if isinstance(name, str) and isinstance(rec, dict) and d.event == "stage_succeeded" \
+        if isinstance(name, str) and isinstance(rec, dict) and event == "stage_succeeded" \
                 and isinstance(did, str) and did:
             jobs.append_event(self.paths, self.n, {"type": "stage_result_replaced", "job": self.key,
                                                    "pass": self.p.pass_id, "directive": did, "from": name,
@@ -3298,14 +4033,14 @@ class JobPass:
                 # The replacement cannot be written (one is there already,
                 # from a stop after step (ii)): the old file stays, and the
                 # next pass's reader drops it if the replacement names it.
-                self.p.status("other", f"EFFECT_FAILED job={self.key} row={d.row} {detail} {e}")
+                self.p.status("other", f"EFFECT_FAILED job={self.key} {where} {detail} {e}")
                 self.failed = True
                 return "failed"
             jobs.drop_pending(self.paths, self.n, name)
             self.p.status("other", f"STAGE_RESULT_REPLACED job={self.key} directive={did} from={name} {detail}")
             self.failed = True
             return "replaced"
-        self.p.status("other", f"EFFECT_FAILED job={self.key} row={d.row} {detail}")
+        self.p.status("other", f"EFFECT_FAILED job={self.key} {where} {detail}")
         self.failed = True
         return "failed"
 
@@ -3594,10 +4329,36 @@ class JobPass:
                 "issue_digest": self.job.get("issue_digest") if digest is None else digest,
                 "comments": sorted(c.get("id") for c in snap.get("comments") or [] if isinstance(c.get("id"), int)),
                 "events": sorted(e.get("id") for e in snap.get("events") or [] if isinstance(e.get("id"), int))}
+        if self.job.get("state") == "ready" and _pos_pr(self.job.get("pr")):
+            # A ready job's PR markers, from any author with each one's
+            # association, and the trust list merge would read them with
+            # (#359 design-step F-24); a job the sync left unread for the
+            # time budget has no fingerprint in this pass.
+            read = self.p.marker_reads.get(self.n)
+            if read is None:
+                return None
+            data["markers"] = "unreadable" if "failed" in read else \
+                fmarkers.markers_digest(read["comments"], read["reviews"])
+            trust = self.p._trust
+            data["trust"] = ftext.digest(trust[1]["list"]) if trust is not None and trust[0] == "ok" else "unreadable"
         return hashlib.sha256(json.dumps(data, sort_keys=True).encode("utf-8")).hexdigest()
 
     # the events ----------------------------------------------------------
     def events(self):
+        """The job's events of this pass, then the waiting ready job's
+        MARKER_READ_FAILED line (#359 F-16), which a pass with no event
+        prints too. Before the events, a ready job whose sync read both its
+        marker lists and its trust list after a failure gets its
+        marker_read_ok line (F-24), so a recovery that changed nothing, which
+        raises no event, ends the wait line too."""
+        try:
+            if self.job.get("state") == "ready" and self.p.markers_read(self.n):
+                self.marker_read_ok()
+            self.job_events()
+        finally:
+            self.marker_wait_line()
+
+    def job_events(self):
         p = self.p
         adopted = p.adopted.get(self.n)
         if isinstance(adopted, str) and adopted == self.job.get("push_pending"):
@@ -4129,10 +4890,22 @@ class JobPass:
         if not launching:
             self.apply(d, ctx)
             return None
+        files = None
         if kind == "worker":
+            # The pre-check first: a pause the user must act on (the budget,
+            # the prompt, a sandbox refusal) shows before the wait for a PR,
+            # which ends by itself.
             line = self.worker_precheck(state)
             if line:
                 return None
+            if state in LAUNCH_FILE_STAGES and not _pr_and_head(self.job):
+                # Before any PR read: the in/ files name the PR and its head.
+                self.p.status("other", f"LAUNCH_WAIT job={self.key} reason=no_pr")
+                return None
+            if state in LAUNCH_FILE_STAGES:
+                files = self.launch_files(state)
+                if files is None:
+                    return None
         elif body is None and not (kind == "judge" and state == "intake") \
                 and not (kind == "directive" and state in ("prepare", "gate")):
             # The intake judge (B14 step 11), the prepare directive (1c B7)
@@ -4146,14 +4919,105 @@ class JobPass:
         def launch(new):
             if reuse is not None:
                 made["id"] = reuse
-                return
-            made["id"] = self.create_directive(new, state, kind, body)
+            else:
+                made["id"] = self.create_directive(new, state, kind, body)
+            if kind == "worker":
+                self.write_launch_files(state, made["id"], files)
 
         if self.apply(d, ctx, launch=launch) != "applied":
             return None
         if reuse is not None:
             return self.unclaimed_restart(reuse) if body is None else None
         return made.get("id") if body is None else None
+
+    def launch_wait(self, reason):
+        """A review or rework launch that waits (#359 design-step F-07): one
+        LAUNCH_WAIT line, no directive, no attempt counted, nothing written.
+        Returns None, launch_files' answer for a launch that waits."""
+        self.p.status("other", f"LAUNCH_WAIT job={self.key} reason={reason}")
+        return None
+
+    def launch_files(self, stage):
+        """The texts a review or rework launch writes (#359 design-step F-05
+        launch, F-06, F-07), every one computed before any is written, so a
+        read that fails leaves none of them written: for review the route of
+        the head L = job.head_sha (the gate record at L from the round
+        folders, never job.gate; the user's routing; the round's latest
+        review entry as previous); for both review-context.env and
+        pr-feedback.md; for rework the ids of the top-level inline items
+        listed. A dict of the texts, or None after a LAUNCH_WAIT line."""
+        try:
+            trust = self.p.trust()
+        except fmarkers.TrustSkipped:
+            return self.launch_wait("budget")
+        except fmarkers.TrustUnavailable:
+            return self.launch_wait("trust_list_unreadable")
+        out = {"route": None, "ids": None}
+        try:
+            if stage == "review":
+                record = self.gate_record_at(self.job.get("head_sha"))
+                k = self.fact_round()
+                review, _ = fmarkers.latest_pair(
+                    e for e in fmarkers.ledger_entries(self.paths, self.job) if e.get("round") == k)
+                previous = review.get("route") if isinstance(review, dict) else None
+                out["route"] = fcat.route_env_text(fcat.route(self.job, record, ftiers.review_routing(self.paths),
+                                                              previous if isinstance(previous, dict) else None))
+            out["context"] = fmarkers.review_context_text(self.paths, self.job)
+            repo = self.p.repo()
+            if not repo:
+                return self.launch_wait("pr_feedback_unreadable")
+            out["feedback"], ids = fmarkers.pr_feedback_text(self.paths, self.job, ff.which_real("gh"), repo, trust)
+        except fgithub.ReadFailed:
+            return self.launch_wait("pr_feedback_unreadable")
+        except fmarkers.LedgerUnreadable:
+            return self.launch_wait("ledger_unreadable")
+        except (Refused, ValueError) as e:
+            return self.launch_wait((str(e).split() or ["launch_files_unreadable"])[0])
+        if stage == "rework":
+            out["ids"] = fmarkers.feedback_ids_text(ids)
+        return out
+
+    def write_launch_files(self, stage, did, files):
+        """Write what launch_files computed (#359 design-step F-07), under the
+        job lock, before rewrite_in copies J/in-copies to in/: for review
+        J/round-<k>/route.env and its copy J/in-copies/review-route.env; for
+        review and rework J/in-copies/review-context.env and pr-feedback.md;
+        for rework J/round-<k>/feedback-<did>.json, which is not copied. Every
+        launch other than review removes J/in-copies/review-route.env, so a
+        rework after a review gets no route file in in/. Each file is
+        written atomically, as write_stage_feedback writes its own."""
+        import _flow_factory_launch as flaunch
+        copies = os.path.join(self.jdir, "in-copies")
+        rdir = os.path.join(self.jdir, f"round-{self.fact_round()}")
+        if stage != "review":
+            flaunch._unlink_quiet(os.path.join(copies, fcat.ROUTE_COPY))
+        if not files:
+            return
+        if files["route"] is not None or files["ids"] is not None:
+            flaunch._real_dir(rdir)
+        flaunch._real_dir(copies)
+        if files["route"] is not None:
+            _atomic_write(os.path.join(rdir, fcat.ROUTE_FILE), files["route"])
+            _atomic_write(os.path.join(copies, fcat.ROUTE_COPY), files["route"])
+        _atomic_write(os.path.join(copies, "review-context.env"), files["context"])
+        _atomic_write(os.path.join(copies, "pr-feedback.md"), files["feedback"])
+        if files["ids"] is not None:
+            _atomic_write(os.path.join(rdir, f"feedback-{did}.json"), files["ids"])
+
+    def review_context(self, new):
+        """Row 22's effect "write review-context.env and pr-feedback.md"
+        (#359 design-step F-06): J/in-copies/review-context.env only, from
+        review_context_text; pr-feedback.md is the launch's. A job with no
+        PR or no head gets no file and a WARN line, and the effect does not
+        fail, so the row still applies."""
+        if not _pr_and_head(new):
+            self.p.status("other", f"WARN review_context_skipped job={self.key} reason=no_pr")
+            return
+        import _flow_factory_launch as flaunch
+        text = fmarkers.review_context_text(self.paths, new)
+        copies = os.path.join(self.jdir, "in-copies")
+        flaunch._real_dir(copies)
+        _atomic_write(os.path.join(copies, "review-context.env"), text)
 
     def record_decision(self, d, state):
         """A launch_due that did not win a row: Blocked is recorded (one
@@ -4394,6 +5258,7 @@ def next_pass(executor, started=None):
             jobs.write_state(paths, state)
         p.paused_until = p.pending_pause
     p.phase_c()
+    p.record_trust()
     return p
 
 

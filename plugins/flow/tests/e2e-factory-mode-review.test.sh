@@ -55,6 +55,31 @@
 #          something when there is no job
 #   MR-F12 Path B's dispatch prose names no model setting for factory mode
 #
+# Ways the route reader of phase 1f (#359; design-step F-05, F-08; plan W1-4)
+# can be wrong, written down before the checks:
+#   MR-F13 REVIEW_ROUTE_BLOCK reads PR_HEAD_OID or REVIEW_RUN_PR_COMMANDS
+#          from a variable an earlier fence set (each fence is a new shell,
+#          so both are empty: every route stops, or the test-runner dispatch
+#          is wrong)
+#   MR-F14 in/review-route.env is sourced, so a value runs as code, or a key
+#          of the fifteen is missing or misshapen and the review goes on
+#   MR-F15 a missing, misshapen or stale route file falls back to
+#          PATH_B_MODEL (the clone's branch-held agentTeamModel), with one
+#          security dispatch and no critic
+#   MR-F16 SECURITY_RUNS=2 prints one security dispatch, or a dispatch line
+#          takes another agent's model key, or the critic gets no line
+#   MR-F17 the block prints anything in ordinary mode
+#   MR-F18 the critic switch in factory mode is read from the user tier, the
+#          factory branch sits inside the GROUNDING_CRITIC_BEGIN..END block,
+#          or a missing or misshapen route file reads as off
+#   MR-F19 the factory Path B paragraph drops the holdout validation or the
+#          requirements map, or the ordinary Path B sentence is edited
+#   MR-F20 zero findings skip the resolution marker in factory mode (an
+#          older ESCALATED then stays the latest one merge reads), or the
+#          ordinary skip rule is rewritten for both modes
+#   MR-F21 the factory follow-up sentence still counts REVIEW_CYCLE, which
+#          is the round, not the review markers
+#
 # MR_ONLY="<id> <id> ..." runs only those scenarios; an id that names no
 # scenario fails the file.
 
@@ -236,6 +261,47 @@ $kv"
   done
   printf '%s\n' "$lines" > "$MR_IO/in/review-context.env"
   printf 'in/review-context.env:\n%s\n' "$lines" | fe_art
+  mr_route
+}
+
+# mr_route [KEY=value | -KEY ...] — write in/review-route.env: the fifteen
+# keys of design-step F-05 in its order, for the medium route at the clone's
+# head (models sonnet, one security dispatch, no integration verifier, no
+# critic, both lists empty), each KEY=value given replacing its line or, for
+# a key not among the fifteen, appended, and each -KEY removing its line.
+# mr_ctx calls it with no argument, since a factory review stops without
+# the file (F-08).
+mr_route() {
+  local kv k lines
+  lines="ROUTE_RISK=medium
+ROUTE_SURFACES=
+ROUTE_CATEGORIES=
+MODEL_CODE_REVIEWER=sonnet
+MODEL_CONVENTION_CHECKER=sonnet
+MODEL_TEST_RUNNER=sonnet
+MODEL_ERROR_HANDLER_INSPECTOR=sonnet
+MODEL_SECURITY_REVIEWER=sonnet
+MODEL_INTEGRATION_VERIFIER=sonnet
+MODEL_FINDING_CRITIC=sonnet
+SECURITY_RUNS=1
+INTEGRATION=off
+CRITIC=off
+ROUTE_HEAD=$MR_HEAD
+ROUTE_BASIS=gate_record"
+  for kv in "$@"; do
+    case "$kv" in
+      -*) lines=$(printf '%s\n' "$lines" | K="${kv#-}" awk 'index($0, ENVIRON["K"] "=") != 1') ; continue ;;
+    esac
+    k=${kv%%=*}
+    if printf '%s\n' "$lines" | grep "^$k=" >/dev/null; then
+      lines=$(printf '%s\n' "$lines" | K="$k" V="$kv" awk 'index($0, ENVIRON["K"] "=") == 1 { print ENVIRON["V"]; next } { print }')
+    else
+      lines="$lines
+$kv"
+    fi
+  done
+  printf '%s\n' "$lines" > "$MR_IO/in/review-route.env"
+  printf 'in/review-route.env:\n%s\n' "$lines" | fe_art
 }
 
 # mr_feedback — in/pr-feedback.md: one review item and one inline item; the
@@ -314,9 +380,11 @@ mr_has() { e2e_expect_equal 1 "$(mr_line "$1")" "$2: stdout has the line $1"; }
 
 # The fences of review.md that branch on the factory mode, each <kind> TAB
 # <locator>: fence (column 0, a line inside it), block (a marker), indented
-# (a line inside it). MR-GH1 runs them all and requires this list to be
-# every fence of review.md that runs flow-worker-mode.sh outside the
-# ASK_POLICY_BLOCK.
+# (a line inside it), grounding (the GROUNDING_CRITIC fence, a line inside
+# it: its shared block, the same bytes as pr.md's, prints its line first, so
+# the mode line is its second line). MR-GH1 runs them all and requires this
+# list to be every fence of review.md that runs flow-worker-mode.sh outside
+# the ASK_POLICY_BLOCK.
 MR_LIST='fence	# FLOWGOAL_BLOCK_BEGIN
 fence	# PREVIOUS_CYCLES_BLOCK_BEGIN
 fence	# REVIEW_CHECKOUT_BLOCK_BEGIN
@@ -324,7 +392,9 @@ block	REVIEW_MODE_BLOCK
 indented	gh issue create --title "{title}"
 fence	# FINDING_POST_BLOCK_BEGIN
 block	RESOLUTION_COMMENT_BLOCK
-block	REVIEW_CYCLE_MANIFEST_BLOCK'
+block	REVIEW_CYCLE_MANIFEST_BLOCK
+fence	# REVIEW_ROUTE_BLOCK_BEGIN
+grounding	# GROUNDING_CRITIC_BEGIN'
 
 # mr_post_inputs — the values the posting block carries from earlier steps
 # for a self-review whose one finding was fixed forward: an empty rows file
@@ -626,19 +696,25 @@ fi
 
 # ---------------------------------------------------------------- MR-PATHB1
 if mr_run MR-PATHB1; then
-_flow_test_begin "Path B's dispatch prose names the model setting each dispatch uses in factory mode (MR-PATHB1)"
+_flow_test_begin "Path B's factory-mode paragraph dispatches exactly the route's DISPATCH= lines, keeps the holdout validation and the requirements map, and gives the critic its line's model; the ordinary rule stays (MR-PATHB1, F-08)"
 e2e_new mr-pathb1-model
-# Source: design factory_mode_in_commands "review.md" (Path B passes a
-# per-dispatch model); plan W4-3 (the task names the model setting it uses):
-# agentTeamModel, the review's existing per-agent model setting, which the
-# context fence prints as PATH_B_MODEL in factory mode (MR-CTX1 checks the
-# value).
+# Source: design-step F-08 (the factory-mode paragraph's text, quoted below
+# as F-08 writes it; the ordinary sentence at review.md:1717 stays); plan
+# W1-4 (the paragraph names Skill(holdout-validation), the requirements map
+# and the critic's dispatch with the model of its DISPATCH=finding-critic
+# line; a missing or stale route file never falls back to PATH_B_MODEL, the
+# clone's branch-held agentTeamModel).
+MR_F08='When `ROUTE_STATE=ok`, dispatch exactly the `DISPATCH=` lines, each with its `model` (none when `inherit`); two `security-reviewer` dispatches are independent and their findings are merged by the existing synthesis; `integration-verifier` gets the same tree rules as the other agents. The `Skill(holdout-validation)` step and the main thread'"'"'s requirements map run as in ordinary mode; they are not dispatches and carry no model. When the grounding pass below dispatches `finding-critic`, it uses the model of the `DISPATCH=finding-critic` line.'
 e2e_describe "the text of ### Path B, up to Phase 4"
 MR_PB=$(awk '/^### Path B: Single Session/ { on = 1 } /^## Phase 4: VERIFY/ { on = 0 } on' "$E2E_PLUGIN_DIR/$MR_MD")
 MR_PBL=$(printf '%s\n' "$MR_PB" | grep -F 'In factory mode (`FACTORY_MODE=on` above)')
 printf 'factory-mode lines of Path B:\n%s\n' "$MR_PBL" | _e2e_art
-e2e_expect_equal yes "$(printf '%s' "$MR_PBL" | grep -F '`agentTeamModel`' | grep -F 'PATH_B_MODEL' | grep -F '`model`' >/dev/null && echo yes || echo no)" "a factory-mode line names agentTeamModel, PATH_B_MODEL and the dispatch's model parameter"
-e2e_expect_equal yes "$(printf '%s' "$MR_PB" | grep -F 'Path B agents carry no `model` parameter' >/dev/null && echo yes || echo no)" "the ordinary rule stays"
+MR_PBR=$(printf '%s\n' "$MR_PBL" | grep -F 'ROUTE_STATE=ok')
+e2e_expect_equal 1 "$(printf '%s\n' "$MR_PBR" | grep -c .)" "one factory-mode line of Path B names ROUTE_STATE=ok"
+e2e_expect_equal yes "$(printf '%s' "$MR_PBR" | grep -F -- "$MR_F08" >/dev/null && echo yes || echo no)" "that line holds F-08's text whole"
+e2e_expect_equal yes "$(printf '%s' "$MR_PBR" | grep -F 'REVIEW_ROUTE_BLOCK' >/dev/null && echo yes || echo no)" "that line names the block the DISPATCH= lines come from"
+e2e_expect_equal 0 "$(printf '%s\n' "$MR_PBL" | grep -c -F 'PATH_B_MODEL')" "factory-mode lines of Path B naming PATH_B_MODEL"
+e2e_expect_equal 1 "$(printf '%s\n' "$MR_PB" | grep -c -x -F 'Path B agents carry no `model` parameter and inherit the session model via frontmatter. The `agentTeamModel` setting applies to Path A only.')" "the ordinary sentence (review.md:1717 at 6cee1065) is there, byte for byte"
 fi
 
 # ---------------------------------------------------------------- MR-CYC1
@@ -665,6 +741,300 @@ e2e_expect_equal "" "$(mr_calls)" "gh calls"
 e2e_describe "the prose after the fence says how factory mode sets the cycles"
 e2e_expect_equal yes "$(awk '/# PREVIOUS_CYCLES_BLOCK_END/ { on = 1 } /^### FlowRun/ { on = 0 } on' "$E2E_ACTIVE_PLUGIN/$MR_MD" \
   | grep -F 'In factory mode (`FACTORY_MODE=on` above)' | grep -F 'MARKER_CYCLE' | grep -F 'ROUTE_CYCLE' >/dev/null && echo yes || echo no)" "the cycles prose's factory-mode sentence"
+# Source: design-step F-06 (REVIEW_CYCLE is the larger of the job's round
+# and 1, while MARKER_CYCLE is the number of engine-posted review markers
+# plus 1, so a review is a follow-up exactly when MARKER_CYCLE is above 1);
+# plan W1-4 (the factory follow-up sentence at review.md:1086 names
+# MARKER_CYCLE and not REVIEW_CYCLE; the ordinary sentences stay).
+e2e_describe "the factory follow-up sentence counts the review markers; the ordinary cycle sentences are unchanged"
+MR_CYP=$(awk '/# PREVIOUS_CYCLES_BLOCK_END/ { on = 1 } /^### FlowRun/ { on = 0 } on' "$E2E_ACTIVE_PLUGIN/$MR_MD")
+MR_FUP=$(printf '%s\n' "$MR_CYP" | grep -F 'In factory mode (`FACTORY_MODE=on` above)' | grep -o 'This is a follow-up review when [^;]*;')
+printf 'the factory follow-up sentence: %s\n' "$MR_FUP" | _e2e_art
+e2e_expect_equal 'This is a follow-up review when `MARKER_CYCLE` is above 1;' "$MR_FUP" "the factory follow-up sentence"
+e2e_expect_equal 1 "$(printf '%s\n' "$MR_CYP" | grep -c -x -F 'Set `CYCLE_NUMBER`, this review'"'"'s cycle, to `REVIEW_CYCLE_COUNT` + 1 from the block above (1 on a first review). Every later step that records or posts a cycle uses it. When that section printed `STATE=unavailable`, the earlier cycles are unknown: say so in the review rather than numbering this one 1.')" "the ordinary CYCLE_NUMBER sentence (review.md:1082 at 6cee1065), byte for byte"
+e2e_expect_equal 1 "$(printf '%s\n' "$MR_CYP" | grep -c -x -F 'If previous cycles exist, build a **Previous Feedback Status** table and cross-reference each finding'"'"'s location against `git -C "$REVIEW_TREE" diff --text --no-ext-diff --no-textconv <previous head>..HEAD` to verify resolution.')" "the ordinary follow-up sentence (review.md:1088 at 6cee1065), byte for byte"
+fi
+
+# ---------------------------------------------------------------- MR-ROUTE1..MR-ROUTE5
+# The route reader (design-step F-05, F-08; plan W1-4). Each case runs
+# REVIEW_ROUTE_BLOCK's fence alone in fresh shells, with nothing exported but
+# the eight worker variables and what the case names, so a block that leans
+# on an earlier fence's variables fails. MR_RT_STOP is what a factory fence
+# prints when its route input is missing or misshapen: the mode line, the
+# input line and the stop line, as the context fence prints them for
+# review-context.env (review.md:92-122).
+MR_RT_STOP="FACTORY_MODE=on
+FACTORY_INPUT_MISSING=review-route.env
+$MR_STOP"
+# mr_rt <what> [NAME=value ...] — the route block from the clone.
+mr_rt() {
+  local what="$1"; shift
+  e2e_describe "$what"
+  mr_lease
+  mr_fence '# REVIEW_ROUTE_BLOCK_BEGIN' "$@"
+}
+
+if mr_run MR-ROUTE1; then
+_flow_test_begin "factory review: the route block prints one DISPATCH= line per dispatch, each with the model of its own key, two security runs, the integration verifier, the critic and test-runner as the route and the review mode say (MR-ROUTE1, F-05, F-08)"
+fe_new mr-route1-dispatch
+# Source: design-step F-08 (ROUTE_STATE=ok, one DISPATCH=<agent> model=<m>
+# run=<k> line per dispatch, security-reviewer twice when SECURITY_RUNS=2,
+# integration-verifier when INTEGRATION=on, test-runner only when
+# REVIEW_RUN_PR_COMMANDS is yes, which is yes when REVIEW_MODE=self or
+# FLOW_REVIEW_RUN_PR_COMMANDS=1 as review.md:826-827 derive it, and with
+# CRITIC=on a last line DISPATCH=finding-critic model=<MODEL_FINDING_CRITIC>
+# run=1; then CRITIC=on|off); plan W1-4 (the order code-reviewer,
+# convention-checker, test-runner, error-handler-inspector, security-reviewer
+# run 1 and run 2, integration-verifier, finding-critic). The first line is
+# the mode line every factory fence of review.md prints (D-05). The cases
+# with seven different neighbouring models show each line reads its own key.
+mr_gh
+mr_seed
+mr_ctx
+mr_route ROUTE_RISK=high ROUTE_SURFACES=security,ui ROUTE_CATEGORIES=auth,dependency:unavailable \
+  MODEL_CODE_REVIEWER=opus MODEL_CONVENTION_CHECKER=opus MODEL_TEST_RUNNER=opus MODEL_ERROR_HANDLER_INSPECTOR=opus \
+  MODEL_SECURITY_REVIEWER=opus MODEL_INTEGRATION_VERIFIER=opus MODEL_FINDING_CRITIC=fable SECURITY_RUNS=2 INTEGRATION=on CRITIC=on
+mr_rt "(high) REVIEW_MODE=self, a high route: two security runs, the integration verifier, the critic on fable"
+e2e_expect_equal "0|FACTORY_MODE=on
+ROUTE_STATE=ok
+DISPATCH=code-reviewer model=opus run=1
+DISPATCH=convention-checker model=opus run=1
+DISPATCH=test-runner model=opus run=1
+DISPATCH=error-handler-inspector model=opus run=1
+DISPATCH=security-reviewer model=opus run=1
+DISPATCH=security-reviewer model=opus run=2
+DISPATCH=integration-verifier model=opus run=1
+DISPATCH=finding-critic model=fable run=1
+CRITIC=on" "$E2E_RC|$E2E_OUT" "(high) exit status|stdout ($E2E_ERR)"
+mr_ctx REVIEW_MODE=default
+mr_route ROUTE_RISK=low MODEL_CODE_REVIEWER=haiku MODEL_CONVENTION_CHECKER=haiku MODEL_TEST_RUNNER=haiku MODEL_ERROR_HANDLER_INSPECTOR=haiku \
+  MODEL_SECURITY_REVIEWER=haiku MODEL_INTEGRATION_VERIFIER=haiku MODEL_FINDING_CRITIC=haiku
+MR_RT_LOW="DISPATCH=code-reviewer model=haiku run=1
+DISPATCH=convention-checker model=haiku run=1"
+MR_RT_LOW2="DISPATCH=error-handler-inspector model=haiku run=1
+DISPATCH=security-reviewer model=haiku run=1
+CRITIC=off"
+mr_rt "(low) REVIEW_MODE=default, FLOW_REVIEW_RUN_PR_COMMANDS empty, a low route with both lists empty" FLOW_REVIEW_RUN_PR_COMMANDS=
+e2e_expect_equal "0|FACTORY_MODE=on
+ROUTE_STATE=ok
+$MR_RT_LOW
+$MR_RT_LOW2" "$E2E_RC|$E2E_OUT" "(low) exit status|stdout ($E2E_ERR)"
+mr_rt "(low, opted in) the same with FLOW_REVIEW_RUN_PR_COMMANDS=1" FLOW_REVIEW_RUN_PR_COMMANDS=1
+e2e_expect_equal "0|FACTORY_MODE=on
+ROUTE_STATE=ok
+$MR_RT_LOW
+DISPATCH=test-runner model=haiku run=1
+$MR_RT_LOW2" "$E2E_RC|$E2E_OUT" "(low, opted in) exit status|stdout ($E2E_ERR)"
+mr_ctx
+mr_route MODEL_CODE_REVIEWER=haiku MODEL_CONVENTION_CHECKER=sonnet MODEL_TEST_RUNNER=opus MODEL_ERROR_HANDLER_INSPECTOR=fable \
+  MODEL_SECURITY_REVIEWER=inherit MODEL_INTEGRATION_VERIFIER=sonnet MODEL_FINDING_CRITIC=opus SECURITY_RUNS=2 INTEGRATION=on CRITIC=on
+mr_rt "(models A) seven model keys, no two neighbours alike"
+e2e_expect_equal "0|FACTORY_MODE=on
+ROUTE_STATE=ok
+DISPATCH=code-reviewer model=haiku run=1
+DISPATCH=convention-checker model=sonnet run=1
+DISPATCH=test-runner model=opus run=1
+DISPATCH=error-handler-inspector model=fable run=1
+DISPATCH=security-reviewer model=inherit run=1
+DISPATCH=security-reviewer model=inherit run=2
+DISPATCH=integration-verifier model=sonnet run=1
+DISPATCH=finding-critic model=opus run=1
+CRITIC=on" "$E2E_RC|$E2E_OUT" "(models A) exit status|stdout ($E2E_ERR)"
+mr_route MODEL_CODE_REVIEWER=inherit MODEL_CONVENTION_CHECKER=haiku MODEL_TEST_RUNNER=sonnet MODEL_ERROR_HANDLER_INSPECTOR=opus \
+  MODEL_SECURITY_REVIEWER=fable MODEL_INTEGRATION_VERIFIER=fable MODEL_FINDING_CRITIC=haiku SECURITY_RUNS=2 INTEGRATION=on CRITIC=on
+mr_rt "(models B) the pairs that share a model in A differ here"
+e2e_expect_equal "0|FACTORY_MODE=on
+ROUTE_STATE=ok
+DISPATCH=code-reviewer model=inherit run=1
+DISPATCH=convention-checker model=haiku run=1
+DISPATCH=test-runner model=sonnet run=1
+DISPATCH=error-handler-inspector model=opus run=1
+DISPATCH=security-reviewer model=fable run=1
+DISPATCH=security-reviewer model=fable run=2
+DISPATCH=integration-verifier model=fable run=1
+DISPATCH=finding-critic model=haiku run=1
+CRITIC=on" "$E2E_RC|$E2E_OUT" "(models B) exit status|stdout ($E2E_ERR)"
+e2e_expect_equal "" "$(mr_calls)" "gh calls"
+fi
+
+if mr_run MR-ROUTE2; then
+_flow_test_begin "factory review: with no route file, or no review-context.env, the route block names the missing input and stops, with no dispatch line (MR-ROUTE2, F-08)"
+fe_new mr-route2-missing
+# Source: design-step F-08 (a missing file prints
+# FACTORY_INPUT_MISSING=review-route.env and the stop line; a missing or
+# misshapen review-context.env value prints
+# FACTORY_INPUT_MISSING=review-context.env and the stop line; no fallback to
+# PATH_B_MODEL).
+mr_gh
+mr_seed
+mr_ctx
+rm -f "$MR_IO/in/review-route.env"
+mr_rt "(no route file) review-context.env valid, in/review-route.env absent"
+e2e_expect_equal "0|$MR_RT_STOP" "$E2E_RC|$E2E_OUT" "(no route file) exit status|stdout ($E2E_ERR)"
+mr_ctx
+rm -f "$MR_IO/in/review-context.env"
+mr_rt "(no review-context.env) a valid route file, in/review-context.env absent"
+e2e_expect_equal "0|FACTORY_MODE=on
+$MR_MISSING
+$MR_STOP" "$E2E_RC|$E2E_OUT" "(no review-context.env) exit status|stdout ($E2E_ERR)"
+fi
+
+if mr_run MR-ROUTE3; then
+_flow_test_begin "factory review: a route file for another head stops the route block, whether it differs from PR_HEAD_OID or from the clone's HEAD (MR-ROUTE3, F-08)"
+fe_new mr-route3-head
+# Source: design-step F-08 (a ROUTE_HEAD that differs from PR_HEAD_OID of
+# review-context.env or from the clone's HEAD prints
+# FACTORY_INPUT_MISSING=review-route.env and the stop line).
+mr_gh
+mr_seed
+mr_ctx
+mr_route ROUTE_HEAD="$MR_BASE"
+mr_rt "(stale) ROUTE_HEAD the base commit, PR_HEAD_OID and the clone at the head"
+e2e_expect_equal "0|$MR_RT_STOP" "$E2E_RC|$E2E_OUT" "(stale) exit status|stdout ($E2E_ERR)"
+mr_route
+printf 'b\n' > "$MR_WT/src/b.txt"
+{ mr_git "$MR_WT" add -f src/b.txt && mr_git "$MR_WT" commit -q -m "one more commit"; } || _e2e_result fail "committed one more commit in the clone"
+mr_rt "(clone moved) ROUTE_HEAD and PR_HEAD_OID the head, the clone one commit past it"
+e2e_expect_equal "0|$MR_RT_STOP" "$E2E_RC|$E2E_OUT" "(clone moved) exit status|stdout ($E2E_ERR)"
+fi
+
+if mr_run MR-ROUTE4; then
+_flow_test_begin "factory review: the route file is read as data; each key missing or misshapen stops the block, and a \$(...) in a value does not run (MR-ROUTE4, F-05, F-08)"
+fe_new mr-route4-shapes
+# Source: design-step F-05 (the fifteen keys and their shapes: ROUTE_RISK
+# low|medium|high; ROUTE_SURFACES and ROUTE_CATEGORIES comma lists or empty,
+# a category given as name:unavailable; each MODEL_* one of haiku, sonnet,
+# opus, fable, inherit; SECURITY_RUNS 1|2; INTEGRATION and CRITIC on|off;
+# ROUTE_HEAD the head; ROUTE_BASIS gate_record|no_gate_record); F-08 (read
+# with while IFS='=' read -r, never sourced; a missing or misshapen value
+# prints FACTORY_INPUT_MISSING=review-route.env and the stop line). The
+# misshapen value of each key is one its shape refuses.
+mr_gh
+mr_seed
+mr_ctx
+for MR_CASE in MODEL_CODE_REVIEWER=gpt SECURITY_RUNS=3 CRITIC=yes -ROUTE_BASIS \
+    ROUTE_RISK=urgent ROUTE_SURFACES=UI ROUTE_SURFACES=ui, 'ROUTE_CATEGORIES=auth;x' MODEL_CONVENTION_CHECKER=Sonnet \
+    MODEL_TEST_RUNNER=gpt MODEL_ERROR_HANDLER_INSPECTOR=gpt MODEL_SECURITY_REVIEWER=gpt MODEL_INTEGRATION_VERIFIER=gpt \
+    MODEL_FINDING_CRITIC=gpt MODEL_CODE_REVIEWER= SECURITY_RUNS=0 INTEGRATION=yes ROUTE_HEAD=xyz ROUTE_BASIS=gate \
+    -ROUTE_RISK -ROUTE_SURFACES -ROUTE_CATEGORIES -MODEL_CODE_REVIEWER -MODEL_CONVENTION_CHECKER -MODEL_TEST_RUNNER \
+    -MODEL_ERROR_HANDLER_INSPECTOR -MODEL_SECURITY_REVIEWER -MODEL_INTEGRATION_VERIFIER -MODEL_FINDING_CRITIC \
+    -SECURITY_RUNS -INTEGRATION -CRITIC -ROUTE_HEAD; do
+  mr_route "$MR_CASE"
+  mr_rt "($MR_CASE) one key misshapen or missing"
+  e2e_expect_equal "0|$MR_RT_STOP" "$E2E_RC|$E2E_OUT" "($MR_CASE) exit status|stdout ($E2E_ERR)"
+done
+mr_route 'MODEL_TEST_RUNNER=$(touch pwned)'
+mr_rt "(code) MODEL_TEST_RUNNER=\$(touch pwned)"
+e2e_expect_equal "0|$MR_RT_STOP" "$E2E_RC|$E2E_OUT" "(code) exit status|stdout ($E2E_ERR)"
+e2e_expect_equal "absent absent" "$([ -e "$MR_WT/pwned" ] && echo present || echo absent) $([ -e "$MR_IO/in/pwned" ] && echo present || echo absent)" "(code) a file pwned in the clone or in in/"
+e2e_expect_equal "" "$(mr_calls)" "gh calls"
+fi
+
+if mr_run MR-ROUTE5; then
+_flow_test_begin "ordinary review: the route block prints nothing, even with a route file present, and the ordinary Path B sentence is unchanged (MR-ROUTE5, F-08, F-19)"
+fe_new mr-route5-ordinary
+# Source: design-step F-08 (the block runs only when FACTORY_MODE=on); F-19
+# (ordinary mode is byte-for-byte unchanged); plan W1-4 (the ordinary Path B
+# sentence at review.md:1717 at 6cee1065, quoted below).
+mr_gh
+mr_seed
+mr_ctx
+e2e_describe "no worker variable, from the clone, with in/review-route.env written"
+mr_in "$MR_WT" e2e_run_fence "$E2E_ACTIVE_PLUGIN/$MR_MD" '# REVIEW_ROUTE_BLOCK_BEGIN' 12
+e2e_expect_equal "0||" "$E2E_RC|$E2E_OUT|$E2E_ERR" "exit status|stdout|stderr"
+e2e_expect_equal 1 "$(grep -c -x -F 'Path B agents carry no `model` parameter and inherit the session model via frontmatter. The `agentTeamModel` setting applies to Path A only.' "$E2E_ACTIVE_PLUGIN/$MR_MD")" "the ordinary Path B sentence (review.md:1717 at 6cee1065), byte for byte"
+e2e_expect_equal "" "$(mr_calls)" "gh calls"
+fi
+
+# ---------------------------------------------------------------- MR-CRIT1
+if mr_run MR-CRIT1; then
+_flow_test_begin "factory review: the grounding fence's last GROUNDING_CRITIC= line is the route's CRITIC, on when the route file is missing or misshapen; ordinary mode prints its one line as before (MR-CRIT1, F-05, F-08)"
+fe_new mr-crit1-critic
+# Source: design-step F-05 (high adds the grounding critic; a branch-held or
+# user setting can only add review, never remove it) and F-08 (the
+# GROUNDING_CRITIC fence keeps its block and gains, after
+# GROUNDING_CRITIC_END, a factory-only branch printing a second line: on
+# exactly when CRITIC=on, and on when the file is missing or CRITIC is
+# misshapen; in factory mode the last GROUNDING_CRITIC= line counts); plan
+# W1-4 MR-CRIT1. The mode line before the factory line is the one every
+# factory fence of review.md prints (D-05).
+mr_gh
+mr_seed
+mr_ctx
+# mr_crit <what> <want> [NAME=value ...] — the grounding fence in factory
+# mode: two GROUNDING_CRITIC= lines, the last one the last line of stdout,
+# after the mode line, with the value <want>.
+mr_crit() {
+  local what="$1" want="$2"; shift 2
+  e2e_describe "$what"
+  mr_lease
+  mr_fence '# GROUNDING_CRITIC_BEGIN' "$@"
+  e2e_expect_equal "0|2|FACTORY_MODE=on
+GROUNDING_CRITIC=$want" "$E2E_RC|$(printf '%s\n' "$E2E_OUT" | grep -c '^GROUNDING_CRITIC=')|$(printf '%s\n' "$E2E_OUT" | tail -n 2)" "($what) exit status|GROUNDING_CRITIC= lines|the last two lines ($E2E_ERR)"
+}
+e2e_user_settings '{"review":{"groundingCritic":"off"}}'
+mr_route CRITIC=on
+mr_crit "(route on, user off) CRITIC=on, the user tier off" on
+e2e_user_settings '{"review":{"groundingCritic":"on"}}'
+mr_route CRITIC=off
+mr_crit "(route off, user on) CRITIC=off, the user tier on" off
+e2e_user_settings '{"review":{"groundingCritic":"off"}}'
+rm -f "$MR_IO/in/review-route.env"
+mr_crit "(no route file, user off) in/review-route.env absent" on
+mr_route CRITIC=yes
+mr_crit "(misshapen, user off) CRITIC=yes" on
+mr_route -CRITIC
+mr_crit "(no CRITIC line, user off) the route file without CRITIC" on
+e2e_user_settings '{"review":{"groundingCritic":"on"}}'
+e2e_describe "(ordinary, user on) no worker variable, from the clone"
+mr_in "$MR_WT" e2e_run_fence "$E2E_ACTIVE_PLUGIN/$MR_MD" '# GROUNDING_CRITIC_BEGIN' 12
+e2e_expect_equal "0|GROUNDING_CRITIC=on" "$E2E_RC|$E2E_OUT" "(ordinary) exit status|stdout, one GROUNDING_CRITIC= line ($E2E_ERR)"
+fi
+
+# ---------------------------------------------------------------- MR-RES1
+if mr_run MR-RES1; then
+_flow_test_begin "factory review: a review with no findings still writes out/resolution-marker.md with empty arrays, by a factory-mode exception beside the ordinary skip rule (MR-RES1, F-08)"
+fe_new mr-res1-zero
+# Source: design-step F-08 and F-14 ("every review posts a resolution
+# marker", so a stale ESCALATED cannot outlive a later clean review); plan
+# W1-4 MR-RES1: (a) the zero-findings skip rule names the factory-mode
+# exception and quotes the empty marker for out/resolution-marker.md; (b) the
+# resolution block in factory mode with that body and CYCLE_NUMBER=1 writes
+# it; (c) the ordinary rule's two lines at review.md:2648-2649 at 6cee1065,
+# quoted below with their three leading spaces, stay consecutive.
+e2e_describe "(a) the self-review resolution marker step names the factory-mode exception"
+MR_RS=$(awk '/^   \*\*Self-review resolution marker/ { on = 1 } /# RESOLUTION_COMMENT_BLOCK_BEGIN/ { on = 0 } on' "$E2E_PLUGIN_DIR/$MR_MD")
+MR_RSL=$(printf '%s\n' "$MR_RS" | grep -F 'In factory mode (`FACTORY_MODE=on` above)')
+printf 'factory-mode lines of the step:\n%s\n' "$MR_RSL" | _e2e_art
+e2e_expect_equal yes "$(printf '%s\n' "$MR_RSL" | grep -F '`<!-- FLOW_RESOLUTION_CYCLE:<MARKER_CYCLE> RESOLVED:[] ESCALATED:[] DISPUTED:[] -->`' | grep -F 'out/resolution-marker.md' | grep -F 'zero findings' >/dev/null && echo yes || echo no)" "(a) a factory-mode line quotes the empty marker for out/resolution-marker.md with zero findings"
+e2e_describe "(c) the ordinary skip rule, its two lines consecutive"
+e2e_expect_equal 1 "$("$(fe_python)" -I - "$E2E_PLUGIN_DIR/$MR_MD" <<'PY'
+import sys
+lines = open(sys.argv[1], encoding="utf-8").read().split("\n")
+a = "   author resolves) into a single self-review action. Skip ONLY when there were zero findings (an"
+b = "   approve-style self-review with an empty `FINDINGS:[]` \u2014 nothing to resolve)."
+print(sum(1 for i in range(len(lines) - 1) if lines[i] == a and lines[i + 1] == b))
+PY
+)" "(c) the ordinary rule's two lines (review.md:2648-2649 at 6cee1065), consecutive and byte for byte"
+e2e_describe "(b) the resolution block in factory mode, zero findings, MARKER_CYCLE=1"
+mr_gh
+mr_seed
+mr_ctx MARKER_CYCLE=1
+mkdir -p "$E2E_DIR/tmp"
+MR_KEEP="$E2E_FENCE_SHELLS"; MR_FIRST=""
+for MR_SH in $MR_KEEP; do
+  rm -f "$MR_IO/out/resolution-marker.md"
+  MR_RF=$(mktemp "$E2E_DIR/tmp/tmp.XXXXXX")
+  printf '%s\n' '<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[] ESCALATED:[] DISPUTED:[] -->' > "$MR_RF"
+  E2E_FENCE_SHELLS="$MR_SH"
+  mr_lease
+  mr_block RESOLUTION_COMMENT_BLOCK TMPDIR="$E2E_DIR/tmp" PR_NUM=12 CYCLE_NUMBER=1 RES_BODY_FILE="$MR_RF"
+  e2e_expect_equal "0|FACTORY_MODE=on
+RESOLUTION_MARKER_WRITTEN=$MR_IO/out/resolution-marker.md" "$E2E_RC|$E2E_OUT" "(b, $MR_SH) exit status|stdout ($E2E_ERR)"
+  e2e_expect_equal '<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[] ESCALATED:[] DISPUTED:[] -->' "$(cat "$MR_IO/out/resolution-marker.md" 2>&1)" "(b, $MR_SH) out/resolution-marker.md"
+done
+E2E_FENCE_SHELLS="$MR_KEEP"
+e2e_expect_equal "" "$(mr_calls)" "gh calls"
 fi
 
 # ---------------------------------------------------------------- MR-ENV1
@@ -815,10 +1185,14 @@ mr_gh1() {
           *) mr_block "$loc" ;;
         esac ;;
       indented) mr_indented "$loc" ;;
+      grounding) mr_fence "$loc" ;;
     esac
     MR_RAN=$((MR_RAN + 1))
     printf '(%s) %s: exit %s\n%s\n' "$1" "$loc" "$E2E_RC" "$(printf '%s\n' "$E2E_OUT" | head -n 3)" | fe_art
-    [ "$(printf '%s\n' "$E2E_OUT" | head -n 1)" = FACTORY_MODE=on ] && MR_ON=$((MR_ON + 1))
+    case "$kind" in
+      grounding) [ "$(printf '%s\n' "$E2E_OUT" | sed -n 2p)" = FACTORY_MODE=on ] && MR_ON=$((MR_ON + 1)) ;;
+      *) [ "$(printf '%s\n' "$E2E_OUT" | head -n 1)" = FACTORY_MODE=on ] && MR_ON=$((MR_ON + 1)) ;;
+    esac
     [ "$(mr_line "$MR_STOP")" = 0 ] || MR_STOPS=$((MR_STOPS + 1))
     [ "$(printf '%s\n' "$E2E_OUT" | grep -c '^FACTORY_INPUT_MISSING=')" = 0 ] || MR_MISS=$((MR_MISS + 1))
   done <<L

@@ -24,7 +24,19 @@ helpers):
                   created_at, rename: {from, to}}]}; label is a name, rename
                   only on a renamed event
   comments        {"<n>": [{id, author: {login, type}, created_at,
-                  updated_at, body}]}, in id order
+                  updated_at, body}]}, in id order; <n> is an issue or a pull
+                  request number (a PR's conversation comments, as GitHub
+                  keeps them with the issue of the same number)
+  reviews         {"<pr>": [{id, author: {login, type}, body, state,
+                  submitted_at, commit_id}]}, in post order; state COMMENTED,
+                  APPROVED or CHANGES_REQUESTED
+  inline          {"<pr>": [{id, author: {login, type}, path, body,
+                  in_reply_to_id: <id> | null, created_at, updated_at}]}: the
+                  PR's inline review comments, a reply naming the comment it
+                  answers
+  associations    {login: author_association}: what every comment, review and
+                  inline comment by that login is answered with; without an
+                  entry the engine login is OWNER and any other login NONE
   edits           {"issue:<n>" | "comment:<id>": [{editor: login | null,
                   edited_at, diff}]}, newest first
   permissions     {login: {role_name, permission} | {status: <http code>}}
@@ -41,14 +53,33 @@ helpers):
                   a PR's head with its branch; inferred, not checked), or
                   null when that folder holds no origin.git or it lacks the
                   branch
-  next_id         the id the next posted comment gets (raised past every
-                  comment id the world holds)
+  next_id         the id the next posted comment, review or reply gets
+                  (raised past every comment, review and inline id the world
+                  holds)
   now             optional: the time every write is stamped with, in place
                   of the clock
   knobs           {die_after_post, list_fails: [path prefix],
                   permission_fails: [login], post_fails,
                   drop-answer-once, answer-status-once, create-head-once,
-                  head-branch-required}; the four last:
+                  head-branch-required, reviews_list_fails,
+                  pr_comments_list_fails, inline_list_fails,
+                  store-body-changed-once, null-body}; the others:
+                    reviews_list_fails: [pr]      GET repos/O/R/pulls/<pr>/reviews
+                                             exits 1 with GitHub's 502
+                    pr_comments_list_fails: [pr]  GET repos/O/R/issues/<pr>/comments
+                                             (the PR's conversation comments)
+                                             exits 1 with GitHub's 502
+                    inline_list_fails: [pr]       GET repos/O/R/pulls/<pr>/comments
+                                             exits 1 with GitHub's 502
+                    store-body-changed-once: true the next review, comment or
+                                             reply POST stores (and answers)
+                                             its body with the last character
+                                             changed (to x, or y when it is
+                                             x); posts keeps the body sent;
+                                             then false
+                    null-body: <id>          the comment, review or inline
+                                             comment with that id is answered
+                                             with "body": null in every read
                     drop-answer-once: true   the next write (an api write or
                                              gh issue edit) is applied
                                              and saved, then gh exits 1 with
@@ -82,7 +113,7 @@ exits 1 with GitHub's 502, `user` and `graphql` included):
   api repos/O/R/issues?labels=&state=          open by default; every label named
   api repos/O/R/issues/N                       the issue, 404 when there is none
   api repos/O/R/issues/N/events | /timeline    the issue's events
-  api repos/O/R/issues/N/comments              the issue's comments
+  api repos/O/R/issues/N/comments              the issue's (or PR N's) comments
   api repos/O/R/issues/comments/ID             one comment
   api repos/O/R/collaborators/L/permission     {permission, role_name, user};
                                                a login with no entry is 404, a
@@ -97,6 +128,15 @@ exits 1 with GitHub's 502, `user` and `graphql` included):
                                                head-repository check is what
                                                tells them apart
   api repos/O/R/pulls/N                        one pull request
+  api repos/O/R/pulls/N/reviews                the PR's reviews, in post order
+  api repos/O/R/pulls/N/reviews/ID             one review
+  api repos/O/R/pulls/N/comments               the PR's inline comments
+  repo view --json <fields> [--jq <.path>]     the world's repository
+                                               (nameWithOwner, name, owner,
+                                               defaultBranchRef, url); a named
+                                               repository must be the world's
+Every comment, review and inline comment carries user {login, type} and
+author_association (the associations table).
   api graphql -f query=... -F number=N         the edit fields of issue N and of
                                                its comments (shape in graphql())
 Every list read takes per_page (default 30, at most 100) and page (default
@@ -108,7 +148,29 @@ pages, as gh 2.101.0 does, and without it the pages one after another.
 Writes (each appended to posts; post_fails answers 502 and stores nothing;
 die_after_post stores, saves and answers, then exits 86, on which engine/gh
 kills its own parent):
-  api --method POST   repos/O/R/issues/N/comments  -F body=@file | -f body=text
+  api --method POST   repos/O/R/issues/N/comments  -F body=@file | -F body=@- | -f body=text
+                                                   (N an issue or a PR)
+  api --method DELETE repos/O/R/issues/comments/ID
+  api --method POST   repos/O/R/pulls/N/reviews    -f event=COMMENT|APPROVE|REQUEST_CHANGES
+                                                   and the body as for a comment;
+                                                   APPROVE and REQUEST_CHANGES
+                                                   of a PR whose author is the
+                                                   engine login answer 422 with
+                                                   GitHub's messages (P6's
+                                                   record) and store nothing
+  api --method PUT    repos/O/R/pulls/N/reviews/ID -f body=text | -F body=@file:
+                                                   a review's body edited (the
+                                                   method GitHub's REST
+                                                   documentation names; PATCH
+                                                   there answers 404, inferred)
+  api --method POST   repos/O/R/pulls/N/comments/ID/replies  the body as for a
+                                                   comment: a reply to inline
+                                                   comment ID; 404 when the PR
+                                                   holds no such comment, 422
+                                                   when it is itself a reply
+                                                   (inferred from GitHub's REST
+                                                   documentation, not checked)
+  api --method DELETE repos/O/R/pulls/comments/ID  an inline comment removed
   api --method PATCH  repos/O/R/issues/comments/ID -F body=@file | -f body=text
   api --method POST   repos/O/R/issues/N/labels    -f labels[]=X ...
   api --method DELETE repos/O/R/issues/N/labels/X  (X may be percent-encoded)
@@ -204,10 +266,45 @@ def event_out(world, e):
     return out
 
 
+def association(world, who):
+    """The author_association of a stored author: the associations table's
+    entry for the login, else OWNER for the engine login and NONE for any
+    other login or a deleted account."""
+    a = actor(world, who)
+    if a is None:
+        return "NONE"
+    table = world.get("associations") or {}
+    if a["login"] in table:
+        return table[a["login"]]
+    return "OWNER" if a["login"] == world.get("engine_login", "flow-e2e-engine") else "NONE"
+
+
+def body_of(world, item):
+    """The body a read answers: null for the item the null-body knob names."""
+    nb = (world.get("knobs") or {}).get("null-body")
+    if nb is not None and item.get("id") == nb:
+        return None
+    return item.get("body", "")
+
+
 def comment_out(world, n, c):
-    return {"id": c["id"], "user": actor(world, c.get("author")), "created_at": c.get("created_at"),
-            "updated_at": c.get("updated_at"), "body": c.get("body", ""),
+    return {"id": c["id"], "user": actor(world, c.get("author")), "author_association": association(world, c.get("author")),
+            "created_at": c.get("created_at"), "updated_at": c.get("updated_at"), "body": body_of(world, c),
             "html_url": f"https://github.com/{world['repo']}/issues/{n}#issuecomment-{c['id']}"}
+
+
+def review_out(world, n, r):
+    return {"id": r["id"], "user": actor(world, r.get("author")), "author_association": association(world, r.get("author")),
+            "body": body_of(world, r), "state": r.get("state", "COMMENTED"), "submitted_at": r.get("submitted_at"),
+            "commit_id": r.get("commit_id"),
+            "html_url": f"https://github.com/{world['repo']}/pull/{n}#pullrequestreview-{r['id']}"}
+
+
+def inline_out(world, n, c):
+    return {"id": c["id"], "user": actor(world, c.get("author")), "author_association": association(world, c.get("author")),
+            "path": c.get("path"), "body": body_of(world, c), "in_reply_to_id": c.get("in_reply_to_id"),
+            "created_at": c.get("created_at"), "updated_at": c.get("updated_at"),
+            "html_url": f"https://github.com/{world['repo']}/pull/{n}#discussion_r{c['id']}"}
 
 
 def real_git():
@@ -486,8 +583,11 @@ def read(world, path, query, fields, flags):
         return listing(items, path, query, flags)
     m2 = re.fullmatch(r"/issues/(\d+)/comments", rest)
     if m2:
-        need_issue(world, m2.group(1))
-        items = [comment_out(world, m2.group(1), c) for c in world.get("comments", {}).get(m2.group(1), [])]
+        n = m2.group(1)
+        kind = need_thread(world, n)
+        if kind == "pull" and int(n) in (knobs.get("pr_comments_list_fails") or []):
+            raise Answer(502, {"message": "Bad Gateway"})
+        items = [comment_out(world, n, c) for c in world.get("comments", {}).get(n, [])]
         return listing(items, path, query, flags)
     m2 = re.fullmatch(r"/issues/comments/(\d+)", rest)
     if m2:
@@ -517,6 +617,26 @@ def read(world, path, query, fields, flags):
     m2 = re.fullmatch(r"/pulls/(\d+)", rest)
     if m2:
         return emit(200, pull_out(world, need_pull(world, int(m2.group(1)))), flags)
+    m2 = re.fullmatch(r"/pulls/(\d+)/reviews", rest)
+    if m2:
+        n = m2.group(1)
+        need_pull(world, int(n))
+        if int(n) in (knobs.get("reviews_list_fails") or []):
+            raise Answer(502, {"message": "Bad Gateway"})
+        items = [review_out(world, n, r) for r in (world.get("reviews") or {}).get(n, [])]
+        return listing(items, path, query, flags)
+    m2 = re.fullmatch(r"/pulls/(\d+)/reviews/(\d+)", rest)
+    if m2:
+        n = m2.group(1)
+        return emit(200, review_out(world, n, find_review(world, n, int(m2.group(2)))), flags)
+    m2 = re.fullmatch(r"/pulls/(\d+)/comments", rest)
+    if m2:
+        n = m2.group(1)
+        need_pull(world, int(n))
+        if int(n) in (knobs.get("inline_list_fails") or []):
+            raise Answer(502, {"message": "Bad Gateway"})
+        items = [inline_out(world, n, c) for c in (world.get("inline") or {}).get(n, [])]
+        return listing(items, path, query, flags)
     return None
 
 
@@ -533,6 +653,49 @@ def need_pull(world, number):
         if p["number"] == number:
             return p
     raise Answer(404, {"message": "Not Found"})
+
+
+def need_thread(world, n):
+    """"issue" or "pull" for the number a comments path names: GitHub keeps a
+    pull request's conversation comments with the issue of its number; 404
+    when the world holds neither."""
+    if n in (world.get("issues") or {}):
+        return "issue"
+    need_pull(world, int(n))
+    return "pull"
+
+
+def find_review(world, n, rid):
+    for r in (world.get("reviews") or {}).get(n, []):
+        if r["id"] == rid:
+            return r
+    raise Answer(404, {"message": "Not Found"})
+
+
+def new_id(world):
+    """The next id of a posted comment, review or reply: past every one the
+    world holds (one sequence, as the comment ids always were), and next_id
+    raised past it."""
+    ids = [c["id"] for k in ("comments", "reviews", "inline") for cs in (world.get(k) or {}).values() for c in cs]
+    cid = max([int(world.get("next_id") or 1)] + [i + 1 for i in ids])
+    world["next_id"] = cid + 1
+    return cid
+
+
+def stored_text(world, body):
+    """The body a POST stores: as sent, or with its last character changed
+    once under store-body-changed-once (the adoption and agreement cases)."""
+    knobs = world.setdefault("knobs", {})
+    if knobs.get("store-body-changed-once") is not True or not body:
+        return body
+    knobs["store-body-changed-once"] = False
+    return body[:-1] + ("x" if body[-1] != "x" else "y")
+
+
+# GitHub's refusal of a review of one's own pull request (P6's record).
+OWN_PR_ERRORS = {"APPROVE": "Can not approve your own pull request",
+                 "REQUEST_CHANGES": "Can not request changes on your own pull request"}
+REVIEW_STATES = {"COMMENT": "COMMENTED", "APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED"}
 
 
 def text_field(fields, name):
@@ -556,16 +719,14 @@ def write(world, method, path, fields):
     if m.group(1) != repo:
         raise Answer(404, {"message": "Not Found"})
     rest, at = m.group(2), now(world)
+    engine = {"login": world.get("engine_login", "flow-e2e-engine"), "type": "User"}
     m2 = re.fullmatch(r"/issues/(\d+)/comments", rest)
     if m2 and method == "POST":
         n = m2.group(1)
-        need_issue(world, n)
+        need_thread(world, n)
         body = text_field(fields, "body")
-        ids = [c["id"] for cs in (world.get("comments") or {}).values() for c in cs]
-        cid = max([int(world.get("next_id") or 1)] + [i + 1 for i in ids])
-        world["next_id"] = cid + 1
-        c = {"id": cid, "author": {"login": world.get("engine_login", "flow-e2e-engine"), "type": "User"},
-             "created_at": at, "updated_at": at, "body": body}
+        c = {"id": new_id(world), "author": engine, "created_at": at, "updated_at": at,
+             "body": stored_text(world, body)}
         world.setdefault("comments", {}).setdefault(n, []).append(c)
         return 201, comment_out(world, n, c), body
     m2 = re.fullmatch(r"/issues/comments/(\d+)", rest)
@@ -574,6 +735,59 @@ def write(world, method, path, fields):
         body = text_field(fields, "body")
         c["body"], c["updated_at"] = body, at
         return 200, comment_out(world, n, c), body
+    if m2 and method == "DELETE":
+        n, c = find_comment(world, int(m2.group(1)))
+        world["comments"][n].remove(c)
+        return 204, None, None
+    m2 = re.fullmatch(r"/pulls/(\d+)/reviews", rest)
+    if m2 and method == "POST":
+        n = m2.group(1)
+        p = need_pull(world, int(n))
+        event = fields.get("event")
+        if event not in REVIEW_STATES:
+            raise Answer(422, {"message": "Unprocessable Entity", "errors": ["event is not one of COMMENT, APPROVE, REQUEST_CHANGES"]})
+        if event in OWN_PR_ERRORS and (actor(world, p.get("author")) or {}).get("login") == engine["login"]:
+            raise Answer(422, {"message": "Unprocessable Entity", "errors": [OWN_PR_ERRORS[event]]})
+        body = text_field(fields, "body")
+        r = {"id": new_id(world), "author": engine, "body": stored_text(world, body),
+             "state": REVIEW_STATES[event], "submitted_at": at, "commit_id": pull_head(world, p)}
+        world.setdefault("reviews", {}).setdefault(n, []).append(r)
+        return 200, review_out(world, n, r), body
+    m2 = re.fullmatch(r"/pulls/(\d+)/reviews/(\d+)", rest)
+    if m2 and method == "PUT":
+        n = m2.group(1)
+        need_pull(world, int(n))
+        r = find_review(world, n, int(m2.group(2)))
+        body = text_field(fields, "body")
+        r["body"] = body
+        return 200, review_out(world, n, r), body
+    if m2:
+        # GitHub offers no other method on a review's path that edits it
+        # (inferred): nothing is changed.
+        raise Answer(404, {"message": "Not Found"})
+    m2 = re.fullmatch(r"/pulls/(\d+)/comments/(\d+)/replies", rest)
+    if m2 and method == "POST":
+        n, target = m2.group(1), int(m2.group(2))
+        need_pull(world, int(n))
+        parent = next((c for c in (world.get("inline") or {}).get(n, []) if c["id"] == target), None)
+        if parent is None:
+            raise Answer(404, {"message": "Not Found"})
+        if parent.get("in_reply_to_id") is not None:
+            raise Answer(422, {"message": "Validation Failed"})
+        body = text_field(fields, "body")
+        c = {"id": new_id(world), "author": engine, "path": parent.get("path"), "body": stored_text(world, body),
+             "in_reply_to_id": target, "created_at": at, "updated_at": at}
+        world["inline"][n].append(c)
+        return 201, inline_out(world, n, c), body
+    m2 = re.fullmatch(r"/pulls/comments/(\d+)", rest)
+    if m2 and method == "DELETE":
+        cid = int(m2.group(1))
+        for n, cs in (world.get("inline") or {}).items():
+            for c in cs:
+                if c["id"] == cid:
+                    cs.remove(c)
+                    return 204, None, None
+        raise Answer(404, {"message": "Not Found"})
     m2 = re.fullmatch(r"/issues/(\d+)/labels", rest)
     if m2 and method == "POST":
         d = need_issue(world, m2.group(1))
@@ -707,6 +921,46 @@ def use_drop_once(world):
     return True
 
 
+def repo_view(world, args):
+    """gh repo view [O/R] --json <fields> [--jq <.path>]: the world's
+    repository. A --jq other than a plain .a.b path is not answered."""
+    named, fields, jq = None, None, None
+    i = 2
+    while i < len(args):
+        a = args[i]
+        if a == "--json" and i + 1 < len(args):
+            i += 1
+            fields = [x for x in args[i].split(",") if x]
+        elif a in ("--jq", "-q") and i + 1 < len(args):
+            i += 1
+            jq = args[i]
+        elif a.startswith("-") or named is not None:
+            return unhandled(args)
+        else:
+            named = a
+        i += 1
+    repo = world["repo"]
+    if named is not None and named != repo:
+        print(f"GraphQL: Could not resolve to a Repository with the name '{named}'. (repository)", file=sys.stderr)
+        return 1
+    owner, name = repo.split("/")
+    full = {"nameWithOwner": repo, "name": name, "owner": {"login": owner},
+            "defaultBranchRef": {"name": world.get("default_branch", "main")}, "url": f"https://github.com/{repo}"}
+    if not fields or any(f not in full for f in fields):
+        return unhandled(args)
+    out = {f: full[f] for f in fields}
+    if jq is None:
+        print(json.dumps(out, ensure_ascii=False))
+        return 0
+    if not re.fullmatch(r"(\.[A-Za-z_][A-Za-z0-9_]*)+", jq):
+        return unhandled(args)
+    v = out
+    for k in jq[1:].split("."):
+        v = v.get(k) if isinstance(v, dict) else None
+    print(v if isinstance(v, str) else json.dumps(v, ensure_ascii=False))
+    return 0
+
+
 def save(path, world):
     """Write the world back, without the __path__ main adds when it reads it."""
     tmp = f"{path}.t{os.getpid()}"
@@ -745,6 +999,8 @@ def main(world_path, args):
                     return 1
                 print(f"https://github.com/{world['repo']}/issues/{n}")
                 return KILL_PARENT if knobs.get("die_after_post") else 0
+            if args[:2] == ["repo", "view"]:
+                return repo_view(world, args)
             if args[:1] != ["api"]:
                 return unhandled(args)
             endpoint, method, fields, raw, flags = parse_api(args)

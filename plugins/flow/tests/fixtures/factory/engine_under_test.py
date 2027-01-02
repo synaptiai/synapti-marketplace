@@ -15,9 +15,13 @@ The fixture is a JSON object with at most these keys (plan 2.11):
   derived_inputs   {"prepush_fails": bool}; when the key is absent, the
                    real pre-push check runs (design-step E-13)
   built_inputs     {"group_gone": bool, "unvouched_session_action": bool,
-                   "prelaunch_protected_failed": bool}; when
+                   "prelaunch_protected_failed": bool, and the six 1f facts
+                   valid_review_at_head, ledger_passes, marker_agreement,
+                   escalated, unresolved_findings, head_moved: bool}; when
                    prelaunch_protected_failed is absent, the real protected
-                   check runs before each launch (design-step E-08)
+                   check runs before each launch (design-step E-08), and a
+                   1f fact that is absent is computed from the ledger, the
+                   review copies and the PR's markers (#359 F-03)
   bodies           {"<kind>:<stage>": outcome}, never judge:intake (1b),
                    directive:prepare (1c) or directive:gate (1e), which run
                    for real

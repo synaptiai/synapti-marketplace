@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://synapti.ai/schemas/flow/v1/factory-ledger.schema.json",
+  "title": "Flow factory finding ledger",
+  "description": "J/round-<k>/ledger.json: the markers the engine posted for one round of a job, in post order. Written by the engine only, one entry per post, with a marker_posted event line beside each (#359 design-step F-13). The four id lists are what merge_count extracts from the body GitHub returned, recorded as they are (repeats kept), so they carry no id pattern; the id shape is checked before the post.",
+  "type": "array",
+  "items": {
+    "oneOf": [
+      { "$ref": "#/$defs/review_entry" },
+      { "$ref": "#/$defs/resolution_entry" }
+    ]
+  },
+  "$defs": {
+    "directive_id": {
+      "type": "string",
+      "pattern": "^issue-[1-9][0-9]*-j[1-9][0-9]*-(intake|prepare|spec|build|open_pr|gate|review|rework|sync|resolve|approve|merging)-[1-9][0-9]*$"
+    },
+    "job_intent_id": {
+      "type": "string",
+      "pattern": "^issue-[0-9]+-j[0-9]+-[0-9a-z]+-[0-9]+$"
+    },
+    "sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+    },
+    "ids": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "stage": {
+      "description": "The stage whose result the marker came from.",
+      "enum": ["review", "rework", "resolve"]
+    },
+    "round": {
+      "description": "The job's round when the stage ran (null read as 0); also the k of the round folder.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "id": {
+      "description": "GitHub's id of the posted review or comment.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "sha256": {
+      "description": "sha256 of the body GitHub returned, never of the bytes sent.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "cycle": {
+      "description": "The cycle number of the marker's cycle line.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "route": {
+      "description": "The route the review ran under, from J/round-<k>/route.env of its launch.",
+      "type": "object",
+      "required": ["risk", "security_runs", "integration", "critic", "head", "basis"],
+      "additionalProperties": false,
+      "properties": {
+        "risk": { "enum": ["low", "medium", "high"] },
+        "security_runs": { "enum": [1, 2] },
+        "integration": { "type": "boolean" },
+        "critic": { "type": "boolean" },
+        "head": { "$ref": "#/$defs/sha" },
+        "basis": { "enum": ["gate_record", "no_gate_record"] }
+      }
+    },
+    "review_entry": {
+      "description": "A review marker, posted as a PR review.",
+      "type": "object",
+      "required": ["kind", "stage", "round", "directive", "intent", "id", "head_end", "sha256", "cycle",
+                   "findings", "resolved", "escalated", "disputed", "route"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "review" },
+        "stage": { "$ref": "#/$defs/stage" },
+        "round": { "$ref": "#/$defs/round" },
+        "directive": { "$ref": "#/$defs/directive_id" },
+        "intent": { "$ref": "#/$defs/job_intent_id" },
+        "id": { "$ref": "#/$defs/id" },
+        "head_end": { "$ref": "#/$defs/sha" },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "cycle": { "$ref": "#/$defs/cycle" },
+        "findings": { "$ref": "#/$defs/ids" },
+        "resolved": { "$ref": "#/$defs/ids" },
+        "escalated": { "$ref": "#/$defs/ids" },
+        "disputed": { "$ref": "#/$defs/ids" },
+        "route": { "$ref": "#/$defs/route" }
+      }
+    },
+    "resolution_entry": {
+      "description": "A resolution marker, posted as an issue comment on the PR; it has no route.",
+      "type": "object",
+      "required": ["kind", "stage", "round", "directive", "intent", "id", "head_end", "sha256", "cycle",
+                   "findings", "resolved", "escalated", "disputed", "route"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "const": "resolution" },
+        "stage": { "$ref": "#/$defs/stage" },
+        "round": { "$ref": "#/$defs/round" },
+        "directive": { "$ref": "#/$defs/directive_id" },
+        "intent": { "$ref": "#/$defs/job_intent_id" },
+        "id": { "$ref": "#/$defs/id" },
+        "head_end": { "$ref": "#/$defs/sha" },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "cycle": { "$ref": "#/$defs/cycle" },
+        "findings": { "$ref": "#/$defs/ids" },
+        "resolved": { "$ref": "#/$defs/ids" },
+        "escalated": { "$ref": "#/$defs/ids" },
+        "disputed": { "$ref": "#/$defs/ids" },
+        "route": { "type": "null" }
+      }
+    }
+  }
+}

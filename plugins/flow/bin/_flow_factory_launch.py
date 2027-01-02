@@ -113,6 +113,7 @@ import tempfile
 import threading
 import time
 import traceback
+import unicodedata
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -136,6 +137,7 @@ import _flow_factory_pr_text as fprtext
 import _flow_attribution
 import _flow_factory_questions as fquestions
 import _flow_factory_spec as fspec
+import _flow_factory_markers as fmarkers
 import _flow_factory_text as ftext
 # Imported here with the other modules (design-step D-28 (b)): it raises
 # SystemExit, which no `except Exception` catches, when PyYAML is missing.
@@ -833,6 +835,30 @@ JOB_ENV_NAMES = ("FLOW_FACTORY_JOB_KEY", "FLOW_FACTORY_ISSUE", "FLOW_FACTORY_BRA
 _JOB_ENV_LINE = re.compile(r"^([A-Z_][A-Z0-9_]*)=([^\n\r\0]*)$")
 
 
+def read_env_file(path):
+    """A NAME=value file the engine wrote (J/in-copies/review-context.env,
+    J/round-<k>/route.env): {name: value}, or None when nothing is at path.
+    Read without following a link. Every line must be NAME=value as
+    _JOB_ENV_LINE reads it, each name once; any other line, a link, or
+    anything that is not a regular file raises ValueError(<why>)."""
+    if not os.path.lexists(path):
+        return None
+    try:
+        text = _read_with_no_follow(path)
+    except JournalAtomicError:
+        raise ValueError("unreadable")
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    out = {}
+    for i, line in enumerate(lines, 1):
+        m = _JOB_ENV_LINE.match(line)
+        if not m or m.group(1) in out:
+            raise ValueError(f"line={i}")
+        out[m.group(1)] = m.group(2)
+    return out
+
+
 def _unlink_quiet(path):
     try:
         os.unlink(path)
@@ -1026,6 +1052,187 @@ def check_pr_md(paths, job, directive_id, pr_path):
         _unlink_quiet(tmp)
         raise
     return title, body
+
+
+def review_copy_dir(paths, n, did=None):
+    """J/review/, or J/review/<directive id>/: the engine's copies of a review
+    or rework stage's out files (#359 design-step F-09)."""
+    d = os.path.join(_job_dir(paths, n), "review")
+    return os.path.join(d, did) if did else d
+
+
+# The out files each stage's check reads, in order (#359 design-step F-09).
+REVIEW_OUT = {"review": ("review-body.md", "resolution-marker.md"), "rework": ("resolution.md",)}
+_CYCLE = re.compile(r"[1-9][0-9]*")
+
+
+def _review_refused(name, r):
+    """A refusal of fspec._worker_bytes or fspec.read_text_out, which they
+    make with name as the prefix (<name>_missing or <name>_invalid <why>),
+    as review_out_invalid <name> <why>."""
+    text = str(r)
+    rest = text[len(name):] if text.startswith(name) else " " + text
+    why = "missing" if rest == "_missing" else rest[len("_invalid "):] if rest.startswith("_invalid ") \
+        else rest.strip()
+    return Refused(f"review_out_invalid {name} {why}")
+
+
+def _review_cycle(paths, n, name):
+    """name (MARKER_CYCLE or RESOLUTION_CYCLE) of the engine's own
+    J/in-copies/review-context.env, never the worker's in/ copy."""
+    path = os.path.join(_job_dir(paths, n), "in-copies", "review-context.env")
+    try:
+        env = read_env_file(path)
+    except ValueError as e:
+        raise Refused(f"review_out_invalid review-context.env {e}")
+    if env is None:
+        raise Refused("review_out_invalid review-context.env missing")
+    value = env.get(name)
+    if value is None or not _CYCLE.fullmatch(value):
+        raise Refused(f"review_out_invalid review-context.env {name}")
+    return int(value)
+
+
+def _check_cycle(folder, name, kind, expected):
+    """The one cycle marker of kind in the copy folder/name, at cycle
+    expected; returns the parsed marker (fmarkers.parse_cycle)."""
+    try:
+        text = fspec.read_text_out(os.path.join(folder, name), name)
+    except Refused as r:
+        raise _review_refused(name, r)
+    try:
+        cycle = fmarkers.parse_cycle(text, kind)
+    except fmarkers.CycleInvalid as e:
+        raise Refused(f"review_out_invalid {name} {e}")
+    if cycle["cycle"] != expected:
+        raise Refused(f"review_out_invalid {name} cycle_mismatch")
+    return cycle
+
+
+def _fold_name(name):
+    """name as a file system that ignores case or Unicode normalisation
+    (APFS by default) may see it: os.path.normcase, then casefold, with NFC
+    before and after. Two body names with one fold name one file there."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", os.path.normcase(name)).casefold())
+
+
+def _write_new(path, data):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+
+
+def check_review_out(paths, job, directive_id):
+    """The out files of a review or rework stage (#359 design-step F-09),
+    checked in check_pr_md's order: (1) each out file read once
+    (fspec._worker_bytes and its cap): review-body.md and
+    resolution-marker.md for review; resolution.md, then, when present,
+    replies.jsonl, whose bytes fspec.replies_lines checks before any body
+    is read, and each distinct body it names, read once; a file whose text
+    is posted refused when it holds a NUL byte (review_out_invalid <name>
+    nul, for a reply body replies_invalid line=<n>), since merge's shell
+    drops or keeps the NUL, so merge reads a ledger token the engine's
+    checks saw split or reads the body as binary (a name whose
+    _fold_name is an earlier line's, spelt otherwise, is refused at its line
+    before the read: on a disk that ignores case or normalisation the two
+    are one file, and its second copy could not be made), after
+    jobs.real_dir_or_refuse(<out>/replies, <out>), since the open's
+    O_NOFOLLOW refuses a link only as the last part of the path; (2) those
+    bytes written to a new temporary folder under J/review/; (3) every check
+    run on that folder, never on out/: one cycle marker per text file
+    (fmarkers.parse_cycle) at MARKER_CYCLE of J/in-copies/review-context.env
+    for review and RESOLUTION_CYCLE for rework, no FINDINGS id on two rows,
+    fspec.read_replies_jsonl on the copy and no comment_id on two lines;
+    (4) only then the folder renamed to J/review/<directive id>/, replacing
+    one an earlier end of the same directive left. On any refusal or error
+    the temporary folder is removed; a copy that cannot be written (a full
+    disk) is review_out_invalid <name> unwritable. Returns {"review": marker or None,
+    "resolution": marker, "replies": [lines]}; raises
+    Refused(review_out_invalid <file> <why>)."""
+    n = int(job["issue"])
+    m = DIRECTIVE_ID.match(directive_id)
+    stage = m.group(3) if m else None
+    if stage not in REVIEW_OUT:
+        raise Refused(f"review_out_invalid directive {directive_id}")
+    expected = _review_cycle(paths, n, "MARKER_CYCLE" if stage == "review" else "RESOLUTION_CYCLE")
+    out = os.path.join(job["io_dir"], "out")
+    files = {}
+    for name in REVIEW_OUT[stage]:
+        try:
+            files[name] = fspec._worker_bytes(os.path.join(out, name), fspec.TEXT_OUT_CAP, name)
+        except Refused as r:
+            raise _review_refused(name, r)
+        if b"\0" in files[name]:
+            raise Refused(f"review_out_invalid {name} nul")
+    lines = None
+    if stage == "rework" and os.path.lexists(os.path.join(out, "replies.jsonl")):
+        name = "replies.jsonl"
+        try:
+            data = jobs.read_worker_file(os.path.join(out, name), fspec.REPLIES_CAP)
+        except Refused:
+            raise Refused("review_out_invalid replies.jsonl replies_invalid line=0")
+        try:
+            lines = fspec.replies_lines(data)
+        except Refused as r:
+            raise Refused(f"review_out_invalid replies.jsonl {r}")
+        files[name] = data
+        folded = {}
+        for i, item in enumerate(lines, 1):
+            body = item["body_file"]
+            if body in files:
+                continue
+            if folded.setdefault(_fold_name(body), body) != body:
+                raise Refused(f"review_out_invalid replies.jsonl replies_invalid line={i}")
+            try:
+                jobs.real_dir_or_refuse(os.path.join(out, "replies"), out)
+            except Refused as r:
+                why = str(r).rsplit("reason=", 1)[-1] if "reason=" in str(r) else str(r)
+                raise Refused(f"review_out_invalid replies.jsonl replies_folder={why}")
+            try:
+                files[body] = jobs.read_worker_file(os.path.join(out, body), fspec.TEXT_OUT_CAP)
+            except Refused:
+                raise Refused(f"review_out_invalid replies.jsonl replies_invalid line={i}")
+            if b"\0" in files[body]:
+                raise Refused(f"review_out_invalid replies.jsonl replies_invalid line={i}")
+    parent = review_copy_dir(paths, n)
+    _real_dir(parent)
+    tmp = tempfile.mkdtemp(prefix=".review-", dir=parent)
+    try:
+        for name, data in files.items():
+            try:
+                if "/" in name:
+                    _real_dir(os.path.join(tmp, name.split("/")[0]))
+                _write_new(os.path.join(tmp, name), data)
+            except OSError:
+                raise Refused(f"review_out_invalid {name} unwritable")
+        result = {"review": None, "resolution": None, "replies": []}
+        if stage == "review":
+            result["review"] = _check_cycle(tmp, "review-body.md", "review", expected)
+            ids = result["review"]["findings"]
+            if len(set(ids)) != len(ids):
+                raise Refused("review_out_invalid review-body.md duplicate_finding_id")
+            result["resolution"] = _check_cycle(tmp, "resolution-marker.md", "resolution", expected)
+        else:
+            result["resolution"] = _check_cycle(tmp, "resolution.md", "resolution", expected)
+            if lines is not None:
+                try:
+                    result["replies"] = fspec.read_replies_jsonl(os.path.join(tmp, "replies.jsonl"), tmp)
+                except Refused as r:
+                    raise Refused(f"review_out_invalid replies.jsonl {r}")
+                seen = [x["comment_id"] for x in result["replies"]]
+                if len(set(seen)) != len(seen):
+                    raise Refused("review_out_invalid replies.jsonl duplicate_comment_id")
+        dest = review_copy_dir(paths, n, directive_id)
+        if os.path.lexists(dest):
+            if os.path.isdir(dest) and not os.path.islink(dest):
+                shutil.rmtree(dest)
+            else:
+                os.unlink(dest)
+        os.rename(tmp, dest)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    return result
 
 
 def copied_head(paths, n, job, lock=None):
@@ -2681,12 +2888,8 @@ class Launcher:
             if fspec.text_hash(text, key) != job["spec_hash"]:
                 return "spec_changed_in_open_pr"
             return None
-        if stage == "review":
-            fspec.read_text_out(os.path.join(out, "review-body.md"), "review_body")
-        elif stage == "rework":
-            fspec.read_text_out(os.path.join(out, "resolution.md"), "resolution")
-            if os.path.lexists(os.path.join(out, "replies.jsonl")):
-                fspec.read_replies_jsonl(os.path.join(out, "replies.jsonl"), out)
+        if stage in ("review", "rework"):
+            check_review_out(self.paths, job, self.did)
         if stage in ("review", "rework", "resolve") and self._needs_approval(job):
             path, text, _ = self._journal_at(job, clone, copy_dir, "HEAD")
             if fspec.text_hash(text, key) != job.get("spec_hash"):

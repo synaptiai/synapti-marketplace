@@ -75,7 +75,7 @@ PPF = "prepush_protected_failed"
 DERIVED = (BWC, PPF)
 CREATION_FACT = "creation_allowed"
 COMPUTED = ("resume_state", "blocked_stage")
-PHASES = ("1b", "1c", "1e", "1f", "1g", "2")
+PHASES = ("1b", "1c", "1e", "1g", "2")
 TABLE_KEYS = ("rows", "facts", "events", "states", "event_order", "pass_first", "rules",
               "fact_dependencies", "creation", "conventions")
 
@@ -212,9 +212,10 @@ def _park_tier_confirm(ctx, job):
 
 # The pending intent kinds tied to a head (T:facts.pending_intent_stale: a
 # push, or a marker, reply or comment written for the head before a foreign
-# push). Markers and replies are outbox comments; push is the engine push's
+# push). Markers and replies are outbox comments, of the kinds pr_review,
+# pr_comment and pr_reply (#359 design-step F-11); push is the engine push's
 # kind (design-step E-16).
-HEAD_BOUND_KINDS = ("push", "comment")
+HEAD_BOUND_KINDS = ("push", "comment", "pr_review", "pr_comment", "pr_reply")
 
 
 def _pending_intent_stale(ctx, job):
@@ -275,10 +276,15 @@ _BUILT_BY_CALLER_1D = ("spec_approval_required", "spec_change_needs_approval", "
 _BUILT_BY_CALLER_1E = ("protected_change", "gate_commands_missing", "gate_pass", "diff_risk_needs_approval",
                        "gate_at_head", "prelaunch_protected_failed")
 
-# The phase that builds each fact 1a to 1e do not compute.
+# The 1f facts, read only from next's callables (#359 design-step F-02,
+# F-14, F-16): the review's validity at the head and the ledger's count, the
+# marker agreement with GitHub, and the review result's escalation, open
+# findings and head move. Without a callable they raise FactUnavailable.
+_BUILT_BY_CALLER_1F = ("valid_review_at_head", "ledger_passes", "marker_agreement", "escalated",
+                       "unresolved_findings", "head_moved")
+
+# The phase that builds each fact 1a to 1f do not compute.
 _UNBUILT = {
-    "1f": ("valid_review_at_head", "ledger_passes", "marker_agreement", "escalated", "unresolved_findings",
-           "head_moved"),
     "1g": ("base_moved", "merge_conflict", "conflict_protected", "question_already_answered",
            "resolve_repeat_blocked", "ready_mark_missing", "pending_undo_ready", "trusted_changes_requested",
            "open_questions_remaining", "cost_cap_reached"),
@@ -318,6 +324,8 @@ def _providers():
         out[fact] = Provider("built", "1d", _built_compute(fact))
     for fact in _BUILT_BY_CALLER_1E:
         out[fact] = Provider("built", "1e", _built_compute(fact))
+    for fact in _BUILT_BY_CALLER_1F:
+        out[fact] = Provider("built", "1f", _built_compute(fact))
     out[BWC] = Provider("derived", "1b", None)
     out[PPF] = Provider("derived", "1e", None)
     for phase, facts in _UNBUILT.items():
@@ -331,10 +339,11 @@ def _providers():
 PROVIDERS = _providers()
 
 # The built facts whose result a seam may supply instead: the
-# kill-and-confirm result, the person-confirmation result, and the protected
+# kill-and-confirm result, the person-confirmation result, the protected
 # check before a launch, so a test can set it without building a violation
-# (design-step E-19).
-SEAM_BUILT = ("group_gone", "unvouched_session_action", "prelaunch_protected_failed")
+# (design-step E-19), and the six 1f facts, so a test can give them without
+# building a ledger (#359 design-step F-03).
+SEAM_BUILT = ("group_gone", "unvouched_session_action", "prelaunch_protected_failed") + _BUILT_BY_CALLER_1F
 SEAM_KEYS = ("unbuilt", "default_unbuilt", "derived_inputs", "built_inputs", "bodies")
 
 
@@ -433,6 +442,19 @@ SEAM_KEYS = ("unbuilt", "default_unbuilt", "derived_inputs", "built_inputs", "bo
 #   push_check        rows 21 and 41/41k: the protected and config-loading
 #                     check; choose runs it (ctx.prepush) and the push runs
 #                     it again, so the name runs nothing of its own
+# The 1f handlers (#359 design-step F-12, F-13, F-16):
+#   stage_writes      rows 20b (from review, rework or resolve) and 26-30:
+#                     the stage's writes after a review, rework or resolve
+#                     stage_succeeded (the push, the review and resolution
+#                     markers, the replies to listed inline comments), each
+#                     post recorded in the ledger with a marker_posted line
+#   foreign_markers   row 31b: the foreign_markers line; next writes it for
+#                     every decision whose effects hold reason
+#                     marker_disagreement (rows 31b and 38), as the last
+#                     caller step, so the name runs nothing of its own
+#   review_context    row 22: J/in-copies/review-context.env, from the job's
+#                     PR, head, base and ledger counts; the launch writes
+#                     the review's other in/ files
 JOB_HANDLERS = ("reason", "build_started", "counter", "round_limit", "attempt_add", "attempt_reset",
                 "paused_reason", "relaunch_fresh", "relaunch_resume", "records", "noop",
                 "intent_clear", "baseline", "revouch", "pending_keys")
@@ -445,7 +467,8 @@ CALLER_HANDLERS = ("kill", "terminal", "snapshot", "reset", "launch", "no_launch
                    "spec_record", "spec_rehash", "spec_unapproved", "goal_freeze", "criteria_unjudged",
                    "spec_notice", "spec_approval", "spec_refuse", "spec_redraft",
                    "gate_record", "gate_invalidate", "gate_rerun", "gate_reuse", "gate_notice",
-                   "push", "pr_write", "pr_record", "push_check")
+                   "push", "pr_write", "pr_record", "push_check", "stage_writes", "foreign_markers",
+                   "review_context")
 
 _EFFECT_GROUPS = {
     ('handled', 'kill'): [
@@ -752,13 +775,17 @@ _EFFECT_GROUPS = {
         'before the push: the protected and config-loading check (rules.push_check); on a violation row 21f applies instead and nothing is pushed',
         'a held push runs only after the protected and config-loading check passes (rules.push_check); on a violation the held push is not run, the job resumes into the recorded stage, and the replayed stage result meets row 21f',
     ],
-    ('deferred', '1f'): [
+    ('handled', 'stage_writes'): [
         "from review, rework or resolve: the stage's writes are made first, as for the stage's own row (stages)",
-        'write review-context.env and pr-feedback.md',
         'record the markers with head_end == HEAD',
         'record the markers',
         'post the resolution marker and replies to trusted ids',
+    ],
+    ('handled', 'foreign_markers'): [
         'list the foreign markers',
+    ],
+    ('handled', 'review_context'): [
+        'write review-context.env and pr-feedback.md',
     ],
     ('deferred', '1g'): [
         # Review carry-over needs the review ledger (1f) and the engine merge

@@ -39,7 +39,11 @@ checkout; it runs the base's gate.commands in the worker sandbox, each
 command bounded by the time left before the directive's run deadline (and by
 gate.timeoutSeconds when that is set), with python and python3 on PATH
 pinned to the recorded interpreter; it checks the clone again before it
-writes the record J/round-<k>/gate-<H>.json.
+writes the record J/round-<k>/gate-<H>.json. After the risk check (and on a
+reused record whose category inputs changed) it computes the diff
+categories (bin/_flow_factory_categories.py, #359 design-step F-04) into the
+record and J/round-<k>/categories-<H>.json; a gate that stops at the
+protected check computes none.
 """
 
 # The guard below must stay verbatim (tests/syspath-guard.test.sh matches it)
@@ -69,6 +73,8 @@ from collections import deque
 from datetime import UTC, datetime
 
 import _flow_factory as ff
+# The categories module imports this one; its names are read at call time.
+import _flow_factory_categories as fcat
 import _flow_factory_git as fgit
 import _flow_factory_jobs as jobs
 import _flow_factory_sandbox as fsandbox
@@ -942,6 +948,17 @@ def _risk(paths, job, rdir, head, base, files, on_child):
     return {"level": level, "high": level != "normal", "reason": "; ".join(reasons) or None, "files": files}
 
 
+def _categories(paths, job, view, merge_base, diff_risk, base, deadline, clock, gbin):
+    """(categories, categories_sha256) of the gate's category step (#359
+    design-step F-04): fcat.categories over M..H with the settings at B,
+    each helper bounded by the run deadline too, with J/gate-bin first on
+    its PATH, so its python3 is the recorded interpreter (E-09 step 7)."""
+    settings = ftiers.gate_settings(paths, base)
+    return (fcat.categories(paths, job, view, merge_base, diff_risk, settings, deadline=deadline, clock=clock,
+                            bin_dir=gbin),
+            fcat.categories_sha256(paths, settings, base))
+
+
 def _not_run(commands):
     return [{"command": c, "run": False, "exit": None, "seconds": None, "timed_out": False, "output": None}
             for c in commands]
@@ -1057,6 +1074,7 @@ def _gate(paths, fdir, job, record, deadline, lock, on_child, clock):
            "goal_hash_ok": goal_hash_ok, "diff_risk": None, "timeout_seconds": definition["timeout_seconds"],
            "round": k, "ran_at": None, "reused_from": None, "definition_sha256": dsha, "result": None}
     reason = None
+    categories = None
 
     # 2. Reuse of the pass record job.gate names.
     old = _reusable(paths, job, jdir, head, base, dsha, interpreter)
@@ -1085,6 +1103,15 @@ def _gate(paths, fdir, job, record, deadline, lock, on_child, clock):
         rec["diff_risk"] = prior.get("diff_risk")
         rec["reused_from"] = path
         rec["result"] = "pass"
+        # The category step (#359 F-04): the prior record's categories are
+        # kept only while their inputs are unchanged; the reuse rule above
+        # does not cover them.
+        csha = fcat.categories_sha256(paths, ftiers.gate_settings(paths, base), base)
+        if prior.get("categories_sha256") == csha and isinstance(prior.get("categories"), list):
+            categories = (prior["categories"], csha)
+        else:
+            categories = _categories(paths, job, view, merge_base, rec["diff_risk"], base, deadline, clock,
+                                     _gate_bin(paths, jdir, interpreter))
     elif rec["result"] is None and not definition["commands"]:
         # 4. No command list.
         rec["result"] = "gate_commands_missing"
@@ -1098,6 +1125,8 @@ def _gate(paths, fdir, job, record, deadline, lock, on_child, clock):
         # 5. The sandbox self-test, 6. the diff risk, 7. the commands.
         settings, runner = _sandbox(paths, job, record, env)
         rec["diff_risk"] = _risk(paths, job, rdir, head, base, files, on_child)
+        # The category step (#359 F-04), after the risk check.
+        categories = _categories(paths, job, view, merge_base, rec["diff_risk"], base, deadline, clock, gbin)
         rec["commands"], failed = _commands(job, rdir, head, definition, deadline, settings, runner, env,
                                             on_child, clock)
         rec["result"] = "fail" if failed else "pass"
@@ -1116,10 +1145,15 @@ def _gate(paths, fdir, job, record, deadline, lock, on_child, clock):
 
     # 10. The record.
     rec["ran_at"] = _now()
+    if categories is not None:
+        rec["categories"], rec["categories_sha256"] = categories
     errors = schema.validate(rec, jobs.DIRECTIVE_SCHEMA, "gate_record")
     if errors:
         raise _Failed(f"record_invalid {errors[0]}")
     with hold():
         jobs._ensure(paths, rdir)
+        if categories is not None:
+            _atomic_write(os.path.join(rdir, f"categories-{head}.json"),
+                          json.dumps(categories[0], sort_keys=True, indent=2) + "\n")
         _atomic_write(os.path.join(rdir, f"gate-{head}.json"), json.dumps(rec, sort_keys=True, indent=2) + "\n")
     return {"outcome": "completed", "terminal_reason": None, "detail": reason, "gate": rec}

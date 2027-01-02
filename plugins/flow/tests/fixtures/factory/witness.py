@@ -101,6 +101,12 @@ BUILT_1D = ("spec_approval_required", "spec_change_needs_approval", "approval_ma
 # built facts a seam may give, so a test need not build a violation).
 BUILT_1E = ("protected_change", "gate_commands_missing", "gate_pass", "diff_risk_needs_approval", "gate_at_head",
             "prelaunch_protected_failed")
+# #359 design-step F-02, F-03: the six facts phase 1f builds. A witness gives
+# each one through the seam's built_inputs (seed_1f; F-03 adds them to the
+# built facts a seam may give), not through a ledger and review copies the
+# test would build: EN1's seeding is W5-1's to change (plan W4-1).
+BUILT_1F = ("valid_review_at_head", "ledger_passes", "marker_agreement", "escalated", "unresolved_findings",
+            "head_moved")
 # The D-07 text of a journal with none of the three marked sections, and its
 # sha256: a fresh clone's HEAD holds no journal (design-step D-07 steps 1, 5).
 ABSENT_TEXT = "## Specification\n<absent>\n## Factory criteria\n<absent>\n## Design\n<absent>\n"
@@ -149,14 +155,13 @@ JUDGE = {
     "judge_reject": {"decision": "REJECT", "risk": "high", "surfaces": [], "scope": "none",
                      "proposed_criteria": [], "questions": [], "reason": "out of scope"},
 }
-# Plan 2.11 seam kind 3, and design-step E-19: the built facts a seam may give.
-SEAM_BUILT = ("group_gone", "unvouched_session_action", "prelaunch_protected_failed")
+# Plan 2.11 seam kind 3, and design-step E-19 and F-03: the built facts a seam
+# may give.
+SEAM_BUILT = ("group_gone", "unvouched_session_action", "prelaunch_protected_failed") + BUILT_1F
 # Plan 3.2, through plan 2.11: the phase that builds each unbuilt fact, for the
 # fence's expected line. Only the facts a fence scenario can name are needed;
 # the test checks the one it uses against the engine's output.
 UNBUILT_PHASE = {
-    "1f": ("valid_review_at_head", "ledger_passes", "marker_agreement", "escalated", "unresolved_findings",
-           "head_moved"),
     "1g": ("base_moved", "merge_conflict", "conflict_protected", "question_already_answered",
            "resolve_repeat_blocked", "ready_mark_missing", "pending_undo_ready", "trusted_changes_requested",
            "open_questions_remaining", "cost_cap_reached"),
@@ -191,7 +196,7 @@ def unbuilt_facts(data, c):
     derived = {c.bw_fact, c.pk["fact"] if c.pk else None}
     return set(f for f in data["facts"]
                if f not in BUILT_1A and f not in BUILT_1B and f not in BUILT_1C and f not in BUILT_1D
-               and f not in BUILT_1E and f not in derived)
+               and f not in BUILT_1E and f not in BUILT_1F and f not in derived)
 
 
 def reads(data, c, state, event):
@@ -408,6 +413,7 @@ def witness(data, c, rows, row, state, event, a, rd, issue=ISSUE):
          "built_1c": {f: v for f, v in read_a.items() if f in BUILT_1C},
          "built_1d": {f: v for f, v in read_a.items() if f in BUILT_1D},
          "built_1e": {f: v for f, v in read_a.items() if f in BUILT_1E},
+         "built_1f": {f: v for f, v in read_a.items() if f in BUILT_1F},
          "derived_inputs": derived_inputs(c, rows, state, a),
          "built_inputs": {}}
     run_by = data["states"][state].get("run_by")
@@ -488,7 +494,7 @@ def witness(data, c, rows, row, state, event, a, rd, issue=ISSUE):
     if event == "github_change":
         guard = row.get("guard", {}) if row is not None else a
         names = [f for f, v in guard.items() if v is True and f in rd and f not in JOB_FACTS
-                 and f not in PR_CHANGE_FACTS and f != "pr_exists" and f in unbuilt]
+                 and f not in PR_CHANGE_FACTS and f != "pr_exists" and (f in unbuilt or f in BUILT_1F)]
         if not names and not any(pr_facts.values()):
             names = ["issue_changed"]
         job["pending_changes"] = names
@@ -550,6 +556,7 @@ def witness(data, c, rows, row, state, event, a, rd, issue=ISSUE):
     seed_1c(state, event, read_a, job, seed, key)
     seed_1d(row, state, event, read_a, job, seed)
     seed_1e(row, state, event, read_a, job, seed, w)
+    seed_1f(read_a, w)
     # sync_tick needs nothing beyond the state: the pass raises it in every
     # state where it occurs.
     w["seed"] = seed
@@ -776,6 +783,38 @@ def seed_1e(row, state, event, a, job, seed, w):
         seed["world"] = {"untrusted_edit": False, "trusted_reply": False, "untrusted_reply": False, "cancel": False,
                          "untrusted_close": False, "blocker_open": False, "observed": False}
         job["vouch_at"] = VOUCH_AT
+    # Plan W5-1 (#359 design-step F-12): a review, rework or resolve
+    # stage_succeeded whose row (not 40, not 21f) lists writes makes the
+    # stage's writes: a push when the writes list push (pushed for real, as
+    # above), and the review and resolution markers on the job's PR, posted
+    # from the engine copies of the stage's out files into a gh world
+    # (seed["posts"] names the stage; the test writes the copies, the PR and,
+    # for a review, the launch's route.env).
+    writes = row.get("writes") if row is not None else None
+    if isinstance(writes, dict):
+        writes = writes.get(state, writes.get("default", []))
+    writes = list(writes or [])
+    if event == "stage_succeeded" and state in ("review", "rework", "resolve") and rid not in ("40", "21f") \
+            and writes:
+        if "push" in writes:
+            seed["push"] = True
+            seed["clone"] = True
+        if set(writes) & {"review marker", "resolution marker", "replies"}:
+            seed["posts"] = state
+            job["pr"] = PR
+            if seed.get("world") is None:
+                seed["world"] = {"untrusted_edit": False, "trusted_reply": False, "untrusted_reply": False,
+                                 "cancel": False, "untrusted_close": False, "blocker_open": False,
+                                 "observed": False}
+                job["vouch_at"] = VOUCH_AT
+
+
+def seed_1f(a, w):
+    """The 1f facts the witness reads, given through the seam's built_inputs
+    (#359 design-step F-03)."""
+    for f in BUILT_1F:
+        if f in a:
+            w["built_inputs"][f] = a[f]
 
 
 def best_per(cands, keyfn):

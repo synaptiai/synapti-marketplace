@@ -607,12 +607,17 @@ e2e_expect_equal "" "$(_fp_p1_gh_calls_other)" "calls that reached the gh on PAT
 # are the ! fences of each command, at the commit this scenario was written
 # on, that run flow-worker-mode.sh, leaving out the probe's own block and the
 # ask-policy fence (ASK_POLICY_BLOCK_BEGIN), counted by hand: start 4, pr 1,
-# review 2, address 2.
+# review 4, address 2. Phase 1f (#359) adds two review fences: the
+# REVIEW_ROUTE_BLOCK fence, and the GROUNDING_CRITIC fence, which keeps the block it
+# shares with pr.md byte for byte, so it prints its ordinary
+# GROUNDING_CRITIC= line first and FACTORY_MODE=on second;
+# it is counted when its second line is FACTORY_MODE=on, as MR-GH1's
+# grounding kind does.
 FP_EV="$E2E_REPO/.flow/factory/$(_fp_p 'p["evidence"]')"
 FP_COPY=$(_fp_p1_facts 'd["plugin_copy"]')
 e2e_expect_equal "start unrun=0 on=4 other=[] ask=ASK_POLICY=autonomous
 pr unrun=0 on=1 other=[] ask=ASK_POLICY=autonomous
-review unrun=0 on=2 other=[] ask=ASK_POLICY=autonomous
+review unrun=0 on=4 other=[] ask=ASK_POLICY=autonomous
 address unrun=0 on=2 other=[] ask=ASK_POLICY=autonomous" "$(python3 - "$FP_COPY" "$FP_EV" <<'PY'
 import json, re, sys
 copy, ev = sys.argv[1:3]
@@ -645,6 +650,8 @@ for name, args in (("start", "1"), ("pr", ""), ("review", "1"), ("address", "1")
         if "ASK_POLICY_BLOCK_BEGIN" in body:
             ask = next((ln for ln in out if ln.startswith("ASK_POLICY=")), "none")
         elif out[:1] == ["FACTORY_MODE=on"]:
+            on += 1
+        elif "# GROUNDING_CRITIC_BEGIN" in body and out[1:2] == ["FACTORY_MODE=on"] and out[0].startswith("GROUNDING_CRITIC="):
             on += 1
         else:
             other.append(f"fence {k}: {out[:2]}")

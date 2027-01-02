@@ -18,6 +18,7 @@ design-step D-07, D-10, D-11, D-13, D-19, D-28, D-34).
   read_pr_md(path, job_key)   -> (title, body) (D-10)
   read_text_out(path, prefix) -> text (review-body.md, resolution.md)
   read_replies_jsonl(path, out_dir) -> [{"comment_id", "body_file"}, ...]
+  replies_lines(data) -> the same, from replies.jsonl's bytes, no body read
   question_id(job, k)         -> "SPEC-<issue>-<k>"
   current_question_id(job)    -> the id the job waits for, or None
   notice_body(job, text, spec_hash, k, criteria_commit=None, spec_file=None)
@@ -307,16 +308,17 @@ def read_text_out(path, prefix):
     return text
 
 
-def read_replies_jsonl(path, out_dir):
-    """out/replies.jsonl (D-13): at most 1,000 lines and 256 KiB, each one
-    JSON object {"comment_id": <positive integer>, "body_file":
-    "replies/<name>"}, whose body file is a regular UTF-8 file under
-    out/replies/ of at most 65,536 bytes with a non-blank line. Any fault is
-    `replies_invalid line=<n>`."""
+def replies_lines(data):
+    """The line rules of out/replies.jsonl (D-13) applied to its bytes, with
+    no body file read: UTF-8, at most 1,000 lines, each one JSON object of
+    exactly {"comment_id": <positive integer>, "body_file":
+    "replies/<name>"}. Returns the lines as such objects, in order; any fault
+    is `replies_invalid line=<n>` (line=0 for bytes that are not UTF-8).
+    read_replies_jsonl and the launcher's check_review_out both call it, so
+    the two never differ (#359 design-step F-09)."""
     try:
-        data = jobs.read_worker_file(path, REPLIES_CAP)
         text = data.decode("utf-8")
-    except (Refused, UnicodeDecodeError):
+    except UnicodeDecodeError:
         raise Refused("replies_invalid line=0")
     lines = _lines(text)
     if len(lines) > REPLIES_LINES:
@@ -336,14 +338,31 @@ def read_replies_jsonl(path, out_dir):
         parts = bf.split("/")
         if not path_ok(bf) or len(parts) != 2 or parts[0] != "replies":
             raise bad
+        out.append({"comment_id": cid, "body_file": bf})
+    return out
+
+
+def read_replies_jsonl(path, out_dir):
+    """out/replies.jsonl (D-13): at most 1,000 lines and 256 KiB, each one
+    JSON object {"comment_id": <positive integer>, "body_file":
+    "replies/<name>"}, whose body file is a regular UTF-8 file under
+    out/replies/ of at most 65,536 bytes with a non-blank line. Any fault is
+    `replies_invalid line=<n>`. Every line is checked (replies_lines) before
+    any body file is read."""
+    try:
+        data = jobs.read_worker_file(path, REPLIES_CAP)
+    except Refused:
+        raise Refused("replies_invalid line=0")
+    out = replies_lines(data)
+    for i, item in enumerate(out, 1):
+        bad = Refused(f"replies_invalid line={i}")
         try:
             jobs.real_dir_or_refuse(os.path.join(out_dir, "replies"), out_dir)
-            body = jobs.read_worker_file(os.path.join(out_dir, bf), TEXT_OUT_CAP).decode("utf-8")
+            body = jobs.read_worker_file(os.path.join(out_dir, item["body_file"]), TEXT_OUT_CAP).decode("utf-8")
         except (Refused, UnicodeDecodeError):
             raise bad
         if not body.strip():
             raise bad
-        out.append({"comment_id": cid, "body_file": bf})
     return out
 
 

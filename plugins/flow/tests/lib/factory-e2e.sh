@@ -954,6 +954,84 @@ fe_world_knob() {
   _fe_world "fe_world_knob $*" --arg k "$1" --argjson v "$2" '.knobs[$k] = $v'
 }
 
+# The marker helpers below (plan 1f W1-3) add or change a review, a PR
+# conversation comment or an inline comment of PR <pr>. A new item gets the
+# world's next id (next_id, raised past every comment, review and inline id,
+# as the stub numbers what it stores), is stamped with the world's now (else
+# 2026-11-16T00:00:00Z), and its id is left in FE_WORLD_LAST_ID; like the
+# other helpers they print nothing, so call them outside $(...).
+_FE_WORLD_ID_DEFS='
+def next_item_id: ([(.next_id // 1)] + [(.comments // {})[][]?.id + 1] + [(.reviews // {})[][]?.id + 1]
+                   + [(.inline // {})[][]?.id + 1]) | max;
+def stamp: (.now // "2026-11-16T00:00:00Z");
+'
+_fe_world_next_id() {
+  FE_WORLD_LAST_ID=$(jq "$_FE_WORLD_ID_DEFS"'next_item_id' "$FE_WORLD" 2>/dev/null) || FE_WORLD_LAST_ID=""
+}
+
+# fe_world_review <pr> <login> <body> — a COMMENTED review of PR <pr> by
+# <login>.
+fe_world_review() {
+  _fe_world_next_id
+  _fe_world "fe_world_review $1 $2" --arg n "$1" --arg a "$2" --arg b "$3" "$_FE_WORLD_ID_DEFS"'
+    next_item_id as $id
+    | .reviews[$n] = ((.reviews[$n] // []) + [{id: $id, author: {login: $a, type: "User"}, body: $b,
+                                                state: "COMMENTED", submitted_at: stamp}])
+    | .next_id = $id + 1'
+}
+
+# fe_world_pr_comment <pr> <login> <body> — a conversation comment on PR <pr>
+# (kept with issue comments, under the PR number) by <login>.
+fe_world_pr_comment() {
+  _fe_world_next_id
+  _fe_world "fe_world_pr_comment $1 $2" --arg n "$1" --arg a "$2" --arg b "$3" "$_FE_WORLD_ID_DEFS"'
+    next_item_id as $id
+    | .comments[$n] = ((.comments[$n] // []) + [{id: $id, author: {login: $a, type: "User"}, created_at: stamp,
+                                                  updated_at: stamp, body: $b}])
+    | .next_id = $id + 1'
+}
+
+# fe_world_inline <pr> <login> <body> [path] [in_reply_to id] — an inline
+# review comment on PR <pr> by <login>, on <path> (default README.md), a
+# reply to the inline comment <in_reply_to id> when one is given.
+fe_world_inline() {
+  _fe_world_next_id
+  _fe_world "fe_world_inline $1 $2 ${4:-README.md} ${5:-}" --arg n "$1" --arg a "$2" --arg b "$3" \
+    --arg p "${4:-README.md}" --arg r "${5:-}" "$_FE_WORLD_ID_DEFS"'
+    next_item_id as $id
+    | .inline[$n] = ((.inline[$n] // []) + [{id: $id, author: {login: $a, type: "User"}, path: $p, body: $b,
+                                              in_reply_to_id: (if $r == "" then null else ($r | tonumber) end),
+                                              created_at: stamp, updated_at: stamp}])
+    | .next_id = $id + 1'
+}
+
+# fe_world_assoc <login> <association> — the author_association every
+# comment, review and inline comment by <login> is answered with (OWNER,
+# MEMBER, COLLABORATOR, CONTRIBUTOR, NONE and the rest). Without an entry
+# the engine login is OWNER and any other login NONE.
+fe_world_assoc() {
+  _fe_world "fe_world_assoc $*" --arg l "$1" --arg s "$2" '.associations[$l] = $s'
+}
+
+# fe_world_patch <review|comment|inline> <id> <body> — the stored body of
+# that item replaced, as an edit on GitHub would leave it (a person's edit;
+# the stub's own PUT and PATCH endpoints are the engine-side way).
+fe_world_patch() {
+  _fe_world "fe_world_patch $1 $2" --arg k "$1" --argjson id "$2" --arg b "$3" '
+    ({review: "reviews", comment: "comments", inline: "inline"})[$k] as $f
+    | if $f == null then error("fe_world_patch: unknown kind " + $k) else . end
+    | .[$f] |= ((. // {}) | map_values(map(if .id == $id then .body = $b else . end)))'
+}
+
+# fe_world_delete <review|comment|inline> <id> — that item removed from the
+# world (a review's stale case: GitHub's API deletes only pending reviews).
+fe_world_delete() {
+  _fe_world "fe_world_delete $1 $2" --arg k "$1" --argjson id "$2" '
+    ({review: "reviews", comment: "comments", inline: "inline"})[$k] as $f
+    | if $f == null then error("fe_world_delete: unknown kind " + $k) else . end
+    | .[$f] |= ((. // {}) | map_values(map(select(.id != $id))))'
+}
+
 # fe_world_posts — print every write the stub received, one JSON line each.
 fe_world_posts() {
   if [ -z "${FE_WORLD:-}" ] || [ ! -f "$FE_WORLD" ]; then
@@ -961,6 +1039,70 @@ fe_world_posts() {
     return 1
   fi
   jq -c '.posts[]' "$FE_WORLD"
+}
+
+# fe_ready_sync <n> <pr> <head sha> [pair] — the ready-sync setup (#359 plan
+# W4-1) for job issue-<n>-j1, which the scenario seeded first with fe_job in
+# ready, with pr <pr> and head_sha <head sha> set through its edits, in a
+# world it made first with fe_world_new (the helper reads the engine login
+# from it; fe_world_issue and fe_world_pull replace an entry of the same
+# number, so an issue or PR the scenario added already is not doubled): a sync
+# on every pass (flow.factory.syncIntervalSeconds 0 in the scratch user
+# settings), so the issue facts (ready, github_change) reads are computed;
+# issue <n> in the world with no comment and no close event; PR <pr> open,
+# not merged, its head <head sha>. With pair, the engine login also posts
+# one review marker and one resolution marker on the PR (association
+# OWNER, the world's default for it), and J/round-<r>/ledger.json (r the
+# job's round, null read as 0) holds their two entries, each with the id
+# the world gave the item, the sha256 of the body the world serves and the
+# four lists merge's count gives (all empty), so agreement holds
+# (design-step F-13, F-16). Without pair the world holds no marker and the
+# job no ledger, which is agreement too.
+fe_ready_sync() {
+  local n="$1" pr="$2" head="$3" pair="${4:-}" u="$E2E_HOME/.claude/settings.flow.json" cur='{}' login fdir
+  local rbody sbody rid sid
+  [ -f "$u" ] && cur=$(cat "$u")
+  e2e_user_settings "$(printf '%s' "$cur" | jq -c '.flow.factory.syncIntervalSeconds = 0')"
+  fe_world_issue "$n" "Add a port setting" "The service needs a port setting."
+  fe_world_pull "$pr" "feature/issue-$n-x-2" "$(jq -r .engine_login "$FE_WORLD")" write "Closes #$n"
+  _fe_world "fe_ready_sync: PR $pr's head" --argjson num "$pr" --arg h "$head" \
+    '.pulls |= map(if .number == $num then .head_sha = $h | .state = "open" | .merged = false else . end)'
+  [ "$pair" = pair ] || return 0
+  login=$(jq -r .engine_login "$FE_WORLD")
+  rbody="<!-- FLOW_FACTORY job=issue-$n-j1 event=issue-$n-j1-27-1 -->
+The review found nothing to fix.
+<!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[] -->"
+  sbody="<!-- FLOW_FACTORY job=issue-$n-j1 event=issue-$n-j1-27-2 -->
+Nothing to resolve.
+<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[] ESCALATED:[] DISPUTED:[] -->"
+  fe_world_review "$pr" "$login" "$rbody"
+  rid=$FE_WORLD_LAST_ID
+  fe_world_pr_comment "$pr" "$login" "$sbody"
+  sid=$FE_WORLD_LAST_ID
+  fdir=$(fe_factory_dir) || return 1
+  if ! _fe_in_scratch "$(fe_python)" -I - "$fdir/jobs/issue-$n" "$n" "$head" "$rid" "$sid" "$rbody" "$sbody" <<'PY'
+import hashlib, json, os, sys
+jdir, n, head, rid, sid, rbody, sbody = sys.argv[1:8]
+job = json.load(open(os.path.join(jdir, "job.json"), encoding="utf-8"))
+r = job.get("round") if isinstance(job.get("round"), int) else 0
+def entry(kind, k, i, body):
+    return {"kind": kind, "stage": "review", "round": r, "directive": "issue-%s-j1-review-1" % n,
+            "intent": "issue-%s-j1-27-%d" % (n, k), "id": int(i), "head_end": head,
+            "sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(), "cycle": 1,
+            "findings": [], "resolved": [], "escalated": [], "disputed": [],
+            "route": {"risk": "high", "security_runs": 2, "integration": True, "critic": True, "head": head,
+                      "basis": "no_gate_record"} if kind == "review" else None}
+d = os.path.join(jdir, "round-%d" % r)
+os.makedirs(d, exist_ok=True)
+with open(os.path.join(d, "ledger.json"), "w", encoding="utf-8") as f:
+    json.dump([entry("review", 1, rid, rbody), entry("resolution", 2, sid, sbody)], f, sort_keys=True, indent=2)
+    f.write("\n")
+PY
+  then
+    _e2e_result fail "fe_ready_sync wrote job issue-$n's ledger"
+    return 1
+  fi
+  printf 'ready-sync: the engine pair on PR %s (review %s, resolution %s) and its ledger\n' "$pr" "$rid" "$sid" | _e2e_art
 }
 
 # _fe_token_setting <json> — the JSON with

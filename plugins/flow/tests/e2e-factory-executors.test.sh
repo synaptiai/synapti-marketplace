@@ -5206,7 +5206,7 @@ ex_drain_base() {
 echo STATE=ok
 echo RISK=normal'
   jq -n '{default_unbuilt: false,
-          unbuilt: {"*": {valid_review_at_head: true, ledger_passes: true, marker_agreement: true}},
+          built_inputs: {valid_review_at_head: true, ledger_passes: true, marker_agreement: true},
           bodies: {"directive:sync": "succeeded"},
           timeouts: {pass_seconds: 0.2}}' > "$E2E_DIR/drain.json"
   cp "$FE_FIXTURES/bin/timeout" "$E2E_BIN/timeout"
@@ -5321,7 +5321,8 @@ fe_new ex-rn3-drain
 # (build), T:20, T:66b (open_pr), T:21, T:66 (the gate directive, run for real), T:23 (gate_pass,
 # valid_review_at_head and ledger_passes true), T:66 (sync body), T:31
 # (base_moved false, marker_agreement, gate_at_head, valid_review_at_head and
-# ledger_passes true); plan B17 case (2) (a record keyed to the scheduled
+# ledger_passes true; the three 1f facts given as built_inputs, #359 F-03);
+# plan B17 case (2) (a record keyed to the scheduled
 # context); T:66w while the other job holds the only slot (concurrency 1;
 # entering ready, rules.goal_state, frees it), as many as the passes it
 # waits, so they are left out of the rows compared.

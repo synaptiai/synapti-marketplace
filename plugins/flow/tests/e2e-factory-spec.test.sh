@@ -220,6 +220,27 @@ sp_verdict() {
 }
 
 sp_next() { fe_e "${1:-$SP_FIX}" next --executor headless; }
+# sp_posting <stage> — what a review or rework result that reaches a posting
+# row needs (plan W5-1, design-step F-12): PR 12 in the world and on the
+# job, a local bare origin for the push, and the engine copies of the
+# stage's out files as check_review_out leaves them under J/review/<did>/
+# (cycle 1, nothing found or resolved); for a review also the launch's
+# J/round-0/route.env, as route_env_text writes it, for its ledger entry.
+sp_posting() {
+  local d="$SP_J/review/$SP_KEY-$1-1"
+  sp_job "d['pr'] = 12"
+  fe_world_pull 12 feature/issue-7-x-2 flow-e2e-engine write "Closes #7"
+  fe_origin_local
+  mkdir -p "$d"
+  if [ "$1" = review ]; then
+    printf 'The review.\n<!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[] -->\n' > "$d/review-body.md"
+    printf 'Resolution.\n<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[] ESCALATED:[] DISPUTED:[] -->\n' > "$d/resolution-marker.md"
+    mkdir -p "$SP_J/round-0"
+    printf 'ROUTE_RISK=low\nROUTE_SURFACES=\nROUTE_CATEGORIES=\nSECURITY_RUNS=1\nINTEGRATION=off\nCRITIC=off\nROUTE_HEAD=%s\nROUTE_BASIS=gate_record\n' "$(sp_head)" > "$SP_J/round-0/route.env"
+  else
+    printf 'Fixed.\n<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[] ESCALATED:[] DISPUTED:[] -->\n' > "$d/resolution.md"
+  fi
+}
 sp_jq() { jq -r "$1" "$SP_J/job.json" 2>/dev/null; }
 sp_rows() { jq -r 'select(.type == "transition") | .row' "$SP_J/events.jsonl" 2>/dev/null | tr '\n' ' ' | sed 's/ $//'; }
 sp_line() { jq -c --arg r "$1" 'select(.type == "transition" and .row == $r)' "$SP_J/events.jsonl" 2>/dev/null | tail -n 1; }
@@ -821,8 +842,9 @@ SP_C2="$SP_CRIT
 - [ ] beta works"
 sp_spec_commit "$SP_SPEC" "$SP_C2" "$SP_DES"
 # Row 30 pushes for real (plan W5-1, design-step E-12): a local bare origin,
-# and the result's head is the clone's HEAD, as the launcher writes it.
-fe_origin_local
+# and the result's head is the clone's HEAD, as the launcher writes it; it
+# then posts the rework's resolution marker on PR 12 (design-step F-12).
+sp_posting rework
 sp_event rework "{\"head\": \"$(sp_head)\"}"
 sp_next
 e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
@@ -846,11 +868,15 @@ sp_built "d['state'] = 'review'
 $SP_APPROVED"
 SP_D2="A spec the review changed."
 sp_spec_commit "$SP_D2" "$SP_CRIT" "$SP_DES"
-printf '%s\n' '{"default_unbuilt": false, "unbuilt": {"*": {"escalated": true}}, "built_inputs": {"prelaunch_protected_failed": false}, "derived_inputs": {"prepush_fails": false}}' > "$E2E_DIR/seam.json"
-sp_event review
+printf '%s\n' '{"default_unbuilt": false, "built_inputs": {"prelaunch_protected_failed": false, "escalated": true, "head_moved": false, "ledger_passes": false, "unresolved_findings": false}, "derived_inputs": {"prepush_fails": false}}' > "$E2E_DIR/seam.json"
+# Row 29 makes the stage's writes (plan W5-1, design-step F-12): the push of
+# the result's head, and the review's two markers on PR 12.
+sp_posting review
+sp_event review "{\"head\": \"$(sp_head)\"}"
 sp_next
 e2e_expect_equal 0 "$E2E_RC" "next exit status ($E2E_ERR)"
 e2e_expect_equal "29 needs_human" "$(sp_rows) $(sp_jq .state)" "row 29"
+e2e_expect_equal "review resolution" "$(jq -r '[.[].kind] | join(" ")' "$SP_J/round-0/ledger.json")" "row 29 posted the review's pair and recorded it"
 e2e_expect_equal "$SP_H1 true" "$(sp_jq '"\(.spec_hash) \(.spec_changed_unapproved)"')" "the approved hash kept, spec_changed_unapproved"
 fe_art_state 7
 fi

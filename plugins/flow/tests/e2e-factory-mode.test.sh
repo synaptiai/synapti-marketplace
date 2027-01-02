@@ -775,6 +775,8 @@ commands/review.md	gh issue create --title "{title}"
 commands/review.md	# FINDING_POST_BLOCK_BEGIN
 commands/review.md	# RESOLUTION_COMMENT_BLOCK_BEGIN
 commands/review.md	# REVIEW_CYCLE_MANIFEST_BLOCK_BEGIN
+commands/review.md	# REVIEW_ROUTE_BLOCK_BEGIN
+commands/review.md	# GROUNDING_CRITIC_BEGIN
 commands/address.md	# INLINE_COMMENTS_BLOCK_BEGIN
 commands/address.md	# STILL_APPLIES_BLOCK_BEGIN
 commands/address.md	"### Review Cycle"
@@ -1231,7 +1233,9 @@ fi
 # fence's _BEGIN marker>, written from D-25's list (pr.md 387-408 and
 # 460-497; review.md 803-824, 848-1061, 1499-1520 and 1565-1602; address.md
 # 353-374 and 382-403, line numbers at 57c9667b), re-found at this tree by
-# the settings each reads.
+# the settings each reads; and review.md's REVIEW_ROUTE_BLOCK, the route
+# reader of phase 1f (#359 design-step F-08), which runs in factory mode only
+# and is read-only.
 FM_RO_MARK='# factory-mode: read-only'
 FM_RO_LIST='commands/pr.md	S1_REVIEW_MODES_BLOCK
 commands/pr.md	GROUNDING_CRITIC
@@ -1239,6 +1243,7 @@ commands/review.md	FLOW_RUN_BLOCK
 commands/review.md	AGENTTEAMS_GATE
 commands/review.md	S1_REVIEW_MODES_BLOCK
 commands/review.md	GROUNDING_CRITIC
+commands/review.md	REVIEW_ROUTE_BLOCK
 commands/address.md	FLOW_RUN_BLOCK
 commands/address.md	S1_ADDRESS_MODES_BLOCK'
 # fm_ro_check <plugin root> <file>... — print one line per marked fence of
@@ -1583,6 +1588,11 @@ with open(sys.argv[2], "w", encoding="utf-8") as f:
 PY
   printf '%s\n' PR_NUM=12 "PR_HEAD_OID=$FM_HEAD" PR_BASE_REF=main "PR_BASE_OID=$FM_BASE" LINKED_ISSUE=7 REVIEW_MODE=self \
     REVIEW_CYCLE=2 ROUTE_CYCLE=1 MARKER_CYCLE=3 RESOLUTION_CYCLE=4 > "$FM_IO/in/review-context.env"
+  # The route file beside it (#359 design-step F-05, F-08): a factory review
+  # stops without one. The medium route at the head.
+  printf '%s\n' ROUTE_RISK=medium ROUTE_SURFACES= ROUTE_CATEGORIES= MODEL_CODE_REVIEWER=sonnet MODEL_CONVENTION_CHECKER=sonnet \
+    MODEL_TEST_RUNNER=sonnet MODEL_ERROR_HANDLER_INSPECTOR=sonnet MODEL_SECURITY_REVIEWER=sonnet MODEL_INTEGRATION_VERIFIER=sonnet \
+    MODEL_FINDING_CRITIC=sonnet SECURITY_RUNS=1 INTEGRATION=off CRITIC=off "ROUTE_HEAD=$FM_HEAD" ROUTE_BASIS=gate_record > "$FM_IO/in/review-route.env"
   cat > "$FM_IO/in/pr-feedback.md" <<FB
 <!-- factory-pr-feedback pr=12 head=$FM_HEAD -->
 ### inline 901 by @alice at 2026-12-01T10:01:00Z
@@ -1604,7 +1614,7 @@ Thanks.
 
 FB
   printf '### src/a.txt base=%s hunk=%s\nchoice: keep-branch\n' "$FM_BASE" "$(printf '' | _e2e_sha256_stdin)" > "$FM_IO/in/conflict-answers.md"
-  printf 'in/: issue.md, review-context.env (PR 12, head and base above, linked issue 7, review mode self, cycles 2 1 3 4), pr-feedback.md (inline 901 on src/a.txt line 4, review 902 with the marker FLOW_REVIEW_CYCLE:2 FINDINGS:[F1,F2], conversation 903), conflict-answers.md (one answer)\n' | _e2e_art
+  printf 'in/: issue.md, review-context.env (PR 12, head and base above, linked issue 7, review mode self, cycles 2 1 3 4), review-route.env (the medium route at the head), pr-feedback.md (inline 901 on src/a.txt line 4, review 902 with the marker FLOW_REVIEW_CYCLE:2 FINDINGS:[F1,F2], conversation 903), conflict-answers.md (one answer)\n' | _e2e_art
   printf 'Body of the pull request.\n\nCloses #7\n' > "$E2E_DIR/tmp/pr-body.md"
   : > "$E2E_DIR/tmp/rows"
   printf '## Self-review\n\nOne finding, fixed forward.\n' > "$E2E_DIR/tmp/body.md"
@@ -1865,9 +1875,9 @@ commands/review.md	c	gh issue view	2	Read the issue text — `gh issue view <LIN
 commands/review.md	c	gh pr diff	1	The goal hunk comes from the file list the section already fetched | Then get the pull request
 commands/review.md	c	gh api	1	The goal hunk comes from the file list the section already fetched | Then get the pull request
 commands/review.md	c	gh pr checkout	1	### Path A: Agent Teams | ### Path B: Single Session
-commands/review.md	c	gh pr view	1	Path B agents carry no `model` parameter | In factory mode (`FACTORY_MODE=on` above): give every
-commands/review.md	c	gh pr diff	1	Path B agents carry no `model` parameter | In factory mode (`FACTORY_MODE=on` above): give every
-commands/review.md	c	gh api	1	Path B agents carry no `model` parameter | In factory mode (`FACTORY_MODE=on` above): give every
+commands/review.md	c	gh pr view	1	Path B agents carry no `model` parameter | In factory mode (`FACTORY_MODE=on` above): the plan `REVIEW_ROUTE_BLOCK` printed
+commands/review.md	c	gh pr diff	1	Path B agents carry no `model` parameter | In factory mode (`FACTORY_MODE=on` above): the plan `REVIEW_ROUTE_BLOCK` printed
+commands/review.md	c	gh api	1	Path B agents carry no `model` parameter | In factory mode (`FACTORY_MODE=on` above): the plan `REVIEW_ROUTE_BLOCK` printed
 commands/review.md	c	gh pr review	1	## Phase 4: VERIFY | 1. **TaskList**: Confirm all review facets complete
 commands/review.md	c	gh pr review	4	- In factory mode (`FACTORY_MODE=on` above) the two tasks below | - On an external review, LOW-confidence
 commands/review.md	c	gh pr comment	2	- In factory mode (`FACTORY_MODE=on` above) the two tasks below | - On an external review, LOW-confidence
@@ -2067,8 +2077,24 @@ def func(tree, name):
     return next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name)
 def is_join(n):
     return isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "join"
+# The module-level string constants of every engine module (such as
+# _flow_factory_categories.py's ROUTE_COPY), so a join that names a file
+# through one (fcat.ROUTE_COPY) is read as that name (plan 1f W6-1).
+named = {}
+for tree in trees.values():
+    for n in tree.body:
+        if isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str):
+            for t in n.targets:
+                if isinstance(t, ast.Name):
+                    named.setdefault(t.id, set()).add(n.value.value)
+def const_of(a):
+    if isinstance(a, ast.Constant) and isinstance(a.value, str):
+        return a.value
+    if isinstance(a, ast.Attribute) and len(named.get(a.attr, ())) == 1:
+        return next(iter(named[a.attr]))
+    return None
 def consts(n):
-    return [a.value for a in n.args if isinstance(a, ast.Constant) and isinstance(a.value, str)]
+    return [c for c in map(const_of, n.args) if c is not None]
 launch = trees["_flow_factory_launch.py"]
 we = func(launch, "worker_env")
 eng_vars = set()
@@ -2099,8 +2125,8 @@ for name, tree in trees.items():
             for k, a in enumerate(args[:-1]):
                 nxt = args[k + 1]
                 after_copies = (isinstance(a, ast.Constant) and a.value == "in-copies") or (isinstance(a, ast.Name) and a.id in copies)
-                if after_copies and isinstance(nxt, ast.Constant) and isinstance(nxt.value, str) and re.match(r"^[a-z-]+\.[a-z]+$", nxt.value):
-                    eng_files.add("in/" + nxt.value)
+                if after_copies and const_of(nxt) is not None and re.match(r"^[a-z-]+\.[a-z]+$", const_of(nxt)):
+                    eng_files.add("in/" + const_of(nxt))
 used = set()
 for p in (glob.glob(os.path.join(root, "commands", "*.md")) + glob.glob(os.path.join(root, "skills", "*", "SKILL.md"))
           + [os.path.join(root, "references", "specification-capture.md"), os.path.join(root, "references", "branch-and-task-management.md")]
@@ -2143,7 +2169,13 @@ fe_new fm-env1-files
 # ten keys of its table, each with its shape); plan W5-1 FM-ENV1. The .env
 # files the engine writes, read with ast: job.env (job_env_text, through
 # rewrite_in and prepare) and review-context.env (the P1 probe's
-# p1_review_inputs; phase 1f writes it for a real job).
+# p1_review_inputs; phase 1f writes it for a real job). Phase 1f (#359
+# design-step F-05, F-06; plan W1-4): p1_review_inputs also writes
+# review-route.env, one KEY=value line for each of the fifteen keys of
+# "### in/review-route.env" in the reference's order, each with its shape,
+# for the medium route of F-05 at the fixture's head (models sonnet, one
+# security run, no integration verifier, no critic, basis gate_record), and
+# its cycles are 1 (F-06: the post block refuses cycle 0).
 e2e_describe "bin/_flow_factory*.py read for the .env names it writes; job_env_text for a job with a goal id and one without; p1_review_inputs into a scratch io folder"
 mkdir -p "$E2E_DIR/io/in"
 "$(fe_python)" -I - "$E2E_ACTIVE_PLUGIN" "$E2E_DIR/io" > "$E2E_DIR/env.out" <<'PY' || _e2e_result fail "read the .env files"
@@ -2154,14 +2186,17 @@ doc = open(os.path.join(root, "references", "flow-factory.md"), encoding="utf-8"
 def section(h):
     return re.search(r"^### %s\n(.*?)(?=^#{2,3} )" % re.escape(h), doc, re.M | re.S).group(1)
 job_names = re.findall(r"`(FLOW_FACTORY_[A-Z_]+)`", section("in/job.env"))
-rc = section("in/review-context.env")
-shapes = []
-for m in re.finditer(r"^\| `([A-Z_]+)` \| ([^|]+) \|", rc, re.M):
-    cell = m.group(2).strip()
-    if cell.startswith("`^"):
-        shapes.append((m.group(1), re.compile(cell.strip("`").replace("\\|", "|"))))
-    else:
-        shapes.append((m.group(1), set(re.findall(r"`([^`]+)`", cell))))
+def table(text):
+    out = []
+    for m in re.finditer(r"^\| `([A-Z_]+)` \| ((?:[^|\\]|\\.)+) \|", text, re.M):
+        cell = m.group(2).strip()
+        if cell.startswith("`^"):
+            out.append((m.group(1), re.compile(cell.strip("`").replace("\\|", "|"))))
+        else:
+            out.append((m.group(1), set(re.findall(r"`([^`]+)`", cell))))
+    return out
+shapes = table(section("in/review-context.env"))
+route_shapes = table(section("in/review-route.env"))
 names = set()
 for p in sorted(glob.glob(os.path.join(root, "bin", "_flow_factory*.py"))):
     for n in ast.walk(ast.parse(open(p, encoding="utf-8").read())):
@@ -2200,17 +2235,31 @@ for k, s in shapes:
     if not ok:
         print("review-context.env %s=%s does not have its shape" % (k, v.get(k)))
 print("review-context.env shapes checked: %d" % len(shapes))
+print("review-context.env cycles: " + " ".join("%s=%s" % (k, v.get(k)) for k in ("REVIEW_CYCLE", "ROUTE_CYCLE", "MARKER_CYCLE", "RESOLUTION_CYCLE")))
+rpath = os.path.join(io, "in", "review-route.env")
+text = open(rpath, encoding="utf-8").read() if os.path.exists(rpath) else ""
+v = check("review-route.env of the P1 probe", text, [k for k, _ in route_shapes])
+for k, s in route_shapes:
+    ok = bool(s.match(v.get(k, ""))) if hasattr(s, "match") else v.get(k) in s
+    if not ok:
+        print("review-route.env %s=%s does not have its shape" % (k, v.get(k)))
+print("review-route.env shapes checked: %d" % len(route_shapes))
+print("review-route.env values: " + " ".join("%s=%s" % kv for kv in v.items()))
 PY
 FM_ENV_OUT=$(cat "$E2E_DIR/env.out")
 printf '%s\n' "$FM_ENV_OUT" | _e2e_art
-e2e_expect_equal "env files written: job.env review-context.env
+e2e_expect_equal "env files written: job.env review-context.env review-route.env route.env
 job.env names in the reference: FLOW_FACTORY_JOB_KEY FLOW_FACTORY_ISSUE FLOW_FACTORY_BRANCH FLOW_FACTORY_GOAL_ID
 job.env, a job with a goal id: ok
 job.env values: FLOW_FACTORY_JOB_KEY=issue-7-j1 FLOW_FACTORY_ISSUE=7 FLOW_FACTORY_BRANCH=feature/issue-7-x-2 FLOW_FACTORY_GOAL_ID=issue-7-f2
 job.env, a job with no goal id: ok
 job.env goal id when null: []
 review-context.env of the P1 probe: ok
-review-context.env shapes checked: 10" "$FM_ENV_OUT" "the .env files the engine writes, their names, order and shapes"
+review-context.env shapes checked: 10
+review-context.env cycles: REVIEW_CYCLE=1 ROUTE_CYCLE=1 MARKER_CYCLE=1 RESOLUTION_CYCLE=1
+review-route.env of the P1 probe: ok
+review-route.env shapes checked: 15
+review-route.env values: ROUTE_RISK=medium ROUTE_SURFACES= ROUTE_CATEGORIES= MODEL_CODE_REVIEWER=sonnet MODEL_CONVENTION_CHECKER=sonnet MODEL_TEST_RUNNER=sonnet MODEL_ERROR_HANDLER_INSPECTOR=sonnet MODEL_SECURITY_REVIEWER=sonnet MODEL_INTEGRATION_VERIFIER=sonnet MODEL_FINDING_CRITIC=sonnet SECURITY_RUNS=1 INTEGRATION=off CRITIC=off ROUTE_HEAD=$(printf 'a%.0s' $(seq 1 40)) ROUTE_BASIS=gate_record" "$FM_ENV_OUT" "the .env files the engine writes, their names, order and shapes"
 fi
 
 # ---------------------------------------------------------------- FM-OFF1
@@ -2254,7 +2303,9 @@ skills/branch-and-task-management/SKILL.md	git checkout -b "feature/issue-{N}-{d
 # the precondition block prints nothing, each SPEC block one line. The six
 # command blocks after them are new since the base too; with no worker
 # variable each prints its one off line (PR_DECISIONS, which takes no mode
-# call, prints its no-issue state).
+# call, prints its no-issue state). review.md's REVIEW_ROUTE_BLOCK (phase 1f,
+# #359 design-step F-08) is new since the base and prints nothing with no
+# worker variable.
 FM_OFF_ONE_SIDE='references/specification-capture.md	head	# SPEC_FACTORY_MARKER_BEGIN	SPEC_CAPTURE_BLOCK: not_factory_mode	new reference file: the factory block of Step 1
 references/specification-capture.md	head	# SPEC_FACTORY_DRAFT_BEGIN	SPEC_CAPTURE_BLOCK: not_factory_mode	new reference file: the factory block of Step 3
 references/specification-capture.md	head	# SPEC_FACTORY_REWRITE_BEGIN	SPEC_CAPTURE_BLOCK: not_factory_mode	new reference file: the factory block of Step 4
@@ -2264,7 +2315,8 @@ commands/pr.md	head	# PR_FACTORY_OUT_BEGIN	PR_FACTORY_OUT: not_factory_mode	new 
 commands/address.md	head	# ADDRESS_FACTORY_REPLIES_BLOCK_BEGIN	ADDRESS_FACTORY_REPLIES_BLOCK: not_factory_mode	new block: step 8 in factory mode writes out/replies/<id>.md and a line of out/replies.jsonl; with no worker variable it prints its one off line
 commands/address.md	head	# ADDRESS_FACTORY_RESOLUTION_BLOCK_BEGIN	ADDRESS_FACTORY_RESOLUTION_BLOCK: not_factory_mode	new block: step 9 in factory mode writes out/resolution.md; with no worker variable it prints its one off line
 commands/resolve.md	head	# RESOLVE_FACTORY_ANSWER_BEGIN	RESOLVE_FACTORY_ANSWER: not_factory_mode	new block: the conflict-answers lookup; with no worker variable it prints its one off line
-commands/resolve.md	head	# RESOLVE_FACTORY_ASK_BEGIN	RESOLVE_FACTORY_ASK: not_factory_mode	new block: stores a conflict question with the job issue; with no worker variable it prints its one off line'
+commands/resolve.md	head	# RESOLVE_FACTORY_ASK_BEGIN	RESOLVE_FACTORY_ASK: not_factory_mode	new block: stores a conflict question with the job issue; with no worker variable it prints its one off line
+commands/review.md	head	# REVIEW_ROUTE_BLOCK_BEGIN	(nothing)	new block: the factory route reader; with no worker variable it prints nothing'
 # The masks applied to both sides before they are compared, besides the
 # scratch root and the two plugin roots (both <plugin>), each with its
 # reason; the regular expressions are in fm_off_norm.

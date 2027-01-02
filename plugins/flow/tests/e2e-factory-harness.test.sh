@@ -88,6 +88,22 @@
 #      its branch was pushed, because the branch rule is keyed on "created
 #      through POST"; the bare origin is looked for anywhere but beside the
 #      world file
+#   H-MK the marker endpoints (plan 1f W1-3): a review, PR comment or reply
+#      POST answers without the stored body, the posting login or its
+#      author_association; an APPROVE or REQUEST_CHANGES of the engine's own
+#      PR is stored or answers anything but GitHub's 422 messages; the reviews
+#      list drops or repeats an item across pages, or plain --paginate merges
+#      the pages into one array (every plain reader would then change);
+#      author_association is missing on an item seeded before the table, or
+#      a login not in the table is not NONE; an edit or delete is not shown by
+#      the next list; a review edit is accepted on PATCH, which GitHub does
+#      not offer there; a reply to a reply or to a deleted comment is stored;
+#      a list-failure knob fails another list; repo view names a fixed
+#      repository instead of the world's (or, in the sandbox stand-in,
+#      GH_REPO's or the origin's); the null-body or changed-body knob
+#      changes another item or the next POST; the sandbox's shipped -f POST
+#      answer changes, or its fence_list_fails_once fails a --paginate
+#      --slurp or plain read, or fails twice
 
 { [ -n "${REPO_ROOT:-}" ] && declare -F _flow_assert_fail >/dev/null \
     && source "$REPO_ROOT/plugins/flow/tests/lib/e2e.sh"; } || {
@@ -1014,6 +1030,336 @@ mv "$E2E_DIR/origin.git" "$E2E_DIR/origin.away"
 _e2e_exec gh api "$FH_R/pulls/13"
 e2e_expect_equal null "$(fh_q .head.sha)" "head.sha with no origin.git beside the world file"
 mv "$E2E_DIR/origin.away" "$E2E_DIR/origin.git"
+fi
+
+# The marker endpoints of the world stub and of the sandbox stand-in (plan
+# 1f W1-3, design-step F-21 "Stand-ins"). Each expected value comes from
+# GitHub's answer shape as P6 recorded it (issue #359 "P6 result": a COMMENT
+# review's id and OWNER, the two 422 messages), from merge.md's own read, or
+# from the knob's definition in the stand-in's docstring.
+# fh_mk_world <scenario> <description> — a scratch repository and a world for
+# flow-e2e/scratch with a fixed now and PR 7 by the engine login.
+fh_mk_world() {
+  fe_new "$1"
+  e2e_describe "$2"
+  e2e_repo main
+  fe_world_new flow-e2e-engine flow-e2e/scratch
+  _fe_world "fixed now" '.now = "2026-11-27T00:00:00Z"'
+  fe_world_pull 7 feature/issue-3-x-2 flow-e2e-engine write "Closes #3"
+}
+# The trust list /flow:merge uses by default, and its two jq reads of the
+# review list and of the conversation-comments list, quoted from merge.md
+# (the scenario checks that merge.md still holds both).
+FH_TRUST='["OWNER","MEMBER","COLLABORATOR"]'
+FH_MERGE_REV='add | [.[] | select((.author_association as $a | $trust | index($a)) and (.body | test("<!-- FLOW_REVIEW_CYCLE:[0-9]+ ")))] | last | .body // ""'
+FH_MERGE_RES='add | [.[] | select((.author_association as $a | $trust | index($a)) and (.body | test("<!-- FLOW_RESOLUTION_CYCLE:[0-9]+ ")))] | last | .body // ""'
+
+if fh_run h-mk1; then
+_flow_test_begin "factory helpers: the world stub's review, PR comment and reply POSTs answer what they stored (h-mk1)"
+fh_mk_world fh-mk-posts "PR 7 by the engine login: a COMMENT review from a file and one from standard input, an APPROVE and a REQUEST_CHANGES (each 422), a PR comment, a reply to an inline comment; then the engine login set to MEMBER and one more of each; then drop-answer-once and answer-status-once on the new POSTs"
+printf '%s\n%s\n' '<!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[F1] -->' 'Review body.' > "$E2E_DIR/review.md"
+_e2e_exec gh api --method POST "$FH_R/pulls/7/reviews" -f event=COMMENT -F "body=@$E2E_DIR/review.md"
+e2e_expect_equal 0 "$E2E_RC" "the COMMENT review's exit status ($E2E_ERR)"
+FH_RID=$(fh_q .id)
+e2e_expect_equal number "$(fh_q '.id | type' | tr -d '"')" "the review answer's id type"
+e2e_expect_equal '{"login":"flow-e2e-engine","assoc":"OWNER","state":"COMMENTED"}' "$(fh_q '{login: .user.login, assoc: .author_association, state}')" "the review answer's login, association and state"
+printf '%s' "$E2E_OUT" | jq -j .body > "$E2E_DIR/review.got"
+e2e_expect_equal same "$(cmp -s "$E2E_DIR/review.md" "$E2E_DIR/review.got" && echo same || echo differs)" "the review answer's body against the file sent"
+_e2e_exec bash -c '"$0" api --method POST "$1/pulls/7/reviews" -f event=COMMENT -F body=@- < "$2"' gh "$FH_R" "$E2E_DIR/review.md"
+e2e_expect_equal 0 "$E2E_RC" "the review from standard input ($E2E_ERR)"
+printf '%s' "$E2E_OUT" | jq -j .body > "$E2E_DIR/review-stdin.got"
+e2e_expect_equal same "$(cmp -s "$E2E_DIR/review.md" "$E2E_DIR/review-stdin.got" && echo same || echo differs)" "the answer's body against standard input"
+e2e_expect_equal true "$(fh_q ".id > $FH_RID")" "a later review gets a higher id"
+_e2e_exec gh api --method POST "$FH_R/pulls/7/reviews" -f event=APPROVE -f body=ok
+e2e_expect_equal 1 "$E2E_RC" "an APPROVE of the engine's own PR"
+e2e_expect_err "(HTTP 422)"
+e2e_expect_equal '["Can not approve your own pull request"]' "$(fh_q .errors)" "the APPROVE answer's errors"
+_e2e_exec gh api --method POST "$FH_R/pulls/7/reviews" -f event=REQUEST_CHANGES -f body=no
+e2e_expect_equal 1 "$E2E_RC" "a REQUEST_CHANGES of the engine's own PR"
+e2e_expect_err "(HTTP 422)"
+e2e_expect_equal '["Can not request changes on your own pull request"]' "$(fh_q .errors)" "the REQUEST_CHANGES answer's errors"
+e2e_expect_equal 2 "$(fh_w '.reviews["7"] | length')" "reviews stored after the two refusals"
+e2e_expect_equal 2 "$(fh_w '.posts | length')" "posts after the two refusals"
+_e2e_exec gh api --method POST "$FH_R/issues/7/comments" -f 'body=<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[F1] ESCALATED:[] DISPUTED:[] -->'
+e2e_expect_equal 0 "$E2E_RC" "a comment POST on PR 7 ($E2E_ERR)"
+e2e_expect_equal '{"login":"flow-e2e-engine","assoc":"OWNER","body":"<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[F1] ESCALATED:[] DISPUTED:[] -->"}' "$(fh_q '{login: .user.login, assoc: .author_association, body}')" "the PR comment answer"
+fe_world_inline 7 alice "Please rename this." src/app.py
+FH_IN=$FE_WORLD_LAST_ID
+_e2e_exec gh api --method POST "$FH_R/pulls/7/comments/$FH_IN/replies" -f body=Renamed.
+e2e_expect_equal 0 "$E2E_RC" "a reply POST ($E2E_ERR)"
+e2e_expect_equal "{\"login\":\"flow-e2e-engine\",\"assoc\":\"OWNER\",\"body\":\"Renamed.\",\"to\":$FH_IN,\"path\":\"src/app.py\"}" "$(fh_q '{login: .user.login, assoc: .author_association, body, to: .in_reply_to_id, path}')" "the reply answer"
+fe_world_assoc flow-e2e-engine MEMBER
+_e2e_exec gh api --method POST "$FH_R/pulls/7/reviews" -f event=COMMENT -f body=second
+e2e_expect_equal '"MEMBER"' "$(fh_q .author_association)" "a review answer after the engine login was set to MEMBER"
+_e2e_exec gh api --method POST "$FH_R/issues/7/comments" -f body=second
+e2e_expect_equal '"MEMBER"' "$(fh_q .author_association)" "a PR comment answer after the engine login was set to MEMBER"
+_e2e_exec gh api --method POST "$FH_R/pulls/7/comments/$FH_IN/replies" -f body=second
+e2e_expect_equal '"MEMBER"' "$(fh_q .author_association)" "a reply answer after the engine login was set to MEMBER"
+fe_world_knob drop-answer-once true
+_e2e_exec gh api --method POST "$FH_R/pulls/7/reviews" -f event=COMMENT -f body=dropped
+e2e_expect_equal "1||" "$E2E_RC|$E2E_OUT|$E2E_ERR" "a review POST under drop-answer-once: exit status, output, error output"
+e2e_expect_equal '"dropped"' "$(fh_w '.reviews["7"][-1].body')" "the dropped answer's review, stored"
+fe_world_knob answer-status-once 502
+_e2e_exec gh api --method POST "$FH_R/pulls/7/comments/$FH_IN/replies" -f body=refused
+e2e_expect_equal 1 "$E2E_RC" "a reply POST under answer-status-once"
+e2e_expect_err "(HTTP 502)"
+e2e_expect_equal '["Renamed.","second"]' "$(fh_w '[.inline["7"][] | select(.in_reply_to_id != null) | .body]')" "replies stored after the refusal"
+fe_world_knob answer-status-once 422
+_e2e_exec gh api --method POST "$FH_R/issues/7/comments" -f body=refused
+e2e_expect_equal 1 "$E2E_RC" "a PR comment POST under answer-status-once"
+e2e_expect_equal 0 "$(fh_w '[.comments["7"][] | select(.body == "refused")] | length')" "the refused comment, not stored"
+fi
+
+if fh_run h-mk2; then
+_flow_test_begin "factory helpers: the reviews list pages as the comments list does, and merge's own read finds every item (h-mk2)"
+fh_mk_world fh-mk-paging "three reviews and three conversation comments on PR 7 by the engine login, read with per_page=2: --paginate --slurp prints one outer array of two pages, plain --paginate prints two arrays one after the other, and merge.md's jq -s read of the plain output finds all three and the last"
+for FH_I in 1 2 3; do
+  _e2e_exec gh api --method POST "$FH_R/pulls/7/reviews" -f event=COMMENT -f "body=<!-- FLOW_REVIEW_CYCLE:$FH_I FINDINGS:[] --> r$FH_I"
+  _e2e_exec gh api --method POST "$FH_R/issues/7/comments" -f "body=<!-- FLOW_RESOLUTION_CYCLE:$FH_I RESOLVED:[] ESCALATED:[] DISPUTED:[] --> c$FH_I"
+done
+_e2e_exec gh api "$FH_R/pulls/7/reviews?per_page=2&page=2"
+e2e_expect_equal '["<!-- FLOW_REVIEW_CYCLE:3 FINDINGS:[] --> r3"]' "$(fh_q '[.[].body]')" "page 2 of the reviews list"
+_e2e_exec gh api --include "$FH_R/pulls/7/reviews?per_page=2"
+e2e_expect_out "page=2>; rel=\"next\""
+_e2e_exec gh api --paginate --slurp "$FH_R/pulls/7/reviews?per_page=2"
+e2e_expect_equal 0 "$E2E_RC" "the --paginate --slurp exit status ($E2E_ERR)"
+e2e_expect_equal '[["r1","r2"],["r3"]]' "$(fh_q '[.[] | [.[].body | split(" ")[-1]]]')" "the slurped pages, in post order"
+_e2e_exec gh api --paginate "$FH_R/pulls/7/reviews?per_page=2"
+e2e_expect_equal 0 "$E2E_RC" "the plain --paginate exit status ($E2E_ERR)"
+e2e_expect_equal '["r1","r2"] ["r3"]' "$(printf '%s' "$E2E_OUT" | jq -c '[.[].body | split(" ")[-1]]' 2>&1 | tr '\n' ' ' | sed 's/ $//')" "the plain --paginate output: two arrays, one after the other"
+e2e_expect_equal '"<!-- FLOW_REVIEW_CYCLE:3 FINDINGS:[] --> r3" 3' "$(printf '%s' "$E2E_OUT" | jq -s -c --argjson trust "$FH_TRUST" "$FH_MERGE_REV") $(printf '%s' "$E2E_OUT" | jq -s 'add | length')" "merge's review read: the last trusted marker, of three items"
+_e2e_exec gh api --paginate "$FH_R/issues/7/comments?per_page=2"
+e2e_expect_equal '"<!-- FLOW_RESOLUTION_CYCLE:3 RESOLVED:[] ESCALATED:[] DISPUTED:[] --> c3" 3' "$(printf '%s' "$E2E_OUT" | jq -s -c --argjson trust "$FH_TRUST" "$FH_MERGE_RES") $(printf '%s' "$E2E_OUT" | jq -s 'add | length')" "merge's resolution read over the PR's conversation comments"
+e2e_expect_equal "1 1" "$(grep -cF -- "$FH_MERGE_REV" "$REPO_ROOT/plugins/flow/commands/merge.md") $(grep -cF -- "$FH_MERGE_RES" "$REPO_ROOT/plugins/flow/commands/merge.md")" "merge.md still holds the two trusted reads quoted here"
+fi
+
+if fh_run h-mk3; then
+_flow_test_begin "factory helpers: author_association on every comment, review and inline comment, from a per-login table (h-mk3)"
+fh_mk_world fh-mk-assoc "on PR 7: a conversation comment by the engine login, one by carol (set to MEMBER), a review by dave (not in the table), an inline comment by erin (not in the table), and an issue comment seeded by fe_world_comment by the engine login"
+fe_world_issue 3 "Job issue" "Body"
+fe_world_assoc carol MEMBER
+fe_world_pr_comment 7 flow-e2e-engine "from the engine"
+fe_world_pr_comment 7 carol "from carol"
+fe_world_review 7 dave "from dave"
+fe_world_inline 7 erin "from erin"
+fe_world_comment 3 50 flow-e2e-engine write 2026-11-16T01:00:00Z "issue comment"
+_e2e_exec gh api "$FH_R/issues/7/comments"
+e2e_expect_equal '["flow-e2e-engine OWNER","carol MEMBER"]' "$(fh_q '[.[] | "\(.user.login) \(.author_association)"]')" "the PR's conversation comments"
+_e2e_exec gh api "$FH_R/pulls/7/reviews"
+e2e_expect_equal '["dave NONE COMMENTED"]' "$(fh_q '[.[] | "\(.user.login) \(.author_association) \(.state)"]')" "the PR's reviews"
+_e2e_exec gh api "$FH_R/pulls/7/comments"
+e2e_expect_equal '["erin NONE"]' "$(fh_q '[.[] | "\(.user.login) \(.author_association)"]')" "the PR's inline comments"
+_e2e_exec gh api "$FH_R/issues/3/comments"
+e2e_expect_equal '["flow-e2e-engine OWNER"]' "$(fh_q '[.[] | "\(.user.login) \(.author_association)"]')" "an issue comment seeded before the table was read"
+_e2e_exec gh api "$FH_R/issues/comments/50"
+e2e_expect_equal '"OWNER"' "$(fh_q .author_association)" "one comment read by id"
+fe_world_assoc dave COLLABORATOR
+_e2e_exec gh api "$FH_R/pulls/7/reviews"
+e2e_expect_equal '["dave COLLABORATOR"]' "$(fh_q '[.[] | "\(.user.login) \(.author_association)"]')" "a review after its login was set in the table"
+fi
+
+if fh_run h-mk4; then
+_flow_test_begin "factory helpers: an edited or deleted marker shows in the next list (h-mk4)"
+fh_mk_world fh-mk-edit "on PR 7: reviews A and B and a conversation comment posted by the engine; a PUT of A's body, a PATCH on A's review path (404), a PATCH and a DELETE of the comment, fe_world_delete review B, then fe_world_patch and fe_world_delete of each kind"
+_e2e_exec gh api --method POST "$FH_R/pulls/7/reviews" -f event=COMMENT -f body=A
+FH_A=$(fh_q .id)
+_e2e_exec gh api --method POST "$FH_R/pulls/7/reviews" -f event=COMMENT -f body=B
+FH_B=$(fh_q .id)
+_e2e_exec gh api --method POST "$FH_R/issues/7/comments" -f body=C
+FH_C=$(fh_q .id)
+_e2e_exec gh api --method PUT "$FH_R/pulls/7/reviews/$FH_A" -f body=A2
+e2e_expect_equal 0 "$E2E_RC" "the PUT of a review body ($E2E_ERR)"
+e2e_expect_equal '"A2"' "$(fh_q .body)" "the PUT's answer body"
+_e2e_exec gh api "$FH_R/pulls/7/reviews"
+e2e_expect_equal '["A2","B"]' "$(fh_q '[.[].body]')" "the reviews after the PUT"
+_e2e_exec gh api --method PATCH "$FH_R/pulls/7/reviews/$FH_A" -f body=A3
+e2e_expect_equal 1 "$E2E_RC" "a PATCH on the review path"
+e2e_expect_err "(HTTP 404)"
+_e2e_exec gh api "$FH_R/pulls/7/reviews"
+e2e_expect_equal '["A2","B"]' "$(fh_q '[.[].body]')" "the reviews after the refused PATCH"
+e2e_expect_equal '["POST","POST","POST","PUT"]' "$(fh_w '[.posts[].method]')" "posts: the refused PATCH is not one"
+printf 'C2\nsecond line\n' > "$E2E_DIR/c2.md"
+_e2e_exec gh api --method PATCH "$FH_R/issues/comments/$FH_C" -F "body=@$E2E_DIR/c2.md"
+e2e_expect_equal 0 "$E2E_RC" "the PATCH of the comment ($E2E_ERR)"
+_e2e_exec gh api "$FH_R/issues/7/comments"
+e2e_expect_equal '["C2\nsecond line\n"]' "$(fh_q '[.[].body]')" "the PR's comments after the PATCH"
+_e2e_exec gh api --method DELETE "$FH_R/issues/comments/$FH_C"
+e2e_expect_equal "0|" "$E2E_RC|$E2E_OUT" "the DELETE's exit status and output ($E2E_ERR)"
+_e2e_exec gh api "$FH_R/issues/7/comments"
+e2e_expect_equal '[]' "$(fh_q '.')" "the PR's comments after the DELETE"
+fe_world_delete review "$FH_B"
+_e2e_exec gh api "$FH_R/pulls/7/reviews"
+e2e_expect_equal "[{\"id\":$FH_A,\"body\":\"A2\"}]" "$(fh_q '[.[] | {id, body}]')" "the reviews after fe_world_delete review B"
+fe_world_pr_comment 7 carol "carol's"
+FH_D=$FE_WORLD_LAST_ID
+fe_world_inline 7 erin "erin's"
+FH_E=$FE_WORLD_LAST_ID
+fe_world_patch review "$FH_A" "A by hand"
+fe_world_patch comment "$FH_D" "carol's, edited"
+fe_world_patch inline "$FH_E" "erin's, edited"
+_e2e_exec gh api "$FH_R/pulls/7/reviews"
+e2e_expect_equal '["A by hand"]' "$(fh_q '[.[].body]')" "the reviews after fe_world_patch"
+_e2e_exec gh api "$FH_R/issues/7/comments"
+e2e_expect_equal '["carol'"'"'s, edited"]' "$(fh_q '[.[].body]')" "the comments after fe_world_patch"
+_e2e_exec gh api "$FH_R/pulls/7/comments"
+e2e_expect_equal '["erin'"'"'s, edited"]' "$(fh_q '[.[].body]')" "the inline comments after fe_world_patch"
+fe_world_delete comment "$FH_D"
+fe_world_delete inline "$FH_E"
+_e2e_exec gh api "$FH_R/issues/7/comments"
+e2e_expect_equal '[]' "$(fh_q '.')" "the comments after fe_world_delete comment"
+_e2e_exec gh api "$FH_R/pulls/7/comments"
+e2e_expect_equal '[]' "$(fh_q '.')" "the inline comments after fe_world_delete inline"
+fi
+
+if fh_run h-mk5; then
+_flow_test_begin "factory helpers: inline comments, replies and the three list-failure knobs (h-mk5)"
+fh_mk_world fh-mk-inline "an inline comment by alice on PR 7 and the engine's reply to it; a reply to the reply (422), to an id that never existed and to a deleted comment (404); then each list-failure knob in turn"
+fe_world_inline 7 alice "Use a constant." src/app.py
+FH_I1=$FE_WORLD_LAST_ID
+_e2e_exec gh api --method POST "$FH_R/pulls/7/comments/$FH_I1/replies" -f body=Done.
+e2e_expect_equal 0 "$E2E_RC" "the reply ($E2E_ERR)"
+FH_I2=$(fh_q .id)
+_e2e_exec gh api "$FH_R/pulls/7/comments"
+e2e_expect_equal "[{\"id\":$FH_I1,\"path\":\"src/app.py\",\"login\":\"alice\",\"to\":null,\"body\":\"Use a constant.\"},{\"id\":$FH_I2,\"path\":\"src/app.py\",\"login\":\"flow-e2e-engine\",\"to\":$FH_I1,\"body\":\"Done.\"}]" \
+  "$(fh_q '[.[] | {id, path, login: .user.login, to: .in_reply_to_id, body}]')" "the inline list: the comment and its reply"
+_e2e_exec gh api --method POST "$FH_R/pulls/7/comments/$FH_I2/replies" -f body=again
+e2e_expect_equal 1 "$E2E_RC" "a reply to a reply"
+e2e_expect_err "(HTTP 422)"
+_e2e_exec gh api --method POST "$FH_R/pulls/7/comments/999/replies" -f body=again
+e2e_expect_equal 1 "$E2E_RC" "a reply to an id that never existed"
+e2e_expect_err "(HTTP 404)"
+fe_world_inline 7 bob "Gone soon."
+FH_I3=$FE_WORLD_LAST_ID
+fe_world_delete inline "$FH_I3"
+_e2e_exec gh api --method POST "$FH_R/pulls/7/comments/$FH_I3/replies" -f body=again
+e2e_expect_equal 1 "$E2E_RC" "a reply to a deleted comment"
+e2e_expect_err "(HTTP 404)"
+e2e_expect_equal "0 1" "$(fh_w '[.inline["7"][] | select(.body == "again")] | length') $(fh_w '.posts | length')" "replies stored by the three refusals, and posts (the one reply that was answered)"
+fe_world_knob inline_list_fails '[7]'
+_e2e_exec gh api "$FH_R/pulls/7/comments"
+e2e_expect_equal 1 "$E2E_RC" "the inline list under inline_list_fails"
+e2e_expect_err "(HTTP 502)"
+_e2e_exec gh api "$FH_R/pulls/7/reviews"
+e2e_expect_equal 0 "$E2E_RC" "the reviews list under inline_list_fails ($E2E_ERR)"
+fe_world_knob inline_list_fails '[]'
+fe_world_knob reviews_list_fails '[7]'
+_e2e_exec gh api --paginate --slurp "$FH_R/pulls/7/reviews?per_page=100"
+e2e_expect_equal 1 "$E2E_RC" "the reviews list under reviews_list_fails"
+e2e_expect_err "(HTTP 502)"
+_e2e_exec gh api "$FH_R/issues/7/comments"
+e2e_expect_equal 0 "$E2E_RC" "the conversation comments under reviews_list_fails ($E2E_ERR)"
+fe_world_knob reviews_list_fails '[]'
+fe_world_knob pr_comments_list_fails '[7]'
+_e2e_exec gh api --paginate "$FH_R/issues/7/comments"
+e2e_expect_equal 1 "$E2E_RC" "the PR's conversation comments under pr_comments_list_fails"
+e2e_expect_err "(HTTP 502)"
+_e2e_exec gh api "$FH_R/pulls/7/comments"
+e2e_expect_equal 0 "$E2E_RC" "the inline list under pr_comments_list_fails ($E2E_ERR)"
+fi
+
+if fh_run h-mk6; then
+_flow_test_begin "factory helpers: repo view names the world's repository; the null-body and changed-body knobs (h-mk6)"
+fh_mk_world fh-mk-knobs "gh repo view --json nameWithOwner --jq .nameWithOwner under a world for flow-e2e/scratch and one for acme/widgets; null-body naming one review; store-body-changed-once on a comment POST, then a POST after it"
+_e2e_exec gh repo view --json nameWithOwner --jq .nameWithOwner
+e2e_expect_equal "0|flow-e2e/scratch" "$E2E_RC|$E2E_OUT" "repo view under the flow-e2e/scratch world ($E2E_ERR)"
+_e2e_exec gh repo view --json nameWithOwner
+e2e_expect_equal '{"nameWithOwner":"flow-e2e/scratch"}' "$(fh_q .)" "repo view --json with no --jq"
+_e2e_exec gh pr list
+e2e_expect_equal 99 "$E2E_RC" "another gh subcommand is still unhandled"
+fe_world_review 7 dave "<!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[] -->"
+FH_V1=$FE_WORLD_LAST_ID
+fe_world_review 7 dave "second"
+fe_world_knob null-body "$FH_V1"
+_e2e_exec gh api "$FH_R/pulls/7/reviews"
+e2e_expect_equal '[null,"second"]' "$(fh_q '[.[].body]')" "the reviews under null-body naming the first"
+fe_world_knob null-body null
+fe_world_knob store-body-changed-once true
+_e2e_exec gh api --method POST "$FH_R/issues/7/comments" -f 'body=<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[F1] ESCALATED:[] DISPUTED:[] -->'
+e2e_expect_equal '"<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[F1] ESCALATED:[] DISPUTED:[] --x"' "$(fh_q .body)" "the answer under store-body-changed-once: the stored body, its last byte changed"
+e2e_expect_equal '"<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[F1] ESCALATED:[] DISPUTED:[] --x"' "$(fh_w '.comments["7"][-1].body')" "the stored body"
+e2e_expect_equal '"<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[F1] ESCALATED:[] DISPUTED:[] -->"' "$(fh_w '.posts[-1].body')" "the body sent, in posts"
+e2e_expect_equal false "$(fh_w '.knobs["store-body-changed-once"]')" "the knob after it was used"
+_e2e_exec gh api --method POST "$FH_R/pulls/7/reviews" -f event=COMMENT -f body=kept
+e2e_expect_equal '"kept"' "$(fh_q .body)" "the next POST's body, as sent"
+fe_world_new flow-e2e-engine acme/widgets
+_e2e_exec gh repo view --json nameWithOwner --jq .nameWithOwner
+e2e_expect_equal "0|acme/widgets" "$E2E_RC|$E2E_OUT" "repo view under the acme/widgets world ($E2E_ERR)"
+fi
+
+if fh_run h-mk7; then
+_flow_test_begin "factory helpers: the sandbox stand-in's marker forms, knobs and repo view (h-mk7)"
+fe_new fh-mk-sandbox
+e2e_describe "the probe's sandbox gh (fixtures/factory/github) for probe-fixture/sandbox: the old -f review POST answers as before; -F body=@- POSTs of a review and of comments on PRs 7 and 8; plain and --slurp --paginate lists for PR 7; associations; repo view with no repository from GH_REPO and from the origin URL; resolution_stores_empty_resolved, store_body_changed and fence_list_fails_once"
+e2e_repo main
+FH_SBX="$E2E_DIR/sbx"
+mkdir -p "$FH_SBX"
+cp "$FE_FIXTURES/github/gh" "$FE_FIXTURES/github/gh_sandbox.py" "$FH_SBX/"
+chmod +x "$FH_SBX/gh"
+printf '{"repo": "probe-fixture/sandbox"}\n' > "$FH_SBX/gh-config.json"
+FH_SR=repos/probe-fixture/sandbox
+# The answer of the shipped -f form before this change, byte for byte.
+_e2e_exec "$FH_SBX/gh" api --include --method POST "$FH_SR/pulls/7/reviews" -f event=COMMENT -f body=B
+e2e_expect_equal "$(printf 'HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n{"id": 1, "body": "B", "state": "COMMENT", "author_association": "OWNER", "user": {"login": "probe-owner"}}')" "$E2E_OUT" "the -f review POST's answer, as before"
+printf '%s\n%s\n' '<!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[F1] -->' 'Body.' > "$E2E_DIR/review.md"
+_e2e_exec bash -c '"$0" api --include --method POST "$1/pulls/7/reviews" -f event=COMMENT -F body=@- < "$2"' "$FH_SBX/gh" "$FH_SR" "$E2E_DIR/review.md"
+e2e_expect_equal 0 "$E2E_RC" "the review from standard input ($E2E_ERR)"
+printf '%s' "$E2E_OUT" | tr -d '\r' | sed '1,/^$/d' | jq -j .body > "$E2E_DIR/review.got"
+e2e_expect_equal same "$(cmp -s "$E2E_DIR/review.md" "$E2E_DIR/review.got" && echo same || echo differs)" "the answer's body against standard input"
+printf '%s' '<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[F1] ESCALATED:[] DISPUTED:[] -->' > "$E2E_DIR/res.md"
+_e2e_exec bash -c '"$0" api --include --method POST "$1/issues/7/comments" -F body=@- < "$2"' "$FH_SBX/gh" "$FH_SR" "$E2E_DIR/res.md"
+e2e_expect_equal 0 "$E2E_RC" "a comment on PR 7 from standard input ($E2E_ERR)"
+_e2e_exec bash -c 'printf other | "$0" api --include --method POST "$1/issues/8/comments" -F body=@-' "$FH_SBX/gh" "$FH_SR"
+_e2e_exec "$FH_SBX/gh" api --paginate "$FH_SR/issues/7/comments"
+e2e_expect_equal 0 "$E2E_RC" "the plain --paginate comments list ($E2E_ERR)"
+e2e_expect_equal '["<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[F1] ESCALATED:[] DISPUTED:[] -->"]' "$(fh_q '[.[].body]')" "PR 7's comments: PR 8's is not listed"
+e2e_expect_equal '"<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[F1] ESCALATED:[] DISPUTED:[] -->"' "$(printf '%s' "$E2E_OUT" | jq -s -c --argjson trust "$FH_TRUST" "$FH_MERGE_RES")" "merge's resolution read"
+_e2e_exec "$FH_SBX/gh" api --paginate --slurp "$FH_SR/pulls/7/reviews?per_page=100"
+e2e_expect_equal '[["B","<!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[F1] -->\nBody.\n"]]' "$(fh_q '[.[] | [.[].body]]')" "PR 7's reviews, slurped"
+_e2e_exec "$FH_SBX/gh" api --paginate "$FH_SR/pulls/7/reviews"
+e2e_expect_equal '"<!-- FLOW_REVIEW_CYCLE:1 FINDINGS:[F1] -->\nBody.\n"' "$(printf '%s' "$E2E_OUT" | jq -s -c --argjson trust "$FH_TRUST" "$FH_MERGE_REV")" "merge's review read"
+_e2e_exec "$FH_SBX/gh" api "$FH_SR/issues/7/comments?per_page=100"
+e2e_expect_equal 2 "$(fh_q 'length')" "the shipped ?per_page=100 list, every comment as before (PR 7's and PR 8's)"
+printf '{"repo": "probe-fixture/sandbox", "associations": {"probe-owner": "NONE"}}\n' > "$FH_SBX/gh-config.json"
+_e2e_exec "$FH_SBX/gh" api --paginate --slurp "$FH_SR/issues/7/comments"
+e2e_expect_equal '["NONE"]' "$(fh_q '[.[][].author_association]')" "a listed comment under associations"
+_e2e_exec bash -c 'printf x | "$0" api --include --method POST "$1/issues/7/comments" -F body=@-' "$FH_SBX/gh" "$FH_SR"
+e2e_expect_equal '"NONE"' "$(printf '%s' "$E2E_OUT" | tr -d '\r' | sed '1,/^$/d' | jq -c .author_association)" "a POST answer under associations"
+printf '{"repo": "probe-fixture/sandbox", "resolution_stores_empty_resolved": true}\n' > "$FH_SBX/gh-config.json"
+_e2e_exec bash -c '"$0" api --include --method POST "$1/issues/7/comments" -F body=@- < "$2"' "$FH_SBX/gh" "$FH_SR" "$E2E_DIR/res.md"
+e2e_expect_equal '"<!-- FLOW_RESOLUTION_CYCLE:1 RESOLVED:[] ESCALATED:[] DISPUTED:[] -->"' "$(printf '%s' "$E2E_OUT" | tr -d '\r' | sed '1,/^$/d' | jq -c .body)" "the answer under resolution_stores_empty_resolved"
+printf '{"repo": "probe-fixture/sandbox", "store_body_changed": true}\n' > "$FH_SBX/gh-config.json"
+_e2e_exec bash -c 'printf abc | "$0" api --include --method POST "$1/pulls/7/reviews" -f event=COMMENT -F body=@-' "$FH_SBX/gh" "$FH_SR"
+e2e_expect_equal '"abx"' "$(printf '%s' "$E2E_OUT" | tr -d '\r' | sed '1,/^$/d' | jq -c .body)" "the answer under store_body_changed"
+_e2e_exec "$FH_SBX/gh" api --paginate --slurp "$FH_SR/pulls/7/reviews"
+e2e_expect_equal '"abx"' "$(fh_q '.[0][-1].body')" "the stored body under store_body_changed"
+printf '{"repo": "probe-fixture/sandbox", "fence_list_fails_once": true}\n' > "$FH_SBX/gh-config.json"
+rm -f "$FH_SBX/gh-state.json"
+_e2e_exec "$FH_SBX/gh" api --paginate "$FH_SR/issues/7/comments"
+e2e_expect_equal "0|[]" "$E2E_RC|$E2E_OUT" "a fence read before any resolution comment is stored ($E2E_ERR)"
+_e2e_exec bash -c '"$0" api --include --method POST "$1/issues/7/comments" -F body=@- < "$2"' "$FH_SBX/gh" "$FH_SR" "$E2E_DIR/res.md"
+_e2e_exec "$FH_SBX/gh" api --paginate --slurp "$FH_SR/issues/7/comments?per_page=100"
+e2e_expect_equal 0 "$E2E_RC" "a --paginate --slurp read after the resolution comment ($E2E_ERR)"
+_e2e_exec "$FH_SBX/gh" api "$FH_SR/issues/7/comments?per_page=100"
+e2e_expect_equal 0 "$E2E_RC" "a plain gh api read after the resolution comment ($E2E_ERR)"
+_e2e_exec "$FH_SBX/gh" api --paginate "$FH_SR/issues/7/comments"
+e2e_expect_equal 1 "$E2E_RC" "the first plain --paginate read after the resolution comment"
+e2e_expect_err "(HTTP 502)"
+_e2e_exec "$FH_SBX/gh" api --paginate "$FH_SR/issues/7/comments"
+e2e_expect_equal 0 "$E2E_RC" "the next plain --paginate read ($E2E_ERR)"
+_e2e_exec "$FH_SBX/gh" repo view --json nameWithOwner --jq .nameWithOwner
+e2e_expect_equal 1 "$E2E_RC" "repo view with no repository, no GH_REPO and no origin"
+_e2e_exec env GH_REPO=other-owner/other-repo "$FH_SBX/gh" repo view --json nameWithOwner --jq .nameWithOwner
+e2e_expect_equal "0|other-owner/other-repo" "$E2E_RC|$E2E_OUT" "repo view with GH_REPO set ($E2E_ERR)"
+_fe_in_scratch git remote add origin https://github.com/probe-fixture/sandbox.git
+_e2e_exec "$FH_SBX/gh" repo view --json nameWithOwner --jq .nameWithOwner
+e2e_expect_equal "0|probe-fixture/sandbox" "$E2E_RC|$E2E_OUT" "repo view from an https origin ($E2E_ERR)"
+_fe_in_scratch git remote set-url origin git@github.com:someone/elsewhere.git
+_e2e_exec "$FH_SBX/gh" repo view --json nameWithOwner --jq .nameWithOwner
+e2e_expect_equal "0|someone/elsewhere" "$E2E_RC|$E2E_OUT" "repo view from an ssh origin ($E2E_ERR)"
+_e2e_exec env GH_REPO=other-owner/other-repo "$FH_SBX/gh" repo view --json nameWithOwner --jq .nameWithOwner
+e2e_expect_equal "0|other-owner/other-repo" "$E2E_RC|$E2E_OUT" "GH_REPO wins over the origin ($E2E_ERR)"
+_e2e_exec "$FH_SBX/gh" repo view probe-fixture/sandbox --json nameWithOwner
+e2e_expect_equal '"probe-fixture/sandbox"' "$(fh_q .nameWithOwner)" "the shipped repo view <repo> form"
 fi
 
 if fh_run h18; then

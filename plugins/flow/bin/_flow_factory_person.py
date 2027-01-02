@@ -1124,6 +1124,41 @@ def rebuild_job(paths, table, n, lines, now):
     return job
 
 
+# The keys a marker_posted line adds to its ledger entry (design-step F-13):
+# the event envelope and the association GitHub returned, which is not a
+# ledger field.
+POSTED_ONLY = ("type", "job", "pass", "time", "author_association")
+
+
+def _lost_ledgers(paths, n, lines):
+    """The ledger files rebuild writes back (design-step F-13): {k: the
+    entries}, in order of k, for each round whose J/round-<k>/ledger.json
+    is missing, each list the entries of that round's marker_posted lines
+    in event order; a ledger file that is there is left as it is. The
+    rounds are chosen, and every list checked, before anything is written.
+    Refused ledger_invalid, with nothing written, when a round's entries do
+    not make a valid ledger."""
+    import _flow_factory_markers as fmarkers
+    jdir = jobs.job_dir(paths, n)
+    by_round = {}
+    for line in lines:
+        if line.get("type") != "marker_posted":
+            continue
+        k = line.get("round")
+        if not isinstance(k, int) or isinstance(k, bool) or k < 0:
+            raise Refused(f"ledger_invalid marker_posted round={k!r}")
+        by_round.setdefault(k, []).append({f: v for f, v in line.items() if f not in POSTED_ONLY})
+    out = {}
+    for k in sorted(by_round):
+        if os.path.lexists(os.path.join(jdir, f"round-{k}", fmarkers.LEDGER)):
+            continue
+        errors = fschema.validate(by_round[k], fmarkers.LEDGER_SCHEMA)
+        if errors:
+            raise Refused(f"ledger_invalid round-{k} {errors[0]}")
+        out[k] = by_round[k]
+    return out
+
+
 def _write_bak(jdir):
     """job.json's old bytes to job.json.bak, when job.json is a regular
     file; nothing otherwise."""
@@ -1197,6 +1232,12 @@ def cmd_rebuild(argv):
         errors = fschema.validate(jobs._jsonable(new), jobs.JOB_SCHEMA)
         if errors:
             raise Refused(f"job_invalid {errors[0]}")
+        import _flow_factory_markers as fmarkers
+        # Each round's file in one write, so a rebuild that stops part way
+        # leaves a round file absent or whole, never one a later rebuild
+        # would skip with entries missing.
+        for k, entries in _lost_ledgers(paths, n, lines).items():
+            fmarkers.ledger_write(paths, new, k, entries)
         bak = _write_bak(jdir)
         jobs.write_job(paths, new)
         row = table.by_id["68"]
@@ -1246,7 +1287,8 @@ def _engine_lines(paths, table, found, state):
     """The engine's own status lines that hold now, by group (plan 2.6
     order), and the live orphan groups and outbox counts."""
     import _flow_factory_next as fnext
-    groups = {g: [] for g in ("usage", "budget", "orphan", "blocked", "clone", "outbox", "sync")}
+    import _flow_factory_markers as fmarkers
+    groups = {g: [] for g in STATUS_GROUPS}
     orphans, outbox = [], []
     until = state.get("paused_until")
     if isinstance(until, str) and until > ff.utc_now():
@@ -1295,6 +1337,16 @@ def _engine_lines(paths, table, found, state):
                 elif c.get("file"):
                     f = c["file"]
                     groups["clone"].append(jobs.clone_changed_line(key, job.get("worktree"), jdir, f, c.get("key")))
+        # A ready job whose marker read is failing (#359 design-step F-16):
+        # the engine's own line, from the job's latest marker read line
+        # counted after its last move into ready, read as next reads it.
+        if st == "ready":
+            cur = fmarkers.marker_read_state(fmarkers.read_events(paths, n))
+            if isinstance(cur, dict) and cur.get("type") == "marker_read_failed":
+                groups["marker"].append(f"MARKER_READ_FAILED job={key} since={cur.get('since')} "
+                                        f"why={cur.get('why')}")
+        if job.get("reason") == "marker_disagreement" and table.kind(st) == "parked":
+            groups["marker"] += _foreign_lines(key, lines)
         pending = job.get("pending_intent")
         if st == "waiting_operator" and isinstance(pending, dict) and isinstance(pending.get("id"), str):
             keys = ",".join(k for k in pending.get("key") or [] if isinstance(k, str))
@@ -1312,6 +1364,142 @@ def _engine_lines(paths, table, found, state):
     if not (ff.gh_default_repo(git) if git else None):
         groups["sync"].append(f"PAUSED sync_repo_unknown next: run gh repo set-default in {paths.main}")
     return groups, orphans, outbox
+
+
+# The order of status's engine line groups (plan 2.6), and the marker lines
+# of #359 after the outbox lines.
+STATUS_GROUPS = ("usage", "budget", "orphan", "blocked", "clone", "outbox", "marker", "sync")
+# The exits of a job parked by marker disagreement (design-step F-16): rows
+# 44r (person_retry) and 45 (person_feedback).
+FOREIGN_NEXT = ("next: delete or edit the foreign marker on GitHub, then flow-factory.sh retry {key} (row 44r); "
+                "or flow-factory.sh feedback {key} <text> (row 45)")
+# merge's high-risk warning (commands/merge.md, the trust block's last
+# check), read from the block's own stderr line, never from a copy of its
+# list of values.
+HIGH_RISK = re.compile(r"^LEDGER_WARN: trust list \(from (.*)\) includes high-risk values \[(.*)\]\. ")
+TRUST_RECORD = "trust-resolved.json"
+
+
+def _none(v):
+    """A recorded value as status prints it: none for a missing or empty
+    value, as the engine's TRUST line prints it."""
+    if isinstance(v, bool) or v is None or v == "":
+        return "none"
+    return str(v)
+
+
+def _trust_json(lst):
+    return json.dumps(lst, separators=(",", ":"))
+
+
+def _parking_lines(lines):
+    """The events written between the job's last two moves: a foreign_markers
+    line is appended by the decision that parks the job, before its
+    transition line."""
+    moves = [i for i, d in enumerate(lines) if d.get("type") in ("transition", "created") and not d.get("stay")]
+    if not moves:
+        return lines
+    start = moves[-2] + 1 if len(moves) > 1 else 0
+    return lines[start:moves[-1]]
+
+
+def _foreign_lines(key, lines):
+    """The markers of the foreign_markers line that parked the job, one line
+    per kind that disagrees, and the two exits."""
+    found = [d for d in _parking_lines(lines) if d.get("type") == "foreign_markers"]
+    if not found:
+        return []
+    line = found[-1]
+    out = []
+    for kind in ("review", "resolution"):
+        k = line.get(kind)
+        if isinstance(k, dict):
+            out.append(f"FOREIGN_MARKER job={key} kind={kind} id={_none(k.get('id'))} login={_none(k.get('login'))} "
+                       f"association={_none(k.get('association'))} reason={_none(k.get('reason'))}")
+    out.append(f"FOREIGN_MARKERS_NEXT job={key} " + FOREIGN_NEXT.format(key=key))
+    return out
+
+
+def _engine_trust(paths):
+    """The engine's last recorded trust lookup, F/trust-resolved.json
+    (Pass.record_trust writes it): None when there is none, "unreadable"
+    when the file does not read as that record."""
+    path = os.path.join(paths.fdir, TRUST_RECORD)
+    if not os.path.lexists(path):
+        return None
+    try:
+        rec = json.loads(_read_with_no_follow(path))
+    except (JournalAtomicError, OSError, UnicodeDecodeError, ValueError):
+        return "unreadable"
+    if not (isinstance(rec, dict) and isinstance(rec.get("list"), list)
+            and all(isinstance(x, str) for x in rec["list"])
+            and all(rec.get(k) is None or isinstance(rec.get(k), str)
+                    for k in ("install", "user_settings", "source", "changed_at"))):
+        return "unreadable"
+    return rec
+
+
+def _engine_association(paths, found):
+    """(association, job key) of the latest marker_posted line of any job,
+    terminal ones included, by its time, that names an association; None
+    when there is none. A line whose author_association is null carries no
+    answer of GitHub (the one a replay writes back after a stop lost it),
+    so it names nothing here."""
+    best = None
+    for n, job in found:
+        if not isinstance(job, dict):
+            continue
+        for d in _job_events(paths, n):
+            if d.get("type") != "marker_posted" or not isinstance(d.get("time"), str) \
+                    or not isinstance(d.get("author_association"), str):
+                continue
+            if best is None or d["time"] > best[0]:
+                best = (d["time"], d.get("author_association"), job["key"])
+    return None if best is None else best[1:]
+
+
+def _trust_lines(paths, found):
+    """The marker trust lines (#359 design-step F-15): the engine's last
+    recorded lookup, status's own lookup (merge's trust block run by
+    fmarkers.trust_list in the main checkout from this install: local files
+    only), a warning when the two differ in the install, the user file or
+    the list, merge's high-risk warning, and the association GitHub gave
+    the engine's latest marker with a warning when it is off the list."""
+    import _flow_factory_markers as fmarkers
+    lines = []
+    eng = _engine_trust(paths)
+    if eng is None:
+        lines.append("TRUST by=engine none")
+    elif eng == "unreadable":
+        lines.append("TRUST by=engine unreadable")
+    else:
+        lines.append(f"TRUST by=engine install={_none(eng.get('install'))} "
+                     f"user_settings={_none(eng.get('user_settings'))} source={_none(eng.get('source'))} "
+                     f"list={_trust_json(eng['list'])} changed_at={_none(eng.get('changed_at'))}")
+    own = None
+    try:
+        own = fmarkers.trust_list(paths)
+    except (fmarkers.TrustUnavailable, fmarkers.TrustSkipped) as e:
+        lines.append(f"WARN marker_trust_unavailable why={' '.join(str(e).split())}")
+    if own is not None:
+        lines.append(f"TRUST by=status install={_none(own['install'])} user_settings={_none(own['user_settings'])} "
+                     f"source={_none(own['source'])} list={_trust_json(own['list'])}")
+        if isinstance(eng, dict) and (eng.get("install") != own["install"]
+                                      or eng.get("user_settings") != own["user_settings"]
+                                      or eng["list"] != own["list"]):
+            lines.append("WARN marker_trust_differs")
+        for w in own["warnings"]:
+            m = HIGH_RISK.match(w)
+            if m:
+                lines.append(f"WARN marker_trust_high_risk source={m.group(1)} values=[{m.group(2)}]")
+    posted = _engine_association(paths, found)
+    if posted is not None:
+        assoc, key = posted
+        lines.append(f"TRUST_ENGINE association={_none(assoc)} job={key}")
+        lst = own["list"] if own is not None else eng["list"] if isinstance(eng, dict) else None
+        if lst is not None and assoc not in lst:
+            lines.append(f"WARN marker_trust_engine_untrusted association={_none(assoc)}")
+    return lines
 
 
 def _gate_lines(paths, table, found):
@@ -1511,8 +1699,11 @@ def cmd_status(argv):
     # The gate_commands_missing warnings (design-step E-04) come right after
     # the staleness lines; --brief and --jobs-only returned above.
     lines += _gate_lines(paths, table, found)
+    # The marker trust lines (#359 design-step F-15) come next, in the
+    # default and --json outputs only.
+    lines += _trust_lines(paths, found)
     groups, orphans, outbox = _engine_lines(paths, table, found, state)
-    for g in ("usage", "budget", "orphan", "blocked", "clone", "outbox", "sync"):
+    for g in STATUS_GROUPS:
         lines += groups[g]
     # The status lines carry text the engine read from a worker's clone (a
     # nested repository's path, a name that is not valid UTF-8, a git

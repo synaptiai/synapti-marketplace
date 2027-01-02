@@ -42,9 +42,20 @@
       "minimum": 1
     },
     "kind": {
-      "description": "The write's kind. assign_label is the assignment and the in-progress label as one command; pr_create opens the job's draft pull request and pr_edit replaces its body.",
+      "description": "The write's kind. assign_label is the assignment and the in-progress label as one command; pr_create opens the job's draft pull request and pr_edit replaces its body; pr_review posts the review marker as a COMMENT review of the job's pull request, pr_comment the resolution marker as a conversation comment on it, and pr_reply a reply to one of its inline comments.",
       "type": "string",
-      "enum": ["comment", "label_add", "label_remove", "assign_label", "pr_close", "pr_create", "pr_edit"]
+      "enum": ["comment", "label_add", "label_remove", "assign_label", "pr_close", "pr_create", "pr_edit",
+               "pr_review", "pr_comment", "pr_reply"]
+    },
+    "directive": {
+      "description": "For pr_review, pr_comment and pr_reply: the id of the directive whose result the marker or reply belongs to; null (or absent, as in an item written before phase 1f) for every other kind.",
+      "type": ["string", "null"],
+      "pattern": "^issue-[1-9][0-9]*-j[1-9][0-9]*-(intake|prepare|spec|build|open_pr|gate|review|rework|sync|resolve|approve|merging)-[1-9][0-9]*$"
+    },
+    "marker": {
+      "description": "For pr_review, pr_comment and pr_reply: review, resolution or reply; null (or absent, as in an item written before phase 1f) for every other kind.",
+      "type": ["string", "null"],
+      "enum": ["review", "resolution", "reply", null]
     },
     "blocking": { "type": "boolean" },
     "key": {
@@ -73,10 +84,11 @@
       "enum": ["recorded", "pending_confirm", "confirmed", "sent", "dropped"]
     },
     "effect": {
-      "description": "What the write left on GitHub once seen (one of comment_id, sha, pr, label), else null. A pull request write's effect also holds head, the pull request's head commit.",
+      "description": "What the write left on GitHub once seen (one of comment_id, review_id, sha, pr, label), else null. A pull request write's effect also holds head, the pull request's head commit; a pr_review's is its review_id.",
       "oneOf": [
         { "type": "null" },
         { "$ref": "#/$defs/effect", "required": ["comment_id"] },
+        { "$ref": "#/$defs/effect", "required": ["review_id"] },
         { "$ref": "#/$defs/effect", "required": ["sha"] },
         { "$ref": "#/$defs/effect", "required": ["pr"] },
         { "$ref": "#/$defs/effect", "required": ["label"] }
@@ -98,6 +110,7 @@
       "additionalProperties": false,
       "properties": {
         "comment_id": { "type": "integer", "minimum": 1 },
+        "review_id": { "type": "integer", "minimum": 1 },
         "sha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
         "pr": { "type": "integer", "minimum": 1 },
         "label": { "type": "string", "minLength": 1 },

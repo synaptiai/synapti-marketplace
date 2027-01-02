@@ -576,6 +576,63 @@ e2e_expect_line "reference missing: none"
 # default), protectedPaths defaults to []; the three keys have no default
 # leaf for gate, so they are named here instead of found as leaves.
 e2e_expect_line "gate keys False []"
+# #359 (design-step F-04, F-05, the answer Q1; plan W1-2): authPaths
+# defaults to [] and the four review.routing keys to haiku, sonnet, opus and
+# opus, in settings.json and as schema.json's defaults alike; schema.json
+# refuses a model name outside haiku, sonnet, opus, fable and inherit, a key
+# review.routing does not have, and an authPaths that is not a list; each
+# key has a Settings Reference row that names bin/_flow_factory_tiers.py.
+fe_py "import json, copy, jsonschema
+P = '$E2E_PLUGIN_DIR'
+schema = json.load(open(P + '/schema.json'))
+settings = json.load(open(P + '/settings.json'))
+V = jsonschema.Draft7Validator(schema)
+def node(path):
+    n = schema
+    for k in path.split('.'):
+        n = n['properties'][k]
+    return n
+def value(path):
+    n = settings
+    for k in path.split('.'):
+        n = n.get(k) if isinstance(n, dict) else None
+    return n
+KEYS = ('flow.factory.authPaths', 'review.routing.models.low', 'review.routing.models.medium',
+        'review.routing.models.high', 'review.routing.strongest')
+for k in KEYS:
+    print('1f %s settings=%s schema=%s' % (k, json.dumps(value(k)), json.dumps(node(k).get('default'))))
+for k in KEYS[1:]:
+    print('1f %s enum=%s' % (k, json.dumps(node(k).get('enum'))))
+def check(label, edit):
+    d = copy.deepcopy(settings); edit(d)
+    print('1f %s %s' % (label, 'valid' if not list(V.iter_errors(d)) else 'invalid'))
+check('model gpt', lambda d: d['review']['routing']['models'].update(low='gpt'))
+check('model fable', lambda d: d['review']['routing']['models'].update(low='fable'))
+check('strongest inherit', lambda d: d['review']['routing'].update(strongest='inherit'))
+check('routing extra', lambda d: d['review']['routing'].update(extra=1))
+check('models extra', lambda d: d['review']['routing']['models'].update(top='opus'))
+check('authPaths string', lambda d: d['flow']['factory'].update(authPaths='x/**'))
+ref = open(P + '/references/gate-configuration.md').read().splitlines()
+for k in KEYS:
+    rows = [l for l in ref if l.startswith('| \`' + k + '\` |')]
+    print('1f row %s %d %s' % (k, len(rows), bool(rows) and '\`bin/_flow_factory_tiers.py\`' in rows[0]))"
+e2e_expect_equal "0" "$E2E_RC" "exit status of the #359 settings check"
+e2e_expect_line '1f flow.factory.authPaths settings=[] schema=[]'
+e2e_expect_line '1f review.routing.models.low settings="haiku" schema="haiku"'
+e2e_expect_line '1f review.routing.models.medium settings="sonnet" schema="sonnet"'
+e2e_expect_line '1f review.routing.models.high settings="opus" schema="opus"'
+e2e_expect_line '1f review.routing.strongest settings="opus" schema="opus"'
+for ST_K in review.routing.models.low review.routing.models.medium review.routing.models.high review.routing.strongest; do
+  e2e_expect_line "1f $ST_K enum=[\"haiku\", \"sonnet\", \"opus\", \"fable\", \"inherit\"]"
+  e2e_expect_line "1f row $ST_K 1 True"
+done
+e2e_expect_line "1f row flow.factory.authPaths 1 True"
+e2e_expect_line "1f model gpt invalid"
+e2e_expect_line "1f model fable valid"
+e2e_expect_line "1f strongest inherit valid"
+e2e_expect_line "1f routing extra invalid"
+e2e_expect_line "1f models extra invalid"
+e2e_expect_line "1f authPaths string invalid"
 
 _flow_test_begin "factory engine: the store's other guards and a factory folder not made yet (ST14)"
 fe_new st-store-edges

@@ -2039,16 +2039,17 @@ fe_art_state 7
 fi
 
 if pu_run PU-N26; then
-_flow_test_begin "factory next: row 40 holds no push for row 27, which lists push in writes without the push effect (PU-N26)"
+_flow_test_begin "factory next: row 40 holds the push first for row 27, which lists push in writes without the push effect (PU-N26)"
 PN_USER='.tiers.push = "confirm"'
 pn_setup pu-n26-no-effect review
-e2e_describe "design-step E-16 (a row that lists push in writes without the push effect keeps today's refusal): the seam gives the 1f facts (ledger_passes true, every other unbuilt fact false); a stored review stage_succeeded that row 27 decides -> EFFECT_FAILED ... intent_kind_not_built, no push_held line, nothing pushed, the result kept"
-pn_seam '.unbuilt = {"*": {"ledger_passes": true}}'
+e2e_describe "design-step F-17 (#359 plan W5-1: a row that lists push in writes is held as a row with the push effect is: the push first, whatever tiers.push resolves to): the seam gives the 1f facts as built_inputs (ledger_passes true, escalated, head_moved and unresolved_findings false, #359 F-03) and every unbuilt fact false; a stored review stage_succeeded that row 27 decides under tiers.push confirm -> row 40 parks with a held push of H (pending_intent kind push, one push_held line), no intent_kind_not_built, nothing pushed, the stored result consumed"
+pn_seam '.built_inputs = {"ledger_passes": true, "escalated": false, "head_moved": false, "unresolved_findings": false}'
 pn_stored issue-7-j1-review-1
 pn_next
-e2e_expect_equal 1 "$(printf '%s\n' "$E2E_OUT" | grep -c 'EFFECT_FAILED job=issue-7-j1 row=40 intent_kind_not_built')" "the EFFECT_FAILED line"
-pn_py "print('result', repr(rows()), job()['state'], count('push_held'), origin(), pending())"
-e2e_expect_line "result '' review 0 absent ['00000000000000000001-stage_succeeded.json']"
+e2e_expect_equal 0 "$(printf '%s\n' "$E2E_OUT" | grep -c 'intent_kind_not_built')" "no intent_kind_not_built"
+pn_py "j = job(); pi = j.get('pending_intent') or {}
+print('result', repr(rows()), j['state'], pi.get('kind'), shown(pi.get('sha')), count('push_held'), origin(), pending())"
+e2e_expect_line "result '40' waiting_operator push <H> 1 absent []"
 fe_art_state 7
 fi
 
@@ -2196,8 +2197,8 @@ _flow_test_begin "factory next: rebuild keeps the gate field, and row 52h's null
 # the expected value, compared as PS13 compares (every field but updated_at,
 # null and absent alike).
 pn_setup pu-r2-gate gate
-e2e_describe "case pass: job 7 in gate, a stored gate stage_succeeded whose record is a pass at H (diff risk normal); the seam gives valid_review_at_head and ledger_passes true -> row 23, job.gate set; rebuild -> the rebuilt job equals the live one"
-pn_seam '.unbuilt = {"*": {"valid_review_at_head": true, "ledger_passes": true}}'
+e2e_describe "case pass: job 7 in gate, a stored gate stage_succeeded whose record is a pass at H (diff risk normal); the seam gives valid_review_at_head and ledger_passes true (built_inputs, #359 F-03) -> row 23, job.gate set; rebuild -> the rebuilt job equals the live one"
+pn_seam '.built_inputs = {"valid_review_at_head": true, "ledger_passes": true}'
 PN_REC=$(jq -cn --arg h "$PN_H" --arg b "$PN_B" --arg rec "$PN_J/round-1/gate-$PN_H.json" '{head_sha: $h, base_sha: $b,
   merge_base: $b, gate_def_ref: ("refs/remotes/origin/main@" + $b + " none"), interpreter: "/usr/bin/python3",
   commands: [], advisory_checks: [], protected_violations: [], goal_status: null, goal_hash_ok: null,
@@ -2920,6 +2921,7 @@ ALLOWED = [
     ("_flow_factory_next.py", "JobPass.hold_push", "use", "intent kind, intent key and tier key (E-16, W5-1)"),
     ("_flow_factory_next.py", "JobPass.effect_write", "use", "intent kind (E-16, W5-1)"),
     ("_flow_factory_next.py", "JobPass.push_effects", "use", "the push effect handler: handler name (E-16, W5-1)"),
+    ("_flow_factory_next.py", "JobPass.stage_writes", "use", "write kind and handler name: the stage's writes (#359 F-12, W5-1)"),
     ("_flow_factory_table.py", "HEAD_BOUND_KINDS", "any", "table names: push is a write kind (E-14)"),
     ("_flow_factory_table.py", "CALLER_HANDLERS", "any", "handler names: push is a handler name (E-14, W5-1)"),
     ("_flow_factory_table.py", "_EFFECT_GROUPS", "any", "table names (E-14)"),
@@ -3246,6 +3248,7 @@ WRAPPERS = [
     ("_flow_factory.py", "p15_job_clone.run", "args", "git", "probe P15: one git step in the job clone"),
     ("_flow_factory.py", "p15_moved_ref.read", "args", "git", "probe P15: one git read"),
     ("_flow_factory_caller.py", "_git_line", "args", "git", "the first line of one git read"),
+    ("_flow_factory_categories.py", "_run_helper", "argv", "argv", "runs flow-dep-diff.sh or flow-contract-files.sh from the engine's install with standard input"),
     ("_flow_factory_github.py", "_gh", "args", "gh", "the engine's gh runner"),
     ("_flow_factory_github.py", "_read", "args", "gh", "one gh read through _gh()"),
     ("_flow_factory_github.py", "_run_input", "cmd", "argv", "_gh()'s runner with standard input"),
@@ -3267,6 +3270,9 @@ ARGV_PLACES = [
     ("_flow_factory.py", "p15_job_clone", "probe P15: its literal git steps, SIDE replaced by the side commit"),
     ("_flow_factory_github.py", "_run_answer", "runs a recorded GitHub write literal that check_item checked (E-14)"),
     ("_flow_factory_launch.py", "_spawn", "execs the recorded Python interpreter, a parameter, on the launcher"),
+    ("_flow_factory_markers.py", "trust_list", "runs merge's MARKERTRUST block, read from the engine's install, under bash -c"),
+    ("_flow_factory_markers.py", "run_merge_fence", "runs merge's Finding-Ledger fence, read from the engine's install, "
+     "under bash -c"),
     ("_flow_factory_launch.py", "Launcher.run_worker", "runs the worker command worker_command() builds (claude)"),
     ("_flow_factory_sandbox.py", "_srt", "runs srt, the sandbox runner, with the sandboxed command as one string"),
 ]
@@ -4562,7 +4568,7 @@ for _pu_m in _flow_factory _flow_factory_next _flow_factory_launch _flow_factory
     _flow_factory_gate; do
   pu_pin_module "$_pu_m"
 done
-e2e_expect_line "scripts: cascade-resolve.sh flow-factory.sh flow-goal-record.sh flow-goal-trust.sh flow-judge.sh flow-question.sh flow-risk-check.sh flow-runtime-dir.sh flow-tier-crumb.sh flow-worker-mode.sh journal-dir.sh"
+e2e_expect_line "scripts: cascade-resolve.sh flow-contract-files.sh flow-dep-diff.sh flow-factory.sh flow-goal-record.sh flow-goal-trust.sh flow-judge.sh flow-question.sh flow-risk-check.sh flow-runtime-dir.sh flow-tier-crumb.sh flow-worker-mode.sh journal-dir.sh"
 fi
 
 if pu_run PU-PIN2; then

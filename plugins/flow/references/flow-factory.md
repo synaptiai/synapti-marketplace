@@ -94,8 +94,9 @@ resume, `rewrite_in` (`bin/_flow_factory_launch.py`) makes `<io_dir>/in/` hold e
 | `in/verdict-feedback.md` | the verdict step (see *The verdict step*), after a FAIL or NEEDS-HUMAN-REVIEW | start.md Phase 4 step 6 in factory mode (before :1053, `VERDICT_JUDGE_BLOCK`); the resume prompt's verdict line |
 | `in/stage-feedback.md` | `write_stage_feedback` (`bin/_flow_factory_launch.py`) at a relaunch while the stage's commits would fail `commit_attribution` or `stage_committed` (see *What the worker is told after a failed commit check*) | the fresh spec, build and open_pr prompts and the factory mode of the resolve, address, review, start and pr commands, which say to read it first; the resume prompt's feedback line |
 | `in/snapshot.md` | `snapshot_note` (`bin/_flow_factory_launch.py`) at a fresh launch whose directive names a snapshot ref (the launch's own snapshot of a dirty tree, or the job's last snapshot for a row 39d or 39ld relaunch): one line naming the ref; a fresh launch with no ref removes it, and a resume keeps the note of the fresh launch it continues. The stage prompt never names the ref: a fresh prompt is the template and nothing after its slash command | start.md (the factory-mode sentence after the `in/issue.md` one), address.md (Phase 1's checkout step), resolve.md (the factory-mode mode line) and the spec prompt (`templates/factory/spec.prompt.md`, step 1), which read it when it exists |
-| `in/review-context.env` | phase 1f (no engine writer in phase 1d; tests and the P1 probe write it by hand) | review.md: the PR context `!` fence (PR facts, linked issue, goal path, the exceptions base, Previous Reviews, Diff Files), `PREVIOUS_CYCLES_BLOCK` (cycles), `REVIEW_CHECKOUT_BLOCK` (`PR_HEAD_OID`), `REVIEW_MODE_BLOCK`, `REVIEW_CYCLE_MANIFEST_BLOCK` (`LINKED_ISSUE`); address.md: the Phase 1 `!` fence (PR facts, exceptions base), the Review Cycle `!` fence, `FINDING_DISMISSED_BLOCK` and `DISPUTED_ARRAY_BLOCK` (`LINKED_ISSUE`); `flow-pr-linked-issue.sh --linked-issue` is called by review.md's PR context fence and `REVIEW_CYCLE_MANIFEST_BLOCK`, and by address.md's `FINDING_DISMISSED_BLOCK` and `DISPUTED_ARRAY_BLOCK` |
-| `in/pr-feedback.md` | phase 1f (no engine writer in phase 1d; tests and the P1 probe write it by hand) | review.md: the PR context `!` fence (header check, Previous Reviews); address.md: the Phase 1 `!` fence (header check, the item rows, Review-Cycle Findings), `STILL_APPLIES_BLOCK` (an inline item by id); feedback-resolution's Collect fence (header check, then the file) |
+| `in/review-context.env` | the engine: row 22 (the gate passed and no valid review is at the head) and every review and rework launch write `J/in-copies/review-context.env` | review.md: the PR context `!` fence (PR facts, linked issue, goal path, the exceptions base, Previous Reviews, Diff Files), `PREVIOUS_CYCLES_BLOCK` (cycles), `REVIEW_CHECKOUT_BLOCK` (`PR_HEAD_OID`), `REVIEW_MODE_BLOCK`, `REVIEW_CYCLE_MANIFEST_BLOCK` (`LINKED_ISSUE`); address.md: the Phase 1 `!` fence (PR facts, exceptions base), the Review Cycle `!` fence, `FINDING_DISMISSED_BLOCK` and `DISPUTED_ARRAY_BLOCK` (`LINKED_ISSUE`); `flow-pr-linked-issue.sh --linked-issue` is called by review.md's PR context fence and `REVIEW_CYCLE_MANIFEST_BLOCK`, and by address.md's `FINDING_DISMISSED_BLOCK` and `DISPUTED_ARRAY_BLOCK` |
+| `in/review-route.env` | the engine: every review launch writes `J/in-copies/review-route.env` (the route of the launch head), and every other launch removes it | review.md: `REVIEW_ROUTE_BLOCK` (the dispatch plan: each reviewer's model, the `security-reviewer` runs, `integration-verifier`, the critic) and the factory branch of the `GROUNDING_CRITIC` fence (`CRITIC`) |
+| `in/pr-feedback.md` | the engine: every review and rework launch writes `J/in-copies/pr-feedback.md` | review.md: the PR context `!` fence (header check, Previous Reviews); address.md: the Phase 1 `!` fence (header check, the item rows, Review-Cycle Findings), `STILL_APPLIES_BLOCK` (an inline item by id); feedback-resolution's Collect fence (header check, then the file) |
 | `in/conflict-answers.md` | phase 1g (no engine writer in phase 1d; tests write it by hand) | resolve.md's `RESOLVE_FACTORY_ANSWER` block, which resolve.md's Phase 2 and Phase 3 and merge-conflict-resolution's pointer before *Resolve Each Hunk* run before any question |
 
 ### in/job.env
@@ -130,15 +131,50 @@ as `--output=<file>` would be read as an option by `git show` or `git diff`. A m
 value prints `FACTORY_INPUT_MISSING=review-context.env` and the stop line.
 
 **A relaunch.** `rewrite_in` copies `J/in-copies/` into `in/` at every launch, so a relaunched review
-reads whatever `J/in-copies/review-context.env` holds then. Its writer (phase 1f) writes it again
-before each review launch with `PR_HEAD_OID` the head the review is of: `REVIEW_CHECKOUT_BLOCK`
-refuses to go on when the clone's `HEAD` is not `PR_HEAD_OID`, which a file kept from an earlier
-launch would cause after fix-forward commits.
+reads whatever `J/in-copies/review-context.env` holds then. The engine writes it again before each
+review and rework launch with `PR_HEAD_OID` the job's head, the head the stage starts from:
+`REVIEW_CHECKOUT_BLOCK` refuses to go on when the clone's `HEAD` is not `PR_HEAD_OID`, which a file
+kept from an earlier launch would cause after fix-forward commits. A launch that cannot compute every
+in/ file it writes (no PR or head yet, a PR list that cannot be read, a trust list that cannot be
+resolved) prints `LAUNCH_WAIT job=<key> reason=<why>`, writes none of them and waits for a later pass,
+with no attempt counted.
 
 The base and the linked issue reach the helper scripts only as flags, passed by the factory branch of
 a fence after its mode call printed `on`: `flow-review-exceptions.sh --base-oid <oid> --base-ref
 <name>` and `flow-pr-linked-issue.sh --linked-issue <n>`. Neither script reads these values from the
 environment.
+
+### in/review-route.env
+
+UTF-8, LF ends, one `KEY=value` line per key, no quoting, no blank lines and no comments: the route
+the engine computed for the review of one head, written before each review launch. The keys, in this order, each with the only
+shape a reader keeps:
+
+| Key | Shape | Meaning |
+|---|---|---|
+| `ROUTE_RISK` | `low`, `medium` or `high` | the risk level, which the models follow |
+| `ROUTE_SURFACES` | `^([a-z:-]+(,[a-z:-]+)*)?$` | the surfaces, `ui` and `security`, comma-separated; empty for none |
+| `ROUTE_CATEGORIES` | `^([a-z:-]+(,[a-z:-]+)*)?$` | the diff categories that hit, one that could not be read written `<name>:unavailable`; empty for none |
+| `MODEL_CODE_REVIEWER` | `haiku`, `sonnet`, `opus`, `fable` or `inherit` | the model of each `code-reviewer` dispatch; `inherit` passes none |
+| `MODEL_CONVENTION_CHECKER` | `haiku`, `sonnet`, `opus`, `fable` or `inherit` | the model of each `convention-checker` dispatch; `inherit` passes none |
+| `MODEL_TEST_RUNNER` | `haiku`, `sonnet`, `opus`, `fable` or `inherit` | the model of each `test-runner` dispatch; `inherit` passes none |
+| `MODEL_ERROR_HANDLER_INSPECTOR` | `haiku`, `sonnet`, `opus`, `fable` or `inherit` | the model of each `error-handler-inspector` dispatch; `inherit` passes none |
+| `MODEL_SECURITY_REVIEWER` | `haiku`, `sonnet`, `opus`, `fable` or `inherit` | the model of each `security-reviewer` dispatch; `inherit` passes none |
+| `MODEL_INTEGRATION_VERIFIER` | `haiku`, `sonnet`, `opus`, `fable` or `inherit` | the model of each `integration-verifier` dispatch; `inherit` passes none |
+| `MODEL_FINDING_CRITIC` | `haiku`, `sonnet`, `opus`, `fable` or `inherit` | the model of each `finding-critic` dispatch; `inherit` passes none |
+| `SECURITY_RUNS` | `1` or `2` | how many `security-reviewer` dispatches run |
+| `INTEGRATION` | `on` or `off` | whether `integration-verifier` is dispatched |
+| `CRITIC` | `on` or `off` | whether the grounding critic runs |
+| `ROUTE_HEAD` | `^[0-9a-f]{40}([0-9a-f]{24})?$` | the head the route is for |
+| `ROUTE_BASIS` | `gate_record` or `no_gate_record` | whether a gate record at that head gave the route, or none did and the route is the heaviest |
+
+**Reading it.** `REVIEW_ROUTE_BLOCK` reads the file with a `while IFS='=' read -r name value` loop
+and never `source`s or `eval`s it. Every key must be present with its shape, and `ROUTE_HEAD` must be
+both the `PR_HEAD_OID` of review-context.env and the clone's `HEAD`. Anything else prints
+`FACTORY_INPUT_MISSING=review-route.env` and the stop line, and the review stops; it never falls back
+to `PATH_B_MODEL`. The factory branch of the `GROUNDING_CRITIC` fence reads only `CRITIC`, and reads a
+missing file or a missing or misshapen value as `on`. A worker can rewrite the file inside its own
+stage, as it can every in/ file; removing it stops the review rather than making it lighter.
 
 ### in/pr-feedback.md
 
@@ -147,6 +183,23 @@ UTF-8, LF ends. Line 1 is the header:
 ```text
 <!-- factory-pr-feedback pr=<n> head=<oid> -->
 ```
+
+Then the PR's title and body, each in its own fence and each followed by one empty line:
+
+```text
+<<<UNTRUSTED_PR_TITLE>>>
+> <the PR title, on one line>
+<<<END_UNTRUSTED_PR_TITLE>>>
+
+<<<UNTRUSTED_PR_BODY>>>
+> <the PR body, each line quoted>
+<<<END_UNTRUSTED_PR_BODY>>>
+
+```
+
+The title is one quoted line. The body holds one quoted line per line of the PR body, and a single
+`> ` line when the PR has no body. Both blocks are always present, and they come before the first
+item.
 
 Then one block per item, in the order the engine lists them:
 
@@ -170,8 +223,13 @@ fence may print it.
 
 The items carry no author association, so in factory mode address.md's Review-Cycle Findings do not
 apply the marker trust list: they take the finding ids from the last `review` item whose text holds a
-review-cycle marker, each id checked against the ledger's shape. Which reviews the file lists, and
-so whose markers can reach that section, is the writer's choice (phase 1f).
+review-cycle marker, each id checked against the ledger's shape. So the engine lists only the items
+`/flow:merge` would trust: each review, inline comment and conversation comment whose author
+association is on merge's marker trust list, or that the engine posted, matched per endpoint (a
+review by a review entry of the ledger, a conversation comment by a resolution entry, an inline
+comment by a reply the engine sent); an id is never matched across endpoints. The ids of the
+top-level inline comments listed go to an engine-only file, never to in/, and only those get a
+reply.
 
 ### in/conflict-answers.md
 
@@ -232,13 +290,13 @@ command derives it from the issue number.
 
 The in/ files are not a trust boundary inside a stage. The io folder is in the worker sandbox's
 allowed writes, so the worker can rewrite any in/ file until the next launch's `rewrite_in` restores
-it. Every engine decision reads `J/in-copies/`, never `in/`. Two consequences hold until later
-phases:
+it. Every engine decision reads `J/in-copies/`, never `in/`. Two consequences hold:
 
-- Inside a stage, the base commit `flow-review-exceptions.sh` reads exceptions at is the one the
-  worker's `in/review-context.env` names, and the worker can also move any ref in its clone. Until
-  phase 1f's engine passes the base from `J/in-copies/`, the exceptions base inside a stage is chosen
-  by the worker.
+- Every launch starts with the engine's exceptions base: `PR_BASE_OID` in `J/in-copies/` is the
+  engine's base. Inside a stage the worker can still rewrite its in/ files, `in/review-context.env`
+  and `in/review-route.env` included, and can move any ref in its clone, so the base
+  `flow-review-exceptions.sh` reads exceptions at, and the route, are the worker's choice until the
+  next launch.
 - Out files are written by the worker and read by the engine only through `read_worker_file`
   (`bin/_flow_factory_jobs.py`), which refuses a link or a file that is not regular, and only up to
   each file's size limit.
@@ -302,7 +360,7 @@ removed for a resume, the resume prompt says which ones and that they must be wr
 | spec | `files.txt` |
 | build | `verdict-bundle.md`, `verdict-holdout.md` |
 | open_pr | `pr.md` |
-| review | `review-body.md` (and `resolution-marker.md`, removed only) |
+| review | `review-body.md`, `resolution-marker.md` |
 | rework | `resolution.md`, and `replies.jsonl` with the folder `replies/` when present |
 | resolve | none |
 
@@ -323,12 +381,13 @@ removed for a resume, the resume prompt says which ones and that they must be wr
   adds (`too_large`); or when the title or body holds an attribution line (`attribution`). GitHub's
   title limit of 256 characters and its body limit of 65,536, and whether GitHub counts the body in
   characters or bytes, are inferred from GitHub's documentation, not checked.
-- **`out/review-body.md`** (review) and **`out/resolution.md`** (rework): UTF-8, at most 65,536 bytes,
-  one or more non-blank lines.
+- **`out/review-body.md`** and **`out/resolution-marker.md`** (review) and **`out/resolution.md`**
+  (rework): UTF-8, at most 65,536 bytes, one or more non-blank lines, and exactly one cycle marker of
+  the file's kind (see [The review and rework checks](#the-review-and-rework-checks)).
 - **`out/replies.jsonl`** (rework, optional): at most 1,000 lines and 256 KiB; each line one JSON
-  object `{"comment_id": <positive integer>, "body_file": "replies/<name>"}`. The body file is a
-  regular file directly under `out/replies/`, UTF-8, at most 65,536 bytes, with one or more non-blank
-  lines.
+  object `{"comment_id": <positive integer>, "body_file": "replies/<name>"}`, each `comment_id` on
+  one line only. The body file is a regular file directly under `out/replies/`, a real folder and not
+  a link, UTF-8, at most 65,536 bytes, with one or more non-blank lines.
 - **`out/verdict-bundle.md`** (build): the shape of `references/evidence-bundle-format.md`; UTF-8, at
   most 262,144 bytes, one or more lines that start with `## Criterion `.
 - **`out/verdict-holdout.md`** (build): the holdout-validation output, or the one word `none`; UTF-8,
@@ -337,8 +396,57 @@ removed for a resume, the resume prompt says which ones and that they must be wr
   file await writes, and the launcher does not remove it.
 
 A missing or invalid file fails the stage with the file's own detail, for example `files_txt_missing`,
-`files_txt_invalid line=<n>`, `pr_md_missing`, `pr_md_invalid <why>`, `verdict_bundle_missing` or
-`replies_invalid line=<n>`.
+`files_txt_invalid line=<n>`, `pr_md_missing`, `pr_md_invalid <why>` or `verdict_bundle_missing`; a
+review or rework file fails it as `review_out_invalid <file> <why>`, for example
+`review_out_invalid resolution-marker.md missing` or
+`review_out_invalid replies.jsonl replies_invalid line=<n>`.
+
+### The review and rework checks
+
+At the end of a review or rework stage the launcher checks its out files in this order, so that what
+it checks is exactly what it keeps:
+
+1. It reads each out file once, without following a link: `review-body.md` and
+   `resolution-marker.md` for review; `resolution.md`, then, when present, `replies.jsonl` for
+   rework. The `replies.jsonl` bytes must pass the line rules above (at most 1,000 lines, each line's
+   shape) before any reply body is read. Before each body read `out/replies` and every folder above
+   it up to `out/` must be a real folder, not a link (`replies_folder=<why>`), and each body named on
+   several lines is read once. A body name that is an earlier line's spelt another way, the same
+   after case folding and Unicode NFC (`replies/r1.md` and `replies/R1.md`), is refused at its line
+   (`replies_invalid line=<n>`) before it is read: on a disk that ignores case or normalisation, as
+   macOS does by default, the two names are one file.
+2. It writes those bytes into a new temporary folder under `J/review/`. A copy that cannot be
+   written, for example on a full disk, is `review_out_invalid <file> unwritable`.
+3. It runs every check on that folder, never on `out/`:
+   - `review-body.md` holds exactly one marker
+     `<!-- FLOW_REVIEW_CYCLE:<N> FINDINGS:[<rows>] -->`; `resolution-marker.md` (review) and
+     `resolution.md` (rework) each hold exactly one marker
+     `<!-- FLOW_RESOLUTION_CYCLE:<N> RESOLVED:[<ids>] ESCALATED:[<ids>] DISPUTED:[<ids>] -->`. A
+     marker may share its line with other text, and any number of spaces may stand before `-->`.
+   - `<N>` is `MARKER_CYCLE` for both review files and `RESOLUTION_CYCLE` for rework, read from the
+     engine's own `J/in-copies/review-context.env`, never from the worker's copy
+     (`cycle_mismatch`; `review_out_invalid review-context.env <why>` when that file is missing or
+     does not hold the value).
+   - Each FINDINGS row has 5 or 7 fields separated by `|` (`references/finding-ledger-parser.md`),
+     each on its allowlist: the ID `[A-Za-z][A-Za-z0-9_-]*`, the priority `P1`, `P2` or `P3`, the
+     category and the location only the characters `A-Z a-z 0-9 . _ ~ / : @ + = %`, space and `-`,
+     the status `open`, the confidence `HIGH`, `MEDIUM` or `LOW`, and the disposition one of
+     `consensus`, `validated`, `refined`, `kept` or `unchallenged`. Every id of the three resolution
+     arrays matches the same ID pattern, spaces after commas removed; an empty array is allowed. The
+     cycle line is posted as engine text that is never cleaned, so no field can carry `-->`, `<`,
+     `>`, a backtick or a line break.
+   - No FINDINGS ID stands on two rows of the one cycle line (`duplicate_finding_id`): merge counts
+     the findings left open as a multiset.
+   - For rework, `replies.jsonl` passes the reader's rules again on the copy, and no `comment_id`
+     stands on two lines (`duplicate_comment_id`).
+4. Only when every check passes it renames the temporary folder to `J/review/<directive id>/`
+   (`review-body.md` and `resolution-marker.md`, or `resolution.md`, `replies.jsonl` and
+   `replies/<name>`). On a refusal the temporary folder is removed, so no copy is left.
+
+These copies are the only out files the engine reads after the stage: a later write to `out/` changes
+nothing. When the engine posts a marker it takes the matched marker out of the worker's text and
+appends its own canonical cycle line rebuilt from the parsed fields (one space before `-->`, ids
+joined by `,` with no space), so the cycle line GitHub shows is always the engine's.
 
 ## Paths a worker stage may leave changed
 
@@ -714,6 +822,25 @@ same rule. So no probe record and no interpreter it names is read from inside a 
 
 A job clone made before this key existed has no key, and the protection does not hold in it. Delete
 such a clone by hand.
+
+### A new job of the same issue
+
+When an issue whose job is terminal gets a new job, the engine first moves the old job's own files in
+the job folder J into `J/archive/j<seq>/`, in this order: each `J/round-<k>/` (ledger, gate records,
+`route.env`, feedback files), `J/review/`, `J/in-copies/`, `stage-start-head`, `answers.json`, then
+`job.json`, `events.jsonl` and `pending/`. A name already in the archive folder stays where it is, and
+a creation that stops part way keeps `job.json` in J, so the next creation archives the rest. The new
+job's ledger, cycle numbers, marker agreement, stage start and spec input then read only its own
+files. The new job reuses the clone, so the clone's files (`clone-config/`,
+`bootstrap-config-loading.json`) stay, and so do `questions/` and the files keyed by job or directive.
+
+If a stop or a failed write falls between a marker's ledger entry and its `marker_posted` line, the
+next replay posts nothing, adds no second ledger entry and writes the missing line with
+`author_association` null. This holds for the stage's writes and for the release of a held marker
+(rows 41 and 41k). Status names the association from the latest line that has one.
+
+Rebuild writes each missing `J/round-<k>/ledger.json` whole, in one atomic write, so a stopped rebuild
+leaves the file absent or complete.
 
 ## The off-mode live-job guard
 

@@ -14,12 +14,17 @@ _flow_test_begin "no script outside cascade-resolve.sh reads FLOW_STATE_DIR or F
 # resolver, and only looks at whether FLOW_STATE_DIR is set.
 # A function, not a $( ) around the heredoc: bash 3.2 reads the text of a
 # $( ) as shell to find its closing parenthesis, heredoc body included.
+# _uss_scan [root]: scans the plugin, or the tree at root.
 _uss_scan() {
-python3 - "$FLOW_DIR" <<'PY'
+python3 - "${1:-$FLOW_DIR}" <<'PY'
 import os, re, sys
 root = sys.argv[1]
 use = re.compile(r'(?<!\\)\$\{?!?(FLOW_STATE_DIR|FLOW_USER_SETTINGS)\b|(environ\.get|getenv)\(\s*["\'](FLOW_STATE_DIR|FLOW_USER_SETTINGS)|environ\[["\'](FLOW_STATE_DIR|FLOW_USER_SETTINGS)|printenv\s+(FLOW_STATE_DIR|FLOW_USER_SETTINGS)')
 allowed = {"bin/cascade-resolve.sh"}
+# P6's hand-off to merge's fence: allowed only inside p6_fence_env, and only
+# once in bin/_flow_factory.py.
+p6_line = 'out["FLOW_USER_SETTINGS"] = os.environ["FLOW_USER_SETTINGS"]'
+p6_count = 0
 out = []
 for sub in ("bin", "hooks", "commands", "skills", "agents"):
     for dirpath, _, names in os.walk(os.path.join(root, sub)):
@@ -29,7 +34,17 @@ for sub in ("bin", "hooks", "commands", "skills", "agents"):
             if rel in allowed or not n.endswith((".sh", ".py", ".md")):
                 continue
             fenced = False
+            # The functions a Python line is in, innermost last, as
+            # (indent, name): a code line at or left of a def's indent ends it.
+            defs = []
             for i, line in enumerate(open(path, encoding="utf-8", errors="replace"), 1):
+                if n.endswith(".py") and line.strip() and not line.lstrip().startswith("#"):
+                    indent = len(line) - len(line.lstrip())
+                    while defs and indent <= defs[-1][0]:
+                        defs.pop()
+                    m = re.match(r"\s*(?:async\s+)?def\s+(\w+)", line)
+                    if m:
+                        defs.append((indent, m.group(1)))
                 # In a command or skill file only a bash, sh or ! fence is code;
                 # the prose and the output templates around it may name the
                 # variables.
@@ -46,12 +61,56 @@ for sub in ("bin", "hooks", "commands", "skills", "agents"):
                 if use.search(code):
                     if rel == "bin/_repo_dir.py" and 'os.environ.get("FLOW_STATE_DIR")' in code and "if " in code:
                         continue
+                    # P6 hands the value on unchanged to merge's fence, whose
+                    # own cascade-resolve.sh decides whether it counts, as
+                    # trust_list does for the engine: a copy, not a read.
+                    if rel == "bin/_flow_factory.py" and code.strip() == p6_line:
+                        p6_count += 1
+                        if defs and defs[-1][1] == "p6_fence_env":
+                            continue
                     out.append("%s:%d: %s" % (rel, i, line.strip()[:120]))
+if p6_count != 1:
+    out.append("bin/_flow_factory.py: P6's hand-off line occurs %d times; it must occur exactly once, in p6_fence_env" % p6_count)
 print("\n".join(out))
 PY
 }
 READERS=$(_uss_scan)
 assert_equal "" "$READERS" "code that expands FLOW_STATE_DIR or FLOW_USER_SETTINGS outside the resolver"
+
+_flow_test_begin "the scan allows P6's hand-off of FLOW_USER_SETTINGS only once, inside p6_fence_env"
+# Review round 2 (lead decision TS-R2-1): the line is allowed only inside
+# def p6_fence_env, and exactly one copy of it in bin/_flow_factory.py; a
+# copy in another function, a second copy inside p6_fence_env, a copy at the
+# top level after it, and no copy at all are each flagged. Each case is a scratch tree holding
+# only bin/_flow_factory.py, scanned by _uss_scan; line numbers are counted
+# by hand from the text written.
+USS_S=$(mktemp -d "${TMPDIR:-/tmp}/uss-scan.XXXXXX")
+mkdir -p "$USS_S/bin"
+USS_LINE='out["FLOW_USER_SETTINGS"] = os.environ["FLOW_USER_SETTINGS"]'
+# _uss_p6 <name of the function>: lines 1-8, the hand-off on line 7.
+_uss_p6() {
+  printf 'import os\n\n\ndef %s(env):\n    out = dict(env)\n    if "FLOW_USER_SETTINGS" in os.environ:\n        %s\n    return out\n' "$1" "$USS_LINE"
+}
+_uss_p6 p6_fence_env > "$USS_S/bin/_flow_factory.py"
+assert_equal "" "$(_uss_scan "$USS_S")" "control: one copy inside p6_fence_env is allowed"
+_uss_p6 worker_env > "$USS_S/bin/_flow_factory.py"
+OUT=$(_uss_scan "$USS_S")
+assert_equal "bin/_flow_factory.py:7: $USS_LINE" "$OUT" "one copy inside another function is flagged"
+{ _uss_p6 p6_fence_env; printf '\n\ndef worker_env_example(env):\n    out = dict(env)\n    %s\n    return out\n' "$USS_LINE"; } > "$USS_S/bin/_flow_factory.py"
+OUT=$(_uss_scan "$USS_S")
+assert_contains "bin/_flow_factory.py:13: $USS_LINE" "$OUT" "a second copy in another function is flagged"
+assert_not_contains "bin/_flow_factory.py:7:" "$OUT" "and the copy in p6_fence_env is not"
+assert_contains "P6's hand-off line occurs 2 times" "$OUT" "and the count is flagged"
+printf 'import os\n\n\ndef p6_fence_env(env):\n    out = dict(env)\n    %s\n    %s\n    return out\n' "$USS_LINE" "$USS_LINE" > "$USS_S/bin/_flow_factory.py"
+OUT=$(_uss_scan "$USS_S")
+assert_equal "bin/_flow_factory.py: P6's hand-off line occurs 2 times; it must occur exactly once, in p6_fence_env" "$OUT" "a second copy inside p6_fence_env is flagged by the count"
+{ _uss_p6 p6_fence_env; printf '%s\n' "$USS_LINE"; } > "$USS_S/bin/_flow_factory.py"
+OUT=$(_uss_scan "$USS_S")
+assert_contains "bin/_flow_factory.py:9: $USS_LINE" "$OUT" "a copy at the top level after p6_fence_env is flagged"
+printf 'import os\n' > "$USS_S/bin/_flow_factory.py"
+OUT=$(_uss_scan "$USS_S")
+assert_equal "bin/_flow_factory.py: P6's hand-off line occurs 0 times; it must occur exactly once, in p6_fence_env" "$OUT" "no copy at all is flagged by the count, so the exception cannot outlive the line"
+rm -r "$USS_S"
 
 _flow_test_begin "no script outside cascade-resolve.sh reads HOME through \$HOME, getenv, expanduser or Path.home"
 # A repository can set HOME through its settings' env block, so Flow's own
