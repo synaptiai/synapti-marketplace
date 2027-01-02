@@ -1539,8 +1539,11 @@ e2e_expect_equal "PR_BASE_OID=$RT_B" "$(/usr/bin/grep '^PR_BASE_OID=' "$RT_IO/in
 # step 1), so RT-L5b moves origin's main without moving that ref: origin
 # takes the new commit from the main checkout, and the scenario does not
 # fetch. Only the pass's fetch can bring B2, so a launch that read a ref the
-# pass did not fetch (the clone's, or the stale one) gives B.
-rt_lsetup rt-l5b-main-base "job 7 in review with no gate record; origin's main moves to B2 and the scenario does not fetch, so the main checkout's refs/remotes/origin/main is still B before the pass -> PR_BASE_OID=B2, from the pass's own fetch, and refs/remotes/origin/main is B2 after the pass" review
+# pass did not fetch (the clone's, or the stale one) gives B. Before the
+# pass, review_context_text is called on its own: it reads the ref as it is
+# and fetches nothing itself, so it gives the stale B and leaves the ref at
+# B (a fetch of its own would give B2).
+rt_lsetup rt-l5b-main-base "job 7 in review with no gate record; origin's main moves to B2 and the scenario does not fetch, so the main checkout's refs/remotes/origin/main is still B -> review_context_text called alone gives PR_BASE_OID=B and leaves the ref at B; then a pass gives PR_BASE_OID=B2, from the pass's own fetch, and refs/remotes/origin/main is B2 after it" review
 _fe_in_scratch sh -c 'printf "main two\n" > m.txt && git add m.txt && git commit -q -m main2 \
     && git --git-dir="$1" fetch -q "$2" HEAD && git --git-dir="$1" update-ref refs/heads/main FETCH_HEAD' _ "$E2E_DIR/origin.git" "$E2E_REPO" \
   || _e2e_result fail "RT-L5b: origin's main moved"
@@ -1548,6 +1551,12 @@ RT_B2=$(_fe_in_scratch git --git-dir="$E2E_DIR/origin.git" rev-parse refs/heads/
 fe_mask_text "$RT_B2" "<B2>"
 e2e_expect_equal "$RT_B" "$(_fe_in_scratch git rev-parse refs/remotes/origin/main)" "before the pass: the main checkout's refs/remotes/origin/main"
 e2e_expect_equal "$(_fe_in_scratch git rev-parse HEAD)" "$RT_B2" "before the pass: origin's main is the new commit B2"
+rt_lpy "import _flow_factory_markers as fm
+text = fm.review_context_text(P, job())
+print('l5b-alone %s' % [x for x in text.splitlines() if x.startswith('PR_BASE_OID=')][0])"
+e2e_expect_equal 0 "$E2E_RC" "the direct call's exit status ($E2E_ERR)"
+e2e_expect_line "l5b-alone PR_BASE_OID=$RT_B"
+e2e_expect_equal "$RT_B" "$(_fe_in_scratch git rev-parse refs/remotes/origin/main)" "after the direct call: the main checkout's refs/remotes/origin/main"
 rt_lnext
 rt_launched issue-7-j1-review-1 "RT-L5 (no record)"
 e2e_expect_equal "PR_BASE_OID=$RT_B2" "$(/usr/bin/grep '^PR_BASE_OID=' "$RT_IO/in/review-context.env" 2>/dev/null)" "with no gate record: PR_BASE_OID"
@@ -1563,11 +1572,12 @@ _flow_test_begin "factory launch: with no gate record and no base ref, no review
 # (a launch file that cannot be computed prints LAUNCH_WAIT job=<key>
 # reason=<why> and makes no directive). Every pass fetches origin's <base>
 # before it launches (E-02 step 1), so the base ref is gone only when origin
-# has no main either; then the fetch fails and the pass stops there with
-# BASE_FETCH_FAILED, before launch_files. A pass therefore cannot reach the
-# LAUNCH_WAIT reason=review_context_no_base line; the refusal that line
-# reports is pinned by calling review_context_text on the same job and
-# checkout.
+# has no main either; then the fetch fails, and the launch's pre-launch
+# check, which reads B through base_sha(), raises CannotCheck and the launch
+# waits before launch_files. So a pass that reaches launch_files has
+# fetched the base ref, and the LAUNCH_WAIT reason=review_context_no_base
+# line is not reached here; the refusal that line reports is pinned by
+# calling review_context_text on the same job and checkout.
 rt_lsetup rt-l5c-no-base "job 7 in review with no gate record; origin's main and the main checkout's refs/remotes/origin/main are deleted -> the pass prints BASE_FETCH_FAILED and makes no directive, attempt 0 and no stage launch; review_context_text for the job is then refused review_context_no_base; after update-ref puts refs/remotes/origin/main back at B it gives PR_BASE_OID=B" review
 { _fe_in_scratch git --git-dir="$E2E_DIR/origin.git" update-ref -d refs/heads/main \
     && _fe_in_scratch git update-ref -d refs/remotes/origin/main; } || _e2e_result fail "RT-L5c: deleted origin's main and refs/remotes/origin/main"
