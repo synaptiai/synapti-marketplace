@@ -68,27 +68,33 @@ HELPER_SECONDS = 120
 
 # The built-in lists (design-step F-04). LISTS_VERSION names this set of
 # lists; categories_sha256 covers it, so a reused gate record gets its
-# categories again when the lists change. Change it with any list.
-LISTS_VERSION = "1f-2"
+# categories again when the lists change. Change it with any list, and with
+# any change to the auth rule (_WORD_BREAK and the AUTH_ names).
+LISTS_VERSION = "1f-3"
 CI = (".github/workflows/**", ".github/actions/**", ".gitlab-ci.yml", ".circleci/**", "Jenkinsfile",
       "azure-pipelines.yml", ".buildkite/**", ".travis.yml", "bitbucket-pipelines.yml")
+# Each entry that names a place at the top has a **/ form too, so the same
+# file in a package of a monorepo is a hit.
 DEPLOY = ("Dockerfile", "**/Dockerfile", "docker-compose*.yml", "compose*.yaml", "k8s/**", "kubernetes/**",
           "helm/**", "charts/**", "**/*.tf", "terraform/**", "Procfile", "fly.toml", "vercel.json",
           "netlify.toml", "serverless.yml", "app.yaml", "**/docker-compose*.y*ml", "**/compose*.y*ml",
-          "**/Dockerfile.*", "**/*.dockerfile", "**/k8s/**", "**/kubernetes/**", "**/helm/**", "**/charts/**")
+          "**/Dockerfile.*", "**/*.dockerfile", "**/k8s/**", "**/kubernetes/**", "**/helm/**", "**/charts/**",
+          "**/terraform/**", "**/*.tfvars", "**/Procfile", "**/fly.toml", "**/vercel.json", "**/netlify.toml",
+          "**/serverless.yml", "**/app.yaml")
 # The auth rule (_auth_word): a word of a path segment that is one of
 # AUTH_WORDS, or that starts with one of AUTH_STEMS and is not one of
 # AUTH_NOT. A word the rule takes wrongly only adds review.
 AUTH_WORDS = frozenset(("auth", "authn", "authz", "login", "logout", "session", "sessions", "oauth", "sso", "saml",
-                        "oidc", "jwt", "password", "passwords", "credential", "credentials", "permission",
-                        "permissions", "acl", "rbac", "token", "tokens", "secret", "secrets"))
+                        "oidc", "jwt", "jwts", "password", "passwords", "credential", "credentials", "permission",
+                        "permissions", "acl", "acls", "rbac", "token", "tokens", "secret", "secrets"))
 AUTH_STEMS = ("auth", "oauth", "passw", "credential", "permission", "login", "logout", "session")
 AUTH_NOT = frozenset(("author", "authors", "authored", "authoring", "authorship"))
 MIGRATION = ("**/migrations/**", "**/migrate/**", "**/*.migration.sql", "**/migration/**", "**/alembic/versions/**")
 FLOW_CONFIG = (".claude/settings.flow*.json", ".flow/**", ".claude/**", "**/CLAUDE.md", "AGENTS.md")
 GATE_CONFIG = ("package.json", "**/package.json", "Makefile", "**/Makefile", "**/*.mk", "pytest.ini", "tox.ini",
                "setup.cfg", "pyproject.toml", "**/conftest.py", "jest.config.*", "vitest.config.*", ".mocharc*",
-               "karma.conf.*")
+               "karma.conf.*", "**/pytest.ini", "**/tox.ini", "**/setup.cfg", "**/pyproject.toml",
+               "**/jest.config.*", "**/vitest.config.*", "**/.mocharc*", "**/karma.conf.*")
 UI = ("**/*.tsx", "**/*.jsx", "**/*.vue", "**/*.svelte", "**/*.css", "**/*.scss", "**/*.sass", "**/*.less",
       "**/*.html", "**/*.astro")
 # GitHub's CODEOWNERS places, in the order it reads them (inferred from
@@ -146,12 +152,17 @@ def _run_helper(argv, stdin_text, limit, cwd=None, bin_dir=None):
     return proc.returncode, out.decode("utf-8", "replace")
 
 
-# Where a path segment splits into words: at . _ -, between a lower-case
-# and an upper-case letter (AuthService), before the last capital of a run
-# of capitals that starts a word (HTTPAuth, JWTToken), and where letters and
-# digits meet (OAuth2, v2auth).
-_WORD_BREAK = re.compile(r"[._-]|(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=[0-9])"
-                         r"|(?<=[0-9])(?=[A-Za-z])")
+# Where a path segment splits into words: at every run of characters that
+# are not letters or digits (. _ - and the ( ) @ [ ] { } ~ of route-group,
+# parallel-route and dynamic folder names), between a lower-case and an
+# upper-case letter (AuthService), and where letters and digits meet
+# (OAuth2, v2auth). _WORD_BREAK also splits before the last capital of a run
+# of capitals followed by a lower-case letter (HTTPAuth, JWTToken);
+# _WORD_BREAK_PLAIN does not, since that split cuts a plural acronym wrongly
+# (ACLs into AC and Ls). A segment is read both ways (_auth_segment).
+_BREAKS = (r"[\W_]+", r"(?<=[a-z])(?=[A-Z])", r"(?<=[A-Za-z])(?=[0-9])", r"(?<=[0-9])(?=[A-Za-z])")
+_WORD_BREAK = re.compile("|".join(_BREAKS + (r"(?<=[A-Z])(?=[A-Z][a-z])",)))
+_WORD_BREAK_PLAIN = re.compile("|".join(_BREAKS))
 
 
 def _auth_word(word):
@@ -162,9 +173,11 @@ def _auth_word(word):
 
 def _auth_segment(rel):
     """Whether a path segment of rel holds an auth word (_auth_word): each
-    segment is split at _WORD_BREAK before it is case-folded, since folding
-    first would lose the case changes."""
-    return any(_auth_word(fold(w)) for seg in rel.split("/") for w in _WORD_BREAK.split(seg) if w)
+    segment is split at _WORD_BREAK and, apart, at _WORD_BREAK_PLAIN, and a
+    word of either split counts. Splitting comes before case folding, since
+    folding first would lose the case changes."""
+    return any(_auth_word(fold(w)) for seg in rel.split("/") for brk in (_WORD_BREAK, _WORD_BREAK_PLAIN)
+               for w in brk.split(seg) if w)
 
 
 def _submodule_paths(changes):
