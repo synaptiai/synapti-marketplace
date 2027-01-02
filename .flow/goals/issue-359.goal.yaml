@@ -941,11 +941,11 @@ continuation:
   on_complete: mark_achieved
   max_iterations: 20
 lifecycle:
-  status: active
+  status: waiting_for_user
   current_phase: code
-  current_activity: wave 1
-  turns_evaluated: 0
+  turns_evaluated: 1
   last_evaluation:
     result: incomplete
-    reason: specification captured, plan passed the Stranger Test
-    at: '2026-12-28T16:11:28Z'
+    reason: 'Paused: the Stop hook ran the AC test commands outside the test lock;
+      resume before evaluation'
+    at: '2027-01-02T04:20:57Z'

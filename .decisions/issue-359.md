@@ -386,6 +386,11 @@ artifacts:
   escalation_field: options
   outcome: Push the branch and open the PR with this title and body as shown
   question_id: q-20270101T152208Z-004d0b
+- type: goal-evaluation
+  captured_at: '2027-01-02T04:20:58Z'
+  goal_id: issue-359
+  result: waiting_for_user
+  reason: stop-hook-ran-ac-tests-outside-the-test-lock
 ---
 
 ## Design
