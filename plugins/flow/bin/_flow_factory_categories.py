@@ -147,9 +147,11 @@ def _run_helper(argv, stdin_text, limit, cwd=None, bin_dir=None):
 
 
 # Where a path segment splits into words: at . _ -, between a lower-case
-# and an upper-case letter (AuthService), and where letters and digits meet
-# (OAuth2, v2auth).
-_WORD_BREAK = re.compile(r"[._-]|(?<=[a-z])(?=[A-Z])|(?<=[A-Za-z])(?=[0-9])|(?<=[0-9])(?=[A-Za-z])")
+# and an upper-case letter (AuthService), before the last capital of a run
+# of capitals that starts a word (HTTPAuth, JWTToken), and where letters and
+# digits meet (OAuth2, v2auth).
+_WORD_BREAK = re.compile(r"[._-]|(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=[0-9])"
+                         r"|(?<=[0-9])(?=[A-Za-z])")
 
 
 def _auth_word(word):
