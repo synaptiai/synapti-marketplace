@@ -823,6 +823,24 @@ same rule. So no probe record and no interpreter it names is read from inside a 
 A job clone made before this key existed has no key, and the protection does not hold in it. Delete
 such a clone by hand.
 
+### A new job of the same issue
+
+When an issue whose job is terminal gets a new job, the engine first moves the old job's own files in
+the job folder J into `J/archive/j<seq>/`, in this order: each `J/round-<k>/` (ledger, gate records,
+`route.env`, feedback files), `J/review/`, `J/in-copies/`, `stage-start-head`, `answers.json`, then
+`job.json`, `events.jsonl` and `pending/`. A name already in the archive folder stays where it is, and
+a creation that stops part way keeps `job.json` in J, so the next creation archives the rest. The new
+job's ledger, cycle numbers, marker agreement, stage start and spec input then read only its own
+files. The new job reuses the clone, so the clone's files (`clone-config/`,
+`bootstrap-config-loading.json`) stay, and so do `questions/` and the files keyed by job or directive.
+
+If a stop falls between a marker's ledger entry and its `marker_posted` line, the next replay posts
+nothing and writes the missing line with `author_association` null. Status names the association from
+the latest line that has one.
+
+Rebuild writes each missing `J/round-<k>/ledger.json` whole, in one atomic write, so a stopped rebuild
+leaves the file absent or complete.
+
 ## The off-mode live-job guard
 
 `bin/flow-live-job.sh <N>` tells a person's command whether issue N has a live factory job. It reads
