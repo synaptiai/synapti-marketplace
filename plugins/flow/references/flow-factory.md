@@ -834,9 +834,10 @@ job's ledger, cycle numbers, marker agreement, stage start and spec input then r
 files. The new job reuses the clone, so the clone's files (`clone-config/`,
 `bootstrap-config-loading.json`) stay, and so do `questions/` and the files keyed by job or directive.
 
-If a stop falls between a marker's ledger entry and its `marker_posted` line, the next replay posts
-nothing and writes the missing line with `author_association` null. Status names the association from
-the latest line that has one.
+If a stop or a failed write falls between a marker's ledger entry and its `marker_posted` line, the
+next replay posts nothing, adds no second ledger entry and writes the missing line with
+`author_association` null. This holds for the stage's writes and for the release of a held marker
+(rows 41 and 41k). Status names the association from the latest line that has one.
 
 Rebuild writes each missing `J/round-<k>/ledger.json` whole, in one atomic write, so a stopped rebuild
 leaves the file absent or complete.

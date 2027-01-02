@@ -3826,10 +3826,22 @@ class JobPass:
         (answer), never of the bytes sent; route, for a review, from the
         launch's J/round-<k>/route.env. inputs: kind (review or
         resolution), directive, intent, effect, cycle, head_end. The entry
-        comes first, so a replay after a stop between the two finds the
-        entry and posts nothing, and writes the line the stop lost
-        (posted_line_back); the stage's writes and the release of a held
-        marker both call this, and nothing else writes a ledger entry."""
+        comes first, and when the ledger already holds an entry with this
+        intent (a replay after a stop or a failed line between the two
+        writes) no entry is appended: only the line the stop lost is
+        written, when no marker_posted line names the intent
+        (posted_line_back). The stage's writes, which also skip the post
+        when the ledger holds the directive's entry of the kind, and the
+        release of a held marker (rows 41 and 41k) both call this, and
+        nothing else writes a ledger entry."""
+        try:
+            entries = fmarkers.ledger_entries(self.paths, self.job)
+        except fmarkers.LedgerUnreadable as e:
+            raise Refused(" ".join(str(e).split()))
+        same = [e for e in entries if e.get("intent") == inputs.get("intent")]
+        if same:
+            self.posted_line_back(inputs["directive"], inputs["kind"], same)
+            return
         body = answer.get("body") if isinstance(answer, dict) else None
         if not isinstance(body, str):
             raise Refused(f"marker_answer_no_body {inputs.get('intent')}")

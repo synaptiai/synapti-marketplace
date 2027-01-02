@@ -135,6 +135,10 @@
 #   - a release that records nothing, so the replay parks again; a release
 #     recorded with no marker_posted line, or only on row 41 (MK-H1)
 #   - the push held after a marker (MK-H1, MK-H2, MK-H6)
+#   - a replay of the release of a held marker (row 41 or 41k) after a
+#     stop or an events_unwritable between record_marker's ledger entry and
+#     its marker_posted line appending a second ledger entry for the same
+#     intent, or leaving the line missing (MK-H7)
 #   - replies never covered when there is none to post, or covered by any
 #     one sent reply (MK-H4); a marker covered only by its ledger entry
 #     (MK-H5)
@@ -3456,6 +3460,87 @@ e2e_expect_equal "$MK_H2" "$MK_FIRST_ORIGIN" "the origin's job branch when the f
 mk_epy "print('rows', rows())"
 e2e_expect_line "rows 40 41k 40 41 40 41 26"
 fe_art_state 7
+fi
+
+# mk_next_fault <stop|unwritable> — one next pass through E, run in this
+# test's own Python process so the first marker_posted line the engine
+# appends can fail: stop raises SystemExit there (the process stops after
+# record_marker's ledger entry, before its line), unwritable raises Refused
+# events_unwritable, as jobs.append_event does when events.jsonl cannot be
+# written. Prints FAULT_FIRED <mode> once the fault fires, and STOPPED
+# <code> for a stop.
+mk_next_fault() {
+  fe_py "import importlib.util, sys
+import _flow_factory as ff
+import _flow_factory_jobs as jobs
+mode = '$1'
+orig, fired = jobs.append_event, []
+def faulty(paths, n, line):
+    if not fired and isinstance(line, dict) and line.get('type') == 'marker_posted':
+        fired.append(1)
+        print('FAULT_FIRED ' + mode, flush=True)
+        if mode == 'stop':
+            raise SystemExit(9)
+        raise ff.Refused('events_unwritable job=issue-%d injected' % n)
+    return orig(paths, n, line)
+jobs.append_event = faulty
+spec = importlib.util.spec_from_file_location('engine_under_test', '$FE_FIXTURES/engine_under_test.py')
+eut = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(eut)
+try:
+    rc = eut.run(['--plugin', '$E2E_ACTIVE_PLUGIN', '--fixtures', '$MK_FIX', 'next', '--executor', 'headless'])
+except SystemExit as e:
+    print('STOPPED %s' % e.code, flush=True)
+    rc = 0
+sys.exit(rc)"
+}
+
+# ---------------------------------------------------------------- MK-H7
+if mk_run MK-H7; then
+_flow_test_begin "factory next: a replayed release of a held marker whose ledger entry was written records it once, and writes the lost line (MK-H7)"
+# Source: review finding MK-R2-2 and the lead's rule for it: record_marker,
+# which both the stage's writes and the release of a held marker (rows 41
+# and 41k) call, appends no ledger entry when the ledger already holds one
+# with the same intent, and writes that entry's marker_posted line only
+# when no line names the intent (posted_line_back); design-step F-13 (the
+# entry first, then the line, one line per entry; a line written back holds
+# author_association null, since no answer of GitHub is at hand), F-17
+# (row 41k releases a held marker with no confirm once its key no longer
+# resolves to confirm); references/flow-factory.md "A new job of the same
+# issue" (a replay after a stop between the two writes posts nothing and
+# writes the missing line).
+for _mk_mode in stop unwritable; do
+mk_hold_start "mk-h7-release-replay-$_mk_mode" "tiers.issueUpdate confirm; MK-W1's clean review held at pr_review (as mk-h1-41k); then tiers.issueUpdate autonomous and one pass whose first marker_posted line fails ($_mk_mode: $([ "$_mk_mode" = stop ] && echo 'the process stops there' || echo 'Refused events_unwritable')) -> after it one review POST, the ledger holds the review entry, no marker_posted line, the pending intent still the pr_review; the replay (row 41k again) and the passes after it -> still one review POST and one comment, ledger [review, resolution] matching the world, one marker_posted line per entry, the review's with author_association null" review
+mk_user '.tiers.issueUpdate = "confirm"'
+mk_epy "review_result()"
+mk_stored issue-7-j1-review-1
+mk_drive 2
+e2e_expect_equal " waiting_operator:push waiting_operator:pr_review" "$MK_WALK" "the walk to the review hold"
+mk_user '.tiers.issueUpdate = "autonomous"'
+mk_next_fault "$_mk_mode"
+e2e_expect_line "FAULT_FIRED $_mk_mode"
+if [ "$_mk_mode" = stop ]; then
+  e2e_expect_line "STOPPED 9"
+else
+  e2e_expect_out "EFFECT_FAILED job=issue-7-j1 row=41k"
+  e2e_expect_out "events_unwritable"
+fi
+mk_epy "print('after fault', [e['kind'] for e in ledger()], count('marker_posted'), job()['state'], (job().get('pending_intent') or {}).get('kind'), len(eng('reviews')), len(eng('comments')))"
+e2e_expect_line "after fault ['review'] 0 waiting_operator pr_review 1 0"
+MK_WALK=""
+mk_drive 3 never
+mk_epy "L = ledger()
+print('rows', rows(), job()['state'])
+print('ledger', [e['kind'] for e in L], ledger_ok(), len(eng('reviews')), len(eng('comments')))
+print('review entries', len([e for e in L if e['kind'] == 'review']))
+print('posted', posted_match())"
+e2e_expect_line "rows 40 41e 40 41k 27 sync"
+e2e_expect_line "ledger ['review', 'resolution'] True 1 1"
+e2e_expect_line "review entries 1"
+e2e_expect_line "posted (True, [None, 'OWNER'])"
+e2e_expect_equal 1 "$(/usr/bin/grep -c -- '--method POST repos/flow-e2e/scratch/pulls/12/reviews' "$E2E_BIN/fe-gh-calls.log")" "review POSTs in the gh call log"
+fe_art_state 7
+done
 fi
 
 # ================================================================ ready change detection
