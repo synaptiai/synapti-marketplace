@@ -79,9 +79,9 @@ assert_equal "" "$READERS" "code that expands FLOW_STATE_DIR or FLOW_USER_SETTIN
 
 _flow_test_begin "the scan allows P6's hand-off of FLOW_USER_SETTINGS only once, inside p6_fence_env"
 # Review round 2 (lead decision TS-R2-1): the line is allowed only inside
-# def p6_fence_env, and only one copy of it in bin/_flow_factory.py; a copy
-# in another function, a second copy inside p6_fence_env, and a copy at the
-# top level after it are each flagged. Each case is a scratch tree holding
+# def p6_fence_env, and exactly one copy of it in bin/_flow_factory.py; a
+# copy in another function, a second copy inside p6_fence_env, a copy at the
+# top level after it, and no copy at all are each flagged. Each case is a scratch tree holding
 # only bin/_flow_factory.py, scanned by _uss_scan; line numbers are counted
 # by hand from the text written.
 USS_S=$(mktemp -d "${TMPDIR:-/tmp}/uss-scan.XXXXXX")
@@ -107,6 +107,9 @@ assert_equal "bin/_flow_factory.py: P6's hand-off line occurs 2 times; it must o
 { _uss_p6 p6_fence_env; printf '%s\n' "$USS_LINE"; } > "$USS_S/bin/_flow_factory.py"
 OUT=$(_uss_scan "$USS_S")
 assert_contains "bin/_flow_factory.py:9: $USS_LINE" "$OUT" "a copy at the top level after p6_fence_env is flagged"
+printf 'import os\n' > "$USS_S/bin/_flow_factory.py"
+OUT=$(_uss_scan "$USS_S")
+assert_equal "bin/_flow_factory.py: P6's hand-off line occurs 0 times; it must occur exactly once, in p6_fence_env" "$OUT" "no copy at all is flagged by the count, so the exception cannot outlive the line"
 rm -r "$USS_S"
 
 _flow_test_begin "no script outside cascade-resolve.sh reads HOME through \$HOME, getenv, expanduser or Path.home"
