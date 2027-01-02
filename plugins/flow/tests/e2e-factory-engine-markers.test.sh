@@ -3107,9 +3107,10 @@ _flow_test_begin "factory next: a new job of the issue reads only its own ledger
 # ledger), F-16 (agreement holds for the job's own pair); plan B4 (a
 # terminal job is moved into J/archive/j<seq>/ before the new job is
 # written, creation row 1); review finding MK-R1-1 (the round folders,
-# J/review and J/in-copies are the job's own, so they go with it). The
+# J/review, J/in-copies, J/stage-start-head and J/answers.json are the
+# job's own, so they go with it). The
 # ids and the round are the scenario's own.
-mk_eng mk-l2-second-job "job issue-7-j1 in review in round 2 posts its pair at H (row 27, J/round-2/ledger.json), is then cancelled, and the issue is labelled again at 2026-11-17 by write access; one pass creates issue-7-j2 -> J/round-2, J/review and J/in-copies are gone from J and j1's are under J/archive/j1/ (round-2 holding j1's two entries); j2, put in review in round 0 on j1's clone and PR, has review_context_text MARKER_CYCLE=1 and RESOLUTION_CYCLE=1; its stored clean review posts its own pair (row 27, J/round-0/ledger.json); latest_pair of j2's ledger names j2's directive and the world's newest engine review and comment, and agreement holds" review "d['round'] = 2"
+mk_eng mk-l2-second-job "job issue-7-j1 in review in round 2 posts its pair at H (row 27, J/round-2/ledger.json), is then cancelled, and the issue is labelled again at 2026-11-17 by write access; one pass creates issue-7-j2 -> J/round-2, J/review, J/in-copies, J/stage-start-head and J/answers.json are gone from J and j1's are under J/archive/j1/ (round-2 holding j1's two entries); j2, put in review in round 0 on j1's clone and PR, has review_context_text MARKER_CYCLE=1 and RESOLUTION_CYCLE=1; its stored clean review posts its own pair (row 27, J/round-0/ledger.json); latest_pair of j2's ledger names j2's directive and the world's newest engine review and comment, and agreement holds" review "d['round'] = 2"
 mk_epy "review_result()"
 mk_stored issue-7-j1-review-1
 mk_next
@@ -3117,18 +3118,25 @@ e2e_expect_equal 0 "$E2E_RC" "j1's pass's exit status ($E2E_ERR)"
 mk_epy "print('j1', rows(), job()['state'], [(e['kind'], e['round']) for e in ledger(2)])"
 e2e_expect_line "j1 27 sync [('review', 2), ('resolution', 2)]"
 mk_job '.state = "cancelled" | .directive = null | .holds_slot = false'
+# j1's stage start and its person's answer to j1's needs-info NI-1, as
+# write_stage_start and the answer command leave them (finding: neither is
+# keyed by job, so j2 would read j1's start head and take j1's answer into
+# its spec input).
+mk_epy "open(os.path.join(J, 'stage-start-head'), 'w').write(json.dumps({'stage': 'review', 'head': 'a' * 40, 'exclude': []}) + chr(10))
+open(os.path.join(J, 'answers.json'), 'w').write(json.dumps([{'qid': 'NI-1', 'text': 'j1 answer', 'at': '2026-11-16T00:00:00Z'}]) + chr(10))"
 fe_world_label 7 flow:factory maintainer write 2026-11-17T00:00:00Z
 mk_next
 e2e_expect_equal 0 "$E2E_RC" "the creating pass's exit status ($E2E_ERR)"
 mk_epy "A = os.path.join(J, 'archive', 'j1')
 print('j2', job()['key'], job()['state'])
-print('left in J', sorted(x for x in os.listdir(J) if x.startswith('round-') or x in ('review', 'in-copies')))
-print('archived', sorted(x for x in os.listdir(A) if x.startswith('round-') or x in ('review', 'in-copies', 'job.json')))
+OWN = ('review', 'in-copies', 'stage-start-head', 'answers.json')
+print('left in J', sorted(x for x in os.listdir(J) if x.startswith('round-') or x in OWN))
+print('archived', sorted(x for x in os.listdir(A) if x.startswith('round-') or x in OWN + ('job.json',)))
 print('archived ledger', [(e['directive'], e['round']) for e in json.load(open(os.path.join(A, 'round-2', 'ledger.json')))])
 print('archived review copies', sorted(os.listdir(os.path.join(A, 'review'))))"
 e2e_expect_line "j2 issue-7-j2 queued"
 e2e_expect_line "left in J []"
-e2e_expect_line "archived ['in-copies', 'job.json', 'review', 'round-2']"
+e2e_expect_line "archived ['answers.json', 'in-copies', 'job.json', 'review', 'round-2', 'stage-start-head']"
 e2e_expect_line "archived ledger [('issue-7-j1-review-1', 2), ('issue-7-j1-review-1', 2)]"
 e2e_expect_line "archived review copies ['issue-7-j1-review-1']"
 mk_epy "old = json.load(open(os.path.join(J, 'archive', 'j1', 'job.json'), encoding='utf-8'))
