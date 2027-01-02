@@ -75,7 +75,9 @@
 #     listed, or a reply listed as a reply target (RT-L6)
 #   - some launch files written before a later read fails (RT-L7, RT-L8)
 #   - the cycles counted from the wrong ledger entries (RT-L4); the base
-#     taken from the main checkout while a gate record exists (RT-L5)
+#     taken from the main checkout while a gate record exists (RT-L5), the
+#     main checkout's base ref read without the pass's fetch (RT-L5b), or
+#     a base made up when there is neither (RT-L5c)
 #   - row 22's effect failing on a job with no PR or no head, or a launch
 #     that reads the lists for PR None or tests pr only (RT-L9)
 #   - the engine-written route not reaching the review's dispatch lines
@@ -1519,7 +1521,7 @@ _flow_test_begin "factory launch: PR_BASE_OID is the newest gate record's base, 
 # newest gate record, else the B the gate would read now: the commit of
 # refs/remotes/origin/<base> in the main checkout).
 # rt_l5_move — origin's main moves one commit past B, and the main
-# checkout fetches it.
+# checkout fetches it (RT-L5a; RT-L5b leaves the fetch to the pass).
 rt_l5_move() {
   _fe_in_scratch sh -c 'printf "main two\n" > m.txt && git add m.txt && git commit -q -m main2 && git push -q origin HEAD:main && git fetch -q origin' \
     || _e2e_result fail "RT-L5: origin's main moved"
@@ -1532,11 +1534,63 @@ rt_l5_move
 rt_lnext
 rt_launched issue-7-j1-review-1 "RT-L5 (record)"
 e2e_expect_equal "PR_BASE_OID=$RT_B" "$(/usr/bin/grep '^PR_BASE_OID=' "$RT_IO/in/review-context.env" 2>/dev/null)" "with a gate record: PR_BASE_OID"
-rt_lsetup rt-l5b-main-base "job 7 in review with no gate record; origin's main moves to B2 -> PR_BASE_OID=B2" review
-rt_l5_move
+# The B the gate reads now is the main checkout's refs/remotes/origin/<base>
+# after the pass's own base fetch (the tiers() fetch every pass makes, E-02
+# step 1), so RT-L5b moves origin's main without moving that ref: origin
+# takes the new commit from the main checkout, and the scenario does not
+# fetch. Only the pass's fetch can bring B2, so a launch that read a ref the
+# pass did not fetch (the clone's, or the stale one) gives B.
+rt_lsetup rt-l5b-main-base "job 7 in review with no gate record; origin's main moves to B2 and the scenario does not fetch, so the main checkout's refs/remotes/origin/main is still B before the pass -> PR_BASE_OID=B2, from the pass's own fetch, and refs/remotes/origin/main is B2 after the pass" review
+_fe_in_scratch sh -c 'printf "main two\n" > m.txt && git add m.txt && git commit -q -m main2 \
+    && git --git-dir="$1" fetch -q "$2" HEAD && git --git-dir="$1" update-ref refs/heads/main FETCH_HEAD' _ "$E2E_DIR/origin.git" "$E2E_REPO" \
+  || _e2e_result fail "RT-L5b: origin's main moved"
+RT_B2=$(_fe_in_scratch git --git-dir="$E2E_DIR/origin.git" rev-parse refs/heads/main)
+fe_mask_text "$RT_B2" "<B2>"
+e2e_expect_equal "$RT_B" "$(_fe_in_scratch git rev-parse refs/remotes/origin/main)" "before the pass: the main checkout's refs/remotes/origin/main"
+e2e_expect_equal "$(_fe_in_scratch git rev-parse HEAD)" "$RT_B2" "before the pass: origin's main is the new commit B2"
 rt_lnext
 rt_launched issue-7-j1-review-1 "RT-L5 (no record)"
 e2e_expect_equal "PR_BASE_OID=$RT_B2" "$(/usr/bin/grep '^PR_BASE_OID=' "$RT_IO/in/review-context.env" 2>/dev/null)" "with no gate record: PR_BASE_OID"
+e2e_expect_equal "$RT_B2" "$(_fe_in_scratch git rev-parse refs/remotes/origin/main)" "after the pass: the main checkout's refs/remotes/origin/main"
+fi
+
+# ---------------------------------------------------------------- RT-L5c
+if rt_run RT-L5c; then
+_flow_test_begin "factory launch: with no gate record and no base ref, no review launch is made and the context is refused review_context_no_base (RT-L5c)"
+# Source: design-step F-06 (PR_BASE_OID the newest gate record's base, else
+# the commit of refs/remotes/origin/<base> in the main checkout; with
+# neither there is no base to name, refused review_context_no_base) and F-07
+# (a launch file that cannot be computed prints LAUNCH_WAIT job=<key>
+# reason=<why> and makes no directive). Every pass fetches origin's <base>
+# before it launches (E-02 step 1), so the base ref is gone only when origin
+# has no main either; then the fetch fails and the pass stops there with
+# BASE_FETCH_FAILED, before launch_files. A pass therefore cannot reach the
+# LAUNCH_WAIT reason=review_context_no_base line; the refusal that line
+# reports is pinned by calling review_context_text on the same job and
+# checkout.
+rt_lsetup rt-l5c-no-base "job 7 in review with no gate record; origin's main and the main checkout's refs/remotes/origin/main are deleted -> the pass prints BASE_FETCH_FAILED and makes no directive, attempt 0 and no stage launch; review_context_text for the job is then refused review_context_no_base; after update-ref puts refs/remotes/origin/main back at B it gives PR_BASE_OID=B" review
+{ _fe_in_scratch git --git-dir="$E2E_DIR/origin.git" update-ref -d refs/heads/main \
+    && _fe_in_scratch git update-ref -d refs/remotes/origin/main; } || _e2e_result fail "RT-L5c: deleted origin's main and refs/remotes/origin/main"
+e2e_expect_equal "" "$(_fe_in_scratch git rev-parse -q --verify refs/remotes/origin/main)" "before the pass: no refs/remotes/origin/main"
+rt_lnext
+e2e_expect_equal 0 "$E2E_RC" "the pass's exit status ($E2E_ERR)"
+e2e_expect_out "BASE_FETCH_FAILED job=issue-7-j1 ref=origin/main"
+rt_nodir issue-7-j1-review-1 "the launch"
+e2e_expect_equal "0 {}" "$(jq -c '"\(.attempt) \(.stage_launches)"' "$RT_J/job.json" | tr -d '"')" "attempt and stage_launches"
+rt_lpy "import _flow_factory_markers as fm
+def ctx(label):
+    try:
+        text = fm.review_context_text(P, job())
+        print('%s %s' % (label, [x for x in text.splitlines() if x.startswith('PR_BASE_OID=')][0]))
+    except ff.Refused as e:
+        print('%s refused %s' % (label, e))
+ctx('l5c-none')
+subprocess.run([ff.which_real('git'), 'update-ref', 'refs/remotes/origin/main', B], cwd=P.main, check=True)
+ctx('l5c-ref')"
+e2e_expect_equal 0 "$E2E_RC" "the direct calls' exit status ($E2E_ERR)"
+e2e_expect_line "l5c-none refused review_context_no_base"
+e2e_expect_line "l5c-ref PR_BASE_OID=$RT_B"
+fe_art_state 7
 fi
 
 # ---------------------------------------------------------------- RT-L6
